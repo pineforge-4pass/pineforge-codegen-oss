@@ -37,7 +37,8 @@ from ..builtin_constants import BUILTIN_ENUM_STORAGE, contains_builtin_enum, is_
 from ..input_keys import assign_input_keys
 from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type
 from ..security_contexts import (
-    GLOBAL_ANNOTATION, PASS_WARNINGS_ANNOTATION, context_key, reads_bar_series,
+    GLOBAL_ANNOTATION, PASS_WARNINGS_ANNOTATION, context_key, plan_security_rebind_stmt,
+    reads_bar_series,
 )
 from ..session_reads import emitted_session_reads
 from ..collection_history import (
@@ -2615,9 +2616,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         ``_retain_security_value_copies`` adds.
 
         What joins is what the replayed code reads: the value of each later
-        store to a name the request holds and the condition of every ``if``
+        store to a name the request holds, the headers/conditions and needed
+        locals of every replayed ``if``, ``switch``, ``for`` or ``while``
         around it, then the same of every statement of a name that joins
-        (``evaluated``). A sibling store in such an ``if``, and a name only
+        (``evaluated``). A sibling store in such a block, and a name only
         it reads, stay outside. The reads come from the walk the call used
         (``_collect_security_mutable_globals``). It stops at a name the
         request already holds: the statements the call saw keep the call's
@@ -2633,8 +2635,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         ``:=`` overwrites the name first and the name is not a series. A
         request keeps the set it had when a name that would join has a
         write the replay passes over and something can read, or a statement
-        the replay refuses (a top-level switch or loop): its later stores
-        read the chart's member as before, a switch or loop emits a
+        the replay still refuses (such as ``for...in`` or a loop/switch whose
+        needed local or TA call cannot be replayed): its later stores read
+        the chart's member as before, the blocking control statement emits a
         compile-time warning naming the statement, and nothing is newly
         refused.
         """
@@ -2645,6 +2648,20 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if info.is_var or name in self._global_reassigned_names
         }
         positions = {id(stmt): index for index, stmt in enumerate(self._ast.body)}
+        plans: dict[tuple[int, str], object] = {}
+
+        def plan_for(stmt, name):
+            key = (id(stmt), name)
+            plan = plans.get(key)
+            if plan is None:
+                plan = plan_security_rebind_stmt(
+                    stmt,
+                    {name},
+                    self._identifier_binding_scopes,
+                    self._series_decl_nodes,
+                )
+                plans[key] = plan
+            return plan
 
         def writes(node, name) -> bool:
             if isinstance(node, VarDecl):
@@ -2654,33 +2671,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             return (isinstance(node, Assignment) and isinstance(node.target, Identifier)
                     and node.target.name == name)
 
-        def evaluated(stmt, name) -> list:
-            # What the statement replay evaluates for ``name`` under ``stmt``
-            # (codegen/security.py, ``_emit_security_rebind_stmt``): the
-            # value of its declaration and of each store to it, and the
-            # condition of every ``if`` around one.
-            if isinstance(stmt, IfStmt):
-                inner = [expr for child in (*stmt.body, *(stmt.else_body or ()))
-                         for expr in evaluated(child, name)]
-                return [stmt.condition, *inner] if inner else []
-            if isinstance(stmt, (VarDecl, Assignment)) and writes(stmt, name):
-                return [stmt.value]
-            return []
+        def evaluated(stmt, name):
+            # Shared with codegen/security.py (``_emit_security_rebind_stmt``).
+            return plan_for(stmt, name).evaluated_exprs
 
         def replays(stmt, name) -> bool:
-            # Whether the statement replay emits every write ``stmt`` makes
-            # to ``name``. It emits the name's declaration, a store to it
-            # and an ``if`` around them; it refuses a switch and a loop; it
-            # passes over every other statement, a tuple declaration
-            # included, and over whatever that statement holds.
-            if isinstance(stmt, (SwitchStmt, ForStmt, ForInStmt, WhileStmt)):
-                return False
-            if isinstance(stmt, IfStmt):
-                return all(replays(child, name)
-                           for child in (*stmt.body, *(stmt.else_body or ())))
-            if isinstance(stmt, (VarDecl, Assignment)) and writes(stmt, name):
-                return True
-            return not any(writes(node, name) for node, _depth in iter_ast_nodes(stmt))
+            # Shared with codegen/security.py (``_emit_security_rebind_stmt``).
+            return plan_for(stmt, name).can_replay
 
         def unread(decl, store, name) -> bool:
             # Whether no replayed code can read the value ``decl`` gives
@@ -2708,17 +2705,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 resolving |= reads
             return True
 
-        def blocking_control(stmt) -> ASTNode | None:
-            # First switch or loop that stops ``replays`` from emitting ``stmt``.
-            if isinstance(stmt, (SwitchStmt, ForStmt, ForInStmt, WhileStmt)):
-                return stmt
-            if isinstance(stmt, IfStmt):
-                for child in (*stmt.body, *(stmt.else_body or ())):
-                    found = blocking_control(child)
-                    if found is not None:
-                        return found
-            return None
-
         statement_names = {
             SwitchStmt: "switch",
             ForStmt: "for",
@@ -2744,7 +2730,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                             and unread(stmt, stmts[index + 1], name)):
                         continue
                     complete[name] = False
-                    blocker = blocking_control(stmt)
+                    blocker = plan_for(stmt, name).blocker
                     if blocker is not None:
                         blockers[name] = blocker
                         break

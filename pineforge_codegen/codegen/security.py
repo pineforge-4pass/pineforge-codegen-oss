@@ -94,7 +94,7 @@ from .helpers import (
 )
 from ..security_contexts import (
     GLOBAL_ANNOTATION, TIMEFRAME_SOURCES_ANNOTATION, UNREACHED_ANNOTATION,
-    _FIXED_INPUT_KINDS,
+    _FIXED_INPUT_KINDS, plan_security_rebind_stmt,
 )
 from ..symbols import PineType, TypeSpec, method_receiver_type_name
 from .tables import (
@@ -6333,156 +6333,27 @@ class SecurityEmitter:
 
         def emit_loop(stmt, active_bindings: dict[str, str], indent: int) -> None:
             """A ``for`` / ``while`` loop of the helper, run on the requested
-            bar as TradingView runs it there: every iteration reads the
-            requested context (``o[i]`` is the requested bar's open ``i``
-            requested bars back). Pine's ``for`` infers its direction from
-            the first ``from`` / ``to`` values, steps by the magnitude of
-            ``by`` and re-reads ``to`` before every iteration (``_visit_for``).
-            A loop body holds plain locals only: the evaluator computes each
-            TA call once per requested bar, before the body runs, and pushes
-            each history-read local once, so neither can repeat per
-            iteration."""
-            pad = "    " * indent
+            bar as TradingView runs it there."""
             self._security_check_loop_body(stmt, plan, set(active_bindings))
-            runtime_stack_local = plan["binding_stack"] + (active_bindings,)
             pine_v5 = (
                 (getattr(plan["func_info"].node, "annotations", None) or {})
                 .get("pine_version") == 5
             )
-
-            def build(expr) -> tuple[str, bool]:
-                before = len(lines)
-                cpp = self._build_security_expr(
-                    sec_id, expr, None, ta_results, resolving,
-                    security_mutable_names, runtime_stack_local, lines,
-                )
-                return cpp, len(lines) == before
-
-            body_bindings = dict(active_bindings)
-
-            def emit_body(body_indent: int) -> None:
-                loop_depth[0] += 1
-                saved_scope = self._security_open_scope()
-                saved_counted = self._current_counted_loop_vars
-                saved_bindings = getattr(self, "_security_counted_loop_bindings", frozenset())
-                saved_loop = self._current_loop_vars
-                saved_loop_specs = self._current_loop_var_specs
-                if isinstance(stmt, ForStmt) and stmt.var:
-                    self._current_counted_loop_vars = saved_counted | {stmt.var}
-                    self._security_counted_loop_bindings = saved_bindings | {var}
-                    if counter_cpp_type == "double":
-                        self._current_loop_vars = saved_loop | {stmt.var}
-                        self._current_loop_var_specs = {
-                            **saved_loop_specs, stmt.var: TypeSpec.primitive("float"),
-                        }
-                try:
-                    for child in stmt.body:
-                        emit_stmt(child, body_bindings, body_indent)
-                finally:
-                    self._current_counted_loop_vars = saved_counted
-                    self._security_counted_loop_bindings = saved_bindings
-                    self._current_loop_vars = saved_loop
-                    self._current_loop_var_specs = saved_loop_specs
-                    self._security_scope_path = saved_scope
-                    loop_depth[0] -= 1
-
-            timer = self._start_loop_watchdog(stmt, lines, indent)
-            if isinstance(stmt, ForStmt):
-                counter_cpp_type = self._security_for_counter_cpp_type(
-                    stmt.start, runtime_stack_local, step=stmt.step, pine_v5=pine_v5,
-                )
-                start_cpp, _ = build(stmt.start)
-                if self._for_header_reads_new_counter(stmt):
-                    base = self._security_next_inline_name(
-                        sec_id, plan["func_info"].name, "for")
-                    names = tuple(
-                        f"{base}_{part}" for part in ("start", "end", "step", "down")
-                    )
-                    var = self._security_next_inline_name(
-                        sec_id, plan["func_info"].name, stmt.var)
-                    body_bindings[stmt.var] = var
-                    self._security_local_cpp_types[var] = counter_cpp_type
-                    header_stack = plan["binding_stack"] + (body_bindings,)
-
-                    def render_bound(expr) -> str:
-                        prelude: list[str] = []
-                        cpp = self._build_security_expr(
-                            sec_id, expr, None, ta_results, resolving,
-                            security_mutable_names, header_stack, prelude,
-                        )
-                        # A helper call can need statements. Keep those in the
-                        # expression so each end refresh evaluates them too.
-                        if prelude:
-                            return "([&]() {\n" + "\n".join(prelude) + f"\nreturn {cpp}; }}())"
-                        return cpp
-
-                    initial_start = (
-                        self._coerce_double_slot(f"({start_cpp})", stmt.start)
-                        if counter_cpp_type == "double"
-                        else self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
-                    )
-                    with self._counter_bound_binding(stmt, counter_cpp_type):
-                        # Share the initial direction read and the end re-read
-                        # at the start counter with chart loops.
-                        self._emit_counter_bound_loop(
-                            stmt, lines, indent, start=start_cpp, var=var,
-                            start_cpp=initial_start,
-                            names=names, render=render_bound, emit_body=emit_body,
-                            counter_cpp_type=counter_cpp_type,
-                            guard_na=True, pine_v5=pine_v5, timer=timer,
-                        )
-                    return
-                end_cpp, end_inline = build(stmt.end)
-                step_cpp = build(stmt.step)[0] if stmt.step is not None else "1"
-                if counter_cpp_type == "double":
-                    start_cpp = self._coerce_double_slot(f"({start_cpp})", stmt.start)
-                    end_cpp = self._coerce_double_slot(f"({end_cpp})", stmt.end)
-                    step_cpp = self._coerce_double_slot(f"({step_cpp})", stmt.step)
-                else:
-                    start_cpp = self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
-                    end_cpp = self._coerce_int_slot(f"({end_cpp})", stmt.end, "int")
-                    step_cpp = self._coerce_int_slot(f"({step_cpp})", stmt.step, "int")
-                base = self._security_next_inline_name(
-                    sec_id, plan["func_info"].name, "for")
-                s_var, e_var, st_var, dn_var = (
-                    f"{base}_start", f"{base}_end", f"{base}_step", f"{base}_down")
-                var = self._security_next_inline_name(
-                    sec_id, plan["func_info"].name, stmt.var or "i")
-                lines.append(f"{pad}{counter_cpp_type} {s_var} = {start_cpp};")
-                lines.append(f"{pad}{counter_cpp_type} {e_var} = {end_cpp};")
-                lines.append(f"{pad}{counter_cpp_type} {st_var} = {step_cpp};")
-                self._emit_for_step_stop(stmt, st_var, lines, indent, pine_v5=pine_v5)
-                lines.append(f"{pad}if (!is_na({st_var}) && {st_var} < 0) {st_var} = -{st_var};")
-                lines.append(f"{pad}if ({st_var} == 0) {st_var} = 1;")
-                lines.append(f"{pad}const bool {dn_var} = ({s_var} > {e_var});")
-                refresh = f", {e_var} = {end_cpp}" if end_inline else ""
-                continuation = self._for_continuation(
-                    counter_cpp_type, var, e_var, st_var, dn_var,
-                )
-                lines.append(
-                    f"{pad}for ({counter_cpp_type} {var} = {s_var}; "
-                    f"!is_na({s_var}) && !is_na({e_var}) && !is_na({st_var}) && "
-                    f"{continuation}; "
-                    f"{var} += ({dn_var} ? -{st_var} : {st_var}){refresh}) {{"
-                )
-                if stmt.var:
-                    body_bindings[stmt.var] = var
-                    self._security_local_cpp_types[var] = counter_cpp_type
-            else:
-                cond_cpp, cond_inline = build(stmt.condition)
-                if not cond_inline:
-                    self._codegen_error(
-                        stmt,
-                        "request.security helper while-loop conditions must be "
-                        "plain expressions of the helper's values",
-                    )
-                lines.append(
-                    f"{pad}while ({self._coerce_bool_expr(cond_cpp, stmt.condition)}) {{"
-                )
-            timer.tick(lines, indent + 1)
-            emit_body(indent + 1)
-            lines.append(f"{pad}}}")
-            timer.finish(lines, indent)
+            self._emit_security_loop_stmt(
+                sec_id,
+                stmt,
+                plan["func_info"].name,
+                active_bindings,
+                lambda bindings: plan["binding_stack"] + (bindings,),
+                lines,
+                indent,
+                ta_results,
+                resolving,
+                security_mutable_names,
+                loop_depth,
+                emit_stmt,
+                pine_v5=pine_v5,
+            )
 
         for stmt in plan["body"]:
             emit_stmt(stmt, local_cpp_bindings, indent=2)
@@ -6497,6 +6368,186 @@ class SecurityEmitter:
             runtime_stack,
             lines,
         )
+
+    def _emit_security_loop_stmt(
+        self,
+        sec_id: int,
+        stmt: ForStmt | WhileStmt,
+        name_prefix: str,
+        active_bindings: dict[str, str],
+        make_stack,
+        lines: list[str],
+        indent: int,
+        ta_results: dict,
+        resolving: set[str] | None,
+        security_mutable_names: set[str],
+        loop_depth: list[int],
+        emit_child,
+        *,
+        pine_v5: bool = False,
+        allow_while_prelude: bool = False,
+        track_local_types: bool = False,
+    ) -> None:
+        """Emit a ``for`` or ``while`` loop on the requested bar.
+
+        Shared between requested helper bodies and top-level mutable-global
+        statement replay so both preserve Pine's direction inference, step
+        magnitude, ``to`` refresh, float-step continuation, ``na`` guards,
+        and loop watchdog.
+        """
+        pad = "    " * indent
+        runtime_stack_local = make_stack(active_bindings)
+        body_bindings = dict(active_bindings)
+        counter_cpp_type = "int"
+        var = ""
+
+        def build(expr) -> tuple[str, bool]:
+            before = len(lines)
+            cpp = self._build_security_expr(
+                sec_id, expr, None, ta_results, resolving,
+                security_mutable_names, runtime_stack_local, lines,
+            )
+            return cpp, len(lines) == before
+
+        def emit_body(body_indent: int) -> None:
+            loop_depth[0] += 1
+            saved_scope = self._security_open_scope()
+            saved_counted = self._current_counted_loop_vars
+            saved_bindings = getattr(self, "_security_counted_loop_bindings", frozenset())
+            saved_loop = self._current_loop_vars
+            saved_loop_specs = self._current_loop_var_specs
+            saved_local_types = self._current_func_local_types
+            saved_locals = self._current_func_locals
+            if track_local_types:
+                self._current_func_local_types = dict(saved_local_types)
+                self._current_func_locals = set(saved_locals)
+            if isinstance(stmt, ForStmt) and stmt.var:
+                self._current_counted_loop_vars = saved_counted | {stmt.var}
+                self._security_counted_loop_bindings = saved_bindings | {var}
+                if track_local_types:
+                    self._current_func_local_types[stmt.var] = counter_cpp_type
+                    self._current_func_locals.add(stmt.var)
+                if counter_cpp_type == "double":
+                    self._current_loop_vars = saved_loop | {stmt.var}
+                    self._current_loop_var_specs = {
+                        **saved_loop_specs, stmt.var: TypeSpec.primitive("float"),
+                    }
+            try:
+                for child in stmt.body:
+                    emit_child(child, body_bindings, body_indent)
+            finally:
+                if track_local_types:
+                    self._current_func_local_types = saved_local_types
+                    self._current_func_locals = saved_locals
+                self._current_counted_loop_vars = saved_counted
+                self._security_counted_loop_bindings = saved_bindings
+                self._current_loop_vars = saved_loop
+                self._current_loop_var_specs = saved_loop_specs
+                self._security_scope_path = saved_scope
+                loop_depth[0] -= 1
+
+        timer = self._start_loop_watchdog(stmt, lines, indent)
+        if isinstance(stmt, ForStmt):
+            counter_cpp_type = self._security_for_counter_cpp_type(
+                stmt.start, runtime_stack_local, step=stmt.step, pine_v5=pine_v5,
+            )
+            start_cpp, _ = build(stmt.start)
+            if self._for_header_reads_new_counter(stmt):
+                base = self._security_next_inline_name(sec_id, name_prefix, "for")
+                names = tuple(
+                    f"{base}_{part}" for part in ("start", "end", "step", "down")
+                )
+                var = self._security_next_inline_name(sec_id, name_prefix, stmt.var)
+                body_bindings[stmt.var] = var
+                self._security_local_cpp_types[var] = counter_cpp_type
+                header_stack = make_stack(body_bindings)
+
+                def render_bound(expr) -> str:
+                    prelude: list[str] = []
+                    cpp = self._build_security_expr(
+                        sec_id, expr, None, ta_results, resolving,
+                        security_mutable_names, header_stack, prelude,
+                    )
+                    if prelude:
+                        return "([&]() {\n" + "\n".join(prelude) + f"\nreturn {cpp}; }}())"
+                    return cpp
+
+                initial_start = (
+                    self._coerce_double_slot(f"({start_cpp})", stmt.start)
+                    if counter_cpp_type == "double"
+                    else self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
+                )
+                with self._counter_bound_binding(stmt, counter_cpp_type):
+                    self._emit_counter_bound_loop(
+                        stmt, lines, indent, start=start_cpp, var=var,
+                        start_cpp=initial_start,
+                        names=names, render=render_bound, emit_body=emit_body,
+                        counter_cpp_type=counter_cpp_type,
+                        guard_na=True, pine_v5=pine_v5, timer=timer,
+                    )
+                return
+            end_cpp, end_inline = build(stmt.end)
+            step_cpp = build(stmt.step)[0] if stmt.step is not None else "1"
+            if counter_cpp_type == "double":
+                start_cpp = self._coerce_double_slot(f"({start_cpp})", stmt.start)
+                end_cpp = self._coerce_double_slot(f"({end_cpp})", stmt.end)
+                step_cpp = self._coerce_double_slot(f"({step_cpp})", stmt.step)
+            else:
+                start_cpp = self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
+                end_cpp = self._coerce_int_slot(f"({end_cpp})", stmt.end, "int")
+                step_cpp = self._coerce_int_slot(f"({step_cpp})", stmt.step, "int")
+            base = self._security_next_inline_name(sec_id, name_prefix, "for")
+            s_var, e_var, st_var, dn_var = (
+                f"{base}_start", f"{base}_end", f"{base}_step", f"{base}_down")
+            var = self._security_next_inline_name(
+                sec_id, name_prefix, stmt.var or "i")
+            lines.append(f"{pad}{counter_cpp_type} {s_var} = {start_cpp};")
+            lines.append(f"{pad}{counter_cpp_type} {e_var} = {end_cpp};")
+            lines.append(f"{pad}{counter_cpp_type} {st_var} = {step_cpp};")
+            self._emit_for_step_stop(stmt, st_var, lines, indent, pine_v5=pine_v5)
+            lines.append(f"{pad}if (!is_na({st_var}) && {st_var} < 0) {st_var} = -{st_var};")
+            lines.append(f"{pad}if ({st_var} == 0) {st_var} = 1;")
+            lines.append(f"{pad}const bool {dn_var} = ({s_var} > {e_var});")
+            refresh = f", {e_var} = {end_cpp}" if end_inline else ""
+            continuation = self._for_continuation(
+                counter_cpp_type, var, e_var, st_var, dn_var,
+            )
+            lines.append(
+                f"{pad}for ({counter_cpp_type} {var} = {s_var}; "
+                f"!is_na({s_var}) && !is_na({e_var}) && !is_na({st_var}) && "
+                f"{continuation}; "
+                f"{var} += ({dn_var} ? -{st_var} : {st_var}){refresh}) {{"
+            )
+            if stmt.var:
+                body_bindings[stmt.var] = var
+                self._security_local_cpp_types[var] = counter_cpp_type
+        else:
+            cond_prelude: list[str] = []
+            cond_cpp = self._build_security_expr(
+                sec_id, stmt.condition, None, ta_results, resolving,
+                security_mutable_names, runtime_stack_local, cond_prelude,
+            )
+            cond_bool = self._coerce_bool_expr(cond_cpp, stmt.condition)
+            if cond_prelude:
+                if not allow_while_prelude:
+                    self._codegen_error(
+                        stmt,
+                        "request.security helper while-loop conditions must be "
+                        "plain expressions of the helper's values",
+                    )
+                lines.append(f"{pad}while (true) {{")
+                timer.tick(lines, indent + 1)
+                lines.extend(cond_prelude)
+                lines.append(f"{pad}    if (!({cond_bool})) break;")
+                emit_body(indent + 1)
+                lines.append(f"{pad}}}")
+                timer.finish(lines, indent)
+                return
+            lines.append(f"{pad}while ({cond_bool}) {{")
+        timer.tick(lines, indent + 1)
+        emit_body(indent + 1)
+        lines.append(f"{pad}}}")
+        timer.finish(lines, indent)
 
     def _security_for_counter_cpp_type(
         self, start, bindings, *, step=None, pine_v5: bool = False,
@@ -8446,6 +8497,7 @@ class SecurityEmitter:
         ta_results: dict[int, str],
         indent: int,
         emitted_lines: list[str] | None = None,
+        helper_binding_stack: tuple[dict[str, str], ...] = (),
     ) -> None:
         target_name = self._get_target_name(node.target)
         if target_name not in relevant_names:
@@ -8462,6 +8514,7 @@ class SecurityEmitter:
             None,
             ta_results,
             security_mutable_names=relevant_names,
+            helper_binding_stack=helper_binding_stack,
             emitted_lines=emitted_lines,
         )
 
@@ -8505,61 +8558,261 @@ class SecurityEmitter:
         indent: int,
         emitted_lines: list[str] | None = None,
     ) -> None:
-        if isinstance(node, VarDecl):
-            self._emit_security_rebind_var_decl(
-                sec_id, node, lines, relevant_names, ta_results, indent, emitted_lines
-            )
-            return
-        if isinstance(node, Assignment):
-            self._emit_security_rebind_assignment(
-                sec_id, node, lines, relevant_names, ta_results, indent, emitted_lines
-            )
-            return
-        if isinstance(node, IfStmt):
-            body_lines: list[str] = []
-            else_lines: list[str] = []
-            for stmt in node.body:
-                self._emit_security_rebind_stmt(
-                    sec_id, stmt, body_lines, relevant_names, ta_results, indent + 1, emitted_lines
+        plan = plan_security_rebind_stmt(
+            node,
+            relevant_names,
+            self.ctx.identifier_binding_scopes,
+            self.ctx.series_decl_nodes,
+        )
+        if not plan.can_replay:
+            if isinstance(plan.blocker, SwitchStmt):
+                self._codegen_error(
+                    plan.blocker,
+                    "request.security mutable global rebinding does not support top-level switch",
+                    hint="Rewrite the switch as if/else assignments before passing the value to request.security().",
                 )
-            for stmt in node.else_body:
-                self._emit_security_rebind_stmt(
-                    sec_id, stmt, else_lines, relevant_names, ta_results, indent + 1, emitted_lines
+            if isinstance(plan.blocker, (ForStmt, ForInStmt, WhileStmt)):
+                self._codegen_error(
+                    plan.blocker,
+                    "request.security mutable global rebinding does not support top-level loops",
+                    hint="Move loop-driven mutable state out of request.security() expressions or rewrite it as direct assignments.",
                 )
-            if not body_lines and not else_lines:
+        if id(node) not in plan.active_stmt_ids:
+            return
+
+        loop_depth = [0]
+
+        def emit_block(
+            stmts,
+            outer_bindings: dict[str, str],
+            block_indent: int,
+            scope_tag,
+        ) -> None:
+            block_bindings = dict(outer_bindings)
+            saved_scope = self._security_open_scope(scope_tag)
+            saved_local_types = self._current_func_local_types
+            saved_locals = self._current_func_locals
+            self._current_func_local_types = dict(saved_local_types)
+            self._current_func_locals = set(saved_locals)
+            try:
+                for child in stmts or ():
+                    emit_node(child, block_bindings, block_indent)
+            finally:
+                self._current_func_local_types = saved_local_types
+                self._current_func_locals = saved_locals
+                self._security_scope_path = saved_scope
+
+        def emit_node(
+            stmt: ASTNode,
+            local_bindings: dict[str, str],
+            cur_indent: int,
+        ) -> None:
+            if id(stmt) not in plan.active_stmt_ids:
                 return
-            pad = "    " * indent
-            cond_cpp = self._build_security_expr(
-                sec_id,
-                node.condition,
-                None,
-                ta_results,
-                security_mutable_names=relevant_names,
-                emitted_lines=emitted_lines,
-            )
-            lines.append(
-                f"{pad}if ({self._coerce_bool_expr(cond_cpp, node.condition)}) {{"
-            )
-            lines.extend(body_lines)
-            if else_lines:
-                lines.append(f"{pad}}} else {{")
-                lines.extend(else_lines)
+            pad = "    " * cur_indent
+            binding_stack = (local_bindings,) if local_bindings else ()
+
+            if isinstance(stmt, VarDecl):
+                if stmt is node:
+                    self._emit_security_rebind_var_decl(
+                        sec_id, stmt, lines, relevant_names, ta_results, cur_indent, lines
+                    )
+                    return
+                saved_locals = self._current_func_locals
+                self._current_func_locals = saved_locals | {stmt.name}
+                try:
+                    cpp_type = self._type_for_decl(stmt)
+                finally:
+                    self._current_func_locals = saved_locals
+                expr_cpp = self._build_security_expr(
+                    sec_id,
+                    stmt.value,
+                    None,
+                    ta_results,
+                    security_mutable_names=relevant_names,
+                    helper_binding_stack=binding_stack,
+                    emitted_lines=lines,
+                )
+                expr_cpp = self._security_local_value(
+                    expr_cpp, stmt.value, cpp_type, binding_stack
+                )
+                local_name = self._security_next_inline_name(sec_id, "rebind", stmt.name)
+                local_bindings[stmt.name] = local_name
+                self._security_local_cpp_types[local_name] = cpp_type
+                self._current_func_local_types[stmt.name] = cpp_type
+                self._current_func_locals.add(stmt.name)
+                lines.append(f"{pad}{cpp_type} {local_name} = {expr_cpp};")
+                return
+
+            if isinstance(stmt, Assignment):
+                is_global_target = (
+                    stmt is node
+                    or (isinstance(stmt.target, Identifier)
+                        and self._security_identifier_is_global_binding(stmt.target))
+                )
+                if is_global_target:
+                    self._emit_security_rebind_assignment(
+                        sec_id,
+                        stmt,
+                        lines,
+                        relevant_names,
+                        ta_results,
+                        cur_indent,
+                        lines,
+                        helper_binding_stack=binding_stack,
+                    )
+                    return
+                target_name = self._get_target_name(stmt.target)
+                binding = local_bindings.get(target_name) if target_name is not None else None
+                if binding is None:
+                    return
+                value_cpp = self._build_security_expr(
+                    sec_id,
+                    stmt.value,
+                    None,
+                    ta_results,
+                    security_mutable_names=relevant_names,
+                    helper_binding_stack=binding_stack,
+                    emitted_lines=lines,
+                )
+                cpp_type = self._security_local_cpp_types.get(binding)
+                if stmt.op == ":=":
+                    value_cpp = self._security_local_value(
+                        value_cpp, stmt.value, cpp_type, binding_stack
+                    )
+                    lines.append(f"{pad}{binding} = {value_cpp};")
+                else:
+                    if cpp_type == "double":
+                        value_cpp = self._security_float_cpp(
+                            value_cpp, stmt.value, binding_stack
+                        )
+                    if (cpp_type == "double"
+                            and stmt.op in ("+=", "-=", "*=")
+                            and not self._security_integer_na_operand(
+                                stmt.value, binding_stack
+                            )):
+                        rhs = None
+                    else:
+                        rhs = self._compound_assign_rhs(
+                            binding, stmt.op, value_cpp, stmt.target, stmt.value
+                        )
+                    if rhs is None:
+                        lines.append(f"{pad}{binding} {stmt.op} {value_cpp};")
+                    else:
+                        result = BinOp(left=stmt.target, op=stmt.op[0], right=stmt.value)
+                        rhs = self._security_local_value(
+                            rhs, result, cpp_type, binding_stack
+                        )
+                        lines.append(f"{pad}{binding} = {rhs};")
+                return
+
+            if isinstance(stmt, (BreakStmt, ContinueStmt)):
+                if loop_depth[0] > 0:
+                    lines.append(
+                        f"{pad}{'break' if isinstance(stmt, BreakStmt) else 'continue'};"
+                    )
+                return
+
+            if isinstance(stmt, IfStmt):
+                cond_cpp = self._build_security_expr(
+                    sec_id,
+                    stmt.condition,
+                    None,
+                    ta_results,
+                    security_mutable_names=relevant_names,
+                    helper_binding_stack=binding_stack,
+                    emitted_lines=lines,
+                )
+                lines.append(
+                    f"{pad}if ({self._coerce_bool_expr(cond_cpp, stmt.condition)}) {{"
+                )
+                emit_block(stmt.body, local_bindings, cur_indent + 1, (id(stmt), "then"))
+                if any(id(child) in plan.active_stmt_ids for child in stmt.else_body):
+                    lines.append(f"{pad}}} else {{")
+                    emit_block(
+                        stmt.else_body, local_bindings, cur_indent + 1, (id(stmt), "else")
+                    )
                 lines.append(f"{pad}}}")
-            else:
-                lines.append(f"{pad}}}")
-            return
-        if isinstance(node, SwitchStmt):
-            self._codegen_error(
-                node,
-                "request.security mutable global rebinding does not support top-level switch",
-                hint="Rewrite the switch as if/else assignments before passing the value to request.security().",
-            )
-        if isinstance(node, (ForStmt, ForInStmt, WhileStmt)):
-            self._codegen_error(
-                node,
-                "request.security mutable global rebinding does not support top-level loops",
-                hint="Move loop-driven mutable state out of request.security() expressions or rewrite it as direct assignments.",
-            )
+                return
+
+            if isinstance(stmt, SwitchStmt):
+                def render_case(expr) -> str:
+                    prelude: list[str] = []
+                    cpp = self._build_security_expr(
+                        sec_id,
+                        expr,
+                        None,
+                        ta_results,
+                        security_mutable_names=relevant_names,
+                        helper_binding_stack=binding_stack,
+                        emitted_lines=prelude,
+                    )
+                    if prelude:
+                        return "([&]() {\n" + "\n".join(prelude) + f"\nreturn {cpp}; }}())"
+                    return cpp
+
+                expr_var = ""
+                if stmt.expr is not None:
+                    expr_cpp = self._build_security_expr(
+                        sec_id,
+                        stmt.expr,
+                        None,
+                        ta_results,
+                        security_mutable_names=relevant_names,
+                        helper_binding_stack=binding_stack,
+                        emitted_lines=lines,
+                    )
+                    expr_var = self._security_next_inline_name(sec_id, "rebind", "switch")
+                    lines.append(f"{pad}const auto {expr_var} = {expr_cpp};")
+                for idx, (case_expr, case_body) in enumerate(stmt.cases):
+                    prefix = "if" if idx == 0 else "else if"
+                    case_val = render_case(case_expr)
+                    if stmt.expr is not None:
+                        cond = self._lower_relational(
+                            "==", stmt.expr, case_expr, expr_var, case_val
+                        )
+                    else:
+                        cond = self._coerce_bool_expr(case_val, case_expr)
+                    lines.append(f"{pad}{prefix} ({cond}) {{")
+                    emit_block(
+                        case_body, local_bindings, cur_indent + 1, (id(stmt), "case", idx)
+                    )
+                    lines.append(f"{pad}}}")
+                if any(id(child) in plan.active_stmt_ids for child in stmt.default_body):
+                    if stmt.cases:
+                        lines.append(f"{pad}else {{")
+                    else:
+                        lines.append(f"{pad}{{")
+                    emit_block(
+                        stmt.default_body,
+                        local_bindings,
+                        cur_indent + 1,
+                        (id(stmt), "default"),
+                    )
+                    lines.append(f"{pad}}}")
+                return
+
+            if isinstance(stmt, (ForStmt, WhileStmt)):
+                self._emit_security_loop_stmt(
+                    sec_id,
+                    stmt,
+                    "rebind",
+                    local_bindings,
+                    lambda bindings: (bindings,) if bindings else (),
+                    lines,
+                    cur_indent,
+                    ta_results,
+                    None,
+                    relevant_names,
+                    loop_depth,
+                    emit_node,
+                    pine_v5=self._pine_v5_body,
+                    allow_while_prelude=True,
+                    track_local_types=True,
+                )
+                return
+
+        emit_node(node, {}, indent)
 
     def _emit_security_rebinds(
         self,
