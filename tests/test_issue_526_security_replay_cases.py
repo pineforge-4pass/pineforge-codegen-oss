@@ -4,11 +4,10 @@ Each row mirrors tests/test_issue_520_requested_string_history.py on the same
 five-group four-hour feed (hourly children closing at start, start + 1,
 start + 2 and four-hour closes 7, 42, 316, 2024, 5).
 
-1. A joining name written inside a top-level loop or switch cannot be emitted
-   by statement replay, so the request reads the chart value ([3, 4, 5]) and
-   now emits compile-time warning PF-W2010 naming the variable and statement
-   and noting that the requested value may differ from TradingView's.
-   A top-level if replays the name without warning ([1, 2, 3]).
+1. A joining name written inside a top-level for, while or switch is now
+   replayed by statement replay (#528), so the request reads the requested
+   clock ([1, 2, 3]) with no PF-W2010 warning. A top-level if replays the name
+   without warning ([1, 2, 3]) as before.
 2. A tuple-declared name that becomes a series must not join through the
    unread-declaration rule, because skipping the tuple declaration leaves the
    request's series copy unadvanced (so a[1] inside the request stays na / "").
@@ -23,9 +22,8 @@ start + 2 and four-hour closes 7, 42, 316, 2024, 5).
 
 from __future__ import annotations
 
-from pineforge_codegen import diagnostics_catalog, transpile_full
+from pineforge_codegen import transpile_full
 from pineforge_codegen.analyzer import Analyzer
-from pineforge_codegen.errors import Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests.test_issue_520_requested_string_history import (
@@ -96,61 +94,33 @@ plot(v)
 """
 
 
-def test_joining_name_written_in_top_level_for_loop_warns_and_reads_chart_value():
-    assert _replayed_names(_SCRIPT_TOP_LEVEL_LOOP) == [("held",)]
-    warnings = _replay_blocker_warnings(_SCRIPT_TOP_LEVEL_LOOP)
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "for"}
-    assert "for" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert warning.location is not None and warning.location.line == 4
+def test_joining_name_written_in_top_level_for_loop_replays_without_warning():
+    assert _replayed_names(_SCRIPT_TOP_LEVEL_LOOP) == [("a", "held")]
+    assert _replay_blocker_warnings(_SCRIPT_TOP_LEVEL_LOOP) == []
     values = _four_hour_values_after_warmup(_SCRIPT_TOP_LEVEL_LOOP)
     print(f"Top-level for loop read {values}")
-    assert values == [3, 4, 5], (
-        f"read {values}; top-level for cannot be replayed so held's store reads "
-        "the previous chart bar's a ([3, 4, 5])"
+    assert values == [1, 2, 3], (
+        f"read {values}; top-level for replays on the requested clock ([1, 2, 3])"
     )
 
 
-def test_joining_name_written_in_top_level_switch_warns_and_reads_chart_value():
-    assert _replayed_names(_SCRIPT_TOP_LEVEL_SWITCH) == [("held",)]
-    warnings = _replay_blocker_warnings(_SCRIPT_TOP_LEVEL_SWITCH)
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "switch"}
-    assert "switch" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert warning.location is not None and warning.location.line == 4
+def test_joining_name_written_in_top_level_switch_replays_without_warning():
+    assert _replayed_names(_SCRIPT_TOP_LEVEL_SWITCH) == [("a", "held")]
+    assert _replay_blocker_warnings(_SCRIPT_TOP_LEVEL_SWITCH) == []
     values = _four_hour_values_after_warmup(_SCRIPT_TOP_LEVEL_SWITCH)
     print(f"Top-level switch read {values}")
-    assert values == [3, 4, 5], (
-        f"read {values}; top-level switch cannot be replayed so held's store "
-        "reads the previous chart bar's a ([3, 4, 5])"
+    assert values == [1, 2, 3], (
+        f"read {values}; top-level switch replays on the requested clock ([1, 2, 3])"
     )
 
 
-def test_joining_name_written_in_top_level_while_loop_warns_and_reads_chart_value():
-    assert _replayed_names(_SCRIPT_TOP_LEVEL_WHILE) == [("held",)]
-    warnings = _replay_blocker_warnings(_SCRIPT_TOP_LEVEL_WHILE)
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "while"}
-    assert "while" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert (
-        "differ from TradingView's"
-        in diagnostics_catalog()["codes"]["PF-W2010"]["explanation"]
-    )
-    assert warning.location is not None and warning.location.line == 5
+def test_joining_name_written_in_top_level_while_loop_replays_without_warning():
+    assert _replayed_names(_SCRIPT_TOP_LEVEL_WHILE) == [("a", "held", "i")]
+    assert _replay_blocker_warnings(_SCRIPT_TOP_LEVEL_WHILE) == []
     values = _four_hour_values_after_warmup(_SCRIPT_TOP_LEVEL_WHILE)
     print(f"Top-level while loop read {values}")
-    assert values == [3, 4, 5], (
-        f"read {values}; top-level while cannot be replayed so held's store "
-        "reads the previous chart bar's a ([3, 4, 5])"
+    assert values == [1, 2, 3], (
+        f"read {values}; top-level while replays on the requested clock ([1, 2, 3])"
     )
 
 
