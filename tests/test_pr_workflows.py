@@ -1,4 +1,5 @@
 """Protect workflow concurrency, the trusted gate status and promotion authz."""
+import hashlib
 import json
 import re
 import shlex
@@ -1487,13 +1488,15 @@ def assert_promotion_guard(workflow):
         "push", "workflow_dispatch",
     ], "promotion accepts only push to main and manual dispatch"
     assert "  push:\n    branches: [main]\n" in trigger
-    assert "pull_request_target" not in workflow
+    # The trigger block alone is searched: the gate step names this event as
+    # the text it compares the reporting run's event with.
+    assert "pull_request_target" not in trigger
     assert "github.event.pull_request" not in workflow, "promotion must use resolved PR metadata"
     permissions = workflow.split("\npermissions:\n", 1)[1].split("\njobs:\n", 1)[0]
     assert re.findall(r"^  ([a-z-]+): ([a-z]+)$", permissions, re.M) == [
         ("contents", "read"), ("pull-requests", "read"), ("statuses", "read"),
-        ("checks", "read"), ("id-token", "write"),
-    ], "promotion must keep the engine permission policy"
+        ("checks", "read"), ("actions", "read"), ("id-token", "write"),
+    ], "promotion must keep the engine permission policy, plus the run read of the gate identity check"
     jobs = job_blocks(workflow)
     assert tuple(jobs) == ("promote-guard", "promote"), "promotion must start with its guard"
     guard = jobs["promote-guard"]
@@ -1525,7 +1528,7 @@ def assert_promotion_guard(workflow):
             f"credential job must not override {key}"
         )
     for field, count in (
-        ("merge_sha", 2), ("head_sha", 3), ("pr_number", 2),
+        ("merge_sha", 2), ("head_sha", 3), ("pr_number", 3),
         ("pr_url", 1), ("merged_at", 1),
     ):
         key = {"merge_sha": "MERGE_SHA", "head_sha": "HEAD_SHA"}.get(field, field.upper())
@@ -3049,7 +3052,8 @@ def test_promotion_resolver_refuses_changed_full_pr_records(change, tmp_path):
     assert outputs == {} and result.stderr == "" and len(calls) == 2
 
 
-CODEGEN_GATE_REQUIREMENT = r'''            runs=$(gh api --paginate \
+CODEGEN_GATE_REQUIREMENT = r'''            runs_url="https://github.com/${{ github.repository }}/actions/runs/"
+            runs=$(gh api --paginate \
               "repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs?per_page=100")
             check_result=$(jq -ers '
               def run_ok:
@@ -3065,32 +3069,79 @@ CODEGEN_GATE_REQUIREMENT = r'''            runs=$(gh api --paginate \
                 error("invalid check-runs response")
               else
                 [.[].check_runs[]] | group_by([.app.id, .name]) | map(max_by(.id))
-                | [any(.name == "gate" and .conclusion == "success"),
+                | ([.[] | select(.name == "gate" and .conclusion == "success"
+                                 and .app.slug == "github-actions")][0]) as $gate
+                | [($gate.id // 0),
+                   ($gate.details_url | if type == "string" and length > 0 then . else "none" end),
                    (map(select(.conclusion == "failure" or .conclusion == "cancelled"
                                or .conclusion == "timed_out" or .conclusion == "action_required")) | length)]
                 | @tsv
               end
             ' <<< "$runs")
-            read -r gate bad <<< "$check_result"
+            IFS=$'\t' read -r gate_job gate_url bad <<< "$check_result"
             gate_statuses=$(gh api --paginate \
               "repos/${{ github.repository }}/commits/$HEAD_SHA/statuses?per_page=100")
             # A statuses page must be a list of objects, each with a string
             # context and a string state: a null record stops the step and is
-            # never read as an absent gate.
-            gate_status=$(jq -ers '
+            # never read as an absent gate. The newest gate status decides. It
+            # is the reporter's only when the Actions bot created it: a gate
+            # status another account wrote is never a success.
+            status_result=$(jq -ers '
               def status_ok:
                 type == "object" and (.context | type) == "string" and (.state | type) == "string";
+              def own_report:
+                (.creator | type) == "object" and .creator.login == "github-actions[bot]"
+                and .creator.type == "Bot" and (.target_url | type) == "string"
+                and (.target_url | length) > 0;
               if length == 0 or (all(.[]; type == "array" and all(.[]; status_ok)) | not) then
                 error("invalid statuses response")
               else
                 [ .[][] | select(.context == "gate") ][0]
-                | if . == null then "absent"
-                  elif .state == "success" then "success"
-                  else "blocked" end
+                | if . == null then ["absent", "none"]
+                  elif (own_report | not) then ["blocked", "none"]
+                  elif .state == "success" then ["success", .target_url]
+                  else ["blocked", "none"] end
+                | @tsv
               end
             ' <<< "$gate_statuses")
-            if [[ "$gate_status" != success && ( "$gate_status" != absent || "$gate" != true ) ]]; then
+            IFS=$'\t' read -r gate_status gate_target <<< "$status_result"
+            # The one run a gate result names: the target of the reporter's
+            # status or, with no gate status at all, the run of the legacy
+            # check-run. That check-run is an Actions job, so its details URL
+            # is the job URL of a run and ends with the check-run's own id.
+            gate_run_id=none
+            if [ "$gate_status" = success ]; then
+              if [[ "$gate_target" == "$runs_url"* ]]; then
+                gate_run_id=${gate_target#"$runs_url"}
+              fi
+            elif [ "$gate_status" = absent ] && [[ "$gate_url" == "$runs_url"* ]]; then
+              gate_job_url=${gate_url#"$runs_url"}
+              if [[ "$gate_job_url" =~ ^([1-9][0-9]*)/job/([1-9][0-9]*)$ ]] &&
+                 [ "${BASH_REMATCH[2]}" = "$gate_job" ]; then
+                gate_run_id=${BASH_REMATCH[1]}
+              fi
+            fi
+            if [[ ! "$gate_run_id" =~ ^[1-9][0-9]*$ ]]; then
               echo "::notice::the required gate context has not succeeded on $HEAD_SHA — not green; skipping"
+              echo "green=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            # The run must be the admitted workflow by its identity, not by a
+            # name: this repository, the pull_request_target event and the
+            # workflow file's path. gke-pr.yml sets its run title to its PR
+            # and head, so the title binds the run to this merge; gate.yml is
+            # the earlier workflow whose pull request runs gated older heads.
+            # A run of any other file, or of either file on another event (a
+            # dispatch or the schedule of the Pyodide gate), is not the gate.
+            gate_run=$(gh api "repos/${{ github.repository }}/actions/runs/$gate_run_id")
+            if ! jq -e --arg repo "${{ github.repository }}" --arg id "$gate_run_id" \
+                --arg title "gke-pr #$PR_NUMBER $HEAD_SHA" '
+              type == "object" and (.id | type) == "number" and (.id | tostring) == $id
+              and (.repository | type) == "object" and .repository.full_name == $repo
+              and .event == "pull_request_target"
+              and ((.path == ".github/workflows/gke-pr.yml" and .display_title == $title)
+                   or .path == ".github/workflows/gate.yml")
+            ' <<< "$gate_run" > /dev/null; then
+              echo "::warning::the gate result on $HEAD_SHA was not reported by this repository's admitted workflow run — not green; skipping"
               echo "green=false" >> "$GITHUB_OUTPUT"; exit 0
             fi
             if [ "$bad" != "0" ]; then
@@ -3119,7 +3170,23 @@ def test_promotion_preserves_the_codegen_gate_context():
     assert_codegen_promotion_gate(workflow)
 
 
-@pytest.mark.parametrize("mutation", ["removed-step", "missing-context", "old-check-runs"])
+# Each text mutation undoes one part of the pinned requirement: the gate status
+# condition, the newest check-run rule, the reporter of the status, and the
+# event and the workflow file of the run that a gate result names.
+GATE_TEXT_MUTATIONS = {
+    "missing-context": (
+        'if [ "$gate_status" = success ]; then', 'if [ "$gate_status" != success ]; then',
+    ),
+    "old-check-runs": ("max_by(.id)", "min_by(.id)"),
+    "any-reporter": ("elif (own_report | not) then", "elif false then"),
+    "any-event": ('and .event == "pull_request_target"', 'and .event != ""'),
+    "any-workflow-file": (
+        '.path == ".github/workflows/gke-pr.yml" and', '.name == "GKE PR" and',
+    ),
+}
+
+
+@pytest.mark.parametrize("mutation", ["removed-step", *GATE_TEXT_MUTATIONS])
 def test_codegen_promotion_gate_mutations_are_rejected(mutation):
     workflow = (WORKFLOWS / "promote-baseline.yml").read_text(encoding="utf-8")
     assert_codegen_promotion_gate(workflow)
@@ -3130,15 +3197,9 @@ def test_codegen_promotion_gate_mutations_are_rejected(mutation):
         )
         assert count == 1
     else:
-        original = (
-            '[[ "$gate_status" != success && ' if mutation == "missing-context"
-            else "max_by(.id)"
-        )
-        assert workflow.count(original) == 1
-        mutant = workflow.replace(
-            original, '[[ "$gate_status" = success && ' if mutation == "missing-context"
-            else "min_by(.id)", 1,
-        )
+        original, changed = GATE_TEXT_MUTATIONS[mutation]
+        assert workflow.count(original) == 1, f"{mutation}: the workflow must hold this text once"
+        mutant = workflow.replace(original, changed, 1)
     assert mutant != workflow
     with pytest.raises(AssertionError, match="confirm the gate|require its gate context"):
         assert_codegen_promotion_gate(mutant)
@@ -3147,20 +3208,42 @@ def test_codegen_promotion_gate_mutations_are_rejected(mutation):
 # The rows below run the shipped "Confirm the gate on the PR head" script on
 # the code generator's axis, with bash and the runner's own jq. Only `gh` is a
 # stand-in: it prints the one page a row gives for the check-runs and for the
-# statuses of the PR head, records its calls, and exits 97 on any other call.
+# statuses of the PR head and the row's record of the one workflow run it
+# knows, records its calls, and exits 97 on any other call.
 GATE_REPO = "owner/codegen"
 GATE_HEAD = "b" * 40
+GATE_PR = 17
+# The run that reported the gate and its reporting job. The check-run of an
+# Actions job carries the job's id.
+GATE_RUN = 4242
+GATE_JOB = 9001
+GATE_RUNS_URL = f"https://github.com/{GATE_REPO}/actions/runs/"
 CHECK_RUNS_CALL = f"api --paginate repos/{GATE_REPO}/commits/{GATE_HEAD}/check-runs?per_page=100"
 STATUSES_CALL = f"api --paginate repos/{GATE_REPO}/commits/{GATE_HEAD}/statuses?per_page=100"
+RUN_CALL = f"api repos/{GATE_REPO}/actions/runs/{GATE_RUN}"
+ACTIONS_APP = {"id": 15368, "slug": "github-actions"}
+ACTIONS_BOT = {"login": "github-actions[bot]", "type": "Bot"}
 # A passed gate, reported both ways: the legacy check-run and the status.
 PASSED_CHECK_RUNS = {
     "total_count": 1,
-    "check_runs": [{"id": 1, "name": "gate", "app": {"id": 7}, "conclusion": "success"}],
+    "check_runs": [{
+        "id": GATE_JOB, "name": "gate", "app": ACTIONS_APP, "conclusion": "success",
+        "details_url": f"{GATE_RUNS_URL}{GATE_RUN}/job/{GATE_JOB}",
+    }],
 }
-PASSED_STATUSES = [{"context": "gate", "state": "success"}]
+PASSED_STATUSES = [{
+    "context": "gate", "state": "success", "creator": ACTIONS_BOT,
+    "target_url": f"{GATE_RUNS_URL}{GATE_RUN}",
+}]
+# The run both results name: the admitted workflow's run for this PR and head.
+ADMITTED_RUN = {
+    "id": GATE_RUN, "name": "GKE PR", "repository": {"full_name": GATE_REPO},
+    "event": "pull_request_target", "path": ".github/workflows/gke-pr.yml",
+    "display_title": f"gke-pr #{GATE_PR} {GATE_HEAD}",
+}
 
 
-def run_codegen_gate(workflow, tmp_path, check_runs, statuses):
+def run_codegen_gate(workflow, tmp_path, check_runs, statuses, run=None):
     """Run the gate step's own script; return its result, output lines and gh calls."""
     step = re.search(
         r"^      - name: Confirm the gate on the PR head\n.*?(?=^      - |\Z)",
@@ -3185,14 +3268,20 @@ def run_codegen_gate(workflow, tmp_path, check_runs, statuses):
         f"#!{bash}\n"
         "set -eu\n"
         'printf "%s\\n" "$*" >> "$GH_CALLS"\n'
-        '[ "$#" -eq 3 ] && [ "$1" = api ] && [ "$2" = --paginate ] || exit 97\n'
-        'case "$3" in\n'
-        f'  "repos/{GATE_REPO}/commits/$HEAD_SHA/check-runs?per_page=100")\n'
-        '    printf "%s\\n" "$GH_CHECK_RUNS" ;;\n'
-        f'  "repos/{GATE_REPO}/commits/$HEAD_SHA/statuses?per_page=100")\n'
-        '    printf "%s\\n" "$GH_STATUSES" ;;\n'
-        "  *) exit 97 ;;\n"
-        "esac\n",
+        '[ "$#" -ge 2 ] && [ "$1" = api ] || exit 97\n'
+        'if [ "$#" -eq 3 ] && [ "$2" = --paginate ]; then\n'
+        '  case "$3" in\n'
+        f'    "repos/{GATE_REPO}/commits/$HEAD_SHA/check-runs?per_page=100")\n'
+        '      printf "%s\\n" "$GH_CHECK_RUNS" ;;\n'
+        f'    "repos/{GATE_REPO}/commits/$HEAD_SHA/statuses?per_page=100")\n'
+        '      printf "%s\\n" "$GH_STATUSES" ;;\n'
+        "    *) exit 97 ;;\n"
+        "  esac\n"
+        f'elif [ "$#" -eq 2 ] && [ "$2" = "repos/{GATE_REPO}/actions/runs/{GATE_RUN}" ]; then\n'
+        '  printf "%s\\n" "$GH_RUN"\n'
+        "else\n"
+        "  exit 97\n"
+        "fi\n",
         encoding="utf-8",
     )
     gh.chmod(0o700)
@@ -3204,8 +3293,10 @@ def run_codegen_gate(workflow, tmp_path, check_runs, statuses):
     calls_path = tmp_path / "calls"
     env = {
         "PATH": str(bin_dir), "AXIS": "codegen", "HEAD_SHA": GATE_HEAD, "GH_TOKEN": "",
+        "PR_NUMBER": str(GATE_PR),
         "GITHUB_OUTPUT": str(output_path), "GH_CALLS": str(calls_path),
         "GH_CHECK_RUNS": json.dumps(check_runs), "GH_STATUSES": json.dumps(statuses),
+        "GH_RUN": json.dumps(ADMITTED_RUN if run is None else run),
     }
     result = subprocess.run(
         [bash, "--noprofile", "--norc", str(script)],
@@ -3261,7 +3352,7 @@ def test_codegen_promotion_gate_refuses_a_record_it_cannot_read(row, tmp_path):
         workflow, tmp_path / "control", PASSED_CHECK_RUNS, PASSED_STATUSES,
     )
     assert (result.returncode, written, calls) == (
-        0, ["green=true"], [CHECK_RUNS_CALL, STATUSES_CALL],
+        0, ["green=true"], [CHECK_RUNS_CALL, STATUSES_CALL, RUN_CALL],
     ), f"control: exit {result.returncode}\nstderr: {result.stderr}\n{written}\n{calls}"
     result, written, calls = run_codegen_gate(
         workflow, tmp_path / "refused", row.check_runs, row.statuses,
@@ -3299,7 +3390,7 @@ def test_codegen_promotion_gate_older_success_then_newer_run_is_not_green(conclu
         workflow, tmp_path / "control", PASSED_CHECK_RUNS, NO_GATE_STATUS,
     )
     assert (result.returncode, written, calls) == (
-        0, ["green=true"], [CHECK_RUNS_CALL, STATUSES_CALL],
+        0, ["green=true"], [CHECK_RUNS_CALL, STATUSES_CALL, RUN_CALL],
     ), f"control: exit {result.returncode}\nstderr: {result.stderr}\n{written}\n{calls}"
     # The same app then reports a newer gate run that ended another way.
     older = PASSED_CHECK_RUNS["check_runs"][0]
@@ -3318,3 +3409,403 @@ def test_codegen_promotion_gate_older_success_then_newer_run_is_not_green(conclu
     assert written == ["green=false"], got
     assert calls == [CHECK_RUNS_CALL, STATUSES_CALL], got
     assert result.stdout == GATE_NOT_SUCCEEDED, got
+
+
+# A result named `gate` is the gate only when this repository's own run of the
+# admitted workflow reported it. Each row below gives the step a result that
+# carries the name without that identity: the step ends normally, reports not
+# green and prints its notice.
+NO_CHECK_RUNS = {"total_count": 0, "check_runs": []}
+GATE_NOT_REPORTED_HERE = (
+    f"::warning::the gate result on {GATE_HEAD} was not reported by this repository's "
+    "admitted workflow run — not green; skipping\n"
+)
+OTHER_RUN_CALL = f"api repos/{GATE_REPO}/actions/runs/{GATE_RUN + 1}"
+# The Pyodide gate workflow has a job with the same name. Its dispatched run:
+PYODIDE_DISPATCH_RUN = {
+    "id": GATE_RUN, "name": "Pyodide Gate", "repository": {"full_name": GATE_REPO},
+    "event": "workflow_dispatch", "path": ".github/workflows/gate.yml",
+    "display_title": "Pyodide Gate",
+}
+
+
+def gate_check_runs(**changes):
+    """The page of the passed gate check-run, with fields of that record changed."""
+    return {
+        "total_count": 1,
+        "check_runs": [{**PASSED_CHECK_RUNS["check_runs"][0], **changes}],
+    }
+
+
+@dataclass(frozen=True)
+class GateIdentityRow:
+    name: str
+    check_runs: dict
+    statuses: list
+    run: dict
+    # What the step prints, and every gh call it makes.
+    stdout: str
+    calls: tuple
+
+
+GATE_IDENTITY_ROWS = [
+    GateIdentityRow(
+        "gate-status-written-by-another-account",
+        check_runs=NO_CHECK_RUNS,
+        statuses=[{**PASSED_STATUSES[0], "creator": {"login": "a-maintainer", "type": "User"}}],
+        run=ADMITTED_RUN,
+        stdout=GATE_NOT_SUCCEEDED,
+        calls=(CHECK_RUNS_CALL, STATUSES_CALL),
+    ),
+    GateIdentityRow(
+        "gate-status-names-a-run-of-another-repository",
+        check_runs=NO_CHECK_RUNS,
+        statuses=[{
+            **PASSED_STATUSES[0],
+            "target_url": f"https://github.com/owner/other/actions/runs/{GATE_RUN}",
+        }],
+        run=ADMITTED_RUN,
+        stdout=GATE_NOT_SUCCEEDED,
+        calls=(CHECK_RUNS_CALL, STATUSES_CALL),
+    ),
+    GateIdentityRow(
+        # The run record keeps the workflow's name: only the file differs.
+        "gate-status-run-is-another-file-carrying-the-workflow-name",
+        check_runs=NO_CHECK_RUNS,
+        statuses=PASSED_STATUSES,
+        run={**ADMITTED_RUN, "path": ".github/workflows/gke-pr-copy.yml"},
+        stdout=GATE_NOT_REPORTED_HERE,
+        calls=(CHECK_RUNS_CALL, STATUSES_CALL, RUN_CALL),
+    ),
+    GateIdentityRow(
+        "gate-status-run-is-a-dispatch-of-the-admitted-file",
+        check_runs=NO_CHECK_RUNS,
+        statuses=PASSED_STATUSES,
+        run={**ADMITTED_RUN, "event": "workflow_dispatch"},
+        stdout=GATE_NOT_REPORTED_HERE,
+        calls=(CHECK_RUNS_CALL, STATUSES_CALL, RUN_CALL),
+    ),
+    GateIdentityRow(
+        "gate-status-run-title-names-another-head",
+        check_runs=NO_CHECK_RUNS,
+        statuses=PASSED_STATUSES,
+        run={**ADMITTED_RUN, "display_title": f"gke-pr #{GATE_PR} {'c' * 40}"},
+        stdout=GATE_NOT_REPORTED_HERE,
+        calls=(CHECK_RUNS_CALL, STATUSES_CALL, RUN_CALL),
+    ),
+    GateIdentityRow(
+        "gate-status-run-record-of-another-repository",
+        check_runs=NO_CHECK_RUNS,
+        statuses=PASSED_STATUSES,
+        run={**ADMITTED_RUN, "repository": {"full_name": "owner/other"}},
+        stdout=GATE_NOT_REPORTED_HERE,
+        calls=(CHECK_RUNS_CALL, STATUSES_CALL, RUN_CALL),
+    ),
+    GateIdentityRow(
+        "same-name-pyodide-gate-dispatch-job-with-no-gate-status",
+        check_runs=PASSED_CHECK_RUNS,
+        statuses=NO_GATE_STATUS,
+        run=PYODIDE_DISPATCH_RUN,
+        stdout=GATE_NOT_REPORTED_HERE,
+        calls=(CHECK_RUNS_CALL, STATUSES_CALL, RUN_CALL),
+    ),
+    GateIdentityRow(
+        "gate-check-run-of-another-app-with-no-gate-status",
+        check_runs=gate_check_runs(app={"id": 7, "slug": "another-app"}),
+        statuses=NO_GATE_STATUS,
+        run=ADMITTED_RUN,
+        stdout=GATE_NOT_SUCCEEDED,
+        calls=(CHECK_RUNS_CALL, STATUSES_CALL),
+    ),
+    GateIdentityRow(
+        # A check-run made through the API is no job: its id is not the id in
+        # the job URL it points at.
+        "gate-check-run-that-is-not-the-job-it-points-at-with-no-gate-status",
+        check_runs=gate_check_runs(
+            details_url=f"{GATE_RUNS_URL}{GATE_RUN}/job/{GATE_JOB + 5}",
+        ),
+        statuses=NO_GATE_STATUS,
+        run=ADMITTED_RUN,
+        stdout=GATE_NOT_SUCCEEDED,
+        calls=(CHECK_RUNS_CALL, STATUSES_CALL),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "row", GATE_IDENTITY_ROWS, ids=[row.name for row in GATE_IDENTITY_ROWS],
+)
+def test_codegen_promotion_gate_counts_only_the_admitted_workflow_run(row, tmp_path):
+    workflow = (WORKFLOWS / "promote-baseline.yml").read_text(encoding="utf-8")
+    result, written, calls = run_codegen_gate(
+        workflow, tmp_path, row.check_runs, row.statuses, row.run,
+    )
+    got = (
+        f"{row.name}: exit {result.returncode}\nstdout: {result.stdout}\n"
+        f"stderr: {result.stderr}\noutputs: {written}\ncalls: {calls}"
+    )
+    assert written == ["green=false"], got
+    assert result.returncode == 0, got
+    assert result.stdout == row.stdout, got
+    assert calls == list(row.calls), got
+
+
+# The same-name job must not turn a passed gate into a refusal either: a newer
+# Pyodide gate job next to the reporter's status leaves the gate green, and so
+# does the earlier gate workflow's own pull request run for an older head.
+GATE_GREEN_ROWS = [
+    pytest.param(
+        {
+            "total_count": 2,
+            "check_runs": [
+                PASSED_CHECK_RUNS["check_runs"][0],
+                {
+                    **PASSED_CHECK_RUNS["check_runs"][0], "id": GATE_JOB + 1,
+                    "details_url": f"{GATE_RUNS_URL}{GATE_RUN + 909}/job/{GATE_JOB + 1}",
+                },
+            ],
+        },
+        PASSED_STATUSES, ADMITTED_RUN,
+        id="newer-same-name-pyodide-gate-job-beside-the-reporters-status",
+    ),
+    pytest.param(
+        PASSED_CHECK_RUNS, NO_GATE_STATUS,
+        {**PYODIDE_DISPATCH_RUN, "event": "pull_request_target"},
+        id="earlier-gate-workflow-pull-request-run-with-no-gate-status",
+    ),
+]
+
+
+@pytest.mark.parametrize(("check_runs", "statuses", "run"), GATE_GREEN_ROWS)
+def test_codegen_promotion_gate_is_green_for_the_admitted_workflow_run(
+    check_runs, statuses, run, tmp_path,
+):
+    workflow = (WORKFLOWS / "promote-baseline.yml").read_text(encoding="utf-8")
+    result, written, calls = run_codegen_gate(workflow, tmp_path, check_runs, statuses, run)
+    got = (
+        f"exit {result.returncode}\nstdout: {result.stdout}\n"
+        f"stderr: {result.stderr}\noutputs: {written}\ncalls: {calls}"
+    )
+    # The run lookup is part of the verdict: the step asks which run reported.
+    assert calls == [CHECK_RUNS_CALL, STATUSES_CALL, RUN_CALL], got
+    assert (result.returncode, written, result.stdout) == (0, ["green=true"], ""), got
+
+
+def test_codegen_promotion_gate_stops_when_the_reporting_run_cannot_be_read(tmp_path):
+    workflow = (WORKFLOWS / "promote-baseline.yml").read_text(encoding="utf-8")
+    statuses = [{**PASSED_STATUSES[0], "target_url": f"{GATE_RUNS_URL}{GATE_RUN + 1}"}]
+    result, written, calls = run_codegen_gate(workflow, tmp_path, NO_CHECK_RUNS, statuses)
+    got = (
+        f"exit {result.returncode}\nstdout: {result.stdout}\n"
+        f"stderr: {result.stderr}\noutputs: {written}\ncalls: {calls}"
+    )
+    # The step stops with no verdict: it fails, and writes neither green value.
+    assert written == [], got
+    assert result.returncode != 0, got
+    assert calls == [CHECK_RUNS_CALL, STATUSES_CALL, OTHER_RUN_CALL], got
+
+
+def promotion_steps(workflow):
+    """The promote job's steps in order, each from its dash to the next one."""
+    body = job_blocks(workflow)["promote"].split("\n    steps:\n", 1)[1]
+    return [step for step in re.split(r"(?m)^(?=      - )", body) if step.startswith("      - ")]
+
+
+PACKAGE_INSTALL = re.compile(r"\b(?:npm (?:ci|install)|pip install)\b")
+CREDENTIAL_STEP = re.compile(
+    r"actions/create-github-app-token@|google-github-actions/auth@|secrets\."
+)
+CLOUD_CREDENTIAL_STEP = "google-github-actions/auth@"
+
+
+def assert_promotion_installs_run_no_code_beside_a_credential(workflow):
+    """A package install of the credential job runs no lifecycle script once a
+    credential step has run, and never runs after the cloud credential step."""
+    steps = promotion_steps(workflow)
+    installs = [index for index, step in enumerate(steps) if PACKAGE_INSTALL.search(step)]
+    credentials = [index for index, step in enumerate(steps) if CREDENTIAL_STEP.search(step)]
+    cloud = [index for index, step in enumerate(steps) if CLOUD_CREDENTIAL_STEP in step]
+    assert installs, "the credential job must install the campaign tooling"
+    assert credentials and len(cloud) == 1, "the credential job must hold its credential steps"
+    for index in installs:
+        command = [line for line in steps[index].splitlines() if PACKAGE_INSTALL.search(line)]
+        assert index < cloud[0], (
+            f"a package install must not run after the cloud credential step: {command}"
+        )
+        if index > credentials[0]:
+            assert all("--ignore-scripts" in line for line in command), (
+                f"a package install after a credential step must run no lifecycle script: {command}"
+            )
+
+
+def test_promotion_install_runs_no_lifecycle_script_beside_a_credential():
+    workflow = (WORKFLOWS / "promote-baseline.yml").read_text(encoding="utf-8")
+    assert_promotion_installs_run_no_code_beside_a_credential(workflow)
+
+
+@pytest.mark.parametrize("mutation", ["lifecycle-scripts-on", "install-after-cloud-credential"])
+def test_promotion_install_mutations_are_rejected(mutation):
+    workflow = (WORKFLOWS / "promote-baseline.yml").read_text(encoding="utf-8")
+    assert_promotion_installs_run_no_code_beside_a_credential(workflow)
+    if mutation == "lifecycle-scripts-on":
+        assert workflow.count("npm ci --ignore-scripts ") == 1
+        mutant = workflow.replace("npm ci --ignore-scripts ", "npm ci ", 1)
+        refusal = "must run no lifecycle script"
+    else:
+        step = re.search(
+            r"^      - name: Install campaign dependencies\n.*?(?=^      - )",
+            workflow, re.M | re.S,
+        )
+        promote_step = "      - name: Promote baseline\n"
+        assert step is not None and workflow.count(promote_step) == 1
+        mutant = workflow.replace(step[0], "", 1).replace(promote_step, step[0] + promote_step, 1)
+        refusal = "must not run after the cloud credential step"
+    assert mutant != workflow
+    with pytest.raises(AssertionError, match=refusal):
+        assert_promotion_installs_run_no_code_beside_a_credential(mutant)
+
+
+# The proxy runs with the job's cloud credential, so its download is compared
+# with a pinned sha256 before it is made executable. The rows run the shipped
+# step script: `curl` is a stand-in that writes the row's bytes, and the fixed
+# download path is moved under the test's own directory.
+PROXY_PATH = "/tmp/cloud-sql-proxy"
+PROXY_MISMATCH = "::error::cloud-sql-proxy download does not match its pinned sha256"
+
+
+def proxy_step_script(workflow):
+    step = re.search(
+        r"^      - name: Start cloud-sql-proxy\n.*?(?=^      - |\Z)",
+        job_blocks(workflow)["promote"], re.M | re.S,
+    )
+    assert step is not None, "promotion must start the proxy in its own step"
+    scripts = re.findall(r"^        run: \|\n((?:          [^\n]*\n|\n)+)", step[0], re.M)
+    assert len(scripts) == 1, "the proxy step must hold exactly one run script"
+    return textwrap.dedent(scripts[0])
+
+
+def test_promotion_checks_the_proxy_download_before_it_can_run():
+    script = proxy_step_script(
+        (WORKFLOWS / "promote-baseline.yml").read_text(encoding="utf-8")
+    )
+    assert len(re.findall(r"^proxy_sha256=[0-9a-f]{64}$", script, re.M)) == 1, (
+        "the proxy step must pin one sha256 of the download"
+    )
+    assert len(re.findall(r"\bcurl\b", script)) == 1, "the proxy step must download once"
+    assert re.search(
+        r"https://storage\.googleapis\.com/cloud-sql-connectors/cloud-sql-proxy/"
+        r"v[0-9]+\.[0-9]+\.[0-9]+/cloud-sql-proxy\.linux\.amd64$",
+        script, re.M,
+    ), "the proxy download must name one exact release"
+    check = (
+        f"if ! printf '%s  %s\\n' \"$proxy_sha256\" {PROXY_PATH} "
+        "| sha256sum --check --strict --status; then"
+    )
+    assert script.count(check) == 1, "the proxy step must compare the download with the pin"
+    order = [
+        script.index("curl "), script.index(check),
+        script.index(f"chmod +x {PROXY_PATH}"), script.index(f"{PROXY_PATH} --port"),
+    ]
+    assert order == sorted(order), (
+        "the download must be checked before it is made executable and before it runs"
+    )
+
+
+def run_proxy_step(workflow, tmp_path, pin_the_stand_in):
+    """Run the proxy step's script on a stand-in download; return the result,
+    the downloaded file and the file the stand-in program writes when it runs."""
+    script = proxy_step_script(workflow)
+    tools = {name: shutil.which(name) for name in ("bash", "sha256sum", "chmod", "sleep")}
+    if None in tools.values():
+        pytest.fail("NOT RUN: the proxy rows require bash, sha256sum, chmod and sleep on the test runner")
+    bash = tools.pop("bash")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    for name, path in tools.items():
+        (bin_dir / name).symlink_to(path)
+    download = tmp_path / "cloud-sql-proxy"
+    started = tmp_path / "started"
+    # The stand-in program records that it ran, then exits.
+    program = f"#!{bash}\nprintf started > {shlex.quote(str(started))}\n"
+    curl = bin_dir / "curl"
+    curl.write_text(
+        f"#!{bash}\n"
+        "set -eu\n"
+        '[ "$#" -eq 3 ] && [ "$1" = -fsSLo ] || exit 97\n'
+        'printf "%s" "$PROXY_PROGRAM" > "$2"\n',
+        encoding="utf-8",
+    )
+    curl.chmod(0o700)
+    assert script.count(PROXY_PATH) >= 3, "the proxy step must use its one download path"
+    script = script.replace(PROXY_PATH, str(download))
+    if pin_the_stand_in:
+        digest = hashlib.sha256(program.encode("utf-8")).hexdigest()
+        script, count = re.subn(
+            r"^proxy_sha256=[0-9a-f]{64}$", f"proxy_sha256={digest}", script, flags=re.M,
+        )
+        assert count == 1, "the proxy step must pin one sha256 of the download"
+    path = tmp_path / "proxy.bash"
+    path.write_text(script, encoding="utf-8")
+    result = subprocess.run(
+        [bash, "--noprofile", "--norc", str(path)], cwd=tmp_path,
+        env={"PATH": str(bin_dir), "PROXY_PROGRAM": program},
+        capture_output=True, text=True, check=False,
+    )
+    return result, download, started
+
+
+def test_promotion_never_runs_a_proxy_download_that_differs_from_its_pin(tmp_path):
+    workflow = (WORKFLOWS / "promote-baseline.yml").read_text(encoding="utf-8")
+    # The shipped pin is not the stand-in's: the step stops before the file
+    # is executable, and the stand-in program never runs.
+    result, download, started = run_proxy_step(workflow, tmp_path / "differs", False)
+    got = f"differs: exit {result.returncode}\nstdout: {result.stdout}\nstderr: {result.stderr}"
+    assert PROXY_MISMATCH in result.stderr, got
+    assert result.returncode == 1, got
+    assert download.exists() and not download.stat().st_mode & 0o111, got
+    assert not started.exists(), got
+    # The control: the same bytes, once the pin is theirs, pass the check and
+    # are made executable.
+    result, download, started = run_proxy_step(workflow, tmp_path / "control", True)
+    got = f"control: exit {result.returncode}\nstdout: {result.stdout}\nstderr: {result.stderr}"
+    assert PROXY_MISMATCH not in result.stderr, got
+    assert download.stat().st_mode & 0o111, got
+
+
+# CONTRIBUTING describes the promotion workflow to contributors: its triggers,
+# its guard and what its credential job requires are read from the workflow.
+CONTRIBUTING = WORKFLOWS.parent.parent / "CONTRIBUTING.md"
+
+
+def assert_contributing_describes_the_promotion_workflow(text, workflow):
+    start = "`promote-baseline.yml` runs"
+    assert text.count(start) == 1, "CONTRIBUTING must say once when promote-baseline.yml runs"
+    section = start + text.split(start, 1)[1].split("\nApp-token minting jobs", 1)[0]
+    plain = " ".join(section.split())
+    trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert re.findall(r"^  ([a-z_]+):", trigger, re.M) == ["push", "workflow_dispatch"]
+    assert "runs on pushes to `main` and on `workflow_dispatch` from `main`" in plain, (
+        "CONTRIBUTING must name the promotion workflow's triggers"
+    )
+    assert "pull_request_target` closes" not in plain and "pull request close" not in plain, (
+        "CONTRIBUTING must not describe a pull request close trigger"
+    )
+    guard = job_blocks(workflow)["promote-guard"]
+    assert_guard_permissions(guard)
+    assert "holds only `contents: read` and `pull-requests: read`" in plain, (
+        "CONTRIBUTING must state the guard's permissions"
+    )
+    assert "empty job permissions" not in plain
+    for claim, held in (
+        ("without package lifecycle scripts", "npm ci --ignore-scripts " in workflow),
+        ("against a pinned sha256", "sha256sum --check --strict --status" in workflow),
+        ("`gke-pr.yml` on `pull_request_target`", '.path == ".github/workflows/gke-pr.yml"' in workflow),
+    ):
+        assert held and claim in plain, f"CONTRIBUTING and the workflow must agree: {claim}"
+
+
+def test_contributing_describes_the_promotion_workflow():
+    assert_contributing_describes_the_promotion_workflow(
+        CONTRIBUTING.read_text(encoding="utf-8"),
+        (WORKFLOWS / "promote-baseline.yml").read_text(encoding="utf-8"),
+    )
