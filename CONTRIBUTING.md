@@ -112,24 +112,40 @@ the Python `build` frontend, run `python -m build`, assemble the npm payload,
 then run `npm pack --dry-run` from `npm/`. These commands build local artifacts;
 publishing is a separate release operation.
 
-`promote-baseline.yml` runs from the base repository on `pull_request_target`
-closes and `workflow_dispatch`, and its credential job depends on
-`promote-guard`. The guard has empty job permissions, holds no secrets, and
-checks out no code. Every pull request close first requires a head in this
-repository with `fork == false`, even when unmerged. An author outside
-`OWNER`/`MEMBER`/`COLLABORATOR` and the
+`promote-baseline.yml` runs on pushes to `main` and on `workflow_dispatch`
+from `main`, and its credential job depends on `promote-guard`. The guard
+holds only `contents: read` and `pull-requests: read`, receives no secrets and
+no OIDC token, and checks out no code. On a push it resolves the pushed commit
+to exactly one merged pull request whose merge commit is that commit and whose
+base is `main`. A result that does not match, or more than one match, skips
+promotion. An empty result is looked up three times, 20 seconds apart, and
+then fails the run; the one exception is the one-commit release push by
+`pineforge-app[bot]` that changes only `VERSION`, which is skipped.
+The resolved pull request needs a head in this repository with
+`fork == false`. An author outside `OWNER`/`MEMBER`/`COLLABORATOR` and the
 `dependabot[bot]`/`pineforge-app[bot]` allowlist must have
 `admin`/`maintain`/`write` permission returned by GitHub, including a
 `CONTRIBUTOR` whose organization membership is private. A failed author
-lookup, an empty permission, or a non-write permission refuses the close
-before any unmerged exit or merger check.
-A merged pull request also requires an allowlisted merger or a successful
-`admin`/`maintain`/`write` permission lookup for the merger. An empty merger,
-a failed merger lookup, or an empty or non-write merger permission refuses
-promotion.
-An unmerged close of our own allowed pull request passes the guard with
-promotion skipped. Manual dispatch requires repository write access, and
-every other event is refused.
+lookup, an empty permission, or a non-write permission refuses promotion.
+The merger must be an allowlisted bot or have `admin`/`maintain`/`write`
+permission by the same lookup. An empty merger, a failed merger lookup, or an
+empty or non-write merger permission refuses promotion.
+A manual dispatch requires repository write access and names the merge commit,
+the gated head, the pull request number and URL, and the merge time; the guard
+checks each of them against the pull request API and refuses any mismatch.
+Every other event is refused.
+
+The credential job promotes only when the merge commit carries the gated
+head's tree and the `gate` context succeeded on that head. A result named
+`gate` counts only when this repository's own run of the admitted workflow
+reported it: the Actions bot's status or, with no `gate` status, an Actions
+job, whose run is `gke-pr.yml` on `pull_request_target` with the run title of
+this pull request and head, or the earlier `gate.yml` on `pull_request_target`.
+A same-named job of another workflow file, a dispatched or scheduled run, and a
+status written by another account are not the gate. The job installs the
+campaign tooling without package lifecycle scripts, before it authenticates to
+GCP, and checks the Cloud SQL Proxy download against a pinned sha256 before
+running it.
 
 App-token minting jobs use two main-only GitHub environments: human-dispatched
 release jobs use `release`, with the owner as required reviewer; automatic

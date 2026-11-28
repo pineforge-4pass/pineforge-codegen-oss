@@ -145,7 +145,11 @@ matches skip promotion green. It rereads that PR's full record, binds its gated
 head, merge commit, author, merger, number, URL and merge time, then checks
 authorization and tree equality. Codegen still requires the `gate` context
 to succeed on that head (the trusted reporter's status, else a success
-check-run) and no failing newest check-run per app and name. The hosted runner,
+check-run) and no failing newest check-run per app and name. A result named
+`gate` counts only when this repository's own run of the admitted workflow
+reported it: the Actions bot's status or an Actions job, whose run has the
+workflow's path, the `pull_request_target` event and, for `gke-pr.yml`, the
+run title of this pull request and head. The hosted runner,
 release environment and WIF workflow-path/main-ref binding remain in place;
 the workflow checks out and runs no PR code.
 

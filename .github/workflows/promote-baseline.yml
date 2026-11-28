@@ -14,7 +14,10 @@
 #            measured — the merged engine with the codegen the sweep measured
 #            (ruling R2, 2026-09-26), PASS or neutral alike
 #   codegen  the required `gate` context green (the trusted reporter's commit
-#            status, else the check-run) and no check-run on the PR head
+#            status, else the check-run), reported by this repository's own
+#            run of the admitted workflow (its path, its event and, for the
+#            current workflow, the run title naming this PR and head: never
+#            the name `gate` alone), and no check-run on the PR head
 #            whose newest run (per app and name) failed; lab promote needs a pr-gate PASS binding (baseline
 #            engine, the PR head) and re-reads both trees from GitHub (the
 #            verdict records commits, not trees; GH_TOKEN below)
@@ -131,6 +134,9 @@ permissions:
   # Read `statuses`; the codegen axis reads check-runs: `checks`.
   statuses: read
   checks: read
+  # The codegen axis reads the workflow run that a gate result names, to check
+  # that run's identity: `actions`.
+  actions: read
   # Workload identity federation mints the GCP credential from the job's own
   # OIDC token; nothing here can promote without this repo's identity.
   id-token: write
@@ -673,6 +679,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.promote-guard.outputs.head_sha }}
+          PR_NUMBER: ${{ needs.promote-guard.outputs.pr_number }}
           AXIS: ${{ steps.axis.outputs.repo }}
         run: |
           set -euo pipefail
@@ -700,6 +707,14 @@ jobs:
             # object with a numeric id, and a conclusion that is a string or
             # null. Every page's total_count must equal the number of records
             # over all pages. Anything else stops the step with no verdict.
+            #
+            # The name `gate` is not an identity: any job of any workflow file
+            # can carry it, and any token that may write statuses can post it.
+            # A gate result counts only when this repository's own workflow
+            # run reported it (the Actions bot's status whose target is a run
+            # of this repository, or an Actions job of such a run) and that
+            # run is the admitted workflow by its identity, checked below.
+            runs_url="https://github.com/${{ github.repository }}/actions/runs/"
             runs=$(gh api --paginate \
               "repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs?per_page=100")
             check_result=$(jq -ers '
@@ -716,32 +731,79 @@ jobs:
                 error("invalid check-runs response")
               else
                 [.[].check_runs[]] | group_by([.app.id, .name]) | map(max_by(.id))
-                | [any(.name == "gate" and .conclusion == "success"),
+                | ([.[] | select(.name == "gate" and .conclusion == "success"
+                                 and .app.slug == "github-actions")][0]) as $gate
+                | [($gate.id // 0),
+                   ($gate.details_url | if type == "string" and length > 0 then . else "none" end),
                    (map(select(.conclusion == "failure" or .conclusion == "cancelled"
                                or .conclusion == "timed_out" or .conclusion == "action_required")) | length)]
                 | @tsv
               end
             ' <<< "$runs")
-            read -r gate bad <<< "$check_result"
+            IFS=$'\t' read -r gate_job gate_url bad <<< "$check_result"
             gate_statuses=$(gh api --paginate \
               "repos/${{ github.repository }}/commits/$HEAD_SHA/statuses?per_page=100")
             # A statuses page must be a list of objects, each with a string
             # context and a string state: a null record stops the step and is
-            # never read as an absent gate.
-            gate_status=$(jq -ers '
+            # never read as an absent gate. The newest gate status decides. It
+            # is the reporter's only when the Actions bot created it: a gate
+            # status another account wrote is never a success.
+            status_result=$(jq -ers '
               def status_ok:
                 type == "object" and (.context | type) == "string" and (.state | type) == "string";
+              def own_report:
+                (.creator | type) == "object" and .creator.login == "github-actions[bot]"
+                and .creator.type == "Bot" and (.target_url | type) == "string"
+                and (.target_url | length) > 0;
               if length == 0 or (all(.[]; type == "array" and all(.[]; status_ok)) | not) then
                 error("invalid statuses response")
               else
                 [ .[][] | select(.context == "gate") ][0]
-                | if . == null then "absent"
-                  elif .state == "success" then "success"
-                  else "blocked" end
+                | if . == null then ["absent", "none"]
+                  elif (own_report | not) then ["blocked", "none"]
+                  elif .state == "success" then ["success", .target_url]
+                  else ["blocked", "none"] end
+                | @tsv
               end
             ' <<< "$gate_statuses")
-            if [[ "$gate_status" != success && ( "$gate_status" != absent || "$gate" != true ) ]]; then
+            IFS=$'\t' read -r gate_status gate_target <<< "$status_result"
+            # The one run a gate result names: the target of the reporter's
+            # status or, with no gate status at all, the run of the legacy
+            # check-run. That check-run is an Actions job, so its details URL
+            # is the job URL of a run and ends with the check-run's own id.
+            gate_run_id=none
+            if [ "$gate_status" = success ]; then
+              if [[ "$gate_target" == "$runs_url"* ]]; then
+                gate_run_id=${gate_target#"$runs_url"}
+              fi
+            elif [ "$gate_status" = absent ] && [[ "$gate_url" == "$runs_url"* ]]; then
+              gate_job_url=${gate_url#"$runs_url"}
+              if [[ "$gate_job_url" =~ ^([1-9][0-9]*)/job/([1-9][0-9]*)$ ]] &&
+                 [ "${BASH_REMATCH[2]}" = "$gate_job" ]; then
+                gate_run_id=${BASH_REMATCH[1]}
+              fi
+            fi
+            if [[ ! "$gate_run_id" =~ ^[1-9][0-9]*$ ]]; then
               echo "::notice::the required gate context has not succeeded on $HEAD_SHA — not green; skipping"
+              echo "green=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            # The run must be the admitted workflow by its identity, not by a
+            # name: this repository, the pull_request_target event and the
+            # workflow file's path. gke-pr.yml sets its run title to its PR
+            # and head, so the title binds the run to this merge; gate.yml is
+            # the earlier workflow whose pull request runs gated older heads.
+            # A run of any other file, or of either file on another event (a
+            # dispatch or the schedule of the Pyodide gate), is not the gate.
+            gate_run=$(gh api "repos/${{ github.repository }}/actions/runs/$gate_run_id")
+            if ! jq -e --arg repo "${{ github.repository }}" --arg id "$gate_run_id" \
+                --arg title "gke-pr #$PR_NUMBER $HEAD_SHA" '
+              type == "object" and (.id | type) == "number" and (.id | tostring) == $id
+              and (.repository | type) == "object" and .repository.full_name == $repo
+              and .event == "pull_request_target"
+              and ((.path == ".github/workflows/gke-pr.yml" and .display_title == $title)
+                   or .path == ".github/workflows/gate.yml")
+            ' <<< "$gate_run" > /dev/null; then
+              echo "::warning::the gate result on $HEAD_SHA was not reported by this repository's admitted workflow run — not green; skipping"
               echo "green=false" >> "$GITHUB_OUTPUT"; exit 0
             fi
             if [ "$bad" != "0" ]; then
@@ -785,8 +847,10 @@ jobs:
 
       - name: Install campaign dependencies
         if: steps.ci.outputs.green == 'true'
-        # Install before the auth action creates its GCP credentials.
-        run: npm ci --prefix .workflow/campaign
+        # Install before the auth action creates its GCP credentials. The App
+        # token step above has already run and this job may request an OIDC
+        # token, so the install runs no package lifecycle script.
+        run: npm ci --ignore-scripts --prefix .workflow/campaign
 
       - name: Authenticate to GCP
         if: steps.ci.outputs.green == 'true'
@@ -806,8 +870,16 @@ jobs:
         if: steps.ci.outputs.green == 'true'
         run: |
           set -euo pipefail
+          # The proxy runs with this job's GCP credential. Only the published
+          # v2.14.1 linux amd64 binary may run: the download is compared with
+          # its sha256 before it is made executable.
+          proxy_sha256=e48115261929445f468ae7ae86be199781bafda56837c9f33644892df8d46997
           curl -fsSLo /tmp/cloud-sql-proxy \
             https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.14.1/cloud-sql-proxy.linux.amd64
+          if ! printf '%s  %s\n' "$proxy_sha256" /tmp/cloud-sql-proxy | sha256sum --check --strict --status; then
+            echo "::error::cloud-sql-proxy download does not match its pinned sha256" >&2
+            exit 1
+          fi
           chmod +x /tmp/cloud-sql-proxy
           if ( : </dev/tcp/127.0.0.1/5433 ) 2>/dev/null; then
             echo "cloud-sql-proxy port 5433 is already in use" >&2
