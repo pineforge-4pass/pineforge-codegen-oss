@@ -2788,7 +2788,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                         self._warn(
                             f"request.security does not replay later store dependency '{name}' "
                             f"because a {statement} statement cannot be replayed; the request "
-                            "reads the chart value instead.",
+                            "reads the chart value instead, so the requested value may differ "
+                            "from TradingView's.",
                             blocker.loc,
                         )
                 continue
