@@ -2630,11 +2630,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         still holds what the previous evaluation stored. That shows only
         where the declared value is read, so such a declaration counts as
         replayed when nothing can read it (``unread``): an unconditional
-        ``:=`` overwrites the name first. A request keeps the set it had
-        when a name that would join has a write the replay passes over and
-        something can read, or a statement the replay refuses (a top-level
-        switch or loop): its later stores read the chart's member as
-        before, and nothing is newly refused.
+        ``:=`` overwrites the name first and the name is not a series. A
+        request keeps the set it had when a name that would join has a
+        write the replay passes over and something can read, or a statement
+        the replay refuses (a top-level switch or loop): its later stores
+        read the chart's member as before, a switch or loop emits a
+        compile-time warning naming the statement, and nothing is newly
+        refused.
         """
         if not self._security_calls:
             return
@@ -2682,11 +2684,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
         def unread(decl, store, name) -> bool:
             # Whether no replayed code can read the value ``decl`` gives
-            # ``name``: ``store``, the next statement that writes the name,
-            # is an unconditional ``:=``, and neither its value nor a
+            # ``name``: ``name`` is not a series (a series copy is pushed only
+            # by its declaration, so skipping a tuple declaration leaves prior
+            # slots unadvanced), ``store``, the next statement that writes the
+            # name, is an unconditional ``:=``, and neither its value nor a
             # statement between the two reads the name. The copy then holds
             # the value of ``store`` wherever it is read, as it would had
             # the replay emitted ``decl``.
+            if self._global_binding_infos[name].is_series:
+                return False
             first, last = positions.get(id(decl)), positions.get(id(store))
             if (first is None or last is None or last <= first
                     or not isinstance(store, Assignment) or store.op != ":="
@@ -2702,7 +2708,26 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 resolving |= reads
             return True
 
+        def blocking_control(stmt) -> ASTNode | None:
+            # First switch or loop that stops ``replays`` from emitting ``stmt``.
+            if isinstance(stmt, (SwitchStmt, ForStmt, ForInStmt, WhileStmt)):
+                return stmt
+            if isinstance(stmt, IfStmt):
+                for child in (*stmt.body, *(stmt.else_body or ())):
+                    found = blocking_control(child)
+                    if found is not None:
+                        return found
+            return None
+
+        statement_names = {
+            SwitchStmt: "switch",
+            ForStmt: "for",
+            ForInStmt: "for...in",
+            WhileStmt: "while",
+        }
         complete: dict[str, bool] = {}
+        blockers: dict[str, ASTNode | None] = {}
+        warned: set[tuple[str, int]] = set()
 
         def replays_completely(name) -> bool:
             # Every statement that writes ``name`` is one the replay emits,
@@ -2719,7 +2744,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                             and unread(stmt, stmts[index + 1], name)):
                         continue
                     complete[name] = False
-                    break
+                    blocker = blocking_control(stmt)
+                    if blocker is not None:
+                        blockers[name] = blocker
+                        break
             return complete[name]
 
         for call in self._security_calls:
@@ -2748,7 +2776,21 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                         for read in sorted(reads - names - joined):
                             joined.add(read)
                             pending.append((read, 0))
-            if not joined or not all(replays_completely(name) for name in sorted(joined)):
+            if not joined:
+                continue
+            incomplete = [name for name in sorted(joined) if not replays_completely(name)]
+            if incomplete:
+                for name in incomplete:
+                    blocker = blockers.get(name)
+                    if blocker is not None and (name, id(blocker)) not in warned:
+                        warned.add((name, id(blocker)))
+                        statement = statement_names[type(blocker)]
+                        self._warn(
+                            f"request.security does not replay later store dependency '{name}' "
+                            f"because a {statement} statement cannot be replayed; the request "
+                            "reads the chart value instead.",
+                            blocker.loc,
+                        )
                 continue
             call.mutable_globals = tuple(sorted(names | joined))
             call.depends_on_mutable_globals = bool(call.mutable_globals)
