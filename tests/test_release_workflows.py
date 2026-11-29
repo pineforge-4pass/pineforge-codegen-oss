@@ -801,7 +801,7 @@ def assert_no_npm_workflow_dispatch(text):
     # not depend on how the target is named (file, display name, numeric id,
     # expression or a separately supplied variable).
     for pattern in (
-        r"\bworkflow\s+run\b",
+        r"\bworkflow[ \t]+run\b",
         r"\bcreateWorkflowDispatch\b",
         r"\bactions/workflows/[^\s/]+/dispatches\b",
     ):
