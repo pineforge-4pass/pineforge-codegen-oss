@@ -98,3 +98,43 @@ def test_match_answers_one_text_and_pattern(text, pattern, expected):
         opt="-O0", label="issue 382 str.match row",
     )
     assert output == f"[{expected}]\n", (text, pattern, output)
+
+
+# Issue #447: str.match(s, r"\s") on Unicode separators/spaces and ASCII
+# controls (TradingView on BINANCE:ETHUSDT.P, 60m, 2026-11-29). TradingView's
+# \s matches ASCII space and horizontal tab and returns "" on U+2028 (LINE
+# SEPARATOR), U+2029 (PARAGRAPH SEPARATOR), U+00A0 (NO-BREAK SPACE) and plain
+# letters.
+WHITESPACE_PATTERN = r"\s"
+ISSUE_447_WHITESPACE_ROWS = [
+    pytest.param("a\u2028b", "", False, id="u2028-line-separator"),
+    pytest.param("a\u2029b", "", False, id="u2029-paragraph-separator"),
+    pytest.param("a b", " ", True, id="ascii-space-control"),
+    pytest.param("a\tb", "\t", True, id="ascii-tab-control"),
+    pytest.param("ab", "", False, id="no-whitespace-control"),
+    pytest.param("a\u00a0b", "", False, id="u00a0-no-break-space"),
+]
+
+
+@pytest.mark.parametrize(
+    "text, expected, expected_nonempty", ISSUE_447_WHITESPACE_ROWS
+)
+def test_issue_447_unicode_whitespace_match(text, expected, expected_nonempty):
+    source = (
+        '//@version=6\nstrategy("issue 447 str.match whitespace")\n'
+        f"matched = str.match({pine_string_literal(text)}, "
+        f"{pine_string_literal(WHITESPACE_PATTERN)})\n"
+        'nonempty = matched != ""\n'
+        "plot(str.length(matched))\n"
+    )
+    observe = (
+        'std::cout << "[" << strategy.matched << "] " '
+        '<< (strategy.nonempty ? "true" : "false") << "\\n";'
+    )
+    output = run_emitted_tu(
+        transpile(source),
+        DRIVER.replace("// OBSERVE", observe),
+        opt="-O0", label="issue 447 str.match whitespace",
+    )
+    expected_flag = "true" if expected_nonempty else "false"
+    assert output == f"[{expected}] {expected_flag}\n", (text, output)
