@@ -445,21 +445,20 @@ class StmtVisitor:
             if isinstance(node.expr, FuncCall) and isinstance(node.expr.callee, MemberAccess):
                 c = node.expr.callee
                 if (isinstance(c.object, MemberAccess) and isinstance(c.object.object, Identifier)
-                        and c.object.object.name == "strategy" and c.object.member == "risk"
-                        and (node.expr.args
-                             or (c.member == "allow_entry_in"
-                                 and "value" in node.expr.kwargs))):
+                        and c.object.object.name == "strategy" and c.object.member == "risk"):
                     risk_func = c.member
                     _RISK_MEMBER_MAP = {
                         "max_intraday_filled_orders": (
-                            "set_pine_risk_max_intraday_filled_orders", "int"
+                            "set_pine_risk_max_intraday_filled_orders", "int", "count"
                         ),
-                        "max_drawdown": ("set_pine_risk_max_drawdown", "double"),
-                        "max_intraday_loss": ("set_pine_risk_max_intraday_loss", "double"),
-                        "max_position_size": ("set_pine_risk_max_position_size", "double"),
-                        "max_cons_loss_days": ("set_pine_risk_max_cons_loss_days", "int"),
+                        "max_drawdown": ("set_pine_risk_max_drawdown", "double", "value"),
+                        "max_intraday_loss": ("set_pine_risk_max_intraday_loss", "double", "value"),
+                        "max_position_size": ("set_pine_risk_max_position_size", "double", "contracts"),
+                        "max_cons_loss_days": ("set_pine_risk_max_cons_loss_days", "int", "count"),
                     }
-                    if risk_func == "allow_entry_in":
+                    if risk_func == "allow_entry_in" and (
+                        node.expr.args or "value" in node.expr.kwargs
+                    ):
                         arg = (
                             node.expr.args[0]
                             if node.expr.args
@@ -503,9 +502,17 @@ class StmtVisitor:
                             f"{pad}set_pine_risk_direction({direction});"
                         )
                         return
-                    if risk_func in _RISK_MEMBER_MAP:
-                        setter, cast_type = _RISK_MEMBER_MAP[risk_func]
-                        val = self._visit_expr(node.expr.args[0])
+                    if (
+                        risk_func in _RISK_MEMBER_MAP
+                        and (node.expr.args or _RISK_MEMBER_MAP[risk_func][2] in node.expr.kwargs)
+                    ):
+                        setter, cast_type, first_param = _RISK_MEMBER_MAP[risk_func]
+                        first_arg = (
+                            node.expr.args[0]
+                            if node.expr.args
+                            else node.expr.kwargs[first_param]
+                        )
+                        val = self._visit_expr(first_arg)
                         # The percent flag travels with the matching setter so
                         # every risk update atomically replaces both fields.
                         if risk_func in ("max_drawdown", "max_intraday_loss"):
