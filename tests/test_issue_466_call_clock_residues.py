@@ -83,10 +83,13 @@ plot(out)
 
     rows = _rows(source, highs, f"two stateful reaches: {reach}")
     arms = {(complete, high > 30) for _, complete, close, high, _ in rows if close > 10}
-    required = {(False, False), (True, True)}
+    # TradingView reading: on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # each completed bucket is evaluated once with its final high.
+    required = {(True, True)}
     if reach == "both-blocks":
         required.add((True, False))
-    assert required <= arms, (
+    assert arms == required, (
         f"NOT COMPARED: required (complete, high arm) {required}, observed {arms}"
     )
     for i, complete, close, high, value in rows:
@@ -132,15 +135,16 @@ out = request.security(syminfo.tickerid, "15", first(high), lookahead=barmerge.l
 plot(out)
 """
     rows = _rows(source, lambda i: (20 + 3 * i, 21 + 3 * i, 22 + 3 * i), "dense helper seed")
-    provisional = [high for i, complete, _, high, _ in rows if i == 0 and not complete]
+    # TradingView reading: on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # the first bucket is evaluated once with its final high (22).
     confirmed = [high for i, complete, _, high, _ in rows if i == 0 and complete]
-    assert provisional and confirmed == [22] and provisional[0] != confirmed[0], (
-        f"NOT COMPARED: expected first provisional high below 22 and confirmed high 22; "
-        f"observed {provisional=}, {confirmed=}"
+    assert confirmed == [22], (
+        f"NOT COMPARED: expected confirmed first-bar high [22], observed {confirmed=}"
     )
     for i, complete, _, high, value in rows:
-        expected = high if i == 0 else confirmed[0]
+        expected = confirmed[0]
         assert value == expected, (
             f"bar {i} complete={complete} high={high}: seed {value}, expected {expected}; "
-            f"first provisional high {provisional[0]}, first confirmed high {confirmed[0]}"
+            f"first confirmed high {confirmed[0]}"
         )

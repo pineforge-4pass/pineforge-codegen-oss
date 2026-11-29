@@ -98,10 +98,11 @@ def test_sparse_and_dense_requested_timestamps(helpers, lag, field_lag, depth):
     assert completed_takes == list(_TAKEN), (
         f"NOT COMPARED: completed calls {completed_takes}, expected {_TAKEN}"
     )
-    reversals = {(index[int(t)] in _TAKEN, float(close) > 10)
-                 for t, flag, close, *_ in rows if flag == "0"}
-    assert {(True, False), (False, True)} <= reversals, (
-        f"NOT COMPARED: expected both provisional branch reversals, observed {reversals}"
+    # TradingView reading: on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # each completed bucket is evaluated once with no provisional rows.
+    assert all(flag == "1" for _, flag, *_ in rows), (
+        f"NOT COMPARED: expected one completed evaluation per bucket, observed {rows}"
     )
     for timestamp, complete, close, sparse, dense in rows:
         i = index[int(timestamp)]
