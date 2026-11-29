@@ -2516,6 +2516,9 @@ class SecurityEmitter:
                 "heikinashi": bool(getattr(item, "heikinashi", False)),
                 "depends_on_mutable_globals": bool(getattr(item, "depends_on_mutable_globals", False)),
                 "mutable_globals": list(getattr(item, "mutable_globals", ()) or ()),
+                "later_store_mutable_globals": list(
+                    getattr(item, "later_store_mutable_globals", ()) or ()
+                ),
                 "string_replay_origin": getattr(item, "string_replay_origin", None),
                 "is_lower_tf_array": bool(getattr(item, "is_lower_tf_array", False)),
                 "containing_func": getattr(item, "containing_func", "") or "",
@@ -2538,6 +2541,7 @@ class SecurityEmitter:
             "ta_range": item[7] if len(item) > 7 else None,
             "depends_on_mutable_globals": False,
             "mutable_globals": [],
+            "later_store_mutable_globals": [],
             "is_lower_tf_array": False,
             "containing_func": "",
             "callsite_idx": None,
@@ -3093,6 +3097,8 @@ class SecurityEmitter:
         one too where the analyzer bound nothing: the global is declared
         after the helper (``GLOBAL_ANNOTATION``).
         """
+        if id(node) in getattr(self, "_security_rebind_local_ident_ids", ()):
+            return False
         scopes = getattr(self.ctx, "identifier_binding_scopes", {}) or {}
         scope = scopes.get(id(node))
         return scope == "global" or (
@@ -8945,12 +8951,14 @@ class SecurityEmitter:
         ta_results: dict[int, str],
         indent: int,
         emitted_lines: list[str] | None = None,
+        allow_control_flow_names: set[str] | frozenset[str] | None = None,
     ) -> None:
         plan = plan_security_rebind_stmt(
             node,
             relevant_names,
             self.ctx.identifier_binding_scopes,
             self.ctx.series_decl_nodes,
+            allow_control_flow_names=allow_control_flow_names,
         )
         if not plan.can_replay:
             if isinstance(plan.blocker, SwitchStmt):
@@ -9202,7 +9210,16 @@ class SecurityEmitter:
                 )
                 return
 
-        emit_node(node, {}, indent)
+        saved_local_ident_ids = getattr(
+            self, "_security_rebind_local_ident_ids", frozenset()
+        )
+        self._security_rebind_local_ident_ids = (
+            saved_local_ident_ids | plan.local_ident_ids
+        )
+        try:
+            emit_node(node, {}, indent)
+        finally:
+            self._security_rebind_local_ident_ids = saved_local_ident_ids
 
     def _emit_security_rebinds(
         self,
@@ -9217,9 +9234,19 @@ class SecurityEmitter:
         if not mutable_globals:
             return
         relevant_names = set(mutable_globals)
+        allow_control_flow_names = frozenset(
+            info.get("later_store_mutable_globals") or ()
+        )
         for stmt in self._security_relevant_top_level_stmts(mutable_globals):
             self._emit_security_rebind_stmt(
-                sec_id, stmt, lines, relevant_names, ta_results, indent, emitted_lines
+                sec_id,
+                stmt,
+                lines,
+                relevant_names,
+                ta_results,
+                indent,
+                emitted_lines,
+                allow_control_flow_names=allow_control_flow_names,
             )
 
     def _collect_security_ta_indices(self, expr_node, resolving: set[str] | None = None) -> set[int]:

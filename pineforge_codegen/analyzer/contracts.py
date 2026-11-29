@@ -162,6 +162,7 @@ class SecurityCallInfo:
     heikinashi: bool = False
     depends_on_mutable_globals: bool = False
     mutable_globals: tuple[str, ...] = ()
+    later_store_mutable_globals: tuple[str, ...] = ()
     is_lower_tf_array: bool = False
     # Name of the user function whose body contains this call ("" at global
     # scope). A ``request.security(sym, tf, ...)`` whose ``tf`` is that

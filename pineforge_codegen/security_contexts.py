@@ -1934,6 +1934,7 @@ class SecurityRebindPlan:
     evaluated_exprs: tuple[ASTNode, ...]
     can_replay: bool
     blocker: ASTNode | None
+    local_ident_ids: frozenset[int] = frozenset()
 
 
 def plan_security_rebind_stmt(
@@ -1941,6 +1942,7 @@ def plan_security_rebind_stmt(
     target_names: set[str] | frozenset[str],
     identifier_binding_scopes: dict[int, str | None],
     series_decl_nodes: set[int] | frozenset[int] = frozenset(),
+    allow_control_flow_names: set[str] | frozenset[str] | None = None,
 ) -> SecurityRebindPlan:
     """Compute which statements under ``root`` replay writes to ``target_names``.
 
@@ -1948,165 +1950,201 @@ def plan_security_rebind_stmt(
     ``while`` statements can be replayed together with plain block locals and
     loop ``break``/``continue`` jumps that feed them. ``for...in`` loops,
     tuple declarations, persistent or history-read block locals, and TA calls
-    inside loops (or reading block locals) cannot be replayed.
+    inside loops (or reading block locals) cannot be replayed. When
+    ``allow_control_flow_names`` is provided, only targets in that set may
+    replay top-level ``switch``, ``for`` and ``while`` statements; writes to
+    other targets inside those statements keep their refusal.
     """
+    disallowed_cf_targets: frozenset[str] = (
+        frozenset()
+        if allow_control_flow_names is None
+        else frozenset(target_names) - frozenset(allow_control_flow_names)
+    )
+
     def is_global_ident(node: Identifier, env: dict[str, ASTNode]) -> bool:
+        if node.name in env:
+            return False
         scope = identifier_binding_scopes.get(id(node))
         if scope is not None:
             return scope == "global"
         if (node.annotations or {}).get(GLOBAL_ANNOTATION):
             return True
-        return node.name not in env
+        return True
 
-    def collect_block_reads(stmts, env: dict[str, ASTNode], out: set[int]) -> None:
+    def collect_block_reads(
+        stmts,
+        env: dict[str, ASTNode],
+        out: set[int],
+        local_ids: set[int] | None = None,
+    ) -> None:
         for stmt in stmts or ():
             if isinstance(stmt, VarDecl):
-                collect_local_reads(stmt.value, env, out)
+                collect_local_reads(stmt.value, env, out, local_ids)
                 env.pop(stmt.name, None)
             elif isinstance(stmt, TupleAssign):
-                collect_local_reads(stmt.value, env, out)
+                collect_local_reads(stmt.value, env, out, local_ids)
                 for name in stmt.names:
                     env.pop(name, None)
             elif isinstance(stmt, Assignment):
-                collect_local_reads(stmt.value, env, out)
+                collect_local_reads(stmt.value, env, out, local_ids)
                 if isinstance(stmt.target, Identifier):
                     if not is_global_ident(stmt.target, env) and stmt.target.name in env:
-                        out.add(id(env[stmt.target.name]))
+                        if local_ids is not None:
+                            local_ids.add(id(stmt.target))
+                        decl = env[stmt.target.name]
+                        if isinstance(decl, (VarDecl, TupleAssign)):
+                            out.add(id(decl))
                 else:
-                    collect_local_reads(stmt.target, env, out)
+                    collect_local_reads(stmt.target, env, out, local_ids)
             else:
-                collect_local_reads(stmt, env, out)
+                collect_local_reads(stmt, env, out, local_ids)
 
-    def collect_local_reads(expr, env: dict[str, ASTNode], out: set[int]) -> None:
+    def collect_local_reads(
+        expr,
+        env: dict[str, ASTNode],
+        out: set[int],
+        local_ids: set[int] | None = None,
+    ) -> None:
         if expr is None or not env:
             return
         if isinstance(expr, Identifier):
             if not is_global_ident(expr, env) and expr.name in env:
-                out.add(id(env[expr.name]))
+                if local_ids is not None:
+                    local_ids.add(id(expr))
+                decl = env[expr.name]
+                if isinstance(decl, (VarDecl, TupleAssign)):
+                    out.add(id(decl))
             return
         if isinstance(expr, MemberAccess):
-            collect_local_reads(expr.object, env, out)
+            collect_local_reads(expr.object, env, out, local_ids)
             return
         if isinstance(expr, FuncCall):
             if isinstance(expr.callee, MemberAccess):
-                collect_local_reads(expr.callee.object, env, out)
+                collect_local_reads(expr.callee.object, env, out, local_ids)
             for arg in expr.args:
-                collect_local_reads(arg, env, out)
+                collect_local_reads(arg, env, out, local_ids)
             for value in expr.kwargs.values():
-                collect_local_reads(value, env, out)
+                collect_local_reads(value, env, out, local_ids)
             return
         if isinstance(expr, IfStmt):
-            collect_local_reads(expr.condition, env, out)
-            collect_block_reads(expr.body, dict(env), out)
-            collect_block_reads(expr.else_body, dict(env), out)
+            collect_local_reads(expr.condition, env, out, local_ids)
+            collect_block_reads(expr.body, dict(env), out, local_ids)
+            collect_block_reads(expr.else_body, dict(env), out, local_ids)
             return
         if isinstance(expr, SwitchStmt):
-            collect_local_reads(expr.expr, env, out)
+            collect_local_reads(expr.expr, env, out, local_ids)
             for case_expr, case_body in expr.cases:
-                collect_local_reads(case_expr, env, out)
-                collect_block_reads(case_body, dict(env), out)
-            collect_block_reads(expr.default_body, dict(env), out)
+                collect_local_reads(case_expr, env, out, local_ids)
+                collect_block_reads(case_body, dict(env), out, local_ids)
+            collect_block_reads(expr.default_body, dict(env), out, local_ids)
             return
         if isinstance(expr, ForStmt):
-            collect_local_reads(expr.start, env, out)
+            collect_local_reads(expr.start, env, out, local_ids)
             inner = dict(env)
             if expr.var:
                 inner.pop(expr.var, None)
-            collect_local_reads(expr.end, inner, out)
-            collect_local_reads(expr.step, inner, out)
-            collect_block_reads(expr.body, inner, out)
+            collect_local_reads(expr.end, inner, out, local_ids)
+            collect_local_reads(expr.step, inner, out, local_ids)
+            collect_block_reads(expr.body, inner, out, local_ids)
             return
         if isinstance(expr, ForInStmt):
-            collect_local_reads(expr.iterable, env, out)
+            collect_local_reads(expr.iterable, env, out, local_ids)
             inner = dict(env)
             for name in (expr.vars or ([expr.var] if expr.var else ())):
                 inner.pop(name, None)
-            collect_block_reads(expr.body, inner, out)
+            collect_block_reads(expr.body, inner, out, local_ids)
             return
         if isinstance(expr, WhileStmt):
-            collect_local_reads(expr.condition, env, out)
-            collect_block_reads(expr.body, dict(env), out)
+            collect_local_reads(expr.condition, env, out, local_ids)
+            collect_block_reads(expr.body, dict(env), out, local_ids)
             return
         if isinstance(expr, ASTNode):
             for child in syntax_children(expr):
-                collect_local_reads(child, env, out)
+                collect_local_reads(child, env, out, local_ids)
 
     def has_unemitted_block_write(
-        stmts, env: dict[str, ASTNode], needed_locals: set[int],
+        stmts,
+        env: dict[str, ASTNode],
+        needed_locals: set[int],
+        targets: set[str] | frozenset[str] = target_names,
     ) -> bool:
         for stmt in stmts or ():
             if isinstance(stmt, VarDecl):
-                if has_unemitted_write(stmt.value, env, needed_locals):
+                if has_unemitted_write(stmt.value, env, needed_locals, targets):
                     return True
-                env.pop(stmt.name, None)
+                env[stmt.name] = stmt
             elif isinstance(stmt, TupleAssign):
-                if has_unemitted_write(stmt.value, env, needed_locals):
+                if has_unemitted_write(stmt.value, env, needed_locals, targets):
                     return True
                 for name in stmt.names:
-                    env.pop(name, None)
-            elif has_unemitted_write(stmt, env, needed_locals):
+                    if name != "_":
+                        env[name] = stmt
+            elif has_unemitted_write(stmt, env, needed_locals, targets):
                 return True
         return False
 
     def has_unemitted_write(
-        node, env: dict[str, ASTNode], needed_locals: set[int],
+        node,
+        env: dict[str, ASTNode],
+        needed_locals: set[int],
+        targets: set[str] | frozenset[str] = target_names,
     ) -> bool:
         if node is None:
             return False
         if isinstance(node, VarDecl):
-            if node is root and node.name in target_names:
+            if node is root and node.name in targets:
                 return True
-            return has_unemitted_write(node.value, env, needed_locals)
+            return has_unemitted_write(node.value, env, needed_locals, targets)
         if isinstance(node, TupleAssign):
-            if node is root and any(name in target_names for name in node.names):
+            if node is root and any(name in targets for name in node.names):
                 return True
-            return has_unemitted_write(node.value, env, needed_locals)
+            return has_unemitted_write(node.value, env, needed_locals, targets)
         if isinstance(node, Assignment):
             target = node.target
             while isinstance(target, (MemberAccess, Subscript)):
                 target = target.object
             if isinstance(target, Identifier):
                 if is_global_ident(target, env):
-                    if target.name in target_names:
+                    if target.name in targets:
                         return True
                 elif target.name in env and id(env[target.name]) in needed_locals:
                     return True
-            return (has_unemitted_write(node.target, env, needed_locals)
-                    or has_unemitted_write(node.value, env, needed_locals))
+            return (has_unemitted_write(node.target, env, needed_locals, targets)
+                    or has_unemitted_write(node.value, env, needed_locals, targets))
         if isinstance(node, IfStmt):
-            return (has_unemitted_write(node.condition, env, needed_locals)
-                    or has_unemitted_block_write(node.body, dict(env), needed_locals)
-                    or has_unemitted_block_write(node.else_body, dict(env), needed_locals))
+            return (has_unemitted_write(node.condition, env, needed_locals, targets)
+                    or has_unemitted_block_write(node.body, dict(env), needed_locals, targets)
+                    or has_unemitted_block_write(node.else_body, dict(env), needed_locals, targets))
         if isinstance(node, SwitchStmt):
-            if has_unemitted_write(node.expr, env, needed_locals):
+            if has_unemitted_write(node.expr, env, needed_locals, targets):
                 return True
             for case_expr, case_body in node.cases:
-                if (has_unemitted_write(case_expr, env, needed_locals)
-                        or has_unemitted_block_write(case_body, dict(env), needed_locals)):
+                if (has_unemitted_write(case_expr, env, needed_locals, targets)
+                        or has_unemitted_block_write(case_body, dict(env), needed_locals, targets)):
                     return True
-            return has_unemitted_block_write(node.default_body, dict(env), needed_locals)
+            return has_unemitted_block_write(node.default_body, dict(env), needed_locals, targets)
         if isinstance(node, ForStmt):
-            if has_unemitted_write(node.start, env, needed_locals):
+            if has_unemitted_write(node.start, env, needed_locals, targets):
                 return True
             inner = dict(env)
             if node.var:
-                inner.pop(node.var, None)
-            return (has_unemitted_write(node.end, inner, needed_locals)
-                    or has_unemitted_write(node.step, inner, needed_locals)
-                    or has_unemitted_block_write(node.body, inner, needed_locals))
+                inner[node.var] = node
+            return (has_unemitted_write(node.end, inner, needed_locals, targets)
+                    or has_unemitted_write(node.step, inner, needed_locals, targets)
+                    or has_unemitted_block_write(node.body, inner, needed_locals, targets))
         if isinstance(node, ForInStmt):
-            if has_unemitted_write(node.iterable, env, needed_locals):
+            if has_unemitted_write(node.iterable, env, needed_locals, targets):
                 return True
             inner = dict(env)
             for name in (node.vars or ([node.var] if node.var else ())):
-                inner.pop(name, None)
-            return has_unemitted_block_write(node.body, inner, needed_locals)
+                inner[name] = node
+            return has_unemitted_block_write(node.body, inner, needed_locals, targets)
         if isinstance(node, WhileStmt):
-            return (has_unemitted_write(node.condition, env, needed_locals)
-                    or has_unemitted_block_write(node.body, dict(env), needed_locals))
+            return (has_unemitted_write(node.condition, env, needed_locals, targets)
+                    or has_unemitted_block_write(node.body, dict(env), needed_locals, targets))
         if isinstance(node, ASTNode):
             return any(
-                has_unemitted_write(child, env, needed_locals)
+                has_unemitted_write(child, env, needed_locals, targets)
                 for child in syntax_children(node)
             )
         return False
@@ -2136,6 +2174,7 @@ def plan_security_rebind_stmt(
     while True:
         active_ids: set[int] = set()
         eval_exprs: list[ASTNode] = []
+        local_ident_ids: set[int] = set()
         new_needed_locals: set[int] = set(needed_locals)
         can_replay = True
         blocker: ASTNode | None = None
@@ -2155,7 +2194,7 @@ def plan_security_rebind_stmt(
                 record_unreplayable(ctrl)
                 return
             eval_exprs.append(expr)
-            collect_local_reads(expr, env, new_needed_locals)
+            collect_local_reads(expr, env, new_needed_locals, local_ident_ids)
 
         def visit_block(
             stmts,
@@ -2232,6 +2271,7 @@ def plan_security_rebind_stmt(
                     decl = env.get(stmt.target.name)
                     if decl is not None and id(decl) in needed_locals:
                         active_ids.add(id(stmt))
+                        local_ident_ids.add(id(stmt.target))
                         visit_expr_active(stmt.value, env, in_loop, ctrl)
                         return True, False
                     if has_unemitted_write(stmt.value, env, needed_locals):
@@ -2268,6 +2308,11 @@ def plan_security_rebind_stmt(
                 return False, False
 
             if isinstance(stmt, SwitchStmt):
+                if disallowed_cf_targets and has_unemitted_write(
+                    stmt, env, set(), targets=disallowed_cf_targets,
+                ):
+                    record_unreplayable(stmt)
+                    return False, False
                 sw_w = False
                 sw_j = False
                 for _case_expr, case_body in stmt.cases:
@@ -2302,6 +2347,11 @@ def plan_security_rebind_stmt(
                 return False, False
 
             if isinstance(stmt, ForStmt):
+                if disallowed_cf_targets and has_unemitted_write(
+                    stmt, env, set(), targets=disallowed_cf_targets,
+                ):
+                    record_unreplayable(stmt)
+                    return False, False
                 body_env = dict(env)
                 if stmt.var:
                     body_env[stmt.var] = stmt
@@ -2326,6 +2376,11 @@ def plan_security_rebind_stmt(
                 return False, False
 
             if isinstance(stmt, WhileStmt):
+                if disallowed_cf_targets and has_unemitted_write(
+                    stmt, env, set(), targets=disallowed_cf_targets,
+                ):
+                    record_unreplayable(stmt)
+                    return False, False
                 loop_jump_ids = set()
                 loop_jump_exprs = []
                 body_w, _body_j = visit_block(
@@ -2358,5 +2413,6 @@ def plan_security_rebind_stmt(
                 evaluated_exprs=tuple(eval_exprs),
                 can_replay=can_replay,
                 blocker=blocker,
+                local_ident_ids=frozenset(local_ident_ids),
             )
         needed_locals = new_needed_locals

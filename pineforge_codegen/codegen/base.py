@@ -647,6 +647,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Each request.security evaluator local's C++ type (a string local
         # takes ``na<std::string>()``; the builder's ``/`` reads it).
         self._security_local_cpp_types: dict[str, str] = {}
+        # Identifier nodes inside an active top-level rebind statement that
+        # resolve to block-local bindings rather than top-level globals.
+        self._security_rebind_local_ident_ids: frozenset[int] = frozenset()
         # C++ the security builder hands a synthetic name: a helper-local
         # history index lowered in its helper's scope.
         self._security_raw_cpp: dict[str, str] = {}
@@ -1417,6 +1420,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     not item.get("dead") and item.get("depends_on_mutable_globals", False)),
                 "mutable_globals": (
                     [] if item.get("dead") else list(item.get("mutable_globals", []))),
+                "later_store_mutable_globals": (
+                    [] if item.get("dead") else list(item.get("later_store_mutable_globals", []))),
                 "is_lower_tf_array": bool(item.get("is_lower_tf_array", False)),
                 # Another symbol's feed (``_emit_foreign_security_registration``);
                 # a helper nothing reaches keeps the chart registration.
