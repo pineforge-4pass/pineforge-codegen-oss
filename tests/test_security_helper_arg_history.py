@@ -336,8 +336,11 @@ def test_existing_global_history_is_an_independent_oracle(producer):
 
 def test_same_requested_slot_replaces_provisional_argument_without_extra_history():
     # All feeds have the same five final hourly O/C pairs. H4 first reaches
-    # close 18 on the finer feeds, then finishes at 15. Varying chart size
-    # changes how many evaluations the same requested slot receives.
+    # close 18 on the finer feeds, then finishes at 15.
+    # TradingView reading: on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # each completed hourly bucket is evaluated once and H4's intrahour 18
+    # never enters the requested helper history.
     revised = _CHART_CLOSES[:-1] + ((13.0, 18.0, 15.0, 15.0),)
     feeds = {
         "chart15": (15, revised),
@@ -353,27 +356,19 @@ def test_same_requested_slot_replaces_provisional_argument_without_extra_history
     expected = _difference(_sma(_hourly_closes(), 3))
     h4_counts = []
     for tag, rows in evaluations.items():
+        assert all(row.complete for row in rows), (tag, rows)
         _assert_completed(rows, expected)
         h4 = [row for row in rows if row.timestamp == 4 * _HOUR_MS]
         h4_counts.append(len(h4))
-        if tag != "chart60":
-            provisional = [row for row in h4 if not row.complete and row.close == 18.0]
-            assert provisional, f"{tag} did not exercise a provisional close of 18: {h4}"
-            # Only the current SMA changes: (9+12+18)/3=13. The value two
-            # calls back stays (3+6+9)/3=6, so provisional output is -7.
-            provisional_closes = _hourly_closes()
-            provisional_closes[-1] = 18.0
-            provisional_expected = _difference(_sma(provisional_closes, 3))[-1]
-            _assert_values(
-                [row.value for row in provisional],
-                [provisional_expected] * len(provisional),
-            )
+        assert len(h4) == 1, (tag, h4)
+        _assert_values([h4[0].close], [15.0])
+        _assert_values([h4[0].value], [expected[-1]])
     expected_slots = Counter(hour * _HOUR_MS for hour in range(len(_HOURLY_OPENS)))
     assert all(
         Counter(row.timestamp for row in rows if row.complete) == expected_slots
         for rows in evaluations.values()
     ), evaluations
-    assert h4_counts[0] > h4_counts[1] > h4_counts[2], h4_counts
+    assert h4_counts == [1, 1, 1], h4_counts
 
 
 @pytest.mark.parametrize(

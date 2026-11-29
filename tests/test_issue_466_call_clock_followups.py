@@ -90,9 +90,11 @@ def _rows(source, highs, label):
     assert completed_takes == list(_TAKEN), (
         f"NOT COMPARED: completed calls {completed_takes}, expected {_TAKEN}"
     )
-    reversals = {(i in _TAKEN, close > 10) for i, complete, close, *_ in rows if not complete}
-    assert {(True, False), (False, True)} <= reversals, (
-        f"NOT COMPARED: expected both provisional branch reversals, observed {reversals}"
+    # TradingView reading: on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # each completed bucket is evaluated once with no provisional rows.
+    assert all(complete for _, complete, *_ in rows), (
+        f"NOT COMPARED: expected one completed evaluation per bucket, observed {rows}"
     )
     return rows
 
@@ -172,32 +174,24 @@ plot(out)
 
 
 def test_var_seed_comes_from_the_confirmed_run():
-    # A requested bar's high rises with each child, so the provisional run
-    # that first reaches the call reads a lower high than the completed one.
-    # Until a run is confirmed the initializer runs again; from then on the
-    # ``var`` keeps the confirmed run's high.
+    # A requested bar's high rises with each child (20, 21, 22 on bucket 0).
+    # TradingView reading: on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # the first call sees the completed bucket's high (22) and keeps it.
     rows = _rows(
         _VAR_SEED, lambda i: (20 + 10 * i, 21 + 10 * i, 22 + 10 * i),
         "var seed on a conditional call")
     first = _TAKEN[0]
-    provisional = [high for i, complete, close, high, _ in rows
-                   if i <= first and close > 10 and not complete]
     confirmed = [high for i, complete, close, high, _ in rows
                  if i == first and close > 10 and complete]
-    assert provisional and len(confirmed) == 1 and provisional[0] != confirmed[0], (
-        f"NOT COMPARED: provisional highs {provisional} before the first confirmed "
-        f"run, confirmed highs {confirmed}; the seed needs two different values"
+    assert confirmed == [22.0], (
+        f"NOT COMPARED: expected confirmed first-call high [22.0], observed {confirmed}"
     )
     for i, complete, close, high, value in rows:
-        if close <= 10:
-            expected = -2
-        elif i <= first:
-            expected = high
-        else:
-            expected = confirmed[0]
+        expected = confirmed[0] if close > 10 else -2
         assert value == expected, (
             f"bar {i} complete={complete} high={high}: seed {value}, expected {expected}; "
-            f"first provisional high {provisional[0]}, confirmed high {confirmed[0]}"
+            f"confirmed high {confirmed[0]}"
         )
 
 
@@ -218,15 +212,16 @@ plot(out)
 
 
 def test_a_call_read_in_two_arms_keeps_one_state():
-    # The first child of a requested bar has high 20 and the later ones 40:
-    # a provisional run reads the call through the ``+ 1000`` arm and a
-    # completed run through the other. Both are the same call, so each run
-    # sees the count its completed runs left, plus itself.
+    # The first child of a requested bar has high 20 and the later ones 40, so
+    # each completed bucket has high 40 (> 30).
+    # TradingView reading: on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # each completed bucket evaluates once through the high > 30 arm.
     rows = _rows(_ONE_CALL_TWO_ARMS, lambda i: (20, 40, 40), "one call read in two arms")
     arms = {(complete, high > 30) for _, complete, close, high, _ in rows if close > 10}
-    assert {(False, False), (True, True)} <= arms, (
-        "NOT COMPARED: expected a provisional run through the low-high arm and a "
-        f"completed run through the other; observed (complete, high > 30) {sorted(arms)}"
+    assert arms == {(True, True)}, (
+        "NOT COMPARED: expected completed runs through the high > 30 arm; "
+        f"observed (complete, high > 30) {sorted(arms)}"
     )
     for i, complete, close, high, value in rows:
         count = sum(j < i for j in _TAKEN) + 1

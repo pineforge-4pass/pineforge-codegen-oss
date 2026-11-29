@@ -45,16 +45,20 @@ def _previous_completed_sample(hour):
 
 
 def _evaluations(cpp):
+    # TradingView reading: on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # each completed hourly bucket is evaluated once with no provisional slots.
     _assert_sampled_sites(cpp, 1)
     evaluations = _run_requested(cpp, _feeds())
     for rows in evaluations.values():
-        completed = [row for row in rows if row.complete]
-        assert [row.timestamp for row in completed] == [
+        assert all(row.complete for row in rows), rows
+        assert [row.timestamp for row in rows] == [
             hour * _HOUR_MS for hour in range(len(_CHILDREN))]
-        _assert_values([row.open for row in completed], list(_HOURLY_OPENS))
-        _assert_values([row.close for row in completed], [row[-1] for row in _CHILDREN])
+        _assert_values([row.open for row in rows], list(_HOURLY_OPENS))
+        _assert_values([row.close for row in rows], [row[-1] for row in _CHILDREN])
         assert all(0 <= row.timestamp // _HOUR_MS < len(_CHILDREN) for row in rows)
-    assert len(evaluations["chart15"]) > len(evaluations["chart30"]) > len(evaluations["chart60"])
+    counts = [len(evaluations[tag]) for tag in ("chart15", "chart30", "chart60")]
+    assert counts == [len(_CHILDREN)] * 3, counts
     return evaluations
 
 

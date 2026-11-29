@@ -111,25 +111,21 @@ def _feeds():
 
 
 def _assert_varied_rows(evaluations, operation: str) -> None:
+    # TradingView reading: on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # each completed hourly bucket is evaluated once with no provisional slots.
     closes = [children[-1] for children in _VARIED_CHILDREN]
     for rows in evaluations.values():
-        completed = [row for row in rows if row.complete]
-        assert [row.timestamp for row in completed] == [
+        assert all(row.complete for row in rows), rows
+        assert [row.timestamp for row in rows] == [
             i * _HOUR_MS for i in range(len(closes))
         ], rows
-        _assert_values([row.open for row in completed], list(_HOURLY_OPENS))
-        _assert_values([row.close for row in completed], closes)
-        _assert_values([row.value for row in completed], _expected(closes, operation))
-        for row in rows:
-            # Only this requested slot's current close may be provisional.
-            hour = row.timestamp // _HOUR_MS
-            assert 0 <= hour < len(closes), row
-            prefix = closes[:hour] + [row.close]
-            _assert_values([row.value], [_expected(prefix, operation)[-1]])
+        _assert_values([row.open for row in rows], list(_HOURLY_OPENS))
+        _assert_values([row.close for row in rows], closes)
+        _assert_values([row.value for row in rows], _expected(closes, operation))
 
-    # Confirm that the finer chart actually exercised repeated evaluations.
     counts = [len(evaluations[tag]) for tag in ("chart15", "chart30", "chart60")]
-    assert counts[0] > counts[1] > counts[2], counts
+    assert counts == [len(closes)] * 3, counts
 
 
 @pytest.mark.parametrize("payload,value_expression", [
