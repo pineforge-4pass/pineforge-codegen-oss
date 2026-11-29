@@ -1358,6 +1358,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # bind and needs no requested-context TA buffers or constructors.
             expr_node = None if item.get("dead") else item["expr_node"]
             self._security_arg_history_sec = sec_id
+            self._active_security_pre_call_globals = frozenset(
+                () if item.get("dead") else (item.get("pre_call_globals") or ())
+            )
             inline_helper_ta_indices: set[tuple] = set()
             ta_binding_stacks = self._collect_security_ta_binding_stacks(
                 expr_node,
@@ -1422,6 +1425,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     [] if item.get("dead") else list(item.get("mutable_globals", []))),
                 "later_store_mutable_globals": (
                     [] if item.get("dead") else list(item.get("later_store_mutable_globals", []))),
+                "pre_call_globals": (
+                    [] if item.get("dead") else list(item.get("pre_call_globals", []))),
                 "is_lower_tf_array": bool(item.get("is_lower_tf_array", False)),
                 # Another symbol's feed (``_emit_foreign_security_registration``);
                 # a helper nothing reaches keeps the chart registration.
@@ -1433,6 +1438,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "chart_publication": chart_publication,
             })
         self._security_arg_history_sec = None
+        self._active_security_pre_call_globals = frozenset()
         self._security_selection_local_members = self._security_selection_local_member_names()
         self._global_member_vars.difference_update(self._security_selection_local_members)
         from .array_field_width import prepare_array_widths
@@ -5922,10 +5928,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # Keep the result's declared shape for the emitted helper method,
             # but an unreachable evaluator has no payload state to allocate.
             state_item = (item if not item.get("dead") else
-                          {**item, "expr_node": None, "mutable_globals": []})
+                          {**item, "expr_node": None, "mutable_globals": [], "pre_call_globals": []})
             state_expr = state_item["expr_node"]
             self._security_arg_inventory[sec_id] = self._security_argument_inventory(state_item)
             self._security_arg_history_sec = sec_id
+            self._active_security_pre_call_globals = frozenset(
+                state_item.get("pre_call_globals") or ()
+            )
             self._security_arg_history_discovering = True
             self._validate_security_persistent_var_control_flow(state_expr)
             returns_tuple = item.get("returns_tuple", False)
@@ -5977,11 +5986,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if state_expr is not None:
                     for el in expr_node.elements:
                         hist_fields |= self._collect_security_ohlc_hist_fields(el)
+                pre_call = set(state_item.get("pre_call_globals", ()) or ())
                 for name in state_item.get("mutable_globals", []) or []:
-                    info = self._global_mutable_infos.get(name)
-                    if info is not None:
-                        for stmt in getattr(info, "source_stmts", []) or []:
-                            hist_fields |= self._collect_security_ohlc_hist_fields(stmt)
+                    for stmt in self._security_mutable_source_stmts(name, pre_call):
+                        hist_fields |= self._collect_security_ohlc_hist_fields(stmt)
                 self._security_ohlc_hist_fields_by_sec[sec_id] = hist_fields
                 for i, el in enumerate(expr_node.elements):
                     ctype = self._infer_cpp_type_for_security_elem(el)
@@ -6054,6 +6062,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 lines.append(f"    bool _pf_sec_missing_{sec_id} = true;")
 
         self._security_arg_history_sec = None
+        self._active_security_pre_call_globals = frozenset()
         self._security_arg_history_discovering = False
         # A recorded request's missing-data flag, set where it is evaluated.
         for n in range(len(self._recorded_sites())):

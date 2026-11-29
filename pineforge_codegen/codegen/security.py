@@ -2519,6 +2519,7 @@ class SecurityEmitter:
                 "later_store_mutable_globals": list(
                     getattr(item, "later_store_mutable_globals", ()) or ()
                 ),
+                "pre_call_globals": list(getattr(item, "pre_call_globals", ()) or ()),
                 "string_replay_origin": getattr(item, "string_replay_origin", None),
                 "is_lower_tf_array": bool(getattr(item, "is_lower_tf_array", False)),
                 "containing_func": getattr(item, "containing_func", "") or "",
@@ -2542,6 +2543,7 @@ class SecurityEmitter:
             "depends_on_mutable_globals": False,
             "mutable_globals": [],
             "later_store_mutable_globals": [],
+            "pre_call_globals": [],
             "is_lower_tf_array": False,
             "containing_func": "",
             "callsite_idx": None,
@@ -2710,15 +2712,31 @@ class SecurityEmitter:
             return "na<std::string>()"
         return value_cpp
 
-    def _security_relevant_top_level_stmts(self, mutable_globals: list[str]) -> list[ASTNode]:
+    def _security_mutable_source_stmts(
+        self, name: str, pre_call_globals=None,
+    ) -> list[ASTNode]:
+        info = self._global_mutable_infos.get(name)
+        if info is None:
+            return []
+        if pre_call_globals is None:
+            pre_call_globals = getattr(self, "_active_security_pre_call_globals", frozenset())
+        if name in pre_call_globals:
+            decl = getattr(info, "decl_node", None)
+            if decl is not None:
+                return [decl]
+            stmts = getattr(info, "source_stmts", []) or []
+            return list(stmts[:1])
+        return list(getattr(info, "source_stmts", []) or [])
+
+    def _security_relevant_top_level_stmts(
+        self, mutable_globals: list[str], pre_call_globals=(),
+    ) -> list[ASTNode]:
         if not mutable_globals:
             return []
+        pre_call = set(pre_call_globals or ())
         source_ids: set[int] = set()
         for name in mutable_globals:
-            info = self._global_mutable_infos.get(name)
-            if info is None:
-                continue
-            for stmt in getattr(info, "source_stmts", []) or []:
+            for stmt in self._security_mutable_source_stmts(name, pre_call):
                 source_ids.add(id(stmt))
         return [stmt for stmt in self.ctx.ast.body if id(stmt) in source_ids]
 
@@ -3797,9 +3815,8 @@ class SecurityEmitter:
             if binding is not None and isinstance(binding[0], ASTNode):
                 yield from self._security_argument_producers(binding[0], binding[1], seen)
             elif self._security_identifier_is_global_binding(node):
-                info = self._global_mutable_infos.get(node.name)
-                if info is not None:
-                    for stmt in info.source_stmts or []:
+                if node.name in self._global_mutable_infos:
+                    for stmt in self._security_mutable_source_stmts(node.name):
                         yield from self._security_argument_producers(stmt, (), seen)
                 else:
                     value = (getattr(self.ctx, "global_expr_map", {}) or {}).get(node.name)
@@ -4535,7 +4552,7 @@ class SecurityEmitter:
                 mutable_info = self._global_mutable_infos.get(n.name)
                 if mutable_info is not None and n.name not in resolving:
                     resolving.add(n.name)
-                    for stmt in getattr(mutable_info, "source_stmts", []) or []:
+                    for stmt in self._security_mutable_source_stmts(n.name):
                         walk(stmt, bindings)
                     resolving.remove(n.name)
                     return
@@ -4738,11 +4755,9 @@ class SecurityEmitter:
         """Collect HTF OHLC history needed by a security expression and any
         mutable-global rebinds replayed inside that security evaluator."""
         fields = self._collect_security_ohlc_hist_fields(item.get("expr_node"))
+        pre_call = set(item.get("pre_call_globals", ()) or ())
         for name in item.get("mutable_globals", []) or []:
-            info = self._global_mutable_infos.get(name)
-            if info is None:
-                continue
-            for stmt in getattr(info, "source_stmts", []) or []:
+            for stmt in self._security_mutable_source_stmts(name, pre_call):
                 fields |= self._collect_security_ohlc_hist_fields(stmt)
         return fields
 
@@ -5088,7 +5103,7 @@ class SecurityEmitter:
                 mutable_info = self._global_mutable_infos.get(n.name)
                 if mutable_info is not None and n.name not in resolving:
                     resolving.add(n.name)
-                    for stmt in getattr(mutable_info, "source_stmts", []) or []:
+                    for stmt in self._security_mutable_source_stmts(n.name):
                         walk(stmt, bindings)
                     resolving.remove(n.name)
                     return
@@ -5679,7 +5694,8 @@ class SecurityEmitter:
     ) -> None:
         info = self._security_eval_info[sec_id]
         mutable_names = info.get("mutable_globals") or ()
-        if self._security_reads_bar_index(expr_node, mutable_names):
+        pre_call_names = info.get("pre_call_globals") or ()
+        if self._security_reads_bar_index(expr_node, mutable_names, pre_call_names):
             # The requested bar's ``bar_index``: one count per requested bar,
             # advanced where the evaluator opens its slot.
             self._security_bar_index_secs.add(sec_id)
@@ -8538,7 +8554,7 @@ class SecurityEmitter:
             mutable_info = self._global_mutable_infos.get(expr_node.name)
             if mutable_info is not None and expr_node.name not in resolving:
                 resolving.add(expr_node.name)
-                for stmt in getattr(mutable_info, "source_stmts", []) or []:
+                for stmt in self._security_mutable_source_stmts(expr_node.name):
                     self._collect_security_ta_binding_stacks(
                         stmt,
                         resolving,
@@ -8890,9 +8906,10 @@ class SecurityEmitter:
         indent: int,
         emitted_lines: list[str] | None = None,
         helper_binding_stack: tuple[dict[str, str], ...] = (),
+        pre_call_globals: set[str] | frozenset[str] = frozenset(),
     ) -> None:
         target_name = self._get_target_name(node.target)
-        if target_name not in relevant_names:
+        if target_name not in relevant_names or target_name in pre_call_globals:
             return
         info = self._global_mutable_infos.get(target_name)
         if info is None:
@@ -8952,10 +8969,21 @@ class SecurityEmitter:
         indent: int,
         emitted_lines: list[str] | None = None,
         allow_control_flow_names: set[str] | frozenset[str] | None = None,
+        pre_call_globals: set[str] | frozenset[str] = frozenset(),
     ) -> None:
+        # A pre-call global (#530) only replays its top-level declaration,
+        # never post-call assignments inside shared control-flow statements.
+        if pre_call_globals:
+            decl_targets = {
+                name for name in pre_call_globals
+                if getattr(self._global_mutable_infos.get(name), "decl_node", None) is node
+            }
+            plan_targets = (relevant_names - pre_call_globals) | decl_targets
+        else:
+            plan_targets = relevant_names
         plan = plan_security_rebind_stmt(
             node,
-            relevant_names,
+            plan_targets,
             self.ctx.identifier_binding_scopes,
             self.ctx.series_decl_nodes,
             allow_control_flow_names=allow_control_flow_names,
@@ -9056,6 +9084,7 @@ class SecurityEmitter:
                         cur_indent,
                         lines,
                         helper_binding_stack=binding_stack,
+                        pre_call_globals=pre_call_globals,
                     )
                     return
                 target_name = self._get_target_name(stmt.target)
@@ -9237,7 +9266,8 @@ class SecurityEmitter:
         allow_control_flow_names = frozenset(
             info.get("later_store_mutable_globals") or ()
         )
-        for stmt in self._security_relevant_top_level_stmts(mutable_globals):
+        pre_call_globals = frozenset(info.get("pre_call_globals") or ())
+        for stmt in self._security_relevant_top_level_stmts(mutable_globals, pre_call_globals):
             self._emit_security_rebind_stmt(
                 sec_id,
                 stmt,
@@ -9247,6 +9277,7 @@ class SecurityEmitter:
                 indent,
                 emitted_lines,
                 allow_control_flow_names=allow_control_flow_names,
+                pre_call_globals=pre_call_globals,
             )
 
     def _collect_security_ta_indices(self, expr_node, resolving: set[str] | None = None) -> set[int]:
@@ -9265,7 +9296,7 @@ class SecurityEmitter:
             mutable_info = self._global_mutable_infos.get(expr_node.name)
             if mutable_info is not None and expr_node.name not in resolving:
                 resolving.add(expr_node.name)
-                for stmt in getattr(mutable_info, "source_stmts", []) or []:
+                for stmt in self._security_mutable_source_stmts(expr_node.name):
                     out |= self._collect_security_ta_indices(stmt, resolving)
                 resolving.remove(expr_node.name)
                 return out
@@ -9738,9 +9769,8 @@ class SecurityEmitter:
                         stack.append((bound, getattr(frame, "caller_stack", frames)))
                 if node.name in global_expr_map:
                     stack.append((global_expr_map[node.name], ()))
-                info = self._global_mutable_infos.get(node.name)
-                if info is not None:
-                    stack.extend((stmt, ()) for stmt in getattr(info, "source_stmts", []) or [])
+                if node.name in self._global_mutable_infos:
+                    stack.extend((stmt, ()) for stmt in self._security_mutable_source_stmts(node.name))
             elif isinstance(node, FuncCall):
                 key = self._security_user_call_key(node)
                 info = self._func_info_map.get(key) if key is not None else None
@@ -9913,10 +9943,14 @@ class SecurityEmitter:
         outer_sample_lines = getattr(self, "_security_sample_lines", None)
         outer_scope_opener = getattr(self, "_security_scope_opener", None)
         outer_sampling_globals = getattr(self, "_security_sampling_bound_globals", None)
+        outer_pre_call_globals = getattr(self, "_active_security_pre_call_globals", frozenset())
         self._security_sample_lines = lines
         self._security_scope_opener = None
         self._security_sampling_bound_globals = set()
         self._security_arg_history_sec = item["sec_id"]
+        self._active_security_pre_call_globals = frozenset(
+            self._security_eval_info[item["sec_id"]].get("pre_call_globals") or ()
+        )
         self._security_arg_call_values = {}
         inventory = self._security_arg_inventory.get(item["sec_id"], {})
         self._security_arg_globals = {
@@ -9929,6 +9963,7 @@ class SecurityEmitter:
             self._emit_security_evaluator_body(item, lines)
         finally:
             self._security_arg_history_sec = outer_arg_sec
+            self._active_security_pre_call_globals = outer_pre_call_globals
             self._security_arg_call_values = outer_arg_values
             self._security_arg_globals = outer_arg_globals
             self._security_arg_global_values = outer_arg_global_values
@@ -13139,14 +13174,16 @@ class SecurityEmitter:
         return (isinstance(node, Identifier) and node.name == "bar_index"
                 and "bar_index" not in getattr(self, "_safe_name_bound", ()))
 
-    def _security_reads_bar_index(self, expr_node, mutable_names=()) -> bool:
+    def _security_reads_bar_index(
+        self, expr_node, mutable_names=(), pre_call_names=(),
+    ) -> bool:
         """Whether a payload reads ``bar_index``: in itself, the globals it
         reads, replayed state or the user functions it calls. Follow only
         this request's mutable inventory, so retaining a copy does not
         discover updates outside its original source boundary."""
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
-        mutable_infos = getattr(self, "_global_mutable_infos", None) or {}
         mutable_names = set(mutable_names or ())
+        pre_call_names = set(pre_call_names or ())
         func_names = getattr(self, "_func_names", None) or ()
         func_infos = getattr(self, "_func_info_map", None) or {}
         budget = getattr(self, "_budget", None)
@@ -13168,8 +13205,9 @@ class SecurityEmitter:
                 if key not in seen:
                     seen.add(key)
                     if node.name in mutable_names:
-                        info = mutable_infos.get(node.name)
-                        pending.extend(getattr(info, "source_stmts", None) or ())
+                        pending.extend(
+                            self._security_mutable_source_stmts(node.name, pre_call_names)
+                        )
                     elif node.name in global_expr_map:
                         pending.append(global_expr_map[node.name])
             if (isinstance(node, FuncCall) and isinstance(node.callee, Identifier)

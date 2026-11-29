@@ -807,6 +807,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         }
         self._retain_security_value_copies(mutable_global_infos)
         self._complete_security_replays()
+        self._replay_pre_call_mutable_globals(mutable_global_infos)
         # A requested string global needs a string Series in the ordinary
         # emitted helper too. Keep the old chart-only price binding when no
         # request reads the declaration's history.
@@ -2739,9 +2740,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
            string history read (through user functions, typed user methods
            and tuple declarations), then every statement of each joining
            name. A name joins only when every statement writing it replays
-           completely (or is an unread non-series tuple declaration);
-           otherwise the request keeps its prior boundary and any blocking
-           control statement emits PF-W2010.
+           completely (or is an unread tuple declaration whose history this
+           request never reads); otherwise the request keeps its prior
+           boundary and each affected request emits a compile-time warning
+           (PF-W2010 or PF-W2012) for any blocking control construct.
 
         Every boundary change records ``string_replay_origin`` so a codegen
         refusal can retry that request with its call-time boundary.
@@ -2785,10 +2787,42 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
         inputs: dict[str, list[ASTNode]] = {}
         indexed_writes: set[int] = set()
-        blockers: dict[str, ASTNode] = {}
+        blockers: dict[str, list[ASTNode]] = {}
+
+        def blocking_value_control(stmt: ASTNode, name: str) -> ASTNode | None:
+            # First nested switch, if, or loop used as a value inside ``stmt``
+            # whose subtree writes ``name`` (where statement replay skips it
+            # without a top-level control blocker).
+            decl = self._direct_program_vars.get(name) or tuples.get(name)
+            sites = writes.get((id(decl), name), set()) if decl is not None else set()
+            if not sites:
+                return None
+
+            def has_write(root: ASTNode) -> bool:
+                return any(id(inner) in sites for inner, _d in iter_ast_nodes(root))
+
+            if isinstance(stmt, IfStmt):
+                for child in (*stmt.body, *(stmt.else_body or ())):
+                    found = blocking_value_control(child, name)
+                    if found is not None:
+                        return found
+                if stmt.condition is not None:
+                    for node, _d in iter_ast_nodes(stmt.condition):
+                        if isinstance(node, (SwitchStmt, IfStmt, ForStmt, ForInStmt, WhileStmt)):
+                            if has_write(node):
+                                return node
+                return None
+            for node, _d in iter_ast_nodes(stmt):
+                if node is stmt:
+                    continue
+                if isinstance(node, (SwitchStmt, IfStmt, ForStmt, ForInStmt, WhileStmt)):
+                    if has_write(node):
+                        return node
+            return None
 
         for name, info in self._global_binding_infos.items():
             target = frozenset((name,))
+            seen_blockers: set[int] = set()
             for stmt in info.source_stmts:
                 if self._budget is not None:
                     self._budget.check(getattr(stmt, "loc", None), Phase.ANALYZER)
@@ -2796,18 +2830,141 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 if plan.can_replay:
                     inputs.setdefault(name, []).extend(plan.evaluated_exprs)
                     indexed_writes.update(plan.active_stmt_ids)
-                elif plan.blocker is not None and name not in blockers:
-                    blockers[name] = plan.blocker
+                else:
+                    blocker = plan.blocker
+                    if blocker is None:
+                        blocker = blocking_value_control(stmt, name)
+                    if blocker is not None and id(blocker) not in seen_blockers:
+                        seen_blockers.add(id(blocker))
+                        blockers.setdefault(name, []).append(blocker)
+
+        def is_global_id(node: ASTNode) -> bool:
+            if not isinstance(node, Identifier):
+                return False
+            scope = self._identifier_binding_scopes.get(id(node))
+            if scope == "global":
+                return True
+            return scope is None and bool((node.annotations or {}).get(GLOBAL_ANNOTATION))
+
+        param_history_cache: dict[int, set[str]] = {}
+
+        def param_history_reads(fn: ASTNode) -> set[str]:
+            cached = param_history_cache.get(id(fn))
+            if cached is not None:
+                return cached
+            found: set[str] = set()
+            if fn.params:
+                params = set(fn.params)
+                for stmt in fn.body:
+                    for node, _depth in iter_ast_nodes(stmt):
+                        if (isinstance(node, Subscript)
+                                and isinstance(node.object, Identifier)
+                                and node.object.name in params
+                                and not is_global_id(node.object)
+                                and literal_offset(node) != 0):
+                            found.add(node.object.name)
+            param_history_cache[id(fn)] = found
+            return found
+
+        def request_history_reads(call, replayed: set[str], candidates: set[str]) -> set[str]:
+            # Subset of ``candidates`` read with a non-zero (or dynamic)
+            # history offset inside ``call``'s payload or the statements
+            # replayed for ``replayed``: a skipped tuple declaration never
+            # advances a series copy past slot 0, so chart-only history reads
+            # stay harmless while replayed history reads must not join.
+            if not candidates:
+                return set()
+            found: set[str] = set()
+            visited_nodes: set[int] = set()
+            visited_globals: set[str] = set()
+            visited_funcs: set[int] = set()
+            pending: list[ASTNode] = []
+            if call.expression is not None:
+                pending.append(call.expression)
+            for target in sorted(replayed):
+                info = self._global_binding_infos.get(target)
+                if info is None:
+                    continue
+                target_set = frozenset((target,))
+                for stmt in info.source_stmts:
+                    plan = plan_for(stmt, target_set)
+                    if plan.can_replay:
+                        pending.extend(plan.evaluated_exprs)
+
+            def collect_arg_candidates(expr: ASTNode) -> None:
+                arg_pending: list[ASTNode] = [expr]
+                arg_seen: set[int] = set()
+                arg_globals: set[str] = set()
+                while arg_pending:
+                    cur = arg_pending.pop()
+                    if not isinstance(cur, ASTNode) or id(cur) in arg_seen:
+                        continue
+                    arg_seen.add(id(cur))
+                    if self._budget is not None:
+                        self._budget.check(getattr(cur, "loc", None), Phase.ANALYZER)
+                    if is_global_id(cur):
+                        if cur.name in candidates:
+                            found.add(cur.name)
+                        elif cur.name not in arg_globals and cur.name in self._global_expr_map:
+                            arg_globals.add(cur.name)
+                            arg_pending.append(self._global_expr_map[cur.name])
+                    arg_pending.extend(syntax_children(cur))
+
+            while pending:
+                node = pending.pop()
+                if not isinstance(node, ASTNode) or id(node) in visited_nodes:
+                    continue
+                visited_nodes.add(id(node))
+                if self._budget is not None:
+                    self._budget.check(getattr(node, "loc", None), Phase.ANALYZER)
+                if (isinstance(node, Subscript)
+                        and is_global_id(node.object)
+                        and node.object.name in candidates
+                        and literal_offset(node) != 0):
+                    found.add(node.object.name)
+                    if len(found) == len(candidates):
+                        return found
+                if is_global_id(node) and node.name not in visited_globals:
+                    if node.name in self._global_expr_map:
+                        visited_globals.add(node.name)
+                        pending.append(self._global_expr_map[node.name])
+                if isinstance(node, FuncCall):
+                    if self._is_input_func_call(node):
+                        defval = node.args[0] if node.args else node.kwargs.get("defval")
+                        if defval is not None:
+                            pending.append(defval)
+                        continue
+                    for fn in called(node):
+                        hist_params = param_history_reads(fn)
+                        if hist_params:
+                            if isinstance(fn, MethodDef) and isinstance(node.callee, MemberAccess):
+                                if fn.params and fn.params[0] in hist_params:
+                                    collect_arg_candidates(node.callee.object)
+                                for idx, arg in enumerate(node.args):
+                                    if idx + 1 < len(fn.params) and fn.params[idx + 1] in hist_params:
+                                        collect_arg_candidates(arg)
+                            else:
+                                for idx, arg in enumerate(node.args):
+                                    if idx < len(fn.params) and fn.params[idx] in hist_params:
+                                        collect_arg_candidates(arg)
+                            for kw_name, kw_val in node.kwargs.items():
+                                if kw_name in hist_params:
+                                    collect_arg_candidates(kw_val)
+                        if id(fn) not in visited_funcs:
+                            visited_funcs.add(id(fn))
+                            pending.extend(fn.body)
+                payload = _request_payload(node) if _request_name(node) else None
+                pending.extend(child for child in syntax_children(node) if child is not payload)
+            return found
 
         def unread_tuple(name: str) -> bool:
-            # A tuple declaration is not replayed. Its name still counts as
-            # completely replayed when it is not a series (a series copy is
-            # pushed only by its declaration, so skipping a tuple declaration
-            # leaves prior slots unadvanced), every store of it is indexed,
-            # and the first statement after its declaration to read or store
-            # it is an unconditional ``:=`` whose value does not read it.
+            # A tuple declaration is not replayed. Paired with the per-request
+            # history check, its name still counts as completely replayed when
+            # every store of it is indexed and the first statement after its
+            # declaration to read or store it is an unconditional ``:=`` whose
+            # value does not read it.
             info = self._global_binding_infos.get(name)
-            if info is None or info.is_series:
+            if info is None:
                 return False
             declaration = tuples[name]
             binding = (id(declaration), name)
@@ -2876,22 +3033,37 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 for stmt in sources.values()
             )
 
-        def replays_completely(names, replay: set[str]) -> bool:
-            return names.isdisjoint(incomplete) and replayable(names, replay)
+        def replays_completely(
+            names, replay: set[str], history_read: set[str] = frozenset(),
+        ) -> bool:
+            if not names.isdisjoint(incomplete):
+                return False
+            for name in names:
+                if name in unread_tuples and name in history_read:
+                    return False
+            return replayable(names, replay)
 
-        def blocker_for(name: str, replay: set[str]):
-            blocker = blockers.get(name)
-            if blocker is not None:
-                return blocker
+        def blockers_for(name: str, replay: set[str]) -> list[ASTNode]:
+            found: list[ASTNode] = []
+            seen_ids: set[int] = set()
+            for blocker in blockers.get(name, ()):
+                if id(blocker) not in seen_ids:
+                    seen_ids.add(id(blocker))
+                    found.append(blocker)
             info = self._global_binding_infos.get(name)
             if info is None:
-                return None
+                return found
             targets = frozenset(replay)
             for stmt in info.source_stmts:
                 plan = plan_for(stmt, targets)
-                if not plan.can_replay and plan.blocker is not None:
-                    return plan.blocker
-            return None
+                if not plan.can_replay:
+                    blocker = plan.blocker
+                    if blocker is None:
+                        blocker = blocking_value_control(stmt, name)
+                    if blocker is not None and id(blocker) not in seen_ids:
+                        seen_ids.add(id(blocker))
+                        found.append(blocker)
+            return found
 
         def replays_in_values(names, replay: set[str]) -> bool:
             # Every store of each name is indexed or sits inside a value or
@@ -3027,7 +3199,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             all_feeding = set().union(*feeding.values())
             all_missing = set().union(*feeding_missing.values())
             replay = current | all_feeding
-            if not all_missing and replays_completely(all_feeding, replay):
+            series_unread = {
+                name for name in all_feeding
+                if name in unread_tuples
+                and self._global_binding_infos[name].is_series
+            }
+            history_read = request_history_reads(call, replay, series_unread)
+            if not all_missing and replays_completely(all_feeding, replay, history_read):
                 if (replay != current
                         or all_histories.keys() - self._requested_string_history_globals.keys()):
                     call.string_replay_origin = call.sec_id
@@ -3037,7 +3215,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 continue
             unreplayed = {
                 name for name in current.intersection(reads)
-                if feeding_missing[name] or not feeding[name].isdisjoint(incomplete)
+                if feeding_missing[name]
+                or not feeding[name].isdisjoint(incomplete)
+                or any(n in unread_tuples and n in history_read for n in feeding[name])
             }
             kept = current - unreplayed
             if not unreplayed or not replayable(current, current, allow_skipped=True):
@@ -3063,7 +3243,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             ForInStmt: "for...in",
             WhileStmt: "while",
         }
-        warned: set[tuple[str, int]] = set()
 
         for call in self._security_calls:
             if call.dead or call.sec_id in self._excluded_string_replays:
@@ -3083,20 +3262,40 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 continue
             replay = names | joined
             checked = joined | new_histories
-            if missing or not replays_completely(checked, replay):
+            series_unread = {
+                name for name in checked
+                if name in unread_tuples
+                and self._global_binding_infos[name].is_series
+            }
+            history_read = request_history_reads(call, replay, series_unread)
+            if missing or not replays_completely(checked, replay, history_read):
+                warned: set[tuple[str, int]] = set()
                 for name in sorted(joined):
-                    if name in incomplete or not replayable({name}, replay):
-                        blocker = blocker_for(name, replay)
-                        if blocker is not None and (name, id(blocker)) not in warned:
-                            warned.add((name, id(blocker)))
-                            statement = statement_names[type(blocker)]
-                            self._warn(
-                                f"request.security does not replay later store dependency '{name}' "
-                                f"because a {statement} statement cannot be replayed; the request "
-                                "reads the chart value instead, so the requested value may differ "
-                                "from TradingView's.",
-                                blocker.loc,
-                            )
+                    if (name in incomplete
+                            or (name in unread_tuples and name in history_read)
+                            or not replayable({name}, replay)):
+                        for blocker in blockers_for(name, replay):
+                            key = (name, id(blocker))
+                            if key in warned:
+                                continue
+                            warned.add(key)
+                            if isinstance(blocker, IfStmt):
+                                self._warn(
+                                    f"request.security does not replay later store dependency '{name}' "
+                                    "because a write inside an if expression cannot be replayed; the "
+                                    "request reads the chart value instead, so the requested value may "
+                                    "differ from TradingView's.",
+                                    blocker.loc,
+                                )
+                            else:
+                                statement = statement_names[type(blocker)]
+                                self._warn(
+                                    f"request.security does not replay later store dependency '{name}' "
+                                    f"because a {statement} statement cannot be replayed; the request "
+                                    "reads the chart value instead, so the requested value may differ "
+                                    "from TradingView's.",
+                                    blocker.loc,
+                                )
                 continue
             call.string_replay_origin = call.sec_id
             self._requested_string_history_globals.update(histories)
@@ -3239,13 +3438,176 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             # into the request merely because another operand copies state.
             original = set(getattr(call, "mutable_globals", ()) or ())
             additions = set()
+            omitted_sources: set[str] = set()
             for name in names & required:
                 # Newly retained aliases need their own replay. A pre-existing
                 # mutable source participates only if this call already read
                 # it as mutable; its first later write is not retroactive.
-                additions.update(sources[name] & (original | required))
+                kept = sources[name] & (original | required)
+                additions.update(kept)
+                for source in sources[name] - kept:
+                    if not self._is_pre_call_declaration_global(
+                        call, source, mutable_infos, positions,
+                    ):
+                        omitted_sources.add(source)
+            for source in sorted(omitted_sources):
+                self._warn(
+                    f"request.security does not replay '{source}' because it is "
+                    "first reassigned after the request; the copied value reads "
+                    "the chart value instead, so the requested value may differ "
+                    "from TradingView's.",
+                    call.loc,
+                )
             call.mutable_globals = tuple(sorted(original | additions))
             call.depends_on_mutable_globals = bool(call.mutable_globals)
+
+    def _is_pre_call_declaration_global(
+        self,
+        call: SecurityCallInfo,
+        name: str,
+        mutable_infos: dict[str, MutableGlobalInfo],
+        positions: dict[int, int],
+    ) -> bool:
+        """Whether ``name`` is a non-var scalar global whose only write before
+        ``call`` is its top-level declaration, with its first reassignment after
+        the request (#530)."""
+        if call.containing_func:
+            return False
+        seen = self._security_call_knowledge.get(id(call.expression))
+        if seen is None or seen.get(name, 0) != 1:
+            return False
+        info = mutable_infos.get(name)
+        if info is None or info.is_var:
+            return False
+        if info.pine_type not in (
+            PineType.FLOAT, PineType.INT, PineType.BOOL,
+            PineType.STRING, PineType.COLOR,
+        ):
+            return False
+        if len(info.source_stmts) <= 1:
+            return False
+        decl = info.decl_node
+        return (
+            isinstance(decl, VarDecl)
+            and id(decl) in positions
+            and info.source_stmts[0] is decl
+        )
+
+    def _replay_pre_call_mutable_globals(
+        self, mutable_infos: dict[str, MutableGlobalInfo],
+    ) -> None:
+        """Replay only the declaration of a non-var scalar global whose first
+        reassignment appears after a request (#530).
+
+        A non-var global declared before ``request.security(...)`` and first
+        reassigned after it evaluates to its declaration value on the requested
+        clock; writers after the call never reach the requested read.
+        """
+        if not self._security_calls or not mutable_infos:
+            return
+        budget = getattr(self, "_budget", None)
+        positions = {id(stmt): index for index, stmt in enumerate(self._ast.body)}
+        methods: dict[int, list[MethodDef]] = {}
+        for call_id, key in self._method_call_bindings:
+            signature = self._method_signatures.get(key)
+            if signature is not None and signature.declaration is not None:
+                methods.setdefault(call_id, []).append(signature.declaration)
+
+        def is_global(node: ASTNode) -> bool:
+            scope = self._identifier_binding_scopes.get(id(node))
+            annotations = getattr(node, "annotations", None) or {}
+            return scope == "global" or (
+                scope is None and bool(annotations.get(GLOBAL_ANNOTATION))
+            )
+
+        for call in self._security_calls:
+            if call.dead or call.expression is None or call.containing_func:
+                continue
+            seen = self._security_call_knowledge.get(id(call.expression))
+            if seen is None:
+                continue
+            existing = set(getattr(call, "mutable_globals", ()) or ())
+            eligible = {
+                name for name in mutable_infos
+                if name not in existing
+                and self._is_pre_call_declaration_global(
+                    call, name, mutable_infos, positions,
+                )
+            }
+            if not eligible:
+                continue
+
+            found: set[str] = set()
+            visited_nodes: set[int] = set()
+            visited_globals: set[str] = set()
+            visited_funcs: set[int] = set()
+            pending: list[ASTNode] = [call.expression]
+            for name in sorted(existing):
+                visited_globals.add(name)
+                info = mutable_infos.get(name) or self._global_binding_infos.get(name)
+                if info is None:
+                    continue
+                limit = seen.get(name, 0)
+                if limit > 0:
+                    target = frozenset((name,))
+                    for stmt in info.source_stmts[:limit]:
+                        plan = plan_security_rebind_stmt(
+                            stmt,
+                            target,
+                            self._identifier_binding_scopes,
+                            self._series_decl_nodes,
+                        )
+                        if plan.can_replay:
+                            pending.extend(plan.evaluated_exprs)
+
+            while pending:
+                node = pending.pop()
+                if not isinstance(node, ASTNode) or id(node) in visited_nodes:
+                    continue
+                visited_nodes.add(id(node))
+                if budget is not None:
+                    budget.check(getattr(node, "loc", None), Phase.ANALYZER)
+                if isinstance(node, Identifier) and is_global(node):
+                    name = node.name
+                    if name in eligible:
+                        found.add(name)
+                        if name not in visited_globals:
+                            visited_globals.add(name)
+                            decl = mutable_infos[name].decl_node
+                            if isinstance(decl, VarDecl) and decl.value is not None:
+                                pending.append(decl.value)
+                    elif name not in visited_globals and name not in mutable_infos:
+                        value = self._global_expr_map.get(name)
+                        if value is None:
+                            ginfo = self._global_binding_infos.get(name)
+                            if ginfo is not None and isinstance(ginfo.decl_node, VarDecl):
+                                value = ginfo.decl_node.value
+                        if value is not None:
+                            visited_globals.add(name)
+                            pending.append(value)
+                if isinstance(node, FuncCall):
+                    if self._is_input_func_call(node):
+                        defval = node.args[0] if node.args else node.kwargs.get("defval")
+                        if defval is not None:
+                            pending.append(defval)
+                        continue
+                    callees = (
+                        ((self._func_defs.get(node.callee.name),)
+                         if node.callee.name in self._func_defs else ())
+                        if isinstance(node.callee, Identifier)
+                        else methods.get(id(node), ())
+                    )
+                    for fn in callees:
+                        if fn is not None and id(fn) not in visited_funcs:
+                            visited_funcs.add(id(fn))
+                            pending.extend(fn.body)
+                payload = _request_payload(node) if _request_name(node) else None
+                pending.extend(child for child in syntax_children(node) if child is not payload)
+
+            if found:
+                call.pre_call_globals = tuple(sorted(found))
+                call.mutable_globals = tuple(sorted(existing | found))
+                call.depends_on_mutable_globals = bool(call.mutable_globals)
 
     def _session_history_unsafe_functions(
             self, func_defs: dict, find_calls, known_func_names: set[str],
@@ -5084,6 +5446,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     depends_on_mutable_globals=sec.depends_on_mutable_globals,
                     mutable_globals=sec.mutable_globals,
                     later_store_mutable_globals=sec.later_store_mutable_globals,
+                    pre_call_globals=sec.pre_call_globals,
                     is_lower_tf_array=sec.is_lower_tf_array,
                     containing_func=sec.containing_func,
                     callsite_idx=cs_idx,
