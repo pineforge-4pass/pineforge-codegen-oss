@@ -506,10 +506,11 @@ def test_call_seen_store_replays_source_reassigned_before_the_call():
     )
 
 
-# Issue #530: all five p530 scripts. On TradingView, 24 of 24 sampled bars on
-# 2026-04-25 for each script (120 of 120 total) satisfy h == r (the requested
-# close); a writer after the call never reaches the requested read.
-_P530_HEADER = """\
+# Issue #530: all five post-call and pre-call writer shapes. On TradingView
+# (BINANCE:ETHUSDT.P, 15 minutes), 24 of 24 sampled bars on 2026-04-25 for each
+# shape (120 of 120 total) satisfy h == r (the requested close); a writer after
+# the call never reaches the requested read.
+_POST_CALL_WRITER_HEADER = """\
 //@version=6
 strategy("{name}", overlay = false, pyramiding = 0,
      default_qty_type = strategy.fixed, default_qty_value = 1,
@@ -518,7 +519,7 @@ strategy("{name}", overlay = false, pyramiding = 0,
      calc_on_every_tick = false, use_bar_magnifier = false)
 """
 
-_P530_TAIL = """\
+_POST_CALL_WRITER_TAIL = """\
 r = request.security(syminfo.tickerid, "240", close)
 tStart = timestamp("UTC", 2026, 4, 25, 0, 0)
 tEnd = tStart + 24 * 3600000
@@ -538,46 +539,56 @@ if inWin
     prevId := currId
     seq += 1
 else if time >= tEnd and strategy.position_size != 0
-    strategy.close_all(comment = "p530-end")
+    strategy.close_all(comment = "window-end")
 """
 
-_SCRIPT_P530_COPY_LOOP = _P530_HEADER.format(name="p530-copy-loop") + """\
+_SCRIPT_COPY_READ_LOOP_WRITER_AFTER = _POST_CALL_WRITER_HEADER.format(
+    name="copy read, loop writer after the call"
+) + """\
 float acc = close
 accAlias = acc
 htf = request.security(syminfo.tickerid, "240", accAlias)
 for i = 0 to 1
     acc += 1
-""" + _P530_TAIL
+""" + _POST_CALL_WRITER_TAIL
 
-_SCRIPT_P530_COPY_PLAIN = _P530_HEADER.format(name="p530-copy-plain") + """\
+_SCRIPT_COPY_READ_PLAIN_WRITER_AFTER = _POST_CALL_WRITER_HEADER.format(
+    name="copy read, plain writer after the call"
+) + """\
 float acc = close
 accAlias = acc
 htf = request.security(syminfo.tickerid, "240", accAlias)
 acc += 1
-""" + _P530_TAIL
+""" + _POST_CALL_WRITER_TAIL
 
-_SCRIPT_P530_DIRECT_LOOP = _P530_HEADER.format(name="p530-direct-loop") + """\
+_SCRIPT_DIRECT_READ_LOOP_WRITER_AFTER = _POST_CALL_WRITER_HEADER.format(
+    name="direct read, loop writer after the call"
+) + """\
 float acc = close
 htf = request.security(syminfo.tickerid, "240", acc)
 for i = 0 to 1
     acc += 1
-""" + _P530_TAIL
+""" + _POST_CALL_WRITER_TAIL
 
-_SCRIPT_P530_DIRECT_PLAIN = _P530_HEADER.format(name="p530-direct-plain") + """\
+_SCRIPT_DIRECT_READ_PLAIN_WRITER_AFTER = _POST_CALL_WRITER_HEADER.format(
+    name="direct read, plain writer after the call"
+) + """\
 float acc = close
 htf = request.security(syminfo.tickerid, "240", acc)
 acc += 1
-""" + _P530_TAIL
+""" + _POST_CALL_WRITER_TAIL
 
-_SCRIPT_P530_CTRL_BEFORE = _P530_HEADER.format(name="p530-ctrl-before") + """\
+_SCRIPT_COPY_READ_WRITER_BEFORE = _POST_CALL_WRITER_HEADER.format(
+    name="copy read, writer before the call"
+) + """\
 float acc = close
 accAlias = acc
 acc += 1
 htf = request.security(syminfo.tickerid, "240", accAlias)
-""" + _P530_TAIL
+""" + _POST_CALL_WRITER_TAIL
 
 
-def _assert_p530_reads_requested_close(
+def _assert_issue_530_shape_reads_requested_close(
     label: str, script: str, expected_replayed: tuple[str, ...],
 ) -> None:
     assert _replayed_names(script) == [expected_replayed, ()]
@@ -586,7 +597,7 @@ def _assert_p530_reads_requested_close(
     assert _replay_warnings(script, "PF-W2012") == []
     htf_values = _four_hour_values_after_warmup(script, sec_id=0)
     close_values = _four_hour_values_after_warmup(script, sec_id=1)
-    print(f"Issue #530 {label} read htf={htf_values}, r={close_values}")
+    print(f"Issue #530 ({label}) read htf={htf_values}, r={close_values}")
     assert close_values == [316.0, 2024.0, 5.0]
     assert htf_values == close_values, (
         f"{label} read {htf_values}, expected requested close {close_values} "
@@ -594,43 +605,58 @@ def _assert_p530_reads_requested_close(
     )
 
 
-def test_issue_530_p530_copy_loop_reads_requested_close():
-    # Issue #530: copy read with post-call for-loop writer (TradingView: 24/24
-    # sampled bars on 2026-04-25 read the requested close).
-    _assert_p530_reads_requested_close(
-        "p530-copy-loop", _SCRIPT_P530_COPY_LOOP, ("acc", "accAlias"),
+def test_issue_530_copy_read_loop_writer_after_call_reads_requested_close():
+    # Issue #530: copy read in the request, loop writer after the call
+    # (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24/24 sampled
+    # bars read the requested close).
+    _assert_issue_530_shape_reads_requested_close(
+        "copy read, loop writer after the call",
+        _SCRIPT_COPY_READ_LOOP_WRITER_AFTER,
+        ("acc", "accAlias"),
     )
 
 
-def test_issue_530_p530_copy_plain_reads_requested_close():
-    # Issue #530: copy read with post-call plain writer (TradingView: 24/24
-    # sampled bars on 2026-04-25 read the requested close).
-    _assert_p530_reads_requested_close(
-        "p530-copy-plain", _SCRIPT_P530_COPY_PLAIN, ("acc", "accAlias"),
+def test_issue_530_copy_read_plain_writer_after_call_reads_requested_close():
+    # Issue #530: copy read in the request, plain writer after the call
+    # (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24/24 sampled
+    # bars read the requested close).
+    _assert_issue_530_shape_reads_requested_close(
+        "copy read, plain writer after the call",
+        _SCRIPT_COPY_READ_PLAIN_WRITER_AFTER,
+        ("acc", "accAlias"),
     )
 
 
-def test_issue_530_p530_direct_loop_reads_requested_close():
-    # Issue #530: direct read with post-call for-loop writer (TradingView:
-    # 24/24 sampled bars on 2026-04-25 read the requested close).
-    _assert_p530_reads_requested_close(
-        "p530-direct-loop", _SCRIPT_P530_DIRECT_LOOP, ("acc",),
+def test_issue_530_direct_read_loop_writer_after_call_reads_requested_close():
+    # Issue #530: direct read in the request, loop writer after the call
+    # (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24/24 sampled
+    # bars read the requested close).
+    _assert_issue_530_shape_reads_requested_close(
+        "direct read, loop writer after the call",
+        _SCRIPT_DIRECT_READ_LOOP_WRITER_AFTER,
+        ("acc",),
     )
 
 
-def test_issue_530_p530_direct_plain_reads_requested_close():
-    # Issue #530: direct read with post-call plain writer (TradingView: 24/24
-    # sampled bars on 2026-04-25 read the requested close).
-    _assert_p530_reads_requested_close(
-        "p530-direct-plain", _SCRIPT_P530_DIRECT_PLAIN, ("acc",),
+def test_issue_530_direct_read_plain_writer_after_call_reads_requested_close():
+    # Issue #530: direct read in the request, plain writer after the call
+    # (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24/24 sampled
+    # bars read the requested close).
+    _assert_issue_530_shape_reads_requested_close(
+        "direct read, plain writer after the call",
+        _SCRIPT_DIRECT_READ_PLAIN_WRITER_AFTER,
+        ("acc",),
     )
 
 
-def test_issue_530_p530_ctrl_before_reads_requested_close():
-    # Issue #530 control: writer above the request (TradingView: 24/24 sampled
-    # bars on 2026-04-25 read the requested close).
-    _assert_p530_reads_requested_close(
-        "p530-ctrl-before", _SCRIPT_P530_CTRL_BEFORE, ("acc", "accAlias"),
+def test_issue_530_copy_read_writer_before_call_reads_requested_close():
+    # Issue #530 control: copy read in the request, writer before the call
+    # (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24/24 sampled
+    # bars read the requested close).
+    _assert_issue_530_shape_reads_requested_close(
+        "copy read, writer before the call",
+        _SCRIPT_COPY_READ_WRITER_BEFORE,
+        ("acc", "accAlias"),
     )
 
 

@@ -64,6 +64,12 @@ plot(htf)
 
 
 def test_copy_capture_adds_only_its_sources_to_requests_that_read_it():
+    """#530: direct read through a helper with a writer in a loop after the call.
+
+    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars):
+    the requested read equals the requested close and never reflects the
+    post-call loop writer, so only level's pre-call declaration replays.
+    """
     source = LATE_LOOP_UPDATE.replace(
         "for i = 0 to 1",
         'other = request.security(syminfo.tickerid, "60", getLevel())\n'
@@ -81,6 +87,12 @@ def test_copy_capture_adds_only_its_sources_to_requests_that_read_it():
 
 
 def test_copy_capture_preserves_the_call_time_boundary_of_source_updates():
+    """#530: copy read in the request whose source reads a global with a writer in a loop after the call.
+
+    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars):
+    the requested read equals the requested close and never reflects the
+    post-call loop writer, so only level's pre-call declaration replays.
+    """
     program = Parser(
         Lexer(LATE_SOURCE_INPUT_UPDATE).tokenize(), source=LATE_SOURCE_INPUT_UPDATE,
     ).parse()
@@ -94,8 +106,12 @@ def test_copy_capture_preserves_the_call_time_boundary_of_source_updates():
 
 @pytest.mark.parametrize("chain", [False, True], ids=["copy", "chain"])
 def test_copy_capture_does_not_add_a_source_first_reassigned_after_the_call(chain):
-    # Issue #530 (TradingView: 120 of 120 sampled bars on 2026-04-25 read the
-    # requested close; a post-call writer never reaches the requested read).
+    """#530: copy read in the request, writer in a loop after the call.
+
+    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars):
+    the requested read equals the requested close on all 24 bars; a writer
+    after the call never reaches the requested read.
+    """
     source = LATE_COPIED_SOURCE_UPDATE
     if chain:
         source = source.replace("accAlias = acc\n", "accAlias = acc\nnextAlias = accAlias\n")
@@ -135,8 +151,12 @@ def test_requested_state_updates_discover_the_requested_bar_index():
 
 
 def test_requested_counter_discovery_keeps_later_chart_only_updates_outside():
-    # Issue #530: only acc's pre-call declaration replays; post-call bar_index
-    # updates inside the loop stay outside the request.
+    """#530: copy read in the request, writer in a loop after the call.
+
+    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars):
+    only acc's pre-call declaration (requested close) replays; post-call
+    bar_index updates inside the loop stay outside the request.
+    """
     source = LATE_COPIED_SOURCE_UPDATE.replace("acc += 1", "acc += bar_index")
     cpp = transpile(source)
     assert "_sec0_bar_index_" not in cpp
@@ -247,6 +267,13 @@ def test_requested_float_copy_preserves_integer_na_before_later_assignment(opt):
 def test_later_loop_update_keeps_its_existing_chart_value_boundary(
     tmp_path, source, source_reads_level, opt,
 ):
+    """#530: direct helper read or copy-source read with a writer in a loop after the call.
+
+    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars per
+    shape): both direct and copied reads return the requested close and never
+    reflect the post-call loop writer. The reference base (ecbbfe39) still read
+    the chart value.
+    """
     skip_if_no_engine_lib()
     base = reference_codegen("ecbbfe392f993e8ce6d4cf12067f44b1b95dcf51")
     assert base is not None, "reference commit is not in this checkout's history"
@@ -266,10 +293,11 @@ def test_later_loop_update_keeps_its_existing_chart_value_boundary(
     for index, ((timestamp, observed), (_, base_value)) in enumerate(
         zip(completed, base_completed)
     ):
-        # Issue #530 (TradingView: 120 of 120 sampled bars on 2026-04-25 read
-        # the requested value): level is first reassigned after the request, so
-        # only its pre-call declaration (requested close) replays while the
-        # post-call loop stays outside; reference base still read chart level.
+        # Issue #530 (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25,
+        # 24 sampled bars per shape): level is first reassigned in a loop after
+        # the request, so only its pre-call declaration (requested close)
+        # replays while the post-call loop stays outside; reference base still
+        # read chart level.
         group = bars[index * 4:(index + 1) * 4]
         requested_close = group[-1][3]
         preceding_chart = bars[index * 4 + 2]
@@ -298,6 +326,13 @@ def assert_requested_values(rows, expected):
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
 @pytest.mark.parametrize("chain", [False, True], ids=["copy", "chain"])
 def test_late_copied_source_loop_keeps_the_original_boundary(tmp_path, chain, opt):
+    """#530: copy read or direct read in the request, writer in a loop after the call.
+
+    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars for
+    copy read with a loop writer after the call and 24 sampled bars for direct
+    read with a loop writer after the call): both return the requested close
+    and never the chart value. Reference base (ecbbfe39) read the chart value.
+    """
     skip_if_no_engine_lib()
     source = LATE_COPIED_SOURCE_UPDATE
     if chain:
@@ -315,9 +350,10 @@ def test_late_copied_source_loop_keeps_the_original_boundary(tmp_path, chain, op
         '"240", accAlias)', '"240", acc)',
     )
     _, direct = observe_requested(control, bars=bars, opt=opt)
-    # Issue #530 (TradingView: 120 of 120 sampled bars on 2026-04-25 read the
-    # requested close for both copy and direct reads; a writer after the call
-    # never reaches the requested read). Reference base read the chart value.
+    # Issue #530 (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25,
+    # 24 sampled bars per shape): copy read and direct read with a loop writer
+    # after the call both return the requested close; a writer after the call
+    # never reaches the requested read. Reference base read the chart value.
     chart_expected = [bars[start + 2][3] + 2.0 for start in range(0, len(bars), 4)]
     requested_expected = [bars[start + 3][3] for start in range(0, len(bars), 4)]
     assert_requested_values(observed, requested_expected)
