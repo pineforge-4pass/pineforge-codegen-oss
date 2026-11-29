@@ -72,8 +72,12 @@ def test_copy_capture_adds_only_its_sources_to_requests_that_read_it():
     program = Parser(Lexer(source).tokenize(), source=source).parse()
     context = Analyzer(program).analyze()
     assert len(context.security_calls) == 2
-    assert context.security_calls[0].mutable_globals == ("acc", "accAlias")
-    assert context.security_calls[1].mutable_globals == ()
+    # Issue #530: level is first reassigned after the requests, so both replay
+    # only its pre-call declaration without pulling acc/accAlias into other.
+    assert context.security_calls[0].mutable_globals == ("acc", "accAlias", "level")
+    assert context.security_calls[0].pre_call_globals == ("level",)
+    assert context.security_calls[1].mutable_globals == ("level",)
+    assert context.security_calls[1].pre_call_globals == ("level",)
 
 
 def test_copy_capture_preserves_the_call_time_boundary_of_source_updates():
@@ -82,22 +86,29 @@ def test_copy_capture_preserves_the_call_time_boundary_of_source_updates():
     ).parse()
     context = Analyzer(program).analyze()
     assert len(context.security_calls) == 1
-    assert context.security_calls[0].mutable_globals == ("acc", "accAlias")
+    # Issue #530: level replays only its pre-call declaration; post-call loop
+    # writes remain outside the request.
+    assert context.security_calls[0].mutable_globals == ("acc", "accAlias", "level")
+    assert context.security_calls[0].pre_call_globals == ("level",)
 
 
 @pytest.mark.parametrize("chain", [False, True], ids=["copy", "chain"])
 def test_copy_capture_does_not_add_a_source_first_reassigned_after_the_call(chain):
+    # Issue #530 (TradingView: 120 of 120 sampled bars on 2026-04-25 read the
+    # requested close; a post-call writer never reaches the requested read).
     source = LATE_COPIED_SOURCE_UPDATE
     if chain:
         source = source.replace("accAlias = acc\n", "accAlias = acc\nnextAlias = accAlias\n")
         source = source.replace('"240", accAlias)', '"240", nextAlias)')
     program = Parser(Lexer(source).tokenize(), source=source).parse()
     context = Analyzer(program, budget=None).analyze()
-    # The last, unchanged link can expand to the retained earlier copy.
-    assert context.security_calls[0].mutable_globals == ("accAlias",)
+    # Replay only acc's pre-call declaration, never its post-call loop writes.
+    assert context.security_calls[0].mutable_globals == ("acc", "accAlias")
+    assert context.security_calls[0].pre_call_globals == ("acc",)
     body = _eval_body(transpile(source), 0, None)
-    assert "_sec0_acc " not in body
-    assert "_sec0_accAlias = acc;" in body
+    assert "_sec0_acc = bar.close;" in body
+    assert "_sec0_accAlias = _sec0_acc;" in body
+    assert "_sec0_acc +=" not in body
 
 
 @pytest.mark.parametrize("assignment, integer_type", [
@@ -124,10 +135,14 @@ def test_requested_state_updates_discover_the_requested_bar_index():
 
 
 def test_requested_counter_discovery_keeps_later_chart_only_updates_outside():
+    # Issue #530: only acc's pre-call declaration replays; post-call bar_index
+    # updates inside the loop stay outside the request.
     source = LATE_COPIED_SOURCE_UPDATE.replace("acc += 1", "acc += bar_index")
     cpp = transpile(source)
     assert "_sec0_bar_index_" not in cpp
-    assert "_sec0_accAlias = acc;" in _eval_body(cpp, 0, None)
+    body = _eval_body(cpp, 0, None)
+    assert "_sec0_acc = bar.close;" in body
+    assert "_sec0_accAlias = _sec0_acc;" in body
 
 
 def test_requested_alias_history_emits_its_series_replay_and_read():
@@ -244,27 +259,31 @@ def test_later_loop_update_keeps_its_existing_chart_value_boundary(
     )
     bars, completed = observe_requested(source, opt=opt)
     accumulator = 0.0
+    base_accumulator = 0.0
     assert [timestamp for timestamp, _ in base_completed] == [
         timestamp for timestamp, _ in completed
     ]
     for index, ((timestamp, observed), (_, base_value)) in enumerate(
         zip(completed, base_completed)
     ):
-        # The mutable source is replayed in the request. The separate helper
-        # retains the chart value from the preceding chart evaluation, before
-        # this requested close's on_source_bar runs.
+        # Issue #530 (TradingView: 120 of 120 sampled bars on 2026-04-25 read
+        # the requested value): level is first reassigned after the request, so
+        # only its pre-call declaration (requested close) replays while the
+        # post-call loop stays outside; reference base still read chart level.
         group = bars[index * 4:(index + 1) * 4]
+        requested_close = group[-1][3]
         preceding_chart = bars[index * 4 + 2]
         chart_value = preceding_chart[3] + 2.0
-        delta = chart_value if source_reads_level else group[-1][3] - group[0][0]
-        chart_operand = 0.0 if source_reads_level else chart_value
-        expected = accumulator + chart_operand
+        delta = requested_close if source_reads_level else requested_close - group[0][0]
+        level_operand = 0.0 if source_reads_level else requested_close
+        expected = accumulator + level_operand
         assert timestamp == index * 4 * HOUR_MS
         assert observed == expected, (timestamp, observed, expected)
-        # Base expanded the copy after its source's update. Preserve its
-        # separate chart contribution while correcting the copy chronology.
-        assert base_value == accumulator + delta + chart_operand
         accumulator += delta
+        base_delta = chart_value if source_reads_level else requested_close - group[0][0]
+        base_chart_operand = 0.0 if source_reads_level else chart_value
+        assert base_value == base_accumulator + base_delta + base_chart_operand
+        base_accumulator += base_delta
 
 
 def assert_requested_values(rows, expected):
@@ -296,7 +315,11 @@ def test_late_copied_source_loop_keeps_the_original_boundary(tmp_path, chain, op
         '"240", accAlias)', '"240", acc)',
     )
     _, direct = observe_requested(control, bars=bars, opt=opt)
-    expected = [bars[start + 2][3] + 2.0 for start in range(0, len(bars), 4)]
-    assert_requested_values(observed, expected)
-    assert_requested_values(previous, expected)
-    assert_requested_values(direct, expected)
+    # Issue #530 (TradingView: 120 of 120 sampled bars on 2026-04-25 read the
+    # requested close for both copy and direct reads; a writer after the call
+    # never reaches the requested read). Reference base read the chart value.
+    chart_expected = [bars[start + 2][3] + 2.0 for start in range(0, len(bars), 4)]
+    requested_expected = [bars[start + 3][3] for start in range(0, len(bars), 4)]
+    assert_requested_values(observed, requested_expected)
+    assert_requested_values(previous, chart_expected)
+    assert_requested_values(direct, requested_expected)
