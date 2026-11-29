@@ -2,12 +2,16 @@
 
 import json
 import math
+import re
 
 from ..ast_nodes import BoolLiteral, FuncCall, Identifier, MemberAccess, NaLiteral, NumberLiteral, StrategyDecl, StringLiteral, Subscript, UnaryOp, VarDecl
 from ..external_requests import CAPABILITY_UNPINNED_ANNOTATION
 from ..limits import iter_ast_nodes
+from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 from ..signatures import STRATEGY_PARAMETERS
 from .strategy_declaration import DECLARATION_VALUES, strategy_arguments
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 
 
 DECLARATION_DEFAULTS = {
@@ -45,6 +49,16 @@ PROVEN_BRACKET_SETTINGS = {"default_qty_type": "strategy.fixed", "default_qty_va
                           "commission_type": "strategy.commission.percent", "commission_value": 0}
 PROVEN_SLIPPED_SETTINGS = {"default_qty_type": "strategy.percent_of_equity",
                           "default_qty_value": 100, "slippage": 15}
+
+
+def _authored(emitter, text):
+    """``text`` with the private spelling of a script-scope declaration as
+    the script wrote it (``pine_spelling.AUTHORED_SCRIPT_NAMES``); any other
+    value as it is."""
+    names = (emitter.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES)
+    if not names or not isinstance(text, str):
+        return text
+    return _IDENTIFIER.sub(lambda match: names.get(match[0], match[0]), text)
 
 
 def _expression(node):
@@ -217,9 +231,10 @@ def capabilities_documents(emitter) -> tuple[str, str]:
             "heikinashi": bool(lowering.get("heikinashi")),
             "feed": feed,
         })
-        expression = _expression(site.get("expr_node"))
-        if expression in ("close", "close[1]", "ta.sma(close,4)", "ta.ema(close,3)") and "close" in (
-                getattr(emitter.ctx, "global_expr_map", {}) or {}):
+        expression = _authored(emitter, _expression(site.get("expr_node")))
+        if expression in ("close", "close[1]", "ta.sma(close,4)", "ta.ema(close,3)") and "close" in {
+                _authored(emitter, name)
+                for name in getattr(emitter.ctx, "global_expr_map", {}) or {}}:
             unresolved.append("request.security.expression (user-bound close)")
         confirmed_requests.append({**requests[-1], "expression": expression})
     for index, site in enumerate((emitter.ctx.ast.annotations or {}).get(CAPABILITY_UNPINNED_ANNOTATION, ())):

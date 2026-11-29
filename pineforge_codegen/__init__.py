@@ -5,6 +5,10 @@ from collections.abc import Mapping
 from .lexer import Lexer
 from .parser import Parser
 from .analyzer import Analyzer
+from .analyzer.callable_history_names import (
+    restore_callable_diagnostics as _restore_authored_names,
+    separate_builtin_script_declarations as _separate_builtin_script_declarations,
+)
 from .analyzer.value_bindings import ValueBindings
 from .codegen import CodeGen
 from .codegen.capacities import validate_codegen_options as _validate_codegen_options
@@ -94,14 +98,28 @@ def _generate(pine_source: str, check_support: bool, filename: str,
             if any(d.level == Level.ERROR for d in support_diagnostics):
                 raise CompileError(support_diagnostics)
         budget.check(phase=Phase.ANALYZER)
-        ValueBindings(ast, filename, budget).resolve()
+        bindings = ValueBindings(ast, filename, budget)
+        bindings.resolve()
         # Freeze declaration keys before request copies and TA argument text
         # lose the original input call's identity.
         assign_input_keys(ast, budget)
         sites = request_sites(ast)
-        ast = lower_no_data_requests(ast)
-        ast = specialize_security_contexts(ast, filename=filename)
-        ast = bind_builtin_keywords(expand_finite_choice_extrema_lengths(ast))
+        # Name a script-scope declaration apart from the built-in variable it
+        # is spelled like while every read is still where the script wrote
+        # it: the lowerings below copy reads into other scopes.
+        authored_ast = ast
+        _separate_builtin_script_declarations(ast, bindings, pragmas)
+        del bindings
+        try:
+            ast = lower_no_data_requests(ast)
+            ast = specialize_security_contexts(ast, filename=filename)
+            ast = bind_builtin_keywords(expand_finite_choice_extrema_lengths(ast))
+        except CompileError as error:
+            # A refusal names the variable as the script wrote it.
+            if _restore_authored_names(authored_ast, error.diagnostics):
+                error.args = CompileError(error.diagnostics).args
+            raise
+        del authored_ast
         check_ast_depth(ast, filename)
         budget.check(phase=Phase.ANALYZER)
         ctx = Analyzer(
@@ -110,8 +128,14 @@ def _generate(pine_source: str, check_support: bool, filename: str,
         ).analyze(trace_pragmas=pragmas)
         # Typed receiver dispatch is known only after analysis. Resolve method
         # payload arguments with those bindings, then type the rewritten bodies.
-        if specialize_method_security_payloads(
-                ast, ctx.method_call_bindings, filename=filename):
+        try:
+            specialized = specialize_method_security_payloads(
+                ast, ctx.method_call_bindings, filename=filename)
+        except CompileError as error:
+            if _restore_authored_names(ast, error.diagnostics):
+                error.args = CompileError(error.diagnostics).args
+            raise
+        if specialized:
             del ctx
             ast = bind_builtin_keywords(expand_finite_choice_extrema_lengths(ast))
             check_ast_depth(ast, filename)

@@ -120,6 +120,7 @@ from .operators import (
 )
 from .callable_history_names import AUTHORED_LOCAL_NAMES
 from .value_bindings import ValueBindings
+from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 
 
 _BUILTIN_NAMESPACE_NAMES = frozenset({
@@ -131,6 +132,24 @@ _BUILTIN_NAMESPACE_NAMES = frozenset({
     "position", "scale", "shape", "size", "text", "xloc", "yloc", "alert",
     "barmerge", "font", "adjustment", "backadjustment", "settlement_as_close",
     "dayofweek", "footprint", "volume_row", "timenow", "time",
+})
+
+# The spellings whose bare read ``Analyzer._visit_Identifier`` leaves to a
+# namespace handler: such a read gets no value type and no declaration binding
+# there. A script declaration under one of them that is also a built-in
+# variable's name is named apart before the type visit
+# (``callable_history_names.separate_builtin_script_declarations``).
+_NAMESPACE_PREFIX_IDENTIFIERS = frozenset({
+    "strategy", "ta", "input", "math", "str", "color",
+    "display", "syminfo", "timeframe", "plot",
+    "alert", "barstate", "position", "shape", "location",
+    "size", "currency", "order", "format", "text",
+    "extend", "xloc", "yloc", "label", "line", "box",
+    "table", "ticker", "request", "runtime", "chart",
+    "barmerge", "adjustment", "earnings", "dividends",
+    "splits", "session", "scale", "font",
+    "hline", "backadjustment", "settlement_as_close",
+    "dayofweek",
 })
 
 
@@ -678,7 +697,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 self._error(drawing_all_refusal(kind), node.loc)
         self._value_bindings = ValueBindings(self._ast, self._filename, self._budget)
         self._value_bindings.resolve()
-        from .callable_history_names import separate_builtin_callable_locals
+        from .callable_history_names import (
+            separate_builtin_callable_locals, separate_builtin_script_declarations,
+        )
+        # A program ``pineforge_codegen._generate`` lowered was named apart
+        # on its authored tree; this is for a tree analyzed directly.
+        separate_builtin_script_declarations(
+            self._ast, self._value_bindings, trace_pragmas,
+        )
         separate_builtin_callable_locals(self._ast, self._value_bindings)
         # A later reassignment prevents an initializer from proving a
         # condition's type. Use the same spellings as the main visit.
@@ -702,11 +728,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self._visit(self._ast)
         # Trace expressions run after the script body, at global scope. Bind
         # indexed builtins just like body reads, without visiting unrelated
-        # trace calls (which would register executable TA/UDF call sites).
+        # trace calls (which would register executable TA/UDF call sites). A
+        # script variable named like a builtin is bound the same way under
+        # its private spelling.
+        script_names = (self._ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES, {})
         for pragma in trace_pragmas or ():
             for node, _ in iter_ast_nodes(pragma.expr_node):
                 if (isinstance(node, Subscript) and isinstance(node.object, Identifier)
-                        and node.object.name in BUILTIN_VARS):
+                        and (node.object.name in BUILTIN_VARS
+                             or node.object.name in script_names)):
                     self._visit_Identifier(node.object)
                     self._register_history_receiver(
                         node, self._history_receiver_type_spec(node.object),
@@ -6032,6 +6062,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         authored_name = (node.annotations or {}).get(
             AUTHORED_LOCAL_NAMES, {}
         ).get(node.name, node.name)
+        authored_name = (node.annotations or {}).get(
+            AUTHORED_SCRIPT_NAMES, {}
+        ).get(node.name, authored_name)
         if (
             self._pine_version == 6
             and not self._in_v5_library_definition(node)
@@ -9973,17 +10006,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             and getattr(sym, "_pf_decl_node_id", None) is not None
         )
         # Some identifiers are namespace prefixes handled elsewhere
-        if not local_builtin and node.name in (
-                "strategy", "ta", "input", "math", "str", "color",
-                "display", "syminfo", "timeframe", "plot",
-                "alert", "barstate", "position", "shape", "location",
-                "size", "currency", "order", "format", "text",
-                "extend", "xloc", "yloc", "label", "line", "box",
-                "table", "ticker", "request", "runtime", "chart",
-                "barmerge", "adjustment", "earnings", "dividends",
-                "splits", "session", "scale", "font",
-                "hline", "backadjustment", "settlement_as_close",
-                "dayofweek"):
+        if not local_builtin and node.name in _NAMESPACE_PREFIX_IDENTIFIERS:
             return PineType.VOID
 
         block_owner = getattr(sym, "_pf_script_block_owner", None)

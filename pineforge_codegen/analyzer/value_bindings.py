@@ -222,12 +222,16 @@ class ValueBindings(DiagnosticsHelper):
             node.loc,
         )
 
-    def rename_declarations(self, names: dict[tuple[int, str], str]) -> None:
+    def rename_declarations(self, names: dict[tuple[int, str], str], *,
+                            value_receivers: set[int] | None = None) -> None:
         """Rename only uses resolved to these exact current-tree declarations.
 
         Keep copied authored-use metadata consistent for the next analysis.
         Initializers and earlier global reads retain their exact bindings;
         parameter uses change only when their declaring callable is selected.
+        When separating script variables, only the qualifiers in
+        ``value_receivers`` follow the declaration. A namespace constant
+        such as ``dayofweek.monday`` keeps its spelling.
         """
         for node, _scope, _position, role in self.uses:
             key = self.declaration_bindings.get(id(node))
@@ -235,16 +239,19 @@ class ValueBindings(DiagnosticsHelper):
                 continue
             if self.budget is not None:
                 self.budget.check(node.loc, Phase.ANALYZER)
-            node.name = names[key]
-            self.declaration_bindings[id(node)] = (key[0], node.name)
+            spelling = names[key]
+            if (role != "qualifier" or value_receivers is None
+                    or id(node) in value_receivers):
+                node.name = spelling
+            self.declaration_bindings[id(node)] = (key[0], spelling)
             if role == "write":
                 self.written_declarations.discard(key)
-                self._record_write(node, (key[0], node.name))
+                self._record_write(node, (key[0], spelling))
             use = (node.annotations or {}).get(_VALUE_USE)
             if isinstance(use, _ValueUse) and use.binding is not None:
                 node.annotations[_VALUE_USE] = replace(
                     use, binding=replace(
-                        use.binding, name=node.name, declaration=key[0],
+                        use.binding, name=spelling, declaration=key[0],
                     ),
                 )
 

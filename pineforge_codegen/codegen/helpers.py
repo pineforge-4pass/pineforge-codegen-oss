@@ -21,6 +21,7 @@ from ..ast_nodes import (
     VarDecl, Assignment, TupleAssign, ForStmt, ForInStmt,
 )
 from ..limits import iter_ast_nodes
+from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 from ..signatures import SESSION_FLAG_MEMBERS
 from .host_members import HOST_MEMBER_NAMES
 
@@ -776,6 +777,29 @@ class NamingHelper:
             if (name in CPP_RESERVED or name in BUILTIN_ACCESSOR_NAMES
                     or is_emitter_temporary(name)):
                 self._allocate_safe_name(name)
+        # A script-scope declaration the analyzer named apart from a built-in
+        # variable (``pine_spelling.AUTHORED_SCRIPT_NAMES``) is private in the
+        # analysis only. Its C++ member keeps the spelling the script wrote,
+        # the one it had before it was named apart and the one a host reads
+        # it by (``strategy.low``), unless the generated class needs that
+        # spelling for something else: another binding the script spells so
+        # (a function, a field, an earlier declaration named apart), or the
+        # built-in's own history Series, which a read bound to the built-in
+        # indexes (``ctx.series_vars``). A spelling that is itself escaped
+        # keeps the private one. Declarations are taken in source order.
+        series_names = set(getattr(ctx, "series_vars", ()))
+        script_names = (getattr(ast, "annotations", None) or {}).get(
+            AUTHORED_SCRIPT_NAMES, {})
+        for storage, written in script_names.items():
+            if (storage in self._safe_name_map or written in bound
+                    or written in series_names
+                    or written in self._safe_name_map.values()
+                    or written in CPP_RESERVED
+                    or written in BUILTIN_ACCESSOR_NAMES
+                    or is_emitter_temporary(written)):
+                continue
+            self._safe_name_map[storage] = written
+            self._safe_name_occupied.add(written)
         # Buffered locals already keep their function apart through the
         # member-collision path. Ordinary locals need separate value and
         # callable spellings so an on_bar local cannot hide a class method.
