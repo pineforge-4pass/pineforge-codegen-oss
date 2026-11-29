@@ -38,7 +38,7 @@ from ..input_keys import assign_input_keys
 from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type
 from ..security_contexts import (
     GLOBAL_ANNOTATION, PASS_WARNINGS_ANNOTATION, context_key, plan_security_rebind_stmt,
-    reads_bar_series,
+    reads_bar_series, _request_name, _request_payload,
 )
 from ..session_reads import emitted_session_reads
 from ..collection_history import (
@@ -164,7 +164,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
     def __init__(self, ast: Program, filename: str = "<stdin>",
                  budget: TimeBudget | None = None,
                  session_clones: frozenset[str] | None = None,
-                 excluded_array_history_owners: frozenset[str] = frozenset()) -> None:
+                 excluded_array_history_owners: frozenset[str] = frozenset(),
+                 excluded_string_replays: frozenset[int] = frozenset()) -> None:
         self._ast = ast
         self._filename = filename
         self._budget = budget
@@ -177,12 +178,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         # time adds the ones whose reads the C++ holds).
         self._session_clones = session_clones
         self._excluded_array_history_owners = excluded_array_history_owners
+        self._excluded_string_replays = excluded_string_replays
         self._session_uncloned: frozenset[str] = frozenset()
         self._budget_visit_count = 0
         self._method_signatures = {}
         self._method_call_bindings: dict[
             tuple[int, str], BoundMethodArgs
         ] = {}
+        self._bound_method_defs: dict[int, list[tuple[str, MethodDef]]] = {}
         # Candidate owners of receiver calls that lexical analysis could not
         # resolve. Never use a bare member name as a session-history owner.
         self._session_unresolved_method_calls: dict[int, set[str]] = {}
@@ -226,11 +229,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             for name in stmt.names
             if name != "_"
         )
-        self._direct_program_binding_names: set[str] = {
-            stmt.name
-            for stmt in ast.body
-            if isinstance(stmt, VarDecl)
+        self._direct_program_vars = {
+            stmt.name: stmt for stmt in ast.body if isinstance(stmt, VarDecl)
         }
+        self._direct_program_binding_names: set[str] = set(self._direct_program_vars)
         self._direct_program_binding_names.update(
             name
             for stmt in ast.body
@@ -495,9 +497,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self._enum_member_strings: dict[str, list[str]] = {}
         # request.security rebinding helpers for mutable globals
         self._global_binding_infos: dict[str, MutableGlobalInfo] = {}
+        self._requested_string_history_globals: dict[str, VarDecl] = {}
+        # The histories read by the request expression being inventoried.
+        self._security_string_history_reads: dict[str, VarDecl] = {}
+        self._price_string_history_reads: list[tuple[Subscript, TypeSpec | None, Symbol]] = []
         self._global_reassigned_names: set[str] = set()
         # Per request payload (node id): the number of statements each global
-        # had where the request is called (``_security_call_replay_names``).
+        # had where the request is called (``_security_replay_inventory``).
         self._security_call_knowledge: dict[int, dict[str, int]] = {}
         self._current_top_level_stmt: ASTNode | None = None
         self._global_scope = True
@@ -731,6 +737,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 self._ast, filename=self._filename, budget=self._budget,
                 session_clones=self._session_clones,
                 excluded_array_history_owners=self._excluded_array_history_owners,
+                excluded_string_replays=self._excluded_string_replays,
             ).analyze(trace_pragmas=trace_pragmas)
         self._check_persistent_drawing_member_collisions()
 
@@ -749,6 +756,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             return Analyzer(
                 self._ast, filename=self._filename, budget=self._budget,
                 session_clones=self._session_clones, excluded_array_history_owners=excluded,
+                excluded_string_replays=self._excluded_string_replays,
             ).analyze(trace_pragmas=trace_pragmas)
 
         # Reject (loudly) a request.security whose timeframe is a UDF parameter
@@ -768,12 +776,30 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if info.is_var or name in self._global_reassigned_names
         }
         self._retain_security_value_copies(mutable_global_infos)
-        self._replay_later_store_reads()
+        self._complete_security_replays()
+        # A requested string global needs a string Series in the ordinary
+        # emitted helper too. Keep the old chart-only price binding when no
+        # request reads the declaration's history.
+        for read, spec, symbol in self._price_string_history_reads:
+            if self._requested_string_history_globals.get(symbol.name) is symbol._pf_decl_node:
+                self._register_history_receiver(read, spec, script_symbol=symbol)
+            else:
+                self._series_bar_fields.add(symbol.name)
+        for name, info in self._global_binding_infos.items():
+            info.is_series = name in self._series_vars
         self._mark_execution_window_sites()
 
         pure_global_expr_map = {
             k: v for k, v in self._global_expr_map.items() if k not in mutable_global_infos
         }
+        # Keep immutable initializers available to requests which only need
+        # their current value. Requests which index one hold it in their
+        # replay inventory, just like a reassigned series.
+        for name, decl in self._requested_string_history_globals.items():
+            if name not in mutable_global_infos:
+                mutable_global_infos[name] = replace(
+                    self._global_binding_infos[name], is_series=True, source_stmts=[decl]
+                )
 
         return AnalyzerContext(
             ast=self._ast,
@@ -795,6 +821,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             filename=self._filename,
             global_var_decls=self._global_var_decls,
             global_expr_map=pure_global_expr_map,
+            requested_string_history_globals=self._requested_string_history_globals,
             identifier_binding_scopes=dict(self._identifier_binding_scopes),
             identifier_decl_bindings=dict(self._identifier_decl_bindings),
             primitive_block_shadow_types=dict(self._primitive_block_shadow_types),
@@ -2496,6 +2523,38 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             and callee.object.name == "input"
         )
 
+    def _security_replay_inventory(
+        self, expr_node: ASTNode | None,
+    ) -> tuple[tuple[str, ...], dict[str, VarDecl]]:
+        """A request's replayed names as its call knows them, and the string
+        histories its payload reads.
+
+        Records how many statements each global had by the call so
+        ``_complete_security_replays`` can distinguish later stores."""
+        if expr_node is None:
+            return (), {}
+        if self._budget is not None:
+            self._budget.check(getattr(expr_node, "loc", None), Phase.ANALYZER)
+        self._security_string_history_reads = reads = {}
+        names = self._collect_security_mutable_globals(expr_node)
+        # The first registration of a payload keeps its counts.
+        self._security_call_knowledge.setdefault(id(expr_node), {
+            name: len(info.source_stmts)
+            for name, info in self._global_binding_infos.items()
+        })
+        return tuple(sorted(names)), reads
+
+    def _string_history_declaration(self, node: ASTNode) -> VarDecl | None:
+        if isinstance(node, Subscript) and isinstance(node.object, Identifier):
+            obj = node.object
+            info = self._global_binding_infos.get(obj.name)
+            if (info is not None and info.pine_type == PineType.STRING
+                    and isinstance(info.decl_node, VarDecl)
+                    and info.decl_node is self._direct_program_vars.get(obj.name)
+                    and self._identifier_binding_nodes.get(id(obj)) is info.decl_node):
+                return info.decl_node
+        return None
+
     def _collect_security_mutable_globals(
         self, node: ASTNode | None, resolving: set[str] | None = None
     ) -> set[str]:
@@ -2506,6 +2565,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
         out: set[str] = set()
 
+        string_decl = self._string_history_declaration(node)
+        if string_decl is not None:
+            # Not every store is known yet. The read joins the replay after
+            # the visit (``_complete_security_replays``). A reassigned or
+            # ``var`` string is also added below as a current value; the same
+            # pass takes it back out if a store before the call is unindexed.
+            self._security_string_history_reads[string_decl.name] = string_decl
+
         if isinstance(node, Identifier):
             scope = self._identifier_binding_scopes.get(id(node))
             if scope != "global" and not (
@@ -2515,16 +2582,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 return out
             name = node.name
             info = self._global_binding_infos.get(name)
-            if info is not None:
-                if info.is_var or name in self._global_reassigned_names:
-                    out.add(name)
-                    if name in resolving:
-                        return out
-                    resolving.add(name)
-                    for stmt in info.source_stmts:
-                        out |= self._collect_security_mutable_globals(stmt, resolving)
-                    resolving.remove(name)
+            if info is not None and (info.is_var or name in self._global_reassigned_names):
+                out.add(name)
+                if name in resolving:
                     return out
+                resolving.add(name)
+                for stmt in info.source_stmts:
+                    out |= self._collect_security_mutable_globals(stmt, resolving)
+                resolving.remove(name)
+                return out
             value = self._global_expr_map.get(name)
             if value is None and info is not None and isinstance(info.decl_node, VarDecl):
                 # The legacy series-name set can omit this global from the
@@ -2559,6 +2625,28 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 resolving.remove(call_key)
                 return out
 
+        if isinstance(node, FuncCall):
+            bound_methods = self._bound_method_defs.get(id(node))
+            if bound_methods:
+                if isinstance(node.callee, MemberAccess):
+                    out |= self._collect_security_mutable_globals(node.callee.object, resolving)
+                for arg in node.args:
+                    out |= self._collect_security_mutable_globals(arg, resolving)
+                for value in node.kwargs.values():
+                    out |= self._collect_security_mutable_globals(value, resolving)
+                for method_key, method_def in bound_methods:
+                    call_key = f"method:{method_key}"
+                    if call_key in resolving:
+                        continue
+                    resolving.add(call_key)
+                    walked = f"walked_method:{method_key}"
+                    if walked not in resolving:
+                        resolving.add(walked)
+                        for stmt in method_def.body:
+                            out |= self._collect_security_mutable_globals(stmt, resolving)
+                    resolving.remove(call_key)
+                return out
+
         if isinstance(node, FuncCall) and self._is_input_func_call(node):
             # An ``input.*()`` / ``input()`` initializer is a compile-time
             # constant. Only its defval (first positional or ``defval=``) can
@@ -2582,204 +2670,384 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
         return out
 
-    def _security_call_replay_names(self, expr_node: ASTNode | None) -> tuple[str, ...]:
-        """The names a request replays, as its call knows them: the mutable
-        globals its payload reads through the statements recorded so far
-        (``_collect_security_mutable_globals``).
+    def _complete_security_replays(self) -> None:
+        """Complete each request's replay inventory after the script is visited.
 
-        The call cannot see a store recorded after it. The number of
-        statements each global had by then is kept with the payload, so
-        ``_replay_later_store_reads`` can tell the later ones."""
-        if expr_node is None:
-            return ()
-        if self._budget is not None:
-            self._budget.check(getattr(expr_node, "loc", None), Phase.ANALYZER)
-        names = self._collect_security_mutable_globals(expr_node)
-        # The first registration of a payload keeps its counts.
-        self._security_call_knowledge.setdefault(id(expr_node), {
-            name: len(info.source_stmts)
-            for name, info in self._global_binding_infos.items()
-        })
-        return tuple(sorted(names))
+        One shared pass (running after ``_retain_security_value_copies``)
+        handles both routes through one dependency closure and the shared
+        replayability predicate (``can_replay_statement``):
 
-    def _replay_later_store_reads(self) -> None:
-        """Replay the names that a request's later stores read.
+        1. Direct string-history reads (``call.string_history_reads``): a
+           directly read string (and the names feeding it before the call)
+           joins the replay when every statement writing them replays
+           completely; a string registered as mutable state at the call
+           leaves the replay when it, or a name feeding it before the call,
+           has an unindexed store (unless every unindexed store sits inside
+           a value the request still replays).
+        2. Later stores to names the request holds: starting from each held
+           name's statements recorded after the call
+           (``_security_call_knowledge``), follow every mutable global and
+           string history read (through user functions, typed user methods
+           and tuple declarations), then every statement of each joining
+           name. A name joins only when every statement writing it replays
+           completely (or is an unread non-series tuple declaration);
+           otherwise the request keeps its prior boundary and any blocking
+           control statement emits PF-W2010.
 
-        The evaluator replays every statement of a name the request holds,
-        a store recorded after the request's call included, and it binds a
-        read of a name the request does not hold to the chart's member,
-        which holds what the previous chart bar left. A call's inventory
-        cannot see a later store (``held := a`` after
-        ``request.security(..., held[2])``), so the names such a store reads
-        join here, for every request, whichever route built its set: the
-        inventory of its call, or the copies
-        ``_retain_security_value_copies`` adds.
-
-        What joins is what the replayed code reads: the value of each later
-        store to a name the request holds, the headers/conditions and needed
-        locals of every replayed ``if``, ``switch``, ``for`` or ``while``
-        around it, then the same of every statement of a name that joins
-        (``evaluated``). A sibling store in such a block, and a name only
-        it reads, stay outside. The reads come from the walk the call used
-        (``_collect_security_mutable_globals``). It stops at a name the
-        request already holds: the statements the call saw keep the call's
-        judgement, so a name only they read stays outside
-        (``_retain_security_value_copies``).
-
-        A name joins only if the statement replay emits every statement
-        that writes it (``replays``). A copy replayed in part misses a
-        write: after a tuple declaration, which the replay passes over, it
-        still holds what the previous evaluation stored. That shows only
-        where the declared value is read, so such a declaration counts as
-        replayed when nothing can read it (``unread``): an unconditional
-        ``:=`` overwrites the name first and the name is not a series. A
-        request keeps the set it had when a name that would join has a
-        write the replay passes over and something can read, or a statement
-        the replay still refuses (such as ``for...in`` or a loop/switch whose
-        needed local or TA call cannot be replayed): its later stores read
-        the chart's member as before, the blocking control statement emits a
-        compile-time warning naming the statement, and nothing is newly
-        refused.
+        Every boundary change records ``string_replay_origin`` so a codegen
+        refusal can retry that request with its call-time boundary.
         """
         if not self._security_calls:
             return
-        mutable = {
-            name for name, info in self._global_binding_infos.items()
-            if info.is_var or name in self._global_reassigned_names
-        }
-        positions = {id(stmt): index for index, stmt in enumerate(self._ast.body)}
-        plans: dict[tuple[int, str], object] = {}
+        from ..codegen.security import can_replay_statement
 
-        def plan_for(stmt, name):
-            key = (id(stmt), name)
+        writes = self._value_bindings.writes_by_declaration(self._ast)
+        uses = self._value_bindings.declaration_bindings
+        tuples = {
+            name: stmt for stmt in self._ast.body if isinstance(stmt, TupleAssign)
+            for name in stmt.names if name != "_"
+        }
+        methods: dict[int, list[MethodDef]] = {}
+        for call_id, key in self._method_call_bindings:
+            signature = self._method_signatures.get(key)
+            if signature is not None and signature.declaration is not None:
+                methods.setdefault(call_id, []).append(signature.declaration)
+
+        def called(node: FuncCall):
+            if isinstance(node.callee, Identifier):
+                function = self._func_defs.get(node.callee.name)
+                return () if function is None else (function,)
+            return methods.get(id(node), ())
+
+        plans: dict[tuple[int, frozenset[str]], object] = {}
+
+        def plan_for(stmt: ASTNode, targets: frozenset[str]):
+            key = (id(stmt), targets)
             plan = plans.get(key)
             if plan is None:
                 plan = plan_security_rebind_stmt(
                     stmt,
-                    {name},
+                    targets,
                     self._identifier_binding_scopes,
                     self._series_decl_nodes,
                 )
                 plans[key] = plan
             return plan
 
-        def writes(node, name) -> bool:
-            if isinstance(node, VarDecl):
-                return node.name == name
-            if isinstance(node, TupleAssign):
-                return name in node.names
-            return (isinstance(node, Assignment) and isinstance(node.target, Identifier)
-                    and node.target.name == name)
+        inputs: dict[str, list[ASTNode]] = {}
+        indexed_writes: set[int] = set()
+        blockers: dict[str, ASTNode] = {}
 
-        def evaluated(stmt, name):
-            # Shared with codegen/security.py (``_emit_security_rebind_stmt``).
-            return plan_for(stmt, name).evaluated_exprs
+        for name, info in self._global_binding_infos.items():
+            target = frozenset((name,))
+            for stmt in info.source_stmts:
+                if self._budget is not None:
+                    self._budget.check(getattr(stmt, "loc", None), Phase.ANALYZER)
+                plan = plan_for(stmt, target)
+                if plan.can_replay:
+                    inputs.setdefault(name, []).extend(plan.evaluated_exprs)
+                    indexed_writes.update(plan.active_stmt_ids)
+                elif plan.blocker is not None and name not in blockers:
+                    blockers[name] = plan.blocker
 
-        def replays(stmt, name) -> bool:
-            # Shared with codegen/security.py (``_emit_security_rebind_stmt``).
-            return plan_for(stmt, name).can_replay
-
-        def unread(decl, store, name) -> bool:
-            # Whether no replayed code can read the value ``decl`` gives
-            # ``name``: ``name`` is not a series (a series copy is pushed only
-            # by its declaration, so skipping a tuple declaration leaves prior
-            # slots unadvanced), ``store``, the next statement that writes the
-            # name, is an unconditional ``:=``, and neither its value nor a
-            # statement between the two reads the name. The copy then holds
-            # the value of ``store`` wherever it is read, as it would had
-            # the replay emitted ``decl``.
-            if self._global_binding_infos[name].is_series:
+        def unread_tuple(name: str) -> bool:
+            # A tuple declaration is not replayed. Its name still counts as
+            # completely replayed when it is not a series (a series copy is
+            # pushed only by its declaration, so skipping a tuple declaration
+            # leaves prior slots unadvanced), every store of it is indexed,
+            # and the first statement after its declaration to read or store
+            # it is an unconditional ``:=`` whose value does not read it.
+            info = self._global_binding_infos.get(name)
+            if info is None or info.is_series:
                 return False
-            first, last = positions.get(id(decl)), positions.get(id(store))
-            if (first is None or last is None or last <= first
-                    or not isinstance(store, Assignment) or store.op != ":="
-                    or not writes(store, name)):
+            declaration = tuples[name]
+            binding = (id(declaration), name)
+            sites = writes.get(binding, set())
+            if not sites or not sites <= indexed_writes:
                 return False
-            resolving: set[str] = set()
-            for node in (*self._ast.body[first + 1:last], store.value):
+
+            def touches(node) -> bool:
+                return any(
+                    isinstance(item, Identifier) and uses.get(id(item)) == binding
+                    for item, _ in iter_ast_nodes(node)
+                )
+
+            declared = False
+            for stmt in self._ast.body:
+                if self._budget is not None:
+                    self._budget.check(stmt.loc, Phase.ANALYZER)
+                if declared and id(stmt) in sites:
+                    return stmt.op == ":=" and not touches(stmt.value)
+                if declared and touches(stmt):
+                    return False
+                declared = declared or stmt is declaration
+            return False
+
+        unread_tuples = {
+            name for name in self._global_reassigned_names.intersection(tuples)
+            if unread_tuple(name)
+        }
+        incomplete = {
+            name for name, decl in self._direct_program_vars.items()
+            if (sites := writes.get((id(decl), name))) and not sites <= indexed_writes
+        }
+        incomplete.update(self._global_reassigned_names.intersection(tuples) - unread_tuples)
+
+        def stmt_replayable(
+            stmt: ASTNode, replay: set[str], *, allow_skipped: bool = False,
+        ) -> bool:
+            if isinstance(stmt, TupleAssign):
+                targets = frozenset(
+                    name for name in replay
+                    if not (name in stmt.names and name in unread_tuples)
+                )
+                if not targets:
+                    return True
+            else:
+                targets = frozenset(replay)
+            plan = plan_for(stmt, targets)
+            return can_replay_statement(
+                stmt,
+                replay,
+                self._global_binding_infos,
+                self._identifier_binding_scopes,
+                self._series_decl_nodes,
+                plan=plan,
+                allow_skipped=allow_skipped,
+            )
+
+        def replayable(names, replay: set[str], *, allow_skipped: bool = False) -> bool:
+            sources = {
+                id(stmt): stmt for name in names
+                if name in self._global_binding_infos
+                for stmt in self._global_binding_infos[name].source_stmts
+            }
+            return all(
+                stmt_replayable(stmt, replay, allow_skipped=allow_skipped)
+                for stmt in sources.values()
+            )
+
+        def replays_completely(names, replay: set[str]) -> bool:
+            return names.isdisjoint(incomplete) and replayable(names, replay)
+
+        def blocker_for(name: str, replay: set[str]):
+            blocker = blockers.get(name)
+            if blocker is not None:
+                return blocker
+            info = self._global_binding_infos.get(name)
+            if info is None:
+                return None
+            targets = frozenset(replay)
+            for stmt in info.source_stmts:
+                plan = plan_for(stmt, targets)
+                if not plan.can_replay and plan.blocker is not None:
+                    return plan.blocker
+            return None
+
+        def replays_in_values(names, replay: set[str]) -> bool:
+            # Every store of each name is indexed or sits inside a value or
+            # guard the evaluator replays for one of ``replay``'s statements.
+            emitted = {
+                id(node) for name in replay for expr in inputs.get(name, ())
+                if expr is not None for node, _ in iter_ast_nodes(expr)
+            }
+            return all(
+                name in self._direct_program_vars
+                and writes.get((id(self._direct_program_vars[name]), name), set())
+                <= indexed_writes | emitted
+                for name in names
+            )
+
+        def closure(
+            seeds: list[tuple[str, int, int | None]],
+            *,
+            stop_at: frozenset[str] = frozenset(),
+            include_seeds: bool = True,
+        ) -> tuple[set[str], dict[str, VarDecl], set[str]]:
+            names: set[str] = set()
+            histories: dict[str, VarDecl] = {}
+            missing: set[str] = set()
+            unfollowed: list[Identifier] = []
+            followed_stmts: set[int] = set()
+            pending: list[ASTNode] = []
+            seen_nodes: set[int] = set()
+
+            def enqueue_stmts(name: str, first: int, limit: int | None) -> None:
+                info = self._global_binding_infos.get(name)
+                if info is None:
+                    return
+                target = frozenset((name,))
+                for stmt in info.source_stmts[first:limit]:
+                    if self._budget is not None:
+                        self._budget.check(getattr(stmt, "loc", None), Phase.ANALYZER)
+                    plan = plan_for(stmt, target)
+                    if plan.can_replay:
+                        followed_stmts.update(plan.active_stmt_ids)
+                        pending.extend(plan.evaluated_exprs)
+
+            def join(name: str) -> None:
+                if name in stop_at or name in names:
+                    return
+                names.add(name)
+                enqueue_stmts(name, 0, None)
+
+            for name, first, limit in seeds:
+                if include_seeds:
+                    names.add(name)
+                enqueue_stmts(name, first, limit)
+
+            while pending:
+                node = pending.pop()
+                if node is None or id(node) in seen_nodes:
+                    continue
+                seen_nodes.add(id(node))
                 if self._budget is not None:
                     self._budget.check(getattr(node, "loc", None), Phase.ANALYZER)
-                reads = self._collect_security_mutable_globals(node, resolving)
-                if name in reads:
-                    return False
-                resolving |= reads
-            return True
+                decl = self._string_history_declaration(node)
+                if decl is not None:
+                    histories[decl.name] = decl
+                    pending.append(node.index)
+                    join(decl.name)
+                    continue
+                if isinstance(node, Identifier):
+                    binding_node = self._identifier_binding_nodes.get(id(node))
+                    if binding_node is None:
+                        declaration = tuples.get(node.name)
+                        if (declaration is not None
+                                and self._identifier_decl_bindings.get(id(node))
+                                == (id(declaration), node.name)):
+                            if node.name not in self._global_reassigned_names:
+                                pending.append(declaration.value)
+                            else:
+                                join(node.name)
+                        else:
+                            unfollowed.append(node)
+                        continue
+                    if binding_node is not self._direct_program_vars.get(node.name):
+                        unfollowed.append(node)
+                        continue
+                    if (binding_node.is_var or binding_node.is_varip
+                            or binding_node.name in self._global_reassigned_names):
+                        join(binding_node.name)
+                    else:
+                        pending.append(binding_node.value)
+                    continue
+                if isinstance(node, FuncCall):
+                    if self._is_input_func_call(node):
+                        value = node.args[0] if node.args else node.kwargs.get("defval")
+                        pending.append(value)
+                        continue
+                    for definition in called(node):
+                        pending.extend(definition.body)
+                # A nested request owns its own expression, not this replay.
+                payload = _request_payload(node) if _request_name(node) else None
+                pending.extend(child for child in syntax_children(node) if child is not payload)
 
+            for node in unfollowed:
+                binding = self._identifier_decl_bindings.get(id(node))
+                if binding is None:
+                    continue
+                declaration, name = binding
+                if declaration not in seen_nodes and declaration not in followed_stmts:
+                    names.add(name)
+                    missing.add(name)
+            return names, histories, missing
+
+        # 1. Direct string-history reads in each request's own expression.
+        for call in self._security_calls:
+            if (call.dead or call.sec_id in self._excluded_string_replays
+                    or not call.string_history_reads):
+                continue
+            if self._budget is not None:
+                self._budget.check(call.loc, Phase.ANALYZER)
+            seen = self._security_call_knowledge.get(id(call.expression), {})
+            reads = call.string_history_reads
+            current = set(call.mutable_globals)
+            feeding: dict[str, set[str]] = {}
+            feeding_missing: dict[str, set[str]] = {}
+            all_histories = dict(reads)
+            for name in reads:
+                fed_names, fed_histories, fed_missing = closure([(name, 0, seen.get(name))])
+                feeding[name] = fed_names
+                feeding_missing[name] = fed_missing
+                all_histories.update(fed_histories)
+            all_feeding = set().union(*feeding.values())
+            all_missing = set().union(*feeding_missing.values())
+            replay = current | all_feeding
+            if not all_missing and replays_completely(all_feeding, replay):
+                if (replay != current
+                        or all_histories.keys() - self._requested_string_history_globals.keys()):
+                    call.string_replay_origin = call.sec_id
+                self._requested_string_history_globals.update(all_histories)
+                call.mutable_globals = tuple(sorted(replay))
+                call.depends_on_mutable_globals = True
+                continue
+            unreplayed = {
+                name for name in current.intersection(reads)
+                if feeding_missing[name] or not feeding[name].isdisjoint(incomplete)
+            }
+            kept = current - unreplayed
+            if not unreplayed or not replayable(current, current, allow_skipped=True):
+                continue
+            if not replayable(kept, kept, allow_skipped=True):
+                fed = set().union(*(feeding[name] for name in unreplayed))
+                fed_missing = set().union(*(feeding_missing[name] for name in unreplayed))
+                if not fed_missing and replays_in_values(fed & incomplete, current):
+                    continue
+                self._security_string_history_reads = {}
+                kept &= self._collect_security_mutable_globals(
+                    call.expression, set(unreplayed))
+                if not replayable(kept, kept, allow_skipped=True):
+                    continue
+            call.mutable_globals = tuple(sorted(kept))
+            call.depends_on_mutable_globals = bool(kept)
+            call.string_replay_origin = call.sec_id
+
+        # 2. Later stores to names each request holds.
         statement_names = {
             SwitchStmt: "switch",
             ForStmt: "for",
             ForInStmt: "for...in",
             WhileStmt: "while",
         }
-        complete: dict[str, bool] = {}
-        blockers: dict[str, ASTNode | None] = {}
         warned: set[tuple[str, int]] = set()
 
-        def replays_completely(name) -> bool:
-            # Every statement that writes ``name`` is one the replay emits,
-            # or a tuple declaration whose value no replayed code can read.
-            if name not in complete:
-                stmts = self._global_binding_infos[name].source_stmts
-                complete[name] = True
-                for index, stmt in enumerate(stmts):
-                    if self._budget is not None:
-                        self._budget.check(getattr(stmt, "loc", None), Phase.ANALYZER)
-                    if replays(stmt, name) or (
-                            isinstance(stmt, TupleAssign) and writes(stmt, name)
-                            and index + 1 < len(stmts)
-                            and unread(stmt, stmts[index + 1], name)):
-                        continue
-                    complete[name] = False
-                    blocker = plan_for(stmt, name).blocker
-                    if blocker is not None:
-                        blockers[name] = blocker
-                        break
-            return complete[name]
-
         for call in self._security_calls:
+            if call.dead or call.sec_id in self._excluded_string_replays:
+                continue
             seen = self._security_call_knowledge.get(id(call.expression))
             names = set(call.mutable_globals)
             if seen is None or not names:
                 continue
             if self._budget is not None:
                 self._budget.check(call.loc, Phase.ANALYZER)
-            # The walk stops at every held and every mutable name: the loop
-            # follows a name that joins, once, into what the replay
-            # evaluates for it.
-            resolving = mutable | names
-            joined: set[str] = set()
-            pending = [(name, seen.get(name, 0)) for name in sorted(names)]
-            while pending:
-                name, first = pending.pop()
-                info = self._global_binding_infos.get(name)
-                if info is None:
-                    continue
-                for stmt in info.source_stmts[first:]:
-                    if self._budget is not None:
-                        self._budget.check(getattr(stmt, "loc", None), Phase.ANALYZER)
-                    for expr in evaluated(stmt, name):
-                        reads = self._collect_security_mutable_globals(expr, resolving)
-                        for read in sorted(reads - names - joined):
-                            joined.add(read)
-                            pending.append((read, 0))
-            if not joined:
+            seeds = [(name, seen.get(name, 0), None) for name in sorted(names)]
+            joined, histories, missing = closure(
+                seeds, stop_at=frozenset(names), include_seeds=False,
+            )
+            new_histories = histories.keys() - self._requested_string_history_globals.keys()
+            if not joined and not new_histories:
                 continue
-            incomplete = [name for name in sorted(joined) if not replays_completely(name)]
-            if incomplete:
-                for name in incomplete:
-                    blocker = blockers.get(name)
-                    if blocker is not None and (name, id(blocker)) not in warned:
-                        warned.add((name, id(blocker)))
-                        statement = statement_names[type(blocker)]
-                        self._warn(
-                            f"request.security does not replay later store dependency '{name}' "
-                            f"because a {statement} statement cannot be replayed; the request "
-                            "reads the chart value instead, so the requested value may differ "
-                            "from TradingView's.",
-                            blocker.loc,
-                        )
+            replay = names | joined
+            checked = joined | new_histories
+            if missing or not replays_completely(checked, replay):
+                for name in sorted(joined):
+                    if name in incomplete or not replayable({name}, replay):
+                        blocker = blocker_for(name, replay)
+                        if blocker is not None and (name, id(blocker)) not in warned:
+                            warned.add((name, id(blocker)))
+                            statement = statement_names[type(blocker)]
+                            self._warn(
+                                f"request.security does not replay later store dependency '{name}' "
+                                f"because a {statement} statement cannot be replayed; the request "
+                                "reads the chart value instead, so the requested value may differ "
+                                "from TradingView's.",
+                                blocker.loc,
+                            )
                 continue
-            call.mutable_globals = tuple(sorted(names | joined))
+            call.string_replay_origin = call.sec_id
+            self._requested_string_history_globals.update(histories)
+            call.mutable_globals = tuple(sorted(replay))
             call.depends_on_mutable_globals = bool(call.mutable_globals)
 
     def _retain_security_value_copies(
@@ -4767,6 +5035,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     foreign=sec.foreign,
                     ignore_invalid=sec.ignore_invalid,
                     loc=sec.loc,
+                    string_replay_origin=sec.string_replay_origin,
+                    string_history_reads=sec.string_history_reads,
                 )
                 new_calls.append(clone)
                 next_sec_id += 1
@@ -8893,6 +9163,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             self._error(str(exc), node.loc)
             raise AssertionError("unreachable") from exc
         self._method_call_bindings[cache_key] = bound
+        if signature.declaration is not None:
+            self._bound_method_defs.setdefault(id(node), []).append(
+                (method_key, signature.declaration)
+            )
         return bound
 
     def _receiver_method_key(self, receiver: ASTNode, name: str) -> str | None:
@@ -9410,18 +9684,24 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self._register_history_receiver(node, object_spec)
         return obj_type
 
-    def _register_history_receiver(self, node: Subscript, object_spec: TypeSpec | None) -> None:
+    def _register_history_receiver(
+        self, node: Subscript, object_spec: TypeSpec | None, *, script_symbol: Symbol | None = None,
+    ) -> None:
         """Record the bar field or exact variable binding whose history is read."""
         if isinstance(node.object, Identifier):
             name = node.object.name
-            sym = self._symbols.resolve(name)
+            sym = script_symbol or self._symbols.resolve(name)
             local_declaration = (
                 sym is not None and sym.scope != "global"
                 and bool(self._collection_scope_stack)
                 and getattr(sym, "_pf_decl_node_id", None) is not None
             )
-            if name in BAR_FIELDS and not local_declaration:
-                self._series_bar_fields.add(name)
+            if name in BAR_FIELDS and not local_declaration and script_symbol is None:
+                if (sym is not None and sym.scope == "global" and sym.pine_type == PineType.STRING
+                        and isinstance(getattr(sym, "_pf_decl_node", None), VarDecl)):
+                    self._price_string_history_reads.append((node, object_spec, sym))
+                else:
+                    self._series_bar_fields.add(name)
             else:
                 if sym is not None:
                     if getattr(sym, "_pf_shadows_map_state", False):
