@@ -3610,6 +3610,28 @@ class SecurityEmitter:
         finally:
             self._security_scope_opener = saved
 
+    def _security_can_hoist_global_read(self, emitted_lines) -> bool:
+        """Whether a global's first read inside a requested block can be
+        hoisted to the evaluator's scope so every read on the requested bar
+        shares one lowering."""
+        return (
+            getattr(self, "_security_sample_lines", None) is not None
+            and emitted_lines is not None
+        )
+
+    def _security_global_has_expr_hist(self, sec_id: int, name: str) -> bool:
+        """Whether ``name`` has a non-bound expression-history slot on
+        ``sec_id``, whose double-lowering refusal stays active."""
+        for (sid, _node_id), meta in getattr(
+            self, "_security_expr_hist_by_node", {}
+        ).items():
+            if sid != sec_id or meta.get("bound_global"):
+                continue
+            obj = meta.get("object")
+            if isinstance(obj, Identifier) and obj.name == name:
+                return True
+        return False
+
     def _security_check_price_named_local_history(self, read: Subscript) -> None:
         """Keep the composer's PF-E3011 for the history of a string helper
         local spelled like a price series (``SECURITY_PRICE_LOCAL_NAMES``).
@@ -10900,8 +10922,7 @@ class SecurityEmitter:
                 if (bound_obj is not None
                         and expr_node.name not in getattr(
                             self, "_security_sampling_bound_globals", ())
-                        and getattr(self, "_security_sample_lines", None) is not None
-                        and emitted_lines is not None):
+                        and self._security_can_hoist_global_read(emitted_lines)):
                     bound_meta = self._security_expr_hist_by_node.get((sec_id, id(bound_obj)))
                     if bound_meta is not None and bound_meta.get("bound_global"):
                         return self._security_history_sample(
@@ -10947,34 +10968,67 @@ class SecurityEmitter:
                     entry = shared_globals[share_key]
                     if scope[:len(entry["path"])] == entry["path"]:
                         return entry["text"]
-                resolving.add(expr_node.name)
-                emitted_before = len(emitted_lines) if emitted_lines is not None else 0
-                resolved = self._build_security_expr(
-                    sec_id,
-                    value,
-                    ta_range,
-                    ta_results,
-                    resolving,
-                    security_mutable_names,
-                    (),
-                    emitted_lines,
+                hoist_shared = (
+                    shares
+                    and bool(scope)
+                    and self._security_can_hoist_global_read(emitted_lines)
+                    and not self._security_global_has_expr_hist(sec_id, expr_node.name)
                 )
-                resolving.remove(expr_node.name)
+                prelude = [] if hoist_shared else emitted_lines
+                resolving.add(expr_node.name)
+                emitted_before = len(prelude) if prelude is not None else 0
+                saved_hoist = (
+                    self._security_sample_lines,
+                    scope,
+                    getattr(self, "_security_scope_opener", None),
+                    getattr(self, "_security_call_clock", None),
+                ) if hoist_shared else None
+                if hoist_shared:
+                    self._security_sample_lines = prelude
+                    self._security_scope_path = ()
+                    self._security_scope_opener = None
+                    self._security_call_clock = None
+                try:
+                    resolved = self._build_security_expr(
+                        sec_id,
+                        value,
+                        ta_range,
+                        ta_results,
+                        resolving,
+                        security_mutable_names,
+                        (),
+                        prelude,
+                    )
+                finally:
+                    if hoist_shared:
+                        (self._security_sample_lines, self._security_scope_path,
+                         self._security_scope_opener, self._security_call_clock) = saved_hoist
+                    resolving.remove(expr_node.name)
                 symbol = self._variable_symbol(expr_node.name)
                 if (symbol is not None
                         and self._global_float_na_selection(expr_node.name, symbol.pine_type)):
                     resolved = self._security_float_cpp(resolved, value)
+                if hoist_shared and (prelude or self._security_call_has_state(value)):
+                    temp = "_pf" + self._security_next_inline_name(
+                        sec_id, "global", expr_node.name
+                    )
+                    prelude.append(f"        const auto {temp} = {resolved};")
+                    self._security_declare_in_evaluator(prelude)
+                    resolved = temp
                 if shares:
                     # A lowering that emitted no statement is one expression,
                     # which any scope can read; one that did is read in its
                     # own block, where a later read outside it lowers the
                     # call again (as every earlier build did at each read).
-                    built_in = (scope if emitted_lines is not None
-                                and len(emitted_lines) > emitted_before else ())
+                    built_in = (
+                        () if hoist_shared
+                        else (scope if emitted_lines is not None
+                              and len(emitted_lines) > emitted_before else ())
+                    )
                     entry = shared_globals.setdefault(
                         share_key, {"text": resolved, "path": built_in, "paths": [],
                                     "value": value})
-                    entry["paths"].append(scope)
+                    entry["paths"].append(() if hoist_shared else scope)
                     if len(built_in) < len(entry["path"]):
                         entry["text"], entry["path"] = resolved, built_in
                     self._security_check_double_lowering(expr_node, sec_id, expr_node.name)
