@@ -202,6 +202,21 @@ held := a
 plot(v)
 """
 
+_SCRIPT_SWITCH_REASSIGNED_PLAIN_LOCAL = """\
+//@version=6
+strategy("switch writer with reassigned plain local")
+string a = "seed"
+switch 1
+    1 =>
+        string s = "init"
+        s := str.tostring(close)
+        a := s
+var string held = ""
+v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+held := a
+plot(v)
+"""
+
 
 def test_condition_switch_writer_replays_requested_clock():
     assert _replayed_names(_SCRIPT_CONDITION_SWITCH) == [("a", "held")]
@@ -262,4 +277,18 @@ def test_switch_writer_with_var_local_keeps_pf_w2010_and_reads_chart_value():
     assert values == [3, 4, 5], (
         f"read {values}; switch depending on a persistent var local cannot be "
         "replayed so held's store reads the chart value ([3, 4, 5])"
+    )
+
+
+def test_switch_writer_with_reassigned_plain_local_replays_requested_clock():
+    assert _replayed_names(_SCRIPT_SWITCH_REASSIGNED_PLAIN_LOCAL) == [("a", "held")]
+    cpp, warnings = _transpile_and_warnings(_SCRIPT_SWITCH_REASSIGNED_PLAIN_LOCAL)
+    assert warnings == []
+    evaluator = _evaluator_body(cpp)
+    assert "_rebind_" in evaluator
+    values = _four_hour_values_after_warmup(_SCRIPT_SWITCH_REASSIGNED_PLAIN_LOCAL)
+    print(f"Top-level switch with reassigned plain local read {values}")
+    assert values == [1, 2, 3], (
+        f"read {values}; switch with reassigned plain local must replay on the "
+        "requested clock ([1, 2, 3])"
     )
