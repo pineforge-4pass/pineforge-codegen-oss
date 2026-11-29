@@ -3141,7 +3141,7 @@ CODEGEN_GATE_REQUIREMENT = r'''            runs_url="https://github.com/${{ gith
               and ((.path == ".github/workflows/gke-pr.yml" and .display_title == $title)
                    or .path == ".github/workflows/gate.yml")
             ' <<< "$gate_run" > /dev/null; then
-              echo "::warning::the gate result on $HEAD_SHA was not reported by this repository's admitted workflow run — not green; skipping"
+              echo "::warning::the gate result on $HEAD_SHA was not reported by this repository's admitted workflow — not green; skipping"
               echo "green=false" >> "$GITHUB_OUTPUT"; exit 0
             fi
             if [ "$bad" != "0" ]; then
@@ -3418,7 +3418,7 @@ def test_codegen_promotion_gate_older_success_then_newer_run_is_not_green(conclu
 NO_CHECK_RUNS = {"total_count": 0, "check_runs": []}
 GATE_NOT_REPORTED_HERE = (
     f"::warning::the gate result on {GATE_HEAD} was not reported by this repository's "
-    "admitted workflow run — not green; skipping\n"
+    "admitted workflow — not green; skipping\n"
 )
 OTHER_RUN_CALL = f"api repos/{GATE_REPO}/actions/runs/{GATE_RUN + 1}"
 # The Pyodide gate workflow has a job with the same name. Its dispatched run:

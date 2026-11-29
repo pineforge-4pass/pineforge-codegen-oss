@@ -134,7 +134,7 @@ permissions:
   # Read `statuses`; the codegen axis reads check-runs: `checks`.
   statuses: read
   checks: read
-  # The codegen axis reads the workflow run that a gate result names, to check
+  # The codegen axis reads the run (of a workflow) that a gate result names, to check
   # that run's identity: `actions`.
   actions: read
   # Workload identity federation mints the GCP credential from the job's own
@@ -803,7 +803,7 @@ jobs:
               and ((.path == ".github/workflows/gke-pr.yml" and .display_title == $title)
                    or .path == ".github/workflows/gate.yml")
             ' <<< "$gate_run" > /dev/null; then
-              echo "::warning::the gate result on $HEAD_SHA was not reported by this repository's admitted workflow run — not green; skipping"
+              echo "::warning::the gate result on $HEAD_SHA was not reported by this repository's admitted workflow — not green; skipping"
               echo "green=false" >> "$GITHUB_OUTPUT"; exit 0
             fi
             if [ "$bad" != "0" ]; then
