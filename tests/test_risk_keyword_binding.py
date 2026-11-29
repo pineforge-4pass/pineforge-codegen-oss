@@ -44,13 +44,13 @@ def _risk_setter_lines(call: str) -> list[str]:
             "set_pine_risk_max_position_size(",
         ),
         (
-            "strategy.risk.max_drawdown(3.0)",
-            "strategy.risk.max_drawdown(value = 3.0)",
+            "strategy.risk.max_drawdown(3.0, strategy.cash)",
+            "strategy.risk.max_drawdown(value = 3.0, type = strategy.cash)",
             "set_pine_risk_max_drawdown(",
         ),
         (
-            "strategy.risk.max_intraday_loss(5.0)",
-            "strategy.risk.max_intraday_loss(value = 5.0)",
+            "strategy.risk.max_intraday_loss(5.0, strategy.cash)",
+            "strategy.risk.max_intraday_loss(value = 5.0, type = strategy.cash)",
             "set_pine_risk_max_intraday_loss(",
         ),
     ],
