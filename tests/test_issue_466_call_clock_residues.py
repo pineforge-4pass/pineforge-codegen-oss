@@ -133,6 +133,46 @@ def test_separate_lowerings_of_one_written_call_share_state_across_alternating_f
         )
 
 
+@pytest.mark.parametrize("reach", ["sibling-blocks", "statements-around-call", "both-blocks"])
+def test_separate_lowerings_of_one_written_call_share_state_across_provisional_arms(reach):
+    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # highs (20, last, last) (last=40, or 24 on odd buckets for both-blocks):
+    # provisional child 0 of untaken buckets has high 20 <= 30 and close 11,
+    # reaching the second lowering arm with shared counter (1 + prior) without
+    # committing; provisional child 1 and completed child 2 of taken buckets
+    # reach the final-high arm with (1 + prior) without double-counting.
+    source = _two_reaches_source(reach)
+
+    def highs(i):
+        last = 40 if reach != "both-blocks" or i % 2 == 0 else 24
+        return 20, last, last
+
+    rows = _rows(
+        source,
+        highs,
+        f"two stateful reaches with provisional runs: {reach}",
+        historical_security_lookahead_projection=False,
+    )
+    arms = {(complete, high > 30) for _, complete, close, high, _ in rows if close > 10}
+    required = {(False, False), (False, True), (True, True)}
+    if reach == "both-blocks":
+        required.add((True, False))
+    assert arms == required, (
+        f"NOT COMPARED: required (complete, high arm) {required}, observed {arms}"
+    )
+    for i, complete, close, high, value in rows:
+        count = 1 + sum(j < i for j in _TAKEN)
+        called = count if close > 10 else -2
+        if reach == "both-blocks":
+            expected = called * (2 if high > 30 else 1)
+        else:
+            expected = called + (0 if high > 30 else 1000)
+        assert value == expected, (
+            f"{reach}, bar {i} complete={complete} high={high}: {value=}, {expected=}, "
+            f"previous completed calls {count - 1}"
+        )
+
+
 def test_separate_written_calls_with_no_arguments_keep_distinct_ta_history():
     # Argument bindings alone cannot distinguish the two calls to prior().
     source = """//@version=6
@@ -172,6 +212,46 @@ plot(out)
     )
     for i, complete, _, high, value in rows:
         expected = confirmed[0]
+        assert value == expected, (
+            f"bar {i} complete={complete} high={high}: seed {value}, expected {expected}; "
+            f"first confirmed high {confirmed[0]}"
+        )
+
+
+def test_dense_helper_var_seed_replaces_provisional_first_bar_on_confirm():
+    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # highs (20 + 3*i, 21 + 3*i, 22 + 3*i): on bucket 0, provisional children 0
+    # and 1 see aggregated highs 20 and 21 and yield provisional seeds 20 and
+    # 21; confirmed child 2 replaces the unconfirmed seed with 22 and commits
+    # it. Every provisional and completed evaluation on buckets 1..15 returns
+    # the confirmed seed 22, never 20 or 21.
+    source = """//@version=6
+strategy("Confirmed requested seed")
+first(float x) =>
+    var float seed = x
+    seed
+out = request.security(syminfo.tickerid, "15", first(high), lookahead=barmerge.lookahead_on)
+plot(out)
+"""
+    rows = _rows(
+        source,
+        lambda i: (20 + 3 * i, 21 + 3 * i, 22 + 3 * i),
+        "dense helper seed with provisional runs",
+        historical_security_lookahead_projection=False,
+    )
+    provisional_first = [
+        (high, value) for i, complete, _, high, value in rows if i == 0 and not complete
+    ]
+    assert provisional_first == [(20.0, 20.0), (21.0, 21.0)], (
+        f"NOT COMPARED: expected provisional bucket-0 (high, seed) [(20.0, 20.0), (21.0, 21.0)], "
+        f"observed {provisional_first}"
+    )
+    confirmed = [high for i, complete, _, high, _ in rows if i == 0 and complete]
+    assert confirmed == [22.0], (
+        f"NOT COMPARED: expected confirmed first-bar high [22.0], observed {confirmed=}"
+    )
+    for i, complete, _, high, value in rows:
+        expected = high if i == 0 else confirmed[0]
         assert value == expected, (
             f"bar {i} complete={complete} high={high}: seed {value}, expected {expected}; "
             f"first confirmed high {confirmed[0]}"

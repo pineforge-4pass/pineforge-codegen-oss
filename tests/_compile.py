@@ -353,6 +353,58 @@ def skip_if_no_engine_lib() -> None:
         )
 
 
+_DISABLE_HISTORICAL_SECURITY_LOOKAHEAD_PROJECTION_HELPERS = r"""
+template <int N> struct _pf_lookahead_opt_tag : _pf_lookahead_opt_tag<N - 1> {};
+template <> struct _pf_lookahead_opt_tag<0> {};
+template <typename S>
+inline auto _pf_disable_lookahead_projection(S& s, _pf_lookahead_opt_tag<4>)
+    -> decltype(s.set_historical_security_lookahead_projection(false), void()) {
+    s.set_historical_security_lookahead_projection(false);
+}
+template <typename S>
+inline auto _pf_disable_lookahead_projection(S& s, _pf_lookahead_opt_tag<3>)
+    -> decltype(s.set_syminfo_metadata("historical_security_lookahead_projection", "0"), void()) {
+    s.set_syminfo_metadata("historical_security_lookahead_projection", "0");
+}
+template <typename S>
+inline auto _pf_disable_lookahead_projection(S& s, _pf_lookahead_opt_tag<2>)
+    -> decltype(s.set_syminfo_metadata(R"({"historical_security_lookahead_projection":0})"), void()) {
+    s.set_syminfo_metadata(R"({"historical_security_lookahead_projection":0})");
+}
+template <typename S>
+inline auto _pf_disable_lookahead_projection(S& s, _pf_lookahead_opt_tag<1>)
+    -> decltype(s.set_syminfo_metadata({{"historical_security_lookahead_projection", "0"}}), void()) {
+    s.set_syminfo_metadata({{"historical_security_lookahead_projection", "0"}});
+}
+template <typename S>
+inline auto _pf_disable_lookahead_projection(S& s, _pf_lookahead_opt_tag<0>)
+    -> decltype(s.set_strategy_override("historical_security_lookahead_projection", "0"), void()) {
+    s.set_strategy_override("historical_security_lookahead_projection", "0");
+}
+"""
+
+
+def historical_security_lookahead_projection_setup(
+    enabled: bool | None, *, strategy_var: str = "strategy"
+) -> tuple[str, str]:
+    """Return ``(helper_decls, setup_stmt)`` for a C++ driver before ``run()``.
+
+    When ``enabled`` is ``False``, emit the explicit
+    ``historical_security_lookahead_projection=0`` setting on ``strategy_var``
+    before ``run()`` so the engine keeps in-progress (provisional) requested
+    evaluations. When ``enabled`` is ``None``, emit nothing and keep the
+    engine's default final-bucket historical projection.
+    """
+    if enabled is False:
+        return (
+            _DISABLE_HISTORICAL_SECURITY_LOOKAHEAD_PROJECTION_HELPERS,
+            f"_pf_disable_lookahead_projection({strategy_var}, _pf_lookahead_opt_tag<4>{{}});\n",
+        )
+    if enabled is None:
+        return ("", "")
+    raise ValueError(f"unsupported historical_security_lookahead_projection={enabled!r}")
+
+
 def run_emitted_tu(cpp_source: str, driver_main: str, *, opt: str,
                    label: str = "snippet") -> str:
     """Compile the emitted TU together with ``driver_main`` at ``opt`` and run it.
