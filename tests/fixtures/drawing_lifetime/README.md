@@ -1,19 +1,16 @@
 # Drawing lifetime tapes
 
 Which drawings does TradingView delete, and what does a deleted one read? Each
-directory is one `lab tv --no-note` export (channel `ws-report-v1`,
-`rangeProof: covered`, BINANCE:ETHUSDT.P 15, 2025-04-01 .. 2025-05-01), byte
+directory is one TradingView export (BINANCE:ETHUSDT.P 15,
+2025-04-01 .. 2025-05-01; the export covers the whole requested range), byte
 for byte: `strategy.pine`, `tv_trades.csv` (times at UTC+8), `metrics.json`,
 `meta.json`. The probes are synthetic, written for these lanes; no closed or
 scraped strategy is involved. Every readout is an entry whose comment carries
 the values the script read on its bar (the entry fills at the next bar's open).
 The `w8b-*` and `w9dg-*` tapes cover box, line and label eviction and collection.
 
-```sh
-source ~/code/pineforge-workflow/campaign/env.sh
-lab tv --pine <probe>.pine --symbol BINANCE:ETHUSDT.P --interval 15 \
-  --from 2025-04-01 --to 2025-05-01 --out <dir>/<tape> --slug <tape> --no-note --json
-```
+Export parameters (via maintainers' TradingView export tooling):
+`BINANCE:ETHUSDT.P`, 15-minute chart, `2025-04-01` through `2025-05-01`.
 
 The rules, and the tapes that pin them:
 
@@ -76,8 +73,9 @@ to end -- `transpile_json`, the built runtime, `run_strategy.py` over the corpus
 15m feed from 2025-04-01 00:00 UTC, where TradingView's chart starts, so
 `bar_index` is the tape's -- and requires every trade and every readout value
 to be TradingView's. The values come back through `@pf-trace` lines appended to
-the source, each evaluated only on its readout's bars. The pre-lane build
-(codegen `d7e095f`) misses thirteen of them: it reads a deleted or evicted
+the source, each evaluated only on its readout's bars. The pre-change baseline
+(before drawing-lifetime tracking was added; originally checked against
+`d7e095f`, matching PR #145) misses thirteen of them: it reads a deleted or evicted
 drawing's data, never calls a deleted drawing na, evicts at exactly the cap and
 halts on `box.get_top` of a na box (`w8b-box-evict-setter`); the two tapes that
 only pin `var` drawings pass on both builds.

@@ -46,7 +46,7 @@ from tests._e2e import (
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "function_global_history"
-# Pre-change baseline (matching commit d7e095f): a function read the chart's history.
+# Pre-change baseline (PR #145, before per-call-site function global history; originally checked against d7e095f).
 LEGACY = "fdcdcbb908b9ea6bdbb135802a7e2aed6a7ec3de"
 # TradingView's BINANCE:ETHUSDT.P quantity step.
 QTY_STEP = 0.0001

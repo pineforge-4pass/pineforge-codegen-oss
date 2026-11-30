@@ -361,7 +361,7 @@ def test_session_history_beside_a_chart_read_is_still_refused(tmp_path: Path) ->
     # The payload builder keeps this evaluator on the chart's terms (the builtin
     # also reads the per-run global g); there session history has no requested
     # history. A global the builder re-evaluates on the requested bar
-    # (``g = close``, commit 5b3791d) no longer keeps it there:
+    # (``g = close``, requested-bar global fallback, originally commit 5b3791d) no longer keeps it there:
     # tests/test_e2e_cgint4_compositions.py runs that one.
     pine = tmp_path / "strategy.pine"
     pine.write_text(HEAD + 'g = timeframe.multiplier * 1.0\n'

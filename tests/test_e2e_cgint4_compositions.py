@@ -5,52 +5,60 @@ Each case runs the composition end to end -- ``transpile_json``, the built runti
 ``MAIN`` is the pre-change baseline, replayed beside a case to show what it
 missed:
 
-* ``TypeInferer._series_type_for``: commit bf805c2 resolves a
-  function's local spelled like another user function in its own function's
-  scope (``_variable_symbol``); commit c86c0de widens a name an epoch
-  reaches to ``int64_t`` only when its symbol is no float, bool or string.
+* ``TypeInferer._series_type_for``: function-local scope resolution (originally
+  commit bf805c2) resolves a function's local spelled like another user function
+  in its own function's scope (``_variable_symbol``); epoch-width narrowing
+  (originally commit c86c0de) widens a name an epoch reaches to ``int64_t`` only
+  when its symbol is no float, bool or string.
   Both now read the one symbol: an ``int f = time`` local beside a string
   function ``f`` keeps 64 bits and a ``float h = time`` beside a string
   function ``h`` is a double. Main resolved both to the string functions
   (``Series<std::string>``, which did not compile); the scope fix alone declared
   ``Series<int>`` and narrowed the epoch.
-* ``StmtVisitor._visit_selection_value``: commit 9ad5694 gives an if
-  without else (a switch without default) that runs no arm the na of its
-  slot; 64-bit epoch provenance stores an ``int`` an epoch reaches as ``int64_t``. That
+* ``StmtVisitor._visit_selection_value``: unmatched selection na lowering
+  (originally commit 9ad5694) gives an if without else (a switch without default)
+  that runs no arm the na of its slot; 64-bit epoch provenance stores an ``int``
+  an epoch reaches as ``int64_t``. That
   slot's na is ``na<int64_t>()``: the selection change spelled ``na<int>()`` for a
   global, switch or reassigned target (Pine's ``int``), which widens to a
   value, so ``na(t)`` read false. Main kept the previous bar's value.
-* ``pineforge_codegen._generate``: commit f3e1816 rewrites ``nz`` /
-  ``fixnan`` keyword arguments to their positions (``bind_builtin_keywords``)
+* ``pineforge_codegen._generate``: builtin keyword binding (originally commit
+  f3e1816) rewrites ``nz`` / ``fixnan`` keyword arguments to their positions
+  (``bind_builtin_keywords``)
   after the external-request passes in main's ``_generate`` loop: ``lower_no_data_requests``
   and ``specialize_security_contexts``, which copies a helper per context and
   puts a payload parameter's value in its place. A keyword call through each
   is C++ byte for byte its positional twin; main raised IndexError on each.
 * One function on two clocks: per-call-site global history reads ``bar_index[k]`` in a function
-  by its chart call site's calls (``_fn_global_hist_*``), commit
-  41c5e4f a payload's ``bar_index`` on the requested bars
+  by its chart call site's calls (``_fn_global_hist_*``), and requested
+  ``bar_index`` lowering (originally commit 41c5e4f) counts a payload's
+  ``bar_index`` on the requested bars
   (``_sec<N>_bar_index_``). One function called on irregular chart bars and
   inside a request equals, on each clock, its own twin.
-* Another symbol's payload reads its context's ``bar_index``: commit 96b4939
+* Another symbol's payload reads its context's ``bar_index``: foreign-symbol
+  payload evaluation (originally commit 96b4939)
   runs that payload on the symbol's own feed, where the engine answers
-  ``pine_bar_index()`` with the context's bar index, and 41c5e4f
+  ``pine_bar_index()`` with the context's bar index, and requested ``bar_index``
+  lowering (originally commit 41c5e4f)
   keeps a payload's ``bar_index`` in ``_sec<N>_bar_index_`` for its history.
-  A foreign site now sets the member from the context, a chart site keeps
-  41c5e4f's count of requested bars: ``bar_index`` and ``bar_index[1]`` of
+  A foreign site now sets the member from the context, while a chart site keeps
+  the requested-bar count (originally commit 41c5e4f): ``bar_index`` and ``bar_index[1]`` of
   the foreign payload are the feed's own index and the one before it.
-* A foreign helper's source parameter: commit e44a7c8 puts a helper
+* A foreign helper's source parameter: payload source-parameter lowering
+  (originally commit e44a7c8) puts a helper
   parameter bound to an ``input.source`` in its place (``security_contexts``),
   foreign-symbol specialization copies that helper per symbol, and the requested-bar builder
   reads the source on the requested bar -- here each symbol's own feed bar:
   ``f(sym, v) => request.security(sym, "60", ta.sma(v, 3))`` called for two
   symbols with ``src`` equals the SMA of each feed's selected series, under
   the default and under an override (main gave a deferred refusal).
-  Commit 9964233 also names a helper the analyzer emits once in its
+  Single-context helper naming (originally commit 9964233) also names a helper the analyzer emits once in its
   calls, which closes the open ``f_cs0`` item: a helper fed a ternary
   symbol compiles.
 * A payload's series TA length over ``bar_index``: dynamic TA length windows
   ``ta.highest(high, bar_index % 5 + 1)`` every call
-  (``pineforge::source::SeriesHighest``), and 41c5e4f counts the requested
+  (``pineforge::source::SeriesHighest``), and requested ``bar_index`` lowering
+  (originally commit 41c5e4f) counts the requested
   bars, where the earlier dynamic-length pin spelled the chart's ``pine_bar_index()``
   (none of its tapes reads ``bar_index`` in a payload). The window equals
   its spelled-out ``math.max`` over the requested bars' highs.
@@ -59,21 +67,23 @@ missed:
   evaluator is on the requested bar's terms, and helper payload lowering kept an
   evaluator whose builtin also read a global on the chart's (an earlier composition pinned
   ``nz(session.ismarket[1] ? g : na)`` with ``g = close`` as refused).
-  Commit 5b3791d re-evaluates such a global on the requested bar, so
+  Requested-bar global fallback (originally commit 5b3791d) re-evaluates such a global on the requested bar, so
   the read now runs and equals its spelling with ``close``; a per-run global
   (``timeframe.*``) still keeps the chart's terms and the refusal
   (``tests/test_e2e_lane_compositions.py``).
-* An imported library in the pipeline: commit 046687a inlines a script's
+* An imported library in the pipeline: library inlining (originally commit
+  046687a) inlines a script's
   libraries before the support check, main runs the passes in
-  ``_generate``'s session-clone loop, and f3e1816 binds ``nz`` keywords after
+  ``_generate``'s session-clone loop, and builtin keyword binding (originally
+  commit f3e1816) binds ``nz`` keywords after
   them. Inlined on every pass, a library function reading a flag at an
   offset gets a clone per call site (``_session_call_*``), and a keyword
   ``nz`` in library code is its positional twin byte for byte.
-* Commit a2cab6f names each ``_`` of a structured binding
-  ``_tuple_unused_N``; commit d3e086b keeps script names out of the
+* Placeholder-binding naming (originally commit a2cab6f) names each ``_`` of a structured binding
+  ``_tuple_unused_N``; temporary-name hygiene (originally commit d3e086b) keeps script names out of the
   emitter's temporaries, which now include those: a script variable
   ``_tuple_unused_0`` is escaped, where the block's binding captured it.
-* Commit d504053 parenthesizes a lambda history offset; session
+* Lambda history-offset parenthesization (originally commit d504053) parenthesizes a lambda history offset; session
   flag histories and function global histories index through
   ``pine_index_int_cast``. A fractional runtime offset on every emitter
   compiles and opens no C++ attribute.
@@ -121,7 +131,7 @@ def _main_transpiled(tmp_path: Path, source: str) -> dict:
 
 # ---------------------------------------------------------------------------
 # A function's local named like a function keeps its epoch width
-# (commits bf805c2, c86c0de, and 64-bit epoch storage)
+# (local scope resolution bf805c2, epoch-width narrowing c86c0de, and 64-bit epoch storage)
 # ---------------------------------------------------------------------------
 
 FUNC_LOCAL = HEAD + '''f(x) => str.tostring(x)
@@ -163,7 +173,7 @@ def test_main_typed_both_locals_as_the_string_functions(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------------------
 # An if without else in an epoch slot is the 64-bit na
-# (commit 9ad5694 and 64-bit epoch storage)
+# (unmatched selection na lowering 9ad5694 and 64-bit epoch storage)
 # ---------------------------------------------------------------------------
 
 IF_NA = HEAD + '''var int w = na
@@ -206,7 +216,7 @@ def test_an_epoch_slot_takes_the_64_bit_na() -> None:
 
 # ---------------------------------------------------------------------------
 # One function on the chart's clock and on the requested clock
-# (per-call-site function history and commit 41c5e4f)
+# (per-call-site function history and requested bar_index lowering 41c5e4f)
 # ---------------------------------------------------------------------------
 
 BAR_CLOCKS = HEAD + '''f() => bar_index[1]
@@ -229,7 +239,7 @@ chart = bar_index[1]
 
 # ---------------------------------------------------------------------------
 # A series TA length over a payload's bar_index
-# (dynamic TA length and commit 41c5e4f)
+# (dynamic TA length and requested bar_index lowering 41c5e4f)
 # ---------------------------------------------------------------------------
 
 DYN_BAR_INDEX = HEAD + '''w = request.security(syminfo.tickerid, "240", ta.highest(high, bar_index % 5 + 1))
@@ -332,7 +342,7 @@ def test_a_payload_series_length_counts_the_requested_bars(runs):
 
 # ---------------------------------------------------------------------------
 # Another symbol's payload reads its context's bar_index
-# (commits 96b4939 and 41c5e4f)
+# (foreign-symbol payload evaluation 96b4939 and requested bar_index lowering 41c5e4f)
 # ---------------------------------------------------------------------------
 
 def test_a_foreign_payloads_bar_index_is_its_contexts(tmp_path_factory) -> None:
@@ -361,14 +371,15 @@ def test_a_foreign_payloads_bar_index_is_its_contexts(tmp_path_factory) -> None:
         assert same(got["pf_bi"], nan if i is None else float(i)), (chart_open, got)
         assert same(got["pf_bi1"], nan if i is None or i < 1 else float(i - 1)), (chart_open, got)
         counts.append(got["pf_rc"])
-    # The chart symbol's request counts its own requested bars (41c5e4f).
+    # The chart symbol's request counts its own requested bars (requested bar_index lowering, originally 41c5e4f).
     finite = [x for x in counts if x == x]
     assert finite and finite == sorted(finite) and max(finite) < len(opens) // 3
 
 
 # ---------------------------------------------------------------------------
-# A foreign helper's source parameter (commit e44a7c8 and foreign-symbol
-# payload lowering), and a ternary symbol through a helper (commit 9964233)
+# A foreign helper's source parameter (payload source-parameter lowering e44a7c8
+# and foreign-symbol payload lowering), and a ternary symbol through a helper
+# (single-context helper naming 9964233)
 # ---------------------------------------------------------------------------
 
 FOREIGN_SOURCE = HEAD + '''src = input.source(close, "S")
@@ -443,7 +454,7 @@ def test_a_script_name_spelled_like_a_placeholder_binding_is_escaped() -> None:
 
 # ---------------------------------------------------------------------------
 # nz / fixnan keyword calls through external-request passes
-# (commit f3e1816 and request specialization)
+# (builtin keyword binding f3e1816 and request specialization)
 # ---------------------------------------------------------------------------
 
 KEYWORD_TWINS = {
@@ -505,7 +516,7 @@ def test_main_crashed_on_the_keyword_call(tmp_path: Path, case: str) -> None:
 
 # ---------------------------------------------------------------------------
 # A flag's history beside a global under a payload's builtin
-# (session history, payload lowering, and commit 5b3791d), on the session
+# (session history, payload lowering, and requested-bar global fallback 5b3791d), on the session
 # tapes' bars in the paired engine's private tests/codegen-fixtures/session_ismarket/
 # ---------------------------------------------------------------------------
 
@@ -549,7 +560,7 @@ def test_main_refused_the_flags_history_beside_the_global(tmp_path: Path) -> Non
 
 # ---------------------------------------------------------------------------
 # An imported library through _generate's passes
-# (commits 046687a and f3e1816 with session-flag cloning)
+# (library inlining 046687a and builtin keyword binding f3e1816 with session-flag cloning)
 # ---------------------------------------------------------------------------
 
 LIBRARY = '''//@version=6
@@ -579,7 +590,7 @@ def test_an_inlined_library_takes_every_pass() -> None:
 
 # ---------------------------------------------------------------------------
 # A fractional history offset on every emitter
-# (commit d504053 with session and function history emitters)
+# (lambda history-offset parenthesization d504053 with session and function history emitters)
 # ---------------------------------------------------------------------------
 
 FRACTIONAL = HEAD + '''lag = (bar_index % 3) / 2

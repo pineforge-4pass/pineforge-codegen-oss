@@ -1,13 +1,10 @@
 # Composition TradingView trade evidence
 
-Synthetic integration probes picked onto codegen main 76a5b26 and their
+Synthetic integration probes picked onto codegen main (PR #150) and their
 unedited TradingView trade exports. They
-contain no closed or scraped source. Each was exported on 2026-09-29 with
-
-```bash
-lab tv --pine <name>.pine --slug pf-<name, underscores as dashes> --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-08
-```
+contain no closed or scraped source. Each was exported on 2026-09-29 from
+TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart, `2025-04-01` through
+`2025-04-08`).
 
 TradingView ran each from 2025-04-01 00:00 UTC (the export's requested and
 returned range, `rangeProof: covered`). Every probe trades a fixed quantity

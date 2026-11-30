@@ -39,7 +39,7 @@ def tape_file(name: str) -> Path:
     return private_fixture(f"lazy_held_source/w8a-lazy-mom-held/{name}")
 
 
-# Pre-change baseline (matching commit d7e095f): the eager chart read between close executions.
+# Pre-change baseline (PR #145, eager chart read between close executions; originally checked against d7e095f).
 LEGACY = "fdcdcbb908b9ea6bdbb135802a7e2aed6a7ec3de"
 
 HEADER = '//@version=6\nstrategy("e2e-w9-lazy-held", overlay=true)\n'

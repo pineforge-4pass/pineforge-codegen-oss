@@ -3,12 +3,8 @@
 Synthetic probes for array history: the history-referencing
 operator `[]` on an array or a matrix, and an int value given to a float
 field of a user-defined object. They contain no closed or scraped source.
-The ten tapes were exported on 2026-10-01 with
-
-```bash
-lab tv --pine <name>.pine --slug pf-<name, underscores as dashes> --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-08
-```
+The ten tapes were exported on 2026-10-01 from TradingView
+(`BINANCE:ETHUSDT.P`, 15-minute chart, `2025-04-01` through `2025-04-08`).
 
 TradingView ran each from 2025-04-01 00:00 UTC (the export's requested and
 returned range, `rangeProof: covered`). Every probe trades a fixed quantity

@@ -1,22 +1,16 @@
 # Runtime-error TradingView trade evidence
 
 Public probes for runtime errors and their unedited TradingView trade
-exports. They contain no closed or scraped source. Exported on 2026-09-26 with
-`lab tv --no-note` on `BINANCE:ETHUSDT.P`, 15-minute chart (`env_facts` again
+exports. They contain no closed or scraped source. Exported on 2026-09-26 from
+TradingView on `BINANCE:ETHUSDT.P`, 15-minute chart (`env_facts` again
 on 2026-09-27); `rangeProof` `covered` for each. The tapes'
 `Date and time` column is the exporting account's chart timezone, Asia/Taipei
 (UTC+8).
 
-```bash
-lab tv --pine int64_provenance.pine --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-03
-lab tv --pine int64_cast.pine --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-03
-lab tv --pine array_negative_index.pine --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-03
-lab tv --pine env_facts.pine --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-05
-```
+Export ranges on `BINANCE:ETHUSDT.P` (15-minute chart):
+
+- `int64_provenance.pine`, `int64_cast.pine`, `array_negative_index.pine`: `2025-04-01` through `2025-04-03`
+- `env_facts.pine`: `2025-04-01` through `2025-04-05`
 
 | File | sha256 |
 |---|---|
@@ -26,7 +20,7 @@ lab tv --pine env_facts.pine --no-note \
 | `int64_cast_tv_trades.csv` (2 trades) | `e124a2ec381196546e2c87f0195cd04c8c3ebdf0135ce62b5fab0c4aacbcacbe` |
 | `array_negative_index.pine` | `e933c70282c0f1de83e9357a357f62246b871dad18d110c5f37089c29b0f7821` |
 | `array_negative_index_tv_trades.csv` (6 trades) | `37381433214bd5be03a12116dd6e200de44ef61fe1b398c912cf4a146a6d58e7` |
-| `array_negative_index_verdicts.json` | `7fb6cb4804d98fef0a7b59a8764457a4041f9b372c10e37ceddff94fecf66a33` |
+| `array_negative_index_verdicts.json` | `15663bab25b819fb3750720b1c9864d02553951e4bb60ac27cf004ba24d519c2` |
 | `env_facts.pine` | `5e40491653a205dcb81b1840852930232314d35028fb531e1bceb7dcf435fa2c` |
 | `env_facts_tv_trades.csv` (3 trades) | `2ca208c664a828979ceadfb7a42264affde15886c293cbdb390069997fc76939` |
 

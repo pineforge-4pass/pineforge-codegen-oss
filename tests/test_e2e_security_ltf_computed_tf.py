@@ -34,7 +34,7 @@ from tests._numeric_expected import (
 
 FIXTURES = Path(__file__).parent / "fixtures" / "security_ltf_tv"
 NAME = "w9sec_ltf_computed_tf"
-PRE_LANE = "fdcdcbb"  # pre-change baseline (including commit 4e5d482)
+PRE_LANE = "fdcdcbb"  # pre-change baseline (PR #145, including payload helper lowering, originally commit 4e5d482)
 
 
 def _aux_1m_feed(engine: Path, base: Path) -> Path:

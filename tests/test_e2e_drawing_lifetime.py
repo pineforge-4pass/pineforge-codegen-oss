@@ -51,7 +51,7 @@ from tests._e2e import (
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "drawing_lifetime"
-# Pre-change baseline (matching commit d7e095f).
+# Pre-change baseline (PR #145, before drawing-lifetime tracking was added; originally checked against d7e095f).
 BASE = "fdcdcbb908b9ea6bdbb135802a7e2aed6a7ec3de"
 QTY_STEP = 0.0001  # TradingView's BINANCE:ETHUSDT.P quantity step
 TAPE_UTC_OFFSET_HOURS = 8

@@ -2,12 +2,8 @@
 
 Synthetic probes for silent evaluation and their unedited TradingView
 trade exports. They contain no closed or scraped source. Each was exported on
-2026-09-28 with
-
-```bash
-lab tv --pine <name>.pine --slug pf-<name, underscores as dashes> --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-08
-```
+2026-09-28 from TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart,
+`2025-04-01` through `2025-04-08`)
 
 (the follow-up probes `cgs2_int64_followup`, `cgs2_int64_followup2`,
 `cgs2_float_time_method` and `cgs2_array_loop_bool_copy` on 2026-09-29).

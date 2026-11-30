@@ -145,7 +145,7 @@ def test_method_reading_a_source_history_inlines_on_the_requested_bar():
 
 def test_source_beside_a_global_under_builtins_reads_the_requested_bar():
     # The payload builder reads a source input on the requested bar under a
-    # builtin call as well, and commit 5b3791d re-evaluates the global
+    # builtin call as well, and requested-bar global fallback (originally commit 5b3791d) re-evaluates the global
     # g there: the evaluator keeps no chart read.
     result = transpile_full(PRELUDE + (
         'src = input.source(close, "S")\ng = ta.sma(close, 5)\n'

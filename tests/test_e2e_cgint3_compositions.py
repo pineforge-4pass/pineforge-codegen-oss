@@ -6,8 +6,8 @@ where the rules decide the lowering. ``MAIN`` is the pre-change baseline,
 replayed beside each case to show what it missed:
 
 * ``TypeInferer._series_type_for`` / ``_expr_returns_wide_int``: 64-bit epoch
-  provenance widens every name an epoch reaches to ``int64_t``; commit
-  c86c0de ends that provenance at ``/``, a comparison, ``and`` / ``or`` and
+  provenance widens every name an epoch reaches to ``int64_t``; the epoch-width
+  narrowing fix (originally commit c86c0de) ends that provenance at ``/``, a comparison, ``and`` / ``or`` and
   ``not``, and widens only a name whose Pine type is no float, bool or
   string. Main stored ``hours = (time - time[1]) / 3600000.0`` in a
   ``Series<int64_t>`` and read 0 for a quarter hour; the integrated tree

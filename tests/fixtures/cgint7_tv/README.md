@@ -1,13 +1,9 @@
 # Composition TradingView trade evidence (wide products, lazy clocks and helper loops)
 
-Synthetic integration probes picked onto codegen main 90bfa0b and their
+Synthetic integration probes picked onto codegen main (PR #151) and their
 unedited TradingView trade exports. They contain no closed or scraped source.
-Each was exported on 2026-09-29 with
-
-```bash
-lab tv --pine <name>.pine --slug pf-<name, underscores as dashes> --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to <end>
-```
+Each was exported on 2026-09-29 from TradingView (`BINANCE:ETHUSDT.P`,
+15-minute chart, starting `2025-04-01` through the probe's end date below).
 
 TradingView ran each from 2025-04-01 00:00 UTC (the export's requested and
 returned range, `rangeProof: covered`). Every probe trades a fixed quantity
@@ -29,7 +25,7 @@ timezone, Asia/Taipei (UTC+8).
   parameter's, an `na` operand's (`NaN`), and in a 60-minute payload the
   history of a global holding `bar_index * 86400000` (`p`, past int32 from the
   second day), of a script variable's product (`q2`) and a product a `%`
-  reads (`pr`). Main 90bfa0b does not compile the probe (the payload's `g[1]`
+  reads (`pr`). Main at PR #151 does not compile the probe (the payload's `g[1]`
   indexed a scalar) and, without `p` and `q2`, reads `ag` wrapped on 312 of
   312 exits; the modulo/division rule alone reads `w`, `zz` and `pr` wrong (285-312 of 312);
   earlier builds before the composition read `p` and `q2` wrapped (283 and 285

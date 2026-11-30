@@ -43,7 +43,7 @@ from tests._e2e import (
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "bar_magnifier"
-# Pre-change baseline, which exports no magnifier declaration (matching commit d7e095f).
+# Pre-change baseline (PR #145, before bar-magnifier export was added; originally checked against d7e095f).
 BASE = "fdcdcbb908b9ea6bdbb135802a7e2aed6a7ec3de"
 TAPES = {"mi-fx-eth-15": True, "w9mag-fx-eth-15-off": False}  # tape -> declares
 BUILDS = ("lane", "base")

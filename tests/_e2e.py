@@ -1,7 +1,7 @@
 """Shared harness of the end-to-end tests: every case is driven from outside,
 through the interfaces a client uses.
 
-1. transpile: the ``transpile_json`` contract of pineforge-app's Pyodide glue
+1. transpile: the ``transpile_json`` contract of the web client's Pyodide glue
    (``gate/glue.py`` is its canonical copy), run as a subprocess. Its JSON
    carries the C++, the diagnostics the app shows, and the input manifest
    the app builds its override form from.

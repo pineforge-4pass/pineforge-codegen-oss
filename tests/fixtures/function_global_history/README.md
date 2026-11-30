@@ -7,20 +7,14 @@ or not) or on `bar_index` reads the history of that call site, not the
 chart's. The chart built-ins (`open`, `high`, `low`, `close`, `volume`,
 `time`, `hl2`, ...) keep the chart's history.
 
-Each directory is one `lab tv` export (channel `ws-report-v1`, `rangeProof`
-covered), byte for byte: `strategy.pine`, `tv_trades.csv` (times at UTC+8),
+Each directory is one TradingView export (the export covers the whole
+requested range), byte for byte: `strategy.pine`, `tv_trades.csv` (times at UTC+8),
 `metrics.json`, `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
 of `tv_trades.csv`. The probes are synthetic; no closed or scraped strategy is
 involved. Every probe computes its values on 2025-04-01 and encodes each as
-one later trade: side = sign of the value, quantity = |value| + 1. The
-command, run once per tape on BINANCE:ETHUSDT.P 15 (`--no-note`: no campaign
-note was recorded):
-
-```sh
-source ~/code/pineforge-workflow/campaign/env.sh
-lab tv --pine <probe>.pine --symbol BINANCE:ETHUSDT.P --interval 15 \
-  --from 2025-04-01 --to 2025-04-03 --out <dir>/<tape> --slug <tape> --no-note --json
-```
+one later trade: side = sign of the value, quantity = |value| + 1. Export
+parameters (via maintainers' TradingView export tooling): `BINANCE:ETHUSDT.P`,
+15-minute chart, `2025-04-01` through `2025-04-03`.
 
 | tape | group | trades | tv_trades.csv sha256 |
 |---|---|---:|---|
@@ -61,5 +55,6 @@ skips the read still records the value (H11, I11 read the 10:00 call, not
 feed in the tape's own window, with TradingView's BINANCE:ETHUSDT.P lot of
 0.0001 as the `qty_step` -- and requires every trade (entry and exit time,
 side, price, quantity) to be the tape's. The pre-change baseline (`LEGACY`,
-matching commit `d7e095f`) read the chart's history and misses the r4,
+before per-call-site function global history was added; originally checked
+against `d7e095f`, matching PR #145) read the chart's history and misses the r4,
 model and conditional tapes; the r5 built-ins tape passes on both builds.

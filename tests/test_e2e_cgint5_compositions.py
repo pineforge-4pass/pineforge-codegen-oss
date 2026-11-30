@@ -1,6 +1,6 @@
 """Where 64-bit constant folding, var-initializer and helper var-length rules
 meet existing rules on main, the composition keeps both rules
-(base commit 9361dbb). Each
+(baseline PR #146). Each
 case runs the composition end to end -- ``transpile_json``, the built
 runtime, ``run_strategy.py`` -- or pins the C++ where the rules decide the
 lowering. ``MAIN`` is the pre-change baseline, replayed beside a case to show
@@ -157,7 +157,7 @@ def test_a_v5_library_folds_its_products_and_refuses_its_bool_comparison():
 
 # ---------------------------------------------------------------------------
 # A top-level constant's 64-bit slot takes the 64-bit na of an if without else
-# (64-bit constant folding and commit 9ad5694)
+# (64-bit constant folding and unmatched selection na lowering, originally commit 9ad5694)
 # ---------------------------------------------------------------------------
 
 WIDE_IF_NA = HEAD + '''const int MS = 7200000
@@ -184,7 +184,7 @@ def test_the_wide_slot_is_int64_and_takes_its_own_na():
 
 # ---------------------------------------------------------------------------
 # A history-read top-level var with a selection initializer
-# (history-read var initialization and commit 68b0a1d)
+# (history-read var initialization and var selection-initializer lowering, originally commit 68b0a1d)
 # ---------------------------------------------------------------------------
 
 VAR_SELECTION = HEAD + '''mode = input.string("A", "Mode", options = ["A", "B", "C"])
@@ -229,7 +229,7 @@ def test_main_pushed_the_analyzers_spelling_of_the_selection(tmp_path):
 
 # ---------------------------------------------------------------------------
 # A helper's var TA length in per-value payload copies
-# (helper var TA length and commit 2565f5f)
+# (helper var TA length and payload-parameter context specialization, originally commit 2565f5f)
 # ---------------------------------------------------------------------------
 
 HELPER_VAR_LENGTH = HEAD + '''h(src) =>
