@@ -24,6 +24,7 @@ from typing import NamedTuple
 import pytest
 
 from pineforge_codegen import transpile
+from tests._compile import historical_security_lookahead_projection_setup
 from tests.test_security_helper_local_var import _compile_and_run, _eval_body
 
 
@@ -106,6 +107,7 @@ def _source(definitions: str, payload: str, *, lookahead: str = "off") -> str:
 _OBSERVER = r"""
 #include <iomanip>
 #include <iostream>
+LOOKAHEAD_PROJECTION_DECLS
 
 struct RequestedHistoryObserver : GeneratedStrategy {
     const char* tag = "";
@@ -130,6 +132,7 @@ def _run_requested(
     feeds: dict[str, tuple[int, tuple[tuple[float, ...], ...]]] | None = None,
     *,
     value_expression: str = "_req_sec_0",
+    historical_security_lookahead_projection: bool | None = None,
 ) -> dict[str, list[_Evaluation]]:
     """Observe the real requested evaluator during the normal native run.
 
@@ -141,6 +144,10 @@ def _run_requested(
     """
     if feeds is None:
         feeds = {"chart15": (15, _CHART_CLOSES)}
+    decls, setup = historical_security_lookahead_projection_setup(
+        historical_security_lookahead_projection
+    )
+    indented_setup = f"        {setup}" if setup else ""
     runs = []
     for tag, (minutes, hourly_children) in feeds.items():
         assert re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", tag)
@@ -160,14 +167,15 @@ def _run_requested(
         runs.append(
             "    {\n"
             "        RequestedHistoryObserver strategy;\n"
-            f'        strategy.tag = "{tag}";\n'
+            + indented_setup
+            + f'        strategy.tag = "{tag}";\n'
             "        Bar bars[] = {\n"
             + ",\n".join(bars)
             + "\n        };\n"
             + f'        strategy.run(bars, {len(bars)}, "{minutes}", "{minutes}");\n'
             + "    }\n"
         )
-    observer = _OBSERVER.replace(
+    observer = _OBSERVER.replace("LOOKAHEAD_PROJECTION_DECLS", decls).replace(
         "<< _req_sec_0 <<", f"<< {value_expression} <<"
     )
     output = _compile_and_run(cpp + observer + "".join(runs) + "    return 0;\n}\n")
@@ -334,10 +342,13 @@ def test_existing_global_history_is_an_independent_oracle(producer):
     _assert_completed(_run_requested(cpp)["chart15"], _difference(samples))
 
 
-def test_same_requested_slot_replaces_provisional_argument_without_extra_history():
+def test_same_requested_slot_uses_completed_argument_without_extra_history():
     # All feeds have the same five final hourly O/C pairs. H4 first reaches
-    # close 18 on the finer feeds, then finishes at 15. Varying chart size
-    # changes how many evaluations the same requested slot receives.
+    # close 18 on the finer feeds, then finishes at 15.
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # each completed hourly bucket is evaluated once and H4's intrahour 18
+    # never enters the requested helper history.
     revised = _CHART_CLOSES[:-1] + ((13.0, 18.0, 15.0, 15.0),)
     feeds = {
         "chart15": (15, revised),
@@ -353,27 +364,74 @@ def test_same_requested_slot_replaces_provisional_argument_without_extra_history
     expected = _difference(_sma(_hourly_closes(), 3))
     h4_counts = []
     for tag, rows in evaluations.items():
+        assert all(row.complete for row in rows), (tag, rows)
         _assert_completed(rows, expected)
         h4 = [row for row in rows if row.timestamp == 4 * _HOUR_MS]
         h4_counts.append(len(h4))
-        if tag != "chart60":
-            provisional = [row for row in h4 if not row.complete and row.close == 18.0]
-            assert provisional, f"{tag} did not exercise a provisional close of 18: {h4}"
-            # Only the current SMA changes: (9+12+18)/3=13. The value two
-            # calls back stays (3+6+9)/3=6, so provisional output is -7.
-            provisional_closes = _hourly_closes()
-            provisional_closes[-1] = 18.0
-            provisional_expected = _difference(_sma(provisional_closes, 3))[-1]
-            _assert_values(
-                [row.value for row in provisional],
-                [provisional_expected] * len(provisional),
-            )
+        assert len(h4) == 1, (tag, h4)
+        _assert_values([h4[0].close], [15.0])
+        _assert_values([h4[0].value], [expected[-1]])
     expected_slots = Counter(hour * _HOUR_MS for hour in range(len(_HOURLY_OPENS)))
     assert all(
         Counter(row.timestamp for row in rows if row.complete) == expected_slots
         for rows in evaluations.values()
     ), evaluations
-    assert h4_counts[0] > h4_counts[1] > h4_counts[2], h4_counts
+    assert h4_counts == [1, 1, 1], h4_counts
+
+
+def test_same_requested_slot_replaces_provisional_argument_without_extra_history():
+    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # H0..H3 completed closes (3, 6, 9, 12) (hourly SMA(3) = na, na, 6, 9) and
+    # H4 intrahour closes (13, 18, 15, 15): H0..H3 return na on every child; on
+    # H4, a[2] stays H2's completed SMA (6) while current SMA(3) = (9 + 12 + c)/3,
+    # so b = 6 - (9 + 12 + c)/3 gives -16/3 at close 13, -7 at provisional close
+    # 18, and -6 when close 15 replaces the provisional argument in place.
+    revised = _CHART_CLOSES[:-1] + ((13.0, 18.0, 15.0, 15.0),)
+    feeds = {
+        "chart15": (15, revised),
+        "chart30": (30, tuple((row[1], row[3]) for row in revised)),
+        "chart60": (60, tuple((row[-1],) for row in revised)),
+    }
+    pine = _REPORTER.replace(
+        "'60', b)", "'60', b, lookahead=barmerge.lookahead_on)"
+    )
+    cpp = transpile(pine)
+    _assert_sampled_sites(cpp, 1)
+    evaluations = _run_requested(
+        cpp, feeds, historical_security_lookahead_projection=False
+    )
+    expected_completed = _difference(_sma(_hourly_closes(), 3))
+    expected_h4 = {
+        "chart15": (
+            [False, False, False, True],
+            [13.0, 18.0, 15.0, 15.0],
+            [-16.0 / 3.0, -7.0, -6.0, -6.0],
+        ),
+        "chart30": (
+            [False, True],
+            [18.0, 15.0],
+            [-7.0, -6.0],
+        ),
+        "chart60": (
+            [True],
+            [15.0],
+            [-6.0],
+        ),
+    }
+    h4_counts = []
+    for tag, rows in evaluations.items():
+        _, hourly_children = feeds[tag]
+        assert len(rows) == sum(len(children) for children in hourly_children), (tag, rows)
+        _assert_completed(rows, expected_completed)
+        early = [row for row in rows if row.timestamp < 4 * _HOUR_MS]
+        assert all(math.isnan(row.value) for row in early), (tag, early)
+        h4 = [row for row in rows if row.timestamp == 4 * _HOUR_MS]
+        h4_counts.append(len(h4))
+        want_complete, want_closes, want_values = expected_h4[tag]
+        assert [row.complete for row in h4] == want_complete, (tag, h4)
+        _assert_values([row.close for row in h4], want_closes)
+        _assert_values([row.value for row in h4], want_values)
+    assert h4_counts == [4, 2, 1], h4_counts
 
 
 @pytest.mark.parametrize(

@@ -28,7 +28,11 @@ import pineforge_codegen.codegen.security as security_module
 from pineforge_codegen import transpile
 from pineforge_codegen.ast_nodes import FuncCall, Identifier, NumberLiteral, Subscript
 from pineforge_codegen.errors import CompileError
-from tests._compile import compile_cpp, run_emitted_tu
+from tests._compile import (
+    compile_cpp,
+    historical_security_lookahead_projection_setup,
+    run_emitted_tu,
+)
 from tests._e2e import reference_codegen, transpile_json
 
 
@@ -80,6 +84,7 @@ _STATE_DRIVER = r"""
 #include <iomanip>
 #include <iostream>
 #include <vector>
+LOOKAHEAD_PROJECTION_DECLS
 struct Observer : GeneratedStrategy {
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         GeneratedStrategy::evaluate_security(id, bar, complete);
@@ -90,6 +95,7 @@ struct Observer : GeneratedStrategy {
 };
 int main() {
     Observer strategy;
+    LOOKAHEAD_PROJECTION_SETUP
     std::cout << std::setprecision(17);
     std::vector<Bar> bars = {BARS};
     strategy.run(bars.data(), bars.size(), "5", "5");
@@ -146,10 +152,10 @@ plot(v)
 
 @pytest.mark.parametrize("name", sorted(_CALL_STATE))
 def test_helper_state_counts_completed_calls(name):
-    # Three five-minute children per requested bar. The first child takes the
-    # opposite branch from the completed bar, so a call can run on a
-    # provisional evaluation only, or first on a later evaluation of its bar.
-    # Neither may leave a slot behind or overwrite the previous call's.
+    # Three five-minute children per requested bar, with the first child
+    # closing on the opposite side of open from the completed bar. On
+    # historical lookahead_on requests each completed bucket evaluates once
+    # with its final close without leaving an extra slot behind.
     source, values, has_dense = _CALL_STATE[name]
     times = [_START + i * _BAR_MS for i in range(16)]
     bars = [
@@ -159,7 +165,10 @@ def test_helper_state_counts_completed_calls(name):
     ]
     output = run_emitted_tu(
         transpile(source),
-        _STATE_DRIVER.replace("VALUES", values).replace("BARS", ",\n".join(bars)),
+        _STATE_DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", "")
+        .replace("LOOKAHEAD_PROJECTION_SETUP", "")
+        .replace("VALUES", values)
+        .replace("BARS", ",\n".join(bars)),
         opt="-O2", label=f"helper state on a conditional call ({name})",
     )
     rows = [line.split() for line in output.splitlines()]
@@ -179,14 +188,71 @@ def test_helper_state_counts_completed_calls(name):
     assert completed_takes == list(_TAKEN), (
         f"NOT COMPARED: completed calls {completed_takes}, expected {_TAKEN}"
     )
-    reversals = {(index[int(t)] in _TAKEN, float(close) > 10)
-                 for t, flag, close, *_ in rows if flag == "0"}
-    assert {(True, False), (False, True)} <= reversals, (
-        f"NOT COMPARED: expected both provisional branch reversals, observed {reversals}"
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # each completed bucket is evaluated once with no provisional rows.
+    assert all(flag == "1" for _, flag, *_ in rows), (
+        f"NOT COMPARED: expected one completed evaluation per bucket, observed {rows}"
     )
     for timestamp, complete, close, sparse, *dense in rows:
         i = index[int(timestamp)]
         # A run sees the count its last completed run left, plus itself.
+        completed_before = sum(j < i for j in _TAKEN)
+        expected = completed_before + 1 if float(close) > 10 else -2
+        assert float(sparse) == expected, (i, complete, close, sparse, expected)
+        if has_dense:
+            assert float(dense[0]) == i + 1, (i, complete, dense[0], i + 1)
+
+
+@pytest.mark.parametrize("name", sorted(_CALL_STATE))
+def test_helper_state_counts_completed_calls_with_provisional_evaluations(name):
+    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # three 5m children per 15m bucket: untaken buckets run the conditional
+    # call provisionally at child 0 (seeing completed_before + 1) and roll back
+    # without committing; taken buckets run it at provisional child 1 and
+    # completed child 2 (both seeing completed_before + 1 without double-
+    # counting); the dense sibling sees i + 1 on all three children of bucket i.
+    source, values, has_dense = _CALL_STATE[name]
+    times = [_START + i * _BAR_MS for i in range(16)]
+    bars = [
+        f"Bar{{10, 11, 9, {11 if take else 9}, 1, {timestamp + child * 300_000}LL}}"
+        for i, timestamp in enumerate(times)
+        for child, take in enumerate((i not in _TAKEN, i in _TAKEN, i in _TAKEN))
+    ]
+    decls, setup = historical_security_lookahead_projection_setup(False)
+    output = run_emitted_tu(
+        transpile(source),
+        _STATE_DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", decls)
+        .replace("LOOKAHEAD_PROJECTION_SETUP", setup)
+        .replace("VALUES", values)
+        .replace("BARS", ",\n".join(bars)),
+        opt="-O2", label=f"helper state on a conditional call with provisional runs ({name})",
+    )
+    rows = [line.split() for line in output.splitlines()]
+    width = 5 if has_dense else 4
+    assert all(len(row) == width and row[1] in ("0", "1") for row in rows), (
+        f"NOT COMPARED: expected {width} columns with a completion flag; received {rows}"
+    )
+    completed = [int(t) for t, complete, *_ in rows if complete == "1"]
+    assert completed == times, f"NOT COMPARED: completed opens {completed}, expected {times}"
+    provisional = [int(t) for t, complete, *_ in rows if complete == "0"]
+    expected_provisional = [t for t in times for _ in range(2)]
+    assert provisional == expected_provisional, (
+        f"NOT COMPARED: provisional opens {provisional}, expected {expected_provisional}"
+    )
+    index = {t: i for i, t in enumerate(times)}
+    completed_takes = [index[int(t)] for t, flag, close, *_ in rows
+                       if flag == "1" and float(close) > 10]
+    assert completed_takes == list(_TAKEN), (
+        f"NOT COMPARED: completed calls {completed_takes}, expected {_TAKEN}"
+    )
+    provisional_takes = [index[int(t)] for t, flag, close, *_ in rows
+                         if flag == "0" and float(close) > 10]
+    assert provisional_takes == list(range(len(times))), (
+        f"NOT COMPARED: provisional calls {provisional_takes}, expected one per bucket"
+    )
+    for timestamp, complete, close, sparse, *dense in rows:
+        i = index[int(timestamp)]
         completed_before = sum(j < i for j in _TAKEN)
         expected = completed_before + 1 if float(close) > 10 else -2
         assert float(sparse) == expected, (i, complete, close, sparse, expected)

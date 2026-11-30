@@ -50,7 +50,8 @@ _SCALAR_CASES = [
 _COMPOSED_CASES = _SCALAR_CASES[3:]
 
 # The one-hour closes are 9,3,12,12,6, so a one-slot difference at length 1
-# is na,+6,-9,0,+6. Intrahour closes also change the provisional values.
+# is na,+6,-9,0,+6. Intrahour closes vary within each hourly bucket while
+# historical lookahead_on evaluates each completed bucket once.
 _VARIED_CHILDREN = (
     (7.0, 11.0, 8.0, 9.0),
     (6.0, 2.0, 5.0, 3.0),
@@ -111,25 +112,53 @@ def _feeds():
 
 
 def _assert_varied_rows(evaluations, operation: str) -> None:
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
+    # requested bucket's final value (regular chart and Deep Backtesting), so
+    # each completed hourly bucket is evaluated once with no provisional slots.
     closes = [children[-1] for children in _VARIED_CHILDREN]
     for rows in evaluations.values():
-        completed = [row for row in rows if row.complete]
-        assert [row.timestamp for row in completed] == [
+        assert all(row.complete for row in rows), rows
+        assert [row.timestamp for row in rows] == [
             i * _HOUR_MS for i in range(len(closes))
         ], rows
-        _assert_values([row.open for row in completed], list(_HOURLY_OPENS))
-        _assert_values([row.close for row in completed], closes)
-        _assert_values([row.value for row in completed], _expected(closes, operation))
-        for row in rows:
-            # Only this requested slot's current close may be provisional.
-            hour = row.timestamp // _HOUR_MS
-            assert 0 <= hour < len(closes), row
-            prefix = closes[:hour] + [row.close]
-            _assert_values([row.value], [_expected(prefix, operation)[-1]])
+        _assert_values([row.open for row in rows], list(_HOURLY_OPENS))
+        _assert_values([row.close for row in rows], closes)
+        _assert_values([row.value for row in rows], _expected(closes, operation))
 
-    # Confirm that the finer chart actually exercised repeated evaluations.
     counts = [len(evaluations[tag]) for tag in ("chart15", "chart30", "chart60")]
-    assert counts[0] > counts[1] > counts[2], counts
+    assert counts == [len(closes)] * 3, counts
+
+
+def _assert_varied_provisional_rows(evaluations, operation: str) -> None:
+    # Under explicit historical_security_lookahead_projection=0, each child bar
+    # evaluates its hourly bucket in progress against the previous completed
+    # hourly close (9, 3, 12, 12, 6): e.g. H3's children (10, 13, 14, 12)
+    # against H2's completed close 12 yield raw differences (+2, -1, -2, 0).
+    feeds = _feeds()
+    completed_closes = [children[-1] for children in _VARIED_CHILDREN]
+    for tag, rows in evaluations.items():
+        _, hourly_children = feeds[tag]
+        expected_timestamps = []
+        expected_complete = []
+        expected_opens = []
+        expected_closes = []
+        expected_values = []
+        for hour, children in enumerate(hourly_children):
+            prev = math.nan if hour == 0 else completed_closes[hour - 1]
+            for child, close in enumerate(children):
+                expected_timestamps.append(hour * _HOUR_MS)
+                expected_complete.append(child == len(children) - 1)
+                expected_opens.append(_HOURLY_OPENS[hour])
+                expected_closes.append(close)
+                expected_values.append(_compose(prev - close, operation))
+        assert [row.timestamp for row in rows] == expected_timestamps, (tag, rows)
+        assert [row.complete for row in rows] == expected_complete, (tag, rows)
+        _assert_values([row.open for row in rows], expected_opens)
+        _assert_values([row.close for row in rows], expected_closes)
+        _assert_values([row.value for row in rows], expected_values)
+
+    counts = [len(evaluations[tag]) for tag in ("chart15", "chart30", "chart60")]
+    assert counts == [20, 10, 5], counts
 
 
 @pytest.mark.parametrize("payload,value_expression", [
@@ -157,9 +186,24 @@ def test_reporter_compositions_use_requested_history(payload, operation, conditi
 
 
 @pytest.mark.parametrize("payload,operation,condition", _COMPOSED_CASES)
-def test_compositions_preserve_sign_zero_and_provisional_slots(payload, operation, condition):
+def test_compositions_preserve_sign_zero_and_completed_slots(payload, operation, condition):
     cpp = transpile(_varied_source(payload, condition))
     _assert_varied_rows(_run_requested(cpp, _feeds()), operation)
+
+
+@pytest.mark.parametrize("payload,operation,condition", _COMPOSED_CASES)
+def test_compositions_preserve_sign_zero_and_provisional_slots(payload, operation, condition):
+    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # _VARIED_CHILDREN: each in-progress child evaluates _compose(prev_close -
+    # child_close, operation) across chart15 (20 rows), chart30 (10 rows), and
+    # chart60 (5 rows), including H3's intrahour sign changes (+2, -1, -2, 0).
+    cpp = transpile(_varied_source(payload, condition))
+    _assert_varied_provisional_rows(
+        _run_requested(
+            cpp, _feeds(), historical_security_lookahead_projection=False
+        ),
+        operation,
+    )
 
 
 @pytest.mark.parametrize("source_builder", [
@@ -226,6 +270,57 @@ plot(rawValue + twiceValue + signValue)
     _assert_varied_rows(
         _run_requested(
             cpp, _feeds(), value_expression=value_template.format(element=element)
+        ),
+        operation,
+    )
+
+
+@pytest.mark.parametrize("payload,value_template", [
+    pytest.param(
+        "[b, g(b), math.sign(b), b > 0 ? 1.0 : 0.0]",
+        "_req_sec_0_{element}",
+        id="tuple-literal",
+    ),
+    pytest.param(
+        "pack(b)", "std::get<{element}>(_req_sec_0)", id="tuple-helper-positional"
+    ),
+    pytest.param(
+        "pack(v=b)", "std::get<{element}>(_req_sec_0)", id="tuple-helper-named"
+    ),
+])
+@pytest.mark.parametrize("element,operation", [
+    pytest.param(0, "identity", id="history-element"),
+    pytest.param(1, "twice", id="user-call-element"),
+    pytest.param(2, "sign", id="builtin-element"),
+    pytest.param(3, "positive", id="ternary-element"),
+])
+def test_tuple_compositions_preserve_provisional_and_completed_elements(
+    payload, value_template, element, operation
+):
+    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # _VARIED_CHILDREN: each tuple element evaluates _compose(prev_close -
+    # child_close, operation) on all 20 chart15, 10 chart30, and 5 chart60 rows
+    # without duplicating history slots on provisional updates.
+    source = f"""//@version=6
+strategy("helper history tuple composition")
+f(x) => x[1] - x
+g(v) => v * 2
+pack(float v) => [v, g(v), math.sign(v), v > 0 ? 1.0 : 0.0]
+a = ta.sma(close, 1)
+b = f(a)
+[rawValue, twiceValue, signValue, positiveValue] = request.security(
+  syminfo.tickerid, '60', {payload}, lookahead=barmerge.lookahead_on)
+if positiveValue > 0
+    strategy.entry("Long", strategy.long)
+plot(rawValue + twiceValue + signValue)
+"""
+    cpp = transpile(source)
+    _assert_varied_provisional_rows(
+        _run_requested(
+            cpp,
+            _feeds(),
+            value_expression=value_template.format(element=element),
+            historical_security_lookahead_projection=False,
         ),
         operation,
     )

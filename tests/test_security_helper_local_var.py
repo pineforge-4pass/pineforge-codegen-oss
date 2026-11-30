@@ -208,7 +208,7 @@ def _compile_and_run(cpp_source: str) -> str:
         return ran.stdout
 
 
-def test_n2_matrix_runtime_recomputes_without_double_mutating_var_state():
+def test_n2_matrix_runtime_evaluates_final_buckets_without_double_mutating_var_state():
     driver = r"""
 #include <iostream>
 int main() {
@@ -226,9 +226,125 @@ int main() {
 }
 """
     values = tuple(float(value) for value in _compile_and_run(transpile(_N2_MATRIX) + driver).split())
-    # f10's first confirmed close is 2. Each two-minute requested bar adds
-    # one: 2 -> 3 -> 4. The provisional close of 1 must not become the seed.
+    # On the default final-bucket path, f10's first final bucket closes at 2
+    # (not the first 1m bar's close of 1); each two-minute final bucket adds
+    # one: 2 -> 3 -> 4.
     assert values == (5.0, 4.0, 2.0, 2.0)
+
+
+def _run_n2_matrix_observed(
+    *, historical_security_lookahead_projection: bool | None = None
+) -> tuple[dict[int, list[tuple[int, bool, float, float]]], tuple[float, ...]]:
+    decls, setup = compile_env.historical_security_lookahead_projection_setup(
+        historical_security_lookahead_projection
+    )
+    driver = (
+        r"""
+#include <iomanip>
+#include <iostream>
+LOOKAHEAD_PROJECTION_DECLS
+struct N2Observer : GeneratedStrategy {
+    void evaluate_security(int sec_id, const Bar& bar, bool complete) override {
+        GeneratedStrategy::evaluate_security(sec_id, bar, complete);
+        double value = 0.0;
+        if (sec_id == 0) value = _req_sec_0;
+        else if (sec_id == 1) value = _req_sec_1;
+        else if (sec_id == 2) value = _req_sec_2;
+        else if (sec_id == 3) value = _req_sec_3;
+        else return;
+        std::cout << "eval " << sec_id << ' ' << bar.timestamp << ' ' << complete
+                  << ' ' << bar.close << ' ' << value << '\n';
+    }
+};
+int main() {
+    std::cout << std::setprecision(17);
+    N2Observer strategy;
+    LOOKAHEAD_PROJECTION_SETUP
+    Bar bars[] = {
+        Bar{1.0, 1.0, 1.0, 1.0, 1.0, 0},
+        Bar{2.0, 2.0, 2.0, 2.0, 1.0, 60000},
+        Bar{3.0, 3.0, 3.0, 3.0, 1.0, 120000},
+        Bar{4.0, 4.0, 4.0, 4.0, 1.0, 180000},
+    };
+    strategy.run(bars, 4, "1", "1");
+    std::cout << "final " << strategy.out00 << ' ' << strategy.out10 << ' '
+              << strategy.out01 << ' ' << strategy.out11 << '\n';
+    return 0;
+}
+""".replace("LOOKAHEAD_PROJECTION_DECLS", decls)
+        .replace("LOOKAHEAD_PROJECTION_SETUP", setup)
+    )
+    by_sec: dict[int, list[tuple[int, bool, float, float]]] = {0: [], 1: [], 2: [], 3: []}
+    final: tuple[float, ...] | None = None
+    for line in _compile_and_run(transpile(_N2_MATRIX) + driver).splitlines():
+        parts = line.split()
+        if parts[0] == "eval":
+            assert len(parts) == 6 and parts[3] in ("0", "1"), line
+            by_sec[int(parts[1])].append(
+                (int(parts[2]), parts[3] == "1", float(parts[4]), float(parts[5]))
+            )
+        elif parts[0] == "final":
+            assert len(parts) == 5, line
+            final = tuple(float(v) for v in parts[1:])
+        else:
+            raise AssertionError(f"unexpected observer line: {line!r}")
+    assert final is not None
+    return by_sec, final
+
+
+def test_n2_matrix_runtime_recomputes_provisional_bars_with_lookahead_projection_off():
+    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # four 1m bars (closes 1, 2, 3, 4) across two 2m buckets (opens 0 and
+    # 120000): f00 evaluates close + 1 -> (2, 3, 4, 5); f10 seeds provisionally
+    # at 1 -> 2 on bar 0, rolls back to confirmed seed 2 -> 3 on bar 1, carries
+    # 3 -> 4 on bar 2, and rolls back to 3 -> 4 on bar 3 without double-mutating;
+    # f01 and f11 read nz(state[1], 0) + 1 -> (1, 1, 2, 2) across provisional
+    # and completed recomputes.
+    by_sec, final = _run_n2_matrix_observed(
+        historical_security_lookahead_projection=False
+    )
+    assert by_sec == {
+        0: [
+            (0, False, 1.0, 2.0),
+            (0, True, 2.0, 3.0),
+            (120000, False, 3.0, 4.0),
+            (120000, True, 4.0, 5.0),
+        ],
+        1: [
+            (0, False, 1.0, 2.0),
+            (0, True, 2.0, 3.0),
+            (120000, False, 3.0, 4.0),
+            (120000, True, 4.0, 4.0),
+        ],
+        2: [
+            (0, False, 1.0, 1.0),
+            (0, True, 2.0, 1.0),
+            (120000, False, 3.0, 2.0),
+            (120000, True, 4.0, 2.0),
+        ],
+        3: [
+            (0, False, 1.0, 1.0),
+            (0, True, 2.0, 1.0),
+            (120000, False, 3.0, 2.0),
+            (120000, True, 4.0, 2.0),
+        ],
+    }
+    assert final == (5.0, 4.0, 2.0, 2.0)
+
+
+def test_n2_matrix_runtime_default_without_option_evaluates_final_buckets_only():
+    # Control row: the exact same _N2_MATRIX shape and 1m->2m bars without
+    # historical_security_lookahead_projection=0 keeps the engine's final-bucket
+    # default, emitting only the two completed final buckets (closes 2 and 4)
+    # for each of the four requests.
+    by_sec, final = _run_n2_matrix_observed()
+    assert by_sec == {
+        0: [(0, True, 2.0, 3.0), (120000, True, 4.0, 5.0)],
+        1: [(0, True, 2.0, 3.0), (120000, True, 4.0, 4.0)],
+        2: [(0, True, 2.0, 1.0), (120000, True, 4.0, 2.0)],
+        3: [(0, True, 2.0, 1.0), (120000, True, 4.0, 2.0)],
+    }
+    assert final == (5.0, 4.0, 2.0, 2.0)
 
 
 def test_concordance_tuple_helper_shape_composes_offsets_and_compiles():
