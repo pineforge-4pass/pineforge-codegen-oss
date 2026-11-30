@@ -3,7 +3,10 @@
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import run_emitted_tu
+from tests._compile import (
+    historical_security_lookahead_projection_setup,
+    run_emitted_tu,
+)
 from tests._e2e import reference_codegen, transpile_json
 
 
@@ -28,6 +31,7 @@ _DRIVER = r"""
 #include <iomanip>
 #include <iostream>
 #include <vector>
+LOOKAHEAD_PROJECTION_DECLS
 struct Observer : GeneratedStrategy {
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         GeneratedStrategy::evaluate_security(id, bar, complete);
@@ -38,6 +42,7 @@ struct Observer : GeneratedStrategy {
 };
 int main() {
     Observer strategy;
+    LOOKAHEAD_PROJECTION_SETUP
     std::cout << std::setprecision(17);
     std::vector<Bar> bars = {BARS};
     strategy.run(bars.data(), bars.size(), "5", "5");
@@ -80,7 +85,10 @@ def test_sparse_and_dense_requested_timestamps(helpers, lag, field_lag, depth):
     ]
     source = _PINE.replace("lag(time)", lag).replace("lag(int x) => x[3]", helpers)
     output = run_emitted_tu(
-        transpile(source), _DRIVER.replace("BARS", ",\n".join(bars)),
+        transpile(source),
+        _DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", "")
+        .replace("LOOKAHEAD_PROJECTION_SETUP", "")
+        .replace("BARS", ",\n".join(bars)),
         opt="-O2", label="sparse and dense requested helper argument history",
     )
     rows = [line.split() for line in output.splitlines()]
@@ -108,6 +116,72 @@ def test_sparse_and_dense_requested_timestamps(helpers, lag, field_lag, depth):
     for timestamp, complete, close, sparse, dense in rows:
         i = index[int(timestamp)]
         # The entry of bar i - depth: the last completed call up to that bar.
+        committed = [j for j in _TAKEN if j <= i - depth]
+        sparse_index = committed[-1] - field_lag if committed else -1
+        dense_index = i - depth - field_lag
+        expected_sparse = times[sparse_index] if sparse_index >= 0 else -1
+        expected = (expected_sparse if float(close) > 10 else -2,
+                    times[dense_index] if dense_index >= 0 else -1)
+        assert (float(sparse), float(dense)) == expected, (i, complete, sparse, dense, expected)
+
+
+@pytest.mark.parametrize(("helpers", "lag", "field_lag", "depth"), [
+    pytest.param("lag(int x) => x[1]", "lag(time)", 0, 1, id="direct-time-depth-1"),
+    pytest.param("lag(int x) => x[2]", "lag(time)", 0, 2, id="direct-time-depth-2"),
+    pytest.param("lag(int x) => x[3]", "lag(time)", 0, 3, id="direct-time"),
+    pytest.param("lag(int x) => x[3]\nwrapped() => lag(time[1])",
+                 "wrapped()", 1, 3, id="wrapped-shifted-time"),
+])
+def test_sparse_and_dense_requested_timestamps_with_provisional_evaluations(
+    helpers, lag, field_lag, depth
+):
+    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # three 5m children per 15m bucket: each bucket evaluates twice provisionally
+    # (complete=0) and once on close (complete=1), with one provisional taken
+    # call per bucket (child 0 on untaken buckets, child 1 on taken buckets).
+    # Provisional calls never open an extra slot and untaken provisional calls
+    # never commit, so at every provisional and completed row of bucket i,
+    # sparse[depth] reads the last completed call j in _TAKEN with j <= i - depth
+    # (shifted by field_lag) and dense[depth] reads bar (i - depth - field_lag).
+    times = [_START + i * _BAR_MS for i in range(16)]
+    bars = [
+        f"Bar{{10, 11, 9, {11 if take else 9}, 1, {timestamp + child * 300_000}LL}}"
+        for i, timestamp in enumerate(times)
+        for child, take in enumerate((i not in _TAKEN, i in _TAKEN, i in _TAKEN))
+    ]
+    source = _PINE.replace("lag(time)", lag).replace("lag(int x) => x[3]", helpers)
+    decls, setup = historical_security_lookahead_projection_setup(False)
+    output = run_emitted_tu(
+        transpile(source),
+        _DRIVER.replace("LOOKAHEAD_PROJECTION_DECLS", decls)
+        .replace("LOOKAHEAD_PROJECTION_SETUP", setup)
+        .replace("BARS", ",\n".join(bars)),
+        opt="-O2", label="sparse and dense requested helper argument history with provisional runs",
+    )
+    rows = [line.split() for line in output.splitlines()]
+    assert all(len(row) == 5 and row[1] in ("0", "1") for row in rows), (
+        f"NOT COMPARED: expected five columns with a completion flag; received {rows}"
+    )
+    completed = [int(t) for t, complete, *_ in rows if complete == "1"]
+    assert completed == times, f"NOT COMPARED: completed opens {completed}, expected {times}"
+    provisional = [int(t) for t, complete, *_ in rows if complete == "0"]
+    expected_provisional = [t for t in times for _ in range(2)]
+    assert provisional == expected_provisional, (
+        f"NOT COMPARED: provisional opens {provisional}, expected {expected_provisional}"
+    )
+    index = {t: i for i, t in enumerate(times)}
+    completed_takes = [index[int(t)] for t, flag, close, *_ in rows
+                       if flag == "1" and float(close) > 10]
+    assert completed_takes == list(_TAKEN), (
+        f"NOT COMPARED: completed calls {completed_takes}, expected {_TAKEN}"
+    )
+    provisional_takes = [index[int(t)] for t, flag, close, *_ in rows
+                         if flag == "0" and float(close) > 10]
+    assert provisional_takes == list(range(len(times))), (
+        f"NOT COMPARED: provisional calls {provisional_takes}, expected one per bucket"
+    )
+    for timestamp, complete, close, sparse, dense in rows:
+        i = index[int(timestamp)]
         committed = [j for j in _TAKEN if j <= i - depth]
         sparse_index = committed[-1] - field_lag if committed else -1
         dense_index = i - depth - field_lag

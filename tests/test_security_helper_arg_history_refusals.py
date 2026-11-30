@@ -23,6 +23,7 @@ from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.errors import CompileError, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
+from tests._compile import historical_security_lookahead_projection_setup
 from tests._legacy_cpp import without_id_sites_receipt, without_restore_script_state
 from tests.test_security_helper_arg_history import (
     _CHART_CLOSES, _HOURLY_OPENS, _HOUR_MS, _assert_completed, _assert_sampled_sites,
@@ -523,6 +524,101 @@ int main() {
             # Every provisional evaluation of this requested slot must see
             # the same rolled-back local-var result, never another increment.
             assert sample == completed_samples[hour], row
+
+
+@pytest.mark.parametrize("producer", ["local-var", "overwritten-global", "bound-call-twice"])
+def test_argument_producer_rolls_back_across_provisional_recomputations(producer):
+    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # 20 fifteen-minute bars (5 hourly buckets x 4 children, 15 provisional + 5
+    # completed): ring size stays min(hour + 1, 3) across all 4 children of
+    # each hour; overwritten-global updates SAMPLE[0] to (child_close -
+    # hourly_open) and yields x[2] - x = completed_samples[hour - 2] - sample
+    # for hour >= 2 (na for hour < 2); local-var and bound-call-twice roll back
+    # g()'s var counter on every provisional recomputation so SAMPLE[0] stays
+    # (3, 5, 7, 9, 11) per hour and x[2] - x stays -4 (or -8 when bound twice)
+    # on all four children of hours 2..4.
+    definitions = "f(x) => x[2] - x\n"
+    if producer == "overwritten-global":
+        definitions += "var float v = na\nv := close - open\n"
+        payload = "f(v)"
+        completed_samples = [2.0, 3.0, 4.0, 5.0, 6.0]
+    else:
+        definitions += "g() =>\n    var float v = 1.0\n    v += 2.0\n    v\n"
+        payload = "f(g())"
+        completed_samples = [3.0, 5.0, 7.0, 9.0, 11.0]
+        if producer == "bound-call-twice":
+            definitions += "b = f(g())\n"
+            payload = "b + b"
+    cpp = transpile(_requested_source(definitions, payload, lookahead="on"))
+    member, capacity = _sample_member(cpp)
+    assert capacity == 3
+    body = _eval_body(cpp, 0, None)
+    assert body.count(member + ".push(") == body.count(member + ".update(") == 1
+
+    bars = []
+    for hour, (open_, children) in enumerate(zip(_HOURLY_OPENS, _CHART_CLOSES)):
+        for child, close in enumerate(children):
+            timestamp = hour * _HOUR_MS + child * 15 * 60 * 1000
+            fields = (open_, max(open_, close), min(open_, close), close, 1.0)
+            bars.append("Bar{" + ", ".join(map(repr, fields)) + f", {timestamp}}}")
+            open_ = close
+    decls, setup = historical_security_lookahead_projection_setup(False)
+    driver = (
+        """
+#include <iomanip>
+#include <iostream>
+LOOKAHEAD_PROJECTION_DECLS
+struct ProducerObserver : GeneratedStrategy {
+    void evaluate_security(int sec_id, const Bar& bar, bool complete) override {
+        GeneratedStrategy::evaluate_security(sec_id, bar, complete);
+        if (sec_id == 0)
+            std::cout << bar.timestamp << ' ' << complete << ' '
+                      << bar.open << ' ' << bar.close << ' ' << _req_sec_0 << ' '
+                      << SAMPLE[0] << ' ' << SAMPLE.size() << '\\n';
+    }
+};
+int main() {
+    std::cout << std::setprecision(17);
+    ProducerObserver strategy;
+    LOOKAHEAD_PROJECTION_SETUP
+    Bar bars[] = {BARS};
+    strategy.run(bars, 20, "15", "15");
+    return 0;
+}
+""".replace("LOOKAHEAD_PROJECTION_DECLS", decls)
+        .replace("LOOKAHEAD_PROJECTION_SETUP", setup)
+        .replace("SAMPLE", member)
+        .replace("BARS", ",\n".join(bars))
+    )
+    rows = [line.split() for line in _compile_and_run(cpp + driver).splitlines()]
+    assert len(rows) == 20 and all(len(row) == 7 for row in rows), rows
+    provisional = [row for row in rows if row[1] == "0"]
+    completed = [row for row in rows if row[1] == "1"]
+    assert [int(row[0]) for row in provisional] == [
+        hour * _HOUR_MS for hour in range(5) for _ in range(3)
+    ]
+    assert [int(row[0]) for row in completed] == [hour * _HOUR_MS for hour in range(5)]
+    _assert_values([float(row[5]) for row in completed], completed_samples)
+    expected_completed = _difference(completed_samples)
+    if producer == "bound-call-twice":
+        expected_completed = [2 * value for value in expected_completed]
+    _assert_values([float(row[4]) for row in completed], expected_completed)
+    scale = 2.0 if producer == "bound-call-twice" else 1.0
+    for row in rows:
+        hour = int(row[0]) // _HOUR_MS
+        assert int(row[6]) == min(hour + 1, 3), row
+        sample = float(row[5])
+        if producer == "overwritten-global":
+            expected_sample = float(row[3]) - float(row[2])
+        else:
+            expected_sample = completed_samples[hour]
+        assert sample == expected_sample, row
+        expected_value = (
+            math.nan
+            if hour < 2
+            else scale * (completed_samples[hour - 2] - expected_sample)
+        )
+        _assert_values([float(row[4])], [expected_value])
 
 
 def test_ta_argument_variants_keep_original_lexical_bindings_before_each_sample():

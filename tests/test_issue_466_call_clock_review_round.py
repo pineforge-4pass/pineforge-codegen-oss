@@ -137,8 +137,57 @@ plot(out)
         )
 
 
-def _increasing_rows(source, label):
-    rows = _rows(source, lambda i: (20 + i,) * 3, label)
+def test_repeated_argument_reads_of_multistatement_helper_sma_history_with_provisional_bars():
+    # Derivation under explicit historical_security_lookahead_projection=0 on
+    # highs 20 + i with _TAKEN = (0, 2, 7, 8, 12, 15): provisional taken arms
+    # at untaken bars 3..6 (child 0) read the two prior completed highs 20 + 22
+    # = 42 without committing; bar 8 sees 22 + 27 = 49 on both provisional
+    # child 1 and completed child 2; bars 9..12 see 27 + 28 = 55; bars 13..15
+    # see 28 + 32 = 60. Untaken arms return -2.
+    source = """//@version=6
+strategy("History of an SMA read twice")
+twice(float v) => v + v
+f(src) =>
+    x = src + 0.0
+    twice(nz(ta.sma(x, 2)[1], -1))
+out = request.security(syminfo.tickerid, "15", close > open ? f(high) : -2, lookahead=barmerge.lookahead_on)
+plot(out)
+"""
+    rows = _increasing_rows(
+        source,
+        "SMA history read twice in a multi-statement helper with provisional runs",
+        historical_security_lookahead_projection=False,
+    )
+    provisional_untaken_3 = [
+        value for i, complete, close, _, value in rows
+        if i == 3 and not complete and close > 10
+    ]
+    assert provisional_untaken_3 == [42.0], (
+        f"bar 3 provisional take: value {provisional_untaken_3}, expected [42.0]"
+    )
+    bar_8_takes = [
+        (complete, value) for i, complete, close, _, value in rows
+        if i == 8 and close > 10
+    ]
+    assert bar_8_takes == [(False, 49.0), (True, 49.0)], (
+        f"bar 8 takes: observed {bar_8_takes}, expected [(False, 49.0), (True, 49.0)]"
+    )
+    for i, complete, close, _, value in rows:
+        prior = [20 + j for j in _TAKEN if j < i]
+        expected = sum(prior[-2:]) if close > 10 and len(prior) >= 2 else -2
+        assert value == expected, (
+            f"bar {i} complete={complete} close={close}: {value=}, {expected=}, "
+            f"previous completed call highs {prior}"
+        )
+
+
+def _increasing_rows(source, label, *, historical_security_lookahead_projection=None):
+    rows = _rows(
+        source,
+        lambda i: (20 + i,) * 3,
+        label,
+        historical_security_lookahead_projection=historical_security_lookahead_projection,
+    )
     for i, complete, _, high, _ in rows:
         assert high == 20 + i, (
             f"NOT COMPARED: bar {i} complete={complete} has high {high}, expected {20 + i}"
