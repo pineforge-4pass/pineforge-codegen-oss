@@ -167,24 +167,32 @@ def _battery_members(sources: list[Path], gen, host: set[str]) -> tuple[dict[str
     return named, transpiled
 
 
-def test_generated_code_reads_no_unreserved_host_member() -> None:
+BATTERY_SHARDS = 8
+
+
+@pytest.mark.parametrize("shard", range(BATTERY_SHARDS), ids=lambda i: f"shard-{i + 1}-of-{BATTERY_SHARDS}")
+def test_generated_code_reads_no_unreserved_host_member(shard: int) -> None:
     """Every host member a transpiled battery names unqualified (the public
     test fixtures, the gate corpus and the engine's public corpus) is in the
     reserved set: a new lowering that reads a host member the derivation
-    cannot see fails here."""
-    gen, cxx, includes = _clang_env()
+    cannot see fails here. Sharded into fixed partitions so each test case
+    fits within a CI part time limit."""
+    sources = _battery()[shard::BATTERY_SHARDS]
+    gen, host = _battery_host()
     from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
-    host = gen.derive(REPO_ROOT, cxx, includes).host
-    named, transpiled = _battery_members(_battery(), gen, host)
-    assert transpiled > 100
+    named, transpiled = _battery_members(sources, gen, host)
+    assert transpiled * BATTERY_SHARDS > 100
     unreserved = {name: where for name, where in named.items() if name not in HOST_MEMBER_NAMES}
     assert not unreserved, f"host members read but not reserved: {unreserved}"
-    print(f"{transpiled} TUs name {len(named)} host members, all reserved")
+    print(
+        f"shard {shard + 1}/{BATTERY_SHARDS}: {transpiled} TUs name {len(named)} host members, "
+        f"all reserved: {','.join(sorted(named))}"
+    )
 
 
 @cache
-def _private_battery_host():
-    """Derive the host once, when a private battery case first needs it."""
+def _battery_host():
+    """Derive the host once, when a battery case first needs it."""
     gen, cxx, includes = _clang_env()
     return gen, gen.derive(REPO_ROOT, cxx, includes).host
 
@@ -193,7 +201,7 @@ def _private_battery_host():
 def test_private_fixture_code_reads_no_unreserved_host_member(rel: str) -> None:
     """Keep the moved probes' battery coverage independent of public files."""
     path = private_fixture(rel)
-    gen, host = _private_battery_host()
+    gen, host = _battery_host()
     from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
     named, transpiled = _battery_members([path], gen, host)
     assert transpiled == 1, f"private fixture did not transpile: {rel}"
