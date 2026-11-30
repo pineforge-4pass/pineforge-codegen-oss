@@ -208,7 +208,7 @@ def _compile_and_run(cpp_source: str) -> str:
         return ran.stdout
 
 
-def test_n2_matrix_runtime_recomputes_without_double_mutating_var_state():
+def test_n2_matrix_runtime_evaluates_final_buckets_without_double_mutating_var_state():
     driver = r"""
 #include <iostream>
 int main() {
@@ -226,8 +226,9 @@ int main() {
 }
 """
     values = tuple(float(value) for value in _compile_and_run(transpile(_N2_MATRIX) + driver).split())
-    # f10's first confirmed close is 2. Each two-minute requested bar adds
-    # one: 2 -> 3 -> 4. The provisional close of 1 must not become the seed.
+    # On the default final-bucket path, f10's first final bucket closes at 2
+    # (not the first 1m bar's close of 1); each two-minute final bucket adds
+    # one: 2 -> 3 -> 4.
     assert values == (5.0, 4.0, 2.0, 2.0)
 
 
@@ -334,8 +335,8 @@ def test_n2_matrix_runtime_recomputes_provisional_bars_with_lookahead_projection
 def test_n2_matrix_runtime_default_without_option_evaluates_final_buckets_only():
     # Control row: the exact same _N2_MATRIX shape and 1m->2m bars without
     # historical_security_lookahead_projection=0 keeps the engine's final-bucket
-    # default, emitting zero provisional evaluations and only the two completed
-    # buckets (closes 2 and 4) for each of the four requests.
+    # default, emitting only the two completed final buckets (closes 2 and 4)
+    # for each of the four requests.
     by_sec, final = _run_n2_matrix_observed()
     assert by_sec == {
         0: [(0, True, 2.0, 3.0), (120000, True, 4.0, 5.0)],

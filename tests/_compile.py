@@ -358,11 +358,14 @@ def historical_security_lookahead_projection_setup(
 ) -> tuple[str, str]:
     """Return ``(helper_decls, setup_stmt)`` for a C++ driver before ``run()``.
 
-    When ``enabled`` is ``False``, emit the explicit
-    ``set_syminfo_metadata("historical_security_lookahead_projection", 0.0)``
-    call on ``strategy_var`` before ``run()`` so the engine keeps in-progress
-    (provisional) requested evaluations. When ``enabled`` is ``None``, emit
-    nothing and keep the engine's default final-bucket historical projection.
+    ``helper_decls`` is empty; ``setup_stmt`` holds the C++ statement placed
+    before ``strategy_var.run(...)``. When ``enabled`` is ``False``,
+    ``setup_stmt`` sets ``"historical_security_lookahead_projection"`` to
+    ``0.0`` via ``strategy_var.set_syminfo_metadata(...)``, so the engine
+    evaluates in-progress (provisional) requested bars in addition to
+    completed buckets. When ``enabled`` is ``None``, ``setup_stmt`` is empty
+    and the engine uses its default final-bucket historical projection. Any
+    other value raises ``ValueError``.
     """
     if enabled is False:
         return (
