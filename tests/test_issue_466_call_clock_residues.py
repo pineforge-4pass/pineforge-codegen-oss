@@ -37,8 +37,7 @@ plot(out)
         )
 
 
-@pytest.mark.parametrize("reach", ["sibling-blocks", "statements-around-call", "both-blocks"])
-def test_separate_lowerings_of_one_written_call_share_state(reach):
+def _two_reaches_source(reach):
     global_def, extra = "", ""
     result = "(x[1] > 0 ? c : c)"
     if reach == "sibling-blocks":
@@ -68,7 +67,7 @@ def test_separate_lowerings_of_one_written_call_share_state(reach):
         part := v
     part + v
 """
-    source = f"""//@version=6
+    return f"""//@version=6
 strategy("Two reaches of one requested call")
 {global_def}calls(int x) =>
     float c = 0.0
@@ -77,6 +76,11 @@ strategy("Two reaches of one requested call")
 {picker}out = request.security(syminfo.tickerid, "15", pick(close > open ? calls(time) : -2), lookahead=barmerge.lookahead_on)
 plot(out)
 """
+
+
+@pytest.mark.parametrize("reach", ["sibling-blocks", "statements-around-call", "both-blocks"])
+def test_separate_lowerings_of_one_written_call_share_state(reach):
+    source = _two_reaches_source(reach)
     def highs(i):
         last = 40 if reach != "both-blocks" or i % 2 == 0 else 24
         return 20, last, last
@@ -102,6 +106,30 @@ plot(out)
         assert value == expected, (
             f"{reach}, bar {i} complete={complete} high={high}: {value=}, {expected=}, "
             f"previous completed calls {count - 1}"
+        )
+
+
+@pytest.mark.parametrize("reach", ["sibling-blocks", "statements-around-call"])
+def test_separate_lowerings_of_one_written_call_share_state_across_alternating_final_highs(reach):
+    # Derivation on _TAKEN = (0, 2, 7, 8, 12, 15) with final highs 40 on even
+    # buckets (high > 30 -> v) and 24 on odd buckets (high <= 30 -> v + 1000):
+    # one shared counter across both arms gives 1, 2, 1003, 4, 5, 1006 on the
+    # six taken buckets, -2 on even untaken buckets, and 998 on odd untaken buckets.
+    source = _two_reaches_source(reach)
+    rows = _rows(
+        source,
+        lambda i: (20, 40, 40) if i % 2 == 0 else (20, 24, 24),
+        f"two stateful reaches with alternating final highs: {reach}",
+    )
+    arms = {(complete, high > 30) for _, complete, close, high, _ in rows if close > 10}
+    assert arms == {(True, True), (True, False)}, (
+        f"NOT COMPARED: required (complete, high arm) {{(True, True), (True, False)}}, observed {arms}"
+    )
+    expected_taken = {0: 1.0, 2: 2.0, 7: 1003.0, 8: 4.0, 12: 5.0, 15: 1006.0}
+    for i, complete, close, high, value in rows:
+        expected = expected_taken[i] if close > 10 else (-2.0 if high > 30 else 998.0)
+        assert value == expected, (
+            f"{reach}, bar {i} complete={complete} high={high}: {value=}, {expected=}"
         )
 
 

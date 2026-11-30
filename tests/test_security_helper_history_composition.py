@@ -50,7 +50,8 @@ _SCALAR_CASES = [
 _COMPOSED_CASES = _SCALAR_CASES[3:]
 
 # The one-hour closes are 9,3,12,12,6, so a one-slot difference at length 1
-# is na,+6,-9,0,+6. Intrahour closes also change the provisional values.
+# is na,+6,-9,0,+6. Intrahour closes vary within each hourly bucket while
+# historical lookahead_on evaluates each completed bucket once.
 _VARIED_CHILDREN = (
     (7.0, 11.0, 8.0, 9.0),
     (6.0, 2.0, 5.0, 3.0),
@@ -153,7 +154,7 @@ def test_reporter_compositions_use_requested_history(payload, operation, conditi
 
 
 @pytest.mark.parametrize("payload,operation,condition", _COMPOSED_CASES)
-def test_compositions_preserve_sign_zero_and_provisional_slots(payload, operation, condition):
+def test_compositions_preserve_sign_zero_and_completed_slots(payload, operation, condition):
     cpp = transpile(_varied_source(payload, condition))
     _assert_varied_rows(_run_requested(cpp, _feeds()), operation)
 

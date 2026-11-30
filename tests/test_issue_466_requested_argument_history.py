@@ -69,8 +69,9 @@ def test_sparse_and_dense_requested_timestamps(helpers, lag, field_lag, depth):
     # as of k bars back. At bar 8, [3] is bar 5's entry at both sites: bar 5
     # itself at the dense site, and at the sparse site bar 2, the last call
     # up to bar 5 (the calls at bars 7 and 8 are later than the offset).
-    # The first child takes the opposite branch from the completed bar: a
-    # provisional call must neither consume history nor leave a phantom slot.
+    # The first child closes on the opposite side of open from the completed
+    # bar; on historical lookahead_on requests each completed bucket evaluates
+    # once with its final close and never opens an extra slot.
     times = [_START + i * _BAR_MS for i in range(16)]
     bars = [
         f"Bar{{10, 11, 9, {11 if take else 9}, 1, {timestamp + child * 300_000}LL}}"

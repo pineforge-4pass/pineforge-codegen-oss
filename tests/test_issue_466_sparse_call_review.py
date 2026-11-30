@@ -146,10 +146,10 @@ plot(v)
 
 @pytest.mark.parametrize("name", sorted(_CALL_STATE))
 def test_helper_state_counts_completed_calls(name):
-    # Three five-minute children per requested bar. The first child takes the
-    # opposite branch from the completed bar, so a call can run on a
-    # provisional evaluation only, or first on a later evaluation of its bar.
-    # Neither may leave a slot behind or overwrite the previous call's.
+    # Three five-minute children per requested bar, with the first child
+    # closing on the opposite side of open from the completed bar. On
+    # historical lookahead_on requests each completed bucket evaluates once
+    # with its final close without leaving an extra slot behind.
     source, values, has_dense = _CALL_STATE[name]
     times = [_START + i * _BAR_MS for i in range(16)]
     bars = [

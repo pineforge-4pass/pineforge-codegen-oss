@@ -21,8 +21,9 @@ from tests.test_security_helper_arg_history import (
 )
 
 
-# Both directions of a provisional condition change are intentional. A global
-# sample must keep advancing even when its consumer skips the final value.
+# Completed closes cross the condition thresholds in both directions across
+# hourly buckets, and intrahour closes also cross them; a global sample must
+# keep advancing even when its consumer skips the completed value.
 _CHILDREN = (
     (3.0, 9.0, 5.0, 7.0),
     (8.0, 4.0, 2.0, 3.0),
@@ -31,34 +32,46 @@ _CHILDREN = (
     (5.0, 8.0, 11.0, 10.0),
 )
 
+# H3 finishes at close 8 (open 7 -> body 1) after H2 body 4, giving b = 3 > 0
+# with close > 6 so `close > 6.0 and b > 0` is 1.0 at H3 instead of 0.0
+# everywhere. H1 still short-circuits (close 3 <= 6, body 0) before H2 (close 9,
+# body 4 -> b = -4), and H4 tests the b == 0 boundary (close 10, body 1 -> b = 0).
+_SHORT_CIRCUIT_CHILDREN = (
+    (3.0, 9.0, 5.0, 7.0),
+    (8.0, 4.0, 2.0, 3.0),
+    (5.0, 8.0, 10.0, 9.0),
+    (11.0, 5.0, 6.0, 8.0),
+    (5.0, 8.0, 11.0, 10.0),
+)
 
-def _feeds():
+
+def _feeds(children=_CHILDREN):
     return {
-        "chart15": (15, _CHILDREN),
-        "chart30": (30, tuple((row[1], row[3]) for row in _CHILDREN)),
-        "chart60": (60, tuple((row[-1],) for row in _CHILDREN)),
+        "chart15": (15, children),
+        "chart30": (30, tuple((row[1], row[3]) for row in children)),
+        "chart60": (60, tuple((row[-1],) for row in children)),
     }
 
 
-def _previous_completed_sample(hour):
-    return _CHILDREN[hour - 1][-1] - _HOURLY_OPENS[hour - 1] if hour else math.nan
+def _previous_completed_sample(hour, children=_CHILDREN):
+    return children[hour - 1][-1] - _HOURLY_OPENS[hour - 1] if hour else math.nan
 
 
-def _evaluations(cpp):
+def _evaluations(cpp, children=_CHILDREN):
     # TradingView reading: on historical bars a lookahead_on request reads the
     # requested bucket's final value (regular chart and Deep Backtesting), so
     # each completed hourly bucket is evaluated once with no provisional slots.
     _assert_sampled_sites(cpp, 1)
-    evaluations = _run_requested(cpp, _feeds())
+    evaluations = _run_requested(cpp, _feeds(children))
     for rows in evaluations.values():
         assert all(row.complete for row in rows), rows
         assert [row.timestamp for row in rows] == [
-            hour * _HOUR_MS for hour in range(len(_CHILDREN))]
+            hour * _HOUR_MS for hour in range(len(children))]
         _assert_values([row.open for row in rows], list(_HOURLY_OPENS))
-        _assert_values([row.close for row in rows], [row[-1] for row in _CHILDREN])
-        assert all(0 <= row.timestamp // _HOUR_MS < len(_CHILDREN) for row in rows)
+        _assert_values([row.close for row in rows], [row[-1] for row in children])
+        assert all(0 <= row.timestamp // _HOUR_MS < len(children) for row in rows)
     counts = [len(evaluations[tag]) for tag in ("chart15", "chart30", "chart60")]
-    assert counts == [len(_CHILDREN)] * 3, counts
+    assert counts == [len(children)] * 3, counts
     return evaluations
 
 
@@ -92,18 +105,29 @@ def test_global_history_advances_even_when_a_consumer_skips_its_value(selected, 
     "not (close <= 6.0 or b <= 0)",
 ])
 def test_short_circuit_reads_preserve_the_globals_requested_clock(payload):
+    # Derivation on _HOURLY_OPENS = (1, 3, 5, 7, 9) and _SHORT_CIRCUIT_CHILDREN
+    # final closes (7, 3, 9, 8, 10): bodies x = (6, 0, 4, 1, 1) give
+    # b = x[1] - x = (na, 6, -4, 3, 0). At H3 close=8 > 6 and b=3 > 0 gives 1.0
+    # for both payloads; at H0 b=na makes `na <= 0` false in v6 so `not (...)` is 1.0.
+    expected_by_hour = (
+        [1.0, 0.0, 0.0, 1.0, 0.0]
+        if "not" in payload
+        else [0.0, 0.0, 0.0, 1.0, 0.0]
+    )
     cpp = transpile(_source(
         "f(x) => x[1] - x\nb = f(close - open)\n", payload, lookahead="on"))
-    for rows in _evaluations(cpp).values():
+    for rows in _evaluations(cpp, _SHORT_CIRCUIT_CHILDREN).values():
+        _assert_values([row.value for row in rows], expected_by_hour)
         for row in rows:
             hour = row.timestamp // _HOUR_MS
-            difference = _previous_completed_sample(hour) - (
+            difference = _previous_completed_sample(hour, _SHORT_CIRCUIT_CHILDREN) - (
                 row.close - _HOURLY_OPENS[hour])
             if "not" in payload:
                 # A comparison with numeric na is false in v6.
                 expected = row.close > 6.0 and not (difference <= 0)
             else:
                 expected = row.close > 6.0 and difference > 0
+            assert float(expected) == expected_by_hour[hour]
             _assert_values([row.value], [float(expected)])
 
 
