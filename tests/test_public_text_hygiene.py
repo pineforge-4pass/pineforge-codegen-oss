@@ -10,6 +10,8 @@ Scope:
   product code lines are excluded, so internal component names remain allowed in
   product code).
 - ``docs/``: all UTF-8 text files.
+- ``gate/``: all UTF-8 text files.
+- ``scripts/``: all UTF-8 text files except ``scripts/check_workflow_app_environments.py``.
 
 Every token's contiguous ``-``/``_`` sub-token runs are also checked against the
 exact-token digests unless the token (or its qualified form) is explicitly
@@ -29,8 +31,12 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCAN_DIRS = ("tests", "pineforge_codegen", "docs")
+SCAN_DIRS = ("tests", "pineforge_codegen", "docs", "gate", "scripts")
 SKIP_DIRS = frozenset({"__pycache__", ".git", ".pytest_cache"})
+SKIP_PATHS = frozenset({
+    # not scanned by this guard; reviewed separately
+    "scripts/check_workflow_app_environments.py",
+})
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]+")
 _COMPOUND_SEP_RE = re.compile(r"[-_]+")
@@ -273,11 +279,13 @@ def _scan_repo(repo_root: Path = REPO_ROOT) -> list[str]:
     for dirname in SCAN_DIRS:
         root = repo_root / dirname
         for path in _iter_target_files(root):
+            rel = path.relative_to(repo_root).as_posix()
+            if rel in SKIP_PATHS:
+                continue
             try:
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 continue
-            rel = path.relative_to(repo_root).as_posix()
             if dirname == "pineforge_codegen":
                 line_iter = _iter_python_comment_lines(path, text)
             else:
@@ -292,7 +300,7 @@ def _scan_repo(repo_root: Path = REPO_ROOT) -> list[str]:
 def test_public_text_has_no_internal_names() -> None:
     offenders = _scan_repo(REPO_ROOT)
     assert not offenders, (
-        "Internal names found in public tests, source comments or docs:\n"
+        "Internal names found in public tests, source comments, docs, gate or scripts:\n"
         + "\n".join(offenders)
     )
 
@@ -383,6 +391,43 @@ def test_command_bigrams_are_checked_under_tests(
     tests_dir.mkdir()
     (tests_dir / "README.md").write_text("run cmd probe here\n", encoding="utf-8")
     assert _scan_repo(tmp_path) == ["tests/README.md:1: synthetic command bigram"]
+
+
+def test_gate_is_scanned_for_digested_banned_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        BANNED_EXACT_TOKENS, _sha256("sentinel-name"), "synthetic exact token"
+    )
+    gate_dir = tmp_path / "gate"
+    gate_dir.mkdir()
+    (gate_dir / "glue.py").write_text(
+        "# references sentinel-name here\n", encoding="utf-8"
+    )
+    assert _scan_repo(tmp_path) == ["gate/glue.py:1: synthetic exact token"]
+
+
+def test_scripts_are_scanned_except_reviewed_separately_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        BANNED_EXACT_TOKENS, _sha256("sentinel-name"), "synthetic exact token"
+    )
+    monkeypatch.setitem(
+        BANNED_COMMAND_BIGRAMS, _sha256("cmd probe"), "synthetic command bigram"
+    )
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / "tool.py").write_text(
+        'VALUE = "sentinel-name"\n# run cmd probe here\n', encoding="utf-8"
+    )
+    (scripts_dir / "check_workflow_app_environments.py").write_text(
+        'VALUE = "sentinel-name"\n', encoding="utf-8"
+    )
+    assert _scan_repo(tmp_path) == [
+        "scripts/tool.py:1: synthetic exact token",
+        "scripts/tool.py:2: synthetic command bigram",
+    ]
 
 
 def test_tmp_scratch_prefix_matches_any_word_hyphen() -> None:
