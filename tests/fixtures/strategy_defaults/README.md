@@ -17,8 +17,8 @@ at its old default and at a value that moves the tape) is documented in the
 Pine v6 strategy defaults study; these seven tapes are the rows this repository replays.
 
 Each directory is one TradingView export (the export covers the whole
-requested range), byte for byte: `strategy.pine`, `tv_trades.csv` (times at UTC+8),
-`metrics.json`, `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
+requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
+for byte, alongside `metrics.json` and `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
 of `tv_trades.csv`. The probes are synthetic, written for this lane; no closed
 or scraped strategy is involved. Every probe trades the same signal (a
 10/30-bar SMA cross, long only, entered from flat and closed on the opposite

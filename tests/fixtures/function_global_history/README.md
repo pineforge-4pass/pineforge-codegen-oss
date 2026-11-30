@@ -8,8 +8,8 @@ chart's. The chart built-ins (`open`, `high`, `low`, `close`, `volume`,
 `time`, `hl2`, ...) keep the chart's history.
 
 Each directory is one TradingView export (the export covers the whole
-requested range), byte for byte: `strategy.pine`, `tv_trades.csv` (times at UTC+8),
-`metrics.json`, `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
+requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
+for byte, alongside `metrics.json` and `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
 of `tv_trades.csv`. The probes are synthetic; no closed or scraped strategy is
 involved. Every probe computes its values on 2025-04-01 and encodes each as
 one later trade: side = sign of the value, quantity = |value| + 1. Export

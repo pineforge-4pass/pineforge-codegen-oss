@@ -2,7 +2,7 @@
 """Introspect the codegen modules and emit tables.json — the raw data the app's
 analyzer needs to (re)generate tables.generated.ts WITHOUT a Python checkout.
 
-This is the data half of pineforge-app/packages/analyzer/scripts/gen-tables.py:
+This is the data half of the app's analyzer table generator (gen-tables.py):
 identical introspection + normalizations, JSON instead of TS. The app's
 Phase-3b TS transform knows each table's target shape; here we only emit values.
 

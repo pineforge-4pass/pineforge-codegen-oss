@@ -8,8 +8,8 @@ execution of its scope. So `isNew(s) => inS(s) and not inS(s)[1]` is true on
 the first bar of every session.
 
 `tg-lazyhist-btc15` is one TradingView export (the export covers the whole
-requested range), byte for byte: `strategy.pine`, `tv_trades.csv` (times
-at UTC+8), `metrics.json`, `meta.json`. `metrics.json` `tvTradesCsvHash` is
+requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
+for byte, alongside `metrics.json` and `meta.json`. `metrics.json` `tvTradesCsvHash` is
 the sha256 of `tv_trades.csv`. The probe is synthetic; no closed
 or scraped strategy is involved. Export parameters (via maintainers'
 TradingView export tooling): `BINANCE:BTCUSDT`, 15-minute chart, `2025-04-07`
