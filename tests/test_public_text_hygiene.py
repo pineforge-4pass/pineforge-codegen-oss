@@ -11,7 +11,7 @@ Scope:
   product code).
 - ``docs/``: all UTF-8 text files.
 - ``gate/``: all UTF-8 text files.
-- ``scripts/``: all UTF-8 text files except ``scripts/check_workflow_app_environments.py``.
+- ``scripts/``: all UTF-8 text files.
 
 Every token's contiguous ``-``/``_`` sub-token runs are also checked against the
 exact-token digests unless the token (or its qualified form) is explicitly
@@ -33,10 +33,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCAN_DIRS = ("tests", "pineforge_codegen", "docs", "gate", "scripts")
 SKIP_DIRS = frozenset({"__pycache__", ".git", ".pytest_cache"})
-SKIP_PATHS = frozenset({
-    # not scanned by this guard; reviewed separately
-    "scripts/check_workflow_app_environments.py",
-})
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]+")
 _COMPOUND_SEP_RE = re.compile(r"[-_]+")
@@ -280,8 +276,6 @@ def _scan_repo(repo_root: Path = REPO_ROOT) -> list[str]:
         root = repo_root / dirname
         for path in _iter_target_files(root):
             rel = path.relative_to(repo_root).as_posix()
-            if rel in SKIP_PATHS:
-                continue
             try:
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
@@ -407,7 +401,7 @@ def test_gate_is_scanned_for_digested_banned_tokens(
     assert _scan_repo(tmp_path) == ["gate/glue.py:1: synthetic exact token"]
 
 
-def test_scripts_are_scanned_except_reviewed_separately_path(
+def test_scripts_are_scanned_for_digested_banned_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setitem(
@@ -420,9 +414,6 @@ def test_scripts_are_scanned_except_reviewed_separately_path(
     scripts_dir.mkdir()
     (scripts_dir / "tool.py").write_text(
         'VALUE = "sentinel-name"\n# run cmd probe here\n', encoding="utf-8"
-    )
-    (scripts_dir / "check_workflow_app_environments.py").write_text(
-        'VALUE = "sentinel-name"\n', encoding="utf-8"
     )
     assert _scan_repo(tmp_path) == [
         "scripts/tool.py:1: synthetic exact token",
