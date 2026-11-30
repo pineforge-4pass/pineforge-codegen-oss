@@ -1,4 +1,4 @@
-# CGINT7 TradingView trade evidence
+# Composition TradingView trade evidence (wide products, lazy clocks and helper loops)
 
 Synthetic integration probes picked onto codegen main 90bfa0b and their
 unedited TradingView trade exports. They contain no closed or scraped source.
@@ -31,8 +31,8 @@ timezone, Asia/Taipei (UTC+8).
   second day), of a script variable's product (`q2`) and a product a `%`
   reads (`pr`). Main 90bfa0b does not compile the probe (the payload's `g[1]`
   indexed a scalar) and, without `p` and `q2`, reads `ag` wrapped on 312 of
-  312 exits; TAIL-F's head reads `w`, `zz` and `pr` wrong (285-312 of 312);
-  the picks before CGINT7's composition read `p` and `q2` wrapped (283 and 285
+  312 exits; the modulo/division rule alone reads `w`, `zz` and `pr` wrong (285-312 of 312);
+  earlier builds before the composition read `p` and `q2` wrapped (283 and 285
   of 312).
 - `cgint7_lazy` spells on every bar the last values of `ta.roc` / `ta.change`
   in an if block whose head reads `t(bar_index)[1]` below a lazy `and`, of
@@ -40,9 +40,9 @@ timezone, Asia/Taipei (UTC+8).
   inS(s) and not inS(s)[1]`, and of a ternary whose head reads the lazy call
   history beside a lazy `ta.change`: `bar|r|c|v|m|b|e`, flat bars as the
   entry's name and bars holding the position as the close's comment. Main,
-  TAIL-E's head and TAIL-G's head each read some of `r`, `c`, `v`, `m`, `b`,
-  `e` differently (TAIL-G's head: `r`, `c` on 378 of 384 rows; TAIL-E's
-  head: `r`, `c` on 378, `m`, `e` on 284, `b` on 95): the fields need both
+  the hold-last clock alone and lazy call history alone each read some of `r`, `c`, `v`, `m`, `b`,
+  `e` differently (lazy call history alone: `r`, `c` on 378 of 384 rows; hold-last clock
+  alone: `r`, `c` on 378, `m`, `e` on 284, `b` on 95): the fields need both
   rules.
 - `cgint7_loop_products` samples like `cgint7_int_products` (`s|w|q|v`): a
   60-minute payload's `request.security` helper loop summing its counter

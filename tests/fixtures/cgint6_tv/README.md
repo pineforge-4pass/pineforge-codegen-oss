@@ -1,4 +1,4 @@
-# CGINT6 TradingView trade evidence
+# Composition TradingView trade evidence
 
 Synthetic integration probes picked onto codegen main 76a5b26 and their
 unedited TradingView trade exports. They
@@ -32,18 +32,18 @@ Each exit Signal joins these fields with `|`, in this order:
 
 What each tape shows:
 
-- `cgint6_compositions` meets each CG-SILENT-2 item with the main rule it
-  shares a function with. A keyword transparency, fractional or not, reads as
+- `cgint6_compositions` exercises color-keyword, wide-int, helper-state and
+  nested-helper rules together. A keyword transparency, fractional or not, reads as
   its positional twin through `color.new` and `color.rgb` (`ca`, `cb`, `cc`:
-  item 1 with CG-SESSION-REPIN's double transparency). A run-time product past
+  keyword binding with double transparency). A run-time product past
   int32 beside a constant one keeps 64 bits on the chart (`w = q * 7200000 +
   400 * MS`) and in a `request.security` payload (`p = bar_index * 7200000 +
-  400 * step`: item 3 with CGINT5a's constant fold). A helper called on its
+  400 * step`: runtime 64-bit arithmetic with constant folding). A helper called on its
   own result whose `var` TA length is a value of each requested bar gives each
-  call its own state (`hh = u(u(close))`: item 5c with CGINT5a's helper var
+  call its own state (`hh = u(u(close))`: nested helper specialization with helper var
   lengths). A helper's `var int n` counter reads 1, 2, ... on the requested
   bars while another function binds `n` to a 64-bit product (`cnt`, `gv`:
-  item 3 with CGINT5a's helper state width). Every field but `a0` replays on
+  wide integer arithmetic with helper state width). Every field but `a0` replays on
   every exit; `a0` is the constant transparency below.
 - `cgint6_const_transp` shows how TradingView reads back a fractional
   transparency. A constant one given to `color.new` is truncated: `color.new(
@@ -53,8 +53,8 @@ What each tape shows:
   (`d13`, `d16`) and `color.rgb`'s constant (`d14`) go through the alpha byte
   nearest 255 * (100 - t) / 100 and read 11, as the engine's `new_color` does
   for every transparency the codegen hands it as a double.
-- `cgint6_var_source` re-checks CG-SILENT-2 item 5e on main: a `var` holding
-  `input.source(close)` (and one holding `input.source(hl2)`) keeps the first
+- `cgint6_var_source` checks a `var` holding
+  `input.source(close)` (and one holding `input.source(hl2)`): it keeps the first
   bar's value, on the chart (`src`, `s2`, `d = src - src[1]` is 0, `y =
   src[2]`) and on the requested bars (`x = ta.sma(src, 3)`, `z = src[1]` at 60
   minutes read the first requested bar's close); `e = ta.sma(src, 5) - s2`

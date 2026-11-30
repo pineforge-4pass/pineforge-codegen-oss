@@ -1,31 +1,31 @@
-"""Where the CGINT7 picks meet each other and codegen main's rules
-(integration CGINT7).
+"""Where recent codegen rules meet each other and existing main rules
+(composition checks).
 
-- Lane TAIL-F computes an int product a ``%`` or ``/`` reads in 64 bits
-  (``_wide_int_products``), and main's rule (CGINT6, CG-SILENT-2 item 3)
+- The modulo/division wide-product rule computes an int product a ``%`` or ``/`` reads in 64 bits
+  (``_wide_int_products``), and the general 64-bit integer arithmetic rule
   computes every integer ``+ - *`` whose operands' bounds can leave int32 in
   64 bits, na-aware (``_int_arith_leaves_int32``, ``_wide_int_arith_cpp``). A
-  product both rules reach keeps main's form: TAIL-F's cast wrapped it a
-  second time (``_lower_binop``'s ``widened``). TAIL-F's form covers the
-  products main's bounds do not see (an ``array.get`` operand) or that fit
-  int32; main's form covers a product no ``%`` or ``/`` reads, which the lane
-  left 32 bits wide, and keeps an na operand na where the lane's cast read
+  product both rules reach keeps the general form: the modulo/division cast wrapped it a
+  second time (``_lower_binop``'s ``widened``). The modulo/division form covers the
+  products the general bounds do not see (an ``array.get`` operand) or that fit
+  int32; the general form covers a product no ``%`` or ``/`` reads, which the
+  modulo/division rule left 32 bits wide, and keeps an na operand na where the cast read
   ``na<int>()`` as -2147483648.
-- Lane TAIL-A keeps the history of a global a ``request.security`` payload
+- The requested-global history rule keeps the history of a global a ``request.security`` payload
   reads at an offset on the requested bars, typed from the global: it is
   typed as the same expression read inline is (an operator expression's is a
-  double, whose na reads na), and a global holding a 64-bit integer (main's
+  double, whose na reads na), and a global holding a 64-bit integer (wide arithmetic
   rule, or an epoch) keeps it in a double; the global's ``int`` wrapped it.
-  TAIL-A lowers a global bound to a user call once per evaluator: a read
+  It lowers a global bound to a user call once per evaluator: a read
   outside the helper block its locals were emitted in lowers it again (it
   named locals out of scope, where main compiled).
-- Lane TAIL-E runs a ``request.security`` helper's ``for`` loop on the
-  requested bar: its counter is a counted loop's binder for main's 64-bit
+- The requested-helper loop rule runs a ``request.security`` helper's ``for`` loop on the
+  requested bar: its counter is a counted loop's binder for the 64-bit arithmetic
   rule, as on the chart (a helper-bound name was left 32-bit), and what the
   loop refuses -- a TA call, a user call -- it refuses through a helper
   parameter or a global the loop reads too (such a name is expanded where it
   is read: ``h(ta.sma(close, 3), n)`` computed the SMA once per iteration).
-- Lane TAIL-E reads a ``ta.change`` / ``mom`` / ``roc`` in a top-level if
+- The conditional lazy-source rule reads a ``ta.change`` / ``mom`` / ``roc`` in a top-level if
   block through the hold-last source clock, and the lazy history rule pushes a pure
   call read at an offset below a lazy edge once per execution of its scope,
   before its statement: an if whose head reads such a history and whose body
@@ -58,7 +58,7 @@ LAZY = "cgint7_lazy"
 LOOPS = "cgint7_loop_products"
 FIELDS = ("pm", "ag", "w", "r", "dv", "dd", "zz", "fl", "p", "q2", "pr")
 LOOP_FIELDS = ("s", "w", "q", "v")
-HEAD = '//@version=6\nstrategy("cgint7")\n'
+HEAD = '//@version=6\nstrategy("composition probe")\n'
 
 
 def _rows(name: str) -> dict[tuple[str, int], str]:
@@ -78,7 +78,7 @@ def _rows(name: str) -> dict[tuple[str, int], str]:
 @pytest.fixture(scope="module")
 def replays(tmp_path_factory) -> dict[str, dict[int, str]]:
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("cgint7")
+    base = tmp_path_factory.mktemp("compositions")
     return replay(engine, base, {PRODUCTS: Build(source(PRODUCTS, FIXTURES)),
                                  LOOPS: Build(source(LOOPS, FIXTURES))})
 
@@ -123,7 +123,7 @@ def test_a_product_both_rules_reach_keeps_mains_form():
     for name in ("r", "w"):
         assert "static_cast<double>((static_cast<int64_t>(_pf_wide_l) * _pf_wide_r))" in lines[name]
         assert "(int64_t)(static_cast<int64_t>" not in lines[name]
-    # TAIL-F's cast where main's bounds do not reach: an array element, and a
+    # The modulo/division cast where general bounds do not reach: an array element, and a
     # product that fits int32.
     from tests._numeric_expected import integer_arithmetic
     wide = "((int64_t)(_pna_l) * (_pna_r))"
@@ -232,7 +232,7 @@ def test_an_int_slot_narrows_a_global_history_na_preserving():
 
 
 def test_a_shared_payload_global_read_outside_its_block_compiles():
-    """TAIL-A lowers a global bound to a user call once per evaluator; its
+    """The requested-global rule lowers a global bound to a user call once per evaluator; its
     first read inside a helper's if branch emitted the call's locals there,
     and the read outside it named them out of scope (main compiled it)."""
     cpp = transpile(HEAD + "rangeOf(len) =>\n    hi = ta.highest(high, len)\n"
@@ -317,12 +317,12 @@ def test_the_lazy_tape_replays(tmp_path):
 
 def test_the_lazy_compositions_take_both_rules():
     cpp = transpile(source(LAZY, FIXTURES))
-    # TAIL-E: every change / mom / roc of the if blocks takes the hold-last
+    # Hold-last clock: every change / mom / roc of the if blocks takes the hold-last
     # clock (r, c, v, m), as the ternary arm's ta.change does (b).
     for n in (1, 2, 3, 4, 5):
         assert f"_pf_lazy_src_clock_{n}." in cpp, n
     assert "_pf_lazy_src_clock_6" not in cpp
-    # TAIL-G: the if head's, the ternary's and isNew's reads (once per body,
+    # Lazy call history: the if head's, the ternary's and isNew's reads (once per body,
     # in both of its per-call-site variants) are pushed before their
     # statements, once per execution.
     assert cpp.count("a call read at an offset runs on every execution") == 4

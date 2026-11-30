@@ -1,4 +1,4 @@
-# CG-ARRAY-HIST TradingView evidence
+# Array-history TradingView evidence
 
 Synthetic probes for array history: the history-referencing
 operator `[]` on an array or a matrix, and an int value given to a float
@@ -106,7 +106,7 @@ probes' `-1` placeholders):
 
 ## Spellings TradingView refuses
 
-TradingView's pine-facade compiler (`save/new_draft`, 2026-10-01) refuses
+TradingView's compiler (checked 2026-10-01) refuses
 these probes, so they have no tape:
 
 | Probe | TradingView's answer |

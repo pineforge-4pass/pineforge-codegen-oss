@@ -1629,8 +1629,8 @@ class ExprVisitor:
             return self._emit_na_relational(op, left_cpp, right_cpp)
         return f"({left_cpp} {op} {right_cpp})"
 
-    # The reference types TradingView compares with == and != (lab tv
-    # pf-udth-line-eq: by identity, a na reference included); every other
+    # The reference types TradingView compares with == and != (TradingView
+    # probe ``udth_line_eq``: by identity, a na reference included); every other
     # object or drawing type is CE10123 there.
     _IDENTITY_COMPARED_REFERENCES = frozenset({"line", "label"})
 

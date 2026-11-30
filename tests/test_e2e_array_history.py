@@ -43,7 +43,7 @@ from tests._security_tapes import mismatches, replay, source, tape_exits
 FIXTURES = Path(__file__).parent / "fixtures" / "array_history_tv"
 TAPES = ("ahist_ref", "ahist_mtx", "ahist_field", "ahist_loop", "ahist_more",
          "ahist_sibling")
-# codegen when the lane started (cg/udt-history, the object history lane).
+# Pre-change baseline (object-history commit before array history).
 BASE = "a7c6473512623d8fb302a370702770b28e47b933"
 
 

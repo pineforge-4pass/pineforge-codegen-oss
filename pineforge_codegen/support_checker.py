@@ -432,10 +432,10 @@ SECURITY_ADJUSTMENT_ALLOWED_VALUES: dict[str, frozenset[str]] = {
 SECURITY_CURRENT_SYMBOL_NAMES: frozenset[str] = frozenset({"syminfo.tickerid", "syminfo.ticker"})
 
 # Built-in namespaces a library import may alias, with their built-in
-# members. TradingView's pine-facade compile of ``import TradingView/ta/7``
+# members. Compiling ``import TradingView/ta/7`` on TradingView
 # links no library (``metaInfo.usedLibs`` stays empty) when the script names
 # only built-in ``ta.*`` members, and links it for a library-only name such
-# as ``ta.dema`` (XSYM-DESIGN report 1.3): such an import is a no-op. Every
+# as ``ta.dema``: such an import is a no-op. Every
 # other import stays refused.
 BUILTIN_NAMESPACE_IMPORT_MEMBERS: dict[str, frozenset[str]] = {
     "ta": frozenset(sigs.TA_FUNCTIONS) | TA_PROPERTY_VARIABLES,
@@ -1521,7 +1521,7 @@ class SupportChecker:
         if/switch arm's value and as a request.security expression:
         ``[a, b] = [close, open]`` and ``t = [close, open]`` are "Syntax
         error at input '['" (CE10156), ``[a, b] = c ? [x, y] : [y, x]`` is
-        "Ternary operations cannot return tuples" (lab tv --no-note). The
+        "Ternary operations cannot return tuples" (TradingView compile check). The
         tuple declarations reached the C++ as a dropped statement ("/*
         unsupported tuple assignment */", their names left at 0), the plain
         declaration a tuple assigned to a double.

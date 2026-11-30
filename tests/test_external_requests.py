@@ -160,8 +160,8 @@ def test_trade_relevant_request_is_a_deferred_refusal():
 
 
 def test_trade_relevant_request_of_another_symbol_reads_its_feed():
-    """Another symbol reached by a trade reads the feed pinned for it (lane
-    XSYM-E): it registers by its symbol string, and binding it is still no
+    """Another symbol reached by a trade reads the feed pinned for it:
+    it registers by its symbol string, and binding it is still no
     read -- each read stops the run only when no feed was installed."""
     cpp = transpile(HEAD + WATCH + 'if other > close\n    strategy.entry("L", strategy.long)\n'
                     + 'if other[1] > open\n    strategy.close("L")\n')

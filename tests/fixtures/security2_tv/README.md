@@ -1,7 +1,7 @@
-# CG-SECURITY-2 TradingView trade evidence
+# `request.security` helper TradingView trade evidence
 
 Synthetic probes for `request.security` helper
-shapes) and their unedited TradingView trade exports. They contain no closed
+shapes and their unedited TradingView trade exports. They contain no closed
 or scraped source. Each was exported on 2026-09-26 with
 
 ```bash

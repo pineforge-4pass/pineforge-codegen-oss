@@ -1,4 +1,4 @@
-# CG-OPEN-ITEMS TradingView trade evidence
+# Open-items TradingView trade evidence
 
 Synthetic public probes for open items and their unedited
 TradingView trade exports. They contain no closed or scraped source. Each was
@@ -153,7 +153,7 @@ although the colour only tints the chart.
 
 ## A global under a builtin call in a request.security payload
 
-This probe follows the CG-SECURITY-2 convention (`tests/fixtures/security2_tv/
+This probe follows the `request.security` helper convention (`tests/fixtures/security2_tv/
 README.md`): exported with `--from 2025-04-01 --to 2025-04-08`, it enters on
 the bars at minute 0 and 30 and closes on the bars at minute 15 and 45, and
 TradingView books 265 of the closes.

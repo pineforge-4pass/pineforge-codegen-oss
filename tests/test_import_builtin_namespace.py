@@ -4,11 +4,11 @@ namespace while the script references only that namespace's built-ins.
 
 The parser used to join the rest of the line, so ``import
 jdehorty/MLExtensions/2 as ml`` became the path ``jdehorty/MLExtensions/2asml``
-and every import was refused. TradingView's pine-facade compile of
-``import TradingView/ta/7`` links no library (``metaInfo.usedLibs`` stays
+and every import was refused. Compiling
+``import TradingView/ta/7`` on TradingView links no library (``metaInfo.usedLibs`` stays
 empty) when the script calls only built-in ``ta.*`` names, and links the
-library for a library-only name such as ``ta.dema`` (XSYM-DESIGN report
-section 1.3): such an import is a no-op, and the script is the same script
+library for a library-only name such as ``ta.dema``:
+such an import is a no-op, and the script is the same script
 without it. Every other import keeps the refusal.
 """
 

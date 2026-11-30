@@ -1,4 +1,4 @@
-# CG-UDT-HIST TradingView evidence
+# UDT-history TradingView evidence
 
 Synthetic probes for user-defined-type history: the history-referencing
 operator `[]` on a user-defined object or a drawing reference. They contain no
@@ -143,7 +143,7 @@ probes' `-1` / `x` placeholders):
 
 ## Spellings TradingView refuses or stops on
 
-TradingView's pine-facade compiler (`save/new_draft`, 2026-10-01) refuses
+TradingView's compiler (checked 2026-10-01) refuses
 these probes, so they have no tape:
 
 | Probe | TradingView's answer |

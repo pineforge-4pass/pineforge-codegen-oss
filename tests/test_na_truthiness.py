@@ -4,9 +4,9 @@ The engine represents floating ``na`` as NaN and integer ``na`` as the type's
 minimum value.  C++ truthiness is different for both values, so these tests
 pin the generated helper at every boolean boundary that used to rely on an
 implicit conversion.  The runtime row is the compact semantic witness for
-``if`` / ternary / ``and`` / ``or``; the TradingView probe used for the lane is
-kept in ``/tmp/CG-NABOOL-scratch`` because campaign tapes are evidence, not
-repository fixtures.
+``if`` / ternary / ``and`` / ``or``; the TradingView probe tape is
+kept outside this repository as external evidence rather than a
+repository fixture.
 """
 
 from __future__ import annotations

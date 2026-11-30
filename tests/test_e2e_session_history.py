@@ -516,8 +516,8 @@ REFUSED = {
         "a = w()\n"
         'x = request.security(syminfo.tickerid, "60", w()) or a\n', (5, 39), "a method"),
     # A builtin call's argument (``nz(session.ismarket[1] ? 1.0 : na)``) is no
-    # longer here: CG-SECURITY-2's payload builder lowers the history under a
-    # builtin on the requested clock, the Series this lane gives a direct read
+    # longer here: the payload builder lowers the history under a
+    # builtin on the requested clock, the Series given to a direct read
     # (tests/test_e2e_lane_compositions.py pins it against that read).
     "a method called on a receiver PineForge cannot type": (
         "type Foo\n    float v = 1\n"

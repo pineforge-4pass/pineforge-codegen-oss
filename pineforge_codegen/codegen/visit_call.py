@@ -553,8 +553,8 @@ class CallVisitor:
         A ``bars_back`` / ``timeframe_bars_back`` that is not a literal 0 reads
         another bar's time: the host's ``pine_time_offset`` steps the chart's
         bars and the requested timeframe's (a future bar included, as
-        TradingView reads it: lab tv tapes te_time_bb_chart / te_time_bb_tf,
-        tests/fixtures/time_bars_back). None when the call reads the current
+        TradingView reads it: tapes te_time_bb_chart / te_time_bb_tf,
+        tests/fixtures/tail_e_tv). None when the call reads the current
         bar -- no offset, or literal-0 offsets -- for the plain lowering."""
         bound = self._bind_time_call(node)
         offsets = [bound[name] for name in ("bars_back", "timeframe_bars_back")

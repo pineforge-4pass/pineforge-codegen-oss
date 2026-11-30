@@ -326,7 +326,7 @@ class TypeInferer:
 
         TradingView keeps a ``var`` array's value per bar: an object kept from
         an earlier bar reads the array as it was then, while one built this
-        bar holds the array itself (lab tv pf-cgs2-udt-array-fields: a push
+        bar holds the array itself (TradingView probe ``cgs2_udt_array_fields``: a push
         through ``h.xs`` reaches ``a``; a record kept from the first bar reads
         one element forever). An object nothing keeps past its bar can alias
         the array it is built from, which is exact and copies nothing; any
@@ -633,8 +633,8 @@ class TypeInferer:
         so a ``(time - t0) > threeMonths`` expiry fires on every bar (round 8
         family U: latibonit15 execution-signals-confluence, six lanes; a recorded
         probe tape vs the engine). ``400 * MS`` over
-        ``const int MS = 7200000`` is 2 880 000 000 too (lab tv
-        pf-cgs-int64-const, 2026-09-28): the constant is emitted as its
+        ``const int MS = 7200000`` is 2 880 000 000 too (TradingView probe
+        ``cgs_int64_const``, 2026-09-28): the constant is emitted as its
         literal, so the product was the same C++ ``int`` overflow. Folding
         the subtree in Python keeps the exact value; the caller emits it as a
         64-bit literal only when it does not fit ``int32`` so every in-range
@@ -815,7 +815,7 @@ class TypeInferer:
 
         Pine's ``int`` is 64-bit: ``days * 86400000`` over ``days =
         input.int(30)`` is 2592000000 on TradingView, and ``bar_index *
-        7200000`` passes int32 at bar 299 (lab tv pf-cgs2-int64-products).
+        7200000`` passes int32 at bar 299 (TradingView probe ``cgs2_int64_products``).
         Such a node is computed in 64 bits (``_visit_binop``) and its value
         is wide wherever it is stored (``_expr_returns_wide_int``). A node
         whose magnitude fits int32 keeps its spelling."""
@@ -4721,7 +4721,7 @@ class TypeInferer:
         the width travels through copies: ``int sel = switch k => E2`` over
         ``const int E2 = timestamp(...)``, ``copy := first`` over
         ``first := time``, and ``f(int t)`` called as ``f(time)``. Pine
-        ``int`` keeps the whole epoch in each (lab tv pf-krunerr-int64-probe1,
+        ``int`` keeps the whole epoch in each (TradingView probe ``int64_provenance``,
         2026-09-26: 1743468300000 where 32-bit slots read -288422176); the
         runtime stores it, and the na sentinel, in 64 bits, so each slot is
         ``int64_t``. Iterated to a fixpoint and cached. The name set contains
@@ -5414,8 +5414,7 @@ class TypeInferer:
         variable: ``>``/``>=`` against any number hold and ``<``/``<=`` do not,
         while ``na()`` reads it as na, ``==``/``!=`` are false, ``str.tostring``
         prints NaN and ``strategy.entry(qty = ...)`` trades the default quantity
-        (lab tv tailc-a-na-compare, tailc-a-divzero-readout,
-        tailc-a-qty-nonfinite2; the nonfinite-int case). A C++ ``int`` narrows it to
+        (TradingView nonfinite-int probes; the nonfinite-int case). A C++ ``int`` narrows it to
         ``na<int>()``, which orders as na. So a name is stored as the ``double``
         its value already is when every binding of it -- a global declaration
         or ``:=`` -- is a one-argument ``math.floor``/``math.ceil``/

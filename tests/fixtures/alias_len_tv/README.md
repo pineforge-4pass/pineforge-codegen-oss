@@ -1,4 +1,4 @@
-# TAIL-H TradingView trade evidence: TA lengths read through an alias
+# TradingView trade evidence: TA lengths read through an alias
 
 Synthetic probes for alias length and their unedited TradingView trade
 exports. They contain no closed or scraped source. Each was exported on

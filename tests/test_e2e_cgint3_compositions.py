@@ -1,13 +1,12 @@
-"""Where a lane integrated by CGINT3 meets a rule already on main, or two
-CGINT3 lanes change one function, the integration keeps both rules
-(integration cases on
-main's CGINT2 and CG-SESSION-3). Each case runs the composition end to end --
+"""Where newer lowering rules meet existing rules on main, or two
+rules change one function, the composition keeps both rules.
+Each case runs the composition end to end --
 ``transpile_json``, the built runtime, ``run_strategy.py`` -- and pins the C++
-where the rules decide the lowering. ``MAIN`` is the integration base, the
-build before these lanes, replayed beside each case to show what it missed:
+where the rules decide the lowering. ``MAIN`` is the pre-change baseline,
+replayed beside each case to show what it missed:
 
-* ``TypeInferer._series_type_for`` / ``_expr_returns_wide_int``: K-RUNERR
-  (on main) widens every name an epoch reaches to ``int64_t``; CG-W9-SEC
+* ``TypeInferer._series_type_for`` / ``_expr_returns_wide_int``: 64-bit epoch
+  provenance widens every name an epoch reaches to ``int64_t``; commit
   c86c0de ends that provenance at ``/``, a comparison, ``and`` / ``or`` and
   ``not``, and widens only a name whose Pine type is no float, bool or
   string. Main stored ``hours = (time - time[1]) / 3600000.0`` in a
@@ -15,30 +14,30 @@ build before these lanes, replayed beside each case to show what it missed:
   keeps floats and bools at their own types while int names, and a copy of
   one, keep their 64 bits.
 * ``CallVisitor`` ``na(x)``: main reads a string ``na`` as the empty string
-  (``.empty()``, with its warning), CG-W9-MISC asks a drawing's arena whether
+  (``.empty()``, with its warning), and drawing-lifetime tracking asks a drawing's arena whether
   it is alive. One TU holds both: a deleted box is ``na`` and a string
   assigned after ``na`` is not; main read the deleted box as live.
-* ``TopLevelEmitter._emit_func_def``: W2-CG-LOWERING-TRIO returns the value
-  of a function's last statement whatever it is (``acc += v``), CG-SESSION-2
-  emits a function reading a flag at an offset once per call site and pushes
-  the flag at entry, K-RUNERR widens its ``int`` parameter an epoch reaches.
+* ``TopLevelEmitter._emit_func_def``: function tail-value lowering returns the value
+  of a function's last statement whatever it is (``acc += v``), session-flag
+  history emits a function reading a flag at an offset once per call site and pushes
+  the flag at entry, and 64-bit epoch provenance widens its ``int`` parameter an epoch reaches.
   A function doing all three equals the same function ending in ``acc``;
   main returned the default 0.0.
-* ``CodeGen._prepare_inline_history_members``: CG-SESSION-2 keeps a flag read
+* ``CodeGen._prepare_inline_history_members``: session-flag history keeps a flag read
   at an offset in a function by the calls of its call site
-  (``_session_call_*``), CG-W9-FN keeps a script variable read through
+  (``_session_call_*``), and function global history keeps a script variable read through
   history there by the chart bars at its call site (``_fn_global_hist_*``).
   A function reading both, called on irregular bars, equals the two reads in
   functions of their own called on the same bars, and each differs from the
   chart's history of the same expression.
-* A callable's ``request.security`` evaluator (XSYM-A x K-TA-DYNLEN x
-  CG-SECURITY-2): XSYM-A copies a helper's request per value of a payload
-  parameter it can lower, CG-SECURITY-2 keeps an ``input.string`` choice of a
-  length on the constructor, and K-TA-DYNLEN refuses one evaluator whose call
+* A callable's ``request.security`` evaluator (request specialization, dynamic TA lengths, and
+  input-string length choices): context specialization copies a helper's request per value of a payload
+  parameter it can lower, string-literal length spelling keeps an ``input.string`` choice of a
+  length on the constructor, and dynamic TA length refuses one evaluator whose call
   sites pass different lengths. Two calls passing different input choices now
   get an evaluator each, and each equals its literal twin at the default and
   under an override; main refused them, and a simple ``syminfo`` length, which
-  XSYM-A does not copy, is still refused
+  context specialization does not copy, is still refused
   (``tests/test_e2e_lane_compositions.py``).
 """
 
@@ -56,9 +55,9 @@ from tests._e2e import (
 )
 from tests.test_e2e_session_history import EXTENDED, _replay, _replay_stamps
 
-# The integration base: codegen main before the CGINT3 picks.
+# Pre-change baseline on main before these compositions.
 MAIN = "fdcdcbb908b9ea6bdbb135802a7e2aed6a7ec3de"
-HEAD = '//@version=6\nstrategy("cgint3 composition", overlay=true)\n'
+HEAD = '//@version=6\nstrategy("composition probe", overlay=true)\n'
 BARS = 400
 
 
@@ -67,7 +66,7 @@ def _values(records: list[dict], name: str) -> list[float]:
 
 
 # ---------------------------------------------------------------------------
-# An epoch's provenance ends at a float or a bool (CG-W9-SEC x K-RUNERR)
+# An epoch's provenance ends at a float or a bool
 # ---------------------------------------------------------------------------
 
 EPOCH = HEAD + '''var int t0 = time
@@ -123,7 +122,7 @@ def test_main_had_widened_them_all(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# na() of a string and of a drawing in one TU (main x CG-W9-MISC)
+# na() of a string and of a drawing in one TU
 # ---------------------------------------------------------------------------
 
 NA_KINDS = HEAD + '''var box b = na
@@ -147,7 +146,7 @@ def _na_kinds_expected(n: int) -> tuple[list[float], list[float]]:
 
 
 # ---------------------------------------------------------------------------
-# One evaluator per call path (XSYM-A x K-TA-DYNLEN x CG-SECURITY-2)
+# One evaluator per call path (request specialization with input-string lengths)
 # ---------------------------------------------------------------------------
 
 PER_PATH = HEAD + '''mode = input.string("Slow", "Mode", options=["Fast", "Slow"])
@@ -171,7 +170,7 @@ b = request.security(syminfo.tickerid, "60", ta.ema(close, {b}))
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("cgint3_compositions")
+    base = tmp_path_factory.mktemp("compositions")
     feed = chart_feed_head(engine, base, BARS)
     main = reference_codegen(MAIN)
     builds = {"epoch": Build(EPOCH, trace=True), "na_kinds": Build(NA_KINDS, trace=True)}
@@ -188,7 +187,7 @@ def runs(tmp_path_factory):
 
 # Compared from the first bar whose history reads are all defined: integer
 # arithmetic on an ``na`` epoch (``time[1] - time[2]`` on bar 1) reads garbage
-# instead of ``na``, a gap that predates these lanes (CG-W9-SEC report).
+# instead of ``na``, a pre-existing gap.
 def test_a_float_an_epoch_reaches_keeps_its_fraction(runs):
     records = ok(runs, "epoch").traces["default"]
     h1, ref = _values(records, "h1"), _values(records, "ref")
@@ -215,7 +214,7 @@ def test_na_of_a_string_and_of_a_deleted_box(runs):
     outcome = ok(runs, "na_kinds")
     cpp = outcome.transpiled["cpp"]
     assert ").empty()" in cpp                       # main's string na
-    assert "_pf_drawing_na(" in cpp                 # CG-W9-MISC's liveness
+    assert "_pf_drawing_na(" in cpp                 # drawing arena liveness
     records = outcome.traces["default"]
     boxna, strna = _na_kinds_expected(BARS)
     assert _values(records, "boxna") == boxna
@@ -260,8 +259,8 @@ def test_main_refused_the_two_call_paths(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# A function tail beside a flag's history and an epoch parameter
-# (W2-CG-LOWERING-TRIO x CG-SESSION-2 x K-RUNERR), on the session tapes' bars
+# A function tail beside a flag's history and an epoch parameter,
+# on the session tapes' bars
 # ---------------------------------------------------------------------------
 
 TAIL = '''//@version=6
@@ -287,7 +286,7 @@ if a != r or b != r
 @pytest.fixture(scope="module")
 def tail_runs(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("cgint3_tail")
+    base = tmp_path_factory.mktemp("tail_compositions")
     stamps = _replay_stamps(EXTENDED)
     out = {"tail": _replay(engine, base / "tail", TAIL, stamps)}
     main = reference_codegen(MAIN)
@@ -320,8 +319,8 @@ def test_main_returned_the_default(tail_runs):
 
 
 # ---------------------------------------------------------------------------
-# A flag's and a script variable's history in one function body
-# (CG-SESSION-2 x CG-W9-FN), on the session tapes' bars
+# A flag's and a script variable's history in one function body,
+# on the session tapes' bars
 # ---------------------------------------------------------------------------
 
 TWO_CLOCKS = '''//@version=6
@@ -353,7 +352,7 @@ chart_g = nz(gv[2], -1.0)
 @pytest.fixture(scope="module")
 def two_clock_run(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("cgint3_two_clocks")
+    base = tmp_path_factory.mktemp("two_clocks")
     return _replay(engine, base / "two_clocks", TWO_CLOCKS, _replay_stamps(EXTENDED))
 
 

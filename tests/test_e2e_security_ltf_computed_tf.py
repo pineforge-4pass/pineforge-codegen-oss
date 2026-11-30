@@ -1,5 +1,5 @@
 """A request timeframe the first bar computes with ``:=`` is registered with
-the value the first bar computes (W9-CG-LTF-TF-REGISTRATION).
+the value the first bar computes.
 
 The engine registers every request in ``configure_security_evaluators()``,
 before any bar. Registration expands the globals a timeframe reads into their
@@ -34,7 +34,7 @@ from tests._numeric_expected import (
 
 FIXTURES = Path(__file__).parent / "fixtures" / "security_ltf_tv"
 NAME = "w9sec_ltf_computed_tf"
-PRE_LANE = "fdcdcbb"  # main at the CGINT3 integration base (cg/security2 4e5d482 in it)
+PRE_LANE = "fdcdcbb"  # pre-change baseline (including commit 4e5d482)
 
 
 def _aux_1m_feed(engine: Path, base: Path) -> Path:

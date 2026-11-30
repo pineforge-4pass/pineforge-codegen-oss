@@ -1,4 +1,4 @@
-# K-RUNERR TradingView trade evidence
+# Runtime-error TradingView trade evidence
 
 Public probes for runtime errors and their unedited TradingView trade
 exports. They contain no closed or scraped source. Exported on 2026-09-26 with
@@ -67,5 +67,5 @@ TradingView's entry ids: `tz=Etc/UTC|tid=BINANCE:ETHUSDT.P`,
 the same probe without it (`6e24ea15...`, tape `a5dca61a...`) ran after
 TradingView's 2026-09-24 change of the Pine v6 `strategy()` defaults, so each
 entry was 100% of the 100000 default capital and TradingView closed all three
-by margin call on their fill bar, where the engine, sized the same way since
-TV-DEFAULTS, fills the first and refuses the other two.
+by margin call on their fill bar, where the engine, sized the same way under
+the Pine v6 strategy defaults, fills the first and refuses the other two.

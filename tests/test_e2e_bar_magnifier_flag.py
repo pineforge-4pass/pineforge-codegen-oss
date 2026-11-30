@@ -43,8 +43,7 @@ from tests._e2e import (
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "bar_magnifier"
-# codegen before this lane: main at the CGINT3 integration base, which
-# exports no magnifier declaration, as the lane base (cg/tvdefaults d7e095f).
+# Pre-change baseline, which exports no magnifier declaration (matching commit d7e095f).
 BASE = "fdcdcbb908b9ea6bdbb135802a7e2aed6a7ec3de"
 TAPES = {"mi-fx-eth-15": True, "w9mag-fx-eth-15-off": False}  # tape -> declares
 BUILDS = ("lane", "base")

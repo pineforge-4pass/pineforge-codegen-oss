@@ -1,7 +1,7 @@
-# XSYM-A TradingView trade evidence
+# External-request and context TradingView trade evidence
 
 Synthetic probes for requests PineForge has no data for,
-and `request.security` contexts reached through helpers) and their unedited
+and `request.security` contexts reached through helpers, and their unedited
 TradingView trade exports. They contain no closed or scraped source. Each was
 exported on 2026-09-27 with
 

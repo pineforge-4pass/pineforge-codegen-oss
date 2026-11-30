@@ -1,7 +1,7 @@
-# TAIL-F TradingView trade evidence
+# Library and lowering TradingView trade evidence
 
 Synthetic probes for the constructs of two open library
-chains the population imports: `TradingView/Request/3` with
+chains the population imports (`TradingView/Request/3` with
 `TradingView/LibraryCOT/5`, and `thequantscience/XGBoostMini/1`) and their
 unedited TradingView trade exports. They contain no closed, scraped or
 third-party source. Each was exported on 2026-09-29 with

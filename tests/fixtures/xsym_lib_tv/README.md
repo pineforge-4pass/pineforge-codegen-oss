@@ -1,7 +1,7 @@
-# XSYM-C TradingView trade evidence
+# Inlined Pine library TradingView trade evidence
 
 Synthetic probes for Pine libraries inlined at transpile
-time) and their unedited TradingView trade exports. They contain no closed,
+time and their unedited TradingView trade exports. They contain no closed,
 scraped or third-party source. Each was exported on 2026-09-28 with
 
 ```bash

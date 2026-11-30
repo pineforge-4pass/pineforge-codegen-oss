@@ -1,5 +1,5 @@
 """User calls under builtin calls in a ``request.security`` payload read the
-requested bar (CG-ISMARKET finding F4).
+requested bar.
 
 ``_build_security_expr`` inlines a user function it meets, but a node it has
 no case for (``nz(...)``, ``na(...)``, ``str.tostring(...)``, a user method
@@ -37,7 +37,7 @@ from tests import _compile as compile_env
 from tests._e2e import Build, reference_codegen, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
 
-PRE_LANE = "7a39cb3"  # cg/popfix, this lane's base
+PRE_LANE = "7a39cb3"  # pre-change baseline
 
 
 def test_payload_calls_read_the_requested_bar_like_the_tape(tmp_path_factory):

@@ -1,6 +1,6 @@
-# CG-POPFIX TradingView trade evidence
+# Pine v6 lowering TradingView trade evidence
 
-Public probes written for CG-POPFIX and their unedited TradingView trade
+Public probes and their unedited TradingView trade
 exports. They contain no closed or scraped source. Exported on 2026-09-26
 with `lab tv --no-note` on `BINANCE:ETHUSDT.P`, 15-minute chart. The tapes'
 `Date and time` column is the exporting account's chart timezone,
