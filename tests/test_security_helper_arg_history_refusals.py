@@ -459,7 +459,7 @@ int main() {
 
 
 @pytest.mark.parametrize("producer", ["local-var", "overwritten-global", "bound-call-twice"])
-def test_argument_producer_runs_once_before_sampling_and_rolls_back_on_recompute(producer):
+def test_argument_producer_runs_once_before_sampling_on_final_buckets(producer):
     definitions = "f(x) => x[2] - x\n"
     if producer == "overwritten-global":
         definitions += "var float v = na\nv := close - open\n"
@@ -521,8 +521,8 @@ int main() {
         if producer == "overwritten-global":
             assert sample == float(row[3]) - float(row[2]), row
         else:
-            # Every provisional evaluation of this requested slot must see
-            # the same rolled-back local-var result, never another increment.
+            # Each final-bucket evaluation of this requested slot must see
+            # the single local-var result for that hour, never another increment.
             assert sample == completed_samples[hour], row
 
 
@@ -541,10 +541,12 @@ def test_argument_producer_rolls_back_across_provisional_recomputations(producer
     if producer == "overwritten-global":
         definitions += "var float v = na\nv := close - open\n"
         payload = "f(v)"
+        # Completed hourly bodies (_CHART_CLOSES[hour][-1] - _HOURLY_OPENS[hour]) for hours 0..4.
         completed_samples = [2.0, 3.0, 4.0, 5.0, 6.0]
     else:
         definitions += "g() =>\n    var float v = 1.0\n    v += 2.0\n    v\n"
         payload = "f(g())"
+        # Persistent g() counter (1.0 + 2.0 * (hour + 1)) for completed hours 0..4.
         completed_samples = [3.0, 5.0, 7.0, 9.0, 11.0]
         if producer == "bound-call-twice":
             definitions += "b = f(g())\n"
@@ -556,11 +558,18 @@ def test_argument_producer_rolls_back_across_provisional_recomputations(producer
     assert body.count(member + ".push(") == body.count(member + ".update(") == 1
 
     bars = []
-    for hour, (open_, children) in enumerate(zip(_HOURLY_OPENS, _CHART_CLOSES)):
+    # Synthetic in-progress 60m bars derived from _HOURLY_OPENS and _CHART_CLOSES:
+    # (bucket_timestamp, is_complete, bucket_open, in_progress_close).
+    expected_bars = []
+    for hour, (hourly_open, children) in enumerate(zip(_HOURLY_OPENS, _CHART_CLOSES)):
+        open_ = hourly_open
         for child, close in enumerate(children):
             timestamp = hour * _HOUR_MS + child * 15 * 60 * 1000
             fields = (open_, max(open_, close), min(open_, close), close, 1.0)
             bars.append("Bar{" + ", ".join(map(repr, fields)) + f", {timestamp}}}")
+            expected_bars.append(
+                (hour * _HOUR_MS, child == len(children) - 1, hourly_open, close)
+            )
             open_ = close
     decls, setup = historical_security_lookahead_projection_setup(False)
     driver = (
@@ -591,7 +600,7 @@ int main() {
         .replace("BARS", ",\n".join(bars))
     )
     rows = [line.split() for line in _compile_and_run(cpp + driver).splitlines()]
-    assert len(rows) == 20 and all(len(row) == 7 for row in rows), rows
+    assert len(rows) == len(expected_bars) == 20 and all(len(row) == 7 for row in rows), rows
     provisional = [row for row in rows if row[1] == "0"]
     completed = [row for row in rows if row[1] == "1"]
     assert [int(row[0]) for row in provisional] == [
@@ -599,20 +608,36 @@ int main() {
     ]
     assert [int(row[0]) for row in completed] == [hour * _HOUR_MS for hour in range(5)]
     _assert_values([float(row[5]) for row in completed], completed_samples)
+    # Completed hourly outputs: x[2] - x across completed_samples (scaled by 2 for b + b).
     expected_completed = _difference(completed_samples)
     if producer == "bound-call-twice":
         expected_completed = [2 * value for value in expected_completed]
     _assert_values([float(row[4]) for row in completed], expected_completed)
     scale = 2.0 if producer == "bound-call-twice" else 1.0
-    for row in rows:
-        hour = int(row[0]) // _HOUR_MS
+    for row, (expected_ts, expected_complete, expected_open, expected_close) in zip(
+        rows, expected_bars
+    ):
+        # Bucket timestamp: floor to hourly boundary (hour * _HOUR_MS).
+        assert int(row[0]) == expected_ts, row
+        # Completion flag: False ("0") on provisional children 0..2, True ("1") on child 3.
+        assert (row[1] == "1") == expected_complete, row
+        # In-progress hourly bar open: first 15m child's open (_HOURLY_OPENS[hour]).
+        _assert_values([float(row[2])], [expected_open])
+        # In-progress hourly bar close: current 15m child's close (_CHART_CLOSES[hour][child]).
+        _assert_values([float(row[3])], [expected_close])
+        hour = expected_ts // _HOUR_MS
+        # Ring size: min(hour + 1, 3), advancing once per hourly bucket (capacity = offset 2 + 1).
         assert int(row[6]) == min(hour + 1, 3), row
         sample = float(row[5])
         if producer == "overwritten-global":
-            expected_sample = float(row[3]) - float(row[2])
+            # In-progress sample for v := close - open: synthetic child close minus hourly open.
+            expected_sample = expected_close - expected_open
         else:
+            # In-progress sample for g(): rolled-back var counter (1.0 + 2.0 * (hour + 1)).
             expected_sample = completed_samples[hour]
         assert sample == expected_sample, row
+        # Requested output f(x) => x[2] - x (x2 for b + b): na for hour < 2,
+        # else scale * (completed_samples[hour - 2] - expected_sample).
         expected_value = (
             math.nan
             if hour < 2
