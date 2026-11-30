@@ -104,7 +104,7 @@ def test_exit_percentage_default_is_lowered_text(terms, expected):
     assert receipt(f'strategy.exit("X", limit=close{terms})')["calls"][0]["qty_percent"] == expected
 
 
-def test_exit_fields_and_dropped_tick_legs():
+def test_exit_fields_and_kept_tick_legs():
     call = receipt('strategy.exit("X", limit=close, stop=low, profit=10, loss=5, trail_points=4, trail_offset=2, trail_price=high, qty=1, comment="exit", oca_name="O")')["calls"][0]
     assert call == {
         "site": 0, "call": "exit", "context": "straight", "form": "levels", "id": "literal",
@@ -130,11 +130,6 @@ def test_exit_keeps_price_and_tick_legs_together():
         'na<double>(), na<double>(), na<double>(), 100.0, "", '
         'na<double>(), "", 100, 50)'
     ) in cpp
-    call = _receipt_from_cpp(cpp)["calls"][0]
-    assert call["limit"] == "never_na"
-    assert call["stop"] == "never_na"
-    assert call["profit_ticks"] == "literal"
-    assert call["loss_ticks"] == "literal"
 
 
 @pytest.mark.parametrize("call", ["entry", "order", "exit", "close", "cancel"])

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
 
-from tests._e2e import build_strategy_library, skip_unless_e2e_env, transpile_json
+from tests._e2e import (
+    build_strategy_library,
+    closed_trades,
+    skip_unless_e2e_env,
+    transpile_json,
+)
 
 
 START_MS = 1735689600000  # 2025-01-01 00:00 UTC.
@@ -16,19 +19,9 @@ BAR_MS = 60000
 
 
 @pytest.fixture(scope="module")
-def native_runner():
+def e2e_engine_root() -> Path:
     """Native coverage: skipped cleanly without the paired engine, like every e2e test."""
-    root = skip_unless_e2e_env()
-    runner = root / "scripts" / "run_strategy.py"
-    assert runner.is_file(), runner
-    scripts = str(runner.parent)
-    if scripts not in sys.path:
-        sys.path[0:0] = [scripts]
-    spec = importlib.util.spec_from_file_location("_pf_exit_both_legs_runner", runner)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return skip_unless_e2e_env()
 
 
 def _write_bars(path: Path, bars: list[tuple[float, float, float, float]]) -> Path:
@@ -41,7 +34,7 @@ def _write_bars(path: Path, bars: list[tuple[float, float, float, float]]) -> Pa
 
 
 def _run_case(
-    native_runner,
+    engine_root: Path,
     directory: Path,
     source: str,
     bars: list[tuple[float, float, float, float]],
@@ -52,17 +45,14 @@ def _run_case(
     result = transpile_json(pine)
     assert result.get("ok"), result.get("diagnostics")
     build_strategy_library(result["cpp"], directory)
-    strategy = native_runner.Strategy(directory / "strategy.so")
     feed = _write_bars(directory / "bars.csv", bars)
-    report = strategy.run(
-        feed, trace_enabled=True, syminfo_mintick=0.01, syminfo_pointvalue=1.0,
+    return closed_trades(
+        engine_root,
+        directory,
+        feed,
+        syminfo_mintick=0.01,
+        syminfo_pointvalue=1.0,
     )
-    try:
-        return list(report["trades"])
-    finally:
-        close = getattr(report, "close", None)
-        if close is not None:
-            close()
 
 
 LONG_STOP_PAIR = """\
@@ -92,16 +82,42 @@ if strategy.position_size < 0
     strategy.exit("X", "E", profit=100, limit=strategy.position_avg_price - 300 * syminfo.mintick)
 """
 
+LONG_STOP_PRICE_NEARER_PAIR = """\
+//@version=6
+strategy("long stop price-nearer pair", default_qty_type=strategy.fixed, default_qty_value=1)
+if bar_index == 0
+    strategy.entry("E", strategy.long)
+if strategy.position_size > 0
+    strategy.exit("X", "E", loss=300, stop=strategy.position_avg_price - 100 * syminfo.mintick)
+"""
+
+LONG_TAKE_PROFIT_PAIR = """\
+//@version=6
+strategy("long take-profit pair", default_qty_type=strategy.fixed, default_qty_value=1)
+if bar_index == 0
+    strategy.entry("E", strategy.long)
+if strategy.position_size > 0
+    strategy.exit("X", "E", profit=100, limit=strategy.position_avg_price + 300 * syminfo.mintick)
+"""
+
 # Invented bars with syminfo.mintick = 0.01:
 # Bar 0 queues the entry, bar 1 fills at open 100.0 and places the exit,
-# bar 2 reaches the 100-tick leg without reaching the 300-tick price level,
-# and bar 3 reaches the 300-tick price level.
+# bar 2 reaches the 100-tick-away level without reaching the 300-tick-away level,
+# and bar 3 reaches the 300-tick-away level.
 _DOWNWARD_BARS = [
     (100.0, 100.2, 99.8, 100.0),
     (100.0, 100.2, 99.8, 100.0),
     (99.6, 99.8, 98.5, 99.2),
     (99.0, 99.2, 96.5, 97.0),
     (97.0, 97.5, 96.8, 97.2),
+]
+
+_UPWARD_BARS = [
+    (100.0, 100.2, 99.8, 100.0),
+    (100.0, 100.2, 99.8, 100.0),
+    (100.4, 101.5, 100.2, 100.8),
+    (101.0, 103.5, 100.8, 103.0),
+    (103.0, 103.2, 102.5, 102.8),
 ]
 
 _UPWARD_GAP_BARS = [
@@ -126,12 +142,36 @@ _UPWARD_GAP_BARS = [
             99.0,
             id="short-take-profit-pair",
         ),
+        # Price-nearer mirror (long stop): entry fills on bar 1 open at 100.0;
+        # stop = avg - 100 * 0.01 = 99.0 (price level, nearer) vs loss = 300 -> 97.0 (tick level);
+        # bar 2 (open 99.6, low 98.5) reaches 99.0 without reaching 97.0 (bar 3 low 96.5),
+        # so the exit fills on bar 2 at 99.0.
+        pytest.param(
+            "long_stop_price_nearer_pair",
+            LONG_STOP_PRICE_NEARER_PAIR,
+            _DOWNWARD_BARS,
+            2,
+            99.0,
+            id="long-stop-price-nearer-pair",
+        ),
+        # Long take-profit pair (tick leg nearer): entry fills on bar 1 open at 100.0;
+        # profit = 100 -> 101.0 (tick level, nearer) vs limit = avg + 300 * 0.01 = 103.0 (price level);
+        # bar 2 (open 100.4, high 101.5) reaches 101.0 without reaching 103.0 (bar 3 high 103.5),
+        # so the exit fills on bar 2 at 101.0.
+        pytest.param(
+            "long_take_profit_pair",
+            LONG_TAKE_PROFIT_PAIR,
+            _UPWARD_BARS,
+            2,
+            101.0,
+            id="long-take-profit-pair",
+        ),
     ],
 )
 def test_exit_pair_fills_nearer_tick_leg(
-    native_runner, tmp_path, case_id, source, bars, expected_exit_bar, expected_exit_price,
+    e2e_engine_root, tmp_path, case_id, source, bars, expected_exit_bar, expected_exit_price,
 ):
-    trades = _run_case(native_runner, tmp_path / case_id, source, bars)
+    trades = _run_case(e2e_engine_root, tmp_path / case_id, source, bars)
     assert len(trades) == 1
     trade = trades[0]
     assert not trade.get("open_at_end")
