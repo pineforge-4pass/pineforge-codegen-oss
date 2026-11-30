@@ -58,7 +58,7 @@ def _previous_completed_sample(hour, children=_CHILDREN):
 
 
 def _evaluations(cpp, children=_CHILDREN):
-    # TradingView reading: on historical bars a lookahead_on request reads the
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
     # requested bucket's final value (regular chart and Deep Backtesting), so
     # each completed hourly bucket is evaluated once with no provisional slots.
     _assert_sampled_sites(cpp, 1)

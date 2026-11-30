@@ -118,7 +118,7 @@ def _rows(source, highs, label, *, historical_security_lookahead_projection=None
             f"expected one per bucket of {len(_TIMES)}"
         )
     else:
-        # TradingView reading: on historical bars a lookahead_on request reads the
+        # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
         # requested bucket's final value (regular chart and Deep Backtesting), so
         # each completed bucket is evaluated once with no provisional rows.
         assert all(complete for _, complete, *_ in rows), (
@@ -234,7 +234,7 @@ plot(out)
 
 def test_var_seed_comes_from_the_confirmed_run():
     # A requested bar's high rises with each child (20, 21, 22 on bucket 0).
-    # TradingView reading: on historical bars a lookahead_on request reads the
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
     # requested bucket's final value (regular chart and Deep Backtesting), so
     # the first call sees the completed bucket's high (22) and keeps it.
     rows = _rows(
@@ -317,7 +317,7 @@ plot(out)
 def test_a_call_read_in_two_arms_keeps_one_state():
     # The first child of a requested bar has high 20 and the later ones 40, so
     # each completed bucket has high 40 (> 30).
-    # TradingView reading: on historical bars a lookahead_on request reads the
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
     # requested bucket's final value (regular chart and Deep Backtesting), so
     # each completed bucket evaluates once through the high > 30 arm.
     rows = _rows(_ONE_CALL_TWO_ARMS, lambda i: (20, 40, 40), "one call read in two arms")

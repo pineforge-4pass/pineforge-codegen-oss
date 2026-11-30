@@ -87,7 +87,7 @@ def test_separate_lowerings_of_one_written_call_share_state(reach):
 
     rows = _rows(source, highs, f"two stateful reaches: {reach}")
     arms = {(complete, high > 30) for _, complete, close, high, _ in rows if close > 10}
-    # TradingView reading: on historical bars a lookahead_on request reads the
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
     # requested bucket's final value (regular chart and Deep Backtesting), so
     # each completed bucket is evaluated once with its final high.
     required = {(True, True)}
@@ -203,7 +203,7 @@ out = request.security(syminfo.tickerid, "15", first(high), lookahead=barmerge.l
 plot(out)
 """
     rows = _rows(source, lambda i: (20 + 3 * i, 21 + 3 * i, 22 + 3 * i), "dense helper seed")
-    # TradingView reading: on historical bars a lookahead_on request reads the
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
     # requested bucket's final value (regular chart and Deep Backtesting), so
     # the first bucket is evaluated once with its final high (22).
     confirmed = [high for i, complete, _, high, _ in rows if i == 0 and complete]
