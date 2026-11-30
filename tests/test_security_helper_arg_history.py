@@ -334,7 +334,7 @@ def test_existing_global_history_is_an_independent_oracle(producer):
     _assert_completed(_run_requested(cpp)["chart15"], _difference(samples))
 
 
-def test_same_requested_slot_replaces_provisional_argument_without_extra_history():
+def test_same_requested_slot_uses_completed_argument_without_extra_history():
     # All feeds have the same five final hourly O/C pairs. H4 first reaches
     # close 18 on the finer feeds, then finishes at 15.
     # TradingView reading: on historical bars a lookahead_on request reads the

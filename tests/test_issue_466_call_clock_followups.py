@@ -59,10 +59,11 @@ int main() {
 def _rows(source, highs, label):
     """Evaluator rows ``(requested bar, complete, close, high, value)``.
 
-    The #466 feed: three five-minute children per requested bar, the first
-    taking the opposite branch from the completed bar, so a call can run on
-    a provisional evaluation only, or first on a later evaluation of its bar.
-    ``highs(i)`` gives the highs of the three children of requested bar ``i``.
+    The #466 feed: three five-minute children per requested bar, with the
+    first child closing on the opposite side of open from the completed bar.
+    On historical ``lookahead_on`` requests each completed bucket is evaluated
+    once with its final values. ``highs(i)`` gives the highs of the three
+    children of requested bar ``i``.
     """
     bars = [
         f"Bar{{10, {highs(i)[child]}, 9, {11 if take else 9}, 1, {timestamp + child * 300_000}LL}}"
@@ -232,4 +233,27 @@ def test_a_call_read_in_two_arms_keeps_one_state():
         assert value == expected, (
             f"bar {i} complete={complete} high={high}: value {value}, expected {expected} "
             f"(completed calls before this bar {count - 1})"
+        )
+
+
+def test_a_call_read_in_two_arms_keeps_one_state_across_alternating_final_highs():
+    # Derivation on _TAKEN = (0, 2, 7, 8, 12, 15) with final highs 40 on even
+    # buckets (high > 30 -> v) and 24 on odd buckets (high <= 30 -> v + 1000):
+    # one shared counter across both arms gives 1, 2, 1003, 4, 5, 1006 on the
+    # six taken buckets and -2 on the ten untaken buckets.
+    rows = _rows(
+        _ONE_CALL_TWO_ARMS,
+        lambda i: (20, 40, 40) if i % 2 == 0 else (20, 24, 24),
+        "one call read in two arms with alternating final highs",
+    )
+    arms = {(complete, high > 30) for _, complete, close, high, _ in rows if close > 10}
+    assert arms == {(True, True), (True, False)}, (
+        "NOT COMPARED: expected completed runs through both high > 30 arms; "
+        f"observed (complete, high > 30) {sorted(arms)}"
+    )
+    expected_taken = {0: 1.0, 2: 2.0, 7: 1003.0, 8: 4.0, 12: 5.0, 15: 1006.0}
+    for i, complete, close, high, value in rows:
+        expected = expected_taken[i] if close > 10 else -2.0
+        assert value == expected, (
+            f"bar {i} complete={complete} high={high}: value {value}, expected {expected}"
         )
