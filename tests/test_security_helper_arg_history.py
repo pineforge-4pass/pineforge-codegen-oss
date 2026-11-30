@@ -345,7 +345,7 @@ def test_existing_global_history_is_an_independent_oracle(producer):
 def test_same_requested_slot_uses_completed_argument_without_extra_history():
     # All feeds have the same five final hourly O/C pairs. H4 first reaches
     # close 18 on the finer feeds, then finishes at 15.
-    # TradingView reading: on historical bars a lookahead_on request reads the
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
     # requested bucket's final value (regular chart and Deep Backtesting), so
     # each completed hourly bucket is evaluated once and H4's intrahour 18
     # never enters the requested helper history.

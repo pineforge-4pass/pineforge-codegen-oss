@@ -112,7 +112,7 @@ def _feeds():
 
 
 def _assert_varied_rows(evaluations, operation: str) -> None:
-    # TradingView reading: on historical bars a lookahead_on request reads the
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
     # requested bucket's final value (regular chart and Deep Backtesting), so
     # each completed hourly bucket is evaluated once with no provisional slots.
     closes = [children[-1] for children in _VARIED_CHILDREN]

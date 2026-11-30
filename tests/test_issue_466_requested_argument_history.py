@@ -107,7 +107,7 @@ def test_sparse_and_dense_requested_timestamps(helpers, lag, field_lag, depth):
     assert completed_takes == list(_TAKEN), (
         f"NOT COMPARED: completed calls {completed_takes}, expected {_TAKEN}"
     )
-    # TradingView reading: on historical bars a lookahead_on request reads the
+    # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
     # requested bucket's final value (regular chart and Deep Backtesting), so
     # each completed bucket is evaluated once with no provisional rows.
     assert all(flag == "1" for _, flag, *_ in rows), (
