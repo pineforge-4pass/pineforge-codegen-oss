@@ -150,7 +150,9 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E5096",  # A string input's variable default cannot be resolved to one constant string.
                      "PF-E5097",  # history_capacity is outside the native Series constructor's range.
                      "PF-E5098",  # drawing_capacity is outside the native int64 limit argument's range.
-                     "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553"} | set(CATALOG_ENTRY_ADDITIONS)
+                     "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553",
+                     "PF-W1554",  # strategy() calc_on_every_history_tick = true is not emulated.
+                     } | set(CATALOG_ENTRY_ADDITIONS)
 CATALOG_ADDITIONS.update(DELTA.get("added_codes", ()))
 CATALOG_ADDITIONS |= set(DELTA["catalog_additions"])
 # The support checker warns, inside a switch arm, what it refuses elsewhere:
