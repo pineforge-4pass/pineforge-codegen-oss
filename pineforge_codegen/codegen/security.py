@@ -10981,15 +10981,21 @@ class SecurityEmitter:
                         sec_id, expr_node.name, ta_results, resolving,
                         security_mutable_names, emitted_lines,
                     )
-                # A global bound to a user call is one value per requested
-                # bar, however many reads the payload makes (``g - g[1]``):
-                # every read inlined the call again, which advanced its TA
-                # state once per read.
+                # A stateful global is one value per requested bar, however
+                # many reads the payload makes (``g - g[1]``, or a wrapped
+                # call read inside and outside a helper branch): lowering it
+                # again at each read would advance its state once per read.
+                field = self._security_ta_tuple_element_field(expr_node.name)
                 shared_globals = getattr(self, "_security_shared_globals", None)
-                shares = (shared_globals is not None
-                          and isinstance(value, FuncCall)
-                          and isinstance(value.callee, Identifier)
-                          and self._security_user_call_key(value) is not None)
+                shares = (
+                    shared_globals is not None
+                    and field is None
+                    and expr_node.name not in self._direct_program_tuple_binding_names
+                    and (
+                        self._security_user_call_key(value) is not None
+                        or self._security_call_has_state(value)
+                    )
+                )
                 share_key = (sec_id, expr_node.name)
                 scope = getattr(self, "_security_scope_path", ())
                 if shares and share_key in shared_globals:
@@ -11038,7 +11044,9 @@ class SecurityEmitter:
                 if (symbol is not None
                         and self._global_float_na_selection(expr_node.name, symbol.pine_type)):
                     resolved = self._security_float_cpp(resolved, value)
-                if hoist_shared and (prelude or self._security_call_has_state(value)):
+                if hoist_shared and (
+                    prelude or (self._security_call_has_state(value) and not resolved.isidentifier())
+                ):
                     temp = "_pf" + self._security_next_inline_name(
                         sec_id, "global", expr_node.name
                     )
@@ -11062,7 +11070,6 @@ class SecurityEmitter:
                     if len(built_in) < len(entry["path"]):
                         entry["text"], entry["path"] = resolved, built_in
                     self._security_check_double_lowering(expr_node, sec_id, expr_node.name)
-                field = self._security_ta_tuple_element_field(expr_node.name)
                 if field is None and expr_node.name in self._direct_program_tuple_binding_names:
                     # The whole tuple value, not the element (a user
                     # function's tuple would be inlined per element read).
