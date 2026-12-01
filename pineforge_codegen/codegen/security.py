@@ -7017,12 +7017,28 @@ class SecurityEmitter:
         _spec, info = self._typed_user_method_info(callee.object, callee.member)
         if info is None or info.node is None:
             return None
+        replayed = self._security_active_replayed_mutables()
         cache = getattr(self, "_security_method_inlinable_cache", None)
         if cache is None:
             cache = self._security_method_inlinable_cache = {}
-        if id(node) not in cache:
-            cache[id(node)] = self._security_method_inlinable(info, node)
-        return info.name if cache[id(node)] else None
+        key = (id(node), replayed)
+        if key not in cache:
+            cache[key] = self._security_method_inlinable(info, node, replayed)
+        return info.name if cache[key] else None
+
+    def _security_active_replayed_mutables(self) -> frozenset[str]:
+        """Non-persistent mutable bindings replayed by the active evaluator."""
+        sec_id = getattr(self, "_security_arg_history_sec", None)
+        if sec_id is None or not (0 <= sec_id < len(self._security_calls)):
+            return frozenset()
+        item = self._security_calls[sec_id]
+        if item.get("dead"):
+            return frozenset()
+        return frozenset(
+            name for name in (item.get("mutable_globals") or ())
+            if (info := self._global_mutable_infos.get(name)) is not None
+            and not getattr(info, "is_var", False)
+        )
 
     def _security_method_member_names(self) -> set[str]:
         """Member names of the script's typed user methods (``recv.m``)."""
@@ -7035,7 +7051,9 @@ class SecurityEmitter:
             }
         return names
 
-    def _security_method_inlinable(self, info: FuncInfo, node: FuncCall) -> bool:
+    def _security_method_inlinable(
+        self, info: FuncInfo, node: FuncCall, replayed: frozenset[str] = frozenset()
+    ) -> bool:
         """Whether a payload inlines this typed method call on the requested
         bar: a scalar receiver and scalar arguments, and a single-expression
         body (``_security_body_is_expression``). Any other method keeps the
@@ -7050,12 +7068,12 @@ class SecurityEmitter:
         args = [node.callee.object, *binding.args_by_param]
         if any(self._infer_type(arg) not in _SECURITY_SCALAR_CPP for arg in args):
             return False
-        if not self._security_body_is_expression(info.node):
+        if not self._security_body_is_expression(info.node, replayed):
             return False
         # The payload's prepasses walk an inlined method's body. One that one
         # of them refuses keeps the chart call instead; the provisional entry
         # lets the walks enter this call.
-        self._security_method_inlinable_cache[id(node)] = True
+        self._security_method_inlinable_cache[(id(node), replayed)] = True
         try:
             self._validate_security_persistent_var_control_flow(node)
             self._collect_security_ohlc_hist_fields(node)
@@ -7064,31 +7082,36 @@ class SecurityEmitter:
             return False
         return True
 
-    def _security_body_is_expression(self, func_node) -> bool:
+    def _security_body_is_expression(
+        self, func_node, replayed: frozenset[str] = frozenset()
+    ) -> bool:
         """Whether a payload inlines this user function or method body on the
         requested bar where every earlier build called it on the chart: one
-        expression, reading no mutable global and no ``request.*``, every
-        user call in it such a body in turn. A multi-statement body keeps the
-        chart call: the evaluator writes its statements ahead of the payload,
-        so in a ternary arm or an ``and``/``or`` operand they would run, and
-        advance their TA and ``var`` state, on every requested bar. Decided
-        once per definition; a body reached again through its own calls is
-        not inlined."""
+        expression, reading no un-replayed mutable global and no ``request.*``,
+        every user call in it such a body in turn. A multi-statement body keeps
+        the chart call: the evaluator writes its statements ahead of the
+        payload, so in a ternary arm or an ``and``/``or`` operand they would
+        run, and advance their TA and ``var`` state, on every requested bar.
+        Decided once per definition and replay set; a body reached again
+        through its own calls is not inlined."""
         cache = getattr(self, "_security_body_expression_cache", None)
         if cache is None:
             cache = self._security_body_expression_cache = {}
-        if id(func_node) in cache:
-            return cache[id(func_node)]
-        cache[id(func_node)] = False
+        key = (id(func_node), replayed)
+        if key in cache:
+            return cache[key]
+        cache[key] = False
         body = getattr(func_node, "body", None) or []
-        cache[id(func_node)] = (
+        cache[key] = (
             len(body) == 1
             and isinstance(body[0], ExprStmt)
-            and self._security_expression_inlinable(body[0].expr)
+            and self._security_expression_inlinable(body[0].expr, replayed)
         )
-        return cache[id(func_node)]
+        return cache[key]
 
-    def _security_expression_inlinable(self, expr) -> bool:
+    def _security_expression_inlinable(
+        self, expr, replayed: frozenset[str] = frozenset()
+    ) -> bool:
         """``_security_body_is_expression``'s test of one expression."""
         stack = [expr]
         while stack:
@@ -7106,8 +7129,9 @@ class SecurityEmitter:
             if (isinstance(n, Identifier)
                     and self._security_identifier_is_global_binding(n)):
                 if n.name in self._global_mutable_infos:
-                    return False
-                if not self._security_global_value_inlinable(n.name):
+                    if n.name not in replayed:
+                        return False
+                elif not self._security_global_value_inlinable(n.name, replayed):
                     return False
             if isinstance(n, FuncCall):
                 _func, namespace = self._resolve_callee(n.callee)
@@ -7121,7 +7145,7 @@ class SecurityEmitter:
                 if isinstance(n.callee, Identifier) and n.callee.name in self._func_names:
                     callee = self._func_info_map.get(n.callee.name)
                     if (callee is None or callee.node is None
-                            or not self._security_body_is_expression(callee.node)):
+                            or not self._security_body_is_expression(callee.node, replayed)):
                         return False
                 elif (isinstance(n.callee, MemberAccess)
                         and n.callee.member in self._security_method_member_names()):
@@ -7132,7 +7156,9 @@ class SecurityEmitter:
             stack.extend(v for k, v in vars(n).items() if k != "annotations")
         return True
 
-    def _security_global_value_inlinable(self, name: str) -> bool:
+    def _security_global_value_inlinable(
+        self, name: str, replayed: frozenset[str] = frozenset()
+    ) -> bool:
         """Whether a global an inlined body reads can be re-evaluated on the
         requested bar at each read: its value, through the globals it reads,
         calls no multi-statement user function, whose statements -- and TA
@@ -7144,13 +7170,14 @@ class SecurityEmitter:
         cache = getattr(self, "_security_global_value_cache", None)
         if cache is None:
             cache = self._security_global_value_cache = {}
-        if name in cache:
-            return cache[name]
-        cache[name] = False
+        key = (name, replayed)
+        if key in cache:
+            return cache[key]
+        cache[key] = False
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
         value = global_expr_map.get(name)
-        cache[name] = value is None or self._security_expression_inlinable(value)
-        return cache[name]
+        cache[key] = value is None or self._security_expression_inlinable(value, replayed)
+        return cache[key]
 
     def _security_call_inlinable(self, node) -> bool:
         """Whether a payload inlines this user call where a builtin wraps it:
