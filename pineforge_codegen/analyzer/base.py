@@ -2688,8 +2688,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     walked = f"walked_method:{method_key}"
                     if walked not in resolving:
                         resolving.add(walked)
+                        method_reads: set[str] = set()
                         for stmt in method_def.body:
-                            out |= self._collect_security_mutable_globals(stmt, resolving)
+                            method_reads |= self._collect_security_mutable_globals(stmt, resolving)
+                        if not any(
+                            getattr(self._global_binding_infos.get(name), "is_var", False)
+                            for name in method_reads
+                        ):
+                            out |= method_reads
                     resolving.remove(call_key)
                 return out
 
