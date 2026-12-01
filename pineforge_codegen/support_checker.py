@@ -3196,12 +3196,14 @@ def check_selection_value_arms(
     ast: Program, *, is_void: Callable, function_node: Callable,
     error: Callable, budget=None,
 ) -> None:
-    """Refuse mixed value/void arms only where a selection supplies a value.
+    """Check the arms of selections used for their values.
 
     This part of support checking runs after analysis so it can reuse the
     request emitter's binding-aware void decision and resolved user callables.
     A callable's terminal value is consumed only through a consumed call.
     Declarations and reassignments always consume their right-hand side.
+    A variable declaration or ``:=`` reassignment refuses a selection whose
+    present arms are all void.
     """
     from .diagnostic_codes import render_diagnostic
 
@@ -3225,7 +3227,7 @@ def check_selection_value_arms(
             elif isinstance(stmt, TupleAssign):
                 local.update(dict.fromkeys(stmt.names))
 
-    def walk(node, consumed, bindings):
+    def walk(node, consumed, bindings, *, all_void_code=None):
         if isinstance(node, ASTNode) and budget is not None:
             budget.check(node.loc, Phase.CODEGEN)
         if isinstance(node, (FuncDef, MethodDef)):
@@ -3233,7 +3235,12 @@ def check_selection_value_arms(
         elif isinstance(node, ExprStmt):
             walk(node.expr, consumed, bindings)
         elif isinstance(node, (VarDecl, Assignment, TupleAssign)):
-            walk(node.value, True, bindings)
+            value_code = None
+            if isinstance(node, VarDecl):
+                value_code = "PF-E5100"
+            elif isinstance(node, Assignment) and node.op == ":=":
+                value_code = "PF-E5101"
+            walk(node.value, True, bindings, all_void_code=value_code)
             if isinstance(node, Assignment):
                 walk(node.target, True, bindings)
         elif isinstance(node, (IfStmt, SwitchStmt)):
@@ -3253,6 +3260,9 @@ def check_selection_value_arms(
                 kinds = {is_void(body, bindings) for body in arms if body}
                 if kinds == {False, True}:
                     message, hint = render_diagnostic("PF-E5088", {"kind": kind})
+                    error(node, message, hint=hint)
+                elif all_void_code is not None and kinds == {True}:
+                    message, hint = render_diagnostic(all_void_code, {"kind": kind})
                     error(node, message, hint=hint)
         elif isinstance(node, (ForStmt, ForInStmt, WhileStmt)):
             local = dict(bindings)

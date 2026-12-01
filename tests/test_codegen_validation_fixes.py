@@ -97,7 +97,8 @@ def test_void_setter_as_last_udf_expr_does_not_assign_to_retval():
 
 
 def test_void_setter_in_if_branch_value_does_not_assign_to_target():
-    cpp = _cpp(
+    # expectation corrected (TradingView refuses it: CE10098, measured 12-01)
+    body = (
         "var label lb = na\n"
         "f(bool c) =>\n"
         "    x = if c\n"
@@ -108,9 +109,14 @@ def test_void_setter_in_if_branch_value_does_not_assign_to_target():
         "_z = f(true)\n"
         "plot(close)"
     )
-    # Branch's void setter is a statement, not ``__ret = pf_label_set_text(...)``.
-    assert "__ret = pf_label_set_text" not in cpp
-    assert "= pf_label_set_text" not in cpp or "pf_label_set_text(_pf_labels_" in cpp
+    with pytest.raises(CompileError) as caught:
+        _cpp(body)
+    errors = [d for d in caught.value.diagnostics if d.code == "PF-E5100"]
+    assert len(errors) == 1
+    diagnostic = errors[0]
+    assert diagnostic.args == {"kind": "if"}
+    assert diagnostic.location is not None
+    assert (diagnostic.location.line, diagnostic.location.col) == (5, 9)
 
 
 # ---------------------------------------------------------------------------
