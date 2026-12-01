@@ -27,6 +27,19 @@ EMA_SEED_TEXT_DELTA = TEXT_DELTAS["PF-W1505"]
 BEFORE = json.loads((FIXTURES / "catalog.before.json").read_text())["codes"]
 PRODUCT_BEFORE = json.loads((FIXTURES / "product.before.json").read_text())
 CATALOG_ENTRY_ADDITIONS = {
+    # Expectation corrected for #560: PF-E5100 covers declarations with only void arms.
+    "PF-E5100": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "This {kind} returns no value, so it cannot initialize a variable.",
+        "hint": "Give every branch a value, or use the selection as a statement.",
+        "explanation": (
+            "TradingView refuses a variable declaration initialized by an if or switch "
+            "whose present arms all return nothing (CE10098)."
+        ),
+        "args": {"kind": {"kind": "vocab", "values": ["if", "switch"]}},
+        "user_message": "This {kind} must return a value to initialize a variable.",
+    },
     # Expectation corrected for #556: PF-W2013 declares the tuple history fallback.
     "PF-W2013": {
         "severity": "warning",
@@ -225,7 +238,16 @@ def _assert_catalog_delta(catalog):
     for code, expected in CATALOG_ENTRY_ADDITIONS.items():
         assert catalog[code] == expected, code
     assert set(DELTA["catalog_additions"]) == {"PF-E5088", "PF-E5089", "PF-E5090"}
-    assert {code: catalog[code] for code in DELTA["catalog_additions"]} == DELTA["catalog_additions"]
+    expected_additions = dict(DELTA["catalog_additions"])
+    expected_additions["PF-E5088"] = {
+        **expected_additions["PF-E5088"],
+        "explanation": (
+            "TradingView refuses a consumed if or switch with a value arm and a "
+            "terminal void arm (CE10235). Only present arms count. PF-E5100 covers "
+            "variable declarations whose present arms all return nothing (CE10098)."
+        ),
+    }
+    assert {code: catalog[code] for code in expected_additions} == expected_additions
     changed = set()
     for code, old in BEFORE.items():
         entry = dict(catalog[code])
