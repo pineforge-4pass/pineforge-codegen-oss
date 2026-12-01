@@ -104,14 +104,14 @@ def test_exit_percentage_default_is_lowered_text(terms, expected):
     assert receipt(f'strategy.exit("X", limit=close{terms})')["calls"][0]["qty_percent"] == expected
 
 
-def test_exit_fields_and_dropped_tick_legs():
+def test_exit_fields_and_kept_tick_legs():
     call = receipt('strategy.exit("X", limit=close, stop=low, profit=10, loss=5, trail_points=4, trail_offset=2, trail_price=high, qty=1, comment="exit", oca_name="O")')["calls"][0]
     assert call == {
         "site": 0, "call": "exit", "context": "straight", "form": "levels", "id": "literal",
         "from_entry": "global", "target": "dangling", "order": "mixed",
         "limit": "never_na", "stop": "never_na", "trail_points": "literal", "trail_offset": "literal",
         "trail_price": "never_na", "qty": "literal", "qty_percent": "absent", "comment": "literal",
-        "oca_name": "literal", "profit_ticks": "absent", "loss_ticks": "absent",
+        "oca_name": "literal", "profit_ticks": "literal", "loss_ticks": "literal",
     }
     ticks = receipt('strategy.exit("X", profit=10, loss=5)')["calls"][0]
     assert ticks["profit_ticks"] == ticks["loss_ticks"] == "literal"
@@ -119,6 +119,17 @@ def test_exit_fields_and_dropped_tick_legs():
     cancellation = receipt('strategy.exit("X", qty=2, qty_percent=50, oca_name="O")', check_support=False)["calls"][0]
     assert set(cancellation) == {"site", "call", "context", "form", "id", "from_entry", "comment", "target", "order"}
     assert cancellation["form"] == "cancel_bracket"
+
+
+def test_exit_keeps_price_and_tick_legs_together():
+    body = 'strategy.exit("X", "L", limit=close, stop=low, profit=100, loss=50)'
+    cpp = transpile(SOURCE + body)
+    assert (
+        'strategy_exit(std::string("X"), std::string("L"), '
+        'current_bar_.close, current_bar_.low, '
+        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), "", 100, 50)'
+    ) in cpp
 
 
 @pytest.mark.parametrize("call", ["entry", "order", "exit", "close", "cancel"])
