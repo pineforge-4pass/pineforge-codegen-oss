@@ -59,8 +59,8 @@ f() =>
     float s = ta.sma(close, 2)
     str.tostring(s)
 string g = f() + ""
-v = request.security(syminfo.tickerid, "240", str.length(g[1]))
-plot(v)
+v = request.security(syminfo.tickerid, "240", g[1])
+plot(str.length(v))
 """
 
 _SCRIPT_WRAPPED_USER_CALL_IN_AND_OUTSIDE_BRANCH = """\
