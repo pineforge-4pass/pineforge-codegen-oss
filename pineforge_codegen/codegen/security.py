@@ -4658,7 +4658,6 @@ class SecurityEmitter:
                         Subscript(
                             object=global_expr_map[n.object.name],
                             index=n.index,
-                            loc=n.loc,
                         ),
                         bindings,
                     )
@@ -11318,8 +11317,10 @@ class SecurityEmitter:
                     resolving.add(expr_node.object.name)
                     resolved = self._build_security_expr(
                         sec_id,
-                        Subscript(object=global_expr_map[expr_node.object.name],
-                                  index=expr_node.index, loc=expr_node.loc),
+                        Subscript(
+                            object=global_expr_map[expr_node.object.name],
+                            index=expr_node.index,
+                        ),
                         ta_range,
                         ta_results,
                         resolving,
