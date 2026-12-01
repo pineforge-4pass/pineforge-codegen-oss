@@ -7,7 +7,7 @@ from tests._e2e import reference_codegen, transpile_json
 from tests.test_security_helper_arg_history import _run_requested
 
 
-_BASE = "86f93ba08b62b3acd94fd3f104f3f1ac4dcc3b44"
+_BASE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
 _ISSUE = """//@version=6
 strategy("string history in a requested helper")
 string txt = str.tostring(close)
