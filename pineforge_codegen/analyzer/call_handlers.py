@@ -1174,6 +1174,26 @@ class CallHandlers:
             self._visit(arg)
         for val in node.kwargs.values():
             self._visit(val)
+        if func_name == "entry":
+            params = sigs.STRATEGY_FUNCTIONS[func_name].param_names
+            bound = self._bind_callable_args(node, params)
+            qty = dict(zip(params, bound)).get("qty")
+            match qty:
+                case NumberLiteral() as number:
+                    value = number.value
+                case UnaryOp(op="-", operand=NumberLiteral() as number):
+                    value = -number.value
+                case _:
+                    return PineType.VOID
+            if value < 0:
+                loc = qty.loc
+                if loc is not None and number.loc is not None:
+                    loc = replace(loc, end_col=number.loc.end_col)
+                self._error(
+                    'strategy.entry() cannot have a negative "qty" value '
+                    '(TradingView CE10039).',
+                    loc,
+                )
         if func_name == "default_entry_qty":
             self._check_default_entry_qty_price(node)
         if func_name in ("convert_to_account", "convert_to_symbol", "default_entry_qty"):
