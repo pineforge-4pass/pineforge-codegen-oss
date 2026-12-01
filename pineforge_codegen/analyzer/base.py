@@ -2745,7 +2745,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         """
         if not self._security_calls:
             return
-        from ..codegen.security import can_replay_statement
+        from ..codegen.security import (
+            _STRING_HISTORY_FUNCTION_ANNOTATION,
+            can_replay_statement,
+        )
 
         writes = self._value_bindings.writes_by_declaration(self._ast)
         uses = self._value_bindings.declaration_bindings
@@ -3191,7 +3194,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                         decl.loc,
                     )
 
-        def value_contains_user_call(expr: ASTNode | None) -> bool:
+        def value_contains_user_function(expr: ASTNode | None) -> bool:
             if expr is None:
                 return False
             work: list[ASTNode] = [expr]
@@ -3209,7 +3212,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                         if defval is not None:
                             work.append(defval)
                         continue
-                    if called(node):
+                    # Typed methods keep their normal replay dependency check.
+                    if (isinstance(node.callee, Identifier)
+                            and node.callee.name in self._func_defs):
                         return True
                 payload = _request_payload(node) if _request_name(node) else None
                 work.extend(child for child in syntax_children(node) if child is not payload)
@@ -3223,14 +3228,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if self._budget is not None:
                 self._budget.check(call.loc, Phase.ANALYZER)
             seen = self._security_call_knowledge.get(id(call.expression), {})
-            reads = {
-                name: decl for name, decl in call.string_history_reads.items()
-                if not (
-                    not decl.is_var and not decl.is_varip
-                    and name not in self._global_reassigned_names
-                    and value_contains_user_call(decl.value)
-                )
-            }
+            reads: dict[str, VarDecl] = {}
+            for name, decl in call.string_history_reads.items():
+                if (not decl.is_var and not decl.is_varip
+                        and name not in self._global_reassigned_names
+                        and value_contains_user_function(decl.value)):
+                    # The history read needs the same diagnostic as a direct
+                    # function result, even if its initializer is an expression.
+                    if decl.annotations is None:
+                        decl.annotations = {}
+                    decl.annotations[_STRING_HISTORY_FUNCTION_ANNOTATION] = True
+                else:
+                    reads[name] = decl
             if not reads:
                 continue
             current = set(call.mutable_globals)
