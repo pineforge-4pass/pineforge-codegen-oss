@@ -75,10 +75,10 @@ plot(v)
 _SCRIPT_WHILE_MAP_MUTATION = """\
 //@version=6
 strategy("while loop mutating map with later store")
-m = map.new<int, float>()
+m = map.new<string, float>()
 string a = "seed"
 while map.size(m) < 3
-    map.put(m, map.size(m), close)
+    map.put(m, str.tostring(map.size(m)), close)
     a := str.tostring(close)
 var string held = ""
 v = request.security(syminfo.tickerid, "240", str.length(held[2]))
