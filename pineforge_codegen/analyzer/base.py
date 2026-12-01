@@ -3186,7 +3186,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if self._budget is not None:
                 self._budget.check(call.loc, Phase.ANALYZER)
             seen = self._security_call_knowledge.get(id(call.expression), {})
-            reads = call.string_history_reads
+            reads = {
+                name: decl for name, decl in call.string_history_reads.items()
+                if not (
+                    not decl.is_var and not decl.is_varip
+                    and name not in self._global_reassigned_names
+                    and isinstance(decl.value, FuncCall)
+                    and isinstance(decl.value.callee, Identifier)
+                    and decl.value.callee.name in self._func_defs
+                )
+            }
+            if not reads:
+                continue
             current = set(call.mutable_globals)
             feeding: dict[str, set[str]] = {}
             feeding_missing: dict[str, set[str]] = {}
