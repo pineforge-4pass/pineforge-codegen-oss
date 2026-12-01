@@ -111,6 +111,7 @@ from .tables import (
 
 
 _STRING_HISTORY_FUNCTION_ANNOTATION = "pf_requested_string_history_function"
+_SECURITY_SELECTION_REPLAYS = "pf_security_selection_replays"
 
 _SECURITY_HELPER_SERIES_STORES = (
     "_security_helper_series_", "_security_helper_series_str_",
@@ -9321,10 +9322,12 @@ class SecurityEmitter:
             info.get("later_store_mutable_globals") or ()
         )
         pre_call_globals = frozenset(info.get("pre_call_globals") or ())
+        selections = (self.ctx.ast.annotations or {}).get(_SECURITY_SELECTION_REPLAYS, {})
+        discarded = selections.get(sec_id, ())
         for stmt in self._security_relevant_top_level_stmts(mutable_globals, pre_call_globals):
             self._emit_security_rebind_stmt(
                 sec_id,
-                stmt,
+                stmt.value if id(stmt) in discarded else stmt,
                 lines,
                 relevant_names,
                 ta_results,

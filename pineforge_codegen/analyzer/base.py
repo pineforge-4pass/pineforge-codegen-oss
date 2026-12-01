@@ -2715,8 +2715,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
         return out
 
-    def _refuse_requested_selection_stores(self, tuples, called, plan_for) -> None:
-        """Check the used selection holders of strings read by a request."""
+    def _refuse_requested_selection_stores(
+        self, tuples, called, plan_for,
+    ) -> dict[int, frozenset[str]]:
+        """Check used selection holders and return the stores of unread if values."""
         uses = self._value_bindings.declaration_bindings
 
         def binding_of(node):
@@ -2768,7 +2770,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if stored:
                 holders.append((stmt, holder_binding, stored))
         if not holders:
-            return
+            return {}
 
         # A plain assignment target is not a read. The right-hand side of a
         # reassignment can read the prior value, before the new one is stored.
@@ -2787,12 +2789,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     if binding in holder_bindings:
                         readers.setdefault(binding, set()).add(id(stmt))
                 pending.extend(read_children(node))
+        discarded = {
+            id(stmt): frozenset(name for _, name in stored)
+            for stmt, binding, stored in holders
+            if binding not in readers and isinstance(stmt.value, IfStmt)
+            and not (isinstance(stmt, VarDecl) and (stmt.is_var or stmt.is_varip))
+        }
         holders = [
             (stmt, stored) for stmt, binding, stored in holders
             if readers.get(binding, set()) - {id(stmt)}
         ]
         if not holders:
-            return
+            return discarded
 
         declarations = {
             (id(decl), name): decl for name, decl in self._direct_program_vars.items()
@@ -2875,6 +2883,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 location=holder.loc if declaration else holder.target.loc,
                 message=message, hint=hint,
             )])
+        return discarded
 
     def _complete_security_replays(self) -> None:
         """Complete each request's replay inventory after the script is visited.
@@ -2889,7 +2898,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
            completely; a string registered as mutable state at the call
            leaves the replay when it, or a name feeding it before the call,
            has an unindexed store (unless every unindexed store sits inside
-           a value the request still replays).
+           a value the request still replays). An unread if value can supply
+           its arm stores as a statement, including for a current string read.
         2. Later stores to names the request holds: starting from each held
            name's statements recorded after the call
            (``_security_call_knowledge``), follow every mutable global and
@@ -2907,9 +2917,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         if not self._security_calls:
             return
         from ..codegen.security import (
+            _SECURITY_SELECTION_REPLAYS,
             _STRING_HISTORY_FUNCTION_ANNOTATION,
             can_replay_statement,
         )
+        if self._ast.annotations is not None:
+            self._ast.annotations.pop(_SECURITY_SELECTION_REPLAYS, None)
 
         writes = self._value_bindings.writes_by_declaration(self._ast)
         uses = self._value_bindings.declaration_bindings
@@ -2930,13 +2943,22 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             return methods.get(id(node), ())
 
         plans: dict[tuple[int, frozenset[str]], object] = {}
+        discarded: dict[int, frozenset[str]] = {}
+
+        def replay_root(stmt: ASTNode, targets: frozenset[str]) -> ASTNode:
+            # An unread result needs no replay slot. Slice the if for its
+            # relevant stores just as if it had been written as a statement.
+            if not targets.isdisjoint(discarded.get(id(stmt), ())):
+                return stmt.value
+            return stmt
 
         def plan_for(stmt: ASTNode, targets: frozenset[str]):
-            key = (id(stmt), targets)
+            root = replay_root(stmt, targets)
+            key = (id(root), targets)
             plan = plans.get(key)
             if plan is None:
                 plan = plan_security_rebind_stmt(
-                    stmt,
+                    root,
                     targets,
                     self._identifier_binding_scopes,
                     self._series_decl_nodes,
@@ -2944,7 +2966,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 plans[key] = plan
             return plan
 
-        self._refuse_requested_selection_stores(tuples, called, plan_for)
+        discarded = self._refuse_requested_selection_stores(tuples, called, plan_for)
+        selection_sources: dict[str, set[int]] = {}
+        for stmt_id, names in discarded.items():
+            for name in names:
+                selection_sources.setdefault(name, set()).add(stmt_id)
 
         inputs: dict[str, list[ASTNode]] = {}
         indexed_writes: set[int] = set()
@@ -3204,6 +3230,17 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     return False
             return replayable(names, replay)
 
+        def retain_selection_replays(call, proven: set[str]) -> None:
+            roots = frozenset(
+                stmt_id for name in proven for stmt_id in selection_sources.get(name, ())
+            )
+            if roots:
+                if self._ast.annotations is None:
+                    self._ast.annotations = {}
+                requests = self._ast.annotations.setdefault(_SECURITY_SELECTION_REPLAYS, {})
+                requests[call.sec_id] = requests.get(call.sec_id, frozenset()) | roots
+                call.string_replay_origin = call.sec_id
+
         def blockers_for(name: str, replay: set[str]) -> list[ASTNode]:
             found: list[ASTNode] = []
             seen_ids: set[int] = set()
@@ -3383,10 +3420,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 work.extend(child for child in syntax_children(node) if child is not payload)
             return False
 
-        # 1. Direct string-history reads in each request's own expression.
+        # 1. Direct reads in each request's own expression.
         for call in self._security_calls:
-            if (call.dead or call.sec_id in self._excluded_string_replays
-                    or not call.string_history_reads):
+            if call.dead or call.sec_id in self._excluded_string_replays:
+                continue
+            current = set(call.mutable_globals)
+            current_values = (
+                () if call.string_history_reads else sorted(current.intersection(selection_sources))
+            )
+            if not (call.string_history_reads or current_values):
                 continue
             if self._budget is not None:
                 self._budget.check(call.loc, Phase.ANALYZER)
@@ -3403,13 +3445,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     decl.annotations[_STRING_HISTORY_FUNCTION_ANNOTATION] = True
                 else:
                     reads[name] = decl
-            if not reads:
+            if not (reads or current_values):
                 continue
-            current = set(call.mutable_globals)
             feeding: dict[str, set[str]] = {}
             feeding_missing: dict[str, set[str]] = {}
             all_histories = dict(reads)
-            for name in reads:
+            for name in (*reads, *current_values):
                 fed_names, fed_histories, fed_missing = closure([(name, 0, seen.get(name))])
                 feeding[name] = fed_names
                 feeding_missing[name] = fed_missing
@@ -3430,6 +3471,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 self._requested_string_history_globals.update(all_histories)
                 call.mutable_globals = tuple(sorted(replay))
                 call.depends_on_mutable_globals = True
+                retain_selection_replays(call, all_feeding)
+                continue
+            if not reads:
                 continue
             warn_tuple_history(call, all_feeding, history_read)
             unreplayed = {
@@ -3524,6 +3568,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 sorted(set(call.later_store_mutable_globals) | joined)
             )
             call.depends_on_mutable_globals = bool(call.mutable_globals)
+            retain_selection_replays(call, checked)
 
     def _retain_security_value_copies(
         self, mutable_infos: dict[str, MutableGlobalInfo],
