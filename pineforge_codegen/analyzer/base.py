@@ -3191,6 +3191,30 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                         decl.loc,
                     )
 
+        def value_contains_user_call(expr: ASTNode | None) -> bool:
+            if expr is None:
+                return False
+            work: list[ASTNode] = [expr]
+            visited: set[int] = set()
+            while work:
+                node = work.pop()
+                if not isinstance(node, ASTNode) or id(node) in visited:
+                    continue
+                visited.add(id(node))
+                if self._budget is not None:
+                    self._budget.check(getattr(node, "loc", None), Phase.ANALYZER)
+                if isinstance(node, FuncCall):
+                    if self._is_input_func_call(node):
+                        defval = node.args[0] if node.args else node.kwargs.get("defval")
+                        if defval is not None:
+                            work.append(defval)
+                        continue
+                    if called(node):
+                        return True
+                payload = _request_payload(node) if _request_name(node) else None
+                work.extend(child for child in syntax_children(node) if child is not payload)
+            return False
+
         # 1. Direct string-history reads in each request's own expression.
         for call in self._security_calls:
             if (call.dead or call.sec_id in self._excluded_string_replays
@@ -3204,9 +3228,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 if not (
                     not decl.is_var and not decl.is_varip
                     and name not in self._global_reassigned_names
-                    and isinstance(decl.value, FuncCall)
-                    and isinstance(decl.value.callee, Identifier)
-                    and decl.value.callee.name in self._func_defs
+                    and value_contains_user_call(decl.value)
                 )
             }
             if not reads:
