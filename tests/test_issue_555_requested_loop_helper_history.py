@@ -1,4 +1,5 @@
 # Expected values follow TradingView's measured rule for this shape, with synthetic arguments.
+# See tests/fixtures/request_replay_tv/README.md (R-A).
 
 import pytest
 

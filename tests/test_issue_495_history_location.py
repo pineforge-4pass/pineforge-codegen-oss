@@ -214,12 +214,12 @@ plot(v + x)
 """, id="store-in-switch-value"),
 ])
 def test_direct_read_of_selection_store_is_refused(source):
-    # expectation corrected (TradingView refuses: CE10098, measured 12-01)
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
     assert_holder_refusal(source, "CE10098", 4, 1)
 
 
 def test_direct_read_of_derived_string_from_selection_store_is_refused():
-    # expectation corrected (TradingView refuses: CE10098, measured 12-01)
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
     source = """//@version=6
 strategy("direct read of a derived string, store in an if expression")
 string txt = ""
@@ -237,7 +237,7 @@ plot(v + x)
 
 
 def test_direct_read_of_string_from_tuple_declaration_is_refused():
-    # expectation corrected (TradingView refuses: CE10098, measured 12-01)
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
     source = """//@version=6
 strategy("direct read of a string derived through a tuple declaration")
 string txt = ""
@@ -257,7 +257,7 @@ plot(v + x + n)
 
 
 def test_direct_read_of_string_stored_from_block_local_is_refused():
-    # expectation corrected (TradingView refuses: CE10098, measured 12-01)
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
     source = """//@version=6
 strategy("direct read of a string stored from a block-local")
 string u = ""
@@ -278,7 +278,7 @@ plot(v + x)
 
 
 def test_direct_read_from_two_holders_is_refused_at_first_reassignment():
-    # expectation corrected (TradingView refuses: CE10173, measured 12-01)
+    # expectation corrected (TradingView refuses: CE10173, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
     # #514 item 1, #517: the request reads a name stored in both holders.
     source = """//@version=6
 strategy("direct read, one store in a replayed value and one in a holder")
@@ -302,7 +302,7 @@ plot(v + x + k)
 
 
 def test_direct_read_of_store_in_replayed_and_unreplayed_values_is_refused():
-    # expectation corrected (TradingView refuses: CE10098, measured 12-01)
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
     # #517: the request reads both txt[2] and n.
     source = """//@version=6
 strategy("two stores, one inside a replayed value")
@@ -423,7 +423,7 @@ plot(v)
 
 
 def test_direct_read_of_method_result_from_selection_store_is_refused():
-    # expectation corrected (TradingView refuses: CE10098, measured 12-01)
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
     # #518: the method reads u, whose only store is in the holder.
     source = """//@version=6
 strategy("direct read of a string derived through a method that reads a global")

@@ -166,13 +166,13 @@ def test_compatible_or_unconsumed_selections_translate(body):
 
 
 @pytest.mark.parametrize("body, kind, line, col", (
-    # expectation corrected (TradingView refuses it: CE10098, measured 12-01)
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 for log.info arms, tests/fixtures/request_replay_tv/README.md R-C; this arm: derived from Pine semantics)
     pytest.param('''selected = if close > open
     strategy.close("L")
 else
     strategy.cancel("L")
 ''', "if", 3, 12, id="strategy-if"),
-    # expectation corrected (TradingView refuses it: CE10098, measured 12-01)
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 for log.info arms, tests/fixtures/request_replay_tv/README.md R-C; this arm: derived from Pine semantics)
     pytest.param('''selected = switch
     close > open => strategy.close("L")
     => strategy.cancel("L")

@@ -1,4 +1,7 @@
-"""Requested reads of a store inside an assigned selection."""
+"""Requested reads of a store inside an assigned selection.
+
+See tests/fixtures/request_replay_tv/README.md (R-B) for the TradingView reading with `[2]`.
+"""
 
 import pytest
 

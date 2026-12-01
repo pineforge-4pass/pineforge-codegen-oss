@@ -97,7 +97,7 @@ def test_void_setter_as_last_udf_expr_does_not_assign_to_retval():
 
 
 def test_void_setter_in_if_branch_value_does_not_assign_to_target():
-    # expectation corrected (TradingView refuses it: CE10098, measured 12-01)
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 for log.info arms, tests/fixtures/request_replay_tv/README.md R-C; this arm: derived from Pine semantics)
     body = (
         "var label lb = na\n"
         "f(bool c) =>\n"

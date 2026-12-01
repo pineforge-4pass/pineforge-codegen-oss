@@ -1,4 +1,5 @@
 # Expected values are derived from Pine semantics, not captured on TradingView.
+# See tests/fixtures/request_replay_tv/README.md (R-F) for TradingView's value rule.
 
 import pytest
 
