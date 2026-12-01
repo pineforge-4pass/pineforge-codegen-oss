@@ -37,3 +37,26 @@ plot(htf)
         "([20963, 206091, 2000038] with chart m or [1591, 10135, 44] with "
         "inlined m; un-replayed u reads [40335, 402047, 4000032])"
     )
+
+
+def test_helper_in_later_payload_statement_keeps_requested_reads():
+    # Walking the payload's statements reaches the typed method call before
+    # the separate f() call. Discarding the method's persistent-state reads
+    # must leave f() available to contribute u to the request's replay set.
+    source = """//@version=6
+strategy("helper after a skipped method in a payload function")
+var float saved = 0.0
+saved += 1
+float u = na
+u := close
+f() => u * 2
+method m(float r) => r + saved + f()
+payload(float price) =>
+    float part = price.m()
+    part + f()
+htf = request.security(syminfo.tickerid, "240", payload(close))
+plot(htf)
+"""
+    ast = Parser(Lexer(source).tokenize(), source=source).parse()
+    requests = Analyzer(ast).analyze().security_calls
+    assert [call.mutable_globals for call in requests] == [("u",)]
