@@ -8280,11 +8280,15 @@ class SecurityEmitter:
                             stack.append((value, via or (f"the parameter '{n.name}'", n),
                                           value_lexical, in_global))
                     elif (n.name in global_expr_map
+                            and n.name not in self._direct_program_tuple_bindings
                             and (via is None or self._security_identifier_is_global_binding(n))
                             and id(global_expr_map[n.name]) not in expanded):
                         # A name of the loop that no scope of it declares and
-                        # no helper binds reads the global (a block local of
-                        # the same name ends at its block).
+                        # no helper binds reads the outer declaration (a block
+                        # local of the same name ends at its block). A top-level
+                        # tuple binding is hoisted once in evaluator scope by
+                        # ``_security_global_tuple_element``, never repeated per
+                        # iteration.
                         expanded.add(id(global_expr_map[n.name]))
                         stack.append((global_expr_map[n.name],
                                       via or (f"the global '{n.name}'", n), (), True))
