@@ -3530,7 +3530,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             for name, decl in call.string_history_reads.items():
                 if (not decl.is_var and not decl.is_varip
                         and name not in self._global_reassigned_names
-                        and value_contains_stateful_user_call(decl.value)):
+                        and ((isinstance(decl.value, FuncCall)
+                              and isinstance(decl.value.callee, Identifier)
+                              and decl.value.callee.name in self._func_defs)
+                             or value_contains_stateful_user_call(decl.value))):
                     # The history read needs the same diagnostic as a direct
                     # function result, even if its initializer is an expression.
                     if decl.annotations is None:
