@@ -2621,6 +2621,20 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     return out
                 resolving.add(name)
                 for stmt in info.source_stmts:
+                    if isinstance(stmt, (ForStmt, WhileStmt, SwitchStmt)):
+                        # Sibling writes are not reads of this binding. Follow
+                        # the inputs to its writer before deciding which other
+                        # names the request held at the call.
+                        plan = plan_security_rebind_stmt(
+                            stmt, frozenset((name,)),
+                            self._identifier_binding_scopes, self._series_decl_nodes,
+                        )
+                        if plan.can_replay:
+                            for expr in plan.evaluated_exprs:
+                                out |= self._collect_security_mutable_globals(
+                                    expr, resolving, local_ident_ids=plan.local_ident_ids,
+                                )
+                            continue
                     out |= self._collect_security_mutable_globals(stmt, resolving)
                 resolving.remove(name)
                 return out
