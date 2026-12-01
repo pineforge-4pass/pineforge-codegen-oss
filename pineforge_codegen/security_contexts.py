@@ -2199,7 +2199,9 @@ def plan_security_rebind_stmt(
     ) -> bool:
         for child in stmts or ():
             if isinstance(child, VarDecl):
-                if id(child) not in emitted_ids and expr_has_call(child.value):
+                # A plan for one writer can omit a pure local initializer
+                # that a different writer in the same loop needs.
+                if id(child) not in emitted_ids and expr_has_call(child.value, pure_ok=True):
                     return True
                 env[child.name] = child
                 continue
