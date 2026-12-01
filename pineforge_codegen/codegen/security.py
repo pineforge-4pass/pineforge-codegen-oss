@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 from ..ast_nodes import (
@@ -81,6 +82,8 @@ from ..analyzer import (
 from ..analyzer.callable_history_names import (
     AUTHORED_LOCAL_NAMES, authored_callable_parameters,
 )
+from ..pine_spelling import AUTHORED_SCRIPT_NAMES
+from ..analyzer.value_bindings import ValueBindings
 from .. import signatures as sigs
 from ..errors import CompileError, Phase
 from ..external_requests import (
@@ -90,11 +93,12 @@ from ..external_requests import _nodes as walk_request_nodes
 from ..limits import iter_ast_nodes, syntax_children
 from .helpers import (
     _CPP_COMMENT_OR_LITERAL as _SECURITY_CPP_LITERALS,
-    cpp_code_only, na_preserving_int_cast, unary_sign_cpp,
+    cpp_code_only, na_preserving_int_cast, pine_index_int_cast,
+    requested_string_global, unary_sign_cpp,
 )
 from ..security_contexts import (
     GLOBAL_ANNOTATION, TIMEFRAME_SOURCES_ANNOTATION, UNREACHED_ANNOTATION,
-    _FIXED_INPUT_KINDS,
+    _FIXED_INPUT_KINDS, _request_name, _request_payload, plan_security_rebind_stmt,
 )
 from ..symbols import PineType, TypeSpec, method_receiver_type_name
 from .tables import (
@@ -194,6 +198,62 @@ def _security_tuple_binding(func_name: str, name: str) -> str:
 class _SecurityKeepChart(Exception):
     """An evaluator decided before its emission to keep every earlier
     build's lowering (``_security_chart_evaluators``)."""
+
+
+def _selection_global_write_refusal(name, replay, bindings) -> str | None:
+    info = bindings.get(name)
+    if name in replay and info is not None and info.is_var:
+        return None
+    return "PF-E3103"
+
+
+def _replay_value_refusal(expr, names, bindings):
+    pending = [expr] if expr is not None else []
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Assignment) and isinstance(node.target, Identifier):
+            name = node.target.name
+            info = bindings.get(name)
+            if (info is not None and ValueBindings.write_declaration(node.target)
+                    == (id(info.decl_node), name)):
+                code = _selection_global_write_refusal(name, names, bindings)
+                if code is not None:
+                    return node, code
+        payload = _request_payload(node) if _request_name(node) else None
+        pending.extend(child for child in syntax_children(node) if child is not payload)
+    return None
+
+
+def can_replay_statement(
+    stmt: ASTNode,
+    names,
+    bindings,
+    identifier_binding_scopes=None,
+    series_decl_nodes=frozenset(),
+    *,
+    plan=None,
+    allow_skipped: bool = False,
+) -> bool:
+    """Can the request replay ``stmt`` for ``names``?
+
+    Shares the statement walk (``plan_security_rebind_stmt``) with
+    ``_emit_security_rebind_stmt`` and the selection-write ownership rule
+    (``_selection_global_write_refusal``) with ``_security_check_outer_writes``.
+    When ``allow_skipped`` is true, a statement the emitter passes over
+    silently (``plan.blocker is None``) is accepted while a statement the
+    emitter refuses still returns False.
+    """
+    if plan is None:
+        plan = plan_security_rebind_stmt(
+            stmt, names, identifier_binding_scopes or {}, series_decl_nodes,
+        )
+    if not plan.can_replay:
+        if not allow_skipped or plan.blocker is not None:
+            return False
+    return all(
+        _replay_value_refusal(expr, names, bindings) is None
+        for expr in plan.evaluated_exprs
+    )
 
 
 class _SecurityHelperArgumentFrame(dict):
@@ -2456,6 +2516,11 @@ class SecurityEmitter:
                 "heikinashi": bool(getattr(item, "heikinashi", False)),
                 "depends_on_mutable_globals": bool(getattr(item, "depends_on_mutable_globals", False)),
                 "mutable_globals": list(getattr(item, "mutable_globals", ()) or ()),
+                "later_store_mutable_globals": list(
+                    getattr(item, "later_store_mutable_globals", ()) or ()
+                ),
+                "pre_call_globals": list(getattr(item, "pre_call_globals", ()) or ()),
+                "string_replay_origin": getattr(item, "string_replay_origin", None),
                 "is_lower_tf_array": bool(getattr(item, "is_lower_tf_array", False)),
                 "containing_func": getattr(item, "containing_func", "") or "",
                 "callsite_idx": getattr(item, "callsite_idx", None),
@@ -2477,6 +2542,8 @@ class SecurityEmitter:
             "ta_range": item[7] if len(item) > 7 else None,
             "depends_on_mutable_globals": False,
             "mutable_globals": [],
+            "later_store_mutable_globals": [],
+            "pre_call_globals": [],
             "is_lower_tf_array": False,
             "containing_func": "",
             "callsite_idx": None,
@@ -2645,15 +2712,31 @@ class SecurityEmitter:
             return "na<std::string>()"
         return value_cpp
 
-    def _security_relevant_top_level_stmts(self, mutable_globals: list[str]) -> list[ASTNode]:
+    def _security_mutable_source_stmts(
+        self, name: str, pre_call_globals=None,
+    ) -> list[ASTNode]:
+        info = self._global_mutable_infos.get(name)
+        if info is None:
+            return []
+        if pre_call_globals is None:
+            pre_call_globals = getattr(self, "_active_security_pre_call_globals", frozenset())
+        if name in pre_call_globals:
+            decl = getattr(info, "decl_node", None)
+            if decl is not None:
+                return [decl]
+            stmts = getattr(info, "source_stmts", []) or []
+            return list(stmts[:1])
+        return list(getattr(info, "source_stmts", []) or [])
+
+    def _security_relevant_top_level_stmts(
+        self, mutable_globals: list[str], pre_call_globals=(),
+    ) -> list[ASTNode]:
         if not mutable_globals:
             return []
+        pre_call = set(pre_call_globals or ())
         source_ids: set[int] = set()
         for name in mutable_globals:
-            info = self._global_mutable_infos.get(name)
-            if info is None:
-                continue
-            for stmt in getattr(info, "source_stmts", []) or []:
+            for stmt in self._security_mutable_source_stmts(name, pre_call):
                 source_ids.add(id(stmt))
         return [stmt for stmt in self.ctx.ast.body if id(stmt) in source_ids]
 
@@ -2717,7 +2800,13 @@ class SecurityEmitter:
             # not reinterpret as Pine value reads.
             protect_references()
 
+        string_globals = getattr(getattr(self, "ctx", None), "requested_string_history_globals", {})
         for name in sorted(security_mutable_names, key=len, reverse=True):
+            if name in string_globals:
+                # Already bound by AST identity, including inside builtins.
+                # A text substitution here would also rename ``bar.close``
+                # in the initializer of a script variable named ``close``.
+                continue
             info = self._global_mutable_infos.get(name)
             if info is None:
                 continue
@@ -3026,6 +3115,8 @@ class SecurityEmitter:
         one too where the analyzer bound nothing: the global is declared
         after the helper (``GLOBAL_ANNOTATION``).
         """
+        if id(node) in getattr(self, "_security_rebind_local_ident_ids", ()):
+            return False
         scopes = getattr(self.ctx, "identifier_binding_scopes", {}) or {}
         scope = scopes.get(id(node))
         return scope == "global" or (
@@ -3353,16 +3444,18 @@ class SecurityEmitter:
         source_node,
         helper_binding_stack=(),
     ) -> Subscript | _SecurityArgumentHistoryRead:
-        """Apply helper-local history to a supported bound bar series.
+        """Apply helper-local history to the series the caller supplied.
 
-        Keep the established direct-field path first. Only a call at an
-        inventoried position may use a newly sampled argument instead.
+        A declared global, like a bar field, already has an identity on the
+        requested clock. Only other expressions need per-call sampling.
         """
+        receiver = bound.object if isinstance(bound, Subscript) else bound
+        direct = None
+        if isinstance(receiver, Identifier):
+            direct = (receiver if self._security_bar_history_field(receiver) is not None
+                      else self._security_bound_global_history(receiver))
         if isinstance(bound, Subscript):
-            if not (
-                isinstance(bound.object, Identifier)
-                and self._security_bar_history_field(bound.object) is not None
-            ):
+            if direct is None:
                 sampled = self._security_derived_argument_history(
                     bound, source_node, helper_binding_stack)
                 if sampled is not None:
@@ -3384,12 +3477,9 @@ class SecurityEmitter:
                 )
             if self._history_capacity is not None:
                 combined_index.loc = source_node.index.loc or source_node.loc
-            return Subscript(object=bound.object, index=combined_index)
-        if (
-            isinstance(bound, Identifier)
-            and self._security_bar_history_field(bound) is not None
-        ):
-            return Subscript(object=bound, index=local_index)
+            return Subscript(object=direct, index=combined_index)
+        if direct is not None:
+            return Subscript(object=direct, index=local_index)
         sampled = self._security_derived_argument_history(
             bound, source_node, helper_binding_stack)
         if sampled is not None:
@@ -3399,6 +3489,148 @@ class SecurityEmitter:
             "request.security helper-parameter history currently requires "
             "a direct OHLC/time bar-series binding",
         )
+
+    def _security_bound_global_history(self, receiver: Identifier) -> Identifier | None:
+        """Return one receiver per global and request when composing ``g[k]``.
+
+        Its index belongs to the helper and can differ at every call. The
+        series belongs to the global: discover one sample per evaluator,
+        keyed by the binding, not by the synthetic subscript's identity.
+        """
+        sec_id = getattr(self, "_security_arg_history_sec", None)
+        if (sec_id is None or not self._security_named_apart_binding(receiver)
+                or not self._security_variable_is_numeric(receiver.name)):
+            return None
+        bindings = getattr(self, "_security_bound_history_globals", None)
+        if bindings is None:
+            bindings = self._security_bound_history_globals = {}
+        if self._security_arg_history_discovering:
+            return bindings.setdefault(sec_id, {}).setdefault(receiver.name, receiver)
+        return bindings.get(sec_id, {}).get(receiver.name)
+
+    def _security_bound_history_type(self, receiver: Identifier) -> str:
+        family = self._variable_symbol(receiver.name).pine_type
+        # A Pine int can exceed the exact range of the double argument
+        # sampler. Preserve it and its missing sentinel until consumption.
+        return "int64_t" if family == PineType.INT else PINE_TYPE_TO_CPP[family]
+
+    def _security_history_sample(self, sec_id, meta, ta_results, mutable_names, lines) -> str:
+        """The current requested value, in the type of its history slot."""
+        obj, cpp_t = meta["object"], meta["type"]
+        current = f"_pf{meta['name']}_value"
+        value = self._security_arg_global_values.get(obj.name)
+        if value == current:
+            return current
+
+        # A TA argument or a replayed statement can read this sample before
+        # the usual history writes. Declare it once in the evaluator's scope
+        # (``_security_declare_in_evaluator``), so that every other read and
+        # the final history write can share it. An expression-only context
+        # (e.g. a TA constructor) needs the value directly; it cannot name an
+        # evaluator local.
+        target = getattr(self, "_security_sample_lines", None)
+        declare = meta.get("bound_global") and target is not None and lines is not None
+        prelude = [] if declare else lines
+        sampling = getattr(self, "_security_sampling_bound_globals", None)
+        if sampling is None:
+            sampling = self._security_sampling_bound_globals = set()
+        if value is None and declare:
+            # The initializer is the evaluator's own statement, whatever
+            # helper block this read sits in: a sample or tuple temporary it
+            # reads in turn is declared ahead of it, in the same lines.
+            saved = (
+                self._security_sample_lines,
+                getattr(self, "_security_scope_path", ()),
+                getattr(self, "_security_scope_opener", None),
+                getattr(self, "_security_call_clock", None),
+            )
+            self._security_sample_lines = prelude
+            self._security_scope_path = ()
+            self._security_scope_opener = None
+            self._security_call_clock = None
+            sampling.add(obj.name)
+            try:
+                value = self._build_security_expr(
+                    sec_id, obj, None, ta_results, set(), mutable_names, (), prelude,
+                )
+            finally:
+                sampling.discard(obj.name)
+                (self._security_sample_lines, self._security_scope_path,
+                 self._security_scope_opener, self._security_call_clock) = saved
+        elif value is None:
+            sampling.add(obj.name)
+            try:
+                value = self._build_security_expr(
+                    sec_id, obj, None, ta_results, set(), mutable_names, (), prelude,
+                )
+            finally:
+                sampling.discard(obj.name)
+        if cpp_t in ("int", "int64_t"):
+            value = na_preserving_int_cast(value, cpp_t)
+        elif cpp_t == "double":
+            value = (
+                "[](auto _pf_v) { return is_na(_pf_v) ? na<double>() "
+                f": static_cast<double>(_pf_v); }}({value})"
+            )
+        if declare:
+            prelude.append(f"        const {cpp_t} {current} = {value};")
+            self._security_declare_in_evaluator(prelude)
+            self._security_arg_global_values[obj.name] = current
+            return current
+        return value
+
+    def _security_declare_in_evaluator(self, declared: list[str]) -> None:
+        """Add statements every later line of the evaluator can name.
+
+        They follow the lines the evaluator already holds, which define what
+        their initializers read, and precede the outermost block still open
+        in those lines (``_security_block_opener``): a declaration inside
+        that block would end with it, ahead of a read after the block.
+        """
+        target = self._security_sample_lines
+        opener = getattr(self, "_security_scope_opener", None)
+        if opener is not None and opener[0] is target:
+            index = opener[1]
+            target[index:index] = declared
+            opener[1] = index + len(declared)
+        else:
+            target.extend(declared)
+
+    @contextmanager
+    def _security_block_opener(self, lines: list[str] | None, index: int):
+        """Record the insertion point before the outermost open C++ block in
+        the evaluator's statement list, and restore it when that block ends."""
+        saved = getattr(self, "_security_scope_opener", None)
+        target = getattr(self, "_security_sample_lines", None)
+        if (lines is not None and lines is target
+                and (saved is None or saved[0] is not target)):
+            self._security_scope_opener = [lines, index]
+        try:
+            yield
+        finally:
+            self._security_scope_opener = saved
+
+    def _security_can_hoist_global_read(self, emitted_lines) -> bool:
+        """Whether a global's first read inside a requested block can be
+        hoisted to the evaluator's scope so every read on the requested bar
+        shares one lowering."""
+        return (
+            getattr(self, "_security_sample_lines", None) is not None
+            and emitted_lines is not None
+        )
+
+    def _security_global_has_expr_hist(self, sec_id: int, name: str) -> bool:
+        """Whether ``name`` has a non-bound expression-history slot on
+        ``sec_id``, whose double-lowering refusal stays active."""
+        for (sid, _node_id), meta in getattr(
+            self, "_security_expr_hist_by_node", {}
+        ).items():
+            if sid != sec_id or meta.get("bound_global"):
+                continue
+            obj = meta.get("object")
+            if isinstance(obj, Identifier) and obj.name == name:
+                return True
+        return False
 
     def _security_check_price_named_local_history(self, read: Subscript) -> None:
         """Keep the composer's PF-E3011 for the history of a string helper
@@ -3605,9 +3837,8 @@ class SecurityEmitter:
             if binding is not None and isinstance(binding[0], ASTNode):
                 yield from self._security_argument_producers(binding[0], binding[1], seen)
             elif self._security_identifier_is_global_binding(node):
-                info = self._global_mutable_infos.get(node.name)
-                if info is not None:
-                    for stmt in info.source_stmts or []:
+                if node.name in self._global_mutable_infos:
+                    for stmt in self._security_mutable_source_stmts(node.name):
                         yield from self._security_argument_producers(stmt, (), seen)
                 else:
                     value = (getattr(self.ctx, "global_expr_map", {}) or {}).get(node.name)
@@ -4343,7 +4574,7 @@ class SecurityEmitter:
                 mutable_info = self._global_mutable_infos.get(n.name)
                 if mutable_info is not None and n.name not in resolving:
                     resolving.add(n.name)
-                    for stmt in getattr(mutable_info, "source_stmts", []) or []:
+                    for stmt in self._security_mutable_source_stmts(n.name):
                         walk(stmt, bindings)
                     resolving.remove(n.name)
                     return
@@ -4545,11 +4776,9 @@ class SecurityEmitter:
         """Collect HTF OHLC history needed by a security expression and any
         mutable-global rebinds replayed inside that security evaluator."""
         fields = self._collect_security_ohlc_hist_fields(item.get("expr_node"))
+        pre_call = set(item.get("pre_call_globals", ()) or ())
         for name in item.get("mutable_globals", []) or []:
-            info = self._global_mutable_infos.get(name)
-            if info is None:
-                continue
-            for stmt in getattr(info, "source_stmts", []) or []:
+            for stmt in self._security_mutable_source_stmts(name, pre_call):
                 fields |= self._collect_security_ohlc_hist_fields(stmt)
         return fields
 
@@ -4751,6 +4980,8 @@ class SecurityEmitter:
         """The requested-bar series a payload's ``node[k]`` reads the history
         of: a bar field, or a source input's selected series (its own
         ``_sec<N>_hist_`` member, one per input); else None."""
+        if requested_string_global(self.ctx, node):
+            return None
         if node.name in SECURITY_BAR_FIELDS:
             return node.name
         call = self._security_source_input_call(node)
@@ -4893,7 +5124,7 @@ class SecurityEmitter:
                 mutable_info = self._global_mutable_infos.get(n.name)
                 if mutable_info is not None and n.name not in resolving:
                     resolving.add(n.name)
-                    for stmt in getattr(mutable_info, "source_stmts", []) or []:
+                    for stmt in self._security_mutable_source_stmts(n.name):
                         walk(stmt, bindings)
                     resolving.remove(n.name)
                     return
@@ -5067,11 +5298,11 @@ class SecurityEmitter:
         def add(n: Subscript) -> None:
             if (n is node
                     and self._security_global_history_value(n) is n.object
-                    and self._resolve_security_index_literal(n.index) != 0):
-                # A bare tuple-element history payload keeps its located
-                # refusal; offset zero reads the current element. Tuple slots
-                # also serve reads inside builder expressions, without
-                # widening the bare-history payload boundary.
+                    and self._resolve_security_index_literal(n.index) != 0
+                    and not self._security_named_apart_binding(n.object)):
+                # Only a tuple slot that hid a built-in (or its alias) used
+                # to compile via the field path. Ordinary bare slots keep
+                # their located refusal; [0] reads any slot's current value.
                 return
             key = id(n)
             if helpers:
@@ -5133,11 +5364,18 @@ class SecurityEmitter:
             (n, id(n) in may_skip) for n in out
             if id(n) not in in_helper or reached[id(n)] == 1
             or self._security_global_history_value(n) is n.object
+            # A global's history is one series however often the payload
+            # reaches the read: every inline reads the slots before this bar
+            # and the evaluator commits one value where it closes. Refusing a
+            # second reach is kept for a global of any other name, as before.
+            or self._security_named_apart_scope(n)
         ]
 
     def _security_global_history_value(self, node) -> ASTNode | None:
         """The value of ``g`` in a payload's ``g[k]`` when ``g`` is a global
-        bound to a helper, a request or an operator expression, else None.
+        bound to a helper, a request or an operator expression, or a numeric
+        script variable named apart from a built-in, whatever it is bound to;
+        else None.
 
         TradingView evaluates ``g`` on every requested bar and ``g[k]`` reads
         it ``k`` requested bars back. Such a value has no series on the
@@ -5147,7 +5385,17 @@ class SecurityEmitter:
         used to put the global's value under a subscript of its own, which no
         prepass had sized: a user call was refused ("helper call history is
         only supported in the payload itself") and an operator expression
-        was indexed as a C++ scalar, which did not compile."""
+        was indexed as a C++ scalar, which did not compile. A built-in call
+        that is no TA call (``g = math.max(a, b)``, ``g = nz(x)``) was
+        refused like a user call, unless ``g`` was spelled like a bar field:
+        its ``g[k]`` then read that field of the requested bar, by the
+        spelling alone (``_security_bar_history_field``). A script variable
+        of such a name is its own (issue #423) and no bar field any more, so
+        its own history is kept here, where the field's was read, whatever
+        it is bound to: a built-in call
+        (``_security_builtin_call_keeps_history``), a constant, a member
+        read, an alias of another global, a conditional value or a history
+        read (``_security_named_apart_scope``)."""
         if not (isinstance(node, Subscript) and isinstance(node.object, Identifier)):
             return None
         name = node.object.name
@@ -5178,8 +5426,16 @@ class SecurityEmitter:
                 return None
             seen.add(name)
             value = global_expr_map[name]
+        # A variable named apart from a built-in keeps its own history
+        # whatever it is bound to (``_security_named_apart_scope``): through
+        # an alias of another global too, which a global of any other name is
+        # refused, as before.
+        aliased = isinstance(original, Identifier)
+        apart = self._security_named_apart_scope(node)
+        own = apart and (not aliased or self._security_variable_is_numeric(
+            node.object.name))
         if isinstance(value, FuncCall):
-            if (not isinstance(original, Identifier)
+            if ((own or not aliased)
                     and isinstance(value.callee, Identifier)
                     and self._security_user_call_key(value) is not None):
                 return value
@@ -5189,11 +5445,138 @@ class SecurityEmitter:
                 # Keep the authored subscript: a synthetic one has no slot
                 # in the expression-history inventory.
                 return value
-        if (not isinstance(original, Identifier)
+            if apart and self._security_builtin_call_keeps_history(value):
+                return value
+        if (apart and isinstance(value, (NumberLiteral, BoolLiteral, MemberAccess))
+                and self._infer_type(value) in ("double", "int", "int64_t", "bool")):
+            # A constant or a member read (``syminfo.mintick``) under a name
+            # the analyzer named apart: as a built-in call's above.
+            return value
+        if ((own or not aliased)
                 and isinstance(value, (BinOp, UnaryOp, Ternary))
                 and self._is_compound_history_object(value)):
             return value
+        if (apart and isinstance(value, (IfStmt, SwitchStmt, Subscript))
+                and self._security_variable_is_numeric(node.object.name)):
+            # A conditional value (``g = if c ... else ...``) and a history
+            # read (``g = x[2]``): the builder put a subscript of its own on
+            # either and handed it to the expression visitor, which indexed
+            # a C++ scalar, and that did not compile.
+            return value
         return None
+
+    def _security_named_apart_scope(self, node) -> bool:
+        """Whether the requested clock keeps the history ``node`` (``g[k]``)
+        reads for the sake of a script variable the analyzer named apart from
+        a built-in variable (``pine_spelling.AUTHORED_SCRIPT_NAMES``): ``g``
+        is such a variable or an alias of it, or ``node`` is written in such
+        a variable's value (``_security_named_apart_value_reads``).
+
+        A payload's ``name[k]`` of such a variable used to read a bar field of
+        the requested bar by its spelling (``_security_bar_history_field``),
+        whatever the variable was bound to, so the script transpiled and its
+        C++ compiled, and they must still: the requested clock keeps the
+        history of the variable's own value in the field's place
+        (``_security_global_history_value``). Its value is then evaluated on
+        the requested bar, which the field never was, so a history read
+        written in that value is kept there as well. A global of any other
+        name, read outside such a value, keeps what it had: a refusal where
+        the builder lowers the read and the chart's series under a built-in
+        call (``_security_fallback_owns``). Keeping its history too is the
+        general lowering, and would add a member to scripts that transpile
+        today."""
+        if (not isinstance(node.object, Identifier)
+                or not (self.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES)):
+            return False
+        return (self._security_named_apart_binding(node.object)
+                or id(node) in self._security_named_apart_value_reads())
+
+    def _security_named_apart_binding(self, receiver) -> bool:
+        """A global named apart from a builtin, or an immutable alias of it.
+
+        Follow resolved identifier-to-identifier assignments only. Crossing
+        an operator would mistake a derived value for an alias; following
+        the initializer of a reassigned alias would ignore its later writes.
+        A tuple's RHS denotes the whole tuple, not one of these alias edges.
+        """
+        names = (self.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES)
+        if not names:
+            return False
+        values = self.ctx.global_expr_map
+        seen = set()
+        while (isinstance(receiver, Identifier)
+               and self._security_identifier_is_global_binding(receiver)):
+            name = receiver.name
+            if name in names:
+                return True
+            if (name in seen or name in self._global_mutable_infos
+                    or name in self._direct_program_tuple_bindings):
+                break
+            seen.add(name)
+            if self._budget is not None:
+                self._budget.check(receiver.loc, Phase.CODEGEN)
+            receiver = values.get(name)
+        return False
+
+    def _security_variable_is_numeric(self, name: str) -> bool:
+        """Whether the variable ``name`` is an int, a float or a bool: the
+        families the requested clock keeps a global's history in
+        (``_emit_security_expr_hist_members``). A string has none there."""
+        symbol = self._variable_symbol(name)
+        return (symbol is not None and symbol.pine_type in (
+            PineType.INT, PineType.FLOAT, PineType.BOOL))
+
+    def _security_named_apart_value_reads(self) -> set[int]:
+        """The history reads ``g[k]`` written in the value of a numeric script
+        variable named apart from a built-in variable, or in the value of a
+        global that value reads, by node identity.
+
+        The payload evaluates such a variable's value on the requested bar
+        (``_security_named_apart_scope``), and with it these reads. Each
+        global's value is walked once."""
+        reads = getattr(self, "_security_named_apart_value_read_ids", None)
+        if reads is not None:
+            return reads
+        reads = set()
+        script_names = (self.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES, {})
+        global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
+        pending = [name for name in script_names
+                   if name in global_expr_map and self._security_variable_is_numeric(name)]
+        followed = set(pending)
+        while pending:
+            for sub, _depth in iter_ast_nodes(global_expr_map[pending.pop()]):
+                if isinstance(sub, Subscript) and isinstance(sub.object, Identifier):
+                    reads.add(id(sub))
+                elif (isinstance(sub, Identifier) and sub.name not in followed
+                        and sub.name in global_expr_map
+                        and self._security_identifier_is_global_binding(sub)):
+                    followed.add(sub.name)
+                    pending.append(sub.name)
+        self._security_named_apart_value_read_ids = reads
+        return reads
+
+    def _security_builtin_call_keeps_history(self, value: FuncCall) -> bool:
+        """Whether a global bound to the built-in call ``value`` keeps its
+        history on the requested clock, once it is in the scope that does
+        (``_security_named_apart_scope``): a numeric or bool call the payload
+        evaluates on each requested bar and that has no series of its own
+        there.
+
+        Every other call keeps the path it had. A TA call has its site's
+        series on the requested clock, and a source input the requested
+        bar's own series (``_security_bar_history_field``). A user function,
+        a typed user method and a ``request.*`` call are decided by the
+        caller or stay as they were. A string has no history on the requested
+        clock."""
+        if self._infer_type(value) not in ("double", "int", "int64_t", "bool"):
+            return False
+        if self._security_user_call_key(value) is not None:
+            return False
+        if self._resolve_callee(value.callee)[1] == "request":
+            return False
+        if self._get_ta_site(value) is not None:
+            return False
+        return self._security_source_input_call(value) is None
 
     def _security_reads_helper_binding(self, node, helper_binding_stack) -> bool:
         """Whether ``node`` reads a name a helper binds on ``helper_binding_stack``
@@ -5332,7 +5715,8 @@ class SecurityEmitter:
     ) -> None:
         info = self._security_eval_info[sec_id]
         mutable_names = info.get("mutable_globals") or ()
-        if self._security_reads_bar_index(expr_node, mutable_names):
+        pre_call_names = info.get("pre_call_globals") or ()
+        if self._security_reads_bar_index(expr_node, mutable_names, pre_call_names):
             # The requested bar's ``bar_index``: one count per requested bar,
             # advanced where the evaluator opens its slot.
             self._security_bar_index_secs.add(sec_id)
@@ -5351,8 +5735,11 @@ class SecurityEmitter:
                 # reads na, where typed from the global's ``int`` the first
                 # requested bar read ``na<int>()`` as -2147483648, and a 64-bit
                 # integer (``g = bar_index * 86400000``:
-                # ``_int_arith_leaves_int32``, or an epoch) wrapped.
-                cpp_t = "bool" if self._infer_type(value) == "bool" else "double"
+                # ``_int_arith_leaves_int32``, or an epoch) wrapped. A
+                # conditional value (``g = if c ...``) is typed by the
+                # variable it is bound to.
+                typed = node.object if isinstance(value, (IfStmt, SwitchStmt)) else value
+                cpp_t = "bool" if self._infer_type(typed) == "bool" else "double"
             else:
                 cpp_t = self._infer_type(node.object)
             if cpp_t not in ("double", "int", "int64_t", "bool", "std::string"):
@@ -5364,6 +5751,18 @@ class SecurityEmitter:
                 "object": node.object,
                 "tuple_global": value is node.object,
                 "may_skip": may_skip,
+            }
+            lines.append(f"    Series<{cpp_t}> {name}{mbb_suffix};")
+        # The OHLC prepass has also resolved the receivers of composed
+        # parameter reads. They have no authored global subscript to key by.
+        for idx, obj in enumerate(
+            getattr(self, "_security_bound_history_globals", {}).get(sec_id, {}).values(),
+            start=len(reads),
+        ):
+            cpp_t = self._security_bound_history_type(obj)
+            name = f"_sec{sec_id}_expr_hist_{idx}"
+            self._security_expr_hist_by_node[(sec_id, id(obj))] = {
+                "name": name, "type": cpp_t, "object": obj, "bound_global": True,
             }
             lines.append(f"    Series<{cpp_t}> {name}{mbb_suffix};")
         for cell in self._security_sparse_cells(sec_id).values():
@@ -5523,6 +5922,11 @@ class SecurityEmitter:
         """Resolve integer missingness on the same bindings as the evaluator."""
         if node is None or depth > 64:
             return node is not None
+        bound_type = self._security_bound_subscript_type(node, bindings)
+        if bound_type is not None:
+            # Before the first completed bar an integer slot reads
+            # na<int64_t>(), even when chart inference calls v[1] a double.
+            return bound_type == "int64_t"
         if self._text_type(node) == "bool":
             return False
         history_type = self._security_sparse_history_type(node, bindings)
@@ -6179,46 +6583,12 @@ class SecurityEmitter:
                     runtime_stack_local,
                     lines,
                 )
-                lines.append(
-                    f"{pad}if ({self._coerce_bool_expr(cond_cpp, stmt.condition)}) {{"
-                )
-                body_bindings = dict(active_bindings)
-                body_state = (
-                    self._current_func_collection_specs,
-                    self._current_func_collection_shadows,
-                    self._collection_types,
-                    self._array_vars,
-                    self._map_vars,
-                    self._matrix_specs,
-                )
-                self._current_func_collection_specs = dict(
-                    self._current_func_collection_specs
-                )
-                self._current_func_collection_shadows = set(
-                    self._current_func_collection_shadows
-                )
-                self._collection_types = dict(self._collection_types)
-                self._array_vars = set(self._array_vars)
-                self._map_vars = set(self._map_vars)
-                self._matrix_specs = dict(self._matrix_specs)
-                saved_scope = self._security_open_scope((id(stmt), "then"))
-                try:
-                    for child in stmt.body:
-                        emit_stmt(child, body_bindings, indent + 1)
-                finally:
-                    self._security_scope_path = saved_scope
-                    (
-                        self._current_func_collection_specs,
-                        self._current_func_collection_shadows,
-                        self._collection_types,
-                        self._array_vars,
-                        self._map_vars,
-                        self._matrix_specs,
-                    ) = body_state
-                if stmt.else_body:
-                    lines.append(f"{pad}}} else {{")
-                    else_bindings = dict(active_bindings)
-                    else_state = (
+                with self._security_block_opener(lines, len(lines)):
+                    lines.append(
+                        f"{pad}if ({self._coerce_bool_expr(cond_cpp, stmt.condition)}) {{"
+                    )
+                    body_bindings = dict(active_bindings)
+                    body_state = (
                         self._current_func_collection_specs,
                         self._current_func_collection_shadows,
                         self._collection_types,
@@ -6236,10 +6606,10 @@ class SecurityEmitter:
                     self._array_vars = set(self._array_vars)
                     self._map_vars = set(self._map_vars)
                     self._matrix_specs = dict(self._matrix_specs)
-                    saved_scope = self._security_open_scope((id(stmt), "else"))
+                    saved_scope = self._security_open_scope((id(stmt), "then"))
                     try:
-                        for child in stmt.else_body:
-                            emit_stmt(child, else_bindings, indent + 1)
+                        for child in stmt.body:
+                            emit_stmt(child, body_bindings, indent + 1)
                     finally:
                         self._security_scope_path = saved_scope
                         (
@@ -6249,8 +6619,43 @@ class SecurityEmitter:
                             self._array_vars,
                             self._map_vars,
                             self._matrix_specs,
-                        ) = else_state
-                lines.append(f"{pad}}}")
+                        ) = body_state
+                    if stmt.else_body:
+                        lines.append(f"{pad}}} else {{")
+                        else_bindings = dict(active_bindings)
+                        else_state = (
+                            self._current_func_collection_specs,
+                            self._current_func_collection_shadows,
+                            self._collection_types,
+                            self._array_vars,
+                            self._map_vars,
+                            self._matrix_specs,
+                        )
+                        self._current_func_collection_specs = dict(
+                            self._current_func_collection_specs
+                        )
+                        self._current_func_collection_shadows = set(
+                            self._current_func_collection_shadows
+                        )
+                        self._collection_types = dict(self._collection_types)
+                        self._array_vars = set(self._array_vars)
+                        self._map_vars = set(self._map_vars)
+                        self._matrix_specs = dict(self._matrix_specs)
+                        saved_scope = self._security_open_scope((id(stmt), "else"))
+                        try:
+                            for child in stmt.else_body:
+                                emit_stmt(child, else_bindings, indent + 1)
+                        finally:
+                            self._security_scope_path = saved_scope
+                            (
+                                self._current_func_collection_specs,
+                                self._current_func_collection_shadows,
+                                self._collection_types,
+                                self._array_vars,
+                                self._map_vars,
+                                self._matrix_specs,
+                            ) = else_state
+                    lines.append(f"{pad}}}")
                 return
 
             if isinstance(stmt, TupleAssign):
@@ -6333,156 +6738,27 @@ class SecurityEmitter:
 
         def emit_loop(stmt, active_bindings: dict[str, str], indent: int) -> None:
             """A ``for`` / ``while`` loop of the helper, run on the requested
-            bar as TradingView runs it there: every iteration reads the
-            requested context (``o[i]`` is the requested bar's open ``i``
-            requested bars back). Pine's ``for`` infers its direction from
-            the first ``from`` / ``to`` values, steps by the magnitude of
-            ``by`` and re-reads ``to`` before every iteration (``_visit_for``).
-            A loop body holds plain locals only: the evaluator computes each
-            TA call once per requested bar, before the body runs, and pushes
-            each history-read local once, so neither can repeat per
-            iteration."""
-            pad = "    " * indent
+            bar as TradingView runs it there."""
             self._security_check_loop_body(stmt, plan, set(active_bindings))
-            runtime_stack_local = plan["binding_stack"] + (active_bindings,)
             pine_v5 = (
                 (getattr(plan["func_info"].node, "annotations", None) or {})
                 .get("pine_version") == 5
             )
-
-            def build(expr) -> tuple[str, bool]:
-                before = len(lines)
-                cpp = self._build_security_expr(
-                    sec_id, expr, None, ta_results, resolving,
-                    security_mutable_names, runtime_stack_local, lines,
-                )
-                return cpp, len(lines) == before
-
-            body_bindings = dict(active_bindings)
-
-            def emit_body(body_indent: int) -> None:
-                loop_depth[0] += 1
-                saved_scope = self._security_open_scope()
-                saved_counted = self._current_counted_loop_vars
-                saved_bindings = getattr(self, "_security_counted_loop_bindings", frozenset())
-                saved_loop = self._current_loop_vars
-                saved_loop_specs = self._current_loop_var_specs
-                if isinstance(stmt, ForStmt) and stmt.var:
-                    self._current_counted_loop_vars = saved_counted | {stmt.var}
-                    self._security_counted_loop_bindings = saved_bindings | {var}
-                    if counter_cpp_type == "double":
-                        self._current_loop_vars = saved_loop | {stmt.var}
-                        self._current_loop_var_specs = {
-                            **saved_loop_specs, stmt.var: TypeSpec.primitive("float"),
-                        }
-                try:
-                    for child in stmt.body:
-                        emit_stmt(child, body_bindings, body_indent)
-                finally:
-                    self._current_counted_loop_vars = saved_counted
-                    self._security_counted_loop_bindings = saved_bindings
-                    self._current_loop_vars = saved_loop
-                    self._current_loop_var_specs = saved_loop_specs
-                    self._security_scope_path = saved_scope
-                    loop_depth[0] -= 1
-
-            timer = self._start_loop_watchdog(stmt, lines, indent)
-            if isinstance(stmt, ForStmt):
-                counter_cpp_type = self._security_for_counter_cpp_type(
-                    stmt.start, runtime_stack_local, step=stmt.step, pine_v5=pine_v5,
-                )
-                start_cpp, _ = build(stmt.start)
-                if self._for_header_reads_new_counter(stmt):
-                    base = self._security_next_inline_name(
-                        sec_id, plan["func_info"].name, "for")
-                    names = tuple(
-                        f"{base}_{part}" for part in ("start", "end", "step", "down")
-                    )
-                    var = self._security_next_inline_name(
-                        sec_id, plan["func_info"].name, stmt.var)
-                    body_bindings[stmt.var] = var
-                    self._security_local_cpp_types[var] = counter_cpp_type
-                    header_stack = plan["binding_stack"] + (body_bindings,)
-
-                    def render_bound(expr) -> str:
-                        prelude: list[str] = []
-                        cpp = self._build_security_expr(
-                            sec_id, expr, None, ta_results, resolving,
-                            security_mutable_names, header_stack, prelude,
-                        )
-                        # A helper call can need statements. Keep those in the
-                        # expression so each end refresh evaluates them too.
-                        if prelude:
-                            return "([&]() {\n" + "\n".join(prelude) + f"\nreturn {cpp}; }}())"
-                        return cpp
-
-                    initial_start = (
-                        self._coerce_double_slot(f"({start_cpp})", stmt.start)
-                        if counter_cpp_type == "double"
-                        else self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
-                    )
-                    with self._counter_bound_binding(stmt, counter_cpp_type):
-                        # Share the initial direction read and the end re-read
-                        # at the start counter with chart loops.
-                        self._emit_counter_bound_loop(
-                            stmt, lines, indent, start=start_cpp, var=var,
-                            start_cpp=initial_start,
-                            names=names, render=render_bound, emit_body=emit_body,
-                            counter_cpp_type=counter_cpp_type,
-                            guard_na=True, pine_v5=pine_v5, timer=timer,
-                        )
-                    return
-                end_cpp, end_inline = build(stmt.end)
-                step_cpp = build(stmt.step)[0] if stmt.step is not None else "1"
-                if counter_cpp_type == "double":
-                    start_cpp = self._coerce_double_slot(f"({start_cpp})", stmt.start)
-                    end_cpp = self._coerce_double_slot(f"({end_cpp})", stmt.end)
-                    step_cpp = self._coerce_double_slot(f"({step_cpp})", stmt.step)
-                else:
-                    start_cpp = self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
-                    end_cpp = self._coerce_int_slot(f"({end_cpp})", stmt.end, "int")
-                    step_cpp = self._coerce_int_slot(f"({step_cpp})", stmt.step, "int")
-                base = self._security_next_inline_name(
-                    sec_id, plan["func_info"].name, "for")
-                s_var, e_var, st_var, dn_var = (
-                    f"{base}_start", f"{base}_end", f"{base}_step", f"{base}_down")
-                var = self._security_next_inline_name(
-                    sec_id, plan["func_info"].name, stmt.var or "i")
-                lines.append(f"{pad}{counter_cpp_type} {s_var} = {start_cpp};")
-                lines.append(f"{pad}{counter_cpp_type} {e_var} = {end_cpp};")
-                lines.append(f"{pad}{counter_cpp_type} {st_var} = {step_cpp};")
-                self._emit_for_step_stop(stmt, st_var, lines, indent, pine_v5=pine_v5)
-                lines.append(f"{pad}if (!is_na({st_var}) && {st_var} < 0) {st_var} = -{st_var};")
-                lines.append(f"{pad}if ({st_var} == 0) {st_var} = 1;")
-                lines.append(f"{pad}const bool {dn_var} = ({s_var} > {e_var});")
-                refresh = f", {e_var} = {end_cpp}" if end_inline else ""
-                continuation = self._for_continuation(
-                    counter_cpp_type, var, e_var, st_var, dn_var,
-                )
-                lines.append(
-                    f"{pad}for ({counter_cpp_type} {var} = {s_var}; "
-                    f"!is_na({s_var}) && !is_na({e_var}) && !is_na({st_var}) && "
-                    f"{continuation}; "
-                    f"{var} += ({dn_var} ? -{st_var} : {st_var}){refresh}) {{"
-                )
-                if stmt.var:
-                    body_bindings[stmt.var] = var
-                    self._security_local_cpp_types[var] = counter_cpp_type
-            else:
-                cond_cpp, cond_inline = build(stmt.condition)
-                if not cond_inline:
-                    self._codegen_error(
-                        stmt,
-                        "request.security helper while-loop conditions must be "
-                        "plain expressions of the helper's values",
-                    )
-                lines.append(
-                    f"{pad}while ({self._coerce_bool_expr(cond_cpp, stmt.condition)}) {{"
-                )
-            timer.tick(lines, indent + 1)
-            emit_body(indent + 1)
-            lines.append(f"{pad}}}")
-            timer.finish(lines, indent)
+            self._emit_security_loop_stmt(
+                sec_id,
+                stmt,
+                plan["func_info"].name,
+                active_bindings,
+                lambda bindings: plan["binding_stack"] + (bindings,),
+                lines,
+                indent,
+                ta_results,
+                resolving,
+                security_mutable_names,
+                loop_depth,
+                emit_stmt,
+                pine_v5=pine_v5,
+            )
 
         for stmt in plan["body"]:
             emit_stmt(stmt, local_cpp_bindings, indent=2)
@@ -6497,6 +6773,189 @@ class SecurityEmitter:
             runtime_stack,
             lines,
         )
+
+    def _emit_security_loop_stmt(
+        self,
+        sec_id: int,
+        stmt: ForStmt | WhileStmt,
+        name_prefix: str,
+        active_bindings: dict[str, str],
+        make_stack,
+        lines: list[str],
+        indent: int,
+        ta_results: dict,
+        resolving: set[str] | None,
+        security_mutable_names: set[str],
+        loop_depth: list[int],
+        emit_child,
+        *,
+        pine_v5: bool = False,
+        allow_while_prelude: bool = False,
+        track_local_types: bool = False,
+    ) -> None:
+        """Emit a ``for`` or ``while`` loop on the requested bar.
+
+        Shared between requested helper bodies and top-level mutable-global
+        statement replay so both preserve Pine's direction inference, step
+        magnitude, ``to`` refresh, float-step continuation, ``na`` guards,
+        and loop watchdog.
+        """
+        pad = "    " * indent
+        runtime_stack_local = make_stack(active_bindings)
+        body_bindings = dict(active_bindings)
+        counter_cpp_type = "int"
+        var = ""
+
+        def build(expr) -> tuple[str, bool]:
+            before = len(lines)
+            cpp = self._build_security_expr(
+                sec_id, expr, None, ta_results, resolving,
+                security_mutable_names, runtime_stack_local, lines,
+            )
+            return cpp, len(lines) == before
+
+        def emit_body(body_indent: int) -> None:
+            loop_depth[0] += 1
+            saved_scope = self._security_open_scope()
+            saved_counted = self._current_counted_loop_vars
+            saved_bindings = getattr(self, "_security_counted_loop_bindings", frozenset())
+            saved_loop = self._current_loop_vars
+            saved_loop_specs = self._current_loop_var_specs
+            saved_local_types = self._current_func_local_types
+            saved_locals = self._current_func_locals
+            if track_local_types:
+                self._current_func_local_types = dict(saved_local_types)
+                self._current_func_locals = set(saved_locals)
+            if isinstance(stmt, ForStmt) and stmt.var:
+                self._current_counted_loop_vars = saved_counted | {stmt.var}
+                self._security_counted_loop_bindings = saved_bindings | {var}
+                if track_local_types:
+                    self._current_func_local_types[stmt.var] = counter_cpp_type
+                    self._current_func_locals.add(stmt.var)
+                if counter_cpp_type == "double":
+                    self._current_loop_vars = saved_loop | {stmt.var}
+                    self._current_loop_var_specs = {
+                        **saved_loop_specs, stmt.var: TypeSpec.primitive("float"),
+                    }
+            try:
+                for child in stmt.body:
+                    emit_child(child, body_bindings, body_indent)
+            finally:
+                if track_local_types:
+                    self._current_func_local_types = saved_local_types
+                    self._current_func_locals = saved_locals
+                self._current_counted_loop_vars = saved_counted
+                self._security_counted_loop_bindings = saved_bindings
+                self._current_loop_vars = saved_loop
+                self._current_loop_var_specs = saved_loop_specs
+                self._security_scope_path = saved_scope
+                loop_depth[0] -= 1
+
+        timer = self._start_loop_watchdog(stmt, lines, indent)
+        if isinstance(stmt, ForStmt):
+            counter_cpp_type = self._security_for_counter_cpp_type(
+                stmt.start, runtime_stack_local, step=stmt.step, pine_v5=pine_v5,
+            )
+            start_cpp, _ = build(stmt.start)
+            if self._for_header_reads_new_counter(stmt):
+                base = self._security_next_inline_name(sec_id, name_prefix, "for")
+                names = tuple(
+                    f"{base}_{part}" for part in ("start", "end", "step", "down")
+                )
+                var = self._security_next_inline_name(sec_id, name_prefix, stmt.var)
+                body_bindings[stmt.var] = var
+                self._security_local_cpp_types[var] = counter_cpp_type
+                header_stack = make_stack(body_bindings)
+
+                def render_bound(expr) -> str:
+                    prelude: list[str] = []
+                    cpp = self._build_security_expr(
+                        sec_id, expr, None, ta_results, resolving,
+                        security_mutable_names, header_stack, prelude,
+                    )
+                    if prelude:
+                        return "([&]() {\n" + "\n".join(prelude) + f"\nreturn {cpp}; }}())"
+                    return cpp
+
+                initial_start = (
+                    self._coerce_double_slot(f"({start_cpp})", stmt.start)
+                    if counter_cpp_type == "double"
+                    else self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
+                )
+                with self._security_block_opener(lines, len(lines)):
+                    with self._counter_bound_binding(stmt, counter_cpp_type):
+                        self._emit_counter_bound_loop(
+                            stmt, lines, indent, start=start_cpp, var=var,
+                            start_cpp=initial_start,
+                            names=names, render=render_bound, emit_body=emit_body,
+                            counter_cpp_type=counter_cpp_type,
+                            guard_na=True, pine_v5=pine_v5, timer=timer,
+                        )
+                return
+            end_cpp, end_inline = build(stmt.end)
+            step_cpp = build(stmt.step)[0] if stmt.step is not None else "1"
+            if counter_cpp_type == "double":
+                start_cpp = self._coerce_double_slot(f"({start_cpp})", stmt.start)
+                end_cpp = self._coerce_double_slot(f"({end_cpp})", stmt.end)
+                step_cpp = self._coerce_double_slot(f"({step_cpp})", stmt.step)
+            else:
+                start_cpp = self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
+                end_cpp = self._coerce_int_slot(f"({end_cpp})", stmt.end, "int")
+                step_cpp = self._coerce_int_slot(f"({step_cpp})", stmt.step, "int")
+            base = self._security_next_inline_name(sec_id, name_prefix, "for")
+            s_var, e_var, st_var, dn_var = (
+                f"{base}_start", f"{base}_end", f"{base}_step", f"{base}_down")
+            var = self._security_next_inline_name(
+                sec_id, name_prefix, stmt.var or "i")
+            lines.append(f"{pad}{counter_cpp_type} {s_var} = {start_cpp};")
+            lines.append(f"{pad}{counter_cpp_type} {e_var} = {end_cpp};")
+            lines.append(f"{pad}{counter_cpp_type} {st_var} = {step_cpp};")
+            self._emit_for_step_stop(stmt, st_var, lines, indent, pine_v5=pine_v5)
+            lines.append(f"{pad}if (!is_na({st_var}) && {st_var} < 0) {st_var} = -{st_var};")
+            lines.append(f"{pad}if ({st_var} == 0) {st_var} = 1;")
+            lines.append(f"{pad}const bool {dn_var} = ({s_var} > {e_var});")
+            refresh = f", {e_var} = {end_cpp}" if end_inline else ""
+            continuation = self._for_continuation(
+                counter_cpp_type, var, e_var, st_var, dn_var,
+            )
+            lines.append(
+                f"{pad}for ({counter_cpp_type} {var} = {s_var}; "
+                f"!is_na({s_var}) && !is_na({e_var}) && !is_na({st_var}) && "
+                f"{continuation}; "
+                f"{var} += ({dn_var} ? -{st_var} : {st_var}){refresh}) {{"
+            )
+            if stmt.var:
+                body_bindings[stmt.var] = var
+                self._security_local_cpp_types[var] = counter_cpp_type
+        else:
+            cond_prelude: list[str] = []
+            cond_cpp = self._build_security_expr(
+                sec_id, stmt.condition, None, ta_results, resolving,
+                security_mutable_names, runtime_stack_local, cond_prelude,
+            )
+            cond_bool = self._coerce_bool_expr(cond_cpp, stmt.condition)
+            if cond_prelude:
+                if not allow_while_prelude:
+                    self._codegen_error(
+                        stmt,
+                        "request.security helper while-loop conditions must be "
+                        "plain expressions of the helper's values",
+                    )
+                with self._security_block_opener(lines, len(lines)):
+                    lines.append(f"{pad}while (true) {{")
+                    timer.tick(lines, indent + 1)
+                    lines.extend(cond_prelude)
+                    lines.append(f"{pad}    if (!({cond_bool})) break;")
+                    emit_body(indent + 1)
+                    lines.append(f"{pad}}}")
+                timer.finish(lines, indent)
+                return
+            lines.append(f"{pad}while ({cond_bool}) {{")
+        with self._security_block_opener(lines, len(lines) - 1):
+            timer.tick(lines, indent + 1)
+            emit_body(indent + 1)
+            lines.append(f"{pad}}}")
+        timer.finish(lines, indent)
 
     def _security_for_counter_cpp_type(
         self, start, bindings, *, step=None, pine_v5: bool = False,
@@ -6558,12 +7017,28 @@ class SecurityEmitter:
         _spec, info = self._typed_user_method_info(callee.object, callee.member)
         if info is None or info.node is None:
             return None
+        replayed = self._security_active_replayed_mutables()
         cache = getattr(self, "_security_method_inlinable_cache", None)
         if cache is None:
             cache = self._security_method_inlinable_cache = {}
-        if id(node) not in cache:
-            cache[id(node)] = self._security_method_inlinable(info, node)
-        return info.name if cache[id(node)] else None
+        key = (id(node), replayed)
+        if key not in cache:
+            cache[key] = self._security_method_inlinable(info, node, replayed)
+        return info.name if cache[key] else None
+
+    def _security_active_replayed_mutables(self) -> frozenset[str]:
+        """Non-persistent mutable bindings replayed by the active evaluator."""
+        sec_id = getattr(self, "_security_arg_history_sec", None)
+        if sec_id is None or not (0 <= sec_id < len(self._security_calls)):
+            return frozenset()
+        item = self._security_calls[sec_id]
+        if item.get("dead"):
+            return frozenset()
+        return frozenset(
+            name for name in (item.get("mutable_globals") or ())
+            if (info := self._global_mutable_infos.get(name)) is not None
+            and not getattr(info, "is_var", False)
+        )
 
     def _security_method_member_names(self) -> set[str]:
         """Member names of the script's typed user methods (``recv.m``)."""
@@ -6576,7 +7051,9 @@ class SecurityEmitter:
             }
         return names
 
-    def _security_method_inlinable(self, info: FuncInfo, node: FuncCall) -> bool:
+    def _security_method_inlinable(
+        self, info: FuncInfo, node: FuncCall, replayed: frozenset[str] = frozenset()
+    ) -> bool:
         """Whether a payload inlines this typed method call on the requested
         bar: a scalar receiver and scalar arguments, and a single-expression
         body (``_security_body_is_expression``). Any other method keeps the
@@ -6591,12 +7068,12 @@ class SecurityEmitter:
         args = [node.callee.object, *binding.args_by_param]
         if any(self._infer_type(arg) not in _SECURITY_SCALAR_CPP for arg in args):
             return False
-        if not self._security_body_is_expression(info.node):
+        if not self._security_body_is_expression(info.node, replayed):
             return False
         # The payload's prepasses walk an inlined method's body. One that one
         # of them refuses keeps the chart call instead; the provisional entry
         # lets the walks enter this call.
-        self._security_method_inlinable_cache[id(node)] = True
+        self._security_method_inlinable_cache[(id(node), replayed)] = True
         try:
             self._validate_security_persistent_var_control_flow(node)
             self._collect_security_ohlc_hist_fields(node)
@@ -6605,31 +7082,36 @@ class SecurityEmitter:
             return False
         return True
 
-    def _security_body_is_expression(self, func_node) -> bool:
+    def _security_body_is_expression(
+        self, func_node, replayed: frozenset[str] = frozenset()
+    ) -> bool:
         """Whether a payload inlines this user function or method body on the
         requested bar where every earlier build called it on the chart: one
-        expression, reading no mutable global and no ``request.*``, every
-        user call in it such a body in turn. A multi-statement body keeps the
-        chart call: the evaluator writes its statements ahead of the payload,
-        so in a ternary arm or an ``and``/``or`` operand they would run, and
-        advance their TA and ``var`` state, on every requested bar. Decided
-        once per definition; a body reached again through its own calls is
-        not inlined."""
+        expression, reading no un-replayed mutable global and no ``request.*``,
+        every user call in it such a body in turn. A multi-statement body keeps
+        the chart call: the evaluator writes its statements ahead of the
+        payload, so in a ternary arm or an ``and``/``or`` operand they would
+        run, and advance their TA and ``var`` state, on every requested bar.
+        Decided once per definition and replay set; a body reached again
+        through its own calls is not inlined."""
         cache = getattr(self, "_security_body_expression_cache", None)
         if cache is None:
             cache = self._security_body_expression_cache = {}
-        if id(func_node) in cache:
-            return cache[id(func_node)]
-        cache[id(func_node)] = False
+        key = (id(func_node), replayed)
+        if key in cache:
+            return cache[key]
+        cache[key] = False
         body = getattr(func_node, "body", None) or []
-        cache[id(func_node)] = (
+        cache[key] = (
             len(body) == 1
             and isinstance(body[0], ExprStmt)
-            and self._security_expression_inlinable(body[0].expr)
+            and self._security_expression_inlinable(body[0].expr, replayed)
         )
-        return cache[id(func_node)]
+        return cache[key]
 
-    def _security_expression_inlinable(self, expr) -> bool:
+    def _security_expression_inlinable(
+        self, expr, replayed: frozenset[str] = frozenset()
+    ) -> bool:
         """``_security_body_is_expression``'s test of one expression."""
         stack = [expr]
         while stack:
@@ -6647,8 +7129,9 @@ class SecurityEmitter:
             if (isinstance(n, Identifier)
                     and self._security_identifier_is_global_binding(n)):
                 if n.name in self._global_mutable_infos:
-                    return False
-                if not self._security_global_value_inlinable(n.name):
+                    if n.name not in replayed:
+                        return False
+                elif not self._security_global_value_inlinable(n.name, replayed):
                     return False
             if isinstance(n, FuncCall):
                 _func, namespace = self._resolve_callee(n.callee)
@@ -6662,7 +7145,7 @@ class SecurityEmitter:
                 if isinstance(n.callee, Identifier) and n.callee.name in self._func_names:
                     callee = self._func_info_map.get(n.callee.name)
                     if (callee is None or callee.node is None
-                            or not self._security_body_is_expression(callee.node)):
+                            or not self._security_body_is_expression(callee.node, replayed)):
                         return False
                 elif (isinstance(n.callee, MemberAccess)
                         and n.callee.member in self._security_method_member_names()):
@@ -6673,7 +7156,9 @@ class SecurityEmitter:
             stack.extend(v for k, v in vars(n).items() if k != "annotations")
         return True
 
-    def _security_global_value_inlinable(self, name: str) -> bool:
+    def _security_global_value_inlinable(
+        self, name: str, replayed: frozenset[str] = frozenset()
+    ) -> bool:
         """Whether a global an inlined body reads can be re-evaluated on the
         requested bar at each read: its value, through the globals it reads,
         calls no multi-statement user function, whose statements -- and TA
@@ -6685,13 +7170,14 @@ class SecurityEmitter:
         cache = getattr(self, "_security_global_value_cache", None)
         if cache is None:
             cache = self._security_global_value_cache = {}
-        if name in cache:
-            return cache[name]
-        cache[name] = False
+        key = (name, replayed)
+        if key in cache:
+            return cache[key]
+        cache[key] = False
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
         value = global_expr_map.get(name)
-        cache[name] = value is None or self._security_expression_inlinable(value)
-        return cache[name]
+        cache[key] = value is None or self._security_expression_inlinable(value, replayed)
+        return cache[key]
 
     def _security_call_inlinable(self, node) -> bool:
         """Whether a payload inlines this user call where a builtin wraps it:
@@ -6817,13 +7303,30 @@ class SecurityEmitter:
                     mutable_names, stack, lines,
                 )
             raise AssertionError("tuple declaration requires a statement context")
+        target = getattr(self, "_security_sample_lines", None)
+        hoist = target is not None
+        prelude = [] if hoist else lines
         resolving.add(key)
+        saved = (
+            self._security_sample_lines,
+            getattr(self, "_security_scope_path", ()),
+            getattr(self, "_security_scope_opener", None),
+            getattr(self, "_security_call_clock", None),
+        ) if hoist else None
+        if hoist:
+            self._security_sample_lines = prelude
+            self._security_scope_path = ()
+            self._security_scope_opener = None
+            self._security_call_clock = None
         try:
             value = self._build_security_expr(
                 sec_id, declaration.value, None, ta_results, resolving,
-                mutable_names, (), lines,
+                mutable_names, (), prelude,
             )
         finally:
+            if hoist:
+                (self._security_sample_lines, self._security_scope_path,
+                 self._security_scope_opener, self._security_call_clock) = saved
             resolving.remove(key)
         site = self._get_ta_site(declaration.value)
         fields = TA_TUPLE_FIELDS.get(
@@ -6835,10 +7338,12 @@ class SecurityEmitter:
             temp = value
         else:
             temp = "_pf" + self._security_next_inline_name(sec_id, "tuple", "value")
-            lines.append(f"        const auto {temp} = {value};")
-        for slot, target in enumerate(declaration.names):
-            if target != "_":
-                cached[target] = (
+            prelude.append(f"        const auto {temp} = {value};")
+        if hoist and prelude:
+            self._security_declare_in_evaluator(prelude)
+        for slot, target_name in enumerate(declaration.names):
+            if target_name != "_":
+                cached[target_name] = (
                     f"{temp}.{fields[slot]}" if slot < len(fields)
                     else f"std::get<{slot}>({temp})"
                 )
@@ -7775,11 +8280,15 @@ class SecurityEmitter:
                             stack.append((value, via or (f"the parameter '{n.name}'", n),
                                           value_lexical, in_global))
                     elif (n.name in global_expr_map
+                            and n.name not in self._direct_program_tuple_bindings
                             and (via is None or self._security_identifier_is_global_binding(n))
                             and id(global_expr_map[n.name]) not in expanded):
                         # A name of the loop that no scope of it declares and
-                        # no helper binds reads the global (a block local of
-                        # the same name ends at its block).
+                        # no helper binds reads the outer declaration (a block
+                        # local of the same name ends at its block). A top-level
+                        # tuple binding is hoisted once in evaluator scope by
+                        # ``_security_global_tuple_element``, never repeated per
+                        # iteration.
                         expanded.add(id(global_expr_map[n.name]))
                         stack.append((global_expr_map[n.name],
                                       via or (f"the global '{n.name}'", n), (), True))
@@ -8097,7 +8606,7 @@ class SecurityEmitter:
             mutable_info = self._global_mutable_infos.get(expr_node.name)
             if mutable_info is not None and expr_node.name not in resolving:
                 resolving.add(expr_node.name)
-                for stmt in getattr(mutable_info, "source_stmts", []) or []:
+                for stmt in self._security_mutable_source_stmts(expr_node.name):
                     self._collect_security_ta_binding_stacks(
                         stmt,
                         resolving,
@@ -8405,6 +8914,8 @@ class SecurityEmitter:
             ta_results,
             security_mutable_names=relevant_names,
             emitted_lines=emitted_lines,
+            expected_type=("std::string" if node.name in self.ctx.requested_string_history_globals
+                           else None),
         )
         expr_cpp = self._security_copy_store_cpp(node.name, info, node.value, expr_cpp)
         cpp_type = self._security_cpp_type_for_mutable(node.name, info)
@@ -8446,9 +8957,11 @@ class SecurityEmitter:
         ta_results: dict[int, str],
         indent: int,
         emitted_lines: list[str] | None = None,
+        helper_binding_stack: tuple[dict[str, str], ...] = (),
+        pre_call_globals: set[str] | frozenset[str] = frozenset(),
     ) -> None:
         target_name = self._get_target_name(node.target)
-        if target_name not in relevant_names:
+        if target_name not in relevant_names or target_name in pre_call_globals:
             return
         info = self._global_mutable_infos.get(target_name)
         if info is None:
@@ -8462,7 +8975,10 @@ class SecurityEmitter:
             None,
             ta_results,
             security_mutable_names=relevant_names,
+            helper_binding_stack=helper_binding_stack,
             emitted_lines=emitted_lines,
+            expected_type=("std::string" if target_name in self.ctx.requested_string_history_globals
+                           else None),
         )
 
         def store(cpp: str) -> str:
@@ -8504,62 +9020,287 @@ class SecurityEmitter:
         ta_results: dict[int, str],
         indent: int,
         emitted_lines: list[str] | None = None,
+        allow_control_flow_names: set[str] | frozenset[str] | None = None,
+        pre_call_globals: set[str] | frozenset[str] = frozenset(),
     ) -> None:
-        if isinstance(node, VarDecl):
-            self._emit_security_rebind_var_decl(
-                sec_id, node, lines, relevant_names, ta_results, indent, emitted_lines
-            )
-            return
-        if isinstance(node, Assignment):
-            self._emit_security_rebind_assignment(
-                sec_id, node, lines, relevant_names, ta_results, indent, emitted_lines
-            )
-            return
-        if isinstance(node, IfStmt):
-            body_lines: list[str] = []
-            else_lines: list[str] = []
-            for stmt in node.body:
-                self._emit_security_rebind_stmt(
-                    sec_id, stmt, body_lines, relevant_names, ta_results, indent + 1, emitted_lines
+        # A pre-call global (#530) only replays its top-level declaration,
+        # never post-call assignments inside shared control-flow statements.
+        if pre_call_globals:
+            decl_targets = {
+                name for name in pre_call_globals
+                if getattr(self._global_mutable_infos.get(name), "decl_node", None) is node
+            }
+            plan_targets = (relevant_names - pre_call_globals) | decl_targets
+        else:
+            plan_targets = relevant_names
+        plan = plan_security_rebind_stmt(
+            node,
+            plan_targets,
+            self.ctx.identifier_binding_scopes,
+            self.ctx.series_decl_nodes,
+            allow_control_flow_names=allow_control_flow_names,
+        )
+        if not plan.can_replay:
+            if isinstance(plan.blocker, SwitchStmt):
+                self._codegen_error(
+                    plan.blocker,
+                    "request.security mutable global rebinding does not support top-level switch",
+                    hint="Rewrite the switch as if/else assignments before passing the value to request.security().",
                 )
-            for stmt in node.else_body:
-                self._emit_security_rebind_stmt(
-                    sec_id, stmt, else_lines, relevant_names, ta_results, indent + 1, emitted_lines
+            if isinstance(plan.blocker, (ForStmt, ForInStmt, WhileStmt)):
+                self._codegen_error(
+                    plan.blocker,
+                    "request.security mutable global rebinding does not support top-level loops",
+                    hint="Move loop-driven mutable state out of request.security() expressions or rewrite it as direct assignments.",
                 )
-            if not body_lines and not else_lines:
+        if id(node) not in plan.active_stmt_ids:
+            return
+
+        loop_depth = [0]
+
+        def emit_block(
+            stmts,
+            outer_bindings: dict[str, str],
+            block_indent: int,
+            scope_tag,
+        ) -> None:
+            block_bindings = dict(outer_bindings)
+            saved_scope = self._security_open_scope(scope_tag)
+            saved_local_types = self._current_func_local_types
+            saved_locals = self._current_func_locals
+            self._current_func_local_types = dict(saved_local_types)
+            self._current_func_locals = set(saved_locals)
+            try:
+                for child in stmts or ():
+                    emit_node(child, block_bindings, block_indent)
+            finally:
+                self._current_func_local_types = saved_local_types
+                self._current_func_locals = saved_locals
+                self._security_scope_path = saved_scope
+
+        def emit_node(
+            stmt: ASTNode,
+            local_bindings: dict[str, str],
+            cur_indent: int,
+        ) -> None:
+            if id(stmt) not in plan.active_stmt_ids:
                 return
-            pad = "    " * indent
-            cond_cpp = self._build_security_expr(
-                sec_id,
-                node.condition,
-                None,
-                ta_results,
-                security_mutable_names=relevant_names,
-                emitted_lines=emitted_lines,
-            )
-            lines.append(
-                f"{pad}if ({self._coerce_bool_expr(cond_cpp, node.condition)}) {{"
-            )
-            lines.extend(body_lines)
-            if else_lines:
-                lines.append(f"{pad}}} else {{")
-                lines.extend(else_lines)
-                lines.append(f"{pad}}}")
-            else:
-                lines.append(f"{pad}}}")
-            return
-        if isinstance(node, SwitchStmt):
-            self._codegen_error(
-                node,
-                "request.security mutable global rebinding does not support top-level switch",
-                hint="Rewrite the switch as if/else assignments before passing the value to request.security().",
-            )
-        if isinstance(node, (ForStmt, ForInStmt, WhileStmt)):
-            self._codegen_error(
-                node,
-                "request.security mutable global rebinding does not support top-level loops",
-                hint="Move loop-driven mutable state out of request.security() expressions or rewrite it as direct assignments.",
-            )
+            pad = "    " * cur_indent
+            binding_stack = (local_bindings,) if local_bindings else ()
+
+            if isinstance(stmt, VarDecl):
+                if stmt is node:
+                    self._emit_security_rebind_var_decl(
+                        sec_id, stmt, lines, relevant_names, ta_results, cur_indent, lines
+                    )
+                    return
+                saved_locals = self._current_func_locals
+                self._current_func_locals = saved_locals | {stmt.name}
+                try:
+                    cpp_type = self._type_for_decl(stmt)
+                finally:
+                    self._current_func_locals = saved_locals
+                expr_cpp = self._build_security_expr(
+                    sec_id,
+                    stmt.value,
+                    None,
+                    ta_results,
+                    security_mutable_names=relevant_names,
+                    helper_binding_stack=binding_stack,
+                    emitted_lines=lines,
+                )
+                expr_cpp = self._security_local_value(
+                    expr_cpp, stmt.value, cpp_type, binding_stack
+                )
+                local_name = self._security_next_inline_name(sec_id, "rebind", stmt.name)
+                local_bindings[stmt.name] = local_name
+                self._security_local_cpp_types[local_name] = cpp_type
+                self._current_func_local_types[stmt.name] = cpp_type
+                self._current_func_locals.add(stmt.name)
+                lines.append(f"{pad}{cpp_type} {local_name} = {expr_cpp};")
+                return
+
+            if isinstance(stmt, Assignment):
+                is_global_target = (
+                    stmt is node
+                    or (isinstance(stmt.target, Identifier)
+                        and self._security_identifier_is_global_binding(stmt.target))
+                )
+                if is_global_target:
+                    self._emit_security_rebind_assignment(
+                        sec_id,
+                        stmt,
+                        lines,
+                        relevant_names,
+                        ta_results,
+                        cur_indent,
+                        lines,
+                        helper_binding_stack=binding_stack,
+                        pre_call_globals=pre_call_globals,
+                    )
+                    return
+                target_name = self._get_target_name(stmt.target)
+                binding = local_bindings.get(target_name) if target_name is not None else None
+                if binding is None:
+                    return
+                value_cpp = self._build_security_expr(
+                    sec_id,
+                    stmt.value,
+                    None,
+                    ta_results,
+                    security_mutable_names=relevant_names,
+                    helper_binding_stack=binding_stack,
+                    emitted_lines=lines,
+                )
+                cpp_type = self._security_local_cpp_types.get(binding)
+                if stmt.op == ":=":
+                    value_cpp = self._security_local_value(
+                        value_cpp, stmt.value, cpp_type, binding_stack
+                    )
+                    lines.append(f"{pad}{binding} = {value_cpp};")
+                else:
+                    if cpp_type == "double":
+                        value_cpp = self._security_float_cpp(
+                            value_cpp, stmt.value, binding_stack
+                        )
+                    if (cpp_type == "double"
+                            and stmt.op in ("+=", "-=", "*=")
+                            and not self._security_integer_na_operand(
+                                stmt.value, binding_stack
+                            )):
+                        rhs = None
+                    else:
+                        rhs = self._compound_assign_rhs(
+                            binding, stmt.op, value_cpp, stmt.target, stmt.value
+                        )
+                    if rhs is None:
+                        lines.append(f"{pad}{binding} {stmt.op} {value_cpp};")
+                    else:
+                        result = BinOp(left=stmt.target, op=stmt.op[0], right=stmt.value)
+                        rhs = self._security_local_value(
+                            rhs, result, cpp_type, binding_stack
+                        )
+                        lines.append(f"{pad}{binding} = {rhs};")
+                return
+
+            if isinstance(stmt, (BreakStmt, ContinueStmt)):
+                if loop_depth[0] > 0:
+                    lines.append(
+                        f"{pad}{'break' if isinstance(stmt, BreakStmt) else 'continue'};"
+                    )
+                return
+
+            if isinstance(stmt, IfStmt):
+                cond_cpp = self._build_security_expr(
+                    sec_id,
+                    stmt.condition,
+                    None,
+                    ta_results,
+                    security_mutable_names=relevant_names,
+                    helper_binding_stack=binding_stack,
+                    emitted_lines=lines,
+                )
+                with self._security_block_opener(lines, len(lines)):
+                    lines.append(
+                        f"{pad}if ({self._coerce_bool_expr(cond_cpp, stmt.condition)}) {{"
+                    )
+                    emit_block(stmt.body, local_bindings, cur_indent + 1, (id(stmt), "then"))
+                    if any(id(child) in plan.active_stmt_ids for child in stmt.else_body):
+                        lines.append(f"{pad}}} else {{")
+                        emit_block(
+                            stmt.else_body, local_bindings, cur_indent + 1, (id(stmt), "else")
+                        )
+                    lines.append(f"{pad}}}")
+                return
+
+            if isinstance(stmt, SwitchStmt):
+                def render_case(expr) -> str:
+                    prelude: list[str] = []
+                    cpp = self._build_security_expr(
+                        sec_id,
+                        expr,
+                        None,
+                        ta_results,
+                        security_mutable_names=relevant_names,
+                        helper_binding_stack=binding_stack,
+                        emitted_lines=prelude,
+                    )
+                    if prelude:
+                        return "([&]() {\n" + "\n".join(prelude) + f"\nreturn {cpp}; }}())"
+                    return cpp
+
+                expr_var = ""
+                if stmt.expr is not None:
+                    expr_cpp = self._build_security_expr(
+                        sec_id,
+                        stmt.expr,
+                        None,
+                        ta_results,
+                        security_mutable_names=relevant_names,
+                        helper_binding_stack=binding_stack,
+                        emitted_lines=lines,
+                    )
+                    expr_var = self._security_next_inline_name(sec_id, "rebind", "switch")
+                    lines.append(f"{pad}const auto {expr_var} = {expr_cpp};")
+                with self._security_block_opener(lines, len(lines)):
+                    for idx, (case_expr, case_body) in enumerate(stmt.cases):
+                        prefix = "if" if idx == 0 else "else if"
+                        case_val = render_case(case_expr)
+                        if stmt.expr is not None:
+                            cond = self._lower_relational(
+                                "==", stmt.expr, case_expr, expr_var, case_val
+                            )
+                        else:
+                            cond = self._coerce_bool_expr(case_val, case_expr)
+                        lines.append(f"{pad}{prefix} ({cond}) {{")
+                        emit_block(
+                            case_body, local_bindings, cur_indent + 1, (id(stmt), "case", idx)
+                        )
+                        lines.append(f"{pad}}}")
+                    if any(id(child) in plan.active_stmt_ids for child in stmt.default_body):
+                        if stmt.cases:
+                            lines.append(f"{pad}else {{")
+                        else:
+                            lines.append(f"{pad}{{")
+                        emit_block(
+                            stmt.default_body,
+                            local_bindings,
+                            cur_indent + 1,
+                            (id(stmt), "default"),
+                        )
+                        lines.append(f"{pad}}}")
+                return
+
+            if isinstance(stmt, (ForStmt, WhileStmt)):
+                self._emit_security_loop_stmt(
+                    sec_id,
+                    stmt,
+                    "rebind",
+                    local_bindings,
+                    lambda bindings: (bindings,) if bindings else (),
+                    lines,
+                    cur_indent,
+                    ta_results,
+                    None,
+                    relevant_names,
+                    loop_depth,
+                    emit_node,
+                    pine_v5=self._pine_v5_body,
+                    allow_while_prelude=True,
+                    track_local_types=True,
+                )
+                return
+
+        saved_local_ident_ids = getattr(
+            self, "_security_rebind_local_ident_ids", frozenset()
+        )
+        self._security_rebind_local_ident_ids = (
+            saved_local_ident_ids | plan.local_ident_ids
+        )
+        try:
+            emit_node(node, {}, indent)
+        finally:
+            self._security_rebind_local_ident_ids = saved_local_ident_ids
 
     def _emit_security_rebinds(
         self,
@@ -8574,9 +9315,21 @@ class SecurityEmitter:
         if not mutable_globals:
             return
         relevant_names = set(mutable_globals)
-        for stmt in self._security_relevant_top_level_stmts(mutable_globals):
+        allow_control_flow_names = frozenset(
+            info.get("later_store_mutable_globals") or ()
+        )
+        pre_call_globals = frozenset(info.get("pre_call_globals") or ())
+        for stmt in self._security_relevant_top_level_stmts(mutable_globals, pre_call_globals):
             self._emit_security_rebind_stmt(
-                sec_id, stmt, lines, relevant_names, ta_results, indent, emitted_lines
+                sec_id,
+                stmt,
+                lines,
+                relevant_names,
+                ta_results,
+                indent,
+                emitted_lines,
+                allow_control_flow_names=allow_control_flow_names,
+                pre_call_globals=pre_call_globals,
             )
 
     def _collect_security_ta_indices(self, expr_node, resolving: set[str] | None = None) -> set[int]:
@@ -8595,7 +9348,7 @@ class SecurityEmitter:
             mutable_info = self._global_mutable_infos.get(expr_node.name)
             if mutable_info is not None and expr_node.name not in resolving:
                 resolving.add(expr_node.name)
-                for stmt in getattr(mutable_info, "source_stmts", []) or []:
+                for stmt in self._security_mutable_source_stmts(expr_node.name):
                     out |= self._collect_security_ta_indices(stmt, resolving)
                 resolving.remove(expr_node.name)
                 return out
@@ -8844,6 +9597,15 @@ class SecurityEmitter:
         lines.append("        }")
 
     def _emit_security_evaluator_requested(self, item: dict, lines: list[str]) -> None:
+        try:
+            self._emit_security_evaluator_with_chart_fallback(item, lines)
+        except CompileError as error:
+            # Both evaluator modes refused. Keep the original diagnostic for
+            # required state; the pipeline may retry optional replay changes.
+            error.string_replay_origin = item.get("string_replay_origin")
+            raise
+
+    def _emit_security_evaluator_with_chart_fallback(self, item: dict, lines: list[str]) -> None:
         """Emit one evaluator, lowering its payload's user calls under builtin
         calls (``nz(f())``) and its typed method calls on the requested bar.
 
@@ -9005,6 +9767,9 @@ class SecurityEmitter:
         lines: list[str],
     ) -> None:
         """One TA variant's committed value in an evaluator's prologue."""
+        # Its arguments are built in the evaluator's own lines: a bound
+        # global first read by this variant is declared after the lines the
+        # arguments have emitted, and ahead of any block still open.
         compute_args = self._security_ta_compute_args_for_site(
             sec_id,
             self.ctx.ta_call_sites[idx],
@@ -9056,9 +9821,8 @@ class SecurityEmitter:
                         stack.append((bound, getattr(frame, "caller_stack", frames)))
                 if node.name in global_expr_map:
                     stack.append((global_expr_map[node.name], ()))
-                info = self._global_mutable_infos.get(node.name)
-                if info is not None:
-                    stack.extend((stmt, ()) for stmt in getattr(info, "source_stmts", []) or [])
+                if node.name in self._global_mutable_infos:
+                    stack.extend((stmt, ()) for stmt in self._security_mutable_source_stmts(node.name))
             elif isinstance(node, FuncCall):
                 key = self._security_user_call_key(node)
                 info = self._func_info_map.get(key) if key is not None else None
@@ -9163,6 +9927,10 @@ class SecurityEmitter:
         reads: dict[tuple, set] = {}
         snapshot = self._security_state_snapshot()
         try:
+            # These arguments are only inspected for TA dependencies. A
+            # speculative read must not publish a sample to the evaluator.
+            self._security_sample_lines = None
+            self._security_scope_opener = None
             for (idx, variant), key in zip(entries, keys):
                 self._security_ta_reads = set()
                 computed = dict(ta_results)
@@ -9224,7 +9992,17 @@ class SecurityEmitter:
         outer_arg_values = self._security_arg_call_values
         outer_arg_globals = self._security_arg_globals
         outer_arg_global_values = self._security_arg_global_values
+        outer_sample_lines = getattr(self, "_security_sample_lines", None)
+        outer_scope_opener = getattr(self, "_security_scope_opener", None)
+        outer_sampling_globals = getattr(self, "_security_sampling_bound_globals", None)
+        outer_pre_call_globals = getattr(self, "_active_security_pre_call_globals", frozenset())
+        self._security_sample_lines = lines
+        self._security_scope_opener = None
+        self._security_sampling_bound_globals = set()
         self._security_arg_history_sec = item["sec_id"]
+        self._active_security_pre_call_globals = frozenset(
+            self._security_eval_info[item["sec_id"]].get("pre_call_globals") or ()
+        )
         self._security_arg_call_values = {}
         inventory = self._security_arg_inventory.get(item["sec_id"], {})
         self._security_arg_globals = {
@@ -9237,9 +10015,13 @@ class SecurityEmitter:
             self._emit_security_evaluator_body(item, lines)
         finally:
             self._security_arg_history_sec = outer_arg_sec
+            self._active_security_pre_call_globals = outer_pre_call_globals
             self._security_arg_call_values = outer_arg_values
             self._security_arg_globals = outer_arg_globals
             self._security_arg_global_values = outer_arg_global_values
+            self._security_sample_lines = outer_sample_lines
+            self._security_scope_opener = outer_scope_opener
+            self._security_sampling_bound_globals = outer_sampling_globals
             (self._security_shared_calls, self._security_shared_definitions,
              self._security_shared_globals, self._security_global_hist_pushes,
              self._security_double_hist_nodes, self._security_array_values) = outer
@@ -9431,27 +10213,17 @@ class SecurityEmitter:
                     self._security_global_tuple_element(
                         sec_id, target, ta_results, set(), security_mutable_names, lines,
                     )
-        # Global tuple declarations run on every requested bar, even when
-        # a lazy payload does not read their history on that bar.
+        # Tuple slots and globals supplied as series arguments are sampled on
+        # every requested bar, even if a helper reads them only in one arm.
         for (sid, _node_id), meta in self._security_expr_hist_by_node.items():
             obj = meta.get("object")
             if (sid != sec_id or not isinstance(obj, Identifier)
-                    or not meta.get("tuple_global")):
+                    or not (meta.get("tuple_global") or meta.get("bound_global"))):
                 continue
-            value = self._security_arg_global_values.get(obj.name)
-            if value is None:
-                value = self._build_security_expr(
-                    sec_id, obj, None, ta_results, set(),
-                    security_mutable_names, (), lines,
-                )
+            value = self._security_history_sample(
+                sec_id, meta, ta_results, security_mutable_names, lines,
+            )
             hist, cpp_t = meta["name"], meta["type"]
-            if cpp_t in ("int", "int64_t"):
-                value = na_preserving_int_cast(value, cpp_t)
-            elif cpp_t == "double":
-                value = (
-                    "[](auto _pf_v) { return is_na(_pf_v) ? na<double>() "
-                    f": static_cast<double>(_pf_v); }}({value})"
-                )
             self._security_global_hist_pushes.setdefault((hist, cpp_t), None)
             lines.append(
                 f"        if (is_complete) {{ {hist}_next = {value}; {hist}_set = true; }}"
@@ -10065,8 +10837,12 @@ class SecurityEmitter:
         security_mutable_names: set[str] | None = None,
         helper_binding_stack: tuple[dict[str, ASTNode], ...] | None = None,
         emitted_lines: list[str] | None = None,
+        *,
+        expected_type: str | None = None,
     ) -> str:
         """Build C++ expression for a security evaluator."""
+        if expected_type == "std::string" and self._selection_node_is_na(expr_node):
+            return "na<std::string>()"
         if expr_node is None:
             return "na<double>()"
         checked_offset = getattr(self, "_security_history_offset_overrides", {}).get(id(expr_node))
@@ -10096,6 +10872,9 @@ class SecurityEmitter:
                 expr_node, security_mutable_names, helper_binding_stack)
 
         if isinstance(expr_node, Identifier):
+            string_global = requested_string_global(self.ctx, expr_node)
+            if string_global and expr_node.name in security_mutable_names:
+                return f"{self._security_state_name(sec_id, expr_node.name)}[0]"
             sample = self._security_sampled_argument(expr_node.name, helper_binding_stack)
             if sample is not None:
                 return sample.current
@@ -10133,9 +10912,9 @@ class SecurityEmitter:
                 "hlc3": "((bar.high + bar.low + bar.close) / 3.0)",
                 "ohlc4": "((bar.open + bar.high + bar.low + bar.close) / 4.0)",
             }
-            if expr_node.name in bar_fields:
+            if expr_node.name in bar_fields and not string_global:
                 return bar_fields[expr_node.name]
-            if expr_node.name == "time_close":
+            if expr_node.name == "time_close" and not string_global:
                 return self._security_bar_field_expr("time_close", sec_id)
 
             if expr_node.name in security_mutable_names:
@@ -10163,6 +10942,22 @@ class SecurityEmitter:
             ):
                 if expr_node.name in self._security_arg_global_values:
                     return self._security_arg_global_values[expr_node.name]
+                # A global sampled as a series argument has one evaluator-scope
+                # sample per requested bar: declare it on its first direct read
+                # too so a read ahead of v[0] inside a block never lowers a
+                # multi-statement call twice.
+                bound_obj = getattr(
+                    self, "_security_bound_history_globals", {}
+                ).get(sec_id, {}).get(expr_node.name)
+                if (bound_obj is not None
+                        and expr_node.name not in getattr(
+                            self, "_security_sampling_bound_globals", ())
+                        and self._security_can_hoist_global_read(emitted_lines)):
+                    bound_meta = self._security_expr_hist_by_node.get((sec_id, id(bound_obj)))
+                    if bound_meta is not None and bound_meta.get("bound_global"):
+                        return self._security_history_sample(
+                            sec_id, bound_meta, ta_results, security_mutable_names, emitted_lines,
+                        )
                 call_clock = getattr(self, "_security_call_clock", None)
                 if call_clock is not None and call_clock["lines"] is not None:
                     # A global is a statement of the requested context. Read
@@ -10203,34 +10998,67 @@ class SecurityEmitter:
                     entry = shared_globals[share_key]
                     if scope[:len(entry["path"])] == entry["path"]:
                         return entry["text"]
-                resolving.add(expr_node.name)
-                emitted_before = len(emitted_lines) if emitted_lines is not None else 0
-                resolved = self._build_security_expr(
-                    sec_id,
-                    value,
-                    ta_range,
-                    ta_results,
-                    resolving,
-                    security_mutable_names,
-                    (),
-                    emitted_lines,
+                hoist_shared = (
+                    shares
+                    and bool(scope)
+                    and self._security_can_hoist_global_read(emitted_lines)
+                    and not self._security_global_has_expr_hist(sec_id, expr_node.name)
                 )
-                resolving.remove(expr_node.name)
+                prelude = [] if hoist_shared else emitted_lines
+                resolving.add(expr_node.name)
+                emitted_before = len(prelude) if prelude is not None else 0
+                saved_hoist = (
+                    self._security_sample_lines,
+                    scope,
+                    getattr(self, "_security_scope_opener", None),
+                    getattr(self, "_security_call_clock", None),
+                ) if hoist_shared else None
+                if hoist_shared:
+                    self._security_sample_lines = prelude
+                    self._security_scope_path = ()
+                    self._security_scope_opener = None
+                    self._security_call_clock = None
+                try:
+                    resolved = self._build_security_expr(
+                        sec_id,
+                        value,
+                        ta_range,
+                        ta_results,
+                        resolving,
+                        security_mutable_names,
+                        (),
+                        prelude,
+                    )
+                finally:
+                    if hoist_shared:
+                        (self._security_sample_lines, self._security_scope_path,
+                         self._security_scope_opener, self._security_call_clock) = saved_hoist
+                    resolving.remove(expr_node.name)
                 symbol = self._variable_symbol(expr_node.name)
                 if (symbol is not None
                         and self._global_float_na_selection(expr_node.name, symbol.pine_type)):
                     resolved = self._security_float_cpp(resolved, value)
+                if hoist_shared and (prelude or self._security_call_has_state(value)):
+                    temp = "_pf" + self._security_next_inline_name(
+                        sec_id, "global", expr_node.name
+                    )
+                    prelude.append(f"        const auto {temp} = {resolved};")
+                    self._security_declare_in_evaluator(prelude)
+                    resolved = temp
                 if shares:
                     # A lowering that emitted no statement is one expression,
                     # which any scope can read; one that did is read in its
                     # own block, where a later read outside it lowers the
                     # call again (as every earlier build did at each read).
-                    built_in = (scope if emitted_lines is not None
-                                and len(emitted_lines) > emitted_before else ())
+                    built_in = (
+                        () if hoist_shared
+                        else (scope if emitted_lines is not None
+                              and len(emitted_lines) > emitted_before else ())
+                    )
                     entry = shared_globals.setdefault(
                         share_key, {"text": resolved, "path": built_in, "paths": [],
                                     "value": value})
-                    entry["paths"].append(scope)
+                    entry["paths"].append(() if hoist_shared else scope)
                     if len(built_in) < len(entry["path"]):
                         entry["text"], entry["path"] = resolved, built_in
                     self._security_check_double_lowering(expr_node, sec_id, expr_node.name)
@@ -10304,6 +11132,21 @@ class SecurityEmitter:
                     return self._build_security_expr(
                         sec_id, expr_node.index, ta_range, ta_results, resolving,
                         security_mutable_names, helper_binding_stack, emitted_lines)
+
+                if (expr_node.object.name in security_mutable_names
+                        and requested_string_global(self.ctx, expr_node.object)):
+                    # The declaration owns the current slot. Every helper
+                    # reads this same requested Series, including [0] and
+                    # the string na returned for a missing slot.
+                    offset = self._resolve_security_index_literal(
+                        expr_node.index, helper_binding_stack)
+                    state = self._security_state_name(sec_id, expr_node.object.name)
+                    if offset is not None and offset >= 0:
+                        return f"{state}[{offset}]"
+                    idx = self._checked_history_offset_cpp(
+                        build_index(), expr_node.index, constant=False)
+                    return (f"([&]() -> std::string {{ int _pf_offset = {pine_index_int_cast(idx)}; "
+                            f"return is_na(_pf_offset) ? na<std::string>() : {state}[_pf_offset]; }}())")
 
                 sample = self._security_sampled_argument(
                     expr_node.object.name, helper_binding_stack)
@@ -10390,7 +11233,8 @@ class SecurityEmitter:
                     offset_overrides = {}
                     if (isinstance(bound, Subscript)
                             and isinstance(bound.object, Identifier)
-                            and self._security_bar_history_field(bound.object) is not None
+                            and (self._security_bar_history_field(bound.object) is not None
+                                 or self._security_bound_global_history(bound.object))
                             and self._resolve_security_index_literal(
                                 bound.index, bound_stack) is None):
                         # Each authored offset must be valid before adding
@@ -10439,15 +11283,36 @@ class SecurityEmitter:
                     finally:
                         self._security_history_offset_overrides = saved_offsets
                 field = self._security_bar_history_field(expr_node.object)
-                if field is not None:
+                sampled_global = getattr(self, "_security_expr_hist_by_node", {}).get(
+                    (sec_id, id(expr_node.object)))
+                if field is not None or (sampled_global and sampled_global.get("bound_global")):
+                    if field is not None:
+                        hist = self._security_ohlc_hist_series_cpp(sec_id, field)
+                        cpp_t = self._security_bar_hist_type(field)
+                    else:
+                        hist, cpp_t = sampled_global["name"], sampled_global["type"]
                     idx_lit = self._resolve_security_index_literal(
                         expr_node.index,
                         helper_binding_stack,
                     )
+                    # [1] is the last completed requested bar because the
+                    # evaluator commits the current value after the payload.
+                    if idx_lit is not None and idx_lit >= 1:
+                        return f"{hist}[{idx_lit - 1}]"
+                    if idx_lit is not None and idx_lit < 0:
+                        self._codegen_error(
+                            expr_node,
+                            "request.security() bar-field history index must be non-negative",
+                        )
+                    current = (
+                        self._security_bar_field_expr(field, sec_id) if field is not None
+                        else self._security_history_sample(
+                            sec_id, sampled_global, ta_results,
+                            security_mutable_names, emitted_lines,
+                        )
+                    )
                     return self._security_completed_history_read(
-                        expr_node, self._security_bar_field_expr(field, sec_id),
-                        self._security_ohlc_hist_series_cpp(sec_id, field),
-                        self._security_bar_hist_type(field), idx_lit, build_index)
+                        expr_node, current, hist, cpp_t, idx_lit, build_index)
 
                 # Indirect TA binding: ``v = ta.ema(close, 55)`` then
                 # ``request.security(..., v[1], ...)``. _get_ta_site below only
@@ -10483,7 +11348,10 @@ class SecurityEmitter:
                     resolving.add(expr_node.object.name)
                     resolved = self._build_security_expr(
                         sec_id,
-                        Subscript(object=global_expr_map[expr_node.object.name], index=expr_node.index),
+                        Subscript(
+                            object=global_expr_map[expr_node.object.name],
+                            index=expr_node.index,
+                        ),
                         ta_range,
                         ta_results,
                         resolving,
@@ -10830,11 +11698,16 @@ class SecurityEmitter:
                 sec_id, expr_node.condition, ta_range, ta_results, resolving, security_mutable_names, helper_binding_stack, emitted_lines
             )
             tv = self._build_security_expr(
-                sec_id, expr_node.true_val, ta_range, ta_results, resolving, security_mutable_names, helper_binding_stack, emitted_lines
+                sec_id, expr_node.true_val, ta_range, ta_results, resolving, security_mutable_names,
+                helper_binding_stack, emitted_lines, expected_type=expected_type,
             )
             fv = self._build_security_expr(
-                sec_id, expr_node.false_val, ta_range, ta_results, resolving, security_mutable_names, helper_binding_stack, emitted_lines
+                sec_id, expr_node.false_val, ta_range, ta_results, resolving, security_mutable_names,
+                helper_binding_stack, emitted_lines, expected_type=expected_type,
             )
+            if expected_type == "std::string":
+                cond = self._coerce_bool_expr(cond, expr_node.condition)
+                return f"(({cond}) ? ({tv}) : ({fv}))"
             if (self._security_emits_double(expr_node.true_val, helper_binding_stack)
                     or self._security_emits_double(expr_node.false_val, helper_binding_stack)):
                 tv = self._security_float_cpp(tv, expr_node.true_val, helper_binding_stack)
@@ -11236,8 +12109,8 @@ class SecurityEmitter:
             expr_node, sec_id, helper_binding_stack,
         )
         chart: set[int] = set()
+        self._security_warn_global_history(expr_node, helper_binding_stack, sec_id)
         if self._security_requested_calls:
-            self._security_warn_global_history(expr_node, helper_binding_stack, sec_id)
             chart_read = (
                 "history it does not keep on the requested clock"
                 if tuple_history is not None else self._security_root_chart_read(
@@ -11582,18 +12455,19 @@ class SecurityEmitter:
                     # A nested selection can still write a declaration owned
                     # by the enclosing requested selection.
                     return
-                info = self._global_mutable_infos.get(target.name)
                 bound = self._security_lookup_helper_binding_context(target.name, binding_stack)
-                if (bound is None and target.name in mutable_names
-                        and info is not None and info.is_var):
-                    return
                 # A helper's persistent local is already bound to its
                 # request-owned series; ordinary prefix locals are not.
-                if bound is not None and isinstance(bound[0], str):
-                    series = self._security_series_binding_target(bound[0])
-                    if series in self._security_persistent_helper_series:
+                if bound is None:
+                    code = _selection_global_write_refusal(
+                        target.name, mutable_names, self._global_mutable_infos)
+                    if code is None:
                         return
-                code = "PF-E3103"
+                else:
+                    if isinstance(bound[0], str) and self._security_series_binding_target(
+                            bound[0]) in self._security_persistent_helper_series:
+                        return
+                    code = "PF-E3103"
             message, hint = render_diagnostic(code, {})
             self._codegen_error(at, message, hint=hint)
 
@@ -11973,6 +12847,25 @@ class SecurityEmitter:
             stack.extend(v for k, v in vars(n).items() if k != "annotations")
         return False
 
+    def _security_bound_subscript_type(self, node, bindings) -> str | None:
+        """Physical type of a helper's ``v[k]`` bound to a sampled global."""
+        if not (isinstance(node, Subscript) and isinstance(node.object, Identifier)
+                and getattr(self, "_security_bound_history_globals", None)
+                and not self._security_identifier_is_global_binding(node.object)):
+            return None
+        binding = self._security_lookup_helper_binding_context(node.object.name, bindings)
+        if binding is None:
+            return None
+        receiver = binding[0]
+        if isinstance(receiver, Subscript):
+            receiver = receiver.object
+        if (isinstance(receiver, Identifier)
+                and self._security_identifier_is_global_binding(receiver)):
+            globals_ = self._security_bound_history_globals.get(self._security_arg_history_sec, {})
+            if receiver.name in globals_:
+                return self._security_bound_history_type(receiver)
+        return None
+
     def _security_emits_double(
         self,
         node,
@@ -11987,6 +12880,9 @@ class SecurityEmitter:
         ``float g = 1`` global is re-emitted as ``1``)."""
         if node is None or depth > 64:
             return False
+        bound_type = self._security_bound_subscript_type(node, helper_binding_stack)
+        if bound_type is not None:
+            return bound_type == "double"
         if isinstance(node, Identifier):
             sample = self._security_sampled_argument(
                 node.name, helper_binding_stack, type_query=True)
@@ -12092,6 +12988,12 @@ class SecurityEmitter:
         history (re-evaluating ``g`` on the requested bar would pair it with
         the chart's ``g[1]``), and ``timeframe.*`` (beside the chart's
         ``timeframe.in_seconds()``)."""
+        receiver = node.object if isinstance(node, Subscript) else node
+        if requested_string_global(self.ctx, receiver):
+            if receiver.name in (self._security_calls[sec_id].get("mutable_globals") or ()):
+                return True
+            if isinstance(node, Identifier) and node.name in self.ctx.global_expr_map:
+                return True
         # A helper's parameter is bound in both evaluator modes. The legacy
         # fallback may keep a surrounding builtin's rendering, but it cannot
         # resolve that parameter in the chart function's lexical scope.
@@ -12303,12 +13205,9 @@ class SecurityEmitter:
         helper_binding_stack: tuple[dict[str, ASTNode], ...],
         sec_id: int,
     ) -> None:
-        """Warn where an argument of a builtin call in a payload reads a
-        global's history (``nz(s[1])``): the visitor renders it from the
-        chart's series, while TradingView evaluates it on the requested bar,
-        and the builder keeps no requested history of a global's expression.
-        The global's value is the builder's (``_security_fallback_owns_global``)."""
+        """Warn at a history subscript the visitor reads from the chart."""
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
+        replay = self._security_calls[sec_id].get("mutable_globals") or ()
         warned = getattr(self, "_security_warned_global_history", None)
         if warned is None:
             warned = self._security_warned_global_history = set()
@@ -12316,8 +13215,13 @@ class SecurityEmitter:
             if (n is not root
                     and isinstance(n, Subscript) and isinstance(n.object, Identifier)
                     and self._security_identifier_is_global_binding(n.object)
-                    and n.object.name in global_expr_map
-                    and n.object.name not in self._global_mutable_infos
+                    and ((self._security_requested_calls and n.object.name in global_expr_map
+                          and n.object.name not in self._global_mutable_infos)
+                         or (n.object.name not in replay
+                             and (info := self._global_mutable_infos.get(n.object.name))
+                             and info.pine_type == PineType.STRING
+                             and self.ctx.identifier_binding_nodes.get(id(n.object))
+                             is info.decl_node))
                     and not self._security_fallback_owns(n, helper_binding_stack, sec_id)
                     and id(n) not in warned):
                 warned.add(id(n))
@@ -12356,14 +13260,16 @@ class SecurityEmitter:
         return (isinstance(node, Identifier) and node.name == "bar_index"
                 and "bar_index" not in getattr(self, "_safe_name_bound", ()))
 
-    def _security_reads_bar_index(self, expr_node, mutable_names=()) -> bool:
+    def _security_reads_bar_index(
+        self, expr_node, mutable_names=(), pre_call_names=(),
+    ) -> bool:
         """Whether a payload reads ``bar_index``: in itself, the globals it
         reads, replayed state or the user functions it calls. Follow only
         this request's mutable inventory, so retaining a copy does not
         discover updates outside its original source boundary."""
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
-        mutable_infos = getattr(self, "_global_mutable_infos", None) or {}
         mutable_names = set(mutable_names or ())
+        pre_call_names = set(pre_call_names or ())
         func_names = getattr(self, "_func_names", None) or ()
         func_infos = getattr(self, "_func_info_map", None) or {}
         budget = getattr(self, "_budget", None)
@@ -12385,8 +13291,9 @@ class SecurityEmitter:
                 if key not in seen:
                     seen.add(key)
                     if node.name in mutable_names:
-                        info = mutable_infos.get(node.name)
-                        pending.extend(getattr(info, "source_stmts", None) or ())
+                        pending.extend(
+                            self._security_mutable_source_stmts(node.name, pre_call_names)
+                        )
                     elif node.name in global_expr_map:
                         pending.append(global_expr_map[node.name])
             if (isinstance(node, FuncCall) and isinstance(node.callee, Identifier)

@@ -85,6 +85,7 @@ and ``..analyzer``.
 
 from __future__ import annotations
 
+import math
 import re
 
 from ..signatures import STRATEGY_SIZING_CONSTANTS
@@ -1800,6 +1801,18 @@ private:
         if sp.get("calc_on_order_fills") is True:
             ctor_body.append("        cfg.calc_on_order_fills = true;")
 
+        bfla = sp.get("backtest_fill_limits_assumption")
+        if (
+            (type(bfla) is int and bfla > 0)
+            or (
+                type(bfla) is float
+                and math.isfinite(bfla)
+                and bfla > 0
+                and bfla == int(bfla)
+            )
+        ):
+            ctor_body.append(f"        cfg.backtest_fill_limits_assumption = {int(bfla)};")
+
         # An omitted initial_capital / default_qty_type / default_qty_value is
         # TradingView's Pine v6 default, not the host's (see
         # PINE_V6_STRATEGY_DEFAULTS); a declared argument is emitted as before.
@@ -2246,7 +2259,8 @@ private:
         #     own member is skipped.
         from .tables import BAR_BUILTINS
         for _bname in sorted(self.ctx.series_vars):
-            if _bname in self._var_names or _bname in self._trace_shadowed_series:
+            if (_bname in self._var_names or _bname in self._trace_shadowed_series
+                    or _bname in self.ctx.requested_string_history_globals):
                 continue
             # A history-bearing top-level tuple binding pushes its own value
             # at the declaration; a builtin push would add a second bar slot.

@@ -185,15 +185,59 @@ CPP_CHANGED_BY_HEADER_COUNTER_LOWERING = frozenset({
     "block_scope/open_counter_header_step",
 })
 
+# Main's C++ for this accepted script reads the bar's close where the script
+# reads its block's own ``float close = 1.0``: inside the block
+# ``signalValue := close + outerValue`` was lowered to ``current_bar_.close +
+# outerValue`` (issue #423; a name of ``BAR_FIELDS`` was lowered to the bar's
+# field before any declaration outside a function was consulted). The block's
+# variable is now read there, so the C++ differs from main's on purpose. Its
+# native compile is checked below, and the value the script computes in
+# tests/test_issue_423_shadowed_builtin_value.py
+# (test_scope_fixture_reads_its_block_local_close).
+CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING = frozenset({
+    "block_scope/accept_outer_restore",
+})
+# The C++ this code generator emits for those scripts, pinned by hash as
+# main's is for the others: ``{"schema": "pineforge-scope-cpp-changed/v1",
+# "probes": {<probe>: {"source_sha256": ..., "cpp_sha256": ...}}}``.
+CHANGED_CPP_PINS = FIXTURES / "changed_cpp.json"
+
 
 @pytest.mark.parametrize(
-    "probe", [probe for probe in ACCEPTED if probe not in CPP_CHANGED_BY_HEADER_COUNTER_LOWERING])
+    "probe", [probe for probe in ACCEPTED
+              if probe not in CPP_CHANGED_BY_HEADER_COUNTER_LOWERING
+              and probe not in CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING])
 def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
     source = (FIXTURES / (probe + ".pine")).read_text()
     expected = accepted_cpp_baseline[probe]
     assert hashlib.sha256(source.encode()).hexdigest() == expected["source_sha256"]
     cpp = transpile(source, filename=probe + ".pine")
     assert hashlib.sha256(without_loop_watchdog(cpp).encode()).hexdigest() == expected["cpp_sha256"], probe
+
+
+@pytest.mark.parametrize("probe", sorted(CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING))
+def test_acceptance_changed_on_purpose_keeps_its_own_pinned_cpp(probe, accepted_cpp_baseline):
+    # A script whose C++ differs from main's on purpose is still pinned byte
+    # for byte, to this code generator's own C++ for it, so a later change of
+    # that C++ is seen as one of the other scripts' is.
+    source = (FIXTURES / (probe + ".pine")).read_text()
+    main = accepted_cpp_baseline[probe]
+    assert hashlib.sha256(source.encode()).hexdigest() == main["source_sha256"]
+    actual = hashlib.sha256(
+        without_loop_watchdog(transpile(source, filename=probe + ".pine")).encode()
+    ).hexdigest()
+    # Were the C++ main's again, the script would belong in the pin above.
+    assert actual != main["cpp_sha256"], probe
+    pins = (json.loads(CHANGED_CPP_PINS.read_text())["probes"]
+            if CHANGED_CPP_PINS.is_file() else {})
+    pinned = pins.get(probe)
+    if pinned is None:
+        pytest.fail(
+            f"NOT COMPARED: {CHANGED_CPP_PINS.name} pins no C++ for {probe}. "
+            f"This checkout emits sha256 {actual}; main's is {main['cpp_sha256']}."
+        )
+    assert pinned["source_sha256"] == main["source_sha256"], probe
+    assert actual == pinned["cpp_sha256"], probe
 
 
 @pytest.mark.parametrize("probe", ACCEPTED)
