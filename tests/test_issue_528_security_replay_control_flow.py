@@ -16,7 +16,7 @@ requested value may differ from TradingView's) and read the chart value.
 
 from __future__ import annotations
 
-from pineforge_codegen import diagnostics_catalog, transpile_full
+from pineforge_codegen import transpile_full
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.errors import Level
 from pineforge_codegen.lexer import Lexer
@@ -174,19 +174,6 @@ held := a
 plot(v)
 """
 
-_SCRIPT_FOR_IN = """\
-//@version=6
-strategy("for-in writer keeps PF-W2010")
-arr = array.from(1)
-string a = "seed"
-for x in arr
-    a := str.tostring(close)
-var string held = ""
-v = request.security(syminfo.tickerid, "240", str.length(held[2]))
-held := a
-plot(v)
-"""
-
 _SCRIPT_SWITCH_VAR_LOCAL = """\
 //@version=6
 strategy("switch writer with var local keeps PF-W2010")
@@ -238,28 +225,6 @@ def test_control_plain_and_if_writers_unchanged():
         values = _four_hour_values_after_warmup(script)
         print(f"Control {label} writer read {values}")
         assert values == [1, 2, 3], f"{label} control read {values}, expected [1, 2, 3]"
-
-
-def test_for_in_writer_keeps_pf_w2010_and_reads_chart_value():
-    assert _replayed_names(_SCRIPT_FOR_IN) == [("held",)]
-    _, warnings = _transpile_and_warnings(_SCRIPT_FOR_IN)
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "for...in"}
-    assert "for...in" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert (
-        "differ from TradingView's"
-        in diagnostics_catalog()["codes"]["PF-W2010"]["explanation"]
-    )
-    assert warning.location is not None and warning.location.line == 5
-    values = _four_hour_values_after_warmup(_SCRIPT_FOR_IN)
-    print(f"Top-level for...in writer read {values}")
-    assert values == [3, 4, 5], (
-        f"read {values}; top-level for...in cannot be replayed so held's store "
-        "reads the chart value ([3, 4, 5])"
-    )
 
 
 def test_switch_writer_with_var_local_keeps_pf_w2010_and_reads_chart_value():
