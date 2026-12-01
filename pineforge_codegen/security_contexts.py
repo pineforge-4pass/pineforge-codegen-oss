@@ -2170,11 +2170,113 @@ def plan_security_rebind_stmt(
                         return True
         return False
 
+    pure_loop_value_namespaces = frozenset(
+        {"math", "str", "color", "timeframe", "syminfo"}
+    )
+    pure_loop_value_builtins = frozenset(
+        {"int", "float", "bool", "string", "nz", "na", "fixnan"}
+    )
+
+    def expr_has_call(expr, *, pure_ok: bool = False) -> bool:
+        if expr is None:
+            return False
+        for child, _depth in iter_ast_nodes(expr):
+            if isinstance(child, FuncCall):
+                if not pure_ok:
+                    return True
+                callee = child.callee
+                if isinstance(callee, Identifier) and callee.name in pure_loop_value_builtins:
+                    continue
+                if (isinstance(callee, MemberAccess)
+                        and isinstance(callee.object, Identifier)
+                        and callee.object.name in pure_loop_value_namespaces):
+                    continue
+                return True
+        return False
+
+    def has_unemitted_loop_side_effect(
+        stmts, env: dict[str, ASTNode], emitted_ids: set[int],
+    ) -> bool:
+        for child in stmts or ():
+            if isinstance(child, VarDecl):
+                # A plan for one writer can omit a pure local initializer
+                # that a different writer in the same loop needs.
+                if id(child) not in emitted_ids and expr_has_call(child.value, pure_ok=True):
+                    return True
+                env[child.name] = child
+                continue
+            if isinstance(child, TupleAssign):
+                if id(child) not in emitted_ids and expr_has_call(child.value):
+                    return True
+                for name in child.names:
+                    if name != "_":
+                        env[name] = child
+                continue
+            if isinstance(child, Assignment):
+                if id(child) in emitted_ids:
+                    continue
+                if not isinstance(child.target, Identifier):
+                    return True
+                if is_global_ident(child.target, env):
+                    if expr_has_call(child.value, pure_ok=True):
+                        return True
+                elif expr_has_call(child.value):
+                    return True
+                continue
+            if isinstance(child, (BreakStmt, ContinueStmt)):
+                continue
+            if isinstance(child, IfStmt):
+                if id(child) not in emitted_ids and expr_has_call(child.condition):
+                    return True
+                if (has_unemitted_loop_side_effect(child.body, dict(env), emitted_ids)
+                        or has_unemitted_loop_side_effect(
+                            child.else_body, dict(env), emitted_ids,
+                        )):
+                    return True
+                continue
+            if isinstance(child, SwitchStmt):
+                if id(child) not in emitted_ids:
+                    if (expr_has_call(child.expr)
+                            or any(expr_has_call(c) for c, _ in child.cases)):
+                        return True
+                for _case_expr, case_body in child.cases:
+                    if has_unemitted_loop_side_effect(case_body, dict(env), emitted_ids):
+                        return True
+                if has_unemitted_loop_side_effect(
+                    child.default_body, dict(env), emitted_ids,
+                ):
+                    return True
+                continue
+            if isinstance(child, ForStmt):
+                inner = dict(env)
+                if child.var:
+                    inner[child.var] = child
+                if id(child) not in emitted_ids:
+                    if (expr_has_call(child.start)
+                            or expr_has_call(child.end)
+                            or expr_has_call(child.step)):
+                        return True
+                if has_unemitted_loop_side_effect(child.body, inner, emitted_ids):
+                    return True
+                continue
+            if isinstance(child, WhileStmt):
+                if id(child) not in emitted_ids and expr_has_call(child.condition):
+                    return True
+                if has_unemitted_loop_side_effect(child.body, dict(env), emitted_ids):
+                    return True
+                continue
+            if isinstance(child, ForInStmt):
+                return True
+            if id(child) not in emitted_ids:
+                return True
+        return False
+
     needed_locals: set[int] = set()
     while True:
         active_ids: set[int] = set()
         eval_exprs: list[ASTNode] = []
         local_ident_ids: set[int] = set()
+        active_loops: list[tuple[ASTNode, dict[str, ASTNode]]] = []
         new_needed_locals: set[int] = set(needed_locals)
         can_replay = True
         blocker: ASTNode | None = None
@@ -2355,6 +2457,7 @@ def plan_security_rebind_stmt(
                 body_env = dict(env)
                 if stmt.var:
                     body_env[stmt.var] = stmt
+                loop_entry_env = dict(body_env)
                 loop_jump_ids: set[int] = set()
                 loop_jump_exprs: list[tuple[ASTNode, dict[str, ASTNode]]] = []
                 body_w, _body_j = visit_block(
@@ -2363,6 +2466,7 @@ def plan_security_rebind_stmt(
                 if body_w:
                     active_ids.add(id(stmt))
                     active_ids.update(loop_jump_ids)
+                    active_loops.append((stmt, loop_entry_env))
                     visit_expr_active(stmt.start, env, in_loop, stmt)
                     visit_expr_active(stmt.end, body_env, True, stmt)
                     visit_expr_active(stmt.step, body_env, in_loop, stmt)
@@ -2389,6 +2493,7 @@ def plan_security_rebind_stmt(
                 if body_w:
                     active_ids.add(id(stmt))
                     active_ids.update(loop_jump_ids)
+                    active_loops.append((stmt, dict(env)))
                     visit_expr_active(stmt.condition, env, True, stmt)
                     for jexpr, jenv in loop_jump_exprs:
                         visit_expr_active(jexpr, jenv, True, stmt)
@@ -2408,6 +2513,14 @@ def plan_security_rebind_stmt(
 
         visit_stmt(root, {}, False, None, None, None)
         if new_needed_locals == needed_locals:
+            if can_replay:
+                for loop_stmt, loop_env in active_loops:
+                    if has_unemitted_loop_side_effect(
+                        loop_stmt.body, dict(loop_env), active_ids,
+                    ):
+                        record_unreplayable(loop_stmt)
+                        active_ids.discard(id(loop_stmt))
+                        break
             return SecurityRebindPlan(
                 active_stmt_ids=frozenset(active_ids),
                 evaluated_exprs=tuple(eval_exprs),
