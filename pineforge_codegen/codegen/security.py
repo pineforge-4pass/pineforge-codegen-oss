@@ -314,6 +314,7 @@ class _SecurityArgumentSample:
     # requested bar. Its ring still ends at the previous requested bar while
     # the body runs; its current argument is separate.
     completed_type: str | None = None
+    counted_loop: bool = False
 
 
 class SecurityEmitter:
@@ -4241,20 +4242,24 @@ class SecurityEmitter:
 
         A later lazy read of a local or global does not make its initializer
         lazy. A nested request starts a new clock, independent of its caller.
+        Record counted loop body calls separately for argument sampling.
         """
-        lazy_calls = set()
-        pending = [(self.ctx.ast, False)]
-        pending.extend((item["expr_node"], False) for item in self._security_calls)
+        lazy_calls, counted_calls = set(), set()
+        # None is outside a plain helper or below a different kind of loop.
+        work = [(self.ctx.ast, False, None)]
+        work.extend((item["expr_node"], False, None) for item in self._security_calls)
         seen = set()
-        while pending:
-            node, lazy = pending.pop()
-            if node is None or (id(node), lazy) in seen:
+        while work:
+            node, lazy, counted_body = work.pop()
+            if node is None or (id(node), lazy, counted_body) in seen:
                 continue
-            seen.add((id(node), lazy))
+            seen.add((id(node), lazy, counted_body))
             if self._budget is not None:
                 self._budget.check(node.loc, Phase.CODEGEN)
             if lazy and isinstance(node, FuncCall):
                 lazy_calls.add(id(node))
+                if counted_body:
+                    counted_calls.add(id(node))
             eager = None
             if isinstance(node, (IfStmt, Ternary, WhileStmt)):
                 eager = (node.condition,)
@@ -4269,8 +4274,16 @@ class SecurityEmitter:
             elif isinstance(node, VarDecl) and (node.is_var or node.is_varip):
                 eager = ()
             for child in self._security_dependency_children(node):
-                pending.append((child, lazy or (
-                    eager is not None and all(child is not value for value in eager))))
+                child_is_lazy = eager is not None and all(child is not value for value in eager)
+                child_counted = counted_body
+                if isinstance(node, (MethodDef, WhileStmt, ForInStmt)):
+                    child_counted = None
+                elif isinstance(node, FuncDef):
+                    child_counted = False
+                elif isinstance(node, ForStmt) and counted_body is not None:
+                    child_counted = bool(node.var) and child_is_lazy
+                work.append((child, lazy or child_is_lazy, child_counted))
+        self._security_counted_loop_call_ids = counted_calls
         return lazy_calls
 
     def _security_sparse_request(self, sec_id) -> bool:
@@ -4303,18 +4316,33 @@ class SecurityEmitter:
         path = self._security_argument_call_path((*owner.caller_stack, owner))
         if self._security_lazy_call_ids.isdisjoint(path):
             return False
-        source = bound.object if isinstance(bound, Subscript) else bound
-        if not isinstance(source, Identifier):
-            return False
-        if (not self._security_identifier_is_global_binding(source)
-                and self._security_lookup_helper_binding_context(
-                    source.name, owner.caller_stack) is not None):
-            # The caller's own parameter or local, whatever it is spelled:
-            # its value and type are that binding's, never a bar field's.
-            return False
-        field = self._security_bar_history_field(source)
-        if field is None:
-            return False
+        counted_loop = (
+            not owner.method
+            and id(owner.call) in getattr(self, "_security_counted_loop_call_ids", ())
+            and self._security_body_is_expression(
+                self._func_info_map[owner.call.callee.name].node)
+        )
+        if counted_loop:
+            # This invocation can supply an expression of the counter.
+            # Sample the caller's value, with its numeric type.
+            cpp_type = self._security_argument_value_type(bound, owner.caller_stack)
+            if cpp_type not in ("double", "int", "int64_t"):
+                return False
+            if cpp_type == "int":
+                cpp_type = "int64_t"
+        else:
+            source = bound.object if isinstance(bound, Subscript) else bound
+            if not isinstance(source, Identifier):
+                return False
+            if (not self._security_identifier_is_global_binding(source)
+                    and self._security_lookup_helper_binding_context(
+                        source.name, owner.caller_stack) is not None):
+                # A caller binding keeps its own value and type.
+                return False
+            field = self._security_bar_history_field(source)
+            if field is None:
+                return False
+            cpp_type = self._security_bar_hist_type(field)
         offset = (None if self._security_index_reads_helper_local(read.index, bindings)
                   else self._resolve_security_index_literal(read.index, bindings))
         if offset is not None and offset <= 0:
@@ -4326,7 +4354,7 @@ class SecurityEmitter:
         if key not in cells:
             cells[key] = _SecurityArgumentSample(
                 f"_pf_arg_{len(cells)}", f"_sec{sec_id}_call_hist_{len(cells)}",
-                self._security_bar_hist_type(field))
+                cpp_type, counted_loop=counted_loop)
             self._security_register_call_clock(sec_id, path)
         return True
 
@@ -4417,6 +4445,9 @@ class SecurityEmitter:
                 if sample is None:
                     continue
                 value = render_argument(arg, frame.caller_stack, lines)
+                if sample.counted_loop:
+                    value = self._security_local_value(
+                        value, arg, sample.completed_type, frame.caller_stack)
                 # One slot per completed requested bar, pushed after every
                 # read of the bar: the last call's argument where a call ran,
                 # and the slot before it where none did (an empty ring reads
@@ -4604,7 +4635,16 @@ class SecurityEmitter:
                     bound, bound_stack = binding
                     self._security_check_price_named_local_history(n)
                     if not isinstance(bound, str):
-                        if self._security_register_sparse_argument(n, bound, bindings):
+                        registered = self._security_register_sparse_argument(n, bound, bindings)
+                        sample = self._security_sampled_argument(
+                            n.object.name, bindings, type_query=True)
+                        if sample is not None and sample.counted_loop:
+                            # The argument and offset belong to their own
+                            # scopes; the parameter lag reads the call's ring.
+                            walk(bound, bound_stack)
+                            walk(n.index, bindings)
+                            return
+                        if registered:
                             # An argument's own field offset stays on the
                             # requested-bar clock; the parameter offset reads
                             # the call's committed samples, one slot per
@@ -8232,8 +8272,10 @@ class SecurityEmitter:
         iteration. The evaluator computes a TA call once per requested bar
         at its place in the helper, pushes a local read with history once
         per requested bar and keeps a ``var`` local's state across requested
-        bars, so none of them can sit in a loop's header or body; a user
-        function call there would inline them too. So can none reach the loop
+        bars, so none of them can sit in a loop's header or body. A counted
+        loop can call an expression helper with its own argument history.
+        The helper's other dependencies must meet the same restrictions as
+        the loop. None of the prohibited state can reach it
         through a name the lowering expands where it is read: a helper
         parameter reads its argument (``h(ta.sma(close, 3), n)``, and a TA
         variable such as ``ta.accdist`` too), a global its declaration, whose
@@ -8245,6 +8287,7 @@ class SecurityEmitter:
         local_series = set(plan.get("local_series_names", ()))
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
         expanded: set[int] = set()
+        cells = self._security_sparse_cells(self._security_arg_history_sec)
 
         def refuse(node, what: str, via) -> None:
             # Through a name, the error points at the loop's read of it.
@@ -8308,8 +8351,20 @@ class SecurityEmitter:
                         refuse(n, "a TA call", via)
                     if namespace in ("request", "strategy"):
                         refuse(n, f"a {namespace}.* call", via)
-                    if self._security_user_call_key(n) is not None:
-                        refuse(n, "a user function call", via)
+                    key = self._security_user_call_key(n)
+                    if key is not None:
+                        path = (*self._security_argument_call_path(lexical), id(n))
+                        info = self._func_info_map[key]
+                        if (not isinstance(loop, ForStmt) or via is not None
+                                or info.node is None
+                                or not any(
+                                    (cell := cells.get((path, param))) is not None
+                                    and cell.counted_loop for param in info.node.params)):
+                            refuse(n, "a user function call", via)
+                        # The arguments are checked below in the caller's
+                        # scope. Here only follow dependencies of the body.
+                        stack.append((info.node.body[0].expr, (f"the helper '{key}'", n),
+                                      (), False))
                 stack.extend((v, via, lexical, in_global) for k, v in vars(n).items()
                              if k not in ("loc", "annotations"))
 
