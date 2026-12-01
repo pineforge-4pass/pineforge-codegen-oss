@@ -85,6 +85,7 @@ plot(outD0)
 #include <iostream>
 int main() {
     GeneratedStrategy strategy;
+    // 16 bars give 8 requested bars; TradingView's EMA(5) is na until 5 requested samples (engine #1192) and the offsets read up to 2 back.
     Bar bars[] = {
         Bar{1.0, 1.0, 1.0, 1.0, 1.0, 0},
         Bar{2.0, 2.0, 2.0, 2.0, 1.0, 60000},
@@ -94,8 +95,16 @@ int main() {
         Bar{32.0, 32.0, 32.0, 32.0, 1.0, 300000},
         Bar{64.0, 64.0, 64.0, 64.0, 1.0, 360000},
         Bar{128.0, 128.0, 128.0, 128.0, 1.0, 420000},
+        Bar{256.0, 256.0, 256.0, 256.0, 1.0, 480000},
+        Bar{512.0, 512.0, 512.0, 512.0, 1.0, 540000},
+        Bar{1024.0, 1024.0, 1024.0, 1024.0, 1.0, 600000},
+        Bar{2048.0, 2048.0, 2048.0, 2048.0, 1.0, 660000},
+        Bar{4096.0, 4096.0, 4096.0, 4096.0, 1.0, 720000},
+        Bar{8192.0, 8192.0, 8192.0, 8192.0, 1.0, 780000},
+        Bar{16384.0, 16384.0, 16384.0, 16384.0, 1.0, 840000},
+        Bar{32768.0, 32768.0, 32768.0, 32768.0, 1.0, 900000},
     };
-    strategy.run(bars, 8, "1", "1");
+    strategy.run(bars, 16, "1", "1");
     std::cout << std::setprecision(17)
               << strategy.outD0 << " " << strategy.outL0 << " "
               << strategy.outD1 << " " << strategy.outL1 << " "
