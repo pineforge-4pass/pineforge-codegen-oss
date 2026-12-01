@@ -4242,23 +4242,24 @@ class SecurityEmitter:
 
         A later lazy read of a local or global does not make its initializer
         lazy. A nested request starts a new clock, independent of its caller.
-        Record counted loop body calls separately for argument sampling.
+        For argument sampling, record calls in an if branch inside a counted loop.
         """
         lazy_calls, counted_calls = set(), set()
         # None is outside a plain helper or below a different kind of loop.
-        work = [(self.ctx.ast, False, None)]
-        work.extend((item["expr_node"], False, None) for item in self._security_calls)
+        work = [(self.ctx.ast, False, None, False)]
+        work.extend((item["expr_node"], False, None, False) for item in self._security_calls)
         seen = set()
         while work:
-            node, lazy, counted_body = work.pop()
-            if node is None or (id(node), lazy, counted_body) in seen:
+            node, lazy, counted_body, loop_branch = work.pop()
+            key = (id(node), lazy, counted_body, loop_branch)
+            if node is None or key in seen:
                 continue
-            seen.add((id(node), lazy, counted_body))
+            seen.add(key)
             if self._budget is not None:
                 self._budget.check(node.loc, Phase.CODEGEN)
             if lazy and isinstance(node, FuncCall):
                 lazy_calls.add(id(node))
-                if counted_body:
+                if counted_body and loop_branch:
                     counted_calls.add(id(node))
             eager = None
             if isinstance(node, (IfStmt, Ternary, WhileStmt)):
@@ -4276,13 +4277,19 @@ class SecurityEmitter:
             for child in self._security_dependency_children(node):
                 child_is_lazy = eager is not None and all(child is not value for value in eager)
                 child_counted = counted_body
+                child_branch = loop_branch
                 if isinstance(node, (MethodDef, WhileStmt, ForInStmt)):
                     child_counted = None
+                    child_branch = False
                 elif isinstance(node, FuncDef):
                     child_counted = False
+                    child_branch = False
                 elif isinstance(node, ForStmt) and counted_body is not None:
                     child_counted = bool(node.var) and child_is_lazy
-                work.append((child, lazy or child_is_lazy, child_counted))
+                    child_branch = False
+                elif isinstance(node, IfStmt) and counted_body and child_is_lazy:
+                    child_branch = True
+                work.append((child, lazy or child_is_lazy, child_counted, child_branch))
         self._security_counted_loop_call_ids = counted_calls
         return lazy_calls
 
