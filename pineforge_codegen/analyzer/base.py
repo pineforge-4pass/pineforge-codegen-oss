@@ -3173,6 +3173,24 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     missing.add(name)
             return names, histories, missing
 
+        warned_tuple_history: set[tuple[int, str, int]] = set()
+
+        def warn_tuple_history(call, names_checked, history_read: set[str]) -> None:
+            for name in sorted(names_checked):
+                if name in unread_tuples and name in history_read:
+                    decl = tuples[name]
+                    key = (call.sec_id, name, id(decl))
+                    if key in warned_tuple_history:
+                        continue
+                    warned_tuple_history.add(key)
+                    self._warn(
+                        f"request.security does not replay '{name}' because its tuple "
+                        "declaration cannot be replayed with history; the request reads "
+                        "the chart history instead, so the requested value may differ "
+                        "from TradingView's.",
+                        decl.loc,
+                    )
+
         # 1. Direct string-history reads in each request's own expression.
         for call in self._security_calls:
             if (call.dead or call.sec_id in self._excluded_string_replays
@@ -3219,6 +3237,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 call.mutable_globals = tuple(sorted(replay))
                 call.depends_on_mutable_globals = True
                 continue
+            warn_tuple_history(call, all_feeding, history_read)
             unreplayed = {
                 name for name in current.intersection(reads)
                 if feeding_missing[name]
@@ -3275,6 +3294,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             }
             history_read = request_history_reads(call, replay, series_unread)
             if missing or not replays_completely(checked, replay, history_read):
+                warn_tuple_history(call, joined, history_read)
                 warned: set[tuple[str, int]] = set()
                 for name in sorted(joined):
                     if (name in incomplete
