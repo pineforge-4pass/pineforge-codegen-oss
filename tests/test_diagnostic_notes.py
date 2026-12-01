@@ -53,6 +53,28 @@ CATALOG_ENTRY_ADDITIONS = {
         "args": {"kind": {"kind": "vocab", "values": ["if", "switch"]}},
         "user_message": "This {kind} must return a value for reassignment.",
     },
+    # Expectation corrected for #517: PF-E5102 covers requested selection stores.
+    "PF-E5102": {
+        "severity": "error",
+        "area": "codegen",
+        "message": (
+            "This {kind} returns no assignable value when request.security reads a variable "
+            "written in one of its arms (TradingView {tv_code})."
+        ),
+        "hint": "Move the store to a separate statement outside the assigned selection.",
+        "explanation": (
+            "TradingView treats an assigned if or switch as void when a request reads a string "
+            "stored in an arm and the script reads the assigned variable. It reports CE10098 "
+            "for a declaration and CE10173 for a reassignment."
+        ),
+        "args": {
+            "kind": {"kind": "vocab", "values": ["if", "switch"]},
+            "tv_code": {"kind": "vocab", "values": ["CE10098", "CE10173"]},
+        },
+        "user_message": (
+            "This {kind} writes a variable read by request.security, so its result cannot be assigned."
+        ),
+    },
     # Expectation corrected for #556: PF-W2013 declares the tuple history fallback.
     "PF-W2013": {
         "severity": "warning",
