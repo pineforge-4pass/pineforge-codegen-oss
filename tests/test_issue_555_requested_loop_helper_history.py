@@ -3,6 +3,7 @@
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
 
 
@@ -105,3 +106,26 @@ def test_loop_helper_argument_history(source):
     for (_, *cells), (timestamp, expected) in zip(rows, _EXPECTED):
         actual = tuple(None if cell == "na" else float(cell) for cell in cells)
         assert actual == (expected,) * 3, (timestamp, actual, expected)
+
+
+def test_unconditional_loop_call_keeps_the_refusal():
+    source = """//@version=6
+strategy("Loop helper argument history")
+f(x) => x[1]
+g(int k) =>
+    float r = na
+    float out = na
+    for i = 0 to 2
+        r := f(time / 900000.0 * 10.0 + i)
+        if i == k
+            out := r
+    out
+p0 = request.security(syminfo.tickerid, timeframe.period, g(0))
+plot(p0)
+"""
+    with pytest.raises(
+        CompileError,
+        match=r"request\.security helper-parameter history currently requires "
+        r"a direct OHLC/time bar-series binding",
+    ):
+        transpile(source)
