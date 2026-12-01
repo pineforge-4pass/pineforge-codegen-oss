@@ -289,8 +289,7 @@ def test_generated_name_bindings_preserve_complete_cpp(name, position, string):
 @pytest.fixture(scope="module")
 def reference():
     tree = reference_codegen(CPP_REFERENCE)
-    if tree is None:
-        pytest.skip("The C++ reference commit is unavailable")
+    assert tree is not None, f"NOT COMPARED: the C++ reference {CPP_REFERENCE} is unavailable"
     return tree
 
 

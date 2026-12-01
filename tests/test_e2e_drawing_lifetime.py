@@ -293,8 +293,7 @@ def outcomes(tmp_path_factory) -> dict[tuple[str, str], Outcome]:
 
 
 def _outcome(outcomes: dict, tape: str, build: str) -> Outcome:
-    if (tape, build) not in outcomes:
-        pytest.skip(f"codegen {BASE} is not in this checkout's history")
+    assert (tape, build) in outcomes, f"NOT COMPARED: codegen {BASE} is unavailable"
     outcome = outcomes[(tape, build)]
     if outcome.error is not None:
         pytest.fail(f"[{build} {tape}] {outcome.error}", pytrace=False)
@@ -339,8 +338,7 @@ def test_every_readout_is_tradingviews(outcomes, case):
 @pytest.mark.parametrize("case", [c for c in CASES if c.fails_before],
                          ids=[c.tape for c in CASES if c.fails_before])
 def test_the_pre_lane_build_missed_it(outcomes, case):
-    if (case.tape, "base") not in outcomes:
-        pytest.skip(f"codegen {BASE} is not in this checkout's history")
+    assert (case.tape, "base") in outcomes, f"NOT COMPARED: codegen {BASE} is unavailable"
     outcome = outcomes[(case.tape, "base")]
     assert outcome.error is not None or mismatches(case, outcome) != []
 

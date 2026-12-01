@@ -36,7 +36,7 @@ import pytest
 from tests import _compile as compile_env
 from tests._e2e import (
     REPO_ROOT, Build, assert_same_runs, chart_feed_head, execute_all, ok,
-    reference_codegen, skip_unless_e2e_env, transpile_json,
+    reference_codegen, reference_engine, skip_unless_e2e_env, transpile_json,
 )
 from tests._private_fixtures import private_fixture
 from tests.test_e2e_session_history import LEGACY, QUARTER, _replay, _utc_ms
@@ -423,15 +423,22 @@ def tape_replays(tmp_path_factory) -> dict:
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("host_member_names_tape")
     stamps = [ts for ts, _ in tape] + [next_chart_bar(tape, QUARTER, "America/New_York")]
-    jobs = {"now": (source, REPO_ROOT)}
-    legacy = reference_codegen(LEGACY)
-    if legacy is not None:
-        jobs["legacy"] = (source, legacy)
-        jobs["legacy-silent"] = (_tape_probe(LOUD_IN_TAPE), legacy)
+    jobs = {"now": (source, REPO_ROOT, None)}
     results: dict = {}
-    for key, (source, codegen) in jobs.items():
+    try:
+        legacy = reference_codegen(LEGACY)
+        if legacy is not None:
+            reference = reference_engine()
+            jobs.update({
+                "legacy": (source, legacy, reference),
+                "legacy-silent": (_tape_probe(LOUD_IN_TAPE), legacy, reference),
+            })
+    except Exception as exc:
+        results["legacy"] = RuntimeError(f"setup failed: {exc}")
+    for key, (source, codegen, reference) in jobs.items():
         try:
-            results[key] = _replay(engine, base / key, source, stamps, codegen)
+            results[key] = _replay(engine, base / key, source, stamps, codegen,
+                                   reference_host=reference)
         except Exception as exc:  # judged by the test that needs it
             results[key] = exc
     return results
@@ -455,17 +462,21 @@ def test_host_named_probe_reads_tradingviews_values(tape_replays) -> None:
 
 
 def test_pre_lane_build_read_the_variables(tape_replays) -> None:
-    """At 7a39cb3 the probe did not compile (``current_bar_`` and ``syminfo_``
+    """With the legacy codegen (``LEGACY``) the probe did not compile
+    (``current_bar_`` and ``syminfo_``
     hid the host's bar and symbol). Without those two names it compiled and
     read session.isfirstbar, session.islastbar and barstate.isfirst from the
     script's variables, off TradingView's values."""
-    if "legacy" not in tape_replays:
-        pytest.skip(f"the pre-lane codegen ({LEGACY[:12]}) is not in this checkout's history")
+    assert "legacy" in tape_replays, f"NOT COMPARED: the legacy codegen ({LEGACY}) is unavailable"
     legacy = tape_replays["legacy"]
+    if isinstance(legacy, Exception) and not (
+        isinstance(legacy, RuntimeError) and str(legacy).startswith("compile failed in ")
+    ):
+        pytest.fail(f"NOT COMPARED: legacy: {legacy}", pytrace=False)
     assert isinstance(legacy, Exception) and "compile failed" in str(legacy)
     silent = tape_replays["legacy-silent"]
     if isinstance(silent, Exception):
-        pytest.fail(str(silent), pytrace=False)
+        pytest.fail(f"NOT COMPARED: legacy-silent: {silent}", pytrace=False)
     tape = [values for _, values in read_host_tape()]
     for builtin, variable in (("fb", "fbv"), ("lb", "lbv")):
         assert _tape_traced(silent, builtin)[:len(tape)] == [v[variable] for v in tape], builtin

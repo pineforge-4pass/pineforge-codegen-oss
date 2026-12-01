@@ -87,8 +87,7 @@ def test_the_tapes_read_references():
 @pytest.mark.parametrize("name", TAPES)
 def test_the_pre_lane_build_did_not_compile_them(tmp_path, name):
     tree = reference_codegen(BASE)
-    if tree is None:
-        pytest.skip(f"codegen {BASE} is not in this checkout's history")
+    assert tree is not None, f"NOT COMPARED: codegen {BASE} is unavailable"
     pine = tmp_path / f"{name}.pine"
     pine.write_text(source(name, FIXTURES), encoding="utf-8")
     transpiled = transpile_json(pine, tree)

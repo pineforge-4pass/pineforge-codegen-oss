@@ -224,8 +224,7 @@ def test_a_script_that_declares_every_default_transpiles_to_the_legacy_cpp(case)
     # the probe on this checkout and on ``LEGACY``, with no build and no
     # replay, so it runs where either build's replay does not.
     legacy_tree = reference_codegen(LEGACY)
-    if legacy_tree is None:
-        pytest.skip(f"codegen {LEGACY} is not in this checkout's history")
+    assert legacy_tree is not None, f"NOT COMPARED: codegen {LEGACY} is unavailable"
     pine = FIXTURES / case.tape / "strategy.pine"
     lane = transpile_json(pine)
     legacy = transpile_json(pine, legacy_tree)

@@ -140,8 +140,7 @@ def test_lazy_call_history_reads_every_bar(outcomes):
 
 
 def test_the_pre_lane_build_read_the_previous_execution(outcomes):
-    if "legacy" not in outcomes:
-        pytest.skip(f"codegen {LEGACY} is not in this checkout's history")
+    assert "legacy" in outcomes, f"NOT COMPARED: codegen {LEGACY} is unavailable"
     legacy = ok(outcomes, "legacy").traces["default"]
     reference = ok(outcomes, "reference").traces["default"]
     expected = {(rec["name"], rec["timestamp"]): rec["value"] for rec in reference}

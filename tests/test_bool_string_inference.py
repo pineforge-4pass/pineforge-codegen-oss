@@ -467,9 +467,9 @@ def test_native_timeframe_bool_values_match_pine_reference(
     ("", "str.tostring(ta.sma(close, 5)[1])"),
 ))
 def test_numeric_tostring_keeps_complete_reference_cpp(tmp_path, body, expression):
-    # 493fde6 gives this inline history its checkpointed per-bar marker.
+    # Codegen main from #327 (08261a2) on emits this inline history's checkpointed per-bar marker.
     revision = (
-        "493fde62b2aa54a052f45c23ed0c8f24f91c96d7"
+        "08261a24a5f55cccbf7781e76702e45624467803"
         if (body, expression) == ("", "str.tostring(ta.sma(close, 5)[1])")
         else NUMERIC_REFERENCE
     )

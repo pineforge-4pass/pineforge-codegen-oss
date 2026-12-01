@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 from unittest.mock import patch
 
@@ -612,11 +611,9 @@ def test_fixed_fixnan_instances_retain_their_helper_namespace() -> None:
 
 @pytest.fixture(scope="module")
 def clone_reference():
-    reference = reference_codegen("4e51f6d00e3a015194d93b06e51ad90f2404cc14")
-    if reference is None:
-        unavailable = (pytest.fail if os.environ.get("PINEFORGE_REQUIRE_NATIVE") == "1"
-                       else pytest.skip)
-        unavailable("MISSING INPUT: the clone spelling reference commit is unavailable")
+    commit = "4e51f6d00e3a015194d93b06e51ad90f2404cc14"
+    reference = reference_codegen(commit)
+    assert reference is not None, f"NOT COMPARED: the clone spelling reference {commit} is unavailable"
     return reference
 
 

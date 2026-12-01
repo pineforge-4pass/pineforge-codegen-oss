@@ -113,8 +113,7 @@ def _series_type(cpp: str, name: str) -> str | None:
 
 def _main_transpiled(tmp_path: Path, source: str) -> dict:
     main = reference_codegen(MAIN)
-    if main is None:
-        pytest.skip(f"codegen {MAIN} is not in this checkout's history")
+    assert main is not None, f"NOT COMPARED: codegen {MAIN} is unavailable"
     pine = tmp_path / "strategy.pine"
     pine.write_text(source, encoding="utf-8")
     return transpile_json(pine, main)
@@ -287,8 +286,7 @@ def test_the_unmatched_arm_is_na_on_every_slot(runs):
 
 
 def test_main_kept_the_previous_bars_epoch(runs):
-    if "if_na_main" not in runs:
-        pytest.skip(f"codegen {MAIN} is not in this checkout's history")
+    assert "if_na_main" in runs, f"NOT COMPARED: codegen {MAIN} is unavailable"
     records = ok(runs, "if_na_main").traces["default"]
     twin = _values(records, "twn")
     assert _values(records, "tn") != twin

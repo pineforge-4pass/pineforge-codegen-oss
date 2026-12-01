@@ -358,9 +358,9 @@ UNCHANGED_SOURCES = {
 @pytest.mark.parametrize("shape", tuple(UNCHANGED_SOURCES))
 def test_other_scripts_keep_complete_reference_cpp(tmp_path, shape):
     source = HEADER + UNCHANGED_SOURCES[shape]
-    # 493fde6 adds checkpointed per-bar markers to the two inline TA histories.
+    # Codegen main from #327 (08261a2) on emits checkpointed per-bar markers for the two inline TA histories.
     revision = (
-        "493fde62b2aa54a052f45c23ed0c8f24f91c96d7"
+        "08261a24a5f55cccbf7781e76702e45624467803"
         if shape == "ta_constants" else CPP_REFERENCE
     )
     reference = reference_codegen(revision)
