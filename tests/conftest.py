@@ -31,6 +31,8 @@ SHARD_STASH = pytest.StashKey()
 # Where an xdist controller puts the value for its workers: the text I/N, or the
 # empty text when there is no value.
 WORKER_INPUT_KEY = "pf_test_shard"
+REFERENCE_ENGINE_COUNT = pytest.StashKey()
+REFERENCE_ENGINE_COUNT_KEY = "pf_reference_engine_count"
 
 
 def parse_shard(value):
@@ -78,6 +80,23 @@ def pytest_configure_node(node):
 
 
 def pytest_collection_modifyitems(config, items):
+    if (
+        "GITHUB_ACTIONS" in os.environ
+        and not os.environ.get("PINEFORGE_REFERENCE_ENGINE")
+    ):
+        kept, reference_items = [], []
+        for item in items:
+            marker = item.get_closest_marker("needs_reference_engine")
+            (reference_items if marker is not None else kept).append(item)
+        if reference_items:
+            config.hook.pytest_deselected(items=reference_items)
+            items[:] = kept
+        count = len(reference_items)
+        if hasattr(config, "workeroutput"):
+            config.workeroutput[REFERENCE_ENGINE_COUNT_KEY] = count
+        else:
+            config.stash[REFERENCE_ENGINE_COUNT] = count
+
     shard = config.stash[SHARD_STASH]
     if shard is None:
         return
@@ -88,3 +107,19 @@ def pytest_collection_modifyitems(config, items):
     if dropped:
         config.hook.pytest_deselected(items=dropped)
     items[:] = kept
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node):
+    count = getattr(node, "workeroutput", {}).get(REFERENCE_ENGINE_COUNT_KEY)
+    if count is not None:
+        # Each worker gets the full collection before splitting. Keep one count.
+        node.config.stash.setdefault(REFERENCE_ENGINE_COUNT, count)
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    count = config.stash.get(REFERENCE_ENGINE_COUNT, None)
+    if count is not None:
+        terminalreporter.write_line(
+            f"{count} tests need the reference engine; they run in the private gate"
+        )

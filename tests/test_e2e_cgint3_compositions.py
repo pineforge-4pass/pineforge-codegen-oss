@@ -295,6 +295,7 @@ def tail_runs(tmp_path_factory):
     return out
 
 
+@pytest.mark.needs_reference_engine
 def test_a_tail_assignment_returns_beside_a_flags_history(tail_runs):
     replay = tail_runs["tail"]
     assert re.search(r"^\s*double f_cs0\(int64_t t\) \{", replay.cpp, re.M)
@@ -307,6 +308,7 @@ def test_a_tail_assignment_returns_beside_a_flags_history(tail_runs):
     assert replay.trades.decode().count("\n") <= 1   # no entry: a == b == r
 
 
+@pytest.mark.needs_reference_engine
 def test_main_returned_the_default(tail_runs):
     assert "tail_main" in tail_runs, f"NOT COMPARED: codegen {MAIN} is unavailable"
     replay = tail_runs["tail_main"]

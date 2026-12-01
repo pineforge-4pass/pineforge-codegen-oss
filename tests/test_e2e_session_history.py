@@ -796,6 +796,7 @@ KEPT = {
 }
 
 
+@pytest.mark.needs_reference_engine
 @pytest.mark.parametrize("place", STILL_COMPILE)
 def test_reads_the_codegen_drops_refuse_nothing(place: str, tmp_path: Path) -> None:
     """A session read the codegen never emits (in a skipped call, a dropped

@@ -448,6 +448,7 @@ def _tape_traced(replay, name: str) -> list[float]:
     return [rec["value"] for rec in replay.traces if rec["name"] == name]
 
 
+@pytest.mark.needs_reference_engine
 def test_host_named_probe_reads_tradingviews_values(tape_replays) -> None:
     """Every built-in and every host-named variable of the probe equals
     TradingView's on all 260 bars."""
@@ -461,6 +462,7 @@ def test_host_named_probe_reads_tradingviews_values(tape_replays) -> None:
         assert got == want, (name, [i for i, (a, b) in enumerate(zip(got, want)) if a != b][:5])
 
 
+@pytest.mark.needs_reference_engine
 def test_pre_lane_build_read_the_variables(tape_replays) -> None:
     """With the legacy codegen (``LEGACY``) the probe did not compile
     (``current_bar_`` and ``syminfo_``

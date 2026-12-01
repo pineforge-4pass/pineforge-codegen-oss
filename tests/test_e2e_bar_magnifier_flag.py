@@ -161,16 +161,19 @@ def _tape(tape: str) -> list[tuple]:
     return rows
 
 
+@pytest.mark.needs_reference_engine
 @pytest.mark.parametrize("tape", TAPES)
 def test_the_library_says_what_the_script_declares(outcomes, tape):
     assert _outcome(outcomes, tape, "lane").declares is TAPES[tape]
 
 
+@pytest.mark.needs_reference_engine
 @pytest.mark.parametrize("tape", TAPES)
 def test_every_trade_is_tradingviews(outcomes, tape):
     assert _outcome(outcomes, tape, "lane").engine == _tape(tape)
 
 
+@pytest.mark.needs_reference_engine
 def test_the_pre_lane_build_ran_the_declaring_script_unmagnified(outcomes):
     outcome = _outcome(outcomes, "mi-fx-eth-15", "base")
     assert outcome.declares is False
@@ -180,6 +183,7 @@ def test_the_pre_lane_build_ran_the_declaring_script_unmagnified(outcomes):
     assert len(outcome.engine) == len(tape) and len(exits) == 7
 
 
+@pytest.mark.needs_reference_engine
 def test_a_script_that_does_not_declare_it_is_unchanged(outcomes):
     lane = _outcome(outcomes, "w9mag-fx-eth-15-off", "lane")
     base = _outcome(outcomes, "w9mag-fx-eth-15-off", "base")

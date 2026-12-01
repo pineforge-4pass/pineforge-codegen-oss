@@ -75,18 +75,16 @@ def _discover_strategies() -> list[Path]:
 
 _STRATEGIES = _discover_strategies()
 
-
-# Module-level skip if the basic compile env is missing — without it none
-# of these tests can run, and a per-test skip is just noise in the output.
-pytestmark = pytest.mark.skipif(
-    not have_compile_env() or _CORPUS_ROOT is None or not _STRATEGIES,
-    reason=(
-        "set PINEFORGE_ENGINE_INCLUDE plus a valid pineforge-engine "
-        "corpus checkout (PINEFORGE_ENGINE_CORPUS, or sibling "
-        "../pineforge-engine/corpus). 162-strategy corpus is a private "
-        "submodule of pineforge-engine; public clones do not include it."
-    ),
+_COMPILE_ENV_REASON = (
+    "set PINEFORGE_ENGINE_INCLUDE plus a valid pineforge-engine "
+    "corpus checkout (PINEFORGE_ENGINE_CORPUS, or sibling "
+    "../pineforge-engine/corpus). 162-strategy corpus is a private "
+    "submodule of pineforge-engine; public clones do not include it."
 )
+if not _STRATEGIES:
+    pytest.skip(_COMPILE_ENV_REASON, allow_module_level=True)
+
+pytestmark = pytest.mark.skipif(not have_compile_env(), reason=_COMPILE_ENV_REASON)
 
 
 def _strategy_id(p: Path) -> str:

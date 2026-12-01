@@ -160,6 +160,7 @@ def _tape(tape: str) -> list[tuple]:
     return rows
 
 
+@pytest.mark.needs_reference_engine
 @pytest.mark.parametrize("tape", TAPES)
 def test_every_trade_is_tradingviews(outcomes, tape):
     engine = _outcome(outcomes, tape, "lane").engine
@@ -169,6 +170,7 @@ def test_every_trade_is_tradingviews(outcomes, tape):
     assert mismatches == [], f"first mismatch (index, engine, TradingView): {mismatches[0]}"
 
 
+@pytest.mark.needs_reference_engine
 @pytest.mark.parametrize("tape", PER_CALL_SITE)
 def test_the_pre_lane_build_read_the_charts_history(outcomes, tape):
     engine = _outcome(outcomes, tape, "legacy").engine
@@ -181,6 +183,7 @@ def test_the_pre_lane_build_read_the_charts_history(outcomes, tape):
     assert engine[0][3] == expected_qty != tv[0][3], tape
 
 
+@pytest.mark.needs_reference_engine
 def test_chart_builtins_keep_the_pre_lane_lowering(outcomes):
     current = legacy_cpp(_outcome(outcomes, BUILTINS, BUILDS[0]).cpp)
     previous = legacy_cpp(_outcome(outcomes, BUILTINS, "legacy").cpp)
