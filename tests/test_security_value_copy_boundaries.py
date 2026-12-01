@@ -66,9 +66,12 @@ plot(htf)
 def test_copy_capture_adds_only_its_sources_to_requests_that_read_it():
     """#530: direct read through a helper with a writer in a loop after the call.
 
-    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars):
-    the requested read equals the requested close and never reflects the
-    post-call loop writer, so only level's pre-call declaration replays.
+    Not measured: this shape (a var accumulator, a helper read, a combined
+    request expression and a second request) was not read on TradingView. The
+    expected boundary is hand-derived from Pine semantics: level is a non-var
+    global, re-declared on each bar, so a write after the call cannot reach the
+    call point at offset 0, and only level's pre-call declaration replays.
+    Nearest measured shape: direct read, loop writer after the call.
     """
     source = LATE_LOOP_UPDATE.replace(
         "for i = 0 to 1",
@@ -89,9 +92,12 @@ def test_copy_capture_adds_only_its_sources_to_requests_that_read_it():
 def test_copy_capture_preserves_the_call_time_boundary_of_source_updates():
     """#530: copy read in the request whose source reads a global with a writer in a loop after the call.
 
-    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars):
-    the requested read equals the requested close and never reflects the
-    post-call loop writer, so only level's pre-call declaration replays.
+    Not measured: a var accumulator that adds a global written after the call
+    was not read on TradingView. The expected boundary is hand-derived from
+    Pine semantics: level is a non-var global, re-declared on each bar, so a
+    write after the call cannot reach the call point at offset 0, and only
+    level's pre-call declaration replays. Nearest measured shape: copy read,
+    loop writer after the call.
     """
     program = Parser(
         Lexer(LATE_SOURCE_INPUT_UPDATE).tokenize(), source=LATE_SOURCE_INPUT_UPDATE,
@@ -108,9 +114,13 @@ def test_copy_capture_preserves_the_call_time_boundary_of_source_updates():
 def test_copy_capture_does_not_add_a_source_first_reassigned_after_the_call(chain):
     """#530: copy read in the request, writer in a loop after the call.
 
-    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars):
-    the requested read equals the requested close on all 24 bars; a writer
-    after the call never reaches the requested read.
+    copy: TradingView (BINANCE:ETHUSDT.P, 60-minute chart, requests on 240,
+    2026-04-25, 24 sampled bars): the requested read equals the requested
+    close on all 24 bars; a writer after the call never reaches the requested
+    read. chain: not measured (a copy of a copy was not read on TradingView);
+    hand-derived from Pine semantics: acc is a non-var global, re-declared on
+    each bar, so a write after the call cannot reach the call point at offset
+    0. Nearest measured shape: the copy case.
     """
     source = LATE_COPIED_SOURCE_UPDATE
     if chain:
@@ -153,9 +163,13 @@ def test_requested_state_updates_discover_the_requested_bar_index():
 def test_requested_counter_discovery_keeps_later_chart_only_updates_outside():
     """#530: copy read in the request, writer in a loop after the call.
 
-    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars):
-    only acc's pre-call declaration (requested close) replays; post-call
-    bar_index updates inside the loop stay outside the request.
+    Not measured: the measured loop writer is acc += 1; this bar_index writer
+    was not read on TradingView. Hand-derived from Pine semantics: acc is a
+    non-var global, re-declared on each bar, so a write after the call cannot
+    reach the call point at offset 0; only acc's pre-call declaration
+    (requested close) replays, and post-call bar_index writes inside the
+    loop stay outside the request. Nearest measured shape: copy read, loop
+    writer after the call.
     """
     source = LATE_COPIED_SOURCE_UPDATE.replace("acc += 1", "acc += bar_index")
     cpp = transpile(source)
@@ -269,10 +283,13 @@ def test_later_loop_update_keeps_its_existing_chart_value_boundary(
 ):
     """#530: direct helper read or copy-source read with a writer in a loop after the call.
 
-    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars per
-    shape): both direct and copied reads return the requested close and never
-    reflect the post-call loop writer. The reference base (ecbbfe39) still read
-    the chart value.
+    Not measured: neither script (helper-reads-chart, source-update-reads-chart)
+    was read on TradingView. The expected values are hand-derived from Pine
+    semantics: level is a non-var global, re-declared on each bar, so a write
+    after the call cannot reach the call point at offset 0, and the requested
+    read takes the requested value rather than the chart value. Nearest
+    measured shapes: direct read and copy read, loop writer after the call.
+    The reference base (ecbbfe39) still read the chart value.
     """
     skip_if_no_engine_lib()
     base = reference_codegen("ecbbfe392f993e8ce6d4cf12067f44b1b95dcf51")
@@ -293,11 +310,10 @@ def test_later_loop_update_keeps_its_existing_chart_value_boundary(
     for index, ((timestamp, observed), (_, base_value)) in enumerate(
         zip(completed, base_completed)
     ):
-        # Issue #530 (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25,
-        # 24 sampled bars per shape): level is first reassigned in a loop after
-        # the request, so only its pre-call declaration (requested close)
-        # replays while the post-call loop stays outside; reference base still
-        # read chart level.
+        # Issue #530 (hand-derived from Pine semantics, not measured): level is
+        # first reassigned in a loop after the request, so only its pre-call
+        # declaration (requested close) replays while the post-call loop stays
+        # outside; reference base still read chart level.
         group = bars[index * 4:(index + 1) * 4]
         requested_close = group[-1][3]
         preceding_chart = bars[index * 4 + 2]
@@ -328,10 +344,15 @@ def assert_requested_values(rows, expected):
 def test_late_copied_source_loop_keeps_the_original_boundary(tmp_path, chain, opt):
     """#530: copy read or direct read in the request, writer in a loop after the call.
 
-    TradingView (BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24 sampled bars for
-    copy read with a loop writer after the call and 24 sampled bars for direct
-    read with a loop writer after the call): both return the requested close
-    and never the chart value. Reference base (ecbbfe39) read the chart value.
+    copy, and its direct read: TradingView (BINANCE:ETHUSDT.P, 60-minute chart,
+    requests on 240, 2026-04-25, 24 sampled bars for copy read with a loop
+    writer after the call and 24 sampled bars for direct read with a loop
+    writer after the call): both return the requested close and never the
+    chart value. chain: not measured (a copy of a copy was not read on
+    TradingView); hand-derived from Pine semantics: acc is a non-var global,
+    re-declared on each bar, so a write after the call cannot reach the call
+    point at offset 0. Nearest measured shape: the copy case. Reference base
+    (ecbbfe39) read the chart value.
     """
     skip_if_no_engine_lib()
     source = LATE_COPIED_SOURCE_UPDATE
@@ -350,10 +371,11 @@ def test_late_copied_source_loop_keeps_the_original_boundary(tmp_path, chain, op
         '"240", accAlias)', '"240", acc)',
     )
     _, direct = observe_requested(control, bars=bars, opt=opt)
-    # Issue #530 (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25,
-    # 24 sampled bars per shape): copy read and direct read with a loop writer
-    # after the call both return the requested close; a writer after the call
-    # never reaches the requested read. Reference base read the chart value.
+    # Issue #530 (TradingView, BINANCE:ETHUSDT.P, 60-minute chart, requests on
+    # 240, 2026-04-25, 24 sampled bars per shape): copy read and direct read
+    # with a loop writer after the call both return the requested close; a
+    # writer after the call never reaches the requested read (the chain case is
+    # hand-derived, not measured). Reference base read the chart value.
     chart_expected = [bars[start + 2][3] + 2.0 for start in range(0, len(bars), 4)]
     requested_expected = [bars[start + 3][3] for start in range(0, len(bars), 4)]
     assert_requested_values(observed, requested_expected)

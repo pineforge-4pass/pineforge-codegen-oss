@@ -507,9 +507,9 @@ def test_call_seen_store_replays_source_reassigned_before_the_call():
 
 
 # Issue #530: all five post-call and pre-call writer shapes. On TradingView
-# (BINANCE:ETHUSDT.P, 15 minutes), 24 of 24 sampled bars on 2026-04-25 for each
-# shape (120 of 120 total) satisfy h == r (the requested close); a writer after
-# the call never reaches the requested read.
+# (BINANCE:ETHUSDT.P, 60-minute chart, requests on 240), 24 of 24 sampled bars
+# on 2026-04-25 for each shape (120 of 120 total) satisfy h == r (the requested
+# close); a writer after the call never reaches the requested read.
 _POST_CALL_WRITER_HEADER = """\
 //@version=6
 strategy("{name}", overlay = false, pyramiding = 0,
@@ -607,8 +607,8 @@ def _assert_issue_530_shape_reads_requested_close(
 
 def test_issue_530_copy_read_loop_writer_after_call_reads_requested_close():
     # Issue #530: copy read in the request, loop writer after the call
-    # (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24/24 sampled
-    # bars read the requested close).
+    # (TradingView, BINANCE:ETHUSDT.P, 60-minute chart, requests on 240,
+    # 2026-04-25, 24/24 sampled bars read the requested close).
     _assert_issue_530_shape_reads_requested_close(
         "copy read, loop writer after the call",
         _SCRIPT_COPY_READ_LOOP_WRITER_AFTER,
@@ -618,8 +618,8 @@ def test_issue_530_copy_read_loop_writer_after_call_reads_requested_close():
 
 def test_issue_530_copy_read_plain_writer_after_call_reads_requested_close():
     # Issue #530: copy read in the request, plain writer after the call
-    # (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24/24 sampled
-    # bars read the requested close).
+    # (TradingView, BINANCE:ETHUSDT.P, 60-minute chart, requests on 240,
+    # 2026-04-25, 24/24 sampled bars read the requested close).
     _assert_issue_530_shape_reads_requested_close(
         "copy read, plain writer after the call",
         _SCRIPT_COPY_READ_PLAIN_WRITER_AFTER,
@@ -629,8 +629,8 @@ def test_issue_530_copy_read_plain_writer_after_call_reads_requested_close():
 
 def test_issue_530_direct_read_loop_writer_after_call_reads_requested_close():
     # Issue #530: direct read in the request, loop writer after the call
-    # (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24/24 sampled
-    # bars read the requested close).
+    # (TradingView, BINANCE:ETHUSDT.P, 60-minute chart, requests on 240,
+    # 2026-04-25, 24/24 sampled bars read the requested close).
     _assert_issue_530_shape_reads_requested_close(
         "direct read, loop writer after the call",
         _SCRIPT_DIRECT_READ_LOOP_WRITER_AFTER,
@@ -640,8 +640,8 @@ def test_issue_530_direct_read_loop_writer_after_call_reads_requested_close():
 
 def test_issue_530_direct_read_plain_writer_after_call_reads_requested_close():
     # Issue #530: direct read in the request, plain writer after the call
-    # (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24/24 sampled
-    # bars read the requested close).
+    # (TradingView, BINANCE:ETHUSDT.P, 60-minute chart, requests on 240,
+    # 2026-04-25, 24/24 sampled bars read the requested close).
     _assert_issue_530_shape_reads_requested_close(
         "direct read, plain writer after the call",
         _SCRIPT_DIRECT_READ_PLAIN_WRITER_AFTER,
@@ -650,9 +650,9 @@ def test_issue_530_direct_read_plain_writer_after_call_reads_requested_close():
 
 
 def test_issue_530_copy_read_writer_before_call_reads_requested_close():
-    # Issue #530 control: copy read in the request, writer before the call
-    # (TradingView, BINANCE:ETHUSDT.P, 15 minutes, 2026-04-25, 24/24 sampled
-    # bars read the requested close).
+    # Issue #530, writer before the call (same value): copy read in the
+    # request (TradingView, BINANCE:ETHUSDT.P, 60-minute chart, requests on
+    # 240, 2026-04-25, 24/24 sampled bars read the requested close).
     _assert_issue_530_shape_reads_requested_close(
         "copy read, writer before the call",
         _SCRIPT_COPY_READ_WRITER_BEFORE,
