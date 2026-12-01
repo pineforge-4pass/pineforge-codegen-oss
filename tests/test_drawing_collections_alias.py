@@ -12,7 +12,7 @@ from tests._e2e import reference_codegen, transpile_json
 
 
 KINDS = ("line", "box", "label", "linefill")
-BASE = "1e2e72e37047ea22a4fdfc189584668e9567fdee"
+BASE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
 
 
 def _source(body):

@@ -230,6 +230,10 @@ def test_joining_name_written_in_top_level_for_in_loop_warns_and_reads_chart_val
     assert warning.args == {"name": "a", "statement": "for...in"}
     assert "for...in" in warning.message
     assert "differ from TradingView's" in warning.message
+    assert (
+        "differ from TradingView's"
+        in diagnostics_catalog()["codes"]["PF-W2010"]["explanation"]
+    )
     assert warning.location is not None and warning.location.line == 4
     values = _four_hour_values_after_warmup(_SCRIPT_TOP_LEVEL_FOR_IN)
     print(f"Top-level for...in loop read {values}")

@@ -22,8 +22,8 @@ Activation contract (env vars):
 * Plus the ``PINEFORGE_ENGINE_INCLUDE`` / Eigen / compiler triple from
   ``tests/_compile.py``.
 
-When the corpus tree is unavailable (public clone without the private
-corpus submodule), the whole module is skipped via ``pytest.skip``.
+When no corpus strategies are found, this sweep collects one skipped case.
+Other tests can still import this module.
 """
 
 from __future__ import annotations
@@ -75,18 +75,14 @@ def _discover_strategies() -> list[Path]:
 
 _STRATEGIES = _discover_strategies()
 
-
-# Module-level skip if the basic compile env is missing — without it none
-# of these tests can run, and a per-test skip is just noise in the output.
-pytestmark = pytest.mark.skipif(
-    not have_compile_env() or _CORPUS_ROOT is None or not _STRATEGIES,
-    reason=(
-        "set PINEFORGE_ENGINE_INCLUDE plus a valid pineforge-engine "
-        "corpus checkout (PINEFORGE_ENGINE_CORPUS, or sibling "
-        "../pineforge-engine/corpus). 162-strategy corpus is a private "
-        "submodule of pineforge-engine; public clones do not include it."
-    ),
+_COMPILE_ENV_REASON = (
+    "set PINEFORGE_ENGINE_INCLUDE plus a valid pineforge-engine "
+    "corpus checkout (PINEFORGE_ENGINE_CORPUS, or sibling "
+    "../pineforge-engine/corpus). 162-strategy corpus is a private "
+    "submodule of pineforge-engine; public clones do not include it."
 )
+
+pytestmark = pytest.mark.skipif(not have_compile_env(), reason=_COMPILE_ENV_REASON)
 
 
 def _strategy_id(p: Path) -> str:
@@ -115,7 +111,16 @@ KNOWN_COMPILE_FAILURES: set[str] = set()
 
 
 @pytest.mark.parametrize(
-    "pine_path", _STRATEGIES, ids=[_strategy_id(p) for p in _STRATEGIES]
+    "pine_path",
+    _STRATEGIES
+    or [
+        pytest.param(
+            None,
+            marks=pytest.mark.skip(reason=_COMPILE_ENV_REASON),
+            id="no-corpus-strategies",
+        )
+    ],
+    ids=_strategy_id,
 )
 def test_corpus_strategy_transpiles_and_compiles(pine_path: Path) -> None:
     skip_if_no_compile_env()

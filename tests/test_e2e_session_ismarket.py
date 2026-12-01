@@ -449,6 +449,7 @@ def test_session_flags_are_tradingviews(case: Case, replays) -> None:
           + (f"; off as pinned: {pinned}" if pinned else ""))
 
 
+@pytest.mark.needs_reference_engine
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.key)
 def test_legacy_predicates_missed_the_pinned_bars(case: Case, replays) -> None:
     """The pre-lane build reads session.ismarket, ispremarket and
@@ -465,6 +466,7 @@ def test_legacy_predicates_missed_the_pinned_bars(case: Case, replays) -> None:
           f"{len(read_tape(case.slug))} bars")
 
 
+@pytest.mark.needs_reference_engine
 def test_security_payload_keeps_its_own_bars_predicates(replays) -> None:
     """A request.security payload reads the flags at the security bar's time,
     exactly as the pre-lane build did, and each read warns that it can differ
@@ -520,6 +522,7 @@ def one_bar(tmp_path_factory):
     return load
 
 
+@pytest.mark.needs_reference_engine
 def test_one_bar_without_timeframe_reads_the_calendar(one_bar) -> None:
     """The calendar needs no timeframe: the Sunday-evening open of a ":23456"
     session is in market on a one-bar run too (the ES1! tapes' first bar).

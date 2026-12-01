@@ -10,8 +10,8 @@ and declarations spelled like a built-in whose reads the base already bound
 to the script's variable.
 
 The comparison is with this repository's code generator as of the base commit
-(``tests._e2e.reference_codegen``); the test skips when that commit is not in
-the checkout's history.
+(``tests._e2e.reference_codegen``); the test fails, NOT COMPARED, when that
+commit is not in the checkout's history.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from tests._e2e import reference_codegen, transpile_json
 
 
 # Base commit before the shadowed-builtin separation change.
-BASE = "00fcad2a7bc16e325e384e6ff7077626e88b2982"
+BASE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
 
 HEADER = '//@version=6\nstrategy("unchanged")\n'
 
@@ -100,8 +100,7 @@ REQUEST_READS_AN_ORDINARY_VARIABLE = HEADER + (
 @pytest.fixture(scope="module")
 def base():
     tree = reference_codegen(BASE)
-    if tree is None:
-        pytest.skip(f"The base commit {BASE} is unavailable")
+    assert tree is not None, f"NOT COMPARED: the base commit {BASE} is unavailable"
     return tree
 
 

@@ -175,6 +175,7 @@ def _tape(case: Case) -> list[tuple]:
     return tape
 
 
+@pytest.mark.needs_reference_engine
 @pytest.mark.parametrize("case", CASES, ids=[c.tape for c in CASES])
 def test_every_trade_is_tradingviews(outcomes, case):
     engine = _outcome(outcomes, case.tape, "lane").engine
@@ -184,6 +185,7 @@ def test_every_trade_is_tradingviews(outcomes, case):
     assert mismatches == [], f"first mismatch (index, engine, TradingView): {mismatches[0]}"
 
 
+@pytest.mark.needs_reference_engine
 @pytest.mark.parametrize("case", [c for c in CASES if c.omits], ids=[c.tape for c in CASES if c.omits])
 def test_the_pre_lane_build_missed_every_omitted_default(outcomes, case):
     engine = _outcome(outcomes, case.tape, "legacy").engine
@@ -208,6 +210,7 @@ def test_the_pre_lane_build_missed_every_omitted_default(outcomes, case):
         assert emitted[key] not in cpp
 
 
+@pytest.mark.needs_reference_engine
 @pytest.mark.parametrize("case", [c for c in CASES if not c.omits], ids=[c.tape for c in CASES if not c.omits])
 def test_a_script_that_declares_every_default_is_unchanged(outcomes, case):
     lane = _outcome(outcomes, case.tape, "lane")
@@ -224,8 +227,7 @@ def test_a_script_that_declares_every_default_transpiles_to_the_legacy_cpp(case)
     # the probe on this checkout and on ``LEGACY``, with no build and no
     # replay, so it runs where either build's replay does not.
     legacy_tree = reference_codegen(LEGACY)
-    if legacy_tree is None:
-        pytest.skip(f"codegen {LEGACY} is not in this checkout's history")
+    assert legacy_tree is not None, f"NOT COMPARED: codegen {LEGACY} is unavailable"
     pine = FIXTURES / case.tape / "strategy.pine"
     lane = transpile_json(pine)
     legacy = transpile_json(pine, legacy_tree)

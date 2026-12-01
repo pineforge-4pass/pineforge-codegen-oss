@@ -75,3 +75,5 @@ packages = ["pineforge_codegen"]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-q"
+empty_parameter_set_mark = "fail_at_collect"
+markers = ["needs_reference_engine: requires PINEFORGE_REFERENCE_ENGINE"]

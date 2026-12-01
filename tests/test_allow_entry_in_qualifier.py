@@ -9,7 +9,9 @@ from pineforge_codegen.signatures import SESSION_FLAG_MEMBERS
 from tests._e2e import reference_codegen, transpile_json
 
 
-CPP_REFERENCE = "2a4a86d7dcbc1309a288b3a321925a474b5ef63c"
+# Codegen main from before the series-direction refusal: it accepted a series
+# direction.
+CPP_REFERENCE = "47f0e8a59696a8ba9d09166bbf428730f1bee723"
 HEADER = '//@version=6\nstrategy("Direction qualifier")\n'
 LONG = "strategy.direction.long"
 ALL = "strategy.direction.all"
@@ -233,8 +235,7 @@ def _accepted_source(declarations, argument):
 @pytest.fixture(scope="module")
 def reference():
     tree = reference_codegen(CPP_REFERENCE)
-    if tree is None:
-        pytest.skip("The integration-base C++ reference commit is unavailable")
+    assert tree is not None, f"NOT COMPARED: the C++ reference {CPP_REFERENCE} is unavailable"
     return tree
 
 
@@ -259,14 +260,15 @@ def test_series_direction_was_accepted_by_reference(reference, tmp_path):
     assert before["ok"], before
 
 
-def test_method_history_reference_failed_for_session_history(reference, tmp_path):
+# TradingView refuses allow_entry_in in a method. Main stops at that call
+# before lowering history. Only an unmerged commit refused at the history read.
+def test_method_history_reference_is_refused_at_the_call_in_the_method(tmp_path):
     pine = tmp_path / "strategy.pine"
     pine.write_text(METHOD_HISTORY_REFERENCE, encoding="utf-8")
-    before = transpile_json(pine, root=reference)
-    assert not before["ok"]
-    error, = (item for item in before["diagnostics"] if item["severity"] == "error")
-    assert error["code"] == "PF-E5048"
-    assert (error["line"], error["col"]) == (6, 50)
+    now = transpile_json(pine)
+    errors = [(item["code"], item["line"], item["col"])
+              for item in now["diagnostics"] if item["severity"] == "error"]
+    assert not now["ok"] and errors == [("PF-E2097", 6, 5)], now["diagnostics"]
 
 
 def test_unknown_helper_qualifier_stays_unknown():
