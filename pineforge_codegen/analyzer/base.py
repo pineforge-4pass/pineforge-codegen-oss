@@ -2765,10 +2765,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 return () if function is None else (function,)
             return methods.get(id(node), ())
 
-        plans: dict[tuple[int, frozenset[str]], object] = {}
+        plans: dict[tuple[int, frozenset[str], frozenset[str] | None], object] = {}
 
-        def plan_for(stmt: ASTNode, targets: frozenset[str]):
-            key = (id(stmt), targets)
+        def plan_for(
+            stmt: ASTNode,
+            targets: frozenset[str],
+            allow_control_flow_names: frozenset[str] | None = None,
+        ):
+            key = (id(stmt), targets, allow_control_flow_names)
             plan = plans.get(key)
             if plan is None:
                 plan = plan_security_rebind_stmt(
@@ -2776,6 +2780,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     targets,
                     self._identifier_binding_scopes,
                     self._series_decl_nodes,
+                    allow_control_flow_names=allow_control_flow_names,
                 )
                 plans[key] = plan
             return plan
@@ -2995,7 +3000,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         incomplete.update(self._global_reassigned_names.intersection(tuples) - unread_tuples)
 
         def stmt_replayable(
-            stmt: ASTNode, replay: set[str], *, allow_skipped: bool = False,
+            stmt: ASTNode,
+            replay: set[str],
+            *,
+            allow_skipped: bool = False,
+            allow_control_flow_names: frozenset[str] | None = None,
         ) -> bool:
             if isinstance(stmt, TupleAssign):
                 targets = frozenset(
@@ -3006,7 +3015,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     return True
             else:
                 targets = frozenset(replay)
-            plan = plan_for(stmt, targets)
+            plan = plan_for(
+                stmt, targets, allow_control_flow_names=allow_control_flow_names,
+            )
             return can_replay_statement(
                 stmt,
                 replay,
@@ -3015,30 +3026,55 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 self._series_decl_nodes,
                 plan=plan,
                 allow_skipped=allow_skipped,
+                allow_control_flow_names=allow_control_flow_names,
             )
 
-        def replayable(names, replay: set[str], *, allow_skipped: bool = False) -> bool:
+        def replayable(
+            names,
+            replay: set[str],
+            *,
+            allow_skipped: bool = False,
+            allow_control_flow_names: frozenset[str] | None = None,
+        ) -> bool:
             sources = {
                 id(stmt): stmt for name in names
                 if name in self._global_binding_infos
                 for stmt in self._global_binding_infos[name].source_stmts
             }
             return all(
-                stmt_replayable(stmt, replay, allow_skipped=allow_skipped)
+                stmt_replayable(
+                    stmt,
+                    replay,
+                    allow_skipped=allow_skipped,
+                    allow_control_flow_names=allow_control_flow_names,
+                )
                 for stmt in sources.values()
             )
 
         def replays_completely(
-            names, replay: set[str], history_read: set[str] = frozenset(),
+            names,
+            replay: set[str],
+            history_read: set[str] = frozenset(),
+            *,
+            allow_control_flow_names: frozenset[str] | None = None,
         ) -> bool:
             if not names.isdisjoint(incomplete):
                 return False
             for name in names:
                 if name in unread_tuples and name in history_read:
                     return False
-            return replayable(names, replay)
+            return replayable(
+                names,
+                replay,
+                allow_control_flow_names=allow_control_flow_names,
+            )
 
-        def blockers_for(name: str, replay: set[str]) -> list[ASTNode]:
+        def blockers_for(
+            name: str,
+            replay: set[str],
+            *,
+            allow_control_flow_names: frozenset[str] | None = None,
+        ) -> list[ASTNode]:
             found: list[ASTNode] = []
             seen_ids: set[int] = set()
             for blocker in blockers.get(name, ()):
@@ -3050,7 +3086,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 return found
             targets = frozenset(replay)
             for stmt in info.source_stmts:
-                plan = plan_for(stmt, targets)
+                plan = plan_for(
+                    stmt, targets, allow_control_flow_names=allow_control_flow_names,
+                )
                 if not plan.can_replay:
                     blocker = plan.blocker
                     if blocker is None:
@@ -3211,7 +3249,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 and self._global_binding_infos[name].is_series
             }
             history_read = request_history_reads(call, replay, series_unread)
-            if not all_missing and replays_completely(all_feeding, replay, history_read):
+            allow_cf = frozenset(call.later_store_mutable_globals)
+            if not all_missing and replays_completely(
+                all_feeding, replay, history_read, allow_control_flow_names=allow_cf,
+            ):
                 if (replay != current
                         or all_histories.keys() - self._requested_string_history_globals.keys()):
                     call.string_replay_origin = call.sec_id
@@ -3226,9 +3267,19 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 or any(n in unread_tuples and n in history_read for n in feeding[name])
             }
             kept = current - unreplayed
-            if not unreplayed or not replayable(current, current, allow_skipped=True):
+            if not unreplayed or not replayable(
+                current,
+                current,
+                allow_skipped=True,
+                allow_control_flow_names=allow_cf,
+            ):
                 continue
-            if not replayable(kept, kept, allow_skipped=True):
+            if not replayable(
+                kept,
+                kept,
+                allow_skipped=True,
+                allow_control_flow_names=allow_cf,
+            ):
                 fed = set().union(*(feeding[name] for name in unreplayed))
                 fed_missing = set().union(*(feeding_missing[name] for name in unreplayed))
                 if not fed_missing and replays_in_values(fed & incomplete, current):
@@ -3236,7 +3287,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 self._security_string_history_reads = {}
                 kept &= self._collect_security_mutable_globals(
                     call.expression, set(unreplayed))
-                if not replayable(kept, kept, allow_skipped=True):
+                if not replayable(
+                    kept,
+                    kept,
+                    allow_skipped=True,
+                    allow_control_flow_names=allow_cf,
+                ):
                     continue
             call.mutable_globals = tuple(sorted(kept))
             call.depends_on_mutable_globals = bool(kept)
@@ -3274,13 +3330,20 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 and self._global_binding_infos[name].is_series
             }
             history_read = request_history_reads(call, replay, series_unread)
-            if missing or not replays_completely(checked, replay, history_read):
+            allow_cf = frozenset(call.later_store_mutable_globals) | frozenset(joined)
+            if missing or not replays_completely(
+                checked, replay, history_read, allow_control_flow_names=allow_cf,
+            ):
                 warned: set[tuple[str, int]] = set()
                 for name in sorted(joined):
                     if (name in incomplete
                             or (name in unread_tuples and name in history_read)
-                            or not replayable({name}, replay)):
-                        for blocker in blockers_for(name, replay):
+                            or not replayable(
+                                {name}, replay, allow_control_flow_names=allow_cf,
+                            )):
+                        for blocker in blockers_for(
+                            name, replay, allow_control_flow_names=allow_cf,
+                        ):
                             key = (name, id(blocker))
                             if key in warned:
                                 continue

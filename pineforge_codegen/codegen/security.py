@@ -233,6 +233,7 @@ def can_replay_statement(
     *,
     plan=None,
     allow_skipped: bool = False,
+    allow_control_flow_names: set[str] | frozenset[str] | None = None,
 ) -> bool:
     """Can the request replay ``stmt`` for ``names``?
 
@@ -245,7 +246,11 @@ def can_replay_statement(
     """
     if plan is None:
         plan = plan_security_rebind_stmt(
-            stmt, names, identifier_binding_scopes or {}, series_decl_nodes,
+            stmt,
+            names,
+            identifier_binding_scopes or {},
+            series_decl_nodes,
+            allow_control_flow_names=allow_control_flow_names,
         )
     if not plan.can_replay:
         if not allow_skipped or plan.blocker is not None:
