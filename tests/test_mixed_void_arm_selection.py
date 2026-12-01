@@ -226,13 +226,30 @@ plot(1)
     assert diagnostic.args == {"kind": "if"}
 
 
-def test_all_void_selection_reassignment_remains_outside_declaration_check():
-    # Reassignment with only void arms is covered by #561.
-    source = HEADER + '''var int x = 0
-x := if close > open
+@pytest.mark.parametrize("body, kind", (
+    # expectation corrected (TradingView refuses it: CE10173, measured 12-01)
+    pytest.param('''x := if close > open
     log.info("up")
 else
     log.info("down")
+''', "if", id="if"),
+    pytest.param('''x := switch
+    close > open => log.info("up")
+    => log.info("down")
+''', "switch", id="switch"),
+))
+def test_all_void_selection_cannot_reassign_a_variable(body, kind):
+    source = HEADER + "var int x = 0\n" + body + "plot(x)\n"
+    diagnostic = assert_located_refusal(source, "PF-E5101", 4, 6)
+    assert diagnostic.args == {"kind": kind}
+
+
+def test_reassignment_with_value_arms_translates():
+    source = HEADER + '''var int x = 0
+x := if close > open
+    1
+else
+    0
 plot(x)
 '''
     assert transpile(source)

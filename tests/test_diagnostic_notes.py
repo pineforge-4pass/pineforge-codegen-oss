@@ -40,6 +40,19 @@ CATALOG_ENTRY_ADDITIONS = {
         "args": {"kind": {"kind": "vocab", "values": ["if", "switch"]}},
         "user_message": "This {kind} must return a value to initialize a variable.",
     },
+    # Expectation corrected for #561: PF-E5101 covers reassignments with only void arms.
+    "PF-E5101": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "This {kind} returns no value, so it cannot be used in a reassignment.",
+        "hint": "Give every branch a value, or use the selection as a statement.",
+        "explanation": (
+            "TradingView refuses reassignment from an if whose present arms all return "
+            "nothing (CE10173). PineForge applies the same rule to switch."
+        ),
+        "args": {"kind": {"kind": "vocab", "values": ["if", "switch"]}},
+        "user_message": "This {kind} must return a value for reassignment.",
+    },
     # Expectation corrected for #556: PF-W2013 declares the tuple history fallback.
     "PF-W2013": {
         "severity": "warning",
@@ -239,6 +252,7 @@ def _assert_catalog_delta(catalog):
         assert catalog[code] == expected, code
     assert set(DELTA["catalog_additions"]) == {"PF-E5088", "PF-E5089", "PF-E5090"}
     expected_additions = dict(DELTA["catalog_additions"])
+    # Expectation corrected for #560: PF-E5088's explanation names PF-E5100.
     expected_additions["PF-E5088"] = {
         **expected_additions["PF-E5088"],
         "explanation": (
