@@ -294,13 +294,18 @@ def test_security_tuple_four_ema_variants_are_distinct_natively():
 #include <iostream>
 int main() {
     GeneratedStrategy strategy;
+    // Use 8 bars so EMA(5) is past TradingView's warm-up (engine #1192); the relations hold under either seed rule.
     Bar bars[] = {
         Bar{1.0, 1.0, 1.0, 1.0, 1.0, 0},
         Bar{2.0, 2.0, 2.0, 2.0, 1.0, 60000},
         Bar{4.0, 4.0, 4.0, 4.0, 1.0, 120000},
         Bar{8.0, 8.0, 8.0, 8.0, 1.0, 180000},
+        Bar{16.0, 16.0, 16.0, 16.0, 1.0, 240000},
+        Bar{32.0, 32.0, 32.0, 32.0, 1.0, 300000},
+        Bar{64.0, 64.0, 64.0, 64.0, 1.0, 360000},
+        Bar{128.0, 128.0, 128.0, 128.0, 1.0, 420000},
     };
-    strategy.run(bars, 4, "1", "1");
+    strategy.run(bars, 8, "1", "1");
     std::cout << strategy.outA << " " << strategy.outB << " "
               << strategy.outC << " " << strategy.outD << "\n";
     return 0;
@@ -373,13 +378,18 @@ def test_security_tuple_input_ema_override_changes_only_matching_variant():
 #include <iostream>
 
 void run_and_print(GeneratedStrategy& strategy) {
+    // Use 8 bars so EMA(5) is past TradingView's warm-up (engine #1192); the relations hold under either seed rule.
     Bar bars[] = {
         Bar{1.0, 1.0, 1.0, 1.0, 1.0, 0},
         Bar{2.0, 2.0, 2.0, 2.0, 1.0, 60000},
         Bar{4.0, 4.0, 4.0, 4.0, 1.0, 120000},
         Bar{8.0, 8.0, 8.0, 8.0, 1.0, 180000},
+        Bar{16.0, 16.0, 16.0, 16.0, 1.0, 240000},
+        Bar{32.0, 32.0, 32.0, 32.0, 1.0, 300000},
+        Bar{64.0, 64.0, 64.0, 64.0, 1.0, 360000},
+        Bar{128.0, 128.0, 128.0, 128.0, 1.0, 420000},
     };
-    strategy.run(bars, 4, "1", "1");
+    strategy.run(bars, 8, "1", "1");
     std::cout << strategy.outA << " " << strategy.outB << " "
               << strategy.outC << " " << strategy.outD << "\n";
 }

@@ -39,9 +39,14 @@ out = request.security(syminfo.tickerid, "15", (close > open ? nz(f(high), -1) :
 plot(out)
 """
     rows = _increasing_rows(source, "nested SMA, EMA, and result history")
-    # Only commits feed the next call. SMA skips missing samples; EMA(3)
-    # starts at the first finite SMA and then weights both terms by 1/2.
+    # Only commits feed the next call. EMA(3) stays na until three SMA samples
+    # commit. It starts at their mean, then averages the new SMA and prior EMA.
+    # expectation corrected (engine #1192: a run that declares no series
+    # origin is a chart-only window, so the requested ta.ema warms up as
+    # TradingView's, as engine #1104 / #1105 read it; it used to start at the
+    # first finite SMA)
     highs = []
+    sma_samples = []
     previous_ema = None
     for i, complete, close, high, value in rows:
         if close <= 10:
@@ -57,7 +62,11 @@ plot(out)
         if complete and close > 10:
             if len(highs) >= 2:
                 sma = sum(highs[-2:]) / 2
-                previous_ema = sma if previous_ema is None else (sma + previous_ema) / 2
+                sma_samples.append(sma)
+                if len(sma_samples) == 3:
+                    previous_ema = sum(sma_samples) / 3
+                elif previous_ema is not None:
+                    previous_ema = (sma + previous_ema) / 2
             highs.append(high)
 
 
