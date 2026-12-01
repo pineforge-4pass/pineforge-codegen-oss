@@ -2590,6 +2590,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self,
         node: ASTNode | None,
         resolving: set[str] | None = None,
+        local_ident_ids: frozenset[int] = frozenset(),
     ) -> set[str]:
         if node is None:
             return set()
@@ -2607,6 +2608,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             self._security_string_history_reads[string_decl.name] = string_decl
 
         if isinstance(node, Identifier):
+            if id(node) in local_ident_ids:
+                return out
             scope = self._identifier_binding_scopes.get(id(node))
             if scope != "global" and not (
                 scope is None and (node.annotations or {}).get(GLOBAL_ANNOTATION)
@@ -2658,9 +2661,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     return out
                 resolving.add(call_key)
                 for arg in node.args:
-                    out |= self._collect_security_mutable_globals(arg, resolving)
+                    out |= self._collect_security_mutable_globals(
+                        arg, resolving, local_ident_ids=local_ident_ids
+                    )
                 for value in node.kwargs.values():
-                    out |= self._collect_security_mutable_globals(value, resolving)
+                    out |= self._collect_security_mutable_globals(
+                        value, resolving, local_ident_ids=local_ident_ids
+                    )
                 # One walk of a body holds every global it reads, and the walk
                 # returns their union: a helper reached again (``f(x) + f(x)``,
                 # a diamond of such helpers) is not walked once per path.
@@ -2677,12 +2684,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if bound_methods:
                 if isinstance(node.callee, MemberAccess):
                     out |= self._collect_security_mutable_globals(
-                        node.callee.object, resolving
+                        node.callee.object, resolving, local_ident_ids=local_ident_ids
                     )
                 for arg in node.args:
-                    out |= self._collect_security_mutable_globals(arg, resolving)
+                    out |= self._collect_security_mutable_globals(
+                        arg, resolving, local_ident_ids=local_ident_ids
+                    )
                 for value in node.kwargs.values():
-                    out |= self._collect_security_mutable_globals(value, resolving)
+                    out |= self._collect_security_mutable_globals(
+                        value, resolving, local_ident_ids=local_ident_ids
+                    )
                 for method_key, method_def in bound_methods:
                     call_key = f"method:{method_key}"
                     if call_key in resolving:
@@ -2717,7 +2728,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             # mutable globals" reject (parallax / higherTimeframeLength).
             defval = node.args[0] if node.args else node.kwargs.get("defval")
             if defval is not None:
-                out |= self._collect_security_mutable_globals(defval, resolving)
+                out |= self._collect_security_mutable_globals(
+                    defval, resolving, local_ident_ids=local_ident_ids
+                )
             return out
 
         # Dependencies live in syntax, not the binding/type metadata retained
@@ -2725,7 +2738,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         # dictionaries lead back to their enum class. Keep those annotations
         # for value/type consumers without following them as authored reads.
         for child in syntax_children(node):
-            out |= self._collect_security_mutable_globals(child, resolving)
+            out |= self._collect_security_mutable_globals(
+                child, resolving, local_ident_ids=local_ident_ids
+            )
 
         return out
 
