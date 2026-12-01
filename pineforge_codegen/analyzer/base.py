@@ -2948,6 +2948,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         from ..codegen.security import (
             _SECURITY_SELECTION_REPLAYS,
             _STRING_HISTORY_FUNCTION_ANNOTATION,
+            _security_calls_have_state,
             can_replay_statement,
         )
         if self._ast.annotations is not None:
@@ -3461,18 +3462,36 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                         decl.loc,
                     )
 
-        def value_contains_user_function(expr: ASTNode | None) -> bool:
-            if expr is None:
-                return False
-            work: list[ASTNode] = [expr]
+        ta_site_ids = {id(site.node) for site in self._ta_call_sites}
+        function_keys = tuple(info.name for info in self._func_infos)
+
+        def check_state_node(node: ASTNode) -> None:
+            if self._budget is not None:
+                self._budget.check(getattr(node, "loc", None), Phase.ANALYZER)
+
+        def is_request_callee(callee: ASTNode) -> bool:
+            return (isinstance(callee, MemberAccess)
+                    and isinstance(callee.object, Identifier)
+                    and callee.object.name == "request")
+
+        def state_global_value(node: Identifier) -> ASTNode | None:
+            if not is_global_id(node) or node.name in self._global_reassigned_names:
+                return None
+            info = self._global_binding_infos.get(node.name)
+            if info is not None and info.is_var:
+                return None
+            return self._global_expr_map.get(node.name)
+
+        def value_contains_stateful_user_call(expr: ASTNode | None) -> bool:
+            work = [expr]
             visited: set[int] = set()
+            calls: list[FuncCall] = []
             while work:
                 node = work.pop()
                 if not isinstance(node, ASTNode) or id(node) in visited:
                     continue
                 visited.add(id(node))
-                if self._budget is not None:
-                    self._budget.check(getattr(node, "loc", None), Phase.ANALYZER)
+                check_state_node(node)
                 if isinstance(node, FuncCall):
                     if self._is_input_func_call(node):
                         defval = node.args[0] if node.args else node.kwargs.get("defval")
@@ -3482,19 +3501,26 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     # Typed methods keep their normal replay dependency check.
                     if (isinstance(node.callee, Identifier)
                             and node.callee.name in self._func_defs):
-                        return True
+                        calls.append(node)
+                        continue
                 payload = _request_payload(node) if _request_name(node) else None
                 work.extend(child for child in syntax_children(node) if child is not payload)
-            return False
+            return _security_calls_have_state(
+                calls,
+                is_ta_site=lambda node: id(node) in ta_site_ids,
+                is_request=is_request_callee,
+                get_function=self._func_defs.get,
+                function_keys=function_keys,
+                get_global_value=state_global_value,
+                check_node=check_state_node,
+            )
 
         # 1. Direct reads in each request's own expression.
         for call in self._security_calls:
             if call.dead or call.sec_id in self._excluded_string_replays:
                 continue
             current = set(call.mutable_globals)
-            current_values = (
-                () if call.string_history_reads else sorted(current.intersection(selection_sources))
-            )
+            current_values = sorted(current.intersection(selection_sources))
             if not (call.string_history_reads or current_values):
                 continue
             if self._budget is not None:
@@ -3504,7 +3530,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             for name, decl in call.string_history_reads.items():
                 if (not decl.is_var and not decl.is_varip
                         and name not in self._global_reassigned_names
-                        and value_contains_user_function(decl.value)):
+                        and value_contains_stateful_user_call(decl.value)):
                     # The history read needs the same diagnostic as a direct
                     # function result, even if its initializer is an expression.
                     if decl.annotations is None:

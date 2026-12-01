@@ -264,6 +264,42 @@ def can_replay_statement(
     )
 
 
+def _security_calls_have_state(
+    calls, *, is_ta_site, is_request, get_function, function_keys,
+    get_global_value, check_node=None,
+) -> bool:
+    """Find state in calls, the user functions they call, and globals they read."""
+    seen_functions: set[str] = set()
+    seen_globals: set[str] = set()
+    stack = list(calls)
+    while stack:
+        node = stack.pop()
+        for sub, _depth in iter_ast_nodes(node):
+            if check_node is not None:
+                check_node(sub)
+            if isinstance(sub, (FuncCall, MemberAccess)) and is_ta_site(sub):
+                return True
+            if isinstance(sub, VarDecl) and (sub.is_var or sub.is_varip):
+                return True
+            if isinstance(sub, FuncCall):
+                callee = sub.callee
+                if is_request(callee):
+                    return True
+                if (isinstance(callee, MemberAccess)
+                        and any(isinstance(key, str) and key.endswith("." + callee.member)
+                                for key in function_keys)):
+                    return True
+                if isinstance(callee, Identifier) and callee.name not in seen_functions:
+                    seen_functions.add(callee.name)
+                    stack.extend(getattr(get_function(callee.name), "body", None) or ())
+            if isinstance(sub, Identifier) and sub.name not in seen_globals:
+                value = get_global_value(sub)
+                if value is not None:
+                    seen_globals.add(sub.name)
+                    stack.append(value)
+    return False
+
+
 class _SecurityHelperArgumentFrame(dict):
     """Callee bindings whose argument ASTs belong to the caller scope.
 
@@ -5673,36 +5709,20 @@ class SecurityEmitter:
         the globals they read; a method call counts as state (its body is
         not followed)."""
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
-        seen: set = set()
-        stack = [call]
-        while stack:
-            node = stack.pop()
-            for sub, _depth in iter_ast_nodes(node):
-                if isinstance(sub, (FuncCall, MemberAccess)) and self._get_ta_site(sub) is not None:
-                    return True
-                if isinstance(sub, VarDecl) and (sub.is_var or sub.is_varip):
-                    return True
-                if (isinstance(sub, FuncCall)
-                        and self._resolve_callee(sub.callee)[1] == "request"):
-                    return True
-                if (isinstance(sub, FuncCall) and isinstance(sub.callee, MemberAccess)
-                        and any(isinstance(key, str) and key.endswith("." + sub.callee.member)
-                                for key in self._func_info_map)):
-                    return True  # a user method (``close.sm(5)``): not followed
-                if (isinstance(sub, FuncCall) and isinstance(sub.callee, Identifier)
-                        and sub.callee.name in self._func_names
-                        and sub.callee.name not in seen):
-                    seen.add(sub.callee.name)
-                    info = self._func_info_map.get(sub.callee.name)
-                    for stmt in getattr(getattr(info, "node", None), "body", None) or ():
-                        stack.append(stmt)
-                if (isinstance(sub, Identifier)
-                        and self._security_identifier_is_global_binding(sub)
-                        and sub.name in global_expr_map
-                        and ("global", sub.name) not in seen):
-                    seen.add(("global", sub.name))
-                    stack.append(global_expr_map[sub.name])
-        return False
+        return _security_calls_have_state(
+            (call,),
+            is_ta_site=lambda node: self._get_ta_site(node) is not None,
+            is_request=lambda callee: self._resolve_callee(callee)[1] == "request",
+            get_function=lambda name: (
+                self._func_info_map[name].node
+                if name in self._func_names and name in self._func_info_map else None
+            ),
+            function_keys=self._func_info_map,
+            get_global_value=lambda node: (
+                global_expr_map.get(node.name)
+                if self._security_identifier_is_global_binding(node) else None
+            ),
+        )
 
     def _security_check_double_lowering(self, node, sec_id: int, name: str) -> None:
         """Refuse a user-call global the payload reads with history on the
