@@ -110,6 +110,8 @@ from .tables import (
 )
 
 
+_STRING_HISTORY_FUNCTION_ANNOTATION = "pf_requested_string_history_function"
+
 _SECURITY_HELPER_SERIES_STORES = (
     "_security_helper_series_", "_security_helper_series_str_",
 )
@@ -10894,6 +10896,13 @@ class SecurityEmitter:
         self._security_requested_used = True
         return self._array_method_expr(values[receiver.name], "get", [index_cpp], spec, node)
 
+    def _security_refuse_string_global_history(self, node: Subscript) -> None:
+        self._codegen_error(
+            node,
+            "request.security payload reads the string global "
+            f"'{node.object.name}' with history, which the requested clock does not keep",
+        )
+
     def _build_security_expr(
         self,
         sec_id: int,
@@ -11048,15 +11057,21 @@ class SecurityEmitter:
                         sec_id, expr_node.name, ta_results, resolving,
                         security_mutable_names, emitted_lines,
                     )
-                # A global bound to a user call is one value per requested
-                # bar, however many reads the payload makes (``g - g[1]``):
-                # every read inlined the call again, which advanced its TA
-                # state once per read.
+                # A stateful global is one value per requested bar, however
+                # many reads the payload makes (``g - g[1]``, or a wrapped
+                # call read inside and outside a helper branch): lowering it
+                # again at each read would advance its state once per read.
+                field = self._security_ta_tuple_element_field(expr_node.name)
                 shared_globals = getattr(self, "_security_shared_globals", None)
-                shares = (shared_globals is not None
-                          and isinstance(value, FuncCall)
-                          and isinstance(value.callee, Identifier)
-                          and self._security_user_call_key(value) is not None)
+                shares = (
+                    shared_globals is not None
+                    and field is None
+                    and expr_node.name not in self._direct_program_tuple_binding_names
+                    and (
+                        self._security_user_call_key(value) is not None
+                        or self._security_call_has_state(value)
+                    )
+                )
                 share_key = (sec_id, expr_node.name)
                 scope = getattr(self, "_security_scope_path", ())
                 if shares and share_key in shared_globals:
@@ -11105,7 +11120,9 @@ class SecurityEmitter:
                 if (symbol is not None
                         and self._global_float_na_selection(expr_node.name, symbol.pine_type)):
                     resolved = self._security_float_cpp(resolved, value)
-                if hoist_shared and (prelude or self._security_call_has_state(value)):
+                if hoist_shared and (
+                    prelude or (self._security_call_has_state(value) and not resolved.isidentifier())
+                ):
                     temp = "_pf" + self._security_next_inline_name(
                         sec_id, "global", expr_node.name
                     )
@@ -11129,7 +11146,6 @@ class SecurityEmitter:
                     if len(built_in) < len(entry["path"]):
                         entry["text"], entry["path"] = resolved, built_in
                     self._security_check_double_lowering(expr_node, sec_id, expr_node.name)
-                field = self._security_ta_tuple_element_field(expr_node.name)
                 if field is None and expr_node.name in self._direct_program_tuple_binding_names:
                     # The whole tuple value, not the element (a user
                     # function's tuple would be inlined per element read).
@@ -11381,6 +11397,12 @@ class SecurityEmitter:
                     return self._security_completed_history_read(
                         expr_node, current, hist, cpp_t, idx_lit, build_index)
 
+                decl = self.ctx.identifier_binding_nodes.get(id(expr_node.object))
+                if (getattr(decl, "annotations", None) or {}).get(
+                    _STRING_HISTORY_FUNCTION_ANNOTATION
+                ):
+                    self._security_refuse_string_global_history(expr_node)
+
                 # Indirect TA binding: ``v = ta.ema(close, 55)`` then
                 # ``request.security(..., v[1], ...)``. _get_ta_site below only
                 # matches the literal ta.* FuncCall node by identity, so a bare
@@ -11476,14 +11498,7 @@ class SecurityEmitter:
                     # narrows na-preserving (``_security_emits_double``).
                     if (self._infer_type(expr_node.object) == "std::string"
                             and not meta.get("tuple_global")):
-                        # No string history on the requested clock; every
-                        # earlier build refused the read.
-                        self._codegen_error(
-                            expr_node,
-                            "request.security payload reads the string global "
-                            f"'{expr_node.object.name}' with history, which the "
-                            "requested clock does not keep",
-                        )
+                        self._security_refuse_string_global_history(expr_node)
                     if cpp_t == "double":
                         self._security_double_hist_nodes.add(id(expr_node))
                     self._security_global_hist_names.setdefault(sec_id, set()).add(

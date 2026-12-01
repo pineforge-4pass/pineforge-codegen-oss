@@ -27,6 +27,29 @@ EMA_SEED_TEXT_DELTA = TEXT_DELTAS["PF-W1505"]
 BEFORE = json.loads((FIXTURES / "catalog.before.json").read_text())["codes"]
 PRODUCT_BEFORE = json.loads((FIXTURES / "product.before.json").read_text())
 CATALOG_ENTRY_ADDITIONS = {
+    # Expectation corrected for #556: PF-W2013 declares the tuple history fallback.
+    "PF-W2013": {
+        "severity": "warning",
+        "area": "analysis",
+        "message": (
+            "request.security does not replay ''{name}'' because its tuple declaration "
+            "cannot be replayed with history; the request reads the chart history "
+            "instead, so the requested value may differ from TradingView''s."
+        ),
+        "hint": None,
+        "explanation": (
+            "A tuple-declared variable read with history inside a request.security replay "
+            "cannot have its tuple declaration replayed to advance its history, so the "
+            "request reads the chart history instead and the requested value may differ "
+            "from TradingView's."
+        ),
+        "args": {"name": {"kind": "identifier"}},
+        "user_message": (
+            "request.security uses the chart history of ''{name}'' because its tuple "
+            "declaration cannot be replayed with history, so the value may differ "
+            "from TradingView''s."
+        ),
+    },
     # Reserved builtin-enum identity copied from the stock-generated catalog.
     "PF-E2093": {
         "severity": "error",

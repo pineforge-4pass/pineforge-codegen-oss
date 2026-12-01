@@ -2759,7 +2759,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         """
         if not self._security_calls:
             return
-        from ..codegen.security import can_replay_statement
+        from ..codegen.security import (
+            _STRING_HISTORY_FUNCTION_ANNOTATION,
+            can_replay_statement,
+        )
 
         writes = self._value_bindings.writes_by_declaration(self._ast)
         uses = self._value_bindings.declaration_bindings
@@ -3225,6 +3228,50 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     missing.add(name)
             return names, histories, missing
 
+        warned_tuple_history: set[tuple[int, str, int]] = set()
+
+        def warn_tuple_history(call, names_checked, history_read: set[str]) -> None:
+            for name in sorted(names_checked):
+                if name in unread_tuples and name in history_read:
+                    decl = tuples[name]
+                    key = (call.sec_id, name, id(decl))
+                    if key in warned_tuple_history:
+                        continue
+                    warned_tuple_history.add(key)
+                    self._warn(
+                        f"request.security does not replay '{name}' because its tuple "
+                        "declaration cannot be replayed with history; the request reads "
+                        "the chart history instead, so the requested value may differ "
+                        "from TradingView's.",
+                        decl.loc,
+                    )
+
+        def value_contains_user_function(expr: ASTNode | None) -> bool:
+            if expr is None:
+                return False
+            work: list[ASTNode] = [expr]
+            visited: set[int] = set()
+            while work:
+                node = work.pop()
+                if not isinstance(node, ASTNode) or id(node) in visited:
+                    continue
+                visited.add(id(node))
+                if self._budget is not None:
+                    self._budget.check(getattr(node, "loc", None), Phase.ANALYZER)
+                if isinstance(node, FuncCall):
+                    if self._is_input_func_call(node):
+                        defval = node.args[0] if node.args else node.kwargs.get("defval")
+                        if defval is not None:
+                            work.append(defval)
+                        continue
+                    # Typed methods keep their normal replay dependency check.
+                    if (isinstance(node.callee, Identifier)
+                            and node.callee.name in self._func_defs):
+                        return True
+                payload = _request_payload(node) if _request_name(node) else None
+                work.extend(child for child in syntax_children(node) if child is not payload)
+            return False
+
         # 1. Direct string-history reads in each request's own expression.
         for call in self._security_calls:
             if (call.dead or call.sec_id in self._excluded_string_replays
@@ -3233,16 +3280,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if self._budget is not None:
                 self._budget.check(call.loc, Phase.ANALYZER)
             seen = self._security_call_knowledge.get(id(call.expression), {})
-            reads = {
-                name: decl for name, decl in call.string_history_reads.items()
-                if not (
-                    not decl.is_var and not decl.is_varip
-                    and name not in self._global_reassigned_names
-                    and isinstance(decl.value, FuncCall)
-                    and isinstance(decl.value.callee, Identifier)
-                    and decl.value.callee.name in self._func_defs
-                )
-            }
+            reads: dict[str, VarDecl] = {}
+            for name, decl in call.string_history_reads.items():
+                if (not decl.is_var and not decl.is_varip
+                        and name not in self._global_reassigned_names
+                        and value_contains_user_function(decl.value)):
+                    # The history read needs the same diagnostic as a direct
+                    # function result, even if its initializer is an expression.
+                    if decl.annotations is None:
+                        decl.annotations = {}
+                    decl.annotations[_STRING_HISTORY_FUNCTION_ANNOTATION] = True
+                else:
+                    reads[name] = decl
             if not reads:
                 continue
             current = set(call.mutable_globals)
@@ -3274,6 +3323,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 call.mutable_globals = tuple(sorted(replay))
                 call.depends_on_mutable_globals = True
                 continue
+            warn_tuple_history(call, all_feeding, history_read)
             unreplayed = {
                 name for name in current.intersection(reads)
                 if feeding_missing[name]
@@ -3348,6 +3398,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if missing or not replays_completely(
                 checked, replay, history_read, allow_control_flow_names=allow_cf,
             ):
+                warn_tuple_history(call, joined, history_read)
                 warned: set[tuple[str, int]] = set()
                 for name in sorted(joined):
                     if (name in incomplete
