@@ -111,7 +111,7 @@ def test_copy_capture_preserves_the_call_time_boundary_of_source_updates():
 
 
 @pytest.mark.parametrize("chain", [False, True], ids=["copy", "chain"])
-def test_copy_capture_does_not_add_a_source_first_reassigned_after_the_call(chain):
+def test_copy_capture_replays_only_pre_call_declaration_of_later_reassigned_source(chain):
     """#530: copy read in the request, writer in a loop after the call.
 
     copy: TradingView (BINANCE:ETHUSDT.P, 60-minute chart, requests on 240,
@@ -278,7 +278,7 @@ def test_requested_float_copy_preserves_integer_na_before_later_assignment(opt):
     pytest.param(LATE_SOURCE_INPUT_UPDATE, True, id="source-update-reads-chart"),
 ])
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
-def test_later_loop_update_keeps_its_existing_chart_value_boundary(
+def test_later_loop_write_replays_pre_call_declaration_and_reads_requested_value(
     tmp_path, source, source_reads_level, opt,
 ):
     """#530: direct helper read or copy-source read with a writer in a loop after the call.
@@ -341,7 +341,7 @@ def assert_requested_values(rows, expected):
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
 @pytest.mark.parametrize("chain", [False, True], ids=["copy", "chain"])
-def test_late_copied_source_loop_keeps_the_original_boundary(tmp_path, chain, opt):
+def test_late_copied_source_loop_reads_requested_value_not_chart_value(tmp_path, chain, opt):
     """#530: copy read or direct read in the request, writer in a loop after the call.
 
     copy, and its direct read: TradingView (BINANCE:ETHUSDT.P, 60-minute chart,
