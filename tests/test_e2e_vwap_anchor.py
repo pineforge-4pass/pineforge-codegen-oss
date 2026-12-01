@@ -19,21 +19,16 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
 
 from tests._e2e import (
     Build, Outcome, derive_chart_feed, digest, execute_all, ok,
-    per_bar_mismatches, reference_codegen, skip_unless_e2e_env, summary,
-    transpile_json,
+    per_bar_mismatches, skip_unless_e2e_env, summary,
 )
 
 
-# The sizing is declared so that a comparison with an older build (PRE_C4) is
-# one of VWAP anchors alone: that build left an omitted initial_capital /
-# default_qty_type / default_qty_value to the host's defaults, which are not
-# TradingView's Pine v6 defaults (test_e2e_strategy_defaults).
+# Explicit sizing keeps the trades independent of the strategy defaults (test_e2e_strategy_defaults).
 HEADER = ('//@version=6\nstrategy("e2e-c4-vwap", overlay=true, initial_capital=1000000, '
           'default_qty_type=strategy.fixed, default_qty_value=1)\n')
 TRADE = ("if ta.crossover(close, x)\n"
@@ -126,72 +121,23 @@ ACCEPTED: tuple[Accepted, ...] = (
              anchor="close > open", wait_for_anchor=True),
     Accepted("bands_custom", "[x, up, lo] = ta.vwap(close, close > open, 1.5)\n",
              bands="1.5", anchor="close > open", wait_for_anchor=True),
+    # These spellings have routed exactly since f3285d79.
+    Accepted("bands_weekly", '[x, up, lo] = ta.vwap(close, timeframe.change("W"), 1.0)\n',
+             bands="1.0", anchor='timeframe.change("W")', wait_for_anchor=True),
+    Accepted("bands_keyword_weekly",
+             '[x, up, lo] = ta.vwap(close, anchor=timeframe.change("W"), stdev_mult=1.0)\n',
+             bands="1.0", anchor='timeframe.change("W")', wait_for_anchor=True),
+    Accepted("bands_all_keywords_custom",
+             "[x, up, lo] = ta.vwap(source=ohlc4, anchor=close > open, stdev_mult=2)\n",
+             src="ohlc4", bands="2", anchor="close > open", wait_for_anchor=True),
+    Accepted("two_arg_keyword_weekly",
+             'x = ta.vwap(source=close, anchor=timeframe.change("1W"))\n',
+             anchor='timeframe.change("1W")', wait_for_anchor=True),
+    Accepted("input_timeframe",
+             'tf = input.timeframe("1D", "Anchor")\nx = ta.vwap(close, timeframe.change(tf))\n',
+             anchor='timeframe.change("1D")', wait_for_anchor=True),
 )
 ACCEPTED_BY_NAME = {c.name: c for c in ACCEPTED}
-
-
-ANCHOR_REFUSAL = (
-    "ta.vwap anchor is not supported: the engine's ta::VWAP resets its "
-    "accumulation only when the symbol's session day changes (the default "
-    'anchor, timeframe.change("1D")) and has no reset-on-anchor input, so any '
-    "other anchor would silently compute a daily VWAP. — Omit the anchor or "
-    'pass timeframe.change("1D"). Another anchor needs engine support: a '
-    "ta::VWAP that resets on a bar where the anchor is true and returns na "
-    "until it first is."
-)
-
-
-ANCHOR_APPROXIMATION = (
-    "ta.vwap anchor is approximated: the engine's ta::VWAP has no "
-    "reset-on-anchor input yet and resets only when the symbol's session day "
-    "changes, so this band form ignores its anchor and runs the session-day "
-    "VWAP. — Omit the anchor or pass timeframe.change(\"1D\") to run it "
-    "exactly."
-)
-
-# The codegen before the earlier changes (db003cb, origin/main at the prior
-# amendment): the band form dropped its anchor.
-PRE_C4 = "db003cbde884b5a40a99fc9aa72b998fb7279134"
-_SESSION_ANCHOR = ("anchorTs = timestamp(\"America/New_York\", year, month, dayofmonth, 9, 30)\n"
-                   "isNewNy = time >= anchorTs and (na(time[1]) or time[1] < anchorTs)\n")
-
-
-@dataclass(frozen=True)
-class Approximated:
-    """A band form with a non-default anchor: accepted with
-    ``ANCHOR_APPROXIMATION`` at ``(line, col)`` of its anchor, and trading
-    exactly like ``PRE_C4``'s transpile of ``pre_c4_body`` (the same body; a
-    keyword spelling, which did not compile there, uses its positional
-    twin)."""
-    name: str
-    body: str
-    line: int
-    col: int
-    pre_c4_body: str | None = None
-
-    def subject(self) -> Build:
-        return Build(HEADER + self.body + TRADE)
-
-    def pre_c4(self, codegen) -> Build:
-        return Build(HEADER + (self.pre_c4_body or self.body) + TRADE, codegen=codegen)
-
-
-APPROXIMATED: tuple[Approximated, ...] = ()
-APPROXIMATED_BY_NAME = {c.name: c for c in APPROXIMATED}
-
-
-@dataclass(frozen=True)
-class Refused:
-    """``body`` is refused with ``ANCHOR_REFUSAL`` at ``(line, col)`` of its
-    anchor (line 3 is the first body line)."""
-    name: str
-    body: str
-    line: int
-    col: int
-
-
-REFUSED: tuple[Refused, ...] = ()
-REFUSED_BY_NAME = {c.name: c for c in REFUSED}
 
 
 FIRST_VALUE_SOURCE = (
@@ -211,7 +157,6 @@ def outcomes(request, tmp_path_factory) -> dict[str, Outcome]:
     base = tmp_path_factory.mktemp("e2e_vwap_anchor")
     feed = derive_chart_feed(engine_root, base / "ohlcv_ETH-USDT-USDT_15m.csv")
     builds: dict[str, Build] = {}
-    pre_c4 = reference_codegen(PRE_C4)
     for item in request.session.items:
         name = getattr(item, "originalname", None)
         if name == "test_vwap_anchor_form_equals_spelled_out":
@@ -220,13 +165,6 @@ def outcomes(request, tmp_path_factory) -> dict[str, Outcome]:
             builds[f"{case.name}/reference"] = case.reference()
         elif name == "test_vwap_explicit_anchor_first_values":
             builds["first_values"] = Build(FIRST_VALUE_SOURCE, trace=True)
-        elif (name == "test_band_form_anchor_is_approximated_with_a_warning"
-              and getattr(item, "callspec", None) is not None
-              and item.callspec.params.get("case_name") in APPROXIMATED_BY_NAME):
-            approx = APPROXIMATED_BY_NAME[item.callspec.params["case_name"]]
-            builds[f"{approx.name}/subject"] = approx.subject()
-            if pre_c4 is not None:
-                builds[f"{approx.name}/pre_c4"] = approx.pre_c4(pre_c4)
     return execute_all(engine_root, feed, base, builds)
 
 
@@ -266,34 +204,3 @@ def test_vwap_explicit_anchor_first_values(outcomes) -> None:
             )
     assert not failures, "first-value bars diverged from the public TradingView probe: " + "; ".join(failures)
     print("E2E vwap first values: omitted=bar 0, explicit daily=bar 96, bar-index anchor=bar 5")
-
-
-@pytest.mark.parametrize("case_name", list(APPROXIMATED_BY_NAME))
-def test_band_form_anchor_is_approximated_with_a_warning(case_name: str, outcomes) -> None:
-    case = APPROXIMATED_BY_NAME[case_name]
-    subject = ok(outcomes, f"{case_name}/subject")
-    assert f"{case_name}/pre_c4" in outcomes, f"NOT COMPARED: codegen {PRE_C4} is unavailable"
-    pre_c4 = ok(outcomes, f"{case_name}/pre_c4")
-    warnings = [(d["line"], d["col"], d["message"])
-                for d in subject.transpiled.get("diagnostics", [])
-                if d["severity"] == "warning" and d["message"].startswith("ta.vwap")]
-    assert warnings == [(case.line, case.col, ANCHOR_APPROXIMATION)], (
-        f"[{case_name}] warnings {subject.transpiled.get('diagnostics')}")
-    a, b = subject.trades["default"], pre_c4.trades["default"]
-    assert digest(a) == digest(b), (
-        f"[{case_name}] trades {summary(a)} vs the pre-C4 build's {summary(b)}")
-    same_cpp = subject.transpiled["cpp"] == pre_c4.transpiled["cpp"]
-    print(f"E2E vwap {case_name}: warned at {case.line}:{case.col}, trades == pre-C4 "
-          f"({PRE_C4[:7]}) build  {summary(a)}  C++ identical to pre-C4: {same_cpp}")
-
-
-@pytest.mark.parametrize("case_name", list(REFUSED_BY_NAME))
-def test_vwap_unsupported_anchor_is_refused(case_name: str, tmp_path: Path) -> None:
-    case = REFUSED_BY_NAME[case_name]
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(HEADER + case.body + TRADE)
-    result = transpile_json(pine)
-    assert not result["ok"], f"[{case_name}] transpiled; its anchor is not the default"
-    assert [(d["line"], d["col"], d["message"]) for d in result["diagnostics"]] == [
-        (case.line, case.col, ANCHOR_REFUSAL)], f"[{case_name}] {result['diagnostics']}"
-    print(f"E2E vwap {case_name}: refused at {case.line}:{case.col}")

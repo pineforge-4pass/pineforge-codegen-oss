@@ -32,20 +32,12 @@ parameters had nowhere to go:
   next constructor slot (``ta.alma(close, 9, sigma=4)`` built
   ``ALMA(9, 4)``, offset 4) or failed the C++ compile.
 
-Each spelling now ends one of three ways:
+Each spelling now ends one of two ways:
 
 * routed exactly: compared bar by bar (``@pf-trace``) with a spelled-out
   reference -- TradingView's own "the same on pine" formula where the
   reference gives one, else the documented equivalent call -- and must book
   the reference's trades;
-* approximated with a warning: a value the engine class cannot compute, in a
-  spelling that transpiled and compiled before this lane (a keyword
-  ``floor`` / ``useTrueRange``, whose keyword was dropped; any
-  ``pivot_point_levels`` anchor or ``developing``), keeps that lowering. The
-  support checker warns, naming the approximation and the missing engine
-  capability, and the strategy must book exactly the trades the same script
-  books when transpiled by ``PRE_C5`` (e6a64cd). Refusing such a script
-  would turn one that grades against TradingView today into an error;
 * refused, with the exact diagnostic: a spelling that never compiled (the
   positional ``floor`` / ``useTrueRange`` reached a ``compute()`` overload
   that does not exist), or one TradingView itself rejects (a missing required
@@ -74,15 +66,12 @@ import pytest
 
 from tests._e2e import (
     Build, Outcome, derive_chart_feed, digest, execute_all, ok,
-    per_bar_mismatches, reference_codegen, skip_unless_e2e_env, summary,
+    per_bar_mismatches, skip_unless_e2e_env, summary,
     transpile_json,
 )
 
 
-# The sizing is declared so that a comparison with an older build (PRE_C5) is
-# one of TA arguments alone: that build left an omitted initial_capital /
-# default_qty_type / default_qty_value to the host's defaults, which are not
-# TradingView's Pine v6 defaults (test_e2e_strategy_defaults).
+# Explicit sizing keeps the trades independent of the strategy defaults (test_e2e_strategy_defaults).
 HEADER = ('//@version=6\nstrategy("e2e-c5-ta-arguments", overlay=true, initial_capital=1000000, '
           'default_qty_type=strategy.fixed, default_qty_value=1)\n')
 
@@ -241,6 +230,26 @@ ROUTED: tuple[Routed, ...] = (
            'x = request.security(syminfo.tickerid, "60", ta.highestbars(10))\n',
            'x = request.security(syminfo.tickerid, "60", ta.highestbars(high, 10))\n',
            trade=_trade("x", "-5")),
+    # These spellings have routed exactly since f3285d79.
+    Routed("alma_floor_input_keyword",
+           'useFloor = input.bool(false, "Floor")\n'
+           'x = ta.alma(close, 12, 0.7, 4.5, floor=useFloor)\n',
+           ALMA_REFERENCE),
+    Routed("kc_true_range_input_keyword",
+           '[m, u, l] = ta.kc(close, 20, 1.5, useTrueRange=input.bool(true, "TR"))\n',
+           KC_REFERENCE, traced=("m", "u", "l"), trade=KC_TRADE),
+    Routed("kcw_high_low_range_keyword",
+           "x = ta.kcw(close, 20, 1.5, useTrueRange=false)\n",
+           KCW_HIGH_LOW_REFERENCE, trade=_trade("x", "0.02")),
+    Routed("security_alma_floor_true_keyword",
+           'x = request.security(syminfo.tickerid, "60", '
+           'ta.alma(close, 12, 0.7, 4.5, floor=true))\n',
+           'x = request.security(syminfo.tickerid, "60", ta.alma(close, 12, 0.7, 4.5, true))\n'),
+    Routed("security_kc_high_low_range_keyword",
+           '[m, u, l] = request.security(syminfo.tickerid, "60", '
+           'ta.kc(close, 20, 1.5, useTrueRange=false))\n',
+           '[m, u, l] = request.security(syminfo.tickerid, "60", ta.kc(close, 20, 1.5, false))\n',
+           traced=("m", "u", "l"), trade=KC_TRADE),
     # Controls: the documented forms that already routed exactly.
     Routed("alma_four_args", "x = ta.alma(close, 12, 0.7, 4.5)\n", ALMA_REFERENCE),
     Routed("pivot_levels_anchor_true",
@@ -277,72 +286,6 @@ KC_TRUE_RANGE = _true_range("kc", "ta::KC", "Keltner channel")
 KCW_TRUE_RANGE = _true_range("kcw", "ta::KCW (over ta::KC)", "Keltner channel width")
 
 SIG_HINT = " — Use the parameters of TradingView's signature."
-
-ALMA_FLOOR_APPROX = (
-    "ta.alma floor is approximated: the engine's ta::ALMA has no floor input and "
-    "always computes its offset m = offset * (length - 1) unfloored, so this call "
-    "ignores floor and runs the unfloored ALMA. — Omit floor or pass floor=false "
-    "to run it exactly. A floored ALMA needs engine support: a ta::ALMA that uses "
-    "math.floor(offset * (length - 1)) as m."
-)
-
-
-def _true_range_approx(fn: str, cls: str, what: str) -> str:
-    return (f"ta.{fn} useTrueRange is approximated: the engine's {cls} always "
-            "averages the true range and has no high - low range input, so this "
-            f"call ignores useTrueRange and runs the true-range {what}. — Omit "
-            "useTrueRange or pass useTrueRange=true to run it exactly. A high - low "
-            f"range needs engine support: a {cls.split(' ')[0]} whose range series "
-            "is high - low.")
-
-
-KC_TRUE_RANGE_APPROX = _true_range_approx("kc", "ta::KC", "Keltner channel")
-KCW_TRUE_RANGE_APPROX = _true_range_approx("kcw", "ta::KCW (over ta::KC)",
-                                           "Keltner channel width")
-PIVOT_ANCHOR_APPROX = (
-    "ta.pivot_point_levels anchor is approximated: PineForge passes the engine's "
-    "ta::pivot_point_levels the previous bar's high, low and close -- the period "
-    "an anchor that is true on every bar closes -- and the engine has no "
-    "anchored-period accumulation, so this call ignores its anchor and computes "
-    "the previous bar's pivots. — Pass anchor = true to run it exactly. Another "
-    "anchor needs engine support: pivot levels over the high, low and close "
-    "accumulated since the anchor was last true."
-)
-PIVOT_DEVELOPING_APPROX = (
-    "ta.pivot_point_levels developing is approximated: PineForge computes the "
-    "levels of the last completed period and the engine has no developing-period "
-    "levels, so this call ignores developing and computes completed-period "
-    "pivots. — Omit developing or pass false to run it exactly. Developing pivots "
-    "need engine support: levels recalculated over the period in progress."
-)
-
-# The codegen before the earlier changes (origin/main at the prior baseline).
-PRE_C5 = "e6a64cd83fd61bf82723bc74c77a8c1555c65897"
-
-
-@dataclass(frozen=True)
-class Approximated:
-    """``body`` transpiles with ``warnings`` (``(line, col, message)``, line 3
-    is the first body line) and books the trades of ``PRE_C5``'s transpile of
-    the same script."""
-    name: str
-    body: str
-    warnings: tuple[tuple[int, int, str], ...]
-    trade: str = _trade("close", "x")
-
-    def subject(self) -> Build:
-        return Build(HEADER + self.body + self.trade)
-
-    def pre_c5(self, codegen) -> Build:
-        return Build(HEADER + self.body + self.trade, codegen=codegen)
-
-
-_SEC = 'request.security(syminfo.tickerid, "60", '
-_PIVOT_R1 = "x = array.get(lv, 1)\n"
-APPROXIMATED: tuple[Approximated, ...] = ()
-APPROXIMATED_BY_NAME = {c.name: c for c in APPROXIMATED}
-assert len(APPROXIMATED_BY_NAME) == len(APPROXIMATED), "duplicate case name"
-_WARNED_FUNCTIONS = ("ta.alma ", "ta.kc ", "ta.kcw ", "ta.pivot_point_levels ")
 
 
 @dataclass(frozen=True)
@@ -401,20 +344,12 @@ def outcomes(request, tmp_path_factory) -> dict[str, Outcome]:
     base = tmp_path_factory.mktemp("e2e_ta_argument_routing")
     feed = derive_chart_feed(engine_root, base / "ohlcv_ETH-USDT-USDT_15m.csv")
     builds: dict[str, Build] = {}
-    pre_c5 = reference_codegen(PRE_C5)
     for item in request.session.items:
         name = getattr(item, "originalname", None)
         if name == "test_ta_arguments_route_like_reference":
             case = ROUTED_BY_NAME[item.callspec.params["case_name"]]
             builds[f"{case.name}/subject"] = case.subject()
             builds[f"{case.name}/reference"] = case.reference()
-        elif (name == "test_engine_limited_value_is_approximated_with_a_warning"
-              and getattr(item, "callspec", None) is not None
-              and item.callspec.params.get("case_name") in APPROXIMATED_BY_NAME):
-            approx = APPROXIMATED_BY_NAME[item.callspec.params["case_name"]]
-            builds[f"{approx.name}/subject"] = approx.subject()
-            if pre_c5 is not None:
-                builds[f"{approx.name}/pre_c5"] = approx.pre_c5(pre_c5)
     return execute_all(engine_root, feed, base, builds)
 
 
@@ -436,25 +371,6 @@ def test_ta_arguments_route_like_reference(case_name: str, outcomes) -> None:
     assert not failures, f"[{case_name}] " + "\n  ".join(failures)
     print(f"E2E ta-args {case_name}: == reference  {compared} traced values equal, "
           f"{summary(a)}")
-
-
-@pytest.mark.parametrize("case_name", list(APPROXIMATED_BY_NAME))
-def test_engine_limited_value_is_approximated_with_a_warning(case_name: str, outcomes) -> None:
-    case = APPROXIMATED_BY_NAME[case_name]
-    subject = ok(outcomes, f"{case_name}/subject")
-    assert f"{case_name}/pre_c5" in outcomes, f"NOT COMPARED: codegen {PRE_C5} is unavailable"
-    pre_c5 = ok(outcomes, f"{case_name}/pre_c5")
-    warnings = tuple((d["line"], d["col"], d["message"])
-                     for d in subject.transpiled.get("diagnostics", [])
-                     if d["severity"] == "warning" and d["message"].startswith(_WARNED_FUNCTIONS))
-    assert warnings == case.warnings, f"[{case_name}] warnings {subject.transpiled.get('diagnostics')}"
-    a, b = subject.trades["default"], pre_c5.trades["default"]
-    assert digest(a) == digest(b), (
-        f"[{case_name}] trades {summary(a)} vs the pre-C5 build's {summary(b)}")
-    same_cpp = subject.transpiled["cpp"] == pre_c5.transpiled["cpp"]
-    print(f"E2E ta-args {case_name}: warned at "
-          f"{', '.join(f'{w[0]}:{w[1]}' for w in warnings)}, trades == pre-C5 "
-          f"({PRE_C5[:7]}) build  {summary(a)}  C++ identical to pre-C5: {same_cpp}")
 
 
 @pytest.mark.parametrize("case_name", list(REFUSED_BY_NAME))
