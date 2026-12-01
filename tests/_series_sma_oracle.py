@@ -91,13 +91,13 @@ int main() {
         bars[i] = pineforge::Bar{
             opens[i], std::max(opens[i], closes[i]),
             std::min(opens[i], closes[i]), closes[i], 1.0,
-            1704067200000LL + i * 60000LL};
+            1704067200000LL + i * @STEP_MS@LL};
     std::cout << std::setprecision(17);
     // One run per bar, each from a fresh strategy and ending on that bar: the
     // members then hold that bar's values, and no run sees a later bar.
     for (int count = 1; count <= total; ++count) {
         GeneratedStrategy strategy;
-@INPUTS@        strategy.run(bars.data(), count, "1", "1");
+@INPUTS@        strategy.run(bars.data(), count, "@MINUTES@", "@MINUTES@");
         if (!strategy.last_error().empty()) {
             std::cerr << strategy.last_error() << "\n";
             return 14;
@@ -109,12 +109,13 @@ int main() {
 """
 
 
-def per_bar_driver(members, inputs=(), closes=CLOSES) -> str:
+def per_bar_driver(members, inputs=(), closes=CLOSES, *, minutes=1) -> str:
     """A ``main`` that prints one line per bar: the value each of ``members``
     (top-level variables of the script) holds on that bar, na as ``na``.
     ``inputs`` are ``(title, value)`` overrides set before every run.
     ``closes`` replaces the bars above with a test's own: each opens at the
-    close before it, the first one below its close, as those do."""
+    close before it, the first one below its close, as those do. ``minutes``
+    sets both the timestamp spacing and the chart timeframe."""
     sets = "".join(
         f'        strategy_set_input(&strategy, "{title}", "{value}");\n'
         for title, value in inputs
@@ -129,6 +130,8 @@ def per_bar_driver(members, inputs=(), closes=CLOSES) -> str:
         .replace("@OPENS@", ", ".join(str(value) for value in opens))
         .replace("@CLOSES@", ", ".join(str(value) for value in closes))
         .replace("@BARS@", str(len(closes)))
+        .replace("@STEP_MS@", str(minutes * 60000))
+        .replace("@MINUTES@", str(minutes))
         .replace("@INPUTS@", sets)
         .replace("@PRINTS@", prints)
     )

@@ -91,3 +91,40 @@ def test_folded_sma_length_follows_lexical_binding(
         for end in range(1, oracle.BARS + 1)
     ]
     oracle.assert_per_bar(values, reference, f"SMA({length})")
+
+
+BUILTIN_NAMED_LOCAL = """//@version=6
+strategy("block-local named like a built-in")
+big = input.bool(true)
+p = 3
+reach_signal = 0
+if big
+    volume = 7
+    p := volume
+    reach_signal := 100 + bar_index
+"""
+
+
+def test_folded_sma_length_reads_a_block_local_named_like_a_builtin():
+    # The issue's shape with the block's variable named like a built-in
+    # variable instead of an input: ``p := volume`` reads the block's
+    # ``volume``, 7, where the bar's volume is 1 on every bar of the oracle.
+    source = BUILTIN_NAMED_LOCAL + "sma_value = ta.sma(close, p)\nplot(sma_value)\n"
+    members = ("sma_value", "p", "reach_signal")
+    rows = oracle.per_bar_rows(
+        run_emitted_tu(
+            transpile(source, filename="issue-443.pine"),
+            oracle.per_bar_driver(members),
+            opt="-O0",
+            label="issue 443: block-local named volume",
+        ),
+        len(members),
+    )
+
+    assert oracle.column(rows, 2) == [100 + bar for bar in range(oracle.BARS)]
+    assert oracle.column(rows, 1) == [7] * oracle.BARS
+    reference = [
+        (7, sum(oracle.CLOSES[end - 7:end]) if end >= 7 else None)
+        for end in range(1, oracle.BARS + 1)
+    ]
+    oracle.assert_per_bar(oracle.column(rows), reference, "SMA(7)")

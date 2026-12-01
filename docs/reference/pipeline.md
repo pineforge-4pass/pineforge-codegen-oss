@@ -48,6 +48,21 @@ existing parser grammar.
   TradingView accepts a namespace call after an expired block local with the
   same name; PineForge's analysis no longer refuses it, but code generation
   still rejects some such calls (a known gap).
+  With those bindings, before any request lowering,
+  `analyzer.callable_history_names.separate_builtin_script_declarations` gives
+  a declaration of the script's top level, blocks or loops that is named like a
+  built-in variable, and exactly the uses bound to it, a private spelling
+  (`hour__pfvar1`) where the built-in would otherwise answer for it: the
+  script body reads the history of that spelling, or the name is a price
+  series or a built-in variable that is a namespace root as well
+  (`dayofweek`). A user method (`dayofweek.double()`) or a collection
+  method (`dayofweek.push(close)`) follows its bound receiver. Reads
+  bound to the built-in, namespace constants
+  (`dayofweek.monday`) and every other declaration keep their spelling;
+  diagnostics and untitled input keys show the name the script wrote. The
+  private spelling is the analysis's: the C++ member keeps the name the
+  script wrote unless the class needs that name for something else, such as
+  the built-in's own history (`NamingHelper._initialise_safe_names`).
 5. `Analyzer.analyze()` → `AnalyzerContext` (type inference, scope
   resolution, per-call-site TA bookkeeping, security registration). Four
   AST passes run before it: `external_requests.lower_no_data_requests`

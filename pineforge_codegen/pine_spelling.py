@@ -26,6 +26,12 @@ _STRING_OR_IDENT = re.compile(
     r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|[A-Za-z_][A-Za-z_0-9]*'
 )
 
+# The annotation of a script-scope declaration the analyzer gave a private
+# spelling, and of its program: the map from each private spelling to the
+# name the script wrote
+# (``analyzer.callable_history_names.separate_builtin_script_declarations``).
+AUTHORED_SCRIPT_NAMES = "authored_script_names"
+
 
 def is_input_call(node) -> bool:
     """``input(...)`` or ``input.<type>(...)``, judged on the spelling alone."""
@@ -141,13 +147,15 @@ def input_binding_names(body) -> dict[int, str]:
     input.int(9))``, a ``var`` initializer). TradingView keys an input with no
     title by that variable name ("If not specified, the variable name is used
     as the input's title"), and so does every PineForge getter and the
-    manifest."""
+    manifest. A declaration with a private spelling keys its inputs by the
+    name the script wrote (``AUTHORED_SCRIPT_NAMES``)."""
     names: dict[int, str] = {}
     for stmt in body or []:
         if not isinstance(stmt, VarDecl):
             continue
+        authored = (stmt.annotations or {}).get(AUTHORED_SCRIPT_NAMES, {})
         for node in global_input_calls(stmt):
-            names[id(node)] = stmt.name
+            names[id(node)] = authored.get(stmt.name, stmt.name)
     return names
 
 
