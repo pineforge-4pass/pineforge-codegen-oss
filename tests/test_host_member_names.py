@@ -455,12 +455,12 @@ def test_host_named_probe_reads_tradingviews_values(tape_replays) -> None:
 
 
 def test_pre_lane_build_read_the_variables(tape_replays) -> None:
-    """At 7a39cb3 the probe did not compile (``current_bar_`` and ``syminfo_``
+    """With the legacy codegen (``LEGACY``) the probe did not compile
+    (``current_bar_`` and ``syminfo_``
     hid the host's bar and symbol). Without those two names it compiled and
     read session.isfirstbar, session.islastbar and barstate.isfirst from the
     script's variables, off TradingView's values."""
-    if "legacy" not in tape_replays:
-        pytest.skip(f"the pre-lane codegen ({LEGACY[:12]}) is not in this checkout's history")
+    assert "legacy" in tape_replays, f"NOT COMPARED: the legacy codegen ({LEGACY}) is unavailable"
     legacy = tape_replays["legacy"]
     assert isinstance(legacy, Exception) and "compile failed" in str(legacy)
     silent = tape_replays["legacy-silent"]

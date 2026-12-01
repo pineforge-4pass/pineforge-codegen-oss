@@ -32,7 +32,7 @@ argument the payload builder lowers there; one it reaches through a variable
 (or a call's argument on the chart's terms), and one in a function or method it
 evaluates, is refused, located at the read.
 
-The pre-lane build emitted ``<flag>[k]`` on a C++ bool and did not compile.
+The legacy codegen (``LEGACY``) emitted ``<flag>[k]`` on a C++ bool and did not compile.
 Each tape is replayed end to end -- ``transpile_json``, the built runtime,
 ``run_strategy.py`` with the session and timezone as runtime overrides -- on
 flat bars stamped at the tape's entry times, plus the bar TradingView's chart
@@ -58,7 +58,7 @@ import pytest
 from pineforge_codegen.ast_nodes import Identifier, MemberAccess, NumberLiteral, Subscript
 from tests._compile import compile_cpp
 from tests._e2e import (
-    REPO_ROOT, build_strategy_library, reference_codegen, run_strategy,
+    REPO_ROOT, build_strategy_library, reference_codegen, reference_engine, run_strategy,
     skip_unless_e2e_env, transpile_json,
 )
 from tests._private_fixtures import private_fixture
@@ -70,8 +70,9 @@ TAPES = ("cgs2-hist-aapl-15-reg", "cgs2-hist-aapl-15-ext")
 EXTENDED = "cgs2-hist-aapl-15-ext"
 FUNCTIONS = "cgs2-histfn-aapl-15-ext"
 SESSION, TIMEZONE = "0930-1600", "America/New_York"
-# codegen before this lane: every session.*[k] read failed the C++ compile.
-LEGACY = "7a39cb3cfe18cfbd393a380babacdcbc3b62667f"
+# Codegen main before these reads compiled: every session.*[k] read failed the
+# C++ compile.
+LEGACY = "b0231c38fc5128fae006dbda2c3770cbaa184dce"
 # Accepted scaffold for whole-C++ noninterference only; historical semantic
 # and compile comparisons keep their separate pre-feature references.
 CPP_IDENTITY_REFERENCE = "1e6eb83354b74ede1326fe55e576e91ea81f156b"
@@ -364,8 +365,7 @@ def test_payload_history_runs_on_the_requested_clock(replays) -> None:
 
 def test_pre_lane_build_did_not_compile(replays) -> None:
     legacy = replays("legacy")
-    if legacy is None:
-        pytest.skip(f"the pre-lane codegen ({LEGACY[:12]}) is not in this checkout's history")
+    assert legacy is not None, f"NOT COMPARED: the legacy codegen ({LEGACY}) is unavailable"
     assert isinstance(legacy, Exception) and "compile failed" in str(legacy)
 
 
@@ -802,18 +802,26 @@ def test_reads_the_codegen_drops_refuse_nothing(place: str, tmp_path: Path) -> N
     strategy parameter, a drawing's style argument or an argument it renders
     and leaves out) refuses nothing, even in a method or a function a
     request.security expression calls: the script transpiles and compiles, as
-    it did before this lane (7a39cb3). Its C++ may carry a Series for the read
-    that nothing reads."""
+    it did with the legacy codegen, whose C++ is built against the reference
+    engine (``reference_engine``), except in one default argument case.
+    Its C++ may carry a Series for the read that nothing reads."""
     legacy = reference_codegen(LEGACY)
-    if legacy is None:
-        pytest.skip(f"the pre-lane codegen ({LEGACY[:12]}) is not in this checkout's history")
+    assert legacy is not None, f"NOT COMPARED: the legacy codegen ({LEGACY}) is unavailable"
     pine = tmp_path / "strategy.pine"
     pine.write_text('//@version=6\nstrategy("session history", overlay=true)\n'
                     + STILL_COMPILE[place]
                     + 'if x\n    strategy.entry("L", strategy.long)\n', encoding="utf-8")
     now, before = transpile_json(pine), transpile_json(pine, legacy)
     assert now["ok"] and before["ok"], (now["diagnostics"], before["diagnostics"])
-    compile_cpp(before["cpp"], label=f"{place} (7a39cb3)")
+    work = tmp_path / "legacy"
+    work.mkdir()
+    engine = reference_engine()
+    if place == "a read in color.from_gradient in a function a default argument calls":
+        # The legacy codegen did not pass the function's default argument.
+        with pytest.raises(RuntimeError, match=r"no matching function for call to .*f\(double&\)"):
+            build_strategy_library(before["cpp"], work, reference_host=engine)
+    else:
+        build_strategy_library(before["cpp"], work, reference_host=engine)
     compile_cpp(now["cpp"], label=place)
 
 

@@ -272,8 +272,7 @@ def test_vwap_explicit_anchor_first_values(outcomes) -> None:
 def test_band_form_anchor_is_approximated_with_a_warning(case_name: str, outcomes) -> None:
     case = APPROXIMATED_BY_NAME[case_name]
     subject = ok(outcomes, f"{case_name}/subject")
-    if f"{case_name}/pre_c4" not in outcomes:
-        pytest.skip(f"the pre-C4 codegen ({PRE_C4[:12]}) is not in this checkout's history")
+    assert f"{case_name}/pre_c4" in outcomes, f"NOT COMPARED: codegen {PRE_C4} is unavailable"
     pre_c4 = ok(outcomes, f"{case_name}/pre_c4")
     warnings = [(d["line"], d["col"], d["message"])
                 for d in subject.transpiled.get("diagnostics", [])

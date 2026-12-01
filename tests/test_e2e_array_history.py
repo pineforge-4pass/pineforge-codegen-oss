@@ -43,8 +43,8 @@ from tests._security_tapes import mismatches, replay, source, tape_exits
 FIXTURES = Path(__file__).parent / "fixtures" / "array_history_tv"
 TAPES = ("ahist_ref", "ahist_mtx", "ahist_field", "ahist_loop", "ahist_more",
          "ahist_sibling")
-# codegen when the lane started (cg/udt-history, the object history lane).
-BASE = "a7c6473512623d8fb302a370702770b28e47b933"
+# Codegen main before array and matrix history (#157).
+BASE = "01b4ee3514ee57b3080f33072431bfd0699597a4"
 
 
 @pytest.fixture(scope="module")
@@ -80,8 +80,7 @@ def test_the_tapes_read_copies():
 @pytest.mark.parametrize("name", [n for n in TAPES if n != "ahist_field"])
 def test_the_pre_lane_build_did_not_compile_them(tmp_path, name):
     tree = reference_codegen(BASE)
-    if tree is None:
-        pytest.skip(f"codegen {BASE} is not in this checkout's history")
+    assert tree is not None, f"NOT COMPARED: codegen {BASE} is unavailable"
     pine = tmp_path / f"{name}.pine"
     pine.write_text(source(name, FIXTURES), encoding="utf-8")
     transpiled = transpile_json(pine, tree)

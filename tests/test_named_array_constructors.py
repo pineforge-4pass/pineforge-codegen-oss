@@ -484,6 +484,13 @@ def _assert_matches_reference(body, previous, current):
     assert current == expected
 
 
+# The #376 conversion case is measured against codegen main from before that
+# change, from which its two intended differences are derived; every other case
+# is held to codegen main at af22f4b7.
+_CONVERSION_REFERENCE = "57a4312bf88a1565bc279f79ba5b61bc3bec5729"
+_IDENTITY_REFERENCE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
+
+
 @pytest.mark.parametrize("body", [
     "values = array.new<float>()\n",
     "values = array.new<float>(3)\n",
@@ -503,8 +510,9 @@ def _assert_matches_reference(body, previous, current):
 def test_unrelated_lowerings_keep_cpp_diagnostics_and_manifests(tmp_path, body):
     from tests._e2e import reference_codegen, transpile_json
 
-    reference = reference_codegen("3ec62ae589f5b777122d03f1e7a706e7cda67ba8")
-    assert reference is not None, "the source-preservation baseline must be available"
+    commit = _CONVERSION_REFERENCE if body == _CONVERSION_BODY else _IDENTITY_REFERENCE
+    reference = reference_codegen(commit)
+    assert reference is not None, f"NOT COMPARED: the C++ reference {commit} is unavailable"
     pine = tmp_path / "strategy.pine"
     # The reference read the keywords of matrix.new by position, as a call with
     # no counts (a 0 by 0 matrix): that keyword spelling is held to what the

@@ -78,8 +78,7 @@ def _chart_rows(feed: Path) -> list[dict[str, float]]:
 
 def _main_cpp(tmp_path: Path, source: str) -> dict:
     main = reference_codegen(MAIN)
-    if main is None:
-        pytest.skip(f"codegen {MAIN} is not in this checkout's history")
+    assert main is not None, f"NOT COMPARED: codegen {MAIN} is unavailable"
     pine = tmp_path / "strategy.pine"
     pine.write_text(source, encoding="utf-8")
     return transpile_json(pine, main)

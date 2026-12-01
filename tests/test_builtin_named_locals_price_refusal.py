@@ -65,8 +65,7 @@ def assert_price_refusal(source, **options):
 @pytest.fixture(scope="module")
 def reference():
     tree = reference_codegen(CPP_REFERENCE)
-    if tree is None:
-        pytest.skip(f"The C++ reference commit {CPP_REFERENCE} is unavailable")
+    assert tree is not None, f"NOT COMPARED: the C++ reference {CPP_REFERENCE} is unavailable"
     return tree
 
 
