@@ -86,6 +86,7 @@ def test_catalog_codes_are_pinned():
     # Expectation corrected for #556: the meaning pin includes PF-W2013.
     # Expectation corrected for #560: the meaning pin includes PF-E5100.
     # Expectation corrected for #561: the meaning pin includes PF-E5101.
+    # Expectation corrected for #517: the meaning pin includes PF-E5102.
     pinned = json.loads(PIN.read_text(encoding="utf-8"))["codes"]
     # The migration-specific order diagnostic must not repurpose this identity.
     assert pinned["PF-E2027"] == (

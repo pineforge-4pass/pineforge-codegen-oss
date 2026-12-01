@@ -2715,6 +2715,167 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
         return out
 
+    def _refuse_requested_selection_stores(self, tuples, called, plan_for) -> None:
+        """Check the used selection holders of strings read by a request."""
+        uses = self._value_bindings.declaration_bindings
+
+        def binding_of(node):
+            return self._identifier_decl_bindings.get(id(node)) or uses.get(id(node))
+
+        def read_children(node):
+            if (isinstance(node, Assignment) and node.op == ":="
+                    and isinstance(node.target, Identifier)):
+                return (node.value,)
+            if isinstance(node, FuncCall) and isinstance(node.callee, Identifier):
+                return (*node.args, *node.kwargs.values())
+            return syntax_children(node)
+
+        strings = {
+            (id(decl), name)
+            for name, decl in self._direct_program_vars.items()
+            if (info := self._global_binding_infos.get(name)) is not None
+            and info.pine_type == PineType.STRING
+        }
+        holders = []
+        for stmt in self._ast.body:
+            if isinstance(stmt, VarDecl):
+                holder_binding = (id(stmt), stmt.name)
+            elif (isinstance(stmt, Assignment) and stmt.op == ":="
+                  and isinstance(stmt.target, Identifier)):
+                holder_binding = ValueBindings.write_declaration(stmt.target)
+            else:
+                continue
+            if holder_binding is None:
+                continue
+            value = stmt.value
+            if isinstance(value, IfStmt):
+                arms = (value.body, value.else_body)
+            elif isinstance(value, SwitchStmt):
+                arms = (*[body for _, body in value.cases], value.default_body)
+            else:
+                continue
+
+            stored = set()
+            for arm in arms:
+                for store in arm or ():
+                    if self._budget is not None:
+                        self._budget.check(store.loc, Phase.ANALYZER)
+                    if (isinstance(store, Assignment) and store.op == ":="
+                            and isinstance(store.target, Identifier)):
+                        binding = ValueBindings.write_declaration(store.target)
+                        if binding in strings:
+                            stored.add(binding)
+            if stored:
+                holders.append((stmt, holder_binding, stored))
+        if not holders:
+            return
+
+        # A plain assignment target is not a read. The right-hand side of a
+        # reassignment can read the prior value, before the new one is stored.
+        holder_bindings = {binding for _, binding, _ in holders}
+        readers: dict[tuple[int, str], set[int]] = {}
+        for stmt in self._ast.body:
+            pending = [stmt]
+            while pending:
+                node = pending.pop()
+                if not isinstance(node, ASTNode):
+                    continue
+                if self._budget is not None:
+                    self._budget.check(node.loc, Phase.ANALYZER)
+                if isinstance(node, Identifier):
+                    binding = binding_of(node)
+                    if binding in holder_bindings:
+                        readers.setdefault(binding, set()).add(id(stmt))
+                pending.extend(read_children(node))
+        holders = [
+            (stmt, stored) for stmt, binding, stored in holders
+            if readers.get(binding, set()) - {id(stmt)}
+        ]
+        if not holders:
+            return
+
+        declarations = {
+            (id(decl), name): decl for name, decl in self._direct_program_vars.items()
+        }
+        for name, decl in tuples.items():
+            declarations[id(decl), name] = decl
+
+        first = len(holders)
+        for call in self._security_calls:
+            before = self._security_call_knowledge.get(id(call.expression))
+            if (call.dead or call.containing_func or call.is_lower_tf_array or call.foreign
+                    or before is None or call.loc is None):
+                continue
+            # Start with the payload. Reuse the plans for preceding stores to
+            # read conditions and block-local initializers along with the RHS.
+            reads: set[tuple[int, str]] = set()
+            seen: set[int] = set()
+            entered: set[int] = set()
+            pending = [call.expression]
+            while pending:
+                node = pending.pop()
+                if not isinstance(node, ASTNode) or id(node) in seen:
+                    continue
+                seen.add(id(node))
+                if self._budget is not None:
+                    self._budget.check(node.loc, Phase.ANALYZER)
+                if isinstance(node, Identifier):
+                    binding = binding_of(node)
+                    if binding not in declarations or binding in reads:
+                        continue
+                    reads.add(binding)
+                    _, name = binding
+                    decl = declarations[binding]
+                    if isinstance(decl, VarDecl) or name not in self._global_reassigned_names:
+                        pending.append(decl.value)
+                    info = self._global_binding_infos.get(name)
+                    if info is not None:
+                        target = frozenset((name,))
+                        for stmt in info.source_stmts[:before.get(name, 0)]:
+                            if self._budget is not None:
+                                self._budget.check(stmt.loc, Phase.ANALYZER)
+                            if stmt is not decl:
+                                plan = plan_for(stmt, target)
+                                if plan.can_replay:
+                                    pending.extend(plan.evaluated_exprs)
+                    continue
+                if isinstance(node, FuncCall):
+                    if self._is_input_func_call(node):
+                        pending.append(node.args[0] if node.args else node.kwargs.get("defval"))
+                        continue
+                    for definition in called(node):
+                        if id(definition) not in entered:
+                            entered.add(id(definition))
+                            pending.extend(definition.body)
+                payload = _request_payload(node) if _request_name(node) else None
+                pending.extend(child for child in read_children(node) if child is not payload)
+
+            for index, (holder, stored) in enumerate(holders[:first]):
+                if self._budget is not None:
+                    self._budget.check(holder.loc, Phase.ANALYZER)
+                if stored.isdisjoint(reads):
+                    continue
+                if (holder.loc.line, holder.loc.col) < (call.loc.line, call.loc.col):
+                    first = index
+                    break
+            if first == 0:
+                break
+
+        if first < len(holders):
+            from ..diagnostic_codes import render_diagnostic
+
+            holder, _ = holders[first]
+            kind = "if" if isinstance(holder.value, IfStmt) else "switch"
+            declaration = isinstance(holder, VarDecl)
+            message, hint = render_diagnostic("PF-E5102", {
+                "kind": kind, "tv_code": "CE10098" if declaration else "CE10173",
+            })
+            raise CompileError([Diagnostic(
+                level=Level.ERROR, phase=Phase.ANALYZER,
+                location=holder.loc if declaration else holder.target.loc,
+                message=message, hint=hint,
+            )])
+
     def _complete_security_replays(self) -> None:
         """Complete each request's replay inventory after the script is visited.
 
@@ -2782,6 +2943,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 )
                 plans[key] = plan
             return plan
+
+        self._refuse_requested_selection_stores(tuples, called, plan_for)
 
         inputs: dict[str, list[ASTNode]] = {}
         indexed_writes: set[int] = set()
