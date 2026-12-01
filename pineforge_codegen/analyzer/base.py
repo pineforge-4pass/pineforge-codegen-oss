@@ -3477,7 +3477,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         """Whether ``name`` is a non-var scalar global whose only write before
         ``call`` is its top-level declaration, with its first reassignment after
         the request (#530)."""
-        if call.containing_func:
+        if call.containing_func or call.sec_id in self._excluded_string_replays:
             return False
         seen = self._security_call_knowledge.get(id(call.expression))
         if seen is None or seen.get(name, 0) != 1:
@@ -3527,7 +3527,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             )
 
         for call in self._security_calls:
-            if call.dead or call.expression is None or call.containing_func:
+            if (call.dead or call.expression is None or call.containing_func
+                    or call.sec_id in self._excluded_string_replays):
                 continue
             seen = self._security_call_knowledge.get(id(call.expression))
             if seen is None:
@@ -3611,6 +3612,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 pending.extend(child for child in syntax_children(node) if child is not payload)
 
             if found:
+                call.string_replay_origin = call.sec_id
                 call.pre_call_globals = tuple(sorted(found))
                 call.mutable_globals = tuple(sorted(existing | found))
                 call.depends_on_mutable_globals = bool(call.mutable_globals)
