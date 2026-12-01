@@ -32,6 +32,16 @@ else
     0
 """
 
+_PINE_CURRENT_WITH_OTHER_HISTORY = """//@version=6
+strategy("Requested current selection store with separate string history")
+var string txt = ""
+string other = str.tostring(close)
+""" + _FALLING_STORE + """\
+h() => str.length(txt) + str.length(other[1])
+v = request.security(syminfo.tickerid, "240", h())
+plot(v)
+"""
+
 _START = 1_743_465_600_000
 _CHART_MS = 15 * 60_000
 _REQUEST_MS = 16 * _CHART_MS
@@ -94,6 +104,9 @@ def _chart_bars():
                  id="both-stores-current"),
     pytest.param(_PINE.replace(_FALLING_STORE, ""), (0, 0, 1, 1, 3, 3, 2, 2),
                  id="rising-store-history"),
+    # A current selection store still replays when the request reads another string's history.
+    pytest.param(_PINE_CURRENT_WITH_OTHER_HISTORY, (0, 5, 6, 7, 7, 6, 6, 9),
+                 id="current-store-with-other-history"),
 ))
 def test_requested_selection_stores(source, expected):
     output = run_emitted_tu(

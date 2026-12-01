@@ -209,6 +209,33 @@ def test_while_loop_mutating_udt_field_warns_pf_w2010_without_watchdog_stop():
     )
 
 
+# A getter in a chart-only store does not block the loop's requested store.
+def test_for_loop_reading_array_replays_later_store_without_pf_w2010():
+    source = """\
+//@version=6
+strategy("for loop reading array with later store")
+arr = array.from(1.0, 2.0, 3.0)
+float b = 0.0
+string a = "seed"
+for i = 0 to 2
+    b := b + array.get(arr, i)
+    a := str.tostring(close)
+var string held = ""
+v = request.security(syminfo.tickerid, "240", str.length(held[2]))
+held := a
+plot(v)
+plot(b)
+"""
+    _, warnings = _replay_warnings(source)
+    assert warnings == []
+    expected = [1, 2, 3]
+    values = _four_hour_values_after_warmup(source)
+    assert len(values) == len(expected), (
+        f"NOT COMPARED: expected {len(expected)} samples, got {len(values)}: {values}"
+    )
+    assert values == expected
+
+
 def test_loop_writing_call_held_and_later_store_shares_one_replay_plan():
     ctx = _analyze(_SCRIPT_LOOP_SHARED_CALL_HELD_AND_LATER_STORE)
     call = ctx.security_calls[0]

@@ -129,6 +129,22 @@ def test_string_expression_containing_user_call_with_history_refuses_pf_e3048():
     assert matches[0].args == {"object_name": "g"}
 
 
+# A stateless call in a string initializer can be replayed for requested history.
+def test_string_expression_containing_stateless_user_call_with_history_compiles():
+    source = """\
+//@version=6
+strategy("requested string history from a stateless call expression")
+f() => "x"
+string g = f() + ""
+v = request.security(syminfo.tickerid, "240", g[1])
+plot(str.length(v))
+"""
+    label = "issue-558-string-stateless-user-call-expr"
+    cpp = transpile(source, filename=f"{label}.pine")
+    assert cpp.strip(), "NOT COMPARED: expected a translation unit, got empty C++"
+    run_emitted_tu(cpp, "int main() { return 0; }", opt="-O0", label=label)
+
+
 def test_wrapped_user_call_read_in_and_outside_helper_branch_advances_once_per_requested_bar():
     expected = (0, 22, 22, 52, 52)
     cpp = transpile(
