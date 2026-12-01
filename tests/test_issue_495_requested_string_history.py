@@ -26,8 +26,11 @@ def _requested_values(source, *, provisional=False, sec_id=0, minutes=60, text_r
     # closes: non-final hourly closes have five digits; other children have six.
     earlier_hours = (800000, 700000, 600000, 90000) * (minutes // 60 - 1)
     feed = tuple((*earlier_hours, 800000, 700000, 600000, final) for final in _CLOSES)
-    rows = _run_requested(transpile(source), {"chart15": (15, feed)}, sec_id=sec_id,
-                          group_minutes=minutes, text_result=text_result)["chart15"]
+    rows = _run_requested(
+        transpile(source), {"chart15": (15, feed)}, sec_id=sec_id,
+        group_minutes=minutes, text_result=text_result,
+        historical_security_lookahead_projection=(False if provisional else None),
+    )["chart15"]
     completed = [row for row in rows if row.complete]
     actual = [(row.timestamp, row.close) for row in completed]
     duration = minutes * 60_000
