@@ -516,6 +516,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self._enum_member_strings: dict[str, list[str]] = {}
         # request.security rebinding helpers for mutable globals
         self._global_binding_infos: dict[str, MutableGlobalInfo] = {}
+        self._selection_store_results: set[str] = set()
         self._requested_string_history_globals: dict[str, VarDecl] = {}
         # The histories read by the request expression being inventoried.
         self._security_string_history_reads: dict[str, VarDecl] = {}
@@ -800,10 +801,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         for name, info in self._global_binding_infos.items():
             info.is_series = name in self._series_vars
 
+        requested_results = self._selection_store_results.intersection(
+            name for call in self._security_calls for name in call.mutable_globals
+        ) if self._selection_store_results else set()
         mutable_global_infos = {
             name: info
             for name, info in self._global_binding_infos.items()
-            if info.is_var or name in self._global_reassigned_names
+            if info.is_var or name in self._global_reassigned_names or name in requested_results
         }
         self._retain_security_value_copies(mutable_global_infos)
         self._complete_security_replays()
@@ -2522,7 +2526,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 walk_callable_body(stmt.body, set(stmt.params))
 
     def _record_global_binding_stmt(self, name: str, pine_type: PineType,
-                                    is_var: bool, decl_node: ASTNode | None = None) -> None:
+                                    is_var: bool, decl_node: ASTNode | None = None,
+                                    declaration_type: TypeSpec | None = None) -> None:
         info = self._global_binding_infos.get(name)
         if info is None:
             info = MutableGlobalInfo(
@@ -2530,6 +2535,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 pine_type=pine_type,
                 is_var=is_var,
                 decl_node=decl_node,
+                declaration_type=declaration_type,
             )
             self._global_binding_infos[name] = info
         else:
@@ -2537,8 +2543,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             info.is_var = info.is_var or is_var
             if decl_node is not None and info.decl_node is None:
                 info.decl_node = decl_node
+                info.declaration_type = declaration_type
 
         top_stmt = self._current_top_level_stmt or decl_node
+        if (decl_node is None and info.is_plain_scalar
+                and self._direct_program_vars.get(name) is info.decl_node
+                and isinstance(top_stmt, VarDecl)
+                and isinstance(top_stmt.value, (IfStmt, SwitchStmt))):
+            # Reading the selection twice must not execute its store twice.
+            self._selection_store_results.add(top_stmt.name)
         if top_stmt is not None and (not info.source_stmts or info.source_stmts[-1] is not top_stmt):
             info.source_stmts.append(top_stmt)
 
@@ -2618,7 +2631,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 return out
             name = node.name
             info = self._global_binding_infos.get(name)
-            if info is not None and (info.is_var or name in self._global_reassigned_names):
+            if info is not None and (
+                info.is_var or name in self._global_reassigned_names
+                or (name in self._selection_store_results and info.is_plain_scalar)
+            ):
                 out.add(name)
                 if name in resolving:
                     return out
@@ -3996,6 +4012,22 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 call.pre_call_globals = tuple(sorted(found))
                 call.mutable_globals = tuple(sorted(existing | found))
                 call.depends_on_mutable_globals = bool(call.mutable_globals)
+                if not call.is_lower_tf_array and call.loc is not None:
+                    from ..diagnostic_codes import render_diagnostic
+
+                    for name in call.pre_call_globals:
+                        # The first statement is the declaration. The next
+                        # is the first writer this request does not replay.
+                        writer = mutable_infos[name].source_stmts[1]
+                        statement = {
+                            Assignment: "assignment", ForStmt: "for loop",
+                            ForInStmt: "for...in loop", WhileStmt: "while loop",
+                            IfStmt: "if statement", SwitchStmt: "switch",
+                        }.get(type(writer), "statement")
+                        message, _ = render_diagnostic("PF-W2014", {
+                            "line": call.loc.line, "name": name, "statement": statement,
+                        })
+                        self._warn(message, writer.loc)
 
     def _session_history_unsafe_functions(
             self, func_defs: dict, find_calls, known_func_names: set[str],
@@ -7053,6 +7085,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 val_type,
                 node.is_var or node.is_varip,
                 decl_node=node,
+                declaration_type=type_spec or self._operator_types_by_node.get(id(node)),
             )
 
         return val_type

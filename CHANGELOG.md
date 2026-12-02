@@ -426,7 +426,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 - `request.security` keeps the requested-bar history and declaration-time
   value of top-level scalar copies of persistent or reassigned globals,
-  including copy chains. A declared float copy preserves an integer source's
+  including copy chains. If a plain source first changes after the request,
+  the request reads its declaration value at offset zero and warns at the
+  later writer. A declared float copy preserves an integer source's
   missing value, and replayed updates use the requested `bar_index`.
   Compound assignments in requested selections retain the lexical binding
   of their target and its request-owned `var` or `varip` storage.
