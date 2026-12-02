@@ -82,6 +82,7 @@ SINGLE_ROWS = [
     pytest.param("xaébz", "a(.)b", "é", id="unicode-capture-group"),
     pytest.param("xaébz", "a.{2}b", "", id="unicode-no-match"),
     pytest.param("aéb", "a[à-ÿ]b", "aéb", id="unicode-range"),
+    pytest.param("aéb", "a[é]b", "aéb", id="unicode-class"),
     pytest.param("a\U0001f600b", "a..b", "a\U0001f600b", id="two-units-per-astral-character"),
 ]
 

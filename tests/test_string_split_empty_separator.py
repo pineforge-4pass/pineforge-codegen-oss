@@ -107,6 +107,11 @@ def test_literal_missing_separator_gives_the_same_parts_as_the_variable():
     assert _run(script, observe) == "1 3"
 
 
+def test_literal_missing_separator_splits_three_letters_into_three_parts():
+    script = 'parts = str.split("abc", na)\nn = array.size(parts)\nplot(n)\n'
+    assert _run(script, 'std::cout << strategy.n;') == "3"
+
+
 EMPTY_TEXT_ROWS = [
     # TradingView's own str.split("", "") returns an array of size 1 (read).
     pytest.param(
