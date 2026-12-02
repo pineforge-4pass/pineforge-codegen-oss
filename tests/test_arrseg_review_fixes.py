@@ -16,12 +16,14 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.collection_history import NA_MATRIX_MESSAGE
 from pineforge_codegen.errors import CompileError
-from tests._compile import compile_cpp
+from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import (
     Build, assert_run_stopped_with, chart_feed_head, execute_all, ok,
     skip_unless_e2e_env, trade_count,
 )
+from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 from tests.test_matrix_arithmetic_overloads import HEADER, witness
+from tests.test_string_split_empty_separator import DRIVER
 
 
 # Rows [10, 1] and [20, 0].
@@ -379,19 +381,61 @@ def test_callee_na_preserves_base_refusal(shape):
     assert all(diagnostic.code for diagnostic in error.value.diagnostics)
 
 
-@pytest.mark.parametrize("binding", [
-    "c = a.concat(b)",
-    "c = array.concat(a, b)",
-    "c = array.new<float>()\nc := array.concat(a, b)",
-    "c = array.new<float>()\nc := a.concat(b)",
-    "var c = a.concat(b)",
-    "array<float> d = na\nc = d.concat(b)",
-    "c = array.copy(a).concat(b)",
+@pytest.mark.parametrize("binding, first_size", [
+    pytest.param("c = a.concat(b)", 3, id="method"),
+    pytest.param("c = array.concat(a, b)", 3, id="namespace"),
+    pytest.param("c = array.concat(id2=b, id1=a)", 3, id="named"),
+    pytest.param("c = array.new<float>()\nc := array.concat(a, b)", 3, id="namespace-rebind"),
+    pytest.param("c = array.new<float>()\nc := a.concat(b)", 3, id="method-rebind"),
+    pytest.param("var c = a.concat(b)", 3, id="persistent"),
+    pytest.param("c = array.copy(a).concat(b)", 1, id="temporary"),
 ])
-def test_bound_concat_spellings_refuse(binding):
-    with pytest.raises(CompileError, match=r"array\.concat\(\.\.\.\) is not implemented") as error:
-        transpile(HEADER + "a = array.from(1.0)\nb = array.from(2.0)\n" + binding + "\n")
-    assert all(diagnostic.code for diagnostic in error.value.diagnostics)
+def test_concat_returns_the_array_it_appended_to(binding, first_size):
+    source = (
+        HEADER + "a = array.from(1.25)\nb = array.from(2.5)\n" + binding + "\n"
+        "joinedCount = c.size()\njoinedFirst = c.get(0)\njoinedSecond = c.get(1)\n"
+        "c.push(3.75)\nfirstSize = a.size()\nsecondSize = b.size()\njoinedLast = c.get(2)\n"
+        "plot(joinedCount + firstSize + secondSize + joinedFirst + joinedSecond + joinedLast)\n"
+    )
+    output = run_emitted_tu(
+        transpile(source),
+        per_bar_driver(
+            ("joinedCount", "firstSize", "secondSize", "joinedFirst", "joinedSecond", "joinedLast"),
+            closes=(10.0,),
+        ),
+        opt="-O0", label="joined array identity",
+    )
+    assert per_bar_rows(output, 6, bars=1) == [(2, first_size, 1, 1.25, 2.5, 3.75)]
+
+
+def test_concat_on_a_missing_array_stops_the_script():
+    source = (
+        HEADER + "a = array.from(1.25)\nb = array.from(2.5)\n"
+        "prior = a[1]\nc = array.concat(prior, b)\nplot(c.size())\n"
+    )
+    driver = DRIVER.replace(
+        'if (!strategy.last_error().empty()) {\n'
+        '        std::cerr << strategy.last_error() << "\\n";\n'
+        '        return 14;\n'
+        '    }',
+        'std::cout << strategy.last_error() << "\\n";',
+    )
+    output = run_emitted_tu(transpile(source), driver, opt="-O0", label="missing array concat")
+    assert "Cannot call array methods when ID of array is 'na'." in output
+
+
+def test_split_arrays_can_be_concatenated_and_shared():
+    source = HEADER + (
+        'firstParts = str.split("a,b", ",")\n'
+        'moreParts = str.split("c", "")\n'
+        'joinedParts = array.concat(firstParts, moreParts)\n'
+        'joinedParts.push("d")\n'
+        'joinedText = array.join(firstParts, "")\nplot(str.length(joinedText))\n'
+    )
+    driver = DRIVER.replace("// OBSERVE", "std::cout << strategy.joinedText;")
+    assert run_emitted_tu(
+        transpile(source), driver, opt="-O0", label="split array concatenation",
+    ) == "abcd"
 
 
 @pytest.mark.parametrize("statement", [

@@ -24,6 +24,7 @@ from pineforge_codegen import transpile
 from tests import _compile as compile_env
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
 from tests._tv_tapes import FIXTURES, exit_misses, tape, window_feed
+from tests.test_string_split_empty_separator import DRIVER
 
 
 def test_the_untyped_collection_tape_replays(tmp_path):
@@ -71,3 +72,98 @@ def test_an_untyped_array_result_is_declared_an_array(shape, local):
     assert f"std::vector<{element}> r" in cpp
     assert "double r = 0.0;" not in cpp
     compile_env.compile_cpp(cpp, label=f"untyped {shape}")
+
+
+FORMAT = '''//@version=6
+strategy("Format a collection value")
+fmt(value) => str.tostring(value, "#.####")
+integerText = fmt(0)
+'''
+
+
+@pytest.mark.parametrize("body, expected", [
+    pytest.param(
+        "samples = array.from(2.0, 2.0, 5.0, 6.08)\n"
+        "value = array.get(array.standardize(samples), 2)\n"
+        "textValue = fmt(value)\n", "0.6793", id="standardized-element",
+    ),
+    pytest.param(
+        "samples = array.from(1.25, 0.75)\n"
+        "indices = array.sort_indices(samples)\n"
+        "textValue = fmt(array.get(samples, array.get(indices, 0)))\n",
+        "0.75", id="sample-at-sort-index",
+    ),
+    pytest.param(
+        "samples = array.from(0.75)\nmore = array.from(1.25)\n"
+        "textValue = fmt(array.get(array.concat(samples, more), 1))\n",
+        "1.25", id="concatenated-element",
+    ),
+    pytest.param(
+        "m = matrix.new<float>(1, 1, 1.25)\n"
+        "textValue = fmt(array.get(matrix.row(m, 0), 0))\n",
+        "1.25", id="matrix-row-element",
+    ),
+    pytest.param(
+        "entries = map.new<int, float>()\nmap.put(entries, 1, 1.25)\n"
+        "textValue = fmt(array.get(map.values(entries), 0))\n",
+        "1.25", id="map-values-element",
+    ),
+    pytest.param(
+        "entries = map.new<int, float>()\nmap.put(entries, 1, 1.25)\n"
+        "textValue = fmt(map.get(entries, 1))\n", "1.25", id="map-value",
+    ),
+    pytest.param(
+        "type Reading\n    float amount\n"
+        "entry = Reading.new(1.25)\ntextValue = fmt(entry.amount)\n",
+        "1.25", id="record-field",
+    ),
+    pytest.param(
+        "type Reading\n    float amount\n"
+        "textValue = fmt(Reading.new(1.25).amount)\n",
+        "1.25", id="temporary-record-field",
+    ),
+    pytest.param(
+        "read(values) => fmt(array.get(values, 0))\n"
+        "samples = array.from(1.25)\ntextValue = read(samples)\n",
+        "1.25", id="untyped-array-parameter",
+    ),
+    pytest.param(
+        "samples = array.from(2.0, 2.0, 5.0, 6.08)\n"
+        "string textValue = \"\"\n"
+        "for [index, item] in array.standardize(samples)\n"
+        "    if index == 2\n        textValue := fmt(item)\n",
+        "0.6793", id="indexed-loop-element",
+    ),
+])
+def test_untyped_formatter_keeps_the_collection_value(body, expected):
+    source = FORMAT + body + "plot(str.length(integerText) + str.length(textValue))\n"
+    driver = DRIVER.replace("// OBSERVE", 'std::cout << strategy.integerText << " " << strategy.textValue;')
+    output = compile_env.run_emitted_tu(
+        transpile(source), driver, opt="-O0", label="collection value formatting",
+    )
+    assert output == f"0 {expected}"
+
+
+def test_untyped_formatter_keeps_the_lower_timeframe_value():
+    source = FORMAT + '''prices = request.security_lower_tf(syminfo.tickerid, "1", close)
+observations = array.size(prices)
+string textValue = ""
+if observations > 0
+    textValue := fmt(array.get(prices, 0))
+plot(observations + str.length(textValue))
+'''
+    driver = (
+        DRIVER.replace("bars(3)", "bars(30)")
+        .replace("100.0 + double(i)", "1.25")
+        .replace('"1", "1"', '"1", "5"')
+        .replace("// OBSERVE",
+                 'std::cout << strategy.observations << "\\n" << strategy.textValue;')
+    )
+    output = compile_env.run_emitted_tu(
+        transpile(source), driver, opt="-O0", label="lower timeframe value formatting",
+    )
+    count, _, actual = output.partition("\n")
+    assert count.isdecimal() and int(count) > 0, (
+        f"NOT COMPARED: lower timeframe values present {count!r}, expected at least 1"
+    )
+    assert actual == "1.25"

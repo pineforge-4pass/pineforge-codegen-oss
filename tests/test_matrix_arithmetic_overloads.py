@@ -7,11 +7,12 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.support_checker import SUPPORTED_MATRIX
-from tests._compile import compile_cpp
+from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import (
     Build, assert_run_stopped_with, chart_feed_head, execute_all, ok,
     skip_unless_e2e_env, trade_count,
 )
+from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 
 HEADER = '//@version=6\nstrategy("matrix overloads", overlay=true)\n'
@@ -167,8 +168,16 @@ def test_optional_overloads_transpile_and_compile(name):
     compile_cpp(transpile(OPTIONAL[name]), label=name)
 
 
-def test_array_concat_bound_result_uses_existing_unsupported_diagnostic():
-    source = HEADER + "values = array.from(1.0)\nother = array.from(2.0)\nresult = array.concat(values, other)\n"
-    with pytest.raises(CompileError, match=r"array\.concat\(\.\.\.\) is not implemented in PineForge runtime\.") as error:
-        transpile(source)
-    assert any(diagnostic.code for diagnostic in error.value.diagnostics)
+def test_concat_result_can_be_used_as_an_array_argument():
+    source = HEADER + (
+        "values = array.from(1.0, 2.0)\n"
+        "array.push(array.concat(values, values), 3.0)\n"
+        "count = array.size(values)\n"
+        "total = array.sum(values)\n"
+        "plot(count + total)\n"
+    )
+    output = run_emitted_tu(
+        transpile(source), per_bar_driver(("count", "total"), closes=(10.0,)),
+        opt="-O0", label="concat result inside an array call",
+    )
+    assert per_bar_rows(output, 2, bars=1) == [(5, 9)]

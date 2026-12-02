@@ -1,5 +1,10 @@
+import pytest
+
+from pineforge_codegen import transpile
 from pineforge_codegen.codegen.base import CodeGen
 from pineforge_codegen.symbols import TypeSpec
+from tests._compile import run_emitted_tu
+from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 
 def _make_codegen():
@@ -432,3 +437,32 @@ matrix.concat(m, other, false)
 '''
     cpp = _emit(src)
     assert "m = m.concat(other" in cpp
+
+
+@pytest.mark.parametrize("kind, binding, offset, expected", [
+    pytest.param("float", "row", "0", (2, 79, 34), id="rows-in-order"),
+    pytest.param("int", "[position, row]", "100 * position", (2, 79, 134),
+                 id="row-index-and-value"),
+])
+def test_for_in_reads_the_matrix_rows(kind, binding, offset, expected):
+    source = f'''//@version=6
+strategy("Matrix row iteration")
+m = matrix.new<{kind}>(2, 2)
+m.set(0, 0, 7)
+m.set(0, 1, 9)
+m.set(1, 0, 3)
+m.set(1, 1, 4)
+seen = array.new<float>()
+for {binding} in m
+    seen.push({offset} + row.get(0) * 10 + row.get(1))
+observedCount = seen.size()
+observedFirst = seen.get(0)
+observedSecond = seen.get(1)
+plot(observedFirst + observedSecond + observedCount)
+'''
+    output = run_emitted_tu(
+        transpile(source),
+        per_bar_driver(("observedCount", "observedFirst", "observedSecond"), closes=(10.0,)),
+        opt="-O0", label="matrix row iteration",
+    )
+    assert per_bar_rows(output, 3, bars=1) == [expected]

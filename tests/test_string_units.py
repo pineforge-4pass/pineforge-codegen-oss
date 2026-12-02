@@ -120,6 +120,35 @@ def test_pos_counts_utf16_units(text, needle, expected):
     assert _run(script, observe) == f"{expected}\n"
 
 
+def test_each_half_of_a_character_can_be_found_and_joined():
+    script = (
+        f'textValue = "{EMOJI}"\n'
+        'head = str.substring(textValue, 0, 1)\n'
+        'tail = str.substring(textValue, 1, 2)\n'
+        'headPosition = str.pos(textValue, head)\n'
+        'tailPosition = str.pos(textValue, tail)\n'
+        'foundPart = str.contains(textValue, tail)\n'
+        'hasEdges = str.startswith(textValue, head) and str.endswith(textValue, tail)\n'
+        'joined = (head + tail) == textValue\n'
+        'plot(headPosition + tailPosition)\n'
+    )
+    observe = (
+        'std::cout << strategy.headPosition << " " << strategy.tailPosition'
+        ' << " " << strategy.foundPart << " " << strategy.hasEdges'
+        ' << " " << strategy.joined;'
+    )
+    assert _run(script, observe) == "0 1 1 1 1"
+
+
+def test_missing_position_is_na_and_uses_the_nz_replacement():
+    script = (
+        'p = str.pos("abc", "x")\nmissing = na(p)\nreplacement = nz(p, 0)\n'
+        'plot(replacement)\n'
+    )
+    observe = 'std::cout << strategy.missing << " " << strategy.replacement;'
+    assert _run(script, observe) == "1 0"
+
+
 TAIL_ROWS = [
     # The length of the substring that starts at index 2 of "a" + one character + "b".
     pytest.param(ACCENT, 1, id="measured-accent"),

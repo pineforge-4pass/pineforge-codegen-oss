@@ -86,6 +86,27 @@ def test_an_empty_separator_splits_into_utf16_units(script, observe, expected):
     assert _run(script, observe) == expected
 
 
+def test_split_parts_join_back_to_the_original_character():
+    script = (
+        'textValue = "a\U0001f600b"\n'
+        'parts = str.split(textValue, "")\n'
+        'n = array.size(parts)\n'
+        'joined = array.join(parts, "") == textValue\nplot(n)\n'
+    )
+    assert _run(script, 'std::cout << strategy.n << " " << strategy.joined;') == "4 1"
+
+
+def test_literal_missing_separator_gives_the_same_parts_as_the_variable():
+    script = (
+        'string separator = na\nsource = "aé中"\n'
+        'literalParts = str.split(source, na)\n'
+        'variableParts = str.split(source, separator)\n'
+        'n = array.size(variableParts)\nplot(n)\n'
+    )
+    observe = 'std::cout << (strategy.literalParts == strategy.variableParts) << " " << strategy.n;'
+    assert _run(script, observe) == "1 3"
+
+
 EMPTY_TEXT_ROWS = [
     # TradingView's own str.split("", "") returns an array of size 1 (read).
     pytest.param(

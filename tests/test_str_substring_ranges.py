@@ -50,6 +50,10 @@ def _hex(text: str) -> str:
 
 RANGE_ROWS = [
     pytest.param(
+        None, 'str.substring("abc", bar_index >= 0 ? -1 : 0)',
+        "STOP:pine_string_error", id="negative-begin-stops-the-script",
+    ),
+    pytest.param(
         'str.substring("abc", 2, 1)',
         'str.substring("abc", bar_index >= 0 ? 2 : 0, '
         'bar_index >= 0 ? 1 : 0)',
