@@ -50,10 +50,11 @@ Sibling-mixin methods consumed via ``self``:
 - ``self._warn_if_unknown_source_id`` (``DiagnosticsHelper``).
 - ``self._input_diag_loc`` (``DiagnosticsHelper``).
 - ``self._extract_literal_value`` (``TypeHelper``).
-- ``self._security_call_replay_names`` (``Analyzer.base``): the names
-  a request replays, as its call knows them. It stays on the host
-  class with ``_collect_security_mutable_globals``, the walk of the
-  AST it collects them with -- not an isolated call-handling concern.
+- ``self._security_replay_inventory`` (``Analyzer.base``): the names
+  a request replays and the string histories its payload reads, as its
+  call knows them. It stays on the host class with
+  ``_collect_security_mutable_globals``, the walk of the AST it collects
+  them with -- not an isolated call-handling concern.
 
 Output dataclasses (``TACallSite`` / ``FuncInfo`` / ``FixnanCallSite``
 / ``SecurityCallInfo``) are imported from sibling ``contracts.py`` so
@@ -971,7 +972,7 @@ class CallHandlers:
             gaps_node = all_args[3] if len(all_args) > 3 else None
             lookahead_node = all_args[4] if len(all_args) > 4 else None
 
-            mutable_globals = self._security_call_replay_names(expr_node)
+            mutable_globals, string_history_reads = self._security_replay_inventory(expr_node)
             # A helper request's symbol and timeframe, resolved through its
             # call paths (``security_contexts``), register in its place.
             notes = node.annotations or {}
@@ -1018,6 +1019,7 @@ class CallHandlers:
                 foreign=notes.get(LOWERING_ANNOTATION) == FEED_LOWERING,
                 ignore_invalid=node.kwargs.get("ignore_invalid_symbol"),
                 loc=node.loc,
+                string_history_reads=string_history_reads,
             ))
 
             return PineType.STRING if string_result else PineType.FLOAT
@@ -1139,7 +1141,7 @@ class CallHandlers:
 
         sec_id = len(self._security_calls)
 
-        mutable_globals = self._security_call_replay_names(expr_node)
+        mutable_globals, string_history_reads = self._security_replay_inventory(expr_node)
         notes = node.annotations or {}
         context = notes.get(CONTEXT_ANNOTATION)
         self._security_calls.append(SecurityCallInfo(
@@ -1158,6 +1160,7 @@ class CallHandlers:
             context_resolved=context is not None,
             dead=bool(notes.get(DEAD_ANNOTATION)),
             loc=node.loc,
+            string_history_reads=string_history_reads,
         ))
 
         # ``request.security_lower_tf`` returns an array; the value-level
@@ -1171,6 +1174,26 @@ class CallHandlers:
             self._visit(arg)
         for val in node.kwargs.values():
             self._visit(val)
+        if func_name == "entry":
+            params = sigs.STRATEGY_FUNCTIONS[func_name].param_names
+            bound = self._bind_callable_args(node, params)
+            qty = dict(zip(params, bound)).get("qty")
+            match qty:
+                case NumberLiteral() as number:
+                    value = number.value
+                case UnaryOp(op="-", operand=NumberLiteral() as number):
+                    value = -number.value
+                case _:
+                    return PineType.VOID
+            if value < 0:
+                loc = qty.loc
+                if loc is not None and number.loc is not None:
+                    loc = replace(loc, end_col=number.loc.end_col)
+                self._error(
+                    'strategy.entry() cannot have a negative "qty" value '
+                    '(TradingView CE10039).',
+                    loc,
+                )
         if func_name == "default_entry_qty":
             self._check_default_entry_qty_price(node)
         if func_name in ("convert_to_account", "convert_to_symbol", "default_entry_qty"):

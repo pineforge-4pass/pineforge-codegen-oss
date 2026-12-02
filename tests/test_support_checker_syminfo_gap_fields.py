@@ -162,7 +162,7 @@ def test_strategy_without_symbol_field_reads_matches_base_cpp(tmp_path):
     base_sha = "9b17c40e074a1bcab7ec581b5e71f13b171deb42"
     base_root = reference_codegen(base_sha)
     if base_root is None:
-        pytest.skip(
+        pytest.fail(
             f"NOT COMPARED: base {base_sha} is unavailable "
             f"(base C++=missing, candidate C++={len(head_cpp)} bytes)"
         )

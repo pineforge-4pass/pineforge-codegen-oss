@@ -296,8 +296,7 @@ def test_normalizer_retains_differences_beyond_local_spelling(cpp, control):
 @pytest.fixture(scope="module")
 def reference():
     tree = reference_codegen(CPP_REFERENCE)
-    if tree is None:
-        pytest.skip(f"The C++ reference commit {CPP_REFERENCE} is unavailable")
+    assert tree is not None, f"NOT COMPARED: the C++ reference {CPP_REFERENCE} is unavailable"
     return tree
 
 
@@ -315,10 +314,11 @@ def _reference_cpp(source, reference, tmp_path):
                  id="ordinary-parameter-requested"),
     pytest.param(_builtin_history_source(requested=True), id="requested-builtin-history"),
     pytest.param(_builtin_history_source(), id="chart-builtin-history"),
-    pytest.param(
-        _builtin_history_source(global_high=True),
-        id="chart-global-high-builtin-history",
-    ),
+    # ``high = 3.0`` above ``f() => ... high[2] ...`` is not a preservation
+    # row: the function's read is the script variable's history, which the
+    # reference commit lowered to the bar's high (issue #423). That read is
+    # pinned by tests/test_issue_491_shadowed_builtin_names.py
+    # (test_function_reads_the_script_variables_history).
     pytest.param(
         _program("f() =>\n    close[1] + high[2] + bar_index[1]\n", "plot(f())\n"),
         id="chart-builtin-reader",

@@ -5,16 +5,20 @@ A requested helper's non-``var`` string local named ``open``, ``high``,
 whose history it reads keeps the base commit's PF-E3011 refusal at that read.
 Every other built-in-named local, the numeric locals of those names and their
 string locals without a history read keep the neutral control's C++. A string
-global, a string parameter and a library local of those names, read with
-history in a requested helper, are not such locals and keep what the base
-commit gives. Sources come from the scope comparison's builders. The base rows
-read the base commit's outcome (its refusal, or its C++ where it accepts the
-script) through the glue run on that commit's tree; every other row runs this
-checkout's transpiler only, and no row compiles C++.
+parameter and a library local of those names, read with history in a requested
+helper, are not such locals and keep what the base commit gives. A string
+global of those names is the script's own variable: its history in a requested
+helper lowers to its own requested string series (issues #423 and #495), as a
+string global of any other name does. Sources come from the scope comparison's
+builders. The base rows read the base commit's outcome (its refusal, or its
+C++ where it accepts the script) through the glue run on that commit's tree;
+every other row runs this checkout's transpiler only, and no row compiles C++.
 
 The scope and helper test files, which this module imports on load, import
 ``PRICE_FIELD_NAMES`` and ``assert_price_refusal`` inside their test bodies.
 """
+
+import re
 
 import pytest
 
@@ -61,8 +65,7 @@ def assert_price_refusal(source, **options):
 @pytest.fixture(scope="module")
 def reference():
     tree = reference_codegen(CPP_REFERENCE)
-    if tree is None:
-        pytest.skip(f"The C++ reference commit {CPP_REFERENCE} is unavailable")
+    assert tree is not None, f"NOT COMPARED: the C++ reference {CPP_REFERENCE} is unavailable"
     return tree
 
 
@@ -179,9 +182,10 @@ def test_price_named_string_local_positional_history_keeps_the_base_refusal(
 
 
 # The refusal is keyed on a non-``var`` string local declared in the helper
-# whose authored spelling is a price name. A string global, a string parameter
-# and a library local of those spellings are other bindings: whatever the base
-# commit gives them, they keep.
+# whose authored spelling is a price name. A string parameter and a library
+# local of those spellings are other bindings: whatever the base commit gives
+# them, they keep. A string global of those spellings is the script's own
+# variable and lowers to a requested string series (issues #423 and #495).
 def _string_global_source(name):
     return _requested_source(
         f"    bb = {name}[1]\n    str.length(bb)\n", string=False,
@@ -215,8 +219,21 @@ def _library_text(name):
 
 
 @pytest.mark.parametrize("name", PRICE_FIELD_NAMES)
-def test_price_named_string_global_history_keeps_the_base_outcome(name, reference, tmp_path):
-    _assert_keeps_the_base_outcome(_string_global_source(name), reference, tmp_path)
+def test_price_named_string_global_history_uses_its_own_requested_series(name):
+    # ``string close = str.tostring(close)`` declares a script variable, and
+    # ``close[1]`` in the helper below it reads that variable's requested
+    # string history (#423, #495), not the requested bar's numeric field and
+    # not the helper-local PF-E3011 refusal.
+    cpp = transpile(_string_global_source(name))
+    assert cpp.strip()
+    assert f"_sec0_hist_{name}" not in cpp
+    assert re.search(
+        rf"^ {{4}}Series<std::string> _sec0_{re.escape(name)}(?:__pfvar\d+)?\b",
+        cpp,
+        re.MULTILINE,
+    )
+    control = transpile(_string_global_source("aa"))
+    assert re.search(r"^ {4}Series<std::string> _sec0_aa\b", control, re.MULTILINE)
 
 
 @pytest.mark.parametrize("name", PRICE_FIELD_NAMES)

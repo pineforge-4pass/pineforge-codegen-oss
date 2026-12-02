@@ -10,68 +10,15 @@ from pineforge_codegen import transpile
 from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import without_loop_watchdog
-from tests._numeric_expected import (
-    INT64_STORE_BRANCHES, int64_store, integer_arithmetic, integer_store,
-    require_numeric_hunk,
-)
 
 
-CPP_REFERENCE = "290fdf7ae39eb786082fd11b8187ae6b640ab66e"
-ARRAY_FIELD_REFERENCE = "a4dea950f4f3c3ba64bb2461ea95eb4bab8b8d52"
+# Codegen main from before these refusals: it accepted every refused source.
+CPP_REFERENCE = "47f0e8a59696a8ba9d09166bbf428730f1bee723"
+# Codegen main that the complete-C++ controls are held to, byte for byte. It
+# already emits every intended change those controls saw after the refusals
+# landed, so no fragment of their translation unit may differ from it.
+IDENTITY_REFERENCE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
 HEADER = '//@version=6\nstrategy("Parameter qualifiers")\n'
-
-# The two array-field controls compile from a4dea950 on (64-bit timestamps in an
-# int array, array fields no longer refused). Three intended changes of the batch
-# since then show in their complete C++; each one is replaced exactly once, as
-# (what a4dea950 emits, what the tree emits now), and the rest of the translation
-# unit stays equal to a4dea950's.
-_ARRAY_FIELD_HUNKS = (
-    # 1e2e72e: an omitted or na array field of a record is na, and a record copy
-    # shares its array fields (the default field is empty-handed, and reading
-    # through a na field stops with the typed na message).
-    ("    _PFArrayField()\n"
-     "        : owned_(std::make_shared<std::vector<T>>()), data_(owned_.get()) {}\n",
-     "    _PFArrayField() = default;\n"),
-    ("    std::vector<T>& operator*() const { return *data_; }\n",
-     "    bool is_na() const { return data_ == nullptr; }\n"
-     "    std::vector<T>& operator*() const {\n"
-     "        if (is_na())\n"
-     "            _PF_NA_STOP(\"array\", \"Cannot call array methods when ID of array is 'na'.\");\n"
-     "        return *data_;\n"
-     "    }\n"),
-    # 7f2cdbd1: a missing array size builds the empty array and the script goes on;
-    # a size that is present but invalid keeps its coded stop.
-    ("if(is_na(_pf_array_new_size)) _PF_ARRAY_STOP(\"size_invalid\", \"new\", "
-     "\"cannot create std::vector larger than max_size()\");",
-     "if(is_na(_pf_array_new_size)) return std::vector<int64_t>();"),
-)
-_ARRAY_FIELD_CONTROLS = {
-    "array_field_element_to_simple_function": _ARRAY_FIELD_HUNKS,
-    # a925fb3a and 2b13f9f: integer arithmetic checks a missing operand before it
-    # computes (here the integer parameter plus the array size).
-    "array_field_element_to_simple_method": _ARRAY_FIELD_HUNKS + ((
-        "return (amount + (double)(*_pf_udt_Ledger.get(receiver).values).size());",
-        "return " + integer_arithmetic(
-            "amount", "+", "(double)(*_pf_udt_Ledger.get(receiver).values).size()") + ";",
-    ),),
-}
-
-# The 64-bit int() change spells the na-preserving store of an int into an int64_t slot (a
-# record's int field) with the range check of a floating value. An integer operand takes
-# the last branch, which is the store the reference emits, so only the spelling of the
-# store differs, by one line per case; nothing else of the translation unit moves. Each
-# fragment is replaced exactly once, as (what the reference emits, what the tree emits now).
-_INT64_STORE_HUNKS = {
-    "series_to_simple_int_method": (
-        (integer_store("amount", "int64_t"), int64_store("amount")),
-    ),
-    # The sum before the store is the same text in both; "}())); " ends it.
-    "named_method_series_argument": (
-        ("}())); return is_na(_pf_v) ? na<int64_t>() : (int64_t)_pf_v; }()",
-         "}())); " + INT64_STORE_BRANCHES),
-    ),
-}
 
 
 def _pair(name, body, refused_text, accepted_text, token, *, at=None, code="PF-E2080"):
@@ -400,22 +347,23 @@ def test_refusals_are_coded_and_located(source, control, code, position, request
 @pytest.fixture(scope="module")
 def reference():
     tree = reference_codegen(CPP_REFERENCE)
-    if tree is None:
-        pytest.skip("The C++ reference commit is unavailable")
+    assert tree is not None, f"NOT COMPARED: the C++ reference {CPP_REFERENCE} is unavailable"
     return tree
 
 
-def _assert_unchanged(source, reference, tmp_path, hunks=()):
+@pytest.fixture(scope="module")
+def identity_reference():
+    tree = reference_codegen(IDENTITY_REFERENCE)
+    assert tree is not None, f"NOT COMPARED: the C++ reference {IDENTITY_REFERENCE} is unavailable"
+    return tree
+
+
+def _assert_unchanged(source, reference, tmp_path):
     pine = tmp_path / "strategy.pine"
     pine.write_text(source, encoding="utf-8")
     before = transpile_json(pine, root=reference)
     assert before["ok"], before
-    cpp = transpile(source)
-    for previous, expected in hunks:
-        # The new fragment must appear exactly once; it is put back to what the
-        # reference emits and the whole translation unit is compared.
-        cpp = require_numeric_hunk(cpp, previous, expected)
-    assert without_loop_watchdog(cpp) == before["cpp"]
+    assert transpile(source) == before["cpp"]
 
 
 @pytest.mark.parametrize("source,control,code,position", _CASES)
@@ -430,15 +378,8 @@ def test_refused_sources_were_accepted_by_reference(
 
 @pytest.mark.parametrize("source,control,code,position", _CASES)
 def test_paired_controls_keep_complete_cpp(
-        source, control, code, position, reference, tmp_path, request):
-    hunks = ()
-    if request.node.callspec.id in _ARRAY_FIELD_CONTROLS:
-        reference = reference_codegen(ARRAY_FIELD_REFERENCE)
-        if reference is None:
-            pytest.skip("the timestamp array-field reference is unavailable")
-        hunks = _ARRAY_FIELD_CONTROLS[request.node.callspec.id]
-    hunks += _INT64_STORE_HUNKS.get(request.node.callspec.id, ())
-    _assert_unchanged(control, reference, tmp_path, hunks)
+        source, control, code, position, identity_reference, tmp_path):
+    _assert_unchanged(control, identity_reference, tmp_path)
 
 
 @pytest.mark.parametrize("body", [
@@ -489,5 +430,5 @@ def test_paired_controls_keep_complete_cpp(
     result = read()
     """,
 ])
-def test_qualifier_controls_keep_complete_cpp(body, reference, tmp_path):
-    _assert_unchanged(HEADER + dedent(body).lstrip(), reference, tmp_path)
+def test_qualifier_controls_keep_complete_cpp(body, identity_reference, tmp_path):
+    _assert_unchanged(HEADER + dedent(body).lstrip(), identity_reference, tmp_path)

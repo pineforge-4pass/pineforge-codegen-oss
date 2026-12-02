@@ -5,16 +5,20 @@ import re
 
 from ..ast_nodes import (
     ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef,
-    TupleAssign, VarDecl,
+    StrategyDecl, Subscript, TupleAssign, VarDecl,
 )
 from ..limits import iter_ast_nodes
 from ..errors import Phase
+from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 from .tables import BUILTIN_VARS
 
 
 # The annotation key of the map from a private declaration spelling to the
 # spelling the script authored; the code generator and the analyzer read it.
 AUTHORED_LOCAL_NAMES = "authored_local_names"
+# Set on a program whose script-scope declarations were named apart from the
+# built-ins, so a later pass over the same tree leaves them as they are.
+_SCRIPT_NAMES_SEPARATED = "pf_script_builtin_names_separated"
 _AUTHORED_KEYWORDS = "authored_callable_keywords"
 _PARAMETER_ALIASES = "callable_parameter_aliases"
 _CLONE_SUFFIX = re.compile(r"_cs|__ni")
@@ -195,6 +199,259 @@ def separate_builtin_callable_locals(program, bindings) -> bool:
                 **(node.annotations or {}), _PARAMETER_ALIASES: aliases,
             }
             remap_callable_keywords(node, definition)
+    return True
+
+
+def _method_receiver(call: FuncCall, method_names: set[str]) -> Identifier | None:
+    """The bare value whose type supplies a user or collection method."""
+    callee = call.callee
+    if (isinstance(callee, MemberAccess) and callee.member in method_names
+            and isinstance(callee.object, Identifier)):
+        return callee.object
+    return None
+
+
+def _rename_value_reads(root, names, method_names, budget=None) -> None:
+    """Rename reads in a trace or setting just as in the script body.
+
+    Bare function names and namespace constants keep their labels; the
+    receiver of a method is a value read.
+    """
+    from .base import _BUILTIN_NAMESPACE_NAMES
+
+    nodes = [node for node, _ in iter_ast_nodes(root)]
+    labels = {
+        id(node.object) for node in nodes
+        if isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+        and node.object.name in _BUILTIN_NAMESPACE_NAMES
+    }
+    for node in nodes:
+        if isinstance(node, FuncCall):
+            if isinstance(node.callee, Identifier):
+                labels.add(id(node.callee))
+            elif (receiver := _method_receiver(node, method_names)) is not None:
+                labels.discard(id(receiver))
+    for node in nodes:
+        if budget is not None:
+            budget.check(node.loc, Phase.ANALYZER)
+        if (isinstance(node, Identifier) and id(node) not in labels
+                and node.name in names):
+            node.name = names[node.name]
+
+
+def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) -> bool:
+    """Name apart the script-scope declarations a built-in would answer for.
+
+    A declaration of the script's top level, of one of its blocks or of one of
+    its loops may take a built-in variable's name. Pine then binds every later
+    read in its scope to the declaration and every other read to the built-in
+    (``ValueBindings``). Generated storage and several lowerings are keyed by
+    spelling instead, so the built-in answered for the declaration in two
+    cases:
+
+    * the script body reads the history of that spelling, the declaration's
+      or the built-in's: one Series member of that spelling held both, and
+      the built-in is pushed into it on every bar;
+    * its name is a built-in variable the type visit resolves by spelling
+      before it consults a declaration (``Analyzer._visit_Identifier``): a
+      price series (``tables.BAR_FIELDS``), whose bare read is lowered to
+      the bar's field and marked as the script's only inside a callable; or
+      a built-in variable that is a namespace root as well (``dayofweek``),
+      whose bare read is left to the namespace handler with no binding, so
+      the emitter lowers it to the built-in.
+
+    Such a declaration, and exactly the uses bound to it, take a private
+    spelling, including the receiver of a user or collection method.
+    Reads bound to the built-in and namespace constants below the
+    declaration (``dayofweek.monday``) keep their spelling.
+    Any other declaration keeps its spelling, and a script without such a
+    declaration its C++. A declaration under a namespace root that is not a
+    built-in variable (``math``, ``size``, ``text``) is not one of these: no
+    built-in value answers for its reads, which the emitter and the lexical
+    binder already resolve to the declaration.
+
+    This runs once per program, on the authored tree, before a lowering copies
+    a read into another scope. Two readers are outside the lexical inventory:
+    a trace expression, which is evaluated at the top level after the script
+    body and so reads the last top-level declaration of a name, and a
+    ``strategy()`` setting, which reads the declarations above it. A trace's
+    history read counts as the script body's does for every declaration of
+    its spelling but the one the trace reads.
+    """
+    from ..codegen.tables import ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS
+    from .base import _NAMESPACE_PREFIX_IDENTIFIERS
+    from .tables import BAR_FIELDS
+    from .value_bindings import _declared_names
+
+    notes = program.annotations or {}
+    if notes.get(_SCRIPT_NAMES_SEPARATED):
+        return False
+    budget = bindings.budget
+    builtin_names = _builtin_callable_local_names()
+    candidates = {}
+    for scope in bindings.scopes:
+        if budget is not None:
+            budget.check(phase=Phase.ANALYZER)
+        if scope.callable is not None or scope.kind not in ("global", "block"):
+            continue
+        for name, declarations in scope.declarations.items():
+            if name not in builtin_names:
+                continue
+            for declaration in declarations:
+                if declaration.kind in ("global", "local", "loop"):
+                    candidates[(declaration.declaration, name)] = declaration
+    if not candidates:
+        return False
+    program.annotations = {**notes, _SCRIPT_NAMES_SEPARATED: True}
+
+    declared = {}
+    taken = set()
+    history = set()
+    imported = []
+    method_names = {stmt.name for stmt in program.body if isinstance(stmt, MethodDef)}
+    method_names.update(ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS)
+    value_receivers = set()
+    for node in _syntax_with_defaults(program):
+        if budget is not None:
+            budget.check(node.loc, Phase.ANALYZER)
+        for attr in ("name", "var", "member"):
+            value = getattr(node, attr, None)
+            if isinstance(value, str):
+                taken.add(value)
+        for attr in ("params", "names", "vars", "members"):
+            taken.update(value for value in (getattr(node, attr, None) or [])
+                         if isinstance(value, str))
+        if isinstance(node, FuncCall):
+            taken.update(node.kwargs)
+            receiver = _method_receiver(node, method_names)
+            if receiver is not None:
+                value_receivers.add(id(receiver))
+        if (node.annotations or {}).get("pine_version") == 5:
+            imported.append(node)
+        if _declared_names(node):
+            declared[id(node)] = node
+        if (isinstance(node, Subscript) and isinstance(node.object, Identifier)
+                and id(node.object) in bindings.declaration_bindings):
+            # The Series member of a spelling exists once the script reads
+            # that spelling's history: the declaration's, or the built-in's
+            # (a read no declaration is visible to). A read bound to a
+            # callable's own declaration is not one: that declaration gets
+            # a private spelling of its own (above).
+            key = bindings.declaration_bindings[id(node.object)]
+            if key is None or key in candidates:
+                history.add(node.object.name)
+    # An imported v5 library's declarations and reads are outside this
+    # inventory (``ValueBindings._visit``).
+    excluded = {
+        id(node) for root in imported for node, _ in iter_ast_nodes(root)
+    }
+    spelled = (set(BAR_FIELDS) | _NAMESPACE_PREFIX_IDENTIFIERS) & builtin_names
+    # A trace expression is no node of the program tree. It is evaluated at
+    # the top level after the script body, so its ``name[k]`` reads the last
+    # top-level declaration of ``name``, or the built-in when the top level
+    # declares none. The Series member of that spelling then exists as it
+    # does for a body read, and any other declaration of the spelling (a
+    # block's, a loop's) would write into it. The declaration the trace reads
+    # is not named apart on the trace's account: its own push is that
+    # member's only write already (``CodeGen._prepare_trace_history``).
+    last_top_level = {}
+    for key, declaration in candidates.items():
+        if declaration.kind != "global":
+            continue
+        previous = last_top_level.get(key[1])
+        if previous is None or candidates[previous].position < declaration.position:
+            last_top_level[key[1]] = key
+    traced_history = set()
+    for pragma in trace_pragmas or ():
+        for node, _ in iter_ast_nodes(pragma.expr_node):
+            if budget is not None:
+                budget.check(node.loc, Phase.ANALYZER)
+            if isinstance(node, Subscript) and isinstance(node.object, Identifier):
+                traced_history.add(node.object.name)
+    selected = sorted(
+        (key for key in candidates
+         if key[0] in declared and key[0] not in excluded
+         and (key[1] in spelled or key[1] in history
+              or (key[1] in traced_history
+                  and last_top_level.get(key[1]) != key))),
+        # Source order determines allocation, never id().
+        key=lambda key: candidates[key].position,
+    )
+    if not selected:
+        return False
+
+    names = {}
+    sequence = 0
+    for key in selected:
+        while True:
+            if budget is not None:
+                budget.check(phase=Phase.ANALYZER)
+            sequence += 1
+            storage = f"{key[1]}__pfvar{sequence}"
+            # Cloning appends _csN / __niN. Protect the derived namespace too.
+            if not any(
+                storage == used
+                or used.startswith((storage + "_cs", storage + "__ni"))
+                or storage.startswith((used + "_cs", used + "__ni"))
+                for used in taken
+            ):
+                break
+        taken.add(storage)
+        names[key] = storage
+
+    # Typed method dispatch needs the bound variable's type and value.
+    # The same qualifier in a member read (dayofweek.monday) is a label.
+    bindings.rename_declarations(names, value_receivers=value_receivers)
+    authored = {}
+    renamed_at = {}
+    for (node_id, name), storage in names.items():
+        node = declared[node_id]
+        if isinstance(node, VarDecl):
+            node.name = storage
+        elif isinstance(node, TupleAssign):
+            node.names = [storage if bound == name else bound for bound in node.names]
+        elif isinstance(node, ForStmt):
+            node.var = storage
+        elif isinstance(node, ForInStmt):
+            if node.var == name:
+                node.var = storage
+            if node.vars:
+                node.vars = [storage if bound == name else bound for bound in node.vars]
+        node.annotations = {
+            **(node.annotations or {}),
+            AUTHORED_SCRIPT_NAMES: {
+                **(node.annotations or {}).get(AUTHORED_SCRIPT_NAMES, {}),
+                storage: name,
+            },
+        }
+        authored[storage] = name
+        renamed_at.setdefault(node_id, {})[name] = storage
+    program.annotations = {
+        **(program.annotations or {}),
+        # Diagnostics and input keys restore the authored spelling from here.
+        AUTHORED_LOCAL_NAMES: {
+            **(program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {}), **authored,
+        },
+        AUTHORED_SCRIPT_NAMES: authored,
+    }
+
+    # The trace's reads of a top-level declaration named apart follow it.
+    traced = {
+        name: names[key] for name, key in last_top_level.items() if key in names
+    }
+    if traced:
+        for pragma in trace_pragmas or ():
+            _rename_value_reads(pragma.expr_node, traced, method_names, budget)
+
+    visible = {}
+    for statement in program.body:
+        if isinstance(statement, StrategyDecl):
+            if visible:
+                _rename_value_reads(statement, visible, method_names, budget)
+        elif isinstance(statement, (VarDecl, TupleAssign)):
+            for bound in _declared_names(statement):
+                visible.pop(bound, None)
+            visible.update(renamed_at.get(id(statement), {}))
     return True
 
 

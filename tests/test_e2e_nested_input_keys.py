@@ -210,8 +210,7 @@ def test_nested_untitled_input_reads_its_declared_name(case_name: str, outcomes)
 def test_inputs_sharing_a_key_are_flagged(case_name: str, outcomes) -> None:
     case = SHARED_BY_NAME[case_name]
     subject = ok(outcomes, f"{case_name}/subject")
-    if f"{case_name}/pre_c5" not in outcomes:
-        pytest.skip(f"the pre-C5 codegen ({PRE_C5[:12]}) is not in this checkout's history")
+    assert f"{case_name}/pre_c5" in outcomes, f"NOT COMPARED: codegen {PRE_C5} is unavailable"
     pre_c5 = ok(outcomes, f"{case_name}/pre_c5")
     warnings = [(d["line"], d["col"], d["message"])
                 for d in subject.transpiled.get("diagnostics", [])

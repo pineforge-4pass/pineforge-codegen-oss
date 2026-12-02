@@ -638,7 +638,11 @@ def expand_finite_choice_extrema_lengths(program: Program) -> Program:
         for name in statement.names
     )
     used_names = _all_bound_names(program)
-    authored_names = frozenset(used_names)
+    # A script-scope declaration named apart from a built-in variable still
+    # shadows the spelling the script wrote for it.
+    from .pine_spelling import AUTHORED_SCRIPT_NAMES
+    private_names = (program.annotations or {}).get(AUTHORED_SCRIPT_NAMES, {})
+    authored_names = frozenset(used_names) | frozenset(private_names.values())
     if authored_names.intersection({"ta", "input"} | _BAR_IDENTIFIERS):
         # Namespace or bar-series spellings shadowed by any authored binder
         # cannot be proven to denote Pine's native values in this pre-analysis

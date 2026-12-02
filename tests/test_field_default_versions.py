@@ -60,8 +60,7 @@ def _refusal(source, code, *, libraries=None):
 @pytest.fixture(scope="module")
 def reference():
     tree = reference_codegen(CPP_REFERENCE)
-    if tree is None:
-        pytest.skip("The C++ reference commit is unavailable")
+    assert tree is not None, f"NOT COMPARED: the C++ reference {CPP_REFERENCE} is unavailable"
     return tree
 
 

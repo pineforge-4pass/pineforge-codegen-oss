@@ -27,7 +27,7 @@ from tests._e2e import (
 from tests._security_tapes import mismatches, replay, source, tape_exits
 
 FIXTURES = Path(__file__).parent / "fixtures" / "array_history_tv"
-BASE = "a7c6473512623d8fb302a370702770b28e47b933"
+BASE = "01b4ee3514ee57b3080f33072431bfd0699597a4"
 
 
 def _script(body: str) -> str:
@@ -127,8 +127,7 @@ def test_the_pre_lane_build_did_not_compile_it(tmp_path):
     # initializer; GCC only warns, and reads an int na there as
     # -2147483648. Narrowing as an error makes both say so.
     tree = reference_codegen(BASE)
-    if tree is None:
-        pytest.skip(f"codegen {BASE} is not in this checkout's history")
+    assert tree is not None, f"NOT COMPARED: codegen {BASE} is unavailable"
     pine = tmp_path / "uctor_float.pine"
     pine.write_text(source("uctor_float", FIXTURES), encoding="utf-8")
     transpiled = transpile_json(pine, tree)

@@ -17,7 +17,7 @@ from tests import _compile as compile_env
 
 
 PRELUDE = '//@version=6\nstrategy("Slice view")\n'
-BASE = "1e2e72e37047ea22a4fdfc189584668e9567fdee"
+BASE = "23e61d41c40659c81427b35f704bc0ced2bb47d8"
 CALLABLE_ONLY_SLICES = [
     pytest.param(
         '//@version=6\nstrategy("T")\n'

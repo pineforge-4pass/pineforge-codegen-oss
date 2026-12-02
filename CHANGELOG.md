@@ -22,6 +22,16 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ## Unreleased (1.15.0)
 
+- A variable declaration initialized by an `if` or `switch` whose present
+  branches all return nothing now fails with `PF-E5100` at the `if` or
+  `switch`. TradingView refuses the same declarations with `CE10098`
+  ([#560](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/560)).
+
+- Reassigning with `:=` from an `if` or `switch` whose present branches all
+  return nothing now fails with `PF-E5101` at the selection. TradingView
+  refuses the `if` form with `CE10173`
+  ([#561](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/561)).
+
 - Generated Pine loops now report the chart bar index and Pine source
   line when a clock sample reaches `loop_timeout_ms` (default 2000 ms per
   loop entry). A loop samples every 256 iterations across entries on a bar.
@@ -36,6 +46,37 @@ supported as exact pairs; on the 0.x line they are independent. See the
   `PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1`; offset payloads and other
   request shapes retain their existing route. Regenerate and relink with the
   paired engine.
+- `request.security` statement replay for later stores now replays top-level
+  `for`, `while` and `switch` writers (including `break`/`continue` and
+  non-`var` locals) on the requested clock without warning, and tuple-declared
+  names that join through the unread-declaration rule stay outside replay only
+  when the request itself reads their history (a chart-only history read no
+  longer blocks joining) or when the tuple name is read before its
+  unconditional overwrite. Shapes that statement replay still cannot emit fall
+  back to reading the chart value and emit compile-time warnings stating that
+  the requested value may differ from TradingView's: `PF-W2010` for an
+  unreplayable `for`, `for...in`, `switch` or `while` writer (such as
+  `for...in`, a `switch` expression used as a value, or a loop/switch with a
+  persistent `var` local) and `PF-W2012` for a write inside an `if` expression
+  used as a value
+  ([#526](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/526),
+  [#528](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/528)).
+- A non-`var` top-level scalar variable declared before `request.security` and
+  first reassigned only after the request (read directly or through a top-level
+  scalar copy, with plain or loop writers after the call) now replays its
+  pre-call declaration on the requested clock and returns the requested value
+  at offset 0 instead of the chart value, extending the value-copy boundary
+  introduced in
+  [#393](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/393).
+  When a copied source's pre-call declaration cannot be emitted by statement
+  replay (for example a tuple declaration), PineForge keeps reading the chart
+  value and emits compile-time warning `PF-W2011`. Caveat for history reads:
+  because post-call reassignments of such a non-`var` variable are not
+  replayed, a non-zero history read (such as `x[1]`) inside `request.security`
+  reads the prior requested bar's pre-call declaration value rather than its
+  post-reassignment end-of-bar value
+  ([#526](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/526),
+  [#530](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/530)).
 - In the then body of a top-level chart `if`, a direct reassignment such as
   `x := ta.lowest(src, length)` uses the last `length` executions. This covers
   `ta.lowest` and `ta.highest` with literal, input, simple or series lengths,

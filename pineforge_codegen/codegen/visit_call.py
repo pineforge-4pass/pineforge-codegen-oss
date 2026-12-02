@@ -4070,13 +4070,8 @@ class CallVisitor:
                 qty_val = self._visit_float_arg(qty_n)
                 comment = self._strategy_string_arg(comment_n)
                 oca_val = self._strategy_string_arg(oca_name_n)
-                profit_ticks = "na<double>()"
-                loss_ticks = "na<double>()"
-
-                if profit_n and not limit_n:
-                    profit_ticks = self._visit_float_arg(profit_n)
-                if loss_n and not stop_n:
-                    loss_ticks = self._visit_float_arg(loss_n)
+                profit_ticks = self._visit_float_arg(profit_n)
+                loss_ticks = self._visit_float_arg(loss_n)
 
                 record_order_call(self, node, "exit", {
                     "id": (exit_id, p.get("id")), "from_entry": (from_id, p.get("from_entry")),
@@ -4089,8 +4084,8 @@ class CallVisitor:
                     "comment": (comment, comment_n, '""'),
                     "qty": (qty_val, qty_n, "na<double>()"),
                     "oca_name": (oca_val, oca_name_n, '""'),
-                    "profit_ticks": (profit_ticks, profit_n if not limit_n else None, "na<double>()"),
-                    "loss_ticks": (loss_ticks, loss_n if not stop_n else None, "na<double>()"),
+                    "profit_ticks": (profit_ticks, profit_n, "na<double>()"),
+                    "loss_ticks": (loss_ticks, loss_n, "na<double>()"),
                 }, form="levels")
                 return (f"strategy_exit({exit_id}, {from_id}, {limit_val}, {stop_val}, "
                         f"{trail_pts}, {trail_off}, {trail_pr}, {qty_pct}, {comment}, "

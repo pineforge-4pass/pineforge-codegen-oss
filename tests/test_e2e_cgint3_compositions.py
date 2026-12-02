@@ -112,8 +112,7 @@ def test_an_epoch_reaches_no_float_or_bool_slot() -> None:
 
 def test_main_had_widened_them_all(tmp_path: Path) -> None:
     main = reference_codegen(MAIN)
-    if main is None:
-        pytest.skip(f"codegen {MAIN} is not in this checkout's history")
+    assert main is not None, f"NOT COMPARED: codegen {MAIN} is unavailable"
     pine = tmp_path / "strategy.pine"
     pine.write_text(EPOCH, encoding="utf-8")
     cpp = transpile_json(pine, main)["cpp"]
@@ -203,8 +202,7 @@ def test_a_float_an_epoch_reaches_keeps_its_fraction(runs):
 
 
 def test_main_truncated_the_quarter_hour(runs):
-    if "epoch_main" not in runs:
-        pytest.skip(f"codegen {MAIN} is not in this checkout's history")
+    assert "epoch_main" in runs, f"NOT COMPARED: codegen {MAIN} is unavailable"
     records = ok(runs, "epoch_main").traces["default"]
     assert 0.25 not in _values(records, "h1")
     assert 0.25 in _values(records, "ref")
@@ -222,8 +220,7 @@ def test_na_of_a_string_and_of_a_deleted_box(runs):
 
 
 def test_main_read_the_deleted_box_as_live(runs):
-    if "na_kinds_main" not in runs:
-        pytest.skip(f"codegen {MAIN} is not in this checkout's history")
+    assert "na_kinds_main" in runs, f"NOT COMPARED: codegen {MAIN} is unavailable"
     records = ok(runs, "na_kinds_main").traces["default"]
     boxna, strna = _na_kinds_expected(BARS)
     assert _values(records, "strna") == strna
@@ -248,8 +245,7 @@ def test_each_call_path_gets_its_own_evaluator(runs):
 
 def test_main_refused_the_two_call_paths(tmp_path: Path) -> None:
     main = reference_codegen(MAIN)
-    if main is None:
-        pytest.skip(f"codegen {MAIN} is not in this checkout's history")
+    assert main is not None, f"NOT COMPARED: codegen {MAIN} is unavailable"
     pine = tmp_path / "strategy.pine"
     pine.write_text(PER_PATH, encoding="utf-8")
     result = transpile_json(pine, main)
@@ -298,6 +294,7 @@ def tail_runs(tmp_path_factory):
     return out
 
 
+@pytest.mark.needs_reference_engine
 def test_a_tail_assignment_returns_beside_a_flags_history(tail_runs):
     replay = tail_runs["tail"]
     assert re.search(r"^\s*double f_cs0\(int64_t t\) \{", replay.cpp, re.M)
@@ -310,9 +307,9 @@ def test_a_tail_assignment_returns_beside_a_flags_history(tail_runs):
     assert replay.trades.decode().count("\n") <= 1   # no entry: a == b == r
 
 
+@pytest.mark.needs_reference_engine
 def test_main_returned_the_default(tail_runs):
-    if "tail_main" not in tail_runs:
-        pytest.skip(f"codegen {MAIN} is not in this checkout's history")
+    assert "tail_main" in tail_runs, f"NOT COMPARED: codegen {MAIN} is unavailable"
     replay = tail_runs["tail_main"]
     assert set(_values(replay.traces, "a")) == {0.0}
     assert {10.0, 11.0} <= set(_values(replay.traces, "r"))

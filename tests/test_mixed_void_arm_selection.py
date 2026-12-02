@@ -123,15 +123,6 @@ else
     2.5
 qty = selected
 ''',
-    '''selected = if close > open
-    strategy.close("L")
-else
-    strategy.cancel("L")
-''',
-    '''selected = switch
-    close > open => strategy.close("L")
-    => strategy.cancel("L")
-''',
     '''selected = switch
     close > open => 7
     => 2.5
@@ -172,6 +163,96 @@ selected = select_value()
 ))
 def test_compatible_or_unconsumed_selections_translate(body):
     assert transpile(HEADER + body)
+
+
+@pytest.mark.parametrize("body, kind, line, col", (
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 for log.info arms, tests/fixtures/request_replay_tv/README.md R-C; this arm: derived from Pine semantics)
+    pytest.param('''selected = if close > open
+    strategy.close("L")
+else
+    strategy.cancel("L")
+''', "if", 3, 12, id="strategy-if"),
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 for log.info arms, tests/fixtures/request_replay_tv/README.md R-C; this arm: derived from Pine semantics)
+    pytest.param('''selected = switch
+    close > open => strategy.close("L")
+    => strategy.cancel("L")
+''', "switch", 3, 12, id="strategy-switch"),
+    pytest.param('''x = if close > open
+    log.info("up")
+else
+    log.info("down")
+plot(1)
+''', "if", 3, 5, id="log-if"),
+    pytest.param('''x = switch
+    close > open => log.info("up")
+    => log.info("down")
+plot(1)
+''', "switch", 3, 5, id="log-switch"),
+    pytest.param('''f() =>
+    x = if close > open
+        log.info("up")
+    else
+        log.info("down")
+    x
+f()
+plot(1)
+''', "if", 4, 9, id="local-log-if"),
+))
+def test_all_void_selection_cannot_initialize_a_variable(body, kind, line, col):
+    diagnostic = assert_located_refusal(HEADER + body, "PF-E5100", line, col)
+    assert diagnostic.args == {"kind": kind}
+
+
+@pytest.mark.parametrize("before, then", (
+    pytest.param('var string t = ""\n', "    t := str.tostring(close)\n    1\n",
+                 id="reassignment-then-value"),
+    pytest.param("", '    log.info("up")\n    1\n', id="log-then-value"),
+    pytest.param("", "    1\n", id="value"),
+    pytest.param("", "    float u = close - open\n    1\n", id="declaration-then-value"),
+))
+def test_selection_arm_may_end_in_a_value_after_statements(before, then):
+    source = HEADER + before + f"x = if close > open\n{then}else\n    0\nplot(x)\n"
+    assert transpile(source)
+
+
+def test_mixed_log_and_value_arms_keep_the_mixed_diagnostic():
+    source = HEADER + '''x = if close > open
+    log.info("up")
+else
+    0
+plot(1)
+'''
+    diagnostic = assert_located_refusal(source, "PF-E5088", 3, 5)
+    assert diagnostic.args == {"kind": "if"}
+
+
+@pytest.mark.parametrize("body, kind", (
+    # expectation corrected (TradingView refuses it: CE10173, measured 12-01)
+    pytest.param('''x := if close > open
+    log.info("up")
+else
+    log.info("down")
+''', "if", id="if"),
+    pytest.param('''x := switch
+    close > open => log.info("up")
+    => log.info("down")
+''', "switch", id="switch"),
+))
+def test_all_void_selection_cannot_reassign_a_variable(body, kind):
+    source = HEADER + "var int x = 0\n" + body + "plot(x)\n"
+    diagnostic = assert_located_refusal(source, "PF-E5101", 4, 6)
+    assert diagnostic.args == {"kind": kind}
+
+
+def test_reassignment_with_value_arms_translates():
+    source = HEADER + '''var int x = 0
+x := if close > open
+    1
+else
+    0
+plot(x)
+'''
+    assert transpile(source)
 
 
 def test_requested_selection_keeps_its_existing_refusal():

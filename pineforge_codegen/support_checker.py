@@ -1374,6 +1374,49 @@ class SupportChecker:
                 hint="Use one of: close, open, high, low, hl2, hlc3, ohlc4.",
             )
 
+    def _resolve_strategy_setting_value(self, decl: StrategyDecl, expr: ASTNode) -> tuple[object, bool]:
+        if isinstance(expr, BoolLiteral):
+            return expr.value, True
+        from .codegen.constant_fold import NON_CONSTANT, fold_constant_expression
+        from .codegen.strategy_declaration import _NAMED_CONSTANTS
+        known_values: dict[str, object] = {}
+        for statement in self._ast.body:
+            if statement is decl:
+                break
+            if isinstance(statement, VarDecl):
+                if statement.value is None:
+                    value, proven = NON_CONSTANT, False
+                else:
+                    value, proven = fold_constant_expression(
+                        statement.value, known_values, _NAMED_CONSTANTS,
+                    )
+                if (not proven or statement.is_var or statement.is_varip
+                        or statement.name in self._scalar_rebinds
+                        or (statement.annotations or {}).get("qualifier") in ("series", "simple")):
+                    value = NON_CONSTANT
+                elif statement.type_hint == "float" and type(value) is int:
+                    value = float(value)
+                known_values[statement.name] = value
+            elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
+                known_values[statement.name] = NON_CONSTANT
+        return fold_constant_expression(expr, known_values, _NAMED_CONSTANTS)
+
+    def _check_strategy_declaration_settings(self, node: StrategyDecl) -> None:
+        arg = node.kwargs.get("calc_on_every_history_tick")
+        if arg is None:
+            idx = sigs.STRATEGY_PARAMETERS.index("calc_on_every_history_tick")
+            if idx < len(node.args):
+                arg = node.args[idx]
+        if arg is None:
+            return
+        value, proven = self._resolve_strategy_setting_value(node, arg)
+        if proven and value is True:
+            warn_node = arg if getattr(arg, "loc", None) is not None else node
+            self._warn(
+                warn_node,
+                "strategy(...) setting 'calc_on_every_history_tick = true' is not emulated by PineForge; the backtest runs once per bar",
+            )
+
     def _visit_StrategyDecl(self, node: StrategyDecl) -> None:
         kind = (node.annotations or {}).get("decl_kind", "strategy")
         if kind != "strategy":
@@ -1382,6 +1425,8 @@ class SupportChecker:
                 f"{kind}() declarations are not supported; PineForge runs strategies only.",
                 hint="Replace the declaration with strategy(...) and add explicit entry/exit calls.",
             )
+        else:
+            self._check_strategy_declaration_settings(node)
         # strategy(...) kwargs legitimately carry constant-namespace members
         # (e.g. scale=scale.right, format=format.price).
         self._visit_children_const_ok(node)
@@ -3151,12 +3196,14 @@ def check_selection_value_arms(
     ast: Program, *, is_void: Callable, function_node: Callable,
     error: Callable, budget=None,
 ) -> None:
-    """Refuse mixed value/void arms only where a selection supplies a value.
+    """Check the arms of selections used for their values.
 
     This part of support checking runs after analysis so it can reuse the
     request emitter's binding-aware void decision and resolved user callables.
     A callable's terminal value is consumed only through a consumed call.
     Declarations and reassignments always consume their right-hand side.
+    A variable declaration or ``:=`` reassignment refuses a selection whose
+    present arms are all void.
     """
     from .diagnostic_codes import render_diagnostic
 
@@ -3180,7 +3227,7 @@ def check_selection_value_arms(
             elif isinstance(stmt, TupleAssign):
                 local.update(dict.fromkeys(stmt.names))
 
-    def walk(node, consumed, bindings):
+    def walk(node, consumed, bindings, *, all_void_code=None):
         if isinstance(node, ASTNode) and budget is not None:
             budget.check(node.loc, Phase.CODEGEN)
         if isinstance(node, (FuncDef, MethodDef)):
@@ -3188,7 +3235,12 @@ def check_selection_value_arms(
         elif isinstance(node, ExprStmt):
             walk(node.expr, consumed, bindings)
         elif isinstance(node, (VarDecl, Assignment, TupleAssign)):
-            walk(node.value, True, bindings)
+            value_code = None
+            if isinstance(node, VarDecl):
+                value_code = "PF-E5100"
+            elif isinstance(node, Assignment) and node.op == ":=":
+                value_code = "PF-E5101"
+            walk(node.value, True, bindings, all_void_code=value_code)
             if isinstance(node, Assignment):
                 walk(node.target, True, bindings)
         elif isinstance(node, (IfStmt, SwitchStmt)):
@@ -3208,6 +3260,9 @@ def check_selection_value_arms(
                 kinds = {is_void(body, bindings) for body in arms if body}
                 if kinds == {False, True}:
                     message, hint = render_diagnostic("PF-E5088", {"kind": kind})
+                    error(node, message, hint=hint)
+                elif all_void_code is not None and kinds == {True}:
+                    message, hint = render_diagnostic(all_void_code, {"kind": kind})
                     error(node, message, hint=hint)
         elif isinstance(node, (ForStmt, ForInStmt, WhileStmt)):
             local = dict(bindings)

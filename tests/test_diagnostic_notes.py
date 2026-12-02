@@ -27,6 +27,77 @@ EMA_SEED_TEXT_DELTA = TEXT_DELTAS["PF-W1505"]
 BEFORE = json.loads((FIXTURES / "catalog.before.json").read_text())["codes"]
 PRODUCT_BEFORE = json.loads((FIXTURES / "product.before.json").read_text())
 CATALOG_ENTRY_ADDITIONS = {
+    # Expectation corrected for #560: PF-E5100 covers declarations with only void arms.
+    "PF-E5100": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "This {kind} returns no value, so it cannot initialize a variable.",
+        "hint": "Give every branch a value, or use the selection as a statement.",
+        "explanation": (
+            "TradingView refuses a variable declaration initialized by an if or switch "
+            "whose present arms all return nothing (CE10098)."
+        ),
+        "args": {"kind": {"kind": "vocab", "values": ["if", "switch"]}},
+        "user_message": "This {kind} must return a value to initialize a variable.",
+    },
+    # Expectation corrected for #561: PF-E5101 covers reassignments with only void arms.
+    "PF-E5101": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "This {kind} returns no value, so it cannot be used in a reassignment.",
+        "hint": "Give every branch a value, or use the selection as a statement.",
+        "explanation": (
+            "TradingView refuses reassignment from an if whose present arms all return "
+            "nothing (CE10173). PineForge applies the same rule to switch."
+        ),
+        "args": {"kind": {"kind": "vocab", "values": ["if", "switch"]}},
+        "user_message": "This {kind} must return a value for reassignment.",
+    },
+    # Expectation corrected for #517: PF-E5102 covers requested selection stores.
+    "PF-E5102": {
+        "severity": "error",
+        "area": "codegen",
+        "message": (
+            "This {kind} returns no assignable value when request.security reads a variable "
+            "written in one of its arms (TradingView {tv_code})."
+        ),
+        "hint": "Move the store to a separate statement outside the assigned selection.",
+        "explanation": (
+            "TradingView treats an assigned if or switch as void when a request reads a string "
+            "stored in an arm and the script reads the assigned variable. It reports CE10098 "
+            "for a declaration and CE10173 for a reassignment."
+        ),
+        "args": {
+            "kind": {"kind": "vocab", "values": ["if", "switch"]},
+            "tv_code": {"kind": "vocab", "values": ["CE10098", "CE10173"]},
+        },
+        "user_message": (
+            "This {kind} writes a variable read by request.security, so its result cannot be assigned."
+        ),
+    },
+    # Expectation corrected for #556: PF-W2013 declares the tuple history fallback.
+    "PF-W2013": {
+        "severity": "warning",
+        "area": "analysis",
+        "message": (
+            "request.security does not replay ''{name}'' because its tuple declaration "
+            "cannot be replayed with history; the request reads the chart history "
+            "instead, so the requested value may differ from TradingView''s."
+        ),
+        "hint": None,
+        "explanation": (
+            "A tuple-declared variable read with history inside a request.security replay "
+            "cannot have its tuple declaration replayed to advance its history, so the "
+            "request reads the chart history instead and the requested value may differ "
+            "from TradingView's."
+        ),
+        "args": {"name": {"kind": "identifier"}},
+        "user_message": (
+            "request.security uses the chart history of ''{name}'' because its tuple "
+            "declaration cannot be replayed with history, so the value may differ "
+            "from TradingView''s."
+        ),
+    },
     # Reserved builtin-enum identity copied from the stock-generated catalog.
     "PF-E2093": {
         "severity": "error",
@@ -142,6 +213,7 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E2087",  # A type field default contains a call or authored variable.
                      "PF-E2088", "PF-E2089", "PF-E2090", "PF-E2091", "PF-E2092",  # Pine v6 forms that TradingView refuses and PineForge translated.
                      "PF-E2097",  # A global-scope-only built-in called in local scope.
+                     "PF-E2098",  # A negative literal strategy.entry qty (TradingView CE10039).
                      "PF-E3102", "PF-E3103", "PF-E3104", "PF-E3105", "PF-E3110",
                      "PF-E3111",
                      "PF-E5093",  # max_bars_back(): num must resolve to a positive compile-time integer.
@@ -150,7 +222,9 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E5096",  # A string input's variable default cannot be resolved to one constant string.
                      "PF-E5097",  # history_capacity is outside the native Series constructor's range.
                      "PF-E5098",  # drawing_capacity is outside the native int64 limit argument's range.
-                     "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553"} | set(CATALOG_ENTRY_ADDITIONS)
+                     "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553",
+                     "PF-W1554",  # strategy() calc_on_every_history_tick = true is not emulated.
+                     } | set(CATALOG_ENTRY_ADDITIONS)
 CATALOG_ADDITIONS.update(DELTA.get("added_codes", ()))
 CATALOG_ADDITIONS |= set(DELTA["catalog_additions"])
 # The support checker warns, inside a switch arm, what it refuses elsewhere:
@@ -200,7 +274,17 @@ def _assert_catalog_delta(catalog):
     for code, expected in CATALOG_ENTRY_ADDITIONS.items():
         assert catalog[code] == expected, code
     assert set(DELTA["catalog_additions"]) == {"PF-E5088", "PF-E5089", "PF-E5090"}
-    assert {code: catalog[code] for code in DELTA["catalog_additions"]} == DELTA["catalog_additions"]
+    expected_additions = dict(DELTA["catalog_additions"])
+    # Expectation corrected for #560: PF-E5088's explanation names PF-E5100.
+    expected_additions["PF-E5088"] = {
+        **expected_additions["PF-E5088"],
+        "explanation": (
+            "TradingView refuses a consumed if or switch with a value arm and a "
+            "terminal void arm (CE10235). Only present arms count. PF-E5100 covers "
+            "variable declarations whose present arms all return nothing (CE10098)."
+        ),
+    }
+    assert {code: catalog[code] for code in expected_additions} == expected_additions
     changed = set()
     for code, old in BEFORE.items():
         entry = dict(catalog[code])

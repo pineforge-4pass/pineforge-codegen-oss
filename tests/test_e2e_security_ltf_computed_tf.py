@@ -146,8 +146,7 @@ plot(array.size(a))
         assert len(warnings) == 1 and "'sec'" in warnings[0], result["diagnostics"]
         assert ("is assigned a value it cannot compute there" in warnings[0]
                 or "is assigned after the first request" in warnings[0]), warnings
-        if legacy is None:
-            pytest.skip(f"the lane base ({PRE_LANE}) is not in this checkout's history")
+        assert legacy is not None, f"NOT COMPARED: codegen {PRE_LANE} is not in this checkout's history"
         path = tmp_path / f"s{i}.pine"
         path.write_text(pine, encoding="utf-8")
         # Registered as every earlier build registered it.
@@ -215,8 +214,7 @@ plot(v)
     configure = _configure(transpile_full(pine)["cpp"])
     assert "decltype(this->tf)" not in configure
     legacy = reference_codegen(PRE_LANE)
-    if legacy is None:
-        pytest.skip(f"the lane base ({PRE_LANE}) is not in this checkout's history")
+    assert legacy is not None, f"NOT COMPARED: codegen {PRE_LANE} is not in this checkout's history"
     path = tmp_path / "shadow.pine"
     path.write_text(pine, encoding="utf-8")
     assert configure == _configure(transpile_json(path, legacy)["cpp"])

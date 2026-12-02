@@ -1,0 +1,9 @@
+{
+  "schema": "pineforge-scope-cpp-changed/v1",
+  "probes": {
+    "block_scope/accept_outer_restore": {
+      "source_sha256": "8d80534a63f495c5dd52b12087b436538b8f5cbd3f85975976650094d5bcf99a",
+      "cpp_sha256": "0b230d099f5f4ab88fa650a3f4924086a2cda59a2adf412d38778b360b6ab5fe"
+    }
+  }
+}

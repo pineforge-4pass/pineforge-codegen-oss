@@ -14,7 +14,7 @@ the wrapper, and inlines a typed user method like any helper.
 
 TradingView's tape of ``sec2_payload_udf`` (``fixtures/security2_tv``) reads
 each of those shapes on a 60-minute payload: all 265 exit Signals now match;
-the pre-lane build matched none of them.
+the build before the lowering matched none of them.
 
 All or nothing, per evaluator: when a builtin call also reads something else
 on the chart's terms (a global, history the builder does not own,
@@ -37,27 +37,27 @@ from tests import _compile as compile_env
 from tests._e2e import Build, reference_codegen, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
 
-PRE_LANE = "7a39cb3"  # pre-change baseline
+# Codegen main just before the payload lowering this test guards was merged
+# (#144); a commit outside main's history never reaches CI.
+PRE_FIX = "b0231c38fc5128fae006dbda2c3770cbaa184dce"
 
 
 def test_payload_calls_read_the_requested_bar_like_the_tape(tmp_path_factory):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("security2_payload_udf")
     builds = {"probe": Build(source("sec2_payload_udf"))}
-    legacy = reference_codegen(PRE_LANE)
-    if legacy is not None:
-        builds["pre_lane"] = Build(source("sec2_payload_udf"), codegen=legacy)
+    legacy = reference_codegen(PRE_FIX)
+    assert legacy is not None, f"NOT COMPARED: the codegen before the lowering ({PRE_FIX}) is unavailable"
+    builds["pre_fix"] = Build(source("sec2_payload_udf"), codegen=legacy)
     exits = replay(engine, base, builds)
     tape = tape_exits("sec2_payload_udf")
     assert len(tape) == 265
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
-    if "pre_lane" not in exits:
-        pytest.skip(f"the pre-lane codegen ({PRE_LANE}) is not in this checkout's history")
-    # The pre-lane build read the chart bar in a1, a3, a4 and a5.
-    assert len(mismatches(tape, exits["pre_lane"])) == len(tape)
+    # The codegen before the lowering read the chart bar in a1, a3, a4 and a5.
+    assert len(mismatches(tape, exits["pre_fix"])) == len(tape)
     print(f"payload calls: {len(tape)} of {len(tape)} exit Signals equal TradingView's "
-          "(pre-lane build: 0)")
+          "(the codegen before the lowering: 0)")
 
 
 def _eval_body(cpp: str) -> str:
@@ -206,7 +206,7 @@ plot(w + w2)
 """),
 ])
 def test_globals_the_builder_cannot_redraw_keep_the_chart_member(name, src):
-    # Before this lane each of these compiled with the chart's member; the
+    # Before the payload lowering each of these compiled with the chart's member; the
     # requested context has no faithful route for them, so they keep it.
     compile_env.compile_cpp(transpile(src), label=f"security-chart-global-{name.replace(' ', '-')}")
 
