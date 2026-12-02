@@ -35,7 +35,7 @@ def _refusal(source: str) -> CompileError:
 
 # The web lane's four probes (blog fact-check, codegen 1.0.0): each reads a
 # field straight after the history operator, which TradingView refuses with
-# CE10011 at the dot (pine-facade, 2026-10-01).
+# CE10011 at the dot (checked 2026-10-01).
 LANE_PROBES = {
     "t13_ne_hist": (
         "//@version=6\n"
@@ -165,7 +165,7 @@ def test_line_and_label_references_compare_by_identity():
     compile_cpp(cpp, label="line/label identity")
 
 
-# Every spelling below compiles on TradingView (pine-facade, 2026-10-01).
+# Every spelling below compiles on TradingView (checked 2026-10-01).
 SHAPES = {
     "typed": (
         "type Cell\n    float v\n"

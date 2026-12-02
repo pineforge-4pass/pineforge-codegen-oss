@@ -1,6 +1,6 @@
 """KC's middle band follows TradingView's warm-up EMA basis.
 
-The covered TradingView tape in ``/tmp/CG-NABOOL-scratch/tv-kc`` records both
+The covered TradingView tape (kept outside this repository) records both
 the KC middle and an independent EMA as ``na`` on bar 0, first finite at bar
 19. The generated KC shim applies that warm-up to its internal basis and
 leaves the ambient seeding as it found it. The standalone ``ta.ema`` follows

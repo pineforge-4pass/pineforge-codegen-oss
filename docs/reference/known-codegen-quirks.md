@@ -163,8 +163,8 @@ you delete or weaken the special case, the test will tell you.
    which is a one-argument `math.floor` / `ceil` / `round`, read by an
    ordering comparison and otherwise only by a comparison, `na`, `nz`,
    `str.tostring` or a `strategy.entry` / `strategy.order` quantity, is
-   stored as the double its value is (`_nonfinite_int_names`, lane
-   TAIL-C): TradingView keeps the +Infinity of a division by zero there,
+   stored as the double its value is (`_nonfinite_int_names`):
+   TradingView keeps the +Infinity of a division by zero there,
    which `>` / `>=` order above every number while `==` / `!=` are false
    and every other read reads na (`_nonfinite_int_read`), and an entry
    quantity of it trades the default quantity (the engine's rule). The
@@ -527,7 +527,7 @@ you delete or weaken the special case, the test will tell you.
     `_visit_binop` and the `request.security` builder alike. `&&`/`||` and
     the relational wrappers already order their operands; every other binop
     keeps its C++ (the 325 corpus, 277 gate and 1,430 population sources are
-    byte-identical). TradingView's K-RUNERR tape spells the left-first order
+    byte-identical). TradingView's negative-index tape spells the left-first order
     (`tests/test_e2e_krunerr_array_negative_index.py`);
     `tests/test_binop_operand_order.py` pins the form and the values. A
     call's arguments are ordered only where a lowering binds them:

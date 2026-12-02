@@ -1,13 +1,9 @@
-# XSYM-C TradingView trade evidence
+# Inlined Pine library TradingView trade evidence
 
 Synthetic probes for Pine libraries inlined at transpile
-time) and their unedited TradingView trade exports. They contain no closed,
-scraped or third-party source. Each was exported on 2026-09-28 with
-
-```bash
-lab tv --pine <name>.pine --slug pf-<name, underscores as dashes>-eth15 --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to <to>
-```
+time and their unedited TradingView trade exports. They contain no closed,
+scraped or third-party source. Each was exported on 2026-09-28 from TradingView (`BINANCE:ETHUSDT.P`,
+15-minute chart, starting `2025-04-01` through the end date listed below).
 
 `xc_v5_lib`'s daily tape (`xc_v5_lib_eth1d_tv_trades.csv`) was exported with
 `--slug pf-xc-v5-lib-eth1d --interval 1D`. TradingView ran each from

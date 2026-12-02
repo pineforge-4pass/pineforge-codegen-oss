@@ -10255,7 +10255,7 @@ class SecurityEmitter:
             member = self._security_bar_index_member(sec_id)
             if self._security_foreign(sec_id):
                 # Another symbol's context answers its own bar_index
-                # (XSYM-D: the feed's bars handed over so far).
+                # (the foreign feed's bars handed over so far).
                 lines.append("#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1")
                 lines.append(f"        {member} = pine_bar_index();")
                 lines.append("#else")

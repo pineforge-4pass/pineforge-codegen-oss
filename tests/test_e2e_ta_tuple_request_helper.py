@@ -4,7 +4,7 @@
 9))`` read as ``[m, s, h] = htf()``: the request stores the TA's result
 struct (``ta::MACDResult`` in ``_req_sec_N``), and the helper was emitted
 returning a ``double`` (or a ``std::tuple`` it cannot convert to), so it did
-not compile, on the chart's symbol and on another's (XSYM-E u04, q02). The
+not compile, on the chart's symbol and on another's. The
 helper returns the request's result struct now
 (``_security_helper_request_struct``), which the caller's structured binding
 decomposes.

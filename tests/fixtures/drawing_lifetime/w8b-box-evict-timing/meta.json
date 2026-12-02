@@ -1,7 +1,7 @@
 {
   "title": "W8B readout: when and which boxes max_boxes_count evicts",
   "slug": "w8b-box-evict-timing",
-  "source": "pineforge-workflow campaign lab tv",
+  "source": "TradingView export",
   "channel": "ws-report-v1",
   "exportedAt": "2026-09-27T16:03:30.502Z",
   "chart": {

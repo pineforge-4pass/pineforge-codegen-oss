@@ -2,15 +2,13 @@
 
 Synthetic public probes for lowering cases and their
 unedited TradingView trade exports. They contain no closed or scraped source.
-Each was exported with `lab tv --no-note`; the tapes' `Date and time` column is
+Each was exported from TradingView; the tapes' `Date and time` column is
 the exporting account's chart timezone, Asia/Taipei (UTC+8).
 
 ## fixnan over a stateful call
 
-```bash
-lab tv --pine fixnan_adx.pine --slug pf-w2-fixnan_adx --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-05-01
-```
+Exported from TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart,
+`2025-04-01` through `2025-05-01`).
 
 | File | sha256 |
 |---|---|
@@ -27,10 +25,8 @@ days are the indicators' warm-up; the replay compares the trades entered from
 
 ## Argument evaluation counts
 
-```bash
-lab tv --pine eval_counts.pine --slug pf-w2-eval_counts --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-03
-```
+Exported from TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart,
+`2025-04-01` through `2025-04-03`).
 
 | File | sha256 |
 |---|---|
@@ -50,8 +46,8 @@ array (`6`).
 
 ## A function's last statement
 
-Each probe was exported with `lab tv --no-note --symbol BINANCE:ETHUSDT.P
---interval 15 --from 2025-04-01 --to 2025-04-03` (7 trades each). Every exit
+Each probe was exported from TradingView on `BINANCE:ETHUSDT.P`, 15-minute chart
+(`2025-04-01` through `2025-04-03`, 7 trades each). Every exit
 comment spells what the functions returned on the exit bar, then the bar's
 close (and open).
 
@@ -91,10 +87,8 @@ expression cannot be assigned to a variable", CE10098).
 
 ## syminfo.mincontract
 
-```bash
-lab tv --pine mincontract_exit.pine --slug pf-w2-mincontract_exit --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-03
-```
+Exported from TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart,
+`2025-04-01` through `2025-04-03`).
 
 | File | sha256 |
 |---|---|

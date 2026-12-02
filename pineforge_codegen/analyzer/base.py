@@ -4985,7 +4985,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
         An untyped parameter takes the type of each written call's argument:
         ``s(x) => str.tostring(x)`` spells ``s(5)`` "5" and ``s(2.5)`` "2.5"
-        (lab tv pf-cgs2-untyped-params). One shared body is typed from the
+        (TradingView probe ``cgs2_untyped_params``). One shared body is typed from the
         first call, so a function whose untyped scalar parameter receives
         another family -- anything but an int where the body holds a float,
         which holds it exactly -- narrowed it (a float into an ``int``).
