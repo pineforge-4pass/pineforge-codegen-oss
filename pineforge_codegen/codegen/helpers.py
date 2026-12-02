@@ -490,11 +490,13 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_close_entries_rule_word _pf_default_qty_type_word _pf_commission_type_word
     _pf_recorded _pf_symbol_is_chart _pf_symbol_data_installed _pf_symbol_column
     _pf_run_backtest_full_impl _pf_array_id
+    _pf_insert_concat_range
     _pf_derive_prefix _pf_derive_main_tickerid _pf_derive_country
     _pf_tv_trim _pf_tv_increment_digits _pf_tv_decimal _pf_tv_pattern
     _pf_tv_number_style
     _pf_u16_length _pf_u16_pos _pf_u16_decode _pf_u16_encode _pf_u16_substr
     _pf_u16_substr_position _pf_u16_substr_checked
+    _pf_u16_affix _pf_u16_contains _pf_u16_half_at _pf_u16_has_half _pf_u16_rejoin
     _pf_case_range_contains _pf_case_full_map _pf_case_simple_map
     _pf_case_decode _pf_case_encode _pf_case_before_cased _pf_case_after_cased
     _pf_case_map _pf_case_upper _pf_case_lower _pf_case_char

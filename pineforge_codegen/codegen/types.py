@@ -37,6 +37,7 @@ import contextlib
 import re
 
 from . import graph_journal
+from .map_keys import KEY_ARGUMENT, codec, encoded_key_type
 
 from ..ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, ColorLiteral, ExprStmt,
@@ -46,7 +47,7 @@ from ..ast_nodes import (
     Subscript, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
 )
 from ..analyzer.value_bindings import ValueBindings
-from ..collection_history import history_annotation
+from ..collection_history import has_history_concat, history_annotation
 from ..cpp_names import cpp_identifier_fragment
 from ..errors import CodegenInvariantError, Phase
 from ..external_requests import UNPINNED_ANNOTATION
@@ -199,7 +200,8 @@ class TypeInferer:
         if spec.kind == "array":
             return f"std::vector<{self._type_spec_to_cpp(spec.element)}>"
         if spec.kind == "map":
-            return f"PineMap<{self._type_spec_to_cpp(spec.key)}, {self._type_spec_to_cpp(spec.value)}>"
+            key = "std::string" if encoded_key_type(spec) else self._type_spec_to_cpp(spec.key)
+            return f"PineMap<{key}, {self._type_spec_to_cpp(spec.value)}>"
         if spec.kind == "matrix":
             elem = self._type_spec_to_cpp(spec.element)
             if spec.element.kind == "primitive" and spec.element.name == "float":
@@ -3545,17 +3547,20 @@ class TypeInferer:
         spec: TypeSpec | None = None, node: ASTNode | None = None,
     ) -> str:
         """Lower ``arr.method(...)`` to its C++ form, validating numeric requirements."""
-        if self._array_history_value_names() or self._nullable_local_arrays:
-            array_expr = f"_pf_array_id({array_expr})"
+        checked_concat = method == "concat" and has_history_concat(node)
+        if self._array_history_value_names() or self._nullable_local_arrays or checked_concat:
+            array_expr = (f"({array_expr})._pf_concat_target(this->bar_index_)" if checked_concat
+                          else f"_pf_array_id({array_expr})")
             if method in ("covariance", "concat") and args:
                 args = [f"_pf_array_id({args[0]})", *args[1:]]
-        if method == "concat" and getattr(self, "_slice_concat_cpp", None) is not None:
+        if method == "concat":
             if len(args) != 1:
-                self._codegen_error(node, "array.concat: expected two arrays")
-            return (
-                f"::{self._slice_concat_cpp}(({array_expr}), "
-                f"[&]() -> decltype(auto) {{ return ({args[0]}); }})"
-            )
+                self._codegen_error(node, f"array.{method}: wrong number of arguments")
+            if getattr(self, "_slice_concat_cpp", None) is not None:
+                return (
+                    f"::{self._slice_concat_cpp}(({array_expr}), "
+                    f"[&]() -> decltype(auto) {{ return ({args[0]}); }})"
+                )
         spec = spec or TypeSpec.array(TypeSpec.primitive("float"))
         arr_cpp_type = self._type_spec_to_cpp(spec)
         elem_cpp = self._type_spec_to_cpp(spec.element) if spec.element is not None else "double"
@@ -3720,6 +3725,11 @@ class TypeInferer:
         once; the typed-parameter lane may still wrap arguments to impose
         Pine's source evaluation order.
         """
+        key_type = encoded_key_type(spec)
+        if key_type and method == "keys":
+            return f"{codec(self, key_type)}::keys({map_expr}.keys())"
+        if key_type and method in KEY_ARGUMENT:
+            args = [f"{codec(self, key_type)}::encode({args[0]})", *args[1:]]
         if method == "put":
             return f"{map_expr}.put({args[0]}, {args[1]})"
         if method == "get":

@@ -78,6 +78,7 @@ from .codegen import (
     SKIP_FUNC_NAMES, SKIP_NAMESPACES,
     BAR_BUILTINS, BAR_FIELDS,
 )
+from .codegen.map_keys import KEY_CPP
 from .codegen.drawing import (
     LINE_METHODS, LINE_NOOP, BOX_METHODS, BOX_NOOP,
     LABEL_METHODS, LABEL_NOOP, LINEFILL_METHODS, LINEFILL_NOOP,
@@ -109,6 +110,7 @@ SUPPORTED_STR: frozenset[str] = frozenset(set(STR_FUNC_MAP) | {"format_time"})
 SUPPORTED_INPUT: frozenset[str] = frozenset(sigs.INPUT_FUNCTIONS)
 SUPPORTED_ARRAY: frozenset[str] = frozenset(set(ARRAY_METHODS) | {"new", "new_float", "new_int", "new_bool", "new_string", "from"} | set(ARRAY_DRAWING_NEW_CTORS))
 SUPPORTED_MAP: frozenset[str] = frozenset(set(MAP_METHODS) | {"new"})
+_SUPPORTED_MAP_KEY_TYPES = frozenset({"string", *KEY_CPP})
 SUPPORTED_MATRIX: frozenset[str] = frozenset(set(MATRIX_METHODS) | {"new"})
 _SUPPORTED_MAP_VALUE_TYPES: frozenset[str] = frozenset(
     {"float", "int", "bool", "string"}
@@ -1018,6 +1020,14 @@ class SupportChecker:
             args.append("".join(current))
         return args
 
+    def _refuse_map_function(self, node: ASTNode, name: str) -> None:
+        self._err(node, f"map.{name}(...) is not implemented in PineForge runtime.")
+
+    def _check_map_key(self, node: ASTNode, parts: list[str]) -> None:
+        if parts and parts[0] not in _SUPPORTED_MAP_KEY_TYPES:
+            name = f"new<{', '.join(parts)}>"
+            self._refuse_map_function(node, name)
+
     def _validate_declared_type_hint(
         self,
         node: ASTNode,
@@ -1036,13 +1046,8 @@ class SupportChecker:
             parts = self._split_declared_type_args(compact[4:-1])
             if len(parts) != 2:
                 return
-            key_type, value_type = parts
-            if key_type != "string":
-                self._err(
-                    node,
-                    f"{context}: map keys must be string in PineForge's "
-                    "supported map subset.",
-                )
+            self._check_map_key(node, parts)
+            value_type = parts[1]
             if value_type not in _SUPPORTED_MAP_VALUE_TYPES:
                 self._err(
                     node,
@@ -1990,14 +1995,13 @@ class SupportChecker:
                     self._visit_children(node)
                     return
         if ns == "map" and name not in SUPPORTED_MAP:
-            self._err(node, f"map.{name}(...) is not implemented in PineForge runtime.")
+            self._refuse_map_function(node, name)
             self._visit_children(node)
             return
         if ns == "map" and name == "new":
             targs = (getattr(node.callee, "annotations", None) or {}).get("template_args") or []
             targs = [str(t).replace(" ", "") for t in targs]
-            if targs and targs[0] != "string":
-                self._err(node, "map keys must be string in PineForge's supported map subset.")
+            self._check_map_key(node, targs)
             if len(targs) > 1 and targs[1] not in _SUPPORTED_MAP_VALUE_TYPES:
                 self._err(node, "map values must be primitive in PineForge's supported map subset.")
         if ns == "matrix" and name == "new":

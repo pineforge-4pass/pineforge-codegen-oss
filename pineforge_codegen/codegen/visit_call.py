@@ -133,6 +133,7 @@ all tables it needs come from ``codegen/tables.py``, AST classes from
 from __future__ import annotations
 
 from . import graph_journal
+from .map_keys import KEY_ARGUMENT, encoded_key_type
 
 from ..ast_nodes import (
     ASTNode,
@@ -1212,6 +1213,9 @@ class CallVisitor:
         extending temporary receiver lifetime through the operation.
         """
         args = [self._visit_expr(arg) for arg in arg_nodes]
+        key_type = encoded_key_type(spec)
+        if key_type and method in KEY_ARGUMENT:
+            args[0] = self._coerce_int_slot(args[0], arg_nodes[0], key_type)
         if (method == "put" and arg_nodes and spec is not None
                 and spec.value is not None and spec.value.kind == "primitive"
                 and spec.value.name == "float"):

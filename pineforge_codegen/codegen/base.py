@@ -903,6 +903,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._random_call_counter = 0
         self._for_counter = 0
         self._uses_tv_float_step_end = False
+        self._map_key_cpp_name: str | None = None
         # Request timeframe expressions can be rendered and cached in __init__,
         # before _generate_cpp runs: these flags are initialized only here.
         self._uses_tv_string_units = False
@@ -5621,7 +5622,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if self._uses_array_slice_views:
             from .array_slice import SUPPORT_MARKER
             lines.append(SUPPORT_MARKER)
-        tv_float_step_end_at = len(lines)
+        support_at = len(lines)
         if self._array_journal_members:
             lines.append(graph_journal.runtime(self, ARRAY_JOURNAL_CPP).replace(
                 "@JOURNAL@", self._array_journal_cpp_name))
@@ -6752,15 +6753,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         exports: list[str] = []
         emit_capabilities_exports(self, exports)
         lines[self._capabilities_export_at:self._capabilities_export_at] = exports
+        if self._map_key_cpp_name is not None:
+            from .map_keys import MAP_KEY_CPP
+            lines.insert(support_at, MAP_KEY_CPP.replace("@MAP_KEY@", self._map_key_cpp_name))
         # A float counter may first appear in a requested evaluator.
         if self._uses_tv_float_step_end:
-            lines.insert(tv_float_step_end_at, TV_FLOAT_STEP_END_CPP)
+            lines.insert(support_at, TV_FLOAT_STEP_END_CPP)
         # Share the existing immediate-stop constant if both forms occur.
         if self._loop_watchdog_count:
             support = [] if "stop" in self._endless_for_actions.values() else [
                 self._loop_timeout_constant(), ""]
             support.extend([LOOP_WATCHDOG_CPP.replace("@TYPE@", self._loop_watchdog_type()), ""])
-            lines[tv_float_step_end_at:tv_float_step_end_at] = support
+            lines[support_at:support_at] = support
             lines.insert(0, LOOP_CLOCK_INCLUDE)
         # Function bodies and security evaluators can select the enum lookup.
         if self._uses_enum_string_lookup:

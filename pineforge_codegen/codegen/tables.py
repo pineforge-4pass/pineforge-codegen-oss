@@ -1078,7 +1078,10 @@ ARRAY_METHODS = {
     "reverse":   lambda a, args: f"std::reverse({a}.begin(),{a}.end())",
     "copy":      lambda a, args: f"std::vector<double>({a})",
     "slice":     lambda a, args: checked_array_slice(a, args, result_type="std::vector<double>"),
-    "concat":    lambda a, args: f"({a}.insert({a}.end(),{args[0]}.begin(),{args[0]}.end()), {a})",
+    # The two names may refer to one vector. Copy its source range before insertion.
+    "concat":    lambda a, args: (
+        f"([&]() {{ const std::vector __pf_c({args[0]}.begin(), {args[0]}.end()); "
+        f"{a}.insert({a}.end(), __pf_c.begin(), __pf_c.end()); }}(), {a})"),
     "sum":       lambda a, args: f"({a}.empty()?na<double>():std::accumulate({a}.begin(),{a}.end(),0.0))",
     "avg":       lambda a, args: f"({a}.empty()?na<double>():std::accumulate({a}.begin(),{a}.end(),0.0)/{a}.size())",
     "min":       lambda a, args: f"({a}.empty()?na<double>():*std::min_element({a}.begin(),{a}.end()))",

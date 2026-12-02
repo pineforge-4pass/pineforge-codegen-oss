@@ -599,6 +599,13 @@ class TypeHelper:
             targs = self._template_args_from_call(value)
             if isinstance(cal, MemberAccess):
                 typed_receiver_spec = self._type_spec_from_expr(cal.object)
+                if (ns == "array" and func in ARRAY_TYPED_RESULTS
+                        and typed_receiver_spec is None
+                        and ValueBindings.has_value_binding(cal.object)):
+                    # A return type can be queried after the local scope has closed.
+                    binding = self._value_bindings.declaration_bindings.get(id(cal.object))
+                    if binding is not None:
+                        typed_receiver_spec = self._operator_types_by_node.get(binding[0])
                 typed_receiver_name = method_receiver_type_name(
                     typed_receiver_spec
                 )
@@ -701,7 +708,9 @@ class TypeHelper:
                     return TypeSpec.array(self._pine_type_to_spec(first))
                 return TypeSpec.array(TypeSpec.primitive("float"))
             if (ns == "array" and func in ARRAY_TYPED_RESULTS
-                    and not ValueBindings.has_value_binding(cal.object)):
+                    and (not ValueBindings.has_value_binding(cal.object)
+                         or (typed_receiver_spec is not None
+                             and typed_receiver_spec.kind == "primitive"))):
                 if func == "copy":
                     receiver = self._direct_namespace_array_copy_source(value)
                 else:

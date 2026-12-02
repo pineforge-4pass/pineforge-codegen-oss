@@ -11,7 +11,11 @@ from __future__ import annotations
 
 import re
 
-from ..ast_nodes import ExprStmt, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef
+from ..ast_nodes import (
+    ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, IfStmt,
+    MemberAccess, MethodDef, SwitchStmt, WhileStmt,
+)
+from ..collection_history import has_history_concat
 from ..limits import iter_ast_nodes
 from ..symbols import method_receiver_type_name
 from .helpers import _CPP_COMMENT_OR_LITERAL
@@ -29,8 +33,11 @@ def uses_slice(gen) -> bool:
     Only call nodes count. A typed user method keeps its own result type.
     A discarded concat call does not carry the result into another binding.
     """
+    if has_history_concat(gen.ctx.ast):
+        # A selected live receiver must keep its identity even if the result is unused.
+        return True
     roots = [gen.ctx.ast, *(p.expr_node for p in gen.ctx.pf_trace_pragmas or [])]
-    discarded = {id(stmt.expr) for stmt in gen.ctx.ast.body if isinstance(stmt, ExprStmt)}
+    discarded = {id(stmt) for stmt in gen.ctx.ast.body}
     functions = {id(info.node): info for info in gen.ctx.func_infos if info.node is not None}
     for root in roots:
         callable_depth = None
@@ -44,6 +51,19 @@ def uses_slice(gen) -> bool:
                 info = (gen._func_info_map.get(f"{node.type_name}.{node.name}")
                         if isinstance(node, MethodDef) else functions.get(id(node)))
                 parameters = dict(zip(node.params, getattr(info, "param_type_specs", ()) or ()))
+                # Only the final statement supplies the function's return value.
+                discarded.update(map(id, node.body[:-1]))
+            elif isinstance(node, (IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt)):
+                if isinstance(node, SwitchStmt):
+                    bodies = [body for _, body in node.cases] + [node.default_body]
+                elif isinstance(node, IfStmt):
+                    bodies = (node.body, node.else_body)
+                else:
+                    bodies = (node.body,)
+                for body in bodies:
+                    discarded.update(map(id, body if id(node) in discarded else body[:-1]))
+            elif isinstance(node, ExprStmt) and id(node) in discarded:
+                discarded.add(id(node.expr))
             if not isinstance(node, FuncCall):
                 continue
             callee = node.callee

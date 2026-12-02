@@ -2649,12 +2649,12 @@ class StmtVisitor:
                 else internal_key
             )
             lines.append(f"{pad}auto {map_token} = {iterable};")
-            lines.append(f"{pad}for (auto {key_cpp} : {map_token}.keys()) {{")
+            keys = self._map_method_expr(map_token, "keys", [], iterable_spec)
+            lines.append(f"{pad}for (auto {key_cpp} : {keys}) {{")
             if value_name != "_":
                 value_cpp = self._safe_name(value_name)
-                lines.append(
-                    f"{pad}    auto {value_cpp} = {map_token}.get({key_cpp});"
-                )
+                value = self._map_method_expr(map_token, "get", [key_cpp], iterable_spec)
+                lines.append(f"{pad}    auto {value_cpp} = {value};")
         elif node.vars and elem_spec is not None and len(node.vars) == 2:
             # ``for [i, v] in arr``: the index and the element. A vector has
             # no pairs to decompose (``auto [i, v] : arr`` did not compile);
