@@ -14,6 +14,16 @@ strategy.entry("s:" + second, strategy.long, comment = minute + "m")
     assert 'minute + std::string("m")' in cpp
 
 
+def test_shadowed_hour_string_concatenates():
+    cpp = transpile("""//@version=6
+strategy("Hour name binding")
+hour = str.tostring(high)
+strategy.entry("h:" + hour, strategy.long)
+""")
+    compile_cpp(cpp, label="shadowed hour string concatenation")
+    assert 'std::string("h:") + hour' in cpp
+
+
 def test_unshadowed_second_reads_numeric_calendar_value():
     cpp = transpile("""//@version=6
 strategy("Bar clock")

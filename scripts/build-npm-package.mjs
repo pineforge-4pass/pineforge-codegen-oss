@@ -47,7 +47,7 @@ cpSync(join(ROOT, "LICENSE"), join(NPM, "LICENSE"));
 //    source of truth). Never re-copy the working tree: it could have drifted
 //    from the validated bytes between the gate run and this build, which would
 //    ship an unpacked tree the gate never saw.
-tar.x({ file: SCRATCH_ARCHIVE, cwd: NPM, sync: true });
+tar.extractSync({ file: SCRATCH_ARCHIVE, cwd: NPM });
 
 // 4. tables.json (introspection).
 const tablesJson = execFileSync("python3", [join(ROOT, "scripts", "dump-tables.py")], {

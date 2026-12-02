@@ -110,6 +110,9 @@ from .tables import (
 )
 
 
+_STRING_HISTORY_FUNCTION_ANNOTATION = "pf_requested_string_history_function"
+_SECURITY_SELECTION_REPLAYS = "pf_security_selection_replays"
+
 _SECURITY_HELPER_SERIES_STORES = (
     "_security_helper_series_", "_security_helper_series_str_",
 )
@@ -233,6 +236,7 @@ def can_replay_statement(
     *,
     plan=None,
     allow_skipped: bool = False,
+    allow_control_flow_names: set[str] | frozenset[str] | None = None,
 ) -> bool:
     """Can the request replay ``stmt`` for ``names``?
 
@@ -245,7 +249,11 @@ def can_replay_statement(
     """
     if plan is None:
         plan = plan_security_rebind_stmt(
-            stmt, names, identifier_binding_scopes or {}, series_decl_nodes,
+            stmt,
+            names,
+            identifier_binding_scopes or {},
+            series_decl_nodes,
+            allow_control_flow_names=allow_control_flow_names,
         )
     if not plan.can_replay:
         if not allow_skipped or plan.blocker is not None:
@@ -254,6 +262,42 @@ def can_replay_statement(
         _replay_value_refusal(expr, names, bindings) is None
         for expr in plan.evaluated_exprs
     )
+
+
+def _security_calls_have_state(
+    calls, *, is_ta_site, is_request, get_function, function_keys,
+    get_global_value, check_node=None,
+) -> bool:
+    """Find state in calls, the user functions they call, and globals they read."""
+    seen_functions: set[str] = set()
+    seen_globals: set[str] = set()
+    stack = list(calls)
+    while stack:
+        node = stack.pop()
+        for sub, _depth in iter_ast_nodes(node):
+            if check_node is not None:
+                check_node(sub)
+            if isinstance(sub, (FuncCall, MemberAccess)) and is_ta_site(sub):
+                return True
+            if isinstance(sub, VarDecl) and (sub.is_var or sub.is_varip):
+                return True
+            if isinstance(sub, FuncCall):
+                callee = sub.callee
+                if is_request(callee):
+                    return True
+                if (isinstance(callee, MemberAccess)
+                        and any(isinstance(key, str) and key.endswith("." + callee.member)
+                                for key in function_keys)):
+                    return True
+                if isinstance(callee, Identifier) and callee.name not in seen_functions:
+                    seen_functions.add(callee.name)
+                    stack.extend(getattr(get_function(callee.name), "body", None) or ())
+            if isinstance(sub, Identifier) and sub.name not in seen_globals:
+                value = get_global_value(sub)
+                if value is not None:
+                    seen_globals.add(sub.name)
+                    stack.append(value)
+    return False
 
 
 class _SecurityHelperArgumentFrame(dict):
@@ -309,6 +353,7 @@ class _SecurityArgumentSample:
     # requested bar. Its ring still ends at the previous requested bar while
     # the body runs; its current argument is separate.
     completed_type: str | None = None
+    counted_loop: bool = False
 
 
 class SecurityEmitter:
@@ -4236,20 +4281,25 @@ class SecurityEmitter:
 
         A later lazy read of a local or global does not make its initializer
         lazy. A nested request starts a new clock, independent of its caller.
+        For argument sampling, record calls in an if branch inside a counted loop.
         """
-        lazy_calls = set()
-        pending = [(self.ctx.ast, False)]
-        pending.extend((item["expr_node"], False) for item in self._security_calls)
+        lazy_calls, counted_calls = set(), set()
+        # None is outside a plain helper or below a different kind of loop.
+        work = [(self.ctx.ast, False, None, False)]
+        work.extend((item["expr_node"], False, None, False) for item in self._security_calls)
         seen = set()
-        while pending:
-            node, lazy = pending.pop()
-            if node is None or (id(node), lazy) in seen:
+        while work:
+            node, lazy, counted_body, loop_branch = work.pop()
+            key = (id(node), lazy, counted_body, loop_branch)
+            if node is None or key in seen:
                 continue
-            seen.add((id(node), lazy))
+            seen.add(key)
             if self._budget is not None:
                 self._budget.check(node.loc, Phase.CODEGEN)
             if lazy and isinstance(node, FuncCall):
                 lazy_calls.add(id(node))
+                if counted_body and loop_branch:
+                    counted_calls.add(id(node))
             eager = None
             if isinstance(node, (IfStmt, Ternary, WhileStmt)):
                 eager = (node.condition,)
@@ -4264,8 +4314,22 @@ class SecurityEmitter:
             elif isinstance(node, VarDecl) and (node.is_var or node.is_varip):
                 eager = ()
             for child in self._security_dependency_children(node):
-                pending.append((child, lazy or (
-                    eager is not None and all(child is not value for value in eager))))
+                child_is_lazy = eager is not None and all(child is not value for value in eager)
+                child_counted = counted_body
+                child_branch = loop_branch
+                if isinstance(node, (MethodDef, WhileStmt, ForInStmt)):
+                    child_counted = None
+                    child_branch = False
+                elif isinstance(node, FuncDef):
+                    child_counted = False
+                    child_branch = False
+                elif isinstance(node, ForStmt) and counted_body is not None:
+                    child_counted = bool(node.var) and child_is_lazy
+                    child_branch = False
+                elif isinstance(node, IfStmt) and counted_body and child_is_lazy:
+                    child_branch = True
+                work.append((child, lazy or child_is_lazy, child_counted, child_branch))
+        self._security_counted_loop_call_ids = counted_calls
         return lazy_calls
 
     def _security_sparse_request(self, sec_id) -> bool:
@@ -4298,18 +4362,33 @@ class SecurityEmitter:
         path = self._security_argument_call_path((*owner.caller_stack, owner))
         if self._security_lazy_call_ids.isdisjoint(path):
             return False
-        source = bound.object if isinstance(bound, Subscript) else bound
-        if not isinstance(source, Identifier):
-            return False
-        if (not self._security_identifier_is_global_binding(source)
-                and self._security_lookup_helper_binding_context(
-                    source.name, owner.caller_stack) is not None):
-            # The caller's own parameter or local, whatever it is spelled:
-            # its value and type are that binding's, never a bar field's.
-            return False
-        field = self._security_bar_history_field(source)
-        if field is None:
-            return False
+        counted_loop = (
+            not owner.method
+            and id(owner.call) in getattr(self, "_security_counted_loop_call_ids", ())
+            and self._security_body_is_expression(
+                self._func_info_map[owner.call.callee.name].node)
+        )
+        if counted_loop:
+            # This invocation can supply an expression of the counter.
+            # Sample the caller's value, with its numeric type.
+            cpp_type = self._security_argument_value_type(bound, owner.caller_stack)
+            if cpp_type not in ("double", "int", "int64_t"):
+                return False
+            if cpp_type == "int":
+                cpp_type = "int64_t"
+        else:
+            source = bound.object if isinstance(bound, Subscript) else bound
+            if not isinstance(source, Identifier):
+                return False
+            if (not self._security_identifier_is_global_binding(source)
+                    and self._security_lookup_helper_binding_context(
+                        source.name, owner.caller_stack) is not None):
+                # A caller binding keeps its own value and type.
+                return False
+            field = self._security_bar_history_field(source)
+            if field is None:
+                return False
+            cpp_type = self._security_bar_hist_type(field)
         offset = (None if self._security_index_reads_helper_local(read.index, bindings)
                   else self._resolve_security_index_literal(read.index, bindings))
         if offset is not None and offset <= 0:
@@ -4321,7 +4400,7 @@ class SecurityEmitter:
         if key not in cells:
             cells[key] = _SecurityArgumentSample(
                 f"_pf_arg_{len(cells)}", f"_sec{sec_id}_call_hist_{len(cells)}",
-                self._security_bar_hist_type(field))
+                cpp_type, counted_loop=counted_loop)
             self._security_register_call_clock(sec_id, path)
         return True
 
@@ -4412,6 +4491,9 @@ class SecurityEmitter:
                 if sample is None:
                     continue
                 value = render_argument(arg, frame.caller_stack, lines)
+                if sample.counted_loop:
+                    value = self._security_local_value(
+                        value, arg, sample.completed_type, frame.caller_stack)
                 # One slot per completed requested bar, pushed after every
                 # read of the bar: the last call's argument where a call ran,
                 # and the slot before it where none did (an empty ring reads
@@ -4599,7 +4681,16 @@ class SecurityEmitter:
                     bound, bound_stack = binding
                     self._security_check_price_named_local_history(n)
                     if not isinstance(bound, str):
-                        if self._security_register_sparse_argument(n, bound, bindings):
+                        registered = self._security_register_sparse_argument(n, bound, bindings)
+                        sample = self._security_sampled_argument(
+                            n.object.name, bindings, type_query=True)
+                        if sample is not None and sample.counted_loop:
+                            # The argument and offset belong to their own
+                            # scopes; the parameter lag reads the call's ring.
+                            walk(bound, bound_stack)
+                            walk(n.index, bindings)
+                            return
+                        if registered:
                             # An argument's own field offset stays on the
                             # requested-bar clock; the parameter offset reads
                             # the call's committed samples, one slot per
@@ -5618,36 +5709,20 @@ class SecurityEmitter:
         the globals they read; a method call counts as state (its body is
         not followed)."""
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
-        seen: set = set()
-        stack = [call]
-        while stack:
-            node = stack.pop()
-            for sub, _depth in iter_ast_nodes(node):
-                if isinstance(sub, (FuncCall, MemberAccess)) and self._get_ta_site(sub) is not None:
-                    return True
-                if isinstance(sub, VarDecl) and (sub.is_var or sub.is_varip):
-                    return True
-                if (isinstance(sub, FuncCall)
-                        and self._resolve_callee(sub.callee)[1] == "request"):
-                    return True
-                if (isinstance(sub, FuncCall) and isinstance(sub.callee, MemberAccess)
-                        and any(isinstance(key, str) and key.endswith("." + sub.callee.member)
-                                for key in self._func_info_map)):
-                    return True  # a user method (``close.sm(5)``): not followed
-                if (isinstance(sub, FuncCall) and isinstance(sub.callee, Identifier)
-                        and sub.callee.name in self._func_names
-                        and sub.callee.name not in seen):
-                    seen.add(sub.callee.name)
-                    info = self._func_info_map.get(sub.callee.name)
-                    for stmt in getattr(getattr(info, "node", None), "body", None) or ():
-                        stack.append(stmt)
-                if (isinstance(sub, Identifier)
-                        and self._security_identifier_is_global_binding(sub)
-                        and sub.name in global_expr_map
-                        and ("global", sub.name) not in seen):
-                    seen.add(("global", sub.name))
-                    stack.append(global_expr_map[sub.name])
-        return False
+        return _security_calls_have_state(
+            (call,),
+            is_ta_site=lambda node: self._get_ta_site(node) is not None,
+            is_request=lambda callee: self._resolve_callee(callee)[1] == "request",
+            get_function=lambda name: (
+                self._func_info_map[name].node
+                if name in self._func_names and name in self._func_info_map else None
+            ),
+            function_keys=self._func_info_map,
+            get_global_value=lambda node: (
+                global_expr_map.get(node.name)
+                if self._security_identifier_is_global_binding(node) else None
+            ),
+        )
 
     def _security_check_double_lowering(self, node, sec_id: int, name: str) -> None:
         """Refuse a user-call global the payload reads with history on the
@@ -8227,8 +8302,10 @@ class SecurityEmitter:
         iteration. The evaluator computes a TA call once per requested bar
         at its place in the helper, pushes a local read with history once
         per requested bar and keeps a ``var`` local's state across requested
-        bars, so none of them can sit in a loop's header or body; a user
-        function call there would inline them too. So can none reach the loop
+        bars, so none of them can sit in a loop's header or body. A counted
+        loop can call an expression helper with its own argument history.
+        The helper's other dependencies must meet the same restrictions as
+        the loop. None of the prohibited state can reach it
         through a name the lowering expands where it is read: a helper
         parameter reads its argument (``h(ta.sma(close, 3), n)``, and a TA
         variable such as ``ta.accdist`` too), a global its declaration, whose
@@ -8240,6 +8317,7 @@ class SecurityEmitter:
         local_series = set(plan.get("local_series_names", ()))
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
         expanded: set[int] = set()
+        cells = self._security_sparse_cells(self._security_arg_history_sec)
 
         def refuse(node, what: str, via) -> None:
             # Through a name, the error points at the loop's read of it.
@@ -8303,8 +8381,20 @@ class SecurityEmitter:
                         refuse(n, "a TA call", via)
                     if namespace in ("request", "strategy"):
                         refuse(n, f"a {namespace}.* call", via)
-                    if self._security_user_call_key(n) is not None:
-                        refuse(n, "a user function call", via)
+                    key = self._security_user_call_key(n)
+                    if key is not None:
+                        path = (*self._security_argument_call_path(lexical), id(n))
+                        info = self._func_info_map[key]
+                        if (not isinstance(loop, ForStmt) or via is not None
+                                or info.node is None
+                                or not any(
+                                    (cell := cells.get((path, param))) is not None
+                                    and cell.counted_loop for param in info.node.params)):
+                            refuse(n, "a user function call", via)
+                        # The arguments are checked below in the caller's
+                        # scope. Here only follow dependencies of the body.
+                        stack.append((info.node.body[0].expr, (f"the helper '{key}'", n),
+                                      (), False))
                 stack.extend((v, via, lexical, in_global) for k, v in vars(n).items()
                              if k not in ("loc", "annotations"))
 
@@ -9319,10 +9409,12 @@ class SecurityEmitter:
             info.get("later_store_mutable_globals") or ()
         )
         pre_call_globals = frozenset(info.get("pre_call_globals") or ())
+        selections = (self.ctx.ast.annotations or {}).get(_SECURITY_SELECTION_REPLAYS, {})
+        discarded = selections.get(sec_id, ())
         for stmt in self._security_relevant_top_level_stmts(mutable_globals, pre_call_globals):
             self._emit_security_rebind_stmt(
                 sec_id,
-                stmt,
+                stmt.value if id(stmt) in discarded else stmt,
                 lines,
                 relevant_names,
                 ta_results,
@@ -10827,6 +10919,13 @@ class SecurityEmitter:
         self._security_requested_used = True
         return self._array_method_expr(values[receiver.name], "get", [index_cpp], spec, node)
 
+    def _security_refuse_string_global_history(self, node: Subscript) -> None:
+        self._codegen_error(
+            node,
+            "request.security payload reads the string global "
+            f"'{node.object.name}' with history, which the requested clock does not keep",
+        )
+
     def _build_security_expr(
         self,
         sec_id: int,
@@ -10981,15 +11080,21 @@ class SecurityEmitter:
                         sec_id, expr_node.name, ta_results, resolving,
                         security_mutable_names, emitted_lines,
                     )
-                # A global bound to a user call is one value per requested
-                # bar, however many reads the payload makes (``g - g[1]``):
-                # every read inlined the call again, which advanced its TA
-                # state once per read.
+                # A stateful global is one value per requested bar, however
+                # many reads the payload makes (``g - g[1]``, or a wrapped
+                # call read inside and outside a helper branch): lowering it
+                # again at each read would advance its state once per read.
+                field = self._security_ta_tuple_element_field(expr_node.name)
                 shared_globals = getattr(self, "_security_shared_globals", None)
-                shares = (shared_globals is not None
-                          and isinstance(value, FuncCall)
-                          and isinstance(value.callee, Identifier)
-                          and self._security_user_call_key(value) is not None)
+                shares = (
+                    shared_globals is not None
+                    and field is None
+                    and expr_node.name not in self._direct_program_tuple_binding_names
+                    and (
+                        self._security_user_call_key(value) is not None
+                        or self._security_call_has_state(value)
+                    )
+                )
                 share_key = (sec_id, expr_node.name)
                 scope = getattr(self, "_security_scope_path", ())
                 if shares and share_key in shared_globals:
@@ -11038,7 +11143,9 @@ class SecurityEmitter:
                 if (symbol is not None
                         and self._global_float_na_selection(expr_node.name, symbol.pine_type)):
                     resolved = self._security_float_cpp(resolved, value)
-                if hoist_shared and (prelude or self._security_call_has_state(value)):
+                if hoist_shared and (
+                    prelude or (self._security_call_has_state(value) and not resolved.isidentifier())
+                ):
                     temp = "_pf" + self._security_next_inline_name(
                         sec_id, "global", expr_node.name
                     )
@@ -11062,7 +11169,6 @@ class SecurityEmitter:
                     if len(built_in) < len(entry["path"]):
                         entry["text"], entry["path"] = resolved, built_in
                     self._security_check_double_lowering(expr_node, sec_id, expr_node.name)
-                field = self._security_ta_tuple_element_field(expr_node.name)
                 if field is None and expr_node.name in self._direct_program_tuple_binding_names:
                     # The whole tuple value, not the element (a user
                     # function's tuple would be inlined per element read).
@@ -11314,6 +11420,12 @@ class SecurityEmitter:
                     return self._security_completed_history_read(
                         expr_node, current, hist, cpp_t, idx_lit, build_index)
 
+                decl = self.ctx.identifier_binding_nodes.get(id(expr_node.object))
+                if (getattr(decl, "annotations", None) or {}).get(
+                    _STRING_HISTORY_FUNCTION_ANNOTATION
+                ):
+                    self._security_refuse_string_global_history(expr_node)
+
                 # Indirect TA binding: ``v = ta.ema(close, 55)`` then
                 # ``request.security(..., v[1], ...)``. _get_ta_site below only
                 # matches the literal ta.* FuncCall node by identity, so a bare
@@ -11409,14 +11521,7 @@ class SecurityEmitter:
                     # narrows na-preserving (``_security_emits_double``).
                     if (self._infer_type(expr_node.object) == "std::string"
                             and not meta.get("tuple_global")):
-                        # No string history on the requested clock; every
-                        # earlier build refused the read.
-                        self._codegen_error(
-                            expr_node,
-                            "request.security payload reads the string global "
-                            f"'{expr_node.object.name}' with history, which the "
-                            "requested clock does not keep",
-                        )
+                        self._security_refuse_string_global_history(expr_node)
                     if cpp_t == "double":
                         self._security_double_hist_nodes.add(id(expr_node))
                     self._security_global_hist_names.setdefault(sec_id, set()).add(
