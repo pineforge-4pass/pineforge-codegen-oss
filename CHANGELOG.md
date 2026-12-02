@@ -22,6 +22,16 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ## Unreleased (1.15.0)
 
+- `timeframe.from_seconds()` is no longer refused at translation. It returns the shortest timeframe at least as long as the count of seconds, at most `12M`, the larger unit winning a tie (86,400 is `1D` and 604,800 is `1W`), except where TradingView was measured to answer otherwise: there the count is rounded up to whole minutes below one day and to whole days from one day on, and an exact multiple of 2,628,003 seconds is that many months. Counts TradingView has not been measured on follow the first rule ([#431](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/431), [#508](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/508)).
+
+- `strategy.risk.*` calls whose first argument is written by name (`count =`, `value =` or `contracts =`) now generate the same `set_pine_risk_*` calls as positional ones. Except for `strategy.risk.allow_entry_in(value = ...)`, such a call used to stop the transpiler with an internal error naming the unhandled `strategy.risk.*` call; positional calls are unchanged ([#539](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/539), [#540](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/540)).
+
+- `strategy(backtest_fill_limits_assumption = N)` with a positive whole `N` now reaches the paired engine: the generated strategy sets it in its configuration, so a limit order fills only once the price passes the limit by `N` ticks, as on TradingView. The generated code used to leave it unset. Requires the paired engine 1.15.0; regenerate C++ and relink ([#552](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/552)).
+
+- A negative literal quantity in `strategy.entry`, such as `strategy.entry("L", strategy.long, qty = -1)`, now fails with `PF-E2098` at the literal, naming `strategy.entry()` and `qty`; it used to compile and place a 1-unit order. TradingView refuses it with `CE10039`. `qty = 0`, a small positive literal such as `qty = 1e-9`, and a quantity that is negative only when computed at run time compile as before ([#565](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/565), [#567](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/567)).
+
+- A script variable declared with the name of a built-in variable such as `close`, `high` or `hl2` now reads its own value. It used to read the built-in value without an error, also through `high[0]` inside a `ta.*` call and inside `request.security` ([#423](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/423), [#564](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/564)).
+
 - A variable declaration initialized by an `if` or `switch` whose present
   branches all return nothing now fails with `PF-E5100` at the `if` or
   `switch`. TradingView refuses the same declarations with `CE10098`
@@ -31,6 +41,14 @@ supported as exact pairs; on the 0.x line they are independent. See the
   return nothing now fails with `PF-E5101` at the selection. TradingView
   refuses the `if` form with `CE10173`
   ([#561](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/561)).
+
+- An `if` or `switch` whose result is assigned now fails with `PF-E5102`
+  when one of its arms stores a string into a variable that
+  `request.security` reads and the script reads the assigned variable.
+  TradingView refuses these with `CE10098` for a declaration and `CE10173`
+  for a reassignment; the store belongs in a separate statement outside
+  the selection
+  ([#564](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/564)).
 
 - Generated Pine loops now report the chart bar index and Pine source
   line when a clock sample reaches `loop_timeout_ms` (default 2000 ms per
@@ -61,6 +79,11 @@ supported as exact pairs; on the 0.x line they are independent. See the
   used as a value
   ([#526](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/526),
   [#528](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/528)).
+- When a `request.security` replay reads the history of a tuple-declared
+  variable, PineForge now warns with `PF-W2013`: the tuple declaration
+  cannot be replayed with history, so the request reads the chart history
+  instead and the requested value may differ from TradingView's
+  ([#564](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/564)).
 - A non-`var` top-level scalar variable declared before `request.security` and
   first reassigned only after the request (read directly or through a top-level
   scalar copy, with plain or loop writers after the call) now replays its
@@ -280,7 +303,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 - `math.round` in a constant TA length rounds like TradingView, half away from zero (and decimal-aware with a precision): `ta.sma(close, math.round(9 / 2))` is `ta.sma(close, 5)`, `ta.ema(close, math.round(2.5))` is `ta.ema(close, 3)`, and `ta.ema(close, 1 - math.round(0.5))` stops; the constant folder used Python's rounding (4, 2 and 1). The same rule applies to every constant the generator folds with `math.round` or `round`, including negative ties (`math.round(-2.5)` is -3) ([#428](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/428); see also [#291](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/291)).
 
-- A TA length inside a `request.security` payload that reads a timeframe built-in is sized in the requested context, like the rest of the payload, when the request's timeframe is known before the first bar (a literal, or a value chosen from a closed set of timeframes): `request.security(syminfo.tickerid, "D", ta.sma(close, timeframe.isdaily ? 5 : 3))` is `ta.sma(close, 5)` and `ta.ema(close, timeframe.isdaily ? 0 : 3)` stops; both used the chart's timeframe. A request whose timeframe is chosen at run time from an open set of values keeps the code it had, so such a length is still sized from the chart's timeframe (with a run-time-chosen `"D"` on a chart that is not daily, the same payload computes the length 3 where the requested context's is 5); sizing it in the requested context is not done here ([#429](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/429); see also [#291](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/291)).
+- A TA length inside a `request.security` payload that reads a timeframe built-in is sized in the requested context, like the rest of the payload, when the request's timeframe is known before the first bar (a literal, or a value chosen from a closed set of timeframes): `request.security(syminfo.tickerid, "D", ta.sma(close, timeframe.isdaily ? 5 : 3))` is `ta.sma(close, 5)` and `ta.ema(close, timeframe.isdaily ? 0 : 3)` stops; both used the chart's timeframe. A request whose timeframe is chosen at run time from an open set of values now sizes such a length in the requested context too, once for each timeframe it requests, when the request for that timeframe is first created: with a run-time-chosen `"D"` on a chart that is not daily, `ta.sma(close, timeframe.isdaily ? 5 : 3)` is `ta.sma(close, 5)` whether the payload holds the call, passes the length to a function, or calls a function that holds it. The direct form used the chart's timeframe (`ta.sma(close, 3)`), and the two function forms did not build. Other ways for such a request to reach the built-in are not tested and can still size from the chart's timeframe ([#429](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/429), [#438](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/438), [#445](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/445); see also [#291](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/291)).
 
 - String literals containing lone surrogate code points now produce a located compile diagnostic (`PF-E0046`) instead of escaping `transpile()` as `UnicodeEncodeError` ([#435](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/435)).
 
