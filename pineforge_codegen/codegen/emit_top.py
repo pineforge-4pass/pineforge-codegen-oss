@@ -93,10 +93,10 @@ from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP
 
 from ..ast_nodes import (
     BoolLiteral, ExprStmt, ForInStmt, ForStmt, FuncCall, Identifier, IfStmt,
-    MemberAccess, StringLiteral, SwitchStmt, TupleAssign, TupleLiteral, VarDecl,
-    WhileStmt,
+    MemberAccess, NumberLiteral, StringLiteral, SwitchStmt, TupleAssign,
+    TupleLiteral, VarDecl, WhileStmt,
 )
-from ..analyzer import FuncInfo
+from ..analyzer import FuncInfo, TACallSite
 from ..cpp_names import cpp_identifier_fragment
 from ..symbols import PineType, method_receiver_cpp_token
 from .tables import (
@@ -1616,8 +1616,42 @@ private:
             return cpp_val
         return f"na<{cpp_type}>()"
 
+    def _chart_ta_ctor_literal(
+        self,
+        site: TACallSite,
+        arg: str,
+        statement_order: dict[int, int],
+        initializer_order: dict[int, int],
+    ) -> str | None:
+        """Prove the length of a chart call made before the binding changes."""
+        node = site.node
+        use = initializer_order.get(id(node))
+        info = self.ctx.global_mutable_infos.get(arg)
+        if (use is None or not isinstance(node, FuncCall) or info is None
+                or info.is_var or info.pine_type != PineType.INT):
+            return None
+        decl = info.decl_node
+        if (not isinstance(decl, VarDecl) or decl.is_varip
+                or not isinstance(decl.value, NumberLiteral)
+                or not 0 <= statement_order.get(id(decl), -1) < use
+                or not info.source_stmts or info.source_stmts[0] is not decl):
+            return None
+        if not any(
+            isinstance(read, Identifier) and read.name == arg
+            and self.ctx.identifier_binding_nodes.get(id(read)) is decl
+            for read in (*node.args, *node.kwargs.values())
+        ):
+            return None
+        if any(statement_order.get(id(stmt), -1) <= use for stmt in info.source_stmts[1:]):
+            return None
+        value = decl.value.value
+        if 0 < value < (1 << 31) and value == int(value):
+            return str(int(value))
+        return None
+
     def _emit_constructor(self, lines: list[str]) -> None:
         init_parts: list[str] = []
+        chart_order = None
         # TA members with ctor args
         for ta_idx, site in enumerate(self.ctx.ta_call_sites):
             # Skip dead-code function TA sites entirely — their buffers never
@@ -1630,6 +1664,7 @@ private:
                 continue
             refusal = self._ta_dynamic_refusal(site)
             if site.ctor_args:
+                chart_literal = None
                 # If a ctor arg is neither a compile-time literal nor expandable
                 # to an input-backed runtime expression, the old code silently
                 # emitted period 1 with no overwriting reset — a wrong indicator
@@ -1657,7 +1692,21 @@ private:
                             self._collect_ta_runtime_resets(
                                 security_source_node=site.node
                             )
-                        if self._ta_ctor_arg_is_bool(site, arg_pos):
+                        is_bool = self._ta_ctor_arg_is_bool(site, arg_pos)
+                        if not is_bool and len(site.ctor_args) == 1:
+                            if chart_order is None:
+                                chart_order = (
+                                    {id(stmt): i for i, stmt in enumerate(self.ctx.ast.body)},
+                                    {id(stmt.value): i for i, stmt in enumerate(self.ctx.ast.body)
+                                     if isinstance(stmt, VarDecl) and not stmt.is_var
+                                     and not stmt.is_varip},
+                                )
+                            chart_literal = self._chart_ta_ctor_literal(site, a, *chart_order)
+                            if chart_literal is not None:
+                                # Keep this proof on the chart; a requested
+                                # variant has its own binding and validation.
+                                continue
+                        if is_bool:
                             message = (
                                 f"Unsupported TA constructor flag '{a}' for "
                                 f"{site.class_name}: it is neither a compile-time "
@@ -1689,7 +1738,8 @@ private:
                             hint = ("Use a literal, an input.*() value, or "
                                     "arithmetic over those for TA lengths.")
                         self._codegen_error(getattr(site, "node", None), message, hint=hint)
-                resolved = [self._resolve_ta_ctor_arg(a) for a in site.ctor_args]
+                resolved = ([chart_literal] if chart_literal is not None else
+                            [self._resolve_ta_ctor_arg(a) for a in site.ctor_args])
                 # Compile-time placeholder for the init list; the runtime reset
                 # (when the arg is input-derived) overwrites it on the first bar.
                 safe_resolved = []

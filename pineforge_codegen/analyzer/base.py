@@ -2590,6 +2590,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self,
         node: ASTNode | None,
         resolving: set[str] | None = None,
+        local_ident_ids: frozenset[int] = frozenset(),
     ) -> set[str]:
         if node is None:
             return set()
@@ -2607,6 +2608,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             self._security_string_history_reads[string_decl.name] = string_decl
 
         if isinstance(node, Identifier):
+            if id(node) in local_ident_ids:
+                return out
             scope = self._identifier_binding_scopes.get(id(node))
             if scope != "global" and not (
                 scope is None and (node.annotations or {}).get(GLOBAL_ANNOTATION)
@@ -2621,6 +2624,20 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     return out
                 resolving.add(name)
                 for stmt in info.source_stmts:
+                    if isinstance(stmt, (ForStmt, WhileStmt, SwitchStmt)):
+                        # Sibling writes are not reads of this binding. Follow
+                        # the inputs to its writer before deciding which other
+                        # names the request held at the call.
+                        plan = plan_security_rebind_stmt(
+                            stmt, frozenset((name,)),
+                            self._identifier_binding_scopes, self._series_decl_nodes,
+                        )
+                        if plan.can_replay:
+                            for expr in plan.evaluated_exprs:
+                                out |= self._collect_security_mutable_globals(
+                                    expr, resolving, local_ident_ids=plan.local_ident_ids,
+                                )
+                            continue
                     out |= self._collect_security_mutable_globals(stmt, resolving)
                 resolving.remove(name)
                 return out
@@ -2644,9 +2661,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     return out
                 resolving.add(call_key)
                 for arg in node.args:
-                    out |= self._collect_security_mutable_globals(arg, resolving)
+                    out |= self._collect_security_mutable_globals(
+                        arg, resolving, local_ident_ids=local_ident_ids
+                    )
                 for value in node.kwargs.values():
-                    out |= self._collect_security_mutable_globals(value, resolving)
+                    out |= self._collect_security_mutable_globals(
+                        value, resolving, local_ident_ids=local_ident_ids
+                    )
                 # One walk of a body holds every global it reads, and the walk
                 # returns their union: a helper reached again (``f(x) + f(x)``,
                 # a diamond of such helpers) is not walked once per path.
@@ -2663,12 +2684,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if bound_methods:
                 if isinstance(node.callee, MemberAccess):
                     out |= self._collect_security_mutable_globals(
-                        node.callee.object, resolving
+                        node.callee.object, resolving, local_ident_ids=local_ident_ids
                     )
                 for arg in node.args:
-                    out |= self._collect_security_mutable_globals(arg, resolving)
+                    out |= self._collect_security_mutable_globals(
+                        arg, resolving, local_ident_ids=local_ident_ids
+                    )
                 for value in node.kwargs.values():
-                    out |= self._collect_security_mutable_globals(value, resolving)
+                    out |= self._collect_security_mutable_globals(
+                        value, resolving, local_ident_ids=local_ident_ids
+                    )
                 for method_key, method_def in bound_methods:
                     call_key = f"method:{method_key}"
                     if call_key in resolving:
@@ -2703,7 +2728,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             # mutable globals" reject (parallax / higherTimeframeLength).
             defval = node.args[0] if node.args else node.kwargs.get("defval")
             if defval is not None:
-                out |= self._collect_security_mutable_globals(defval, resolving)
+                out |= self._collect_security_mutable_globals(
+                    defval, resolving, local_ident_ids=local_ident_ids
+                )
             return out
 
         # Dependencies live in syntax, not the binding/type metadata retained
@@ -2711,9 +2738,181 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         # dictionaries lead back to their enum class. Keep those annotations
         # for value/type consumers without following them as authored reads.
         for child in syntax_children(node):
-            out |= self._collect_security_mutable_globals(child, resolving)
+            out |= self._collect_security_mutable_globals(
+                child, resolving, local_ident_ids=local_ident_ids
+            )
 
         return out
+
+    def _refuse_requested_selection_stores(
+        self, tuples, called, plan_for,
+    ) -> dict[int, frozenset[str]]:
+        """Check used selection holders and return the stores of unread if values."""
+        uses = self._value_bindings.declaration_bindings
+
+        def binding_of(node):
+            return self._identifier_decl_bindings.get(id(node)) or uses.get(id(node))
+
+        def read_children(node):
+            if (isinstance(node, Assignment) and node.op == ":="
+                    and isinstance(node.target, Identifier)):
+                return (node.value,)
+            if isinstance(node, FuncCall) and isinstance(node.callee, Identifier):
+                return (*node.args, *node.kwargs.values())
+            return syntax_children(node)
+
+        strings = {
+            (id(decl), name)
+            for name, decl in self._direct_program_vars.items()
+            if (info := self._global_binding_infos.get(name)) is not None
+            and info.pine_type == PineType.STRING
+        }
+        holders = []
+        for stmt in self._ast.body:
+            if isinstance(stmt, VarDecl):
+                holder_binding = (id(stmt), stmt.name)
+            elif (isinstance(stmt, Assignment) and stmt.op == ":="
+                  and isinstance(stmt.target, Identifier)):
+                holder_binding = ValueBindings.write_declaration(stmt.target)
+            else:
+                continue
+            if holder_binding is None:
+                continue
+            value = stmt.value
+            if isinstance(value, IfStmt):
+                arms = (value.body, value.else_body)
+            elif isinstance(value, SwitchStmt):
+                arms = (*[body for _, body in value.cases], value.default_body)
+            else:
+                continue
+
+            stored = set()
+            for arm in arms:
+                for store in arm or ():
+                    if self._budget is not None:
+                        self._budget.check(store.loc, Phase.ANALYZER)
+                    if (isinstance(store, Assignment) and store.op == ":="
+                            and isinstance(store.target, Identifier)):
+                        binding = ValueBindings.write_declaration(store.target)
+                        if binding in strings:
+                            stored.add(binding)
+            if stored:
+                holders.append((stmt, holder_binding, stored))
+        if not holders:
+            return {}
+
+        # A plain assignment target is not a read. The right-hand side of a
+        # reassignment can read the prior value, before the new one is stored.
+        holder_bindings = {binding for _, binding, _ in holders}
+        readers: dict[tuple[int, str], set[int]] = {}
+        for stmt in self._ast.body:
+            pending = [stmt]
+            while pending:
+                node = pending.pop()
+                if not isinstance(node, ASTNode):
+                    continue
+                if self._budget is not None:
+                    self._budget.check(node.loc, Phase.ANALYZER)
+                if isinstance(node, Identifier):
+                    binding = binding_of(node)
+                    if binding in holder_bindings:
+                        readers.setdefault(binding, set()).add(id(stmt))
+                pending.extend(read_children(node))
+        discarded = {
+            id(stmt): frozenset(name for _, name in stored)
+            for stmt, binding, stored in holders
+            if binding not in readers and isinstance(stmt.value, IfStmt)
+            and not (isinstance(stmt, VarDecl) and (stmt.is_var or stmt.is_varip))
+        }
+        holders = [
+            (stmt, stored) for stmt, binding, stored in holders
+            if readers.get(binding, set()) - {id(stmt)}
+        ]
+        if not holders:
+            return discarded
+
+        declarations = {
+            (id(decl), name): decl for name, decl in self._direct_program_vars.items()
+        }
+        for name, decl in tuples.items():
+            declarations[id(decl), name] = decl
+
+        first = len(holders)
+        for call in self._security_calls:
+            before = self._security_call_knowledge.get(id(call.expression))
+            if (call.dead or call.containing_func or call.is_lower_tf_array or call.foreign
+                    or before is None or call.loc is None):
+                continue
+            # Start with the payload. Reuse the plans for preceding stores to
+            # read conditions and block-local initializers along with the RHS.
+            reads: set[tuple[int, str]] = set()
+            seen: set[int] = set()
+            entered: set[int] = set()
+            pending = [call.expression]
+            while pending:
+                node = pending.pop()
+                if not isinstance(node, ASTNode) or id(node) in seen:
+                    continue
+                seen.add(id(node))
+                if self._budget is not None:
+                    self._budget.check(node.loc, Phase.ANALYZER)
+                if isinstance(node, Identifier):
+                    binding = binding_of(node)
+                    if binding not in declarations or binding in reads:
+                        continue
+                    reads.add(binding)
+                    _, name = binding
+                    decl = declarations[binding]
+                    if isinstance(decl, VarDecl) or name not in self._global_reassigned_names:
+                        pending.append(decl.value)
+                    info = self._global_binding_infos.get(name)
+                    if info is not None:
+                        target = frozenset((name,))
+                        for stmt in info.source_stmts[:before.get(name, 0)]:
+                            if self._budget is not None:
+                                self._budget.check(stmt.loc, Phase.ANALYZER)
+                            if stmt is not decl:
+                                plan = plan_for(stmt, target)
+                                if plan.can_replay:
+                                    pending.extend(plan.evaluated_exprs)
+                    continue
+                if isinstance(node, FuncCall):
+                    if self._is_input_func_call(node):
+                        pending.append(node.args[0] if node.args else node.kwargs.get("defval"))
+                        continue
+                    for definition in called(node):
+                        if id(definition) not in entered:
+                            entered.add(id(definition))
+                            pending.extend(definition.body)
+                payload = _request_payload(node) if _request_name(node) else None
+                pending.extend(child for child in read_children(node) if child is not payload)
+
+            for index, (holder, stored) in enumerate(holders[:first]):
+                if self._budget is not None:
+                    self._budget.check(holder.loc, Phase.ANALYZER)
+                if stored.isdisjoint(reads):
+                    continue
+                if (holder.loc.line, holder.loc.col) < (call.loc.line, call.loc.col):
+                    first = index
+                    break
+            if first == 0:
+                break
+
+        if first < len(holders):
+            from ..diagnostic_codes import render_diagnostic
+
+            holder, _ = holders[first]
+            kind = "if" if isinstance(holder.value, IfStmt) else "switch"
+            declaration = isinstance(holder, VarDecl)
+            message, hint = render_diagnostic("PF-E5102", {
+                "kind": kind, "tv_code": "CE10098" if declaration else "CE10173",
+            })
+            raise CompileError([Diagnostic(
+                level=Level.ERROR, phase=Phase.ANALYZER,
+                location=holder.loc if declaration else holder.target.loc,
+                message=message, hint=hint,
+            )])
+        return discarded
 
     def _complete_security_replays(self) -> None:
         """Complete each request's replay inventory after the script is visited.
@@ -2728,7 +2927,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
            completely; a string registered as mutable state at the call
            leaves the replay when it, or a name feeding it before the call,
            has an unindexed store (unless every unindexed store sits inside
-           a value the request still replays).
+           a value the request still replays). An unread if value can supply
+           its arm stores as a statement, including for a current string read.
         2. Later stores to names the request holds: starting from each held
            name's statements recorded after the call
            (``_security_call_knowledge``), follow every mutable global and
@@ -2745,7 +2945,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         """
         if not self._security_calls:
             return
-        from ..codegen.security import can_replay_statement
+        from ..codegen.security import (
+            _SECURITY_SELECTION_REPLAYS,
+            _STRING_HISTORY_FUNCTION_ANNOTATION,
+            _security_calls_have_state,
+            can_replay_statement,
+        )
+        if self._ast.annotations is not None:
+            self._ast.annotations.pop(_SECURITY_SELECTION_REPLAYS, None)
 
         writes = self._value_bindings.writes_by_declaration(self._ast)
         uses = self._value_bindings.declaration_bindings
@@ -2765,20 +2972,40 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 return () if function is None else (function,)
             return methods.get(id(node), ())
 
-        plans: dict[tuple[int, frozenset[str]], object] = {}
+        plans: dict[tuple[int, frozenset[str], frozenset[str] | None], object] = {}
+        discarded: dict[int, frozenset[str]] = {}
 
-        def plan_for(stmt: ASTNode, targets: frozenset[str]):
-            key = (id(stmt), targets)
+        def replay_root(stmt: ASTNode, targets: frozenset[str]) -> ASTNode:
+            # An unread result needs no replay slot. Slice the if for its
+            # relevant stores just as if it had been written as a statement.
+            if not targets.isdisjoint(discarded.get(id(stmt), ())):
+                return stmt.value
+            return stmt
+
+        def plan_for(
+            stmt: ASTNode,
+            targets: frozenset[str],
+            allow_control_flow_names: frozenset[str] | None = None,
+        ):
+            root = replay_root(stmt, targets)
+            key = (id(root), targets, allow_control_flow_names)
             plan = plans.get(key)
             if plan is None:
                 plan = plan_security_rebind_stmt(
-                    stmt,
+                    root,
                     targets,
                     self._identifier_binding_scopes,
                     self._series_decl_nodes,
+                    allow_control_flow_names=allow_control_flow_names,
                 )
                 plans[key] = plan
             return plan
+
+        discarded = self._refuse_requested_selection_stores(tuples, called, plan_for)
+        selection_sources: dict[str, set[int]] = {}
+        for stmt_id, names in discarded.items():
+            for name in names:
+                selection_sources.setdefault(name, set()).add(stmt_id)
 
         inputs: dict[str, list[ASTNode]] = {}
         indexed_writes: set[int] = set()
@@ -2995,7 +3222,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         incomplete.update(self._global_reassigned_names.intersection(tuples) - unread_tuples)
 
         def stmt_replayable(
-            stmt: ASTNode, replay: set[str], *, allow_skipped: bool = False,
+            stmt: ASTNode,
+            replay: set[str],
+            *,
+            allow_skipped: bool = False,
+            allow_control_flow_names: frozenset[str] | None = None,
         ) -> bool:
             if isinstance(stmt, TupleAssign):
                 targets = frozenset(
@@ -3006,7 +3237,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     return True
             else:
                 targets = frozenset(replay)
-            plan = plan_for(stmt, targets)
+            plan = plan_for(
+                stmt, targets, allow_control_flow_names=allow_control_flow_names,
+            )
             return can_replay_statement(
                 stmt,
                 replay,
@@ -3015,30 +3248,66 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 self._series_decl_nodes,
                 plan=plan,
                 allow_skipped=allow_skipped,
+                allow_control_flow_names=allow_control_flow_names,
             )
 
-        def replayable(names, replay: set[str], *, allow_skipped: bool = False) -> bool:
+        def replayable(
+            names,
+            replay: set[str],
+            *,
+            allow_skipped: bool = False,
+            allow_control_flow_names: frozenset[str] | None = None,
+        ) -> bool:
             sources = {
                 id(stmt): stmt for name in names
                 if name in self._global_binding_infos
                 for stmt in self._global_binding_infos[name].source_stmts
             }
             return all(
-                stmt_replayable(stmt, replay, allow_skipped=allow_skipped)
+                stmt_replayable(
+                    stmt,
+                    replay,
+                    allow_skipped=allow_skipped,
+                    allow_control_flow_names=allow_control_flow_names,
+                )
                 for stmt in sources.values()
             )
 
         def replays_completely(
-            names, replay: set[str], history_read: set[str] = frozenset(),
+            names,
+            replay: set[str],
+            history_read: set[str] = frozenset(),
+            *,
+            allow_control_flow_names: frozenset[str] | None = None,
         ) -> bool:
             if not names.isdisjoint(incomplete):
                 return False
             for name in names:
                 if name in unread_tuples and name in history_read:
                     return False
-            return replayable(names, replay)
+            return replayable(
+                names,
+                replay,
+                allow_control_flow_names=allow_control_flow_names,
+            )
 
-        def blockers_for(name: str, replay: set[str]) -> list[ASTNode]:
+        def retain_selection_replays(call, proven: set[str]) -> None:
+            roots = frozenset(
+                stmt_id for name in proven for stmt_id in selection_sources.get(name, ())
+            )
+            if roots:
+                if self._ast.annotations is None:
+                    self._ast.annotations = {}
+                requests = self._ast.annotations.setdefault(_SECURITY_SELECTION_REPLAYS, {})
+                requests[call.sec_id] = requests.get(call.sec_id, frozenset()) | roots
+                call.string_replay_origin = call.sec_id
+
+        def blockers_for(
+            name: str,
+            replay: set[str],
+            *,
+            allow_control_flow_names: frozenset[str] | None = None,
+        ) -> list[ASTNode]:
             found: list[ASTNode] = []
             seen_ids: set[int] = set()
             for blocker in blockers.get(name, ()):
@@ -3050,7 +3319,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 return found
             targets = frozenset(replay)
             for stmt in info.source_stmts:
-                plan = plan_for(stmt, targets)
+                plan = plan_for(
+                    stmt, targets, allow_control_flow_names=allow_control_flow_names,
+                )
                 if not plan.can_replay:
                     blocker = plan.blocker
                     if blocker is None:
@@ -3173,31 +3444,109 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     missing.add(name)
             return names, histories, missing
 
-        # 1. Direct string-history reads in each request's own expression.
+        warned_tuple_history: set[tuple[int, str, int]] = set()
+
+        def warn_tuple_history(call, names_checked, history_read: set[str]) -> None:
+            for name in sorted(names_checked):
+                if name in unread_tuples and name in history_read:
+                    decl = tuples[name]
+                    key = (call.sec_id, name, id(decl))
+                    if key in warned_tuple_history:
+                        continue
+                    warned_tuple_history.add(key)
+                    self._warn(
+                        f"request.security does not replay '{name}' because its tuple "
+                        "declaration cannot be replayed with history; the request reads "
+                        "the chart history instead, so the requested value may differ "
+                        "from TradingView's.",
+                        decl.loc,
+                    )
+
+        ta_site_ids = {id(site.node) for site in self._ta_call_sites}
+        function_keys = tuple(info.name for info in self._func_infos)
+
+        def check_state_node(node: ASTNode) -> None:
+            if self._budget is not None:
+                self._budget.check(getattr(node, "loc", None), Phase.ANALYZER)
+
+        def is_request_callee(callee: ASTNode) -> bool:
+            return (isinstance(callee, MemberAccess)
+                    and isinstance(callee.object, Identifier)
+                    and callee.object.name == "request")
+
+        def state_global_value(node: Identifier) -> ASTNode | None:
+            if not is_global_id(node) or node.name in self._global_reassigned_names:
+                return None
+            info = self._global_binding_infos.get(node.name)
+            if info is not None and info.is_var:
+                return None
+            return self._global_expr_map.get(node.name)
+
+        def value_contains_stateful_user_call(expr: ASTNode | None) -> bool:
+            work = [expr]
+            visited: set[int] = set()
+            calls: list[FuncCall] = []
+            while work:
+                node = work.pop()
+                if not isinstance(node, ASTNode) or id(node) in visited:
+                    continue
+                visited.add(id(node))
+                check_state_node(node)
+                if isinstance(node, FuncCall):
+                    if self._is_input_func_call(node):
+                        defval = node.args[0] if node.args else node.kwargs.get("defval")
+                        if defval is not None:
+                            work.append(defval)
+                        continue
+                    # Typed methods keep their normal replay dependency check.
+                    if (isinstance(node.callee, Identifier)
+                            and node.callee.name in self._func_defs):
+                        calls.append(node)
+                        continue
+                payload = _request_payload(node) if _request_name(node) else None
+                work.extend(child for child in syntax_children(node) if child is not payload)
+            return _security_calls_have_state(
+                calls,
+                is_ta_site=lambda node: id(node) in ta_site_ids,
+                is_request=is_request_callee,
+                get_function=self._func_defs.get,
+                function_keys=function_keys,
+                get_global_value=state_global_value,
+                check_node=check_state_node,
+            )
+
+        # 1. Direct reads in each request's own expression.
         for call in self._security_calls:
-            if (call.dead or call.sec_id in self._excluded_string_replays
-                    or not call.string_history_reads):
+            if call.dead or call.sec_id in self._excluded_string_replays:
+                continue
+            current = set(call.mutable_globals)
+            current_values = sorted(current.intersection(selection_sources))
+            if not (call.string_history_reads or current_values):
                 continue
             if self._budget is not None:
                 self._budget.check(call.loc, Phase.ANALYZER)
             seen = self._security_call_knowledge.get(id(call.expression), {})
-            reads = {
-                name: decl for name, decl in call.string_history_reads.items()
-                if not (
-                    not decl.is_var and not decl.is_varip
-                    and name not in self._global_reassigned_names
-                    and isinstance(decl.value, FuncCall)
-                    and isinstance(decl.value.callee, Identifier)
-                    and decl.value.callee.name in self._func_defs
-                )
-            }
-            if not reads:
+            reads: dict[str, VarDecl] = {}
+            for name, decl in call.string_history_reads.items():
+                if (not decl.is_var and not decl.is_varip
+                        and name not in self._global_reassigned_names
+                        and ((isinstance(decl.value, FuncCall)
+                              and isinstance(decl.value.callee, Identifier)
+                              and decl.value.callee.name in self._func_defs)
+                             or value_contains_stateful_user_call(decl.value))):
+                    # The history read needs the same diagnostic as a direct
+                    # function result, even if its initializer is an expression.
+                    if decl.annotations is None:
+                        decl.annotations = {}
+                    decl.annotations[_STRING_HISTORY_FUNCTION_ANNOTATION] = True
+                else:
+                    reads[name] = decl
+            if not (reads or current_values):
                 continue
-            current = set(call.mutable_globals)
             feeding: dict[str, set[str]] = {}
             feeding_missing: dict[str, set[str]] = {}
             all_histories = dict(reads)
-            for name in reads:
+            for name in (*reads, *current_values):
                 fed_names, fed_histories, fed_missing = closure([(name, 0, seen.get(name))])
                 feeding[name] = fed_names
                 feeding_missing[name] = fed_missing
@@ -3211,14 +3560,21 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 and self._global_binding_infos[name].is_series
             }
             history_read = request_history_reads(call, replay, series_unread)
-            if not all_missing and replays_completely(all_feeding, replay, history_read):
+            allow_cf = frozenset(call.later_store_mutable_globals)
+            if not all_missing and replays_completely(
+                all_feeding, replay, history_read, allow_control_flow_names=allow_cf,
+            ):
                 if (replay != current
                         or all_histories.keys() - self._requested_string_history_globals.keys()):
                     call.string_replay_origin = call.sec_id
                 self._requested_string_history_globals.update(all_histories)
                 call.mutable_globals = tuple(sorted(replay))
                 call.depends_on_mutable_globals = True
+                retain_selection_replays(call, all_feeding)
                 continue
+            if not reads:
+                continue
+            warn_tuple_history(call, all_feeding, history_read)
             unreplayed = {
                 name for name in current.intersection(reads)
                 if feeding_missing[name]
@@ -3226,9 +3582,19 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 or any(n in unread_tuples and n in history_read for n in feeding[name])
             }
             kept = current - unreplayed
-            if not unreplayed or not replayable(current, current, allow_skipped=True):
+            if not unreplayed or not replayable(
+                current,
+                current,
+                allow_skipped=True,
+                allow_control_flow_names=allow_cf,
+            ):
                 continue
-            if not replayable(kept, kept, allow_skipped=True):
+            if not replayable(
+                kept,
+                kept,
+                allow_skipped=True,
+                allow_control_flow_names=allow_cf,
+            ):
                 fed = set().union(*(feeding[name] for name in unreplayed))
                 fed_missing = set().union(*(feeding_missing[name] for name in unreplayed))
                 if not fed_missing and replays_in_values(fed & incomplete, current):
@@ -3236,7 +3602,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 self._security_string_history_reads = {}
                 kept &= self._collect_security_mutable_globals(
                     call.expression, set(unreplayed))
-                if not replayable(kept, kept, allow_skipped=True):
+                if not replayable(
+                    kept,
+                    kept,
+                    allow_skipped=True,
+                    allow_control_flow_names=allow_cf,
+                ):
                     continue
             call.mutable_globals = tuple(sorted(kept))
             call.depends_on_mutable_globals = bool(kept)
@@ -3274,13 +3645,21 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 and self._global_binding_infos[name].is_series
             }
             history_read = request_history_reads(call, replay, series_unread)
-            if missing or not replays_completely(checked, replay, history_read):
+            allow_cf = frozenset(call.later_store_mutable_globals) | frozenset(joined)
+            if missing or not replays_completely(
+                checked, replay, history_read, allow_control_flow_names=allow_cf,
+            ):
+                warn_tuple_history(call, joined, history_read)
                 warned: set[tuple[str, int]] = set()
                 for name in sorted(joined):
                     if (name in incomplete
                             or (name in unread_tuples and name in history_read)
-                            or not replayable({name}, replay)):
-                        for blocker in blockers_for(name, replay):
+                            or not replayable(
+                                {name}, replay, allow_control_flow_names=allow_cf,
+                            )):
+                        for blocker in blockers_for(
+                            name, replay, allow_control_flow_names=allow_cf,
+                        ):
                             key = (name, id(blocker))
                             if key in warned:
                                 continue
@@ -3310,6 +3689,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 sorted(set(call.later_store_mutable_globals) | joined)
             )
             call.depends_on_mutable_globals = bool(call.mutable_globals)
+            retain_selection_replays(call, checked)
 
     def _retain_security_value_copies(
         self, mutable_infos: dict[str, MutableGlobalInfo],
@@ -3477,7 +3857,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         """Whether ``name`` is a non-var scalar global whose only write before
         ``call`` is its top-level declaration, with its first reassignment after
         the request (#530)."""
-        if call.containing_func:
+        if call.containing_func or call.sec_id in self._excluded_string_replays:
             return False
         seen = self._security_call_knowledge.get(id(call.expression))
         if seen is None or seen.get(name, 0) != 1:
@@ -3527,7 +3907,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             )
 
         for call in self._security_calls:
-            if call.dead or call.expression is None or call.containing_func:
+            if (call.dead or call.expression is None or call.containing_func
+                    or call.sec_id in self._excluded_string_replays):
                 continue
             seen = self._security_call_knowledge.get(id(call.expression))
             if seen is None:
@@ -3611,6 +3992,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 pending.extend(child for child in syntax_children(node) if child is not payload)
 
             if found:
+                call.string_replay_origin = call.sec_id
                 call.pre_call_globals = tuple(sorted(found))
                 call.mutable_globals = tuple(sorted(existing | found))
                 call.depends_on_mutable_globals = bool(call.mutable_globals)

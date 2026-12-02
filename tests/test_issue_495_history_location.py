@@ -8,6 +8,7 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp
 from tests.test_issue_495_requested_string_history import _requested_values
+from tests.test_issue_517_request_holder_refusal import assert_holder_refusal
 from tests.test_security_helper_arg_history import _run_requested
 
 
@@ -212,16 +213,13 @@ v = request.security(syminfo.tickerid, "240", h())
 plot(v + x)
 """, id="store-in-switch-value"),
 ])
-def test_direct_read_keeps_chart_history_for_selection_value(source):
-    # The request's own expression reads txt[2]. Replaying txt without the
-    # store its holder keeps would leave it empty: length 0 in every slot.
-    assert _four_hour_values_after_warmup(source) == [5, 6, 7]
+def test_direct_read_of_selection_store_is_refused(source):
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
+    assert_holder_refusal(source, "CE10098", 4, 1)
 
 
-def test_direct_read_of_derived_string_keeps_chart_history_for_selection_value():
-    # The request reads copy[2], and copy is computed from txt. Replaying
-    # copy from a txt that never receives the store its holder keeps reads
-    # "!" alone: length 1 in every slot. The requested clock gives 2, 3, 4.
+def test_direct_read_of_derived_string_from_selection_store_is_refused():
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
     source = """//@version=6
 strategy("direct read of a derived string, store in an if expression")
 string txt = ""
@@ -235,14 +233,11 @@ h() => str.length(copy[2])
 v = request.security(syminfo.tickerid, "240", h())
 plot(v + x)
 """
-    assert _four_hour_values_after_warmup(source) == [6, 7, 8]
+    assert_holder_refusal(source, "CE10098", 4, 1)
 
 
-def test_direct_read_of_string_from_tuple_declaration_keeps_chart_history():
-    # The request reads copy[2]; copy is computed from a, which a tuple
-    # declaration takes from pair(txt). Replaying copy from a txt that never
-    # receives the store its holder keeps reads "!?" alone: length 2 in every
-    # slot. The requested clock gives 3, 4, 5.
+def test_direct_read_of_string_from_tuple_declaration_is_refused():
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
     source = """//@version=6
 strategy("direct read of a string derived through a tuple declaration")
 string txt = ""
@@ -258,18 +253,11 @@ h() => str.length(copy[2])
 v = request.security(syminfo.tickerid, "240", h())
 plot(v + x + n)
 """
-    values = _four_hour_values_after_warmup(source)
-    assert values == [7, 8, 9], (
-        f"read {values}; a pass is chart history [7, 8, 9] "
-        "(the requested clock reads [3, 4, 5]; a txt that never gets its store, [2, 2, 2])"
-    )
+    assert_holder_refusal(source, "CE10098", 4, 1)
 
 
-def test_direct_read_of_string_stored_from_block_local_keeps_chart_history():
-    # The request reads txt[2]; txt's store, inside a top-level if block,
-    # takes the block-local loc, which is computed from u. Replaying txt from
-    # a u that never receives the store its holder keeps reads "!" alone:
-    # length 1 in every slot. The requested clock gives 2, 3, 4.
+def test_direct_read_of_string_stored_from_block_local_is_refused():
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
     source = """//@version=6
 strategy("direct read of a string stored from a block-local")
 string u = ""
@@ -286,20 +274,12 @@ h() => str.length(txt[2])
 v = request.security(syminfo.tickerid, "240", h())
 plot(v + x)
 """
-    values = _four_hour_values_after_warmup(source)
-    assert values == [6, 7, 8], (
-        f"read {values}; a pass is chart history [6, 7, 8] "
-        "(the requested clock reads [2, 3, 4]; a u that never gets its store, [1, 1, 1])"
-    )
+    assert_holder_refusal(source, "CE10098", 4, 1)
 
 
-def test_direct_read_keeps_chart_history_when_a_second_store_never_replays():
-    # #514 item 1: the request reads txt[2]. One store to txt sits inside the
-    # value of k's store, a statement the request replays; the other sits
-    # inside the value of the plain holder x, which the request passes over.
-    # Replaying with the first store alone gives [1, 2, 3]; the safe fallback
-    # keeps chart history [5, 6, 7] (requested clock with both stores is
-    # [1, 9, 3], tracked under #517).
+def test_direct_read_from_two_holders_is_refused_at_first_reassignment():
+    # expectation corrected (TradingView refuses: CE10173, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
+    # #514 item 1, #517: the request reads a name stored in both holders.
     source = """//@version=6
 strategy("direct read, one store in a replayed value and one in a holder")
 var string txt = ""
@@ -318,24 +298,12 @@ h() => str.length(txt[2])
 v = request.security(syminfo.tickerid, "240", h())
 plot(v + x + k)
 """
-    values = _four_hour_values_after_warmup(source)
-    assert values == [5, 6, 7], (
-        f"read {values}; a pass is the chart-history fallback [5, 6, 7]; "
-        "requested-clock support for both stores is tracked under #517 "
-        "(both stores on the requested clock read [1, 9, 3]; "
-        "a txt that gets the replayed store alone reads [1, 2, 3])"
-    )
+    assert_holder_refusal(source, "CE10173", 5, 1)
 
 
-def test_direct_read_keeps_the_request_copy_when_the_request_reads_the_storing_name():
-    # The request reads both txt[2] and n. The close store to txt sits inside
-    # the value of the plain holder x (passed over); the "down" store sits
-    # inside the value of n's store, which the request replays because it
-    # reads n itself, and a replayed value may only write a string the request
-    # holds. So txt stays in the request and receives "down" but not close.
-    # On the requested clock slots 0..3 rise and slot 4 falls, so txt is ""
-    # at slots 0..2 and n is 0, 0, 1 at slots 2..4 (known non-TradingView
-    # value tracked under #517; both stores on the requested clock give [1, 2, 4]).
+def test_direct_read_of_store_in_replayed_and_unreplayed_values_is_refused():
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
+    # #517: the request reads both txt[2] and n.
     source = """//@version=6
 strategy("two stores, one inside a replayed value")
 var string txt = ""
@@ -354,13 +322,7 @@ h() => str.length(txt[2]) + n
 v = request.security(syminfo.tickerid, "240", h())
 plot(v + x)
 """
-    values = _four_hour_values_after_warmup(source)
-    assert values == [0, 0, 1], (
-        f"read {values}; pinned known non-TradingView value (#517), "
-        "the request's own txt and n, [0, 0, 1] "
-        "(the requested clock with both stores reads [1, 2, 4]; "
-        "chart history for txt with the requested n, [5, 6, 8])"
-    )
+    assert_holder_refusal(source, "CE10098", 5, 1)
 
 
 def test_direct_read_of_string_from_overwritten_tuple_name_reads_requested_history():
@@ -460,14 +422,9 @@ plot(v)
     )
 
 
-def test_direct_read_of_string_from_method_reading_a_global_keeps_chart_history():
-    # #518: the request reads copy[2]; copy is the result of the method call
-    # txt.shout(), whose body reads the global u. The only store to u sits
-    # inside the value of the plain holder x, which the request passes over,
-    # so u cannot be replayed and copy keeps chart history. On a rising
-    # chart child copy is "!" and the close's digits: lengths 6, 7, 8 in
-    # groups 2, 3, 4. Replaying copy without u would read the previous chart
-    # bar's u ("102", "1002", "10002"): lengths 4, 5, 6.
+def test_direct_read_of_method_result_from_selection_store_is_refused():
+    # expectation corrected (TradingView refuses: CE10098, measured 12-01 on the related forms in tests/fixtures/request_replay_tv/README.md, R-B)
+    # #518: the method reads u, whose only store is in the holder.
     source = """//@version=6
 strategy("direct read of a string derived through a method that reads a global")
 string u = ""
@@ -483,13 +440,7 @@ h() => str.length(copy[2])
 v = request.security(syminfo.tickerid, "240", h())
 plot(v + x)
 """
-    values = _four_hour_values_after_warmup(source)
-    assert values == [6, 7, 8], (
-        f"read {values}; a pass is chart history [6, 7, 8] "
-        "(the requested clock reads [2, 3, 4]; a copy replayed by calling the method "
-        "on the chart, with the u the previous chart bar left, [4, 5, 6]; "
-        "a u that never gets its store, [1, 1, 1])"
-    )
+    assert_holder_refusal(source, "CE10098", 4, 1)
 
 
 def test_blocked_request_reads_chart_string_even_when_another_request_samples_it():

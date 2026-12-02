@@ -22,6 +22,16 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ## Unreleased (1.15.0)
 
+- A variable declaration initialized by an `if` or `switch` whose present
+  branches all return nothing now fails with `PF-E5100` at the `if` or
+  `switch`. TradingView refuses the same declarations with `CE10098`
+  ([#560](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/560)).
+
+- Reassigning with `:=` from an `if` or `switch` whose present branches all
+  return nothing now fails with `PF-E5101` at the selection. TradingView
+  refuses the `if` form with `CE10173`
+  ([#561](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/561)).
+
 - Generated Pine loops now report the chart bar index and Pine source
   line when a clock sample reaches `loop_timeout_ms` (default 2000 ms per
   loop entry). A loop samples every 256 iterations across entries on a bar.
