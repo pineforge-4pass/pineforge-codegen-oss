@@ -1,14 +1,10 @@
 # request.security payload source series: TradingView trade evidence
 
 Synthetic probes for `request.security` payloads
-reading a source input and the derived bar series) and their unedited
+reading a source input and the derived bar series and their unedited
 TradingView trade exports. They contain no closed or scraped source. Each was
-exported on 2026-09-28 with
-
-```bash
-lab tv --pine <name>.pine --slug pf-<name, underscores as dashes> --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-08
-```
+exported on 2026-09-28 from TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart,
+`2025-04-01` through `2025-04-08`).
 
 TradingView ran each from 2025-04-01 00:00 UTC (the export's requested and
 returned range, `rangeProof: covered`). Every probe enters on the bars at

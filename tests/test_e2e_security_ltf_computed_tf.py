@@ -1,5 +1,5 @@
 """A request timeframe the first bar computes with ``:=`` is registered with
-the value the first bar computes (W9-CG-LTF-TF-REGISTRATION).
+the value the first bar computes.
 
 The engine registers every request in ``configure_security_evaluators()``,
 before any bar. Registration expands the globals a timeframe reads into their
@@ -34,7 +34,7 @@ from tests._numeric_expected import (
 
 FIXTURES = Path(__file__).parent / "fixtures" / "security_ltf_tv"
 NAME = "w9sec_ltf_computed_tf"
-PRE_LANE = "fdcdcbb"  # main at the CGINT3 integration base (cg/security2 4e5d482 in it)
+PRE_CHANGE = "fdcdcbb"  # pre-change baseline (PR #145, including payload helper lowering, originally commit 4e5d482)
 
 
 def _aux_1m_feed(engine: Path, base: Path) -> Path:
@@ -132,7 +132,7 @@ a = request.security_lower_tf(syminfo.tickerid, str.tostring(sec / 60), close)
 sec := 60
 plot(array.size(a))
 '''
-    legacy = reference_codegen(PRE_LANE)
+    legacy = reference_codegen(PRE_CHANGE)
     cases = (
         (helper, (("((double)(sec) / (double)(60))",
                    integer_arithmetic("sec", "/", "60")),)),
@@ -146,7 +146,7 @@ plot(array.size(a))
         assert len(warnings) == 1 and "'sec'" in warnings[0], result["diagnostics"]
         assert ("is assigned a value it cannot compute there" in warnings[0]
                 or "is assigned after the first request" in warnings[0]), warnings
-        assert legacy is not None, f"NOT COMPARED: codegen {PRE_LANE} is not in this checkout's history"
+        assert legacy is not None, f"NOT COMPARED: codegen {PRE_CHANGE} is not in this checkout's history"
         path = tmp_path / f"s{i}.pine"
         path.write_text(pine, encoding="utf-8")
         # Registered as every earlier build registered it.
@@ -213,8 +213,8 @@ plot(v)
 '''
     configure = _configure(transpile_full(pine)["cpp"])
     assert "decltype(this->tf)" not in configure
-    legacy = reference_codegen(PRE_LANE)
-    assert legacy is not None, f"NOT COMPARED: codegen {PRE_LANE} is not in this checkout's history"
+    legacy = reference_codegen(PRE_CHANGE)
+    assert legacy is not None, f"NOT COMPARED: codegen {PRE_CHANGE} is not in this checkout's history"
     path = tmp_path / "shadow.pine"
     path.write_text(pine, encoding="utf-8")
     assert configure == _configure(transpile_json(path, legacy)["cpp"])

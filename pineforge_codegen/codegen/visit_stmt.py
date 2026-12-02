@@ -2779,7 +2779,7 @@ class StmtVisitor:
         saved = getattr(self, "_unmatched_value_na", None)
         # TradingView: an if without else (a switch without default) is na
         # when no arm runs, so a loop whose body ends in one is na after an
-        # iteration that ran none (lab tv probe pf-w2-f04_if_tails).
+        # iteration that ran none (TradingView probe ``tail_loop_if``).
         self._unmatched_value_na = (
             (target, self._na_value_for_type(value_cpp))
             if value_cpp is not None else None
@@ -2805,7 +2805,7 @@ class StmtVisitor:
         TradingView makes it the value its body's last statement produced on
         the last iteration that reached that statement -- a ``break`` or
         ``continue`` before it keeps the previous value -- and ``na`` when
-        none did (lab tv probes pf-w2-f04_loop_tail / f04_loop_edges).
+        none did (TradingView probes ``tail_loop`` / ``tail_loop_edges``).
         """
         visit = {
             ForStmt: self._visit_for,
@@ -2850,8 +2850,8 @@ class StmtVisitor:
         else or a switch without default is na when no arm runs -- a numeric
         or string na, false for a bool -- as a function's last statement,
         nested in a taken arm, and as the value a global, reassigned or local
-        variable takes, which does not keep its previous bar's value (lab tv
-        probe pf-oi-if-tail-na). ``slot_cpp_type`` is the target's C++ type;
+        variable takes, which does not keep its previous bar's value (TradingView
+        probe ``if_tail_na``). ``slot_cpp_type`` is the target's C++ type;
         a handle or collection slot keeps its existing lowering. An ``int``
         an epoch reaches is stored ``int64_t`` (``target_cpp_type``, the
         slot's integer width), and its na is the 64-bit sentinel: ``na<int>()``
@@ -2982,8 +2982,8 @@ class StmtVisitor:
         TradingView makes the last statement of a function or an if/switch
         arm its value: ``x := e`` and ``x += e`` (every compound operator)
         yield the target's new value, ``obj.f := e`` the field's, and a
-        declaration ``[var] [T] x = e`` the declared variable's (lab tv probes
-        pf-w2-f04_tails / f04_decl_tail / f04_var_decl_tail).
+        declaration ``[var] [T] x = e`` the declared variable's (TradingView probes
+        ``tail_reassign`` / ``tail_decl`` / ``tail_var_decl``).
         """
         if isinstance(stmt, Assignment) and isinstance(
                 stmt.target, (Identifier, MemberAccess)):

@@ -1733,12 +1733,12 @@ class TaSiteHelper:
         return ""
 
     # ------------------------------------------------------------------
-    # Lengths the constructor cannot take (K-TA-DYNLEN)
+    # Lengths the constructor cannot take (dynamic TA lengths)
     # ------------------------------------------------------------------
     #
     # A ``ta.*`` constructor argument that is neither a compile-time value nor
     # a runtime-resettable input/timeframe expression used to be refused. Its
-    # Pine qualifier decides TradingView's answer (K-TA-DYNLEN evidence dated
+    # Pine qualifier decides TradingView's answer (TradingView evidence dated
     # 2026-09-26; the engine header pineforge/source/pine_ta_length.hpp states
     # every rule with its tape):
     #
@@ -1797,7 +1797,7 @@ class TaSiteHelper:
     # their constructor/reset/precalculation cadence. EMA-family objects use
     # the checked source adapters for every qualifier. An input.string choice
     # of a length (``mode == "A" ? 5 : 10``)
-    # is an input length since CG-SECURITY-2 spells string literals; the other
+    # is an input length since string literals are spelled in length expressions; the other
     # arguments those literals bring to the constructor stay here
     # (``_ta_arg_takes_plan``).
 
@@ -1909,7 +1909,7 @@ class TaSiteHelper:
         identifier scans read it as a name) -- and whether it then reads
         anything beside inputs, literals and ``math.*``.
 
-        CG-SECURITY-2 spells those literals so that a length chosen by
+        Spelling those literals ensures that a length chosen by
         comparing an ``input.string`` with its options is input-derived and
         keeps its constructor. Any other argument they bring to the
         constructor -- a ``syminfo.*`` or ``timeframe.*`` comparison,

@@ -99,7 +99,7 @@ defects or authorize new refusals of TradingView-valid, compiling scripts.
 
 ## Array range and slice follow-up (2026-09-25)
 
-`lab tv` probes on `BINANCE:ETHUSDT.P`, 15 minutes, 2025-04-01 through
+TradingView probes on `BINANCE:ETHUSDT.P`, 15 minutes, 2025-04-01 through
 2025-04-08 used the operation's result in each order signal. An earlier
 unobserved probe let TradingView eliminate the operation and was discarded.
 

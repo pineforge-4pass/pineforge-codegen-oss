@@ -23,41 +23,44 @@ def _stopped(workdir, *codes):
     return f"run_strategy failed in {workdir}:\n\nError: {MESSAGE}\n{lines}"
 
 
-def test_a_stopped_run_passes_whatever_its_work_directory_is():
-    error = _stopped("/tmp/rj-20261104t114002-11a387/matrix_bound", "pine_na_reference")
+def test_a_stopped_run_passes_whatever_its_work_directory_is(tmp_path):
+    workdir = tmp_path / "run-20261104t114002-11a387" / "matrix_bound"
+    error = _stopped(workdir, "pine_na_reference")
     # The substring check this assertion replaces fails on such a directory.
     assert "-11" in error
     assert_run_stopped_with(_outcomes(error), "case", "pine_na_reference", MESSAGE)
 
 
-def test_a_crash_prints_no_failure_code_and_fails():
-    crash = ("run_strategy failed in /tmp/rj-1/matrix_bound:\n\n"
+def test_a_crash_prints_no_failure_code_and_fails(tmp_path):
+    workdir = tmp_path / "run-1" / "matrix_bound"
+    crash = (f"run_strategy failed in {workdir}:\n\n"
              "Segmentation fault (core dumped)\n")
     with pytest.raises(AssertionError):
         assert_run_stopped_with(_outcomes(crash), "case", "pine_na_reference", MESSAGE)
 
 
-def test_a_crash_after_the_message_still_fails():
+def test_a_crash_after_the_message_still_fails(tmp_path):
     # The message reached stderr, then the process died: no code line.
-    error = f"run_strategy failed in /tmp/rj-2/matrix_bound:\n\nError: {MESSAGE}\nAborted (core dumped)\n"
+    workdir = tmp_path / "run-2" / "matrix_bound"
+    error = f"run_strategy failed in {workdir}:\n\nError: {MESSAGE}\nAborted (core dumped)\n"
     with pytest.raises(AssertionError):
         assert_run_stopped_with(_outcomes(error), "case", "pine_na_reference", MESSAGE)
 
 
-def test_another_failure_code_fails():
-    error = _stopped("/tmp/rj-3/matrix_bound", "engine_unclassified_error")
+def test_another_failure_code_fails(tmp_path):
+    error = _stopped(tmp_path / "run-3" / "matrix_bound", "engine_unclassified_error")
     with pytest.raises(AssertionError):
         assert_run_stopped_with(_outcomes(error), "case", "pine_na_reference", MESSAGE)
 
 
-def test_two_failure_codes_fail():
-    error = _stopped("/tmp/rj-4/matrix_bound", "pine_na_reference", "engine_unclassified_error")
+def test_two_failure_codes_fail(tmp_path):
+    error = _stopped(tmp_path / "run-4" / "matrix_bound", "pine_na_reference", "engine_unclassified_error")
     with pytest.raises(AssertionError):
         assert_run_stopped_with(_outcomes(error), "case", "pine_na_reference", MESSAGE)
 
 
-def test_another_message_fails():
-    error = _stopped("/tmp/rj-5/matrix_bound", "pine_na_reference")
+def test_another_message_fails(tmp_path):
+    error = _stopped(tmp_path / "run-5" / "matrix_bound", "pine_na_reference")
     with pytest.raises(AssertionError):
         assert_run_stopped_with(_outcomes(error), "case", "pine_na_reference", "another message")
 

@@ -7,27 +7,21 @@ or not) or on `bar_index` reads the history of that call site, not the
 chart's. The chart built-ins (`open`, `high`, `low`, `close`, `volume`,
 `time`, `hl2`, ...) keep the chart's history.
 
-Each directory is one `lab tv` export (channel `ws-report-v1`, `rangeProof`
-covered), byte for byte: `strategy.pine`, `tv_trades.csv` (times at UTC+8),
-`metrics.json`, `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
+Each directory is one TradingView export (the export covers the whole
+requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
+for byte, alongside `metrics.json` and `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
 of `tv_trades.csv`. The probes are synthetic; no closed or scraped strategy is
 involved. Every probe computes its values on 2025-04-01 and encodes each as
-one later trade: side = sign of the value, quantity = |value| + 1. The
-command, run once per tape on BINANCE:ETHUSDT.P 15 (`--no-note`: no campaign
-note was recorded):
+one later trade: side = sign of the value, quantity = |value| + 1. Export
+parameters (via maintainers' TradingView export tooling): `BINANCE:ETHUSDT.P`,
+15-minute chart, `2025-04-01` through `2025-04-03`.
 
-```sh
-source ~/code/pineforge-workflow/campaign/env.sh
-lab tv --pine <probe>.pine --symbol BINANCE:ETHUSDT.P --interval 15 \
-  --from 2025-04-01 --to 2025-04-03 --out <dir>/<tape> --slug <tape> --no-note --json
-```
-
-| tape | lane | trades | tv_trades.csv sha256 |
+| tape | group | trades | tv_trades.csv sha256 |
 |---|---|---:|---|
-| `w8e-r4-fn-global-history` | W8E-EXITS | 4 | `96be3d3fbf6ed865d0758dea6086e87ba48830a82486ceb69d9f1fe754417666` |
-| `w8e-r5-fn-builtin-history` | W8E-EXITS | 6 | `d6ded64b3de4b5d7be78bbc80df8ced2d13844f4258060ea511554ae54ceea16` |
-| `w9-fn-history-model` | CG-W9-FN | 7 | `e3ec407cd47c1eba3602e43bb6eed0da1837645b2ba491897e01b845f7ef184c` |
-| `w9-fn-history-conditional` | CG-W9-FN | 5 | `878d93629818a0b44f3a92e479e8e989869f190558fbdada32d41f9e27db0d63` |
+| `w8e-r4-fn-global-history` | witness | 4 | `96be3d3fbf6ed865d0758dea6086e87ba48830a82486ceb69d9f1fe754417666` |
+| `w8e-r5-fn-builtin-history` | built-in control | 6 | `d6ded64b3de4b5d7be78bbc80df8ced2d13844f4258060ea511554ae54ceea16` |
+| `w9-fn-history-model` | model | 7 | `e3ec407cd47c1eba3602e43bb6eed0da1837645b2ba491897e01b845f7ef184c` |
+| `w9-fn-history-conditional` | conditional | 5 | `878d93629818a0b44f3a92e479e8e989869f190558fbdada32d41f9e27db0d63` |
 
 What TradingView reads (bar index differences; the calls sit 8 bars apart,
 at 10:00 and 12:00 UTC, unless stated):
@@ -60,6 +54,7 @@ skips the read still records the value (H11, I11 read the 10:00 call, not
 `transpile_json`, the built runtime, `run_strategy.py` over the corpus 15m
 feed in the tape's own window, with TradingView's BINANCE:ETHUSDT.P lot of
 0.0001 as the `qty_step` -- and requires every trade (entry and exit time,
-side, price, quantity) to be the tape's. The pre-lane build (`LEGACY`,
-`cg/tvdefaults` at `d7e095f`) read the chart's history and misses the r4,
+side, price, quantity) to be the tape's. The pre-change baseline (`LEGACY`,
+before per-call-site function global history was added; originally checked
+against `d7e095f`, matching PR #145) read the chart's history and misses the r4,
 model and conditional tapes; the r5 built-ins tape passes on both builds.

@@ -391,7 +391,7 @@ TA_COMPUTE_ARGS = {
 # issue #178: ta.atr / ta.tr read their true range against the previous
 # CHART bar's close (close[1]) even when the call site executes sparsely —
 # the RMA advances on the executions only (TradingView pin 2026-09-06,
-# lab tv i178-sparse-atr-sense, BINANCE:BTCUSDT 60: 398/398 executions equal
+# sparse ATR probe on BINANCE:BTCUSDT 60: 398/398 executions equal
 # the chart-close model, 0/398 the previous-execution model). The chart
 # context therefore passes ``BacktestEngine::prev_chart_close()`` as the
 # 4th compute() argument (the engine's always-on tracker); the per-object
@@ -548,7 +548,7 @@ SYMINFO_MEMBER_MAP = {
     "currency": "syminfo_.currency",
     "basecurrency": "syminfo_.basecurrency",
     "type": "syminfo_.type",
-    # TradingView spells a UTC exchange zone "Etc/UTC" (lab tv tapes
+    # TradingView spells a UTC exchange zone "Etc/UTC" (TradingView tapes
     # te_syminfo_timezone on BINANCE:ETHUSDT.P 15 and BINANCE:BTCUSDT 1D:
     # syminfo.timezone == "UTC" is false there); the engine names that zone
     # "UTC", its SymInfo default. The Pine read spells it TradingView's way;

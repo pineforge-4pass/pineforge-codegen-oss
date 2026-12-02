@@ -76,8 +76,8 @@ _VOID_BUILTIN_CALLS = frozenset({
 
 # TradingView's drawing lifetime, emitted once per drawing TU after
 # ``using namespace pineforge;``. The engine's arena keeps a deleted record
-# readable and evicts at exactly the cap; TradingView does neither (lane
-# CG-W9-MISC tapes, tests/fixtures/drawing_lifetime). The generated arenas are
+# readable and evicts at exactly the cap; TradingView does neither (drawing
+# lifetime tapes, tests/fixtures/drawing_lifetime). The generated arenas are
 # therefore unbounded (``_PF_DRAWING_UNBOUNDED``), every getter and setter goes
 # through the liveness check below, and ``_pf_collect_<kind>s_`` (a member of
 # the strategy, which knows its variables) runs the collection.

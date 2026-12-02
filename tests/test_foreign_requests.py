@@ -18,8 +18,8 @@ TradingView's behaviour is pinned by synthetic tapes kept outside this
 repository (they carry TradingView's bars of other symbols): a TVC:DXY EMA
 cross on US-listed stocks, BINANCE:BTCUSDT 1D and BINANCE:ETHUSDT.P 15, a TVC:VIX
 240 ``ta.ema(close, 14)[1]`` lookahead_on strategy on US-listed stocks and
-OANDA:XAUUSD 15, a gaps_on variant and the XSYM-DESIGN alignment witnesses
-match trade for trade and bar for bar on the XSYM-B captures. These tests
+OANDA:XAUUSD 15, a gaps_on variant and the alignment witnesses
+match trade for trade and bar for bar on the recorded captures. These tests
 replay the same rules on generated bars, against an independent reckoning of
 the merge rule: with lookahead off a chart bar sees the latest requested bar
 closed by its own close, with lookahead on the latest opened by its open.

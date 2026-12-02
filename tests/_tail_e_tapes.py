@@ -1,4 +1,4 @@
-"""Replays of the TAIL-E TradingView tapes (``fixtures/tail_e_tv``).
+"""Replays of the TradingView tapes under ``fixtures/tail_e_tv``.
 
 Each probe spells the values under test in its orders: on a flat bar as the
 entry's name (or comment), on a bar holding the position as the close's

@@ -61,7 +61,7 @@ def na_preserving_int_cast(value_cpp: str, int_cpp_type: str = "int") -> str:
     outside ``int`` reads ``na<int>()`` too: its conversion is undefined, and
     x86-64 (``cvttsd2si``: ``INT_MIN``, the ``na`` sentinel) and arm64
     (``fcvtzs``: saturation) disagreed on an epoch a missed provenance
-    narrowed (W9-CG-EPOCH-INT64); ``na<int>()`` is the x86-64 answer, so
+    narrowed (64-bit epoch storage); ``na<int>()`` is the x86-64 answer, so
     Linux runs keep their bits.
 
     The 64-bit form has the same guard: a floating value outside the range

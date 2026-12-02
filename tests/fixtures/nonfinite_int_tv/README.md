@@ -1,14 +1,10 @@
-# TAIL-C TradingView trade evidence: a Pine int holding an infinity
+# Non-finite int TradingView trade evidence: a Pine int holding an infinity
 
 A public probe for a nonfinite Pine int and its unedited TradingView trade export. It contains
-no closed or scraped source. Exported on 2026-09-29 with `lab tv --no-note` on
-`BINANCE:ETHUSDT.P`, 15-minute chart; `rangeProof` `covered`. The tape's `Date and time` column
+no closed or scraped source. Exported on 2026-09-29 from TradingView on
+`BINANCE:ETHUSDT.P`, 15-minute chart (`2025-04-01` through `2025-04-04`; the
+export covers the whole requested range). The tape's `Date and time` column
 is the exporting account's chart timezone, Asia/Taipei (UTC+8).
-
-```bash
-lab tv --pine int_inf.pine --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-04
-```
 
 | File | sha256 |
 |---|---|
@@ -27,5 +23,5 @@ infinity, the int infinity entered only `if iInf > 0`, na, an int declared na, `
 and a float -Infinity -- enters: the non-finite ones at the default 0.01.
 `tests/test_e2e_nonfinite_int.py` replays the tape on the corpus 15m feed over TradingView's
 range; the engine half (an infinite `strategy.entry` quantity trades the default quantity) is
-pinned in pineforge-engine's `tests/fixtures/nonfinite_entry_qty`. On a060268 the replay
+pinned in pineforge-engine's `tests/fixtures/nonfinite_entry_qty`. On PR #149 the replay
 misses every IINF, GINF and INAF trade and reads `i=00000000` on every exit.

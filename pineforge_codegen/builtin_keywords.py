@@ -2,8 +2,8 @@
 
 TradingView names the parameters ``nz(source, replacement)`` and
 ``fixnan(source)``, and evaluates a call's arguments in parameter order
-whatever order they are written in (lab tv probes pf-oi-kw-names and
-pf-oi-kw-order: ``nz(replacement = r(), source = s())`` runs ``s`` first).
+whatever order they are written in (TradingView probes ``kw_names`` and
+``kw_order``: ``nz(replacement = r(), source = s())`` runs ``s`` first).
 The analyzer and the codegen read these calls by position, so a keyword
 form reached them as a call without its source (``nz(source = x)`` and
 ``fixnan(source = x)`` raised IndexError) or with its replacement dropped

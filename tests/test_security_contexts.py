@@ -64,7 +64,7 @@ def test_nested_helper_with_two_timeframes_gets_two_contexts():
 
 
 def test_nested_helper_inputs_register_their_getters():
-    """XSYM-DESIGN's census control: inputs through two helper levels."""
+    """Inputs forwarded through two helper levels register their getters."""
     cpp = transpile(HEAD + (
         'g(tf) => request.security(syminfo.tickerid, tf, close, lookahead=barmerge.lookahead_on)\n'
         'h(tf) => g(tf)\n'
