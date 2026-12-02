@@ -167,6 +167,8 @@ bracket cancellation records only its cancellation parameters; the receipt does
 not relax existing Pine support checks. `host_reads`
 lists generated execution-member references, excluding strings and comments;
 `unmodeled` names other non-read-only `strategy.*` calls, including risk rules.
+For a `timeframe.change` call, `host_reads` includes `tf_change`, declared in
+the engine header `include/pineforge/timeframe.hpp`.
 The receipt is a static description, not an admission decision or proof that an
 arbitrary order shape is supported in a live run; engine `v1.3.0` does not read it.
 Existing capability and confirmed-bar receipts, including their order
