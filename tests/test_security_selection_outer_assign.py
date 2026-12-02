@@ -7,7 +7,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
-from tests._compile import run_emitted_tu
+from tests._compile import compile_cpp, run_emitted_tu
 
 
 HEADER = (
@@ -101,20 +101,81 @@ def assert_located_refusal(pine, code, line, col):
 @pytest.mark.parametrize("name", ("balance_v", "running_v"))
 @pytest.mark.parametrize("op", (":=", "+=", "-=", "*="))
 @pytest.mark.parametrize("switch", (False, True))
-def test_requested_plain_outer_store_is_a_located_refusal(name, op, switch):
-    # Red: the requested arm's plain outer write compiled with unverified values.
-    # The accepted plain control's taped quantities are 2,5,4,3,1,1,3;
-    # plain outer writes remain a compile-agreement gap rather than a wrong TU.
-    pine = outer_source(False, name=name, op=op, switch=switch)
-    assert_located_refusal(pine, "PF-E3103", 6 if switch else 5, 9 if switch else 5)
+def test_requested_plain_store_targets_the_enclosing_variable(name, op, switch):
+    cpp = transpile(outer_source(False, name=name, op=op, switch=switch))
+    evaluator = cpp.split("void _eval_security_0(", 1)[1].split(
+        "void evaluate_security(", 1)[0]
+    assert f"_sec0_{name}" in evaluator
+    assert not re.search(rf"(?<!\w){name}\b", evaluator)
 
 
-def test_plain_assignment_records_the_accepted_value_before_refusal():
+@pytest.mark.parametrize("storage", ("", "var", "varip"), ids=("plain", "var", "varip"))
+@pytest.mark.parametrize("switch", (False, True), ids=("if", "switch"))
+@pytest.mark.parametrize("else_only", (False, True), ids=("first", "otherwise"))
+def test_store_in_requested_value_arm_compiles(storage, switch, else_only):
+    pine = outer_source(storage or False, switch=switch, else_only=else_only)
+    compile_cpp(transpile(pine), label="store in requested selection")
+
+
+def test_plain_store_uses_each_contexts_prices_and_resets_on_each_bar():
+    source = HEADER + """float balance_v = open
+chosen = if close > open
+    balance_v += high - low
+    balance_v
+else
+    balance_v -= high - low
+    balance_v
+got_v = request.security(syminfo.tickerid, "240", (chosen + chosen) / 2.0)
+price_v = close > open ? open + (high - low) : open - (high - low)
+check_v = request.security(syminfo.tickerid, "240", price_v)
+plot(got_v + balance_v)
+"""
+    driver = r'''
+#include <iomanip>
+#include <iostream>
+struct Observe : GeneratedStrategy {
+    void on_source_bar(const Bar& bar) override {
+        GeneratedStrategy::on_source_bar(bar);
+        std::cout << bar.timestamp << ' ' << balance_v << ' ' << price_v << ' '
+                  << got_v << ' ' << check_v << '\n';
+    }
+};
+int main() {
+    Observe strategy;
+    Bar bars[16];
+    for (int i = 0; i < 16; ++i) {
+        double o = 40 + i, c = o + (i % 3 ? 2 : -5);
+        bars[i] = Bar{o, o + 4, o - 7, c, 1, 1743465600000LL + i * 3600000LL};
+    }
+    std::cout << std::setprecision(17);
+    strategy.run(bars, 16, "60", "60");
+    if (!strategy.last_error().empty()) { std::cerr << strategy.last_error(); return 1; }
+}
+'''
+    rows = [row.split() for row in run_emitted_tu(
+        transpile(source), driver, opt="-O2", label="chart and requested selection stores"
+    ).splitlines()]
+    assert all(len(row) == 5 for row in rows), f"NOT COMPARED: expected five fields, got {rows}"
+    stamps = [int(row[0]) for row in rows]
+    wanted = [1743465600000 + i * 3600000 for i in range(16)]
+    assert stamps == wanted, f"NOT COMPARED: expected hourly bars {wanted}, got {stamps}"
+    distinct = False
+    for stamp, chart, chart_formula, requested, requested_formula in rows:
+        actual, expected = float(requested), float(requested_formula)
+        assert float(chart) == float(chart_formula), (stamp, chart, chart_formula)
+        if math.isnan(expected):
+            assert math.isnan(actual), (stamp, actual, expected)
+        else:
+            assert actual == expected, (stamp, actual, expected)
+            distinct |= actual != float(chart)
+    assert distinct, "NOT COMPARED: expected distinct chart and requested prices, got none"
+
+
+def test_plain_assignment_records_the_accepted_value():
     # The chart's own declaration resets and its even arm adds one; the
     # requested result is 3*b on even bars and 2*b on odd bars for this source.
     expected = [outer_values(b, False)[1] for b in ENTRY_BARS]
     assert expected == [2, 5, 4, 3, 1, 1, 3]
-    assert_located_refusal(outer_source(False), "PF-E3103", 5, 5)
 
 
 @pytest.mark.parametrize("switch", (False, True))
@@ -158,14 +219,11 @@ def test_requested_persistent_write_in_other_arm(switch):
     "    if bar_index % 3 == 0\n        balance_v += 1\n    bar_index * 3\n",
     "    for i = 0 to 2\n        balance_v += i\n    bar_index * 3\n",
 ))
-def test_requested_nested_plain_writes_are_refused(body):
+def test_requested_nested_plain_writes_compile(body):
     pine = (HEADER + "float balance_v = 0.0\nchosen = if bar_index % 2 == 0\n"
             + body + "else\n    balance_v *= 2\n    bar_index * 2\n"
             + f"got_v = {REQUEST}\n")
-    # Any path writing the enclosing plain binding requires a refusal.
-    with pytest.raises(CompileError) as caught:
-        transpile(pine)
-    assert any(d.code == "PF-E3103" and d.location.line >= 5 for d in caught.value.diagnostics)
+    compile_cpp(transpile(pine), label="nested store in requested selection")
 
 
 @pytest.mark.parametrize("declaration,mutation,read", (
@@ -196,6 +254,13 @@ def test_requested_local_alias_does_not_hide_an_outer_collection_write():
             "else\n    bar_index * 2\n" + f"got_v = {REQUEST}\n")
     # The alias names the same collection; its declaration does not detach it.
     assert_located_refusal(pine, "PF-E3103", 6, 5)
+
+
+def test_replacing_an_outer_collection_requires_requested_collection_storage():
+    pine = (HEADER + "items_v = array.from(0.0)\n"
+            "chosen = if close > open\n    items_v := array.from(close)\n"
+            "    1\nelse\n    0\n" + f"got_v = {REQUEST}\n")
+    assert_located_refusal(pine, "PF-E3103", 5, 5)
 
 
 def test_requested_helper_cannot_assign_a_global():

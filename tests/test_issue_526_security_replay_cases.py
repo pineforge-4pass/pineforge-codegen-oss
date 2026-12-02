@@ -32,6 +32,8 @@ start + 2 and four-hour closes 7, 42, 316, 2024, 5).
 
 from __future__ import annotations
 
+import pytest
+
 from pineforge_codegen import diagnostics_catalog, transpile_full
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.diagnostic_codes import render
@@ -479,7 +481,7 @@ plot(htf)
 """
 
 
-def test_issue_530_post_call_reassignment_reads_requested_value_without_warning():
+def test_copy_reads_the_requested_value_before_the_later_write():
     # Issue #530 (TradingView reading: 120 of 120 sampled bars on 2026-04-25
     # read the requested close; a writer after the call never reaches the
     # requested read, for both plain and loop writers).
@@ -502,6 +504,7 @@ def test_call_seen_store_replays_source_reassigned_before_the_call():
     assert _replayed_names(_SCRIPT_CALL_SEEN_BEFORE_REASSIGN) == [("acc", "accAlias")]
     assert _replay_blocker_warnings(_SCRIPT_CALL_SEEN_BEFORE_REASSIGN) == []
     assert _replay_warnings(_SCRIPT_CALL_SEEN_BEFORE_REASSIGN, "PF-W2011") == []
+    assert _replay_warnings(_SCRIPT_CALL_SEEN_BEFORE_REASSIGN, "PF-W2014") == []
     values = _four_hour_values_after_warmup(_SCRIPT_CALL_SEEN_BEFORE_REASSIGN)
     print(f"Call-seen store with pre-call reassignment read {values}")
     assert values == [316.0, 2024.0, 5.0], (
@@ -590,6 +593,26 @@ accAlias = acc
 acc += 1
 htf = request.security(syminfo.tickerid, "240", accAlias)
 """ + _POST_CALL_WRITER_TAIL
+
+
+@pytest.mark.parametrize("source, statement, start", (
+    pytest.param(_SCRIPT_COPY_READ_PLAIN_WRITER_AFTER, "assignment", "acc +=", id="copy-plain"),
+    pytest.param(_SCRIPT_COPY_READ_LOOP_WRITER_AFTER, "for loop", "for i", id="copy-loop"),
+    pytest.param(_SCRIPT_DIRECT_READ_PLAIN_WRITER_AFTER, "assignment", "acc +=", id="direct-plain"),
+    pytest.param(_SCRIPT_DIRECT_READ_LOOP_WRITER_AFTER, "for loop", "for i", id="direct-loop"),
+))
+def test_request_warning_names_the_later_writer(source, statement, start):
+    lines = source.splitlines()
+    request = next(i for i, line in enumerate(lines, 1) if line.startswith("htf ="))
+    writer = next(i for i, line in enumerate(lines, 1) if line.startswith(start))
+    warnings = _replay_warnings(source, "PF-W2014")
+    assert len(warnings) == 1, (statement, warnings)
+    warning, = warnings
+    assert warning.level == Level.WARNING
+    assert (warning.location.line, warning.location.col) == (writer, 1)
+    assert warning.args == {"line": request, "name": "acc", "statement": statement}
+    expected = f"request.security on line {request} reads 'acc' before this {statement} writes it."
+    assert warning.message == render(warning.user_message, warning.args) == expected
 
 
 def _assert_issue_530_shape_reads_requested_close(
