@@ -366,3 +366,161 @@ def test_requested_void_result_is_refused_in_every_value_position(terminal, posi
     with pytest.raises(CompileError) as caught:
         transpile(pine)
     assert any(d.code == "PF-E3102" for d in caught.value.diagnostics)
+
+
+# Measured on TradingView with our own test scripts (2026-12-03): the four
+# forms below compile while the if / switch value is never read; when it is
+# read by plot, each is refused at compile with CE10098 over the whole
+# declaration; a string stored the same way and never read also compiles.
+_FLOAT_SELECTIONS = (
+    pytest.param(
+        HEADER + """float balance_v = 0.0
+chosen = if bar_index % 2 == 0
+    balance_v := balance_v + 1
+    bar_index * 3
+else
+    bar_index * 2
+got_v = request.security(syminfo.tickerid, timeframe.period, balance_v)
+plot(got_v)
+""",
+        id="first-if",
+    ),
+    pytest.param(
+        HEADER + """float balance_v = 0.0
+chosen = if bar_index % 2 == 0
+    bar_index * 3
+else
+    balance_v := balance_v + 1
+    bar_index * 2
+got_v = request.security(syminfo.tickerid, timeframe.period, balance_v)
+plot(got_v)
+""",
+        id="otherwise-if",
+    ),
+    pytest.param(
+        HEADER + """float balance_v = 0.0
+chosen = switch
+    bar_index % 2 == 0 =>
+        balance_v := balance_v + 1
+        bar_index * 3
+    => bar_index * 2
+got_v = request.security(syminfo.tickerid, timeframe.period, balance_v)
+plot(got_v)
+""",
+        id="first-switch",
+    ),
+    pytest.param(
+        HEADER + """float balance_v = 0.0
+chosen = switch
+    bar_index % 2 == 0 => bar_index * 3
+    =>
+        balance_v := balance_v + 1
+        bar_index * 2
+got_v = request.security(syminfo.tickerid, timeframe.period, balance_v)
+plot(got_v)
+""",
+        id="otherwise-switch",
+    ),
+)
+
+
+# A request can read the stored float when the selection result is unused.
+@pytest.mark.parametrize("pine", _FLOAT_SELECTIONS)
+def test_requested_float_store_compiles_with_unused_selection_result(pine):
+    compile_cpp(transpile(pine), label="float store with unused selection result")
+
+
+# Using the selection result puts the error at the selection declaration.
+@pytest.mark.parametrize("pine", _FLOAT_SELECTIONS)
+def test_requested_float_store_with_used_selection_is_refused_at_declaration(pine):
+    assert_located_refusal(pine + "plot(chosen)\n", "PF-E5102", 4, 1)
+
+
+# A request can read the stored string when the selection result is unused.
+def test_requested_string_store_compiles_with_unused_selection_result():
+    pine = HEADER + """string balance_s = ""
+chosen = if bar_index % 2 == 0
+    balance_s := str.tostring(bar_index)
+    bar_index * 3
+else
+    bar_index * 2
+got_s = request.security(syminfo.tickerid, timeframe.period, balance_s)
+plot(str.length(got_s))
+"""
+    compile_cpp(transpile(pine), label="string store with unused selection result")
+
+
+# Measured on TradingView with our own test scripts (2026-12-03): with a float
+# stored in the first if arm, the same in a switch, or an int stored in the
+# first if arm, each read by request.security and the target of the :=
+# statement plotted, the script is refused at compile with CE10173 over the
+# whole := statement; the unread twin compiles.
+_REASSIGN_FLOAT_IF = """//@version=6
+strategy("Requested values b1", currency = currency.NONE, initial_capital = 1000000, default_qty_type = strategy.fixed, default_qty_value = 1, margin_long = 100, margin_short = 100)
+float x = na
+float chosen = 0.0
+chosen := if bar_index % 2 == 0
+    x := close
+    bar_index * 3
+else
+    bar_index * 2
+got_v = request.security(syminfo.tickerid, timeframe.period, x)
+plot(got_v)
+plot(chosen)
+"""
+
+_REASSIGN_FLOAT_SWITCH = """//@version=6
+strategy("Requested values b2", currency = currency.NONE, initial_capital = 1000000, default_qty_type = strategy.fixed, default_qty_value = 1, margin_long = 100, margin_short = 100)
+float x = na
+float chosen = 0.0
+chosen := switch
+    bar_index % 2 == 0 =>
+        x := close
+        bar_index * 3
+    => bar_index * 2
+got_v = request.security(syminfo.tickerid, timeframe.period, x)
+plot(got_v)
+plot(chosen)
+"""
+
+_REASSIGN_FLOAT_UNREAD = """//@version=6
+strategy("Requested values b3", currency = currency.NONE, initial_capital = 1000000, default_qty_type = strategy.fixed, default_qty_value = 1, margin_long = 100, margin_short = 100)
+float x = na
+float chosen = 0.0
+chosen := if bar_index % 2 == 0
+    x := close
+    bar_index * 3
+else
+    bar_index * 2
+got_v = request.security(syminfo.tickerid, timeframe.period, x)
+plot(got_v)
+"""
+
+_REASSIGN_INT_IF = """//@version=6
+strategy("Requested values c1", currency = currency.NONE, initial_capital = 1000000, default_qty_type = strategy.fixed, default_qty_value = 1, margin_long = 100, margin_short = 100)
+int x = na
+float chosen = 0.0
+chosen := if bar_index % 2 == 0
+    x := bar_index
+    bar_index * 3
+else
+    bar_index * 2
+got_v = request.security(syminfo.tickerid, timeframe.period, x)
+plot(got_v)
+plot(chosen)
+"""
+
+
+# This pins refusal for a first-arm reassignment whose result is read.
+@pytest.mark.parametrize("pine", (
+    pytest.param(_REASSIGN_FLOAT_IF, id="reassign-float-if"),
+    pytest.param(_REASSIGN_FLOAT_SWITCH, id="reassign-float-switch"),
+    pytest.param(_REASSIGN_INT_IF, id="reassign-int-if"),
+))
+def test_requested_first_arm_reassignment_store_is_refused(pine):
+    assert_located_refusal(pine, "PF-E5102", 5, 1)
+
+
+# This pins compilation when the reassigned selection result is unread.
+def test_requested_unread_float_reassignment_compiles():
+    compile_cpp(transpile(_REASSIGN_FLOAT_UNREAD), label="unread float reassignment")
