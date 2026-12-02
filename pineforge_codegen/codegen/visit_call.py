@@ -907,7 +907,7 @@ class CallVisitor:
                      else list(CHECKED_ARRAY_METHOD_KWARGS[method]))
             optional = ARRAY_OPTIONAL_PARAMS.get(method, {})
             aliases = {}
-            receiver = "id"
+            receiver = "id1" if method == "concat" else "id"
         else:
             return list(node.args)
         if functional:
@@ -4522,6 +4522,22 @@ class CallVisitor:
                     lambda a: f'[&](){{ std::string __pf_s={a[0]}; auto __pf_p=__pf_s.find({a[1]}); if(__pf_p!=std::string::npos) __pf_s.replace(__pf_p,{a[1]}.length(),{a[2]}); return __pf_s; }}()',
                     "_pf_str_a")
             return 'std::string("")'
+
+        if (func_name in {"contains", "startswith", "endswith"}
+                and getattr(self, "_may_split_utf16", False) and len(args) == 2):
+            self._uses_tv_string_units = True
+
+            def test_units(bound):
+                text, part = bound
+                if func_name == "contains":
+                    return f"::_pf_u16_contains({text}, {part})"
+                at_end = "true" if func_name == "endswith" else "false"
+                return f"::_pf_u16_affix({text}, {part}, {at_end})"
+
+            return evaluate_args_once(args, range(2), test_units, "_pf_str_a")
+
+        if func_name == "split" and getattr(self, "_uses_array_slice_views", False):
+            return STR_FUNC_MAP[func_name](args, result_type="std::vector<std::string>")
 
         if func_name in STR_FUNC_MAP and STR_FUNC_MAP[func_name] is not None:
             if func_name in ("length", "pos", "match"):

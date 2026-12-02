@@ -2026,7 +2026,8 @@ class ExprVisitor:
                         return f'(({rendered}) ? std::string("true") : std::string("false"))'
                     return f"std::to_string({rendered})"
 
-                return f"({_as_string(left, lt)} + {_as_string(right, rt)})"
+                return self._rejoin_string_units(
+                    f"({_as_string(left, lt)} + {_as_string(right, rt)})")
         if (node.op in ("+", "-", "*", "/", "%")
                 and not widened and not na_checked
                 and any(self._integer_na_operand(side)

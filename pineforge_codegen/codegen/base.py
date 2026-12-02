@@ -906,6 +906,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Request timeframe expressions can be rendered and cached in __init__,
         # before _generate_cpp runs: these flags are initialized only here.
         self._uses_tv_string_units = False
+        self._may_split_utf16 = any(
+            isinstance(node, FuncCall)
+            and isinstance(node.callee, MemberAccess)
+            and node.callee.member in {"substring", "split", "match"}
+            and isinstance(node.callee.object, Identifier)
+            and node.callee.object.name == "str"
+            and not ValueBindings.has_value_binding(node.callee.object)
+            for root in (ctx.ast, *(pragma.expr_node for pragma in ctx.pf_trace_pragmas or ()))
+            for node, _depth in iter_ast_nodes(root)
+        )
         self._uses_tv_string_trim = False
         self._uses_case_mapping = False
         self._timeframe_from_seconds_name: str | None = None
