@@ -695,6 +695,8 @@ class SecurityEmitter:
                         break
                 if runtime:
                     break
+            # Keep the authored choice on each copy, including the original site.
+            item["series_selected_timeframe"] = not item.get("is_lower_tf_array")
             if runtime:
                 # Inventory bounds limit this optimization, not the language.
                 # The authored argument is evaluated at its reached call; one
@@ -761,6 +763,13 @@ class SecurityEmitter:
                         continue
                     nested = self._runtime_security_call_for_request(node)
                     if nested is not None and nested is not item:
+                        if not nested.get("runtime_context"):
+                            # Promotion takes the request out of its static arm group.
+                            for site in nested.get("series_tf_sites", ()):
+                                self._security_calls[site]["series_selected_timeframe"] = False
+                        # A promoted request is never marked, even when its own
+                        # timeframe set is open.
+                        nested["series_selected_timeframe"] = False
                         nested["runtime_context"] = True
                         nested["series_tf_sites"] = [nested["sec_id"]]
                         nested.setdefault("series_tf_state_node", nested["tf_node"])
@@ -869,7 +878,15 @@ class SecurityEmitter:
             lines.append(
                 f"        _RuntimeSec{sec_id}(GeneratedStrategy* owner_value, const std::string& tf, "
                 "bool lookahead, bool gaps, bool lower, bool heikinashi)")
-            lines.append("            : " + ", ".join(initializers) + " {}")
+            initializer = "            : " + ", ".join(initializers)
+            if item.get("series_selected_timeframe"):
+                lines.extend((
+                    initializer + " {",
+                    "            cursor.series_selected_timeframe = true;",
+                    "        }",
+                ))
+            else:
+                lines.append(initializer + " {}")
             lines.extend((
                 "        void consume(pineforge::RuntimeContextService&, pineforge::RuntimeContextHandle,",
                 "                     const pineforge::RuntimeContextEvent& event) override {",
