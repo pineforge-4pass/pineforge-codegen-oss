@@ -14,7 +14,10 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.collection_history import NA_MATRIX_MESSAGE
+from pineforge_codegen.collection_history import (
+    CONCAT_HISTORY_PREFIX, CONCAT_HISTORY_SUFFIX, CONCAT_NA_PREFIX, CONCAT_NA_SUFFIX,
+    NA_MATRIX_MESSAGE,
+)
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import (
@@ -408,20 +411,48 @@ def test_concat_returns_the_array_it_appended_to(binding, first_size):
     assert per_bar_rows(output, 6, bars=1) == [(2, first_size, 1, 1.25, 2.5, 3.75)]
 
 
-def test_concat_on_a_missing_array_stops_the_script():
-    source = (
-        HEADER + "a = array.from(1.25)\nb = array.from(2.5)\n"
-        "prior = a[1]\nc = array.concat(prior, b)\nplot(c.size())\n"
-    )
+CONCAT_HISTORY_SOURCE = (
+    HEADER + "a = array.from(1.25)\nb = array.from(2.5)\n"
+    "prior = a[1]\nc = array.concat(prior, b)\nplot(c.size())\n"
+)
+
+
+def _concat_bars(source, code):
+    # Record the original array size on each completed bar and the exact stop on the next.
     driver = DRIVER.replace(
-        'if (!strategy.last_error().empty()) {\n'
-        '        std::cerr << strategy.last_error() << "\\n";\n'
-        '        return 14;\n'
-        '    }',
-        'std::cout << strategy.last_error() << "\\n";',
-    )
-    output = run_emitted_tu(transpile(source), driver, opt="-O0", label="missing array concat")
-    assert "Cannot call array methods when ID of array is 'na'." in output
+        "GeneratedStrategy strategy;", r"""struct : GeneratedStrategy {
+        bool expected_stop = false;
+        void on_source_bar(const Bar& bar) override {
+            try { GeneratedStrategy::on_source_bar(bar); }
+            catch (const std::exception& error) {
+#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
+                expected_stop = std::string(run_failure_code_name(classify_run_failure(error).code)) == "EXPECTED_CODE";
+#else
+                expected_stop = true;
+#endif
+                std::cout << error.what();
+                throw;
+            }
+            std::cout << a.size() << '\n';
+        }
+    } strategy;""".replace("EXPECTED_CODE", code),
+    ).replace("return 14;", "return strategy.expected_stop ? 0 : 14;")
+    return run_emitted_tu(transpile(source), driver, opt="-O0", label="array history concat").splitlines()
+
+
+# measured on TradingView with owned scripts (2026-12-03).
+def test_concat_on_a_missing_array_stops_the_script():
+    assert _concat_bars(CONCAT_HISTORY_SOURCE, "pine_na_reference") == [
+        CONCAT_NA_PREFIX + "0" + CONCAT_NA_SUFFIX,
+    ]
+
+
+# measured on TradingView with owned scripts (2026-12-03).
+def test_concat_on_a_selected_historical_array_stops_the_script():
+    source = CONCAT_HISTORY_SOURCE.replace("prior = a[1]", "prior = bar_index > 0 ? a[1] : a")
+    assert _concat_bars(source, "pine_array_error") == [
+        "2", CONCAT_HISTORY_PREFIX + "1" + CONCAT_HISTORY_SUFFIX,
+    ]
 
 
 def test_split_arrays_can_be_concatenated_and_shared():

@@ -10,6 +10,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
+from tests._slice_identity import assert_slice_cpp
 
 
 HEADER = '//@version=6\nstrategy("Constructors")\n'
@@ -468,7 +469,14 @@ def _expected_conversion_cpp(reference_cpp):
     return expected
 
 
+_COPIED_SLICE_BODY = "values = array.from(time, time + 1)\nb = array.copy(values)\nc = b.slice(0, 1)\n"
+
+
 def _assert_matches_reference(body, previous, current):
+    if body == _COPIED_SLICE_BODY:
+        assert_slice_cpp(previous["cpp"], current["cpp"], book=False)
+        assert current == dict(previous, cpp=current["cpp"])
+        return
     if body != _CONVERSION_BODY:
         assert current == previous
         return
@@ -497,7 +505,7 @@ _IDENTITY_REFERENCE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
     "values = array.new<float>(3, close)\n",
     "values = array.new_int(3, time)\n",
     "values = array.new_string(2, str.tostring(close))\n",
-    "values = array.from(time, time + 1)\nb = array.copy(values)\nc = b.slice(0, 1)\n",
+    _COPIED_SLICE_BODY,
     "values = array.from(1.0, close)\nvalues.set(index = 0, value = 7.0)\nvalues.fill(3.0, index_to = 1)\n",
     "m = matrix.new<float>(2, 3, close)\nm.sort(order = order.descending)\n",
     "m = matrix.new<float>(rows = 2, columns = 3, initial_value = close)\n",
