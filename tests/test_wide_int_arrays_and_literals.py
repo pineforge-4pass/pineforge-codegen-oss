@@ -1,6 +1,6 @@
 """Pine ``int`` is 64-bit: epoch-millisecond arrays and int-literal products.
 
-Round 8 family U (latibonit15 execution-signals-confluence, six lanes; TradingView
+Round 8 family U (latibonit15 execution-signals-confluence, six cases; TradingView
 probe vs the engine, 2026-09-05): the script keeps its level
 creation times in ``array.new_int()`` and expires a level when
 ``(time - existingTime) > 90 * 24 * 60 * 60 * 1000``. Emitted as

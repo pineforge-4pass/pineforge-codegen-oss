@@ -4,7 +4,7 @@ Which drawings does TradingView delete, and what does a deleted one read? Each
 directory is one TradingView export (BINANCE:ETHUSDT.P 15,
 2025-04-01 .. 2025-05-01; the export covers the whole requested range):
 `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte for byte, alongside
-`metrics.json` and `meta.json`. The probes are synthetic, written for these lanes; no closed or
+`metrics.json` and `meta.json`. The probes are synthetic, written for these cases; no closed or
 scraped strategy is involved. Every readout is an entry whose comment carries
 the values the script read on its bar (the entry fills at the next bar's open).
 The `w8b-*` and `w9dg-*` tapes cover box, line and label eviction and collection.
