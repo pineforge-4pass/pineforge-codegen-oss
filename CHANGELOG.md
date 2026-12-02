@@ -22,11 +22,15 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ## Unreleased (1.15.0)
 
-- `timeframe.from_seconds()` now returns the timeframe string TradingView returns: it uses a larger unit only for an exact multiple and otherwise rounds up within minutes or days. Values TradingView has not been measured on keep their previous output ([#431](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/431), [#508](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/508)).
+- `timeframe.from_seconds()` is no longer refused at translation. It returns the shortest timeframe at least as long as the count of seconds, at most `12M`, the larger unit winning a tie (86,400 is `1D` and 604,800 is `1W`), except where TradingView was measured to answer otherwise: there the count is rounded up to whole minutes below one day and to whole days from one day on, and an exact multiple of 2,628,003 seconds is that many months. Counts TradingView has not been measured on follow the first rule ([#431](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/431), [#508](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/508)).
 
 - `strategy.risk.*` calls whose first argument is written by name (`count =`, `value =` or `contracts =`) now generate the same `set_pine_risk_*` calls as positional ones. Except for `strategy.risk.allow_entry_in(value = ...)`, such a call used to stop the transpiler with an internal error naming the unhandled `strategy.risk.*` call; positional calls are unchanged ([#539](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/539), [#540](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/540)).
 
+- `strategy(backtest_fill_limits_assumption = N)` with a positive whole `N` now reaches the paired engine: the generated strategy sets it in its configuration, so a limit order fills only once the price passes the limit by `N` ticks, as on TradingView. The generated code used to leave it unset. Requires the paired engine 1.15.0; regenerate C++ and relink ([#552](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/552)).
+
 - A negative literal quantity in `strategy.entry`, such as `strategy.entry("L", strategy.long, qty = -1)`, now fails with `PF-E2098` at the literal, naming `strategy.entry()` and `qty`; it used to compile and place a 1-unit order. TradingView refuses it with `CE10039`. `qty = 0`, a small positive literal such as `qty = 1e-9`, and a quantity that is negative only when computed at run time compile as before ([#565](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/565), [#567](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/567)).
+
+- A script variable declared with the name of a built-in variable such as `close`, `high` or `hl2` now reads its own value. It used to read the built-in value without an error, also through `high[0]` inside a `ta.*` call and inside `request.security` ([#423](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/423), [#564](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/564)).
 
 - A variable declaration initialized by an `if` or `switch` whose present
   branches all return nothing now fails with `PF-E5100` at the `if` or
@@ -37,6 +41,14 @@ supported as exact pairs; on the 0.x line they are independent. See the
   return nothing now fails with `PF-E5101` at the selection. TradingView
   refuses the `if` form with `CE10173`
   ([#561](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/561)).
+
+- An `if` or `switch` whose result is assigned now fails with `PF-E5102`
+  when one of its arms stores a string into a variable that
+  `request.security` reads and the script reads the assigned variable.
+  TradingView refuses these with `CE10098` for a declaration and `CE10173`
+  for a reassignment; the store belongs in a separate statement outside
+  the selection
+  ([#564](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/564)).
 
 - Generated Pine loops now report the chart bar index and Pine source
   line when a clock sample reaches `loop_timeout_ms` (default 2000 ms per
@@ -67,6 +79,11 @@ supported as exact pairs; on the 0.x line they are independent. See the
   used as a value
   ([#526](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/526),
   [#528](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/528)).
+- When a `request.security` replay reads the history of a tuple-declared
+  variable, PineForge now warns with `PF-W2013`: the tuple declaration
+  cannot be replayed with history, so the request reads the chart history
+  instead and the requested value may differ from TradingView's
+  ([#564](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/564)).
 - A non-`var` top-level scalar variable declared before `request.security` and
   first reassigned only after the request (read directly or through a top-level
   scalar copy, with plain or loop writers after the call) now replays its
