@@ -349,13 +349,34 @@ _KIND_REQUESTS = {
 }
 
 
-def _same_outcome_as_base(source, tmp_path):
+def _same_outcome_as_base(source, tmp_path, *, kind=None):
     reference = reference_codegen(_BASE)
     assert reference is not None, f"NOT COMPARED: base {_BASE} unavailable; head has source"
     path = tmp_path / "script.pine"
     path.write_text(source, encoding="utf-8")
     before = transpile_json(path, root=reference)
     after = transpile_json(path)
+    # Expectation moved: a timeframe chosen per bar is a series timeframe, so its runtime template now marks its cursor (2026-12-03).
+    if kind == "runtime_context":
+        assert before["ok"] and after["ok"], (
+            f"NOT COMPARED: expected two successful translations; base={before['ok']} "
+            f"{before['diagnostics']}, head={after['ok']} {after['diagnostics']}"
+        )
+        mark = "cursor.series_selected_timeframe = true;"
+        counts = tuple(sum(line.strip() == mark for line in cpp.splitlines())
+                       for cpp in (before["cpp"], after["cpp"]))
+        assert counts == (0, 1), f"NOT COMPARED: expected (base, head) marks (0, 1), got {counts}"
+        empty = re.search(
+            r"^        _RuntimeSec0\([^\n]*\)\n            : [^\n]+ \{\}$",
+            before["cpp"], re.MULTILINE)
+        assert empty is not None, (
+            "NOT COMPARED: expected an empty _RuntimeSec0 constructor in base, found none"
+        )
+        marked = empty[0].removesuffix(" {}") + f" {{\n            {mark}\n        }}"
+        assert marked in after["cpp"], (
+            "NOT COMPARED: expected the marked _RuntimeSec0 constructor in head, found none"
+        )
+        after = {**after, "cpp": after["cpp"].replace(marked, empty[0], 1)}
     assert after == before, (
         f"head ok={after['ok']}, base ok={before['ok']}; "
         f"head diagnostics {after['diagnostics']}, base diagnostics {before['diagnostics']}"
@@ -371,7 +392,7 @@ def test_other_request_kinds_keep_the_base_outcome(kind, tmp_path):
         '//@version=6\nstrategy("Other request kinds")\n'
         "lag(float x) => x[1]\n"
         "sample() => close > open ? lag(close) : lag(open)\n"
-        + _KIND_REQUESTS[kind], tmp_path)
+        + _KIND_REQUESTS[kind], tmp_path, kind=kind)
 
 
 def test_a_caller_binding_is_not_a_bar_field_by_its_spelling():

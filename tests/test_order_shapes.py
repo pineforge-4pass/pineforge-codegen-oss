@@ -377,7 +377,23 @@ def test_host_reads_for_daily_chart_publication_and_timeframe_change(body, call,
     ])
 
 
+@pytest.mark.parametrize("timeframe,result_name,marked", (
+    pytest.param('close > open ? "1D" : "240"', "requested_bar", True, id="selected"),
+    pytest.param('close > open ? "1D" : "240"', "mark_security_series_selected", True, id="same-name"),
+    pytest.param('"240"', "mark_security_series_selected", False, id="fixed"),
+))
+def test_series_mark_in_receipt_identifies_only_the_engine_call(timeframe, result_name, marked):
+    cpp = transpile(SOURCE + f'chosen_tf = {timeframe}\n'
+                    f'{result_name} = request.security(syminfo.tickerid, chosen_tf, bar_index)\n'
+                    f'plot({result_name})\n')
+    mark = "mark_security_series_selected"
+    assert (mark in _receipt_from_cpp(cpp)["host_reads"]) == marked
+    assert (mark in scan_host_reads(cpp)) == marked
+
+
 @pytest.mark.parametrize(("cpp", "reads"), [
+    pytest.param("mark_security_series_selected(sec_id);", {"mark_security_series_selected"},
+                 id="series-timeframe-mark"),
     pytest.param("cfg.initial_capital = 5000.0;", set(), id="config-field"),
     pytest.param("overrides.initial_capital = std::stod(value);", set(), id="override-field"),
     pytest.param("cfg\n    .initial_capital = 5000.0;", set(), id="dot-on-the-next-line"),
