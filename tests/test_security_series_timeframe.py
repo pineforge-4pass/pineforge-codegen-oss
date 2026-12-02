@@ -327,6 +327,74 @@ int main() {
     assert selected == fixed
 
 
+def test_runtime_daily_difference_uses_the_previous_call_in_an_if_block():
+    import math
+
+    from tests._compile import run_emitted_tu
+
+    closes = (104, 90, 110, 83, 107, 78, 119, 88)
+    times = [1_735_689_600_000 + i * 43_200_000 for i in range(2 * len(closes))]
+    bars = []
+    for i, stamp in enumerate(times):
+        close = closes[i // 2]
+        high, low = max(100, close) + 1, min(100, close) - 1
+        bars.append(f"Bar{{100, {high}, {low}, {close}, 1, {stamp}LL}}")
+    driver = r"""
+#include <iomanip>
+#include <iostream>
+#include <iterator>
+struct Observer : GeneratedStrategy {
+    void on_source_bar(const Bar& bar) override {
+        GeneratedStrategy::on_source_bar(bar);
+        std::cout << bar.timestamp << ' ' << v << '\n';
+    }
+};
+int main() {
+    Observer strategy;
+    Bar bars[] = {BARS};
+    std::cout << std::setprecision(17);
+    strategy.run(bars, std::size(bars), "720", "720");
+    if (!strategy.last_error().empty()) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
+}
+""".replace("BARS", ",\n".join(bars))
+
+    def chart_output(timeframe):
+        pine = (HEADER
+                + 'difference(float price) => price - price[1]\n'
+                'up_move() =>\n'
+                '    float move = na\n'
+                '    if close > open\n'
+                '        move := difference(close)\n'
+                '    move\n'
+                'chosen = bar_index < 0 ? str.tostring(bar_index) : "D"\n'
+                f'v = request.security(syminfo.tickerid, {timeframe}, up_move())\n'
+                'plot(v)\n')
+        output = run_emitted_tu(
+            transpile(pine), driver, opt="-O2", label=f"daily difference: {timeframe}")
+        rows = [line.split() for line in output.splitlines()]
+        assert all(len(row) == 2 for row in rows), (
+            f"NOT COMPARED: expected a bar time and value on each line for {timeframe}, got {rows}"
+        )
+        actual = [stamp for stamp, _ in rows]
+        expected = [str(stamp) for stamp in times]
+        assert actual == expected, (
+            f"NOT COMPARED: {timeframe} printed bar times {actual}, expected {expected}"
+        )
+        return output
+
+    selected = chart_output("chosen")
+    fixed = chart_output('"D"')
+    values = {float(line.split()[1]) for line in fixed.splitlines()}
+    finite = {v for v in values if math.isfinite(v)}
+    assert len(finite) >= 2, (
+        f"NOT COMPARED: expected at least two distinct daily differences, got {finite}"
+    )
+    assert selected == fixed
+
+
 @pytest.mark.parametrize("name,condition", (
     ("if-price", "auto _pna_l = (current_bar_.close); auto _pna_r = (current_bar_.open);"),
     ("ternary-price", "auto _pna_l = (current_bar_.close); auto _pna_r = (current_bar_.open);"),
