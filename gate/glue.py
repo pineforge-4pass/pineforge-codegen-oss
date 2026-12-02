@@ -1,5 +1,5 @@
 # CANONICAL GLUE — runtime-equivalent to the body of PY_GLUE in
-# pineforge-app/apps/web/lib/pyodide-transpiler/glue.ts (produces identical
+# the web client's Pyodide glue (glue.ts) (produces identical
 # transpile_json output). The browser worker and this gate run the same logic,
 # so the gate's parity guarantee reflects shipped behavior.
 # (Phase 3: ship this from the npm package so there is one source of truth.)

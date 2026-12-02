@@ -1,13 +1,9 @@
-# TAIL-E TradingView trade evidence
+# Requested-context TradingView trade evidence
 
 Synthetic probes for requested-context evaluation and their unedited TradingView trade
 exports. They contain no closed or scraped source. Each was exported on
-2026-09-28 / 09-29 (UTC) with
-
-```bash
-lab tv --pine <name>.pine --slug pf-<name, underscores as dashes>-<chart> --no-note \
-  --symbol <symbol> --interval <interval> --from <from> --to <to>
-```
+2026-09-28 / 09-29 (UTC) from TradingView on the chart and date range listed
+in the table below.
 
 TradingView ran each from the `from` date at 00:00 UTC (the export's
 requested and returned range, `rangeProof: covered`). The tapes' `Date and

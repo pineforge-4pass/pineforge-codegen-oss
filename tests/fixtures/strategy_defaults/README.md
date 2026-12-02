@@ -13,23 +13,18 @@ default moved: `currency`, `commission_type`, `commission_value`, `slippage`,
 export the same tape omitted as given explicitly at their documented default.
 The whole matrix (every parameter, Pine v5 and v6, BINANCE:BTCUSDT 15,
 BINANCE:ETHUSDT.P 15 and CME_MINI:ES1! 15, each parameter omitted,
-at its old default and at a value that moves the tape) is the engine lane
-TV-DEFAULTS report; these seven tapes are the rows this repository replays.
+at its old default and at a value that moves the tape) is documented in the
+Pine v6 strategy defaults study; these seven tapes are the rows this repository replays.
 
-Each directory is one `lab tv` export (channel `ws-report-v1`, `rangeProof`
-covered), byte for byte: `strategy.pine`, `tv_trades.csv` (times at UTC+8),
-`metrics.json`, `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
+Each directory is one TradingView export (the export covers the whole
+requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
+for byte, alongside `metrics.json` and `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
 of `tv_trades.csv`. The probes are synthetic, written for this lane; no closed
 or scraped strategy is involved. Every probe trades the same signal (a
 10/30-bar SMA cross, long only, entered from flat and closed on the opposite
-cross), so the tapes differ only in how TradingView sized each entry. The
-command, run once per row (`--no-note`: no campaign note was recorded):
-
-```sh
-source ~/code/pineforge-workflow/campaign/env.sh
-lab tv --pine <probe>.pine --symbol BINANCE:ETHUSDT.P --interval 15 \
-  --from 2025-04-01 --to 2025-05-01 --out <dir>/<tape> --slug <tape> --no-note --json
-```
+cross), so the tapes differ only in how TradingView sized each entry. Export
+parameters (via maintainers' TradingView export tooling): `BINANCE:ETHUSDT.P`,
+15-minute chart, `2025-04-01` through `2025-05-01`.
 
 | tape | trades | `strategy()` declares | first entry (2025-04-01 23:30 UTC+8, 1910) | tv_trades.csv sha256 |
 |---|---:|---|---|---|
@@ -52,8 +47,8 @@ declared as 100% of equity, the omitted capital alone is the 100000.
 `transpile_json`, the built runtime, `run_strategy.py` over the corpus 15m
 feed in the tape's own window, with TradingView's BINANCE:ETHUSDT.P lot of
 0.0001 as the `qty_step` -- and requires every trade (entry and exit time,
-price, quantity) to be the tape's. The pre-lane build (`LEGACY`, codegen
-main at `a4259656`) left the three parameters to the source host's own
+price, quantity) to be the tape's. The pre-change baseline (`LEGACY`, codegen
+main at PR #142) left the three parameters to the source host's own
 defaults, 1000000 / `strategy.fixed` / 1, and misses the five tapes that
 omit one of them; the two tapes that declare every one pass on both builds,
 whose C++ is byte-identical.

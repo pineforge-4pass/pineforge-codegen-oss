@@ -51,8 +51,7 @@ from tests._e2e import (
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "drawing_lifetime"
-# codegen before this lane: main at the CGINT3 integration base, whose
-# drawing lowering is the lane base's (cg/tvdefaults d7e095f).
+# Pre-change baseline (PR #145, before drawing-lifetime tracking was added; originally checked against d7e095f).
 BASE = "fdcdcbb908b9ea6bdbb135802a7e2aed6a7ec3de"
 QTY_STEP = 0.0001  # TradingView's BINANCE:ETHUSDT.P quantity step
 TAPE_UTC_OFFSET_HOURS = 8
@@ -163,8 +162,8 @@ CASES = (
 # map<int, box> is outside the supported map subset (w9dg-pin-holders); na() of
 # a string does not compile (w9dg-label-collect). Their variants -holders3 /
 # -label-collect2 replay. w9dg-pin-holders2, whose non-var box carried by
-# s := s[1] declared as Series<double> and did not compile before lane
-# CG-UDT-HIST, replays.
+# s := s[1] declared as Series<double> and did not compile before drawing
+# history was stored as handles, now replays.
 EVIDENCE_ONLY = ("w9dg-pin-holders", "w9dg-label-collect")
 BUILDS = ("lane", "base")
 

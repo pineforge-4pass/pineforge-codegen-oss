@@ -1,5 +1,4 @@
-"""A nested helper's fresh instance takes its call's parameter types (lane
-TAIL-E, item 1).
+"""A nested helper's fresh instance takes its call's parameter types.
 
 A wrapper called on two written paths gets a ``_csN`` clone per call and, for
 the second path, a fresh ``__niN`` instance of each stateful helper it calls,

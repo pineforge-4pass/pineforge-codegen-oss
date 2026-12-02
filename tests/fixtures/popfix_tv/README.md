@@ -1,19 +1,15 @@
-# CG-POPFIX TradingView trade evidence
+# Pine v6 lowering TradingView trade evidence
 
-Public probes written for CG-POPFIX and their unedited TradingView trade
+Public probes and their unedited TradingView trade
 exports. They contain no closed or scraped source. Exported on 2026-09-26
-with `lab tv --no-note` on `BINANCE:ETHUSDT.P`, 15-minute chart. The tapes'
+from TradingView on `BINANCE:ETHUSDT.P`, 15-minute chart. The tapes'
 `Date and time` column is the exporting account's chart timezone,
 Asia/Taipei (UTC+8).
 
-```bash
-lab tv --pine varip_coof_on.pine --slug pf-popfix-varip-coof-on-1m --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-05-01
-lab tv --pine varip_coof_off.pine --slug pf-popfix-varip-coof-off-1m --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-05-01
-lab tv --pine alert_freq_values.pine --slug pf-popfix-alert-freq-values --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-03
-```
+Export ranges on `BINANCE:ETHUSDT.P` (15-minute chart):
+
+- `varip_coof_on.pine`, `varip_coof_off.pine`: `2025-04-01` through `2025-05-01`
+- `alert_freq_values.pine`: `2025-04-01` through `2025-04-03`
 
 | File | sha256 |
 |---|---|
@@ -42,8 +38,8 @@ and whether it equals `alert.freq_all`.
 `version_directive_spellings.json` holds 46 synthetic probes, one strategy
 using v6-only syntax (an enum and a method; the t* and u* probes also read
 `timeframe.main_period`, which v5 lacks) under a different directive spelling,
-each exported with `lab tv --no-note --symbol BINANCE:ETHUSDT.P --interval 15
---from 2025-04-01 --to 2025-04-03` on 2026-09-26, with TradingView's verdict:
+each exported from TradingView on `BINANCE:ETHUSDT.P`, 15-minute chart
+(`2025-04-01` through `2025-04-03`) on 2026-09-26, with TradingView's verdict:
 `v6` (23 trades, the tape's sha256), `v5`, `not a directive` (TradingView's
 compile error "Script could not be translated": without a directive the v6
 syntax does not compile; for `//\r@version=6` a syntax error at the `@` on
@@ -56,9 +52,8 @@ in the lane report.
 
 `tf_switch_no_arm.pine` (sha256 `c832cf08801cbab9bd956647aaf916625f34e650944bbec0510fdc8b3994ea00`)
 selects a `request.security` timeframe with a `switch` that has no default arm
-and matches no arm, so the switch yields `na`. Exported with `lab tv --no-note
---slug pf-popfix-tfswitch-no-arm --symbol BINANCE:ETHUSDT.P --interval 15
---from 2025-04-01 --to 2025-04-03` on 2026-09-26: `tf_switch_no_arm_tv_trades.csv`
+and matches no arm, so the switch yields `na`. Exported from TradingView on
+`BINANCE:ETHUSDT.P`, 15-minute chart (`2025-04-01` through `2025-04-03`) on 2026-09-26: `tf_switch_no_arm_tv_trades.csv`
 (41 trades, sha256 `cedd61aa508fa3b02afbb8442ea1c98e849c0a7045fd281cf1ea8ebed6f02c0e`).
 Every entry Signal reads `tf=na chart=true hour=false` and every exit Signal
 the requested close, the chart close and the hour close: the request read the

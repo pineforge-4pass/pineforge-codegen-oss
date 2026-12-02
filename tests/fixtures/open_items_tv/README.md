@@ -1,15 +1,8 @@
-# CG-OPEN-ITEMS TradingView trade evidence
+# Open-items TradingView trade evidence
 
 Synthetic public probes for open items and their unedited
-TradingView trade exports. They contain no closed or scraped source. Each was
-exported with
-
-```bash
-lab tv --pine <name>.pine --slug pf-oi-<name> --no-note \
-  --symbol BINANCE:ETHUSDT.P --interval 15 --from 2025-04-01 --to 2025-04-03
-```
-
-(range proof `covered`); the tapes' `Date and time` column is the exporting
+TradingView trade exports. They contain no closed or scraped source. Each is one TradingView export (`BINANCE:ETHUSDT.P`, 15-minute chart,
+`2025-04-01` through `2025-04-03`; the export covers the whole requested range); the tapes' `Date and time` column is the exporting
 account's chart timezone, Asia/Taipei (UTC+8). Every probe enters a long at
 00:00, 06:00, 12:00 and 18:00 UTC and closes it a bar later with an exit
 comment spelling the values under test (7 trades each).
@@ -51,7 +44,7 @@ the float formatter (`pf-oi-if-tail-na`) read `NaN` on TradingView.
 
 ## Tuple literals TradingView refuses
 
-These three probes have no tape: `lab tv --no-note` (2026-09-27) failed at
+These three probes have no tape: TradingView export (2026-09-27) failed at
 TradingView's compiler, whose error `tests/test_tuple_literal_value.py` pins.
 
 | File | sha256 | TradingView |
@@ -153,7 +146,7 @@ although the colour only tints the chart.
 
 ## A global under a builtin call in a request.security payload
 
-This probe follows the CG-SECURITY-2 convention (`tests/fixtures/security2_tv/
+This probe follows the `request.security` helper convention (`tests/fixtures/security2_tv/
 README.md`): exported with `--from 2025-04-01 --to 2025-04-08`, it enters on
 the bars at minute 0 and 30 and closes on the bars at minute 15 and 45, and
 TradingView books 265 of the closes.
