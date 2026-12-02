@@ -2777,6 +2777,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 return (*node.args, *node.kwargs.values())
             return syntax_children(node)
 
+        program_bindings = {
+            (id(decl), name)
+            for name, decl in self._direct_program_vars.items()
+            if self._global_binding_infos.get(name) is not None
+        }
         strings = {
             (id(decl), name)
             for name, decl in self._direct_program_vars.items()
@@ -2802,15 +2807,17 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             else:
                 continue
 
+            is_declaration = isinstance(stmt, VarDecl)
             stored = set()
-            for arm in arms:
+            for arm_index, arm in enumerate(arms):
                 for store in arm or ():
                     if self._budget is not None:
                         self._budget.check(store.loc, Phase.ANALYZER)
                     if (isinstance(store, Assignment) and store.op == ":="
                             and isinstance(store.target, Identifier)):
                         binding = ValueBindings.write_declaration(store.target)
-                        if binding in strings:
+                        if (binding in program_bindings
+                                and (is_declaration or arm_index == 0 or binding in strings)):
                             stored.add(binding)
             if stored:
                 holders.append((stmt, holder_binding, stored))
@@ -2834,12 +2841,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     if binding in holder_bindings:
                         readers.setdefault(binding, set()).add(id(stmt))
                 pending.extend(read_children(node))
-        discarded = {
-            id(stmt): frozenset(name for _, name in stored)
-            for stmt, binding, stored in holders
-            if binding not in readers and isinstance(stmt.value, IfStmt)
-            and not (isinstance(stmt, VarDecl) and (stmt.is_var or stmt.is_varip))
-        }
+        discarded = {}
+        for stmt, binding, stored in holders:
+            if (binding not in readers and isinstance(stmt.value, IfStmt)
+                    and not (isinstance(stmt, VarDecl) and (stmt.is_var or stmt.is_varip))):
+                string_names = frozenset(
+                    name for _, name in stored
+                    if self._global_binding_infos[name].pine_type == PineType.STRING
+                )
+                if string_names:
+                    discarded[id(stmt)] = string_names
         holders = [
             (stmt, stored) for stmt, binding, stored in holders
             if readers.get(binding, set()) - {id(stmt)}
@@ -2853,17 +2864,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         for name, decl in tuples.items():
             declarations[id(decl), name] = decl
 
-        first = len(holders)
-        for call in self._security_calls:
-            before = self._security_call_knowledge.get(id(call.expression))
-            if (call.dead or call.containing_func or call.is_lower_tf_array or call.foreign
-                    or before is None or call.loc is None):
-                continue
+        def requested_reads(call, before, *, exclude_holder=None):
             # Start with the payload. Reuse the plans for preceding stores to
             # read conditions and block-local initializers along with the RHS.
             reads: set[tuple[int, str]] = set()
             seen: set[int] = set()
             entered: set[int] = set()
+            expanded: set[int] = set()
             pending = [call.expression]
             while pending:
                 node = pending.pop()
@@ -2879,7 +2886,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     reads.add(binding)
                     _, name = binding
                     decl = declarations[binding]
-                    if isinstance(decl, VarDecl) or name not in self._global_reassigned_names:
+                    if (decl is not exclude_holder
+                            and (isinstance(decl, VarDecl)
+                                 or name not in self._global_reassigned_names)):
+                        expanded.add(id(decl))
                         pending.append(decl.value)
                     info = self._global_binding_infos.get(name)
                     if info is not None:
@@ -2887,9 +2897,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                         for stmt in info.source_stmts[:before.get(name, 0)]:
                             if self._budget is not None:
                                 self._budget.check(stmt.loc, Phase.ANALYZER)
-                            if stmt is not decl:
+                            if stmt is not decl and stmt is not exclude_holder:
                                 plan = plan_for(stmt, target)
                                 if plan.can_replay:
+                                    expanded.add(id(stmt))
                                     pending.extend(plan.evaluated_exprs)
                     continue
                 if isinstance(node, FuncCall):
@@ -2902,13 +2913,25 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                             pending.extend(definition.body)
                 payload = _request_payload(node) if _request_name(node) else None
                 pending.extend(child for child in read_children(node) if child is not payload)
+            return reads, expanded
 
+        first = len(holders)
+        for call in self._security_calls:
+            before = self._security_call_knowledge.get(id(call.expression))
+            if (call.dead or call.containing_func or call.is_lower_tf_array or call.foreign
+                    or before is None or call.loc is None):
+                continue
+            reads, expanded = requested_reads(call, before)
             for index, (holder, stored) in enumerate(holders[:first]):
                 if self._budget is not None:
                     self._budget.check(holder.loc, Phase.ANALYZER)
                 if stored.isdisjoint(reads):
                     continue
                 if (holder.loc.line, holder.loc.col) < (call.loc.line, call.loc.col):
+                    if id(holder) in expanded:
+                        later_reads, _ = requested_reads(call, before, exclude_holder=holder)
+                        if stored.isdisjoint(later_reads):
+                            continue
                     first = index
                     break
             if first == 0:

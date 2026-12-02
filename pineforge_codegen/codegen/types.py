@@ -5304,20 +5304,23 @@ class TypeInferer:
                 or declaration in self._direct_program_tuple_decl_nodes
                 or self._decl_binding_is_series(declaration, name)):
             return None
-        # Direct TA/request tuples keep their established type contracts.
+        # Direct TA tuples keep their established type contracts.
         if self._get_ta_site(node.value) is not None:
-            return None
-        if (isinstance(node.value, FuncCall)
-                and self._resolve_callee(node.value.callee)
-                == ("security", "request")):
             return None
         active = self.__dict__.setdefault("_lexical_tuple_type_queries", set())
         if declaration in active:
             return None
         active.add(declaration)
         try:
-            types = self._tuple_binding_cpp_types(node)
             index = node.names.index(name)
+            if (isinstance(node.value, FuncCall)
+                    and self._resolve_callee(node.value.callee)
+                    == ("security", "request")):
+                return (
+                    "int64_t" if self._requested_tuple_epoch_value(node.value, index)
+                    else None
+                )
+            types = self._tuple_binding_cpp_types(node)
             return types[index] if index < len(types) else None
         finally:
             active.remove(declaration)
@@ -6171,6 +6174,41 @@ class TypeInferer:
         for s in stmts:
             yield from self._walk_ast(s)
 
+    def _security_tuple_epoch_element(self, item: dict, index: int) -> bool:
+        """Whether a literal request tuple position carries an epoch integer."""
+        payload = item.get("expr_node")
+        if (item.get("is_lower_tf_array") or not item.get("returns_tuple")
+                or not isinstance(payload, TupleLiteral)
+                or index >= len(payload.elements)):
+            return False
+        families = item.get("tuple_element_types", ()) or (
+            payload.annotations or {}).get("pf_tuple_element_types", ())
+        if index >= len(families) or families[index] != PineType.INT:
+            return False
+        owner = self._func_info_map.get(item.get("containing_func", ""))
+        with self._int_width_scan(epoch_only=True, float_origins=False):
+            return self._expr_returns_wide_int(
+                payload.elements[index], owner, set(), item.get("callsite_idx"))
+
+    def _requested_tuple_epoch_value(self, value, index: int, depth: int = 0) -> bool:
+        """Whether a tuple position forwards an epoch from a literal request."""
+        if isinstance(value, ExprStmt):
+            value = value.expr
+        elif isinstance(value, TupleAssign):
+            value = value.value
+        if depth > 32 or not isinstance(value, FuncCall):
+            return False
+        func_name, namespace = self._resolve_callee(value.callee)
+        if namespace == "request" and func_name == "security":
+            item = self._security_call_for_request(value)
+            return item is not None and self._security_tuple_epoch_element(item, index)
+        info = self._func_info_map.get(func_name) if namespace is None else None
+        node = getattr(info, "node", None)
+        if (node is None or not node.body
+                or not getattr(info, "returns_tuple", False)):
+            return False
+        return self._requested_tuple_epoch_value(node.body[-1], index, depth + 1)
+
     def _infer_cpp_type_for_security_elem(self, node) -> str:
         """C++ type for one element of the ``request.security(..., expr, ...)`` payload.
 
@@ -6867,9 +6905,13 @@ class TypeInferer:
             if item is not None and item.get("returns_tuple"):
                 payload = item["expr_node"]
                 if isinstance(payload, TupleLiteral):
-                    return ["double" if item.get("foreign") and cpp_t == "int" else cpp_t
-                            for cpp_t in map(self._infer_cpp_type_for_security_elem,
-                                             payload.elements)]
+                    return [
+                        "int64_t" if self._security_tuple_epoch_element(item, index)
+                        else "double" if item.get("foreign") and cpp_t == "int"
+                        else cpp_t
+                        for index, cpp_t in enumerate(map(
+                            self._infer_cpp_type_for_security_elem, payload.elements))
+                    ]
                 return self._security_tuple_element_cpp_types(
                     count, item.get("tuple_element_types", ()))
         if expr is not None:
@@ -6891,7 +6933,11 @@ class TypeInferer:
             callee_node = getattr(callee, "node", None)
             if isinstance(callee_node, FuncDef) and callee_node is not func_node:
                 return self._infer_tuple_types(callee_node, count)
-        return ["double"] * count
+        return [
+            "int64_t" if self._requested_tuple_epoch_value(request, index)
+            else "double"
+            for index in range(count)
+        ]
 
     def _infer_selection_tuple_types(
         self, node, count: int, local_types: dict[str, str] | None = None,

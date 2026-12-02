@@ -10412,7 +10412,9 @@ class SecurityEmitter:
                     emitted_lines=lines,
                 )
                 elem_t = self._infer_cpp_type_for_security_elem(el)
-                if self._security_foreign(sec_id) and elem_t == "int":
+                if self._security_tuple_epoch_element(item, i):
+                    el_cpp = na_preserving_int_cast(el_cpp, "int64_t")
+                elif self._security_foreign(sec_id) and elem_t == "int":
                     # Held as a double (base.py): the integer's na stays na.
                     el_cpp = ("[](auto _pf_v) { return is_na(_pf_v) ? na<double>() "
                               f": static_cast<double>(_pf_v); }}({el_cpp})")
@@ -10643,6 +10645,9 @@ class SecurityEmitter:
             if returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
                 lines.append(f"            case {sec_id}:")
                 for i, el in enumerate(expr_node.elements):
+                    if self._security_tuple_epoch_element(item, i):
+                        lines.append(f"                _req_sec_{sec_id}_{i} = na<int64_t>();")
+                        continue
                     ctype = self._infer_cpp_type_for_security_elem(el)
                     if ctype == "double":
                         lines.append(f"                _req_sec_{sec_id}_{i} = na<double>();")
@@ -10739,6 +10744,9 @@ class SecurityEmitter:
         lines.append(f"            case {sec_id}:")
         if returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
             for i, el in enumerate(expr_node.elements):
+                if self._security_tuple_epoch_element(item, i):
+                    lines.append(f"                _req_sec_{sec_id}_{i} = na<int64_t>();")
+                    continue
                 ctype = self._infer_cpp_type_for_security_elem(el)
                 value = {
                     "double": "na<double>()",
