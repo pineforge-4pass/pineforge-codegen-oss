@@ -20,6 +20,8 @@ supported as exact pairs; on the 0.x line they are independent. See the
   the release commit. A prerelease note describes changes since the preceding
   prerelease or stable tag; the final stable note consolidates the series.
 
+## Unreleased
+
 ## 1.15.0 — 2026-12-02
 
 - `timeframe.from_seconds()` is no longer refused at translation. It returns the shortest timeframe at least as long as the count of seconds, at most `12M`, the larger unit winning a tie (86,400 is `1D` and 604,800 is `1W`), except where TradingView was measured to answer otherwise: there the count is rounded up to whole minutes below one day and to whole days from one day on, and an exact multiple of 2,628,003 seconds is that many months. Counts TradingView has not been measured on follow the first rule ([#431](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/431), [#508](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/508)).
