@@ -256,3 +256,54 @@ plot(out)
             f"bar {i} complete={complete} high={high}: seed {value}, expected {expected}; "
             f"first confirmed high {confirmed[0]}"
         )
+
+
+def test_helper_var_seed_follows_the_bar_condition_that_selected_its_input():
+    source = """//@version=6
+strategy("First direction")
+first() =>
+    float direction = -1.0
+    if close > open
+        direction := 1.0
+    var float seed = direction
+    seed
+out = request.security(syminfo.tickerid, "15", first(), lookahead=barmerge.lookahead_on)
+plot(out)
+"""
+    rows = _rows(source, lambda i: (20, 21, 22), "first direction",
+                 historical_security_lookahead_projection=False)
+    first = [(complete, close) for i, complete, close, _, _ in rows if i == 0]
+    assert first == [(False, 9), (False, 11), (True, 11)], (
+        f"NOT COMPARED: expected first closes 9, 11, 11 with the last confirmed, got {first}"
+    )
+    for i, complete, close, _, value in rows:
+        expected = -1 if i == 0 and close < 10 else 1
+        assert value == expected, (i, complete, close, value, expected)
+
+
+def test_average_history_runs_at_the_call_even_when_its_reader_skips_the_argument():
+    source = """//@version=6
+strategy("Read an average in two branches")
+prior(float x) => nz(ta.sma(x, 2)[1], -1)
+useValue(float v) =>
+    float answer = -9.0
+    if high >= 26
+        answer := v
+    if high >= 30
+        answer += v
+    answer
+out = request.security(syminfo.tickerid, "15", close > open ? useValue(prior(high)) : -2, lookahead=barmerge.lookahead_on)
+plot(out)
+"""
+    rows = _rows(source, lambda i: (20 + i,) * 3, "previous average across conditional reads")
+    # The first two calls receive 20 and 22 without reading their result.
+    # The first read, at 27, must therefore see their mean, 21.
+    samples = []
+    for i, complete, close, high, value in rows:
+        previous = sum(samples[-2:]) / 2 if len(samples) >= 2 else -1
+        expected = -2 if close <= 10 else (
+            -9 if high < 26 else previous * (2 if high >= 30 else 1)
+        )
+        assert value == expected, (i, value, expected, samples)
+        if complete and close > 10:
+            samples.append(high)

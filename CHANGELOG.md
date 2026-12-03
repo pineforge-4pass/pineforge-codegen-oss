@@ -20,6 +20,24 @@ supported as exact pairs; on the 0.x line they are independent. See the
   the release commit. A prerelease note describes changes since the preceding
   prerelease or stable tag; the final stable note consolidates the series.
 
+## Unreleased (1.16.0)
+
+- When a non-`var` top-level scalar changes only after `request.security`,
+  the call reads its declaration value on the requested bar, directly or
+  through a copy. `PF-W2014` names the later writer. A plain assignment
+  before the copy and the call takes effect on the requested bar
+  ([#530](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/530)).
+- An assigned `if` or `switch` is refused with `PF-E5102` when an arm stores a
+  value of any type, not only a string, into a variable that a later
+  `request.security` call reads, and the script reads the assigned result.
+  This covers every arm of a declaration and the first arm of a
+  reassignment; a reassignment is refused at its own line
+  ([#538](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/538)).
+- The time element of a tuple returned by `request.security` keeps the full
+  millisecond timestamp (it was cut to 32 bits) and is `na` before the first
+  requested bar
+  ([#572](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/572)).
+
 ## 1.15.0 — 2026-12-02
 
 - `timeframe.from_seconds()` is no longer refused at translation. It returns the shortest timeframe at least as long as the count of seconds, at most `12M`, the larger unit winning a tie (86,400 is `1D` and 604,800 is `1W`), except where TradingView was measured to answer otherwise: there the count is rounded up to whole minutes below one day and to whole days from one day on, and an exact multiple of 2,628,003 seconds is that many months. Counts TradingView has not been measured on follow the first rule ([#431](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/431), [#508](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/508)).
