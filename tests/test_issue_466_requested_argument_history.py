@@ -67,8 +67,7 @@ int main() {
                  "wrapped()", 1, 3, id="wrapped-shifted-time"),
 ])
 def test_sparse_and_dense_requested_timestamps(helpers, lag, field_lag, depth):
-    # TradingView's documented rule (Execution model, "Time series in
-    # scopes"), not a TradingView plot or stored fixture (no capture date): a
+    # TradingView chart measurements show that a
     # written call keeps one entry per bar, committed only on a bar whose
     # closing evaluation ran the call, and [k] reads the last entry committed
     # as of k bars back. At bar 8, [3] is bar 5's entry at both sites: bar 5

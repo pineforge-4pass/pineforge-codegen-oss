@@ -54,6 +54,7 @@ CATALOG_ENTRY_ADDITIONS = {
         "user_message": "This {kind} must return a value for reassignment.",
     },
     # Expectation corrected for #517: PF-E5102 covers requested selection stores.
+    # Expectation corrected for #538: any value type in a declaration arm or a reassignment's first arm.
     "PF-E5102": {
         "severity": "error",
         "area": "codegen",
@@ -63,8 +64,9 @@ CATALOG_ENTRY_ADDITIONS = {
         ),
         "hint": "Move the store to a separate statement outside the assigned selection.",
         "explanation": (
-            "TradingView treats an assigned if or switch as void when a request reads a string "
-            "stored in an arm and the script reads the assigned variable. It reports CE10098 "
+            "TradingView treats an assigned if or switch as void when a request reads a variable "
+            "stored in an arm (for a reassignment: a value of any type in its first arm, or a "
+            "string in any arm) and the script reads the assigned variable. It reports CE10098 "
             "for a declaration and CE10173 for a reassignment."
         ),
         "args": {
