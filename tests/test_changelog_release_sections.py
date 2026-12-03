@@ -130,3 +130,18 @@ def test_no_note_of_a_released_version_stays_under_unreleased() -> None:
         if heading.startswith("## Unreleased") and text in shipped
     ]
     assert not stale, f"notes of {_version(latest_version)} or earlier are still under the Unreleased heading: {stale}"
+
+
+# A release candidate keeps its full version and committer date before the final release.
+def test_release_candidate_keeps_its_full_version_and_committer_date(monkeypatch) -> None:
+    history = (
+        "final\t2026-12-04\trelease: v1.16.0 [skip ci]\n"
+        "candidate\t2026-12-03\trelease: v1.16.0-rc.1 [skip ci]\n"
+        "previous\t2026-12-02\trelease: v1.15.0 [skip ci]\n"
+    )
+    monkeypatch.setitem(globals(), "_git", lambda *_args: history)
+
+    assert [(_version(version), date) for version, _sha, date, _previous in _checked_pairs()] == [
+        ("1.16.0-rc.1", "2026-12-03"),
+        ("1.16.0", "2026-12-04"),
+    ]
