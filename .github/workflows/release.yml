@@ -85,6 +85,16 @@ jobs:
           NEW_VERSION: ${{ steps.ver.outputs.new }}
         run: printf '%s\n' "$NEW_VERSION" > VERSION
 
+      - name: Date the changelog heading
+        id: changelog
+        env:
+          NEW_VERSION: ${{ steps.ver.outputs.new }}
+        run: |
+          set -euo pipefail
+          timestamp=$(date -u '+%Y-%m-%dT%H:%M:%S%z')
+          python3 scripts/release_version.py changelog write CHANGELOG.md "$NEW_VERSION" --date="${timestamp%%T*}"
+          printf 'timestamp=%s\n' "$timestamp" >> "$GITHUB_OUTPUT"
+
       - name: Show diff
         run: git --no-pager diff
 
@@ -138,10 +148,12 @@ jobs:
         env:
           NEW_VERSION: ${{ steps.ver.outputs.new }}
           GIT_TAG: ${{ steps.ver.outputs.git_tag }}
+          GIT_AUTHOR_DATE: ${{ steps.changelog.outputs.timestamp }}
+          GIT_COMMITTER_DATE: ${{ steps.changelog.outputs.timestamp }}
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add VERSION
+          git add VERSION CHANGELOG.md
           git commit -m "release: v${NEW_VERSION} [skip ci]"
           git tag "${GIT_TAG}"
           git push origin HEAD --tags
