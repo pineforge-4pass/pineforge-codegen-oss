@@ -36,24 +36,39 @@ def _assert_member(body, family, expected):
                  id="else-if-condition"),
     pytest.param("if gate\n    if close > open\n        result := CALL", id="nested-if-body"),
     pytest.param("if gate\n    if close > CALL\n        result := close", id="nested-if-condition"),
+    # The shape TradingView's current output was read from: an operand of a
+    # store, in an `if` nested in the block.
+    pytest.param("if gate\n    if close > open\n        result := math.min(result, CALL + 0.25)",
+                 id="nested-if-operand"),
     pytest.param("result := if gate\n    CALL\nelse\n    close", id="value-if"),
     pytest.param("v = if gate\n    result := CALL\n    result\nelse\n    close\nresult := v",
                  id="value-if-store"),
-    pytest.param("if gate\n    result := close > open ? CALL : close", id="ternary-arm"),
-    pytest.param("bool ok = false\nif gate\n    ok := gate and close > CALL\nresult := ok ? low : high",
-                 id="and-operand"),
-    pytest.param("bool ok = false\nif gate\n    ok := gate or close > CALL\nresult := ok ? low : high",
-                 id="or-operand"),
     pytest.param("if gate\n    result := math.abs(CALL)", id="call-argument"),
     pytest.param("if gate\n    localValue = CALL\n    result := localValue", id="local-declaration"),
     pytest.param("if gate\n    [mid, hi, lo] = ta.bb(CALL, 3, 2)\n    result := mid",
                  id="tuple-declaration"),
     pytest.param("if gate\n    result += CALL", id="compound-assignment"),
 ])
+def test_if_block_position_keeps_execution_window(body):
+    # Wherever an `if` / `else` block alone decides when the call runs, the
+    # site counts its own executions, as the direct store does
+    # (analyzer/call_handlers.py::_mark_execution_window_sites).
+    _assert_member(body.replace("CALL", "ta.lowest(low, 5)"), "lowest",
+                   "_PFExecutedExtreme<false>")
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param("if gate\n    result := close > open ? CALL : close", id="ternary-arm"),
+    pytest.param("bool ok = false\nif gate\n    ok := gate and close > CALL\nresult := ok ? low : high",
+                 id="and-operand"),
+    pytest.param("bool ok = false\nif gate\n    ok := gate or close > CALL\nresult := ok ? low : high",
+                 id="or-operand"),
+])
 def test_unprobed_position_keeps_chart_window(body):
-    # A site outside the probed form is declared as every other site of the
-    # call is: for a constant or input length, with the engine's checked
-    # fixed-length type (tests/test_ta_fixed_length_checks.py).
+    # A lazy operand has a clock of its own, and no TradingView capture
+    # relates it to its block's executions. Such a site is declared as every
+    # other site of the call is: for a constant or input length, with the
+    # engine's checked fixed-length type (tests/test_ta_fixed_length_checks.py).
     _assert_member(body.replace("CALL", "ta.lowest(low, 5)"), "lowest",
                    "pineforge::source::PineFixedLowest")
 
