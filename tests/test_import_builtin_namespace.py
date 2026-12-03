@@ -104,7 +104,7 @@ def test_imported_ta_replays_tradingview_tape(tmp_path_factory):
     # Blanked, the import line keeps every order's source position.
     assert transpile(probe) == transpile(probe.replace("import TradingView/ta/7", ""))
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("xsym_import_ta")
+    base = tmp_path_factory.mktemp("ta_import_replay")
     exits = replay(engine, base, {"probe": Build(source("xa_import_ta", XSYM_TV))})
     tape = tape_exits("xa_import_ta", XSYM_TV)
     assert len(tape) == 265

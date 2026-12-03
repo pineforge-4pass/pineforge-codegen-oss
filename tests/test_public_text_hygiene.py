@@ -13,10 +13,10 @@ Scope:
 - ``gate/``: all UTF-8 text files.
 - ``scripts/``: all UTF-8 text files.
 
-Every token's contiguous ``-``/``_`` sub-token runs are also checked against the
-exact-token digests unless the token (or its qualified form) is explicitly
-allow-listed by digest. Kept fixture directory names and referenced test
-filenames do not match any banned exact sub-token run and are unaffected.
+Each contiguous run of parts separated by ``-`` or ``_`` is also checked
+against the exact token and prefix tables, unless the token or its qualified
+form is explicitly allowed by digest.
+Kept names skip prefix checks on the whole token and its runs.
 """
 
 from __future__ import annotations
@@ -39,11 +39,12 @@ _COMPOUND_SEP_RE = re.compile(r"[-_]+")
 _QUALIFIED_TOKEN_RE = re.compile(
     r"[a-z0-9_-]+(?:\[[a-z0-9_-]+\]|/[a-z0-9_-]+)(?![/\[])"
 )
-_TMP_PREFIX_RE = re.compile(r"/tmp/([a-z0-9_]+-)")
+_TMP_PREFIX_RE = re.compile(r"/tmp/([a-z0-9_]+-|[a-z]+_[0-9]+(?![a-z0-9_.-]))")
 _ALPHA_NUM_PREFIX_RE = re.compile(r"^([a-z]+)[0-9]+[a-z]?$")
 _ONE_SEG_HYPHEN_RE = re.compile(r"^([a-z0-9]+-)")
 _TWO_SEG_HYPHEN_RE = re.compile(r"^([a-z0-9]+-[a-z0-9]+-)")
 _LETTER_SUFFIX_HYPHEN_RE = re.compile(r"^([a-z]+-)[a-z]$")
+_LEADING_SEGMENT_RE = re.compile(r"([a-z]+[0-9]+)[a-z][a-z0-9]*")
 _SLASH_BRANCH_RE = re.compile(r"(?<![a-z0-9_-])([a-z0-9_-]+/)[a-z0-9_-]+")
 
 # SHA-256 digests of exact tokens (lower-cased or exact-case): digest -> neutral description.
@@ -68,6 +69,10 @@ BANNED_EXACT_TOKENS: dict[str, str] = {
         "internal cross-symbol design work name (class 6)",
     "c92c44e03bfde4113309afdf1e33956f1d6f2361795a364b38d826d2ea09b42b":
         "internal lowering-trio work name (class 6)",
+    "77bbd7d3fca4abb95dbbc63fb46dd5aad58d050f9f6fcfa60473d5e480d7f92e":
+        "internal engine work label (class 6)",
+    "eb83f6c0045c87472b9c067ede5313587484e9fb43e107b6b97480027a08b70f":
+        "internal engine work label segment (class 6)",
     "5428a09db9c9eebb52e341322d05b35cfb9644f59f80275fd5bfd44577fc4523":
         "private workflow repository name (F11)",
     "dda8954f50a923511598cf493f268527e14acffd39bf0b9b6320ddc01fc4e16f":
@@ -129,6 +134,56 @@ BANNED_BRANCH_PREFIXES: dict[str, str] = {
         "internal codegen branch name prefix (class 6)",
 }
 
+BANNED_LEADING_SEGMENTS: dict[str, str] = {
+    "eb83f6c0045c87472b9c067ede5313587484e9fb43e107b6b97480027a08b70f":
+        "internal engine work label segment (class 6)",
+}
+
+KEPT_NAMES: dict[str, str] = {
+    "_tail_e_tapes": "kept test file name tests/_tail_e_tapes.py",
+    "array_ref_args": "kept test file name tests/fixtures/tail_f_tv/array_ref_args.pine",
+    "array_ref_fresh": "kept test file name tests/fixtures/tail_f_tv/array_ref_fresh.pine",
+    "barmerge_values": "kept test file name tests/fixtures/tail_f_tv/barmerge_values.pine",
+    "block_local_types": "kept test file name tests/fixtures/tail_f_tv/block_local_types.pine",
+    "cgint6_compositions": "kept test file name tests/fixtures/cgint6_tv/cgint6_compositions.pine",
+    "cgint6_const_transp": "kept test file name tests/fixtures/cgint6_tv/cgint6_const_transp.pine",
+    "cgint6_tv": "spells kept fixture dir tests/fixtures/cgint6_tv",
+    "cgint6_var_source": "kept test file name tests/fixtures/cgint6_tv/cgint6_var_source.pine",
+    "cgint7_int_products": "kept test file name tests/fixtures/cgint7_tv/cgint7_int_products.pine",
+    "cgint7_lazy": "kept test file name tests/fixtures/cgint7_tv/cgint7_lazy.pine",
+    "cgint7_loop_products": "kept test file name tests/fixtures/cgint7_tv/cgint7_loop_products.pine",
+    "cgint7_tv": "spells kept fixture dir tests/fixtures/cgint7_tv",
+    "int_product": "kept test file name tests/fixtures/tail_f_tv/int_product.pine",
+    "overload_qualifiers": "kept test file name tests/fixtures/tail_f_tv/overload_qualifiers.pine",
+    "pf-tadyn-cg-scoping-and-request-security-copies":
+        "fixture metrics strategy value tests/fixtures/ta_dynamic_length/scoping_copies/metrics.json",
+    "pf-tadyn-cg-series-extremes":
+        "fixture metrics strategy value tests/fixtures/ta_dynamic_length/series_extremes/metrics.json",
+    "pf-tadyn-cg-simple-length":
+        "fixture metrics strategy value tests/fixtures/ta_dynamic_length/simple_length/metrics.json",
+    "pf-tadyn-cg-simple-window":
+        "fixture metrics strategy value tests/fixtures/ta_dynamic_length/simple_window/metrics.json",
+    "pf-tadyn-cg-supertrend-factor":
+        "fixture metrics strategy value tests/fixtures/ta_dynamic_length/supertrend_factor/metrics.json",
+    "tail_a_tv": "spells kept fixture dir tests/fixtures/tail_a_tv",
+    "tail_e_tv": "spells kept fixture dir tests/fixtures/tail_e_tv",
+    "tail_f_tv": "spells kept fixture dir tests/fixtures/tail_f_tv",
+    "te_time_bb_chart": "kept test file name tests/fixtures/tail_e_tv/te_time_bb_chart.pine",
+    "te_time_bb_tf": "kept test file name tests/fixtures/tail_e_tv/te_time_bb_tf.pine",
+    "test_e2e_cgint3_compositions": "kept test file name tests/test_e2e_cgint3_compositions.py",
+    "test_e2e_cgint4_compositions": "kept test file name tests/test_e2e_cgint4_compositions.py",
+    "test_e2e_cgint5_compositions": "kept test file name tests/test_e2e_cgint5_compositions.py",
+    "test_e2e_cgint6_compositions": "kept test file name tests/test_e2e_cgint6_compositions.py",
+    "test_e2e_cgint7_compositions": "kept test file name tests/test_e2e_cgint7_compositions.py",
+    "test_e2e_tail_f_tapes": "kept test file name tests/test_e2e_tail_f_tapes.py",
+    "test_tail_f_rules": "kept test file name tests/test_tail_f_rules.py",
+    "xa_watchlist": "kept test file name tests/fixtures/xsym_tv/xa_watchlist.pine",
+    "xc_v5_lib": "kept test file name tests/fixtures/xsym_lib_tv/xc_v5_lib.pine",
+    "xsym_a2_tv": "spells kept fixture dir tests/fixtures/xsym_a2_tv",
+    "xsym_lib_tv": "spells kept fixture dir tests/fixtures/xsym_lib_tv",
+    "xsym_tv": "spells kept fixture dir tests/fixtures/xsym_tv",
+}
+
 
 def _sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -176,7 +231,23 @@ def _is_allowed_token(line: str, start: int, tok: str) -> bool:
     return False
 
 
-def _check_subtoken_runs(tok: str, reasons: list[str]) -> None:
+def _check_token_prefixes(tok: str, reasons: list[str]) -> None:
+    for matcher, table in (
+        (_ALPHA_NUM_PREFIX_RE, BANNED_ALPHA_NUM_PREFIXES),
+        (_ONE_SEG_HYPHEN_RE, BANNED_ONE_SEG_HYPHEN_PREFIXES),
+        (_TWO_SEG_HYPHEN_RE, BANNED_TWO_SEG_HYPHEN_PREFIXES),
+        (_LETTER_SUFFIX_HYPHEN_RE, BANNED_LETTER_SUFFIX_HYPHEN_PREFIXES),
+    ):
+        match = matcher.match(tok)
+        if match:
+            desc = table.get(_sha256(match.group(1)))
+            if desc and desc not in reasons:
+                reasons.append(desc)
+
+
+def _check_subtoken_runs(
+    tok: str, reasons: list[str], *, check_prefixes: bool
+) -> None:
     if "-" not in tok and "_" not in tok:
         return
     parts = [part for part in _COMPOUND_SEP_RE.split(tok) if part]
@@ -187,6 +258,8 @@ def _check_subtoken_runs(tok: str, reasons: list[str]) -> None:
             desc = BANNED_EXACT_TOKENS.get(_sha256(candidate))
             if desc and desc not in reasons:
                 reasons.append(desc)
+            if check_prefixes:
+                _check_token_prefixes(candidate, reasons)
 
 
 def _check_line(line: str, *, include_command_bigrams: bool = True) -> list[str]:
@@ -206,7 +279,8 @@ def _check_line(line: str, *, include_command_bigrams: bool = True) -> list[str]
     token_matches = list(_TOKEN_RE.finditer(line))
     tokens = [m.group(0).lower() for m in token_matches]
     for match, tok in zip(token_matches, tokens):
-        if _is_allowed_token(line, match.start(), tok):
+        check_prefixes = tok not in KEPT_NAMES
+        if check_prefixes and _is_allowed_token(line, match.start(), tok):
             continue
 
         raw_tok = match.group(0)
@@ -218,31 +292,14 @@ def _check_line(line: str, *, include_command_bigrams: bool = True) -> list[str]
                 reasons.append(desc)
             continue
 
-        _check_subtoken_runs(tok, reasons)
-
-        m_alnum = _ALPHA_NUM_PREFIX_RE.match(tok)
-        if m_alnum:
-            desc = BANNED_ALPHA_NUM_PREFIXES.get(_sha256(m_alnum.group(1)))
-            if desc and desc not in reasons:
-                reasons.append(desc)
-
-        m_one = _ONE_SEG_HYPHEN_RE.match(tok)
-        if m_one:
-            desc = BANNED_ONE_SEG_HYPHEN_PREFIXES.get(_sha256(m_one.group(1)))
-            if desc and desc not in reasons:
-                reasons.append(desc)
-
-        m_two = _TWO_SEG_HYPHEN_RE.match(tok)
-        if m_two:
-            desc = BANNED_TWO_SEG_HYPHEN_PREFIXES.get(_sha256(m_two.group(1)))
-            if desc and desc not in reasons:
-                reasons.append(desc)
-
-        m_let = _LETTER_SUFFIX_HYPHEN_RE.match(tok)
-        if m_let:
-            desc = BANNED_LETTER_SUFFIX_HYPHEN_PREFIXES.get(_sha256(m_let.group(1)))
-            if desc and desc not in reasons:
-                reasons.append(desc)
+        _check_subtoken_runs(tok, reasons, check_prefixes=check_prefixes)
+        if check_prefixes:
+            _check_token_prefixes(tok, reasons)
+            leading = _LEADING_SEGMENT_RE.fullmatch(tok)
+            if leading:
+                desc = BANNED_LEADING_SEGMENTS.get(_sha256(leading.group(1)))
+                if desc and desc not in reasons:
+                    reasons.append(desc)
 
     if include_command_bigrams:
         for i in range(len(tokens) - 1):
@@ -477,3 +534,120 @@ def test_hashed_pine_sources_are_skipped(tmp_path: Path) -> None:
     (tests_dir / "README.md").write_text("# Fixture\n", encoding="utf-8")
     found = [p.name for p in _iter_target_files(tests_dir)]
     assert found == ["README.md"]
+
+
+@pytest.mark.parametrize(
+    ("table", "prefix", "sample"),
+    (
+        pytest.param(
+            BANNED_ALPHA_NUM_PREFIXES, "sample", "before_sample27_after",
+            id="alphanumeric",
+        ),
+        pytest.param(
+            BANNED_ONE_SEG_HYPHEN_PREFIXES, "sample-", "before-sample-value-after",
+            id="one-segment",
+        ),
+        pytest.param(
+            BANNED_TWO_SEG_HYPHEN_PREFIXES, "sample-row-", "before_sample_row_value_after",
+            id="two-segment",
+        ),
+        pytest.param(
+            BANNED_LETTER_SUFFIX_HYPHEN_PREFIXES, "sample-", "before-sample-k-after",
+            id="letter-suffix",
+        ),
+    ),
+)
+def test_check_line_reports_prefix_inside_compound(
+    table: dict[str, str], prefix: str, sample: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(table, _sha256(prefix), "synthetic prefix")
+    assert _check_line(sample, include_command_bigrams=True) == ["synthetic prefix"]
+
+
+@pytest.mark.parametrize(
+    ("table", "prefix", "sample"),
+    (
+        pytest.param(BANNED_ALPHA_NUM_PREFIXES, "sample", "note about SAMPLE27",
+                     id="alphanumeric"),
+        pytest.param(BANNED_ONE_SEG_HYPHEN_PREFIXES, "sample-", "note about SAMPLE-value",
+                     id="one-segment"),
+        pytest.param(BANNED_TWO_SEG_HYPHEN_PREFIXES, "sample-row-", "note about SAMPLE-row-value",
+                     id="two-segment"),
+        pytest.param(BANNED_LETTER_SUFFIX_HYPHEN_PREFIXES, "sample-", "note about SAMPLE-k",
+                     id="letter-suffix"),
+        pytest.param(BANNED_BRANCH_PREFIXES, "sample/", "note about SAMPLE/detail",
+                     id="branch"),
+    ),
+)
+def test_check_line_reports_digested_prefix(
+    table: dict[str, str], prefix: str, sample: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(table, _sha256(prefix), "synthetic prefix")
+    assert _check_line(sample, include_command_bigrams=True) == ["synthetic prefix"]
+    assert _check_line("clean public note", include_command_bigrams=True) == []
+
+
+def test_prefixes_are_checked_in_test_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(BANNED_ALPHA_NUM_PREFIXES, _sha256("sample"), "synthetic prefix")
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "README.md").write_text(
+        "clean public note\nnote about SAMPLE27\n", encoding="utf-8"
+    )
+    assert _scan_repo(tmp_path) == ["tests/README.md:2: synthetic prefix"]
+
+
+def test_tmp_scratch_prefix_matches_letters_underscore_digits() -> None:
+    sample = "export --out " + "/tmp" + "/sample_27/result.json"
+    assert _check_line(sample, include_command_bigrams=True) == [
+        DEFAULT_TMP_PREFIX_REASON
+    ]
+    other = "export --out " + "/tmp" + "/sample_27.csv"
+    assert _check_line(other, include_command_bigrams=True) == []
+
+
+def test_kept_name_skips_whole_and_run_prefixes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(globals(), "KEPT_NAMES", {"sample27-value": "fixture name"})
+    monkeypatch.setitem(BANNED_ALPHA_NUM_PREFIXES, _sha256("sample"), "synthetic run prefix")
+    monkeypatch.setitem(
+        BANNED_ONE_SEG_HYPHEN_PREFIXES, _sha256("sample27-"), "synthetic token prefix"
+    )
+    assert _check_line("SAMPLE27-VALUE") == []
+
+
+def test_kept_name_leaves_other_names_with_same_prefix_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(globals(), "KEPT_NAMES", {"sample_value": "fixture name"})
+    monkeypatch.setitem(BANNED_ONE_SEG_HYPHEN_PREFIXES, _sha256("sample-"), "synthetic prefix")
+    assert _check_line("sample_value") == []
+    assert _check_line("sample_other") == ["synthetic prefix"]
+
+
+def test_kept_name_still_reports_exact_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(globals(), "KEPT_NAMES", {"sample_value": "fixture name"})
+    monkeypatch.setitem(BANNED_ONE_SEG_HYPHEN_PREFIXES, _sha256("sample-"), "synthetic prefix")
+    monkeypatch.setitem(BANNED_EXACT_TOKENS, _sha256("sample-value"), "synthetic exact run")
+    assert _check_line("sample_value") == ["synthetic exact run"]
+    monkeypatch.setitem(BANNED_EXACT_TOKENS, _sha256("sample_value"), "synthetic exact token")
+    assert _check_line("sample_value") == ["synthetic exact token"]
+
+
+def test_kept_name_does_not_allow_longer_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(globals(), "KEPT_NAMES", {"sample27": "fixture name"})
+    monkeypatch.setitem(BANNED_ALPHA_NUM_PREFIXES, _sha256("sample"), "synthetic prefix")
+    assert _check_line("sample27") == []
+    assert _check_line("sample27_more") == ["synthetic prefix"]
+
+
+def test_check_line_reports_leading_segment_in_whole_identifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(
+        globals(), "BANNED_LEADING_SEGMENTS", {_sha256("sample27"): "synthetic leading segment"}
+    )
+    assert _check_line("SAMPLE27Value2") == ["synthetic leading segment"]
+    assert _check_line("othersample27value2") == []
+    assert _check_line("sample27value2_part") == []

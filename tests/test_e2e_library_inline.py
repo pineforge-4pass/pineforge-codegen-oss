@@ -37,7 +37,7 @@ BARS = 600
 @pytest.fixture(scope="module")
 def twin(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("xsym_library_twin")
+    base = tmp_path_factory.mktemp("library_inline_replay")
     imported = (SCRIPTS / "signals_import.pine").read_text(encoding="utf-8")
     spelled = (SCRIPTS / "signals_spelled.pine").read_text(encoding="utf-8")
     layout = Layout(base / "env")

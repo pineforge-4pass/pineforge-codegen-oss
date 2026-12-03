@@ -163,8 +163,8 @@ CASES = tuple(case for cases in (
     # The same sessions with TradingView's weekday mask, which admits each
     # window on its session day: the Sunday-evening open is Monday's. The
     # time-of-day predicate tested the instant's own weekday and missed every
-    # Sunday-evening open until
-    # engine time/color cases (their tapes w11-sessmask{,2,3}-btc15).
+    # Sunday evening open before the engine applied the mask to the
+    # session day.
     _cases("es1-60-dst-mar", "1700-1600:23456", "America/Chicago", {}),
     _cases("es1-60-dst-nov", "1700-1600:23456", "America/Chicago", {}),
     _cases("es1-60-thanksgiving", "1700-1600:23456", "America/Chicago", {}),
@@ -172,8 +172,8 @@ CASES = tuple(case for cases in (
     _cases("xauusd-60-dst-mar", "1800-1700:23456", "America/New_York", {}),
     # A 24-hour day: "0000-2400", whose "2400" is the day's end, and
     # TradingView's spelling "0000-0000": always in market. The predicate
-    # skipped the "2400" window and missed all 97 bars until engine lane
-    # W11-ENG-TIME-COLOR (its tapes w11-sess2400-{btc15,btc1d,xau15}).
+    # skipped the "2400" window and missed all 97 bars before the engine
+    # recognized "2400" as the end of the day.
     _cases("eth-60-24x7", "0000-2400", "UTC", {}),
     _cases("eth-60-24x7", "0000-0000", "UTC", {}),
 ) for case in cases) + (

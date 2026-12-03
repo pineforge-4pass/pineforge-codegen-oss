@@ -39,7 +39,7 @@ TAPE = Path(__file__).parent / "fixtures" / "lazy_call_history" / "tg-lazyhist-b
 # Pre-change baseline (PR #150): the call-local history.
 LEGACY = "76a5b264b7ffe3e1e97d2aabf218d122ad5d037c"
 
-HEADER = '//@version=6\nstrategy("e2e-tail-g-lazy-call-history", overlay=true)\n'
+HEADER = '//@version=6\nstrategy("Lazy call history", overlay=true)\n'
 NAMES = ("a", "l", "p1", "p3", "pn", "tn", "tna", "tt")
 TRACES = "".join(f"// @pf-trace {name}={name}\n" for name in NAMES)
 # The tape's shapes: in functions called on every bar, and at the top level.

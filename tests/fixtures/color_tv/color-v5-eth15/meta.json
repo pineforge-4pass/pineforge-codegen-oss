@@ -1,6 +1,6 @@
 {
-  "title": "w11 color v5",
-  "slug": "w11-color-v5-eth15",
+  "title": "color v5",
+  "slug": "color-v5-eth15",
   "source": "TradingView export",
   "channel": "ws-report-v1",
   "exportedAt": "2026-09-28T07:08:17.302Z",
@@ -10,7 +10,7 @@
     "from": "2025-04-01",
     "to": "2025-04-04"
   },
-  "pine_sha256": "bf2fda0670eb73d4bfc2998e2367747199939b2f0966b5f724c7722e00dcad66",
+  "pine_sha256": "022c82b9a805c4943f47864283f0242d3bd0f497542a1edfc493b02e6b41e5a9",
   "tv_trades_sha256": "6173b30fbb1a0f21ed49b98b1678b51ff8badf500cc171ec0ae3eadc13e5688c",
   "tv_trades_rows": 1152
 }

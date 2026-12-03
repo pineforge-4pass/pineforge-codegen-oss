@@ -7,7 +7,7 @@ its first argument, which it read as a float for a ``color.*`` constant, a
 color variable the analyzer types float (``c1 = color.new(...)``). The
 constructor was ``std::vector<double>{...}``: assigning it to the member did
 not compile, and bracing a ``color.new(...)`` into doubles is a narrowing
-error, so every such script failed to compile (W11's alpha probe among them).
+error, so every such script failed to compile, including the transparency strategy.
 
 TradingView's tape of ``fixtures/silent2_tv/cgs2_color_arrays`` spells each
 element's channels and transparency on every close.

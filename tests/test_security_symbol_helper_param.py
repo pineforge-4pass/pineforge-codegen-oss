@@ -125,7 +125,7 @@ def test_nested_helper_symbols_replay_tradingview_tape(tmp_path_factory):
     """The symbol and the timeframe through ``h(sym, tf) => g(sym, tf)``,
     one call with the chart's Heikin-Ashi symbol: all 265 exit Signals."""
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("xsym_nested_tf")
+    base = tmp_path_factory.mktemp("nested_symbol_replay")
     exits = replay(engine, base, {"probe": Build(source("xa_nested_tf", XSYM_TV))})
     tape = tape_exits("xa_nested_tf", XSYM_TV)
     assert len(tape) == 265
