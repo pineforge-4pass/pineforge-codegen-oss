@@ -1,6 +1,6 @@
 """The changelog keeps one dated section per released version.
 
-A release commit (its subject is ``release: vX.Y.Z`` and the tag ``vX.Y.Z`` points at it) must not leave the notes it ships under the
+A release commit (its subject starts with ``release: v`` followed by the full version) must not leave the notes it ships under the
 Unreleased heading: the notes of 1.13.0 and 1.14.0 stayed under it after both tags existed, so the Unreleased section listed shipped
 changes as if they were still to come.  These rows read the release commits (the commits the tags point at; a checkout without the
 tags still has them) and compare the changelog of each release with the changelog of the previous release.
@@ -18,9 +18,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG = ROOT / "CHANGELOG.md"
-RELEASE_SUBJECT = re.compile(r"^release: v(\d+)\.(\d+)\.(\d+)\b")
+RELEASE_SUBJECT = re.compile(r"^release: v(\d+)\.(\d+)\.(\d+)\b(-(?:alpha|beta|rc)\.\d+\b)?")
 # 1.13.0 is the first release whose notes were left under the Unreleased heading; the sections of the earlier releases are as released.
 FIRST_CHECKED = (1, 13, 0)
+ReleaseVersion = tuple[int, int, int, str]
 
 
 def _git(*args: str) -> str:
@@ -30,22 +31,31 @@ def _git(*args: str) -> str:
     return done.stdout
 
 
-def _releases() -> list[tuple[tuple[int, int, int], str, str]]:
+def _version_order(version: ReleaseVersion) -> tuple[int, int, int, int, int]:
+    major, minor, patch, suffix = version
+    channel, _, number = suffix.removeprefix("-").partition(".")
+    return major, minor, patch, ("alpha", "beta", "rc", "").index(channel), int(number or "0")
+
+
+def _releases() -> list[tuple[ReleaseVersion, str, str]]:
     """Release commits found in the history, oldest version first: (version, commit, committer date)."""
     found = []
     for line in _git("log", "--format=%H%x09%cs%x09%s", "--grep=^release: v").splitlines():
         sha, date, subject = line.split("\t", 2)
         match = RELEASE_SUBJECT.match(subject)
         if match:
-            found.append((tuple(int(part) for part in match.groups()), sha, date))
-    found.sort()
+            major, minor, patch, suffix = match.groups()
+            version = int(major), int(minor), int(patch), suffix or ""
+            found.append((version, sha, date))
+    found.sort(key=lambda release: (_version_order(release[0]), release[1], release[2]))
     if len(found) < 2:
         pytest.skip("the release commits are not in this checkout (shallow history)")
     return found
 
 
-def _version(version: tuple[int, int, int]) -> str:
-    return ".".join(str(part) for part in version)
+def _version(version: ReleaseVersion) -> str:
+    major, minor, patch, suffix = version
+    return f"{major}.{minor}.{patch}{suffix}"
 
 
 def _bullets(text: str) -> list[tuple[str, str]]:
@@ -82,11 +92,11 @@ def _file_at(commit: str) -> str:
     return _git("show", f"{commit}:CHANGELOG.md")
 
 
-def _checked_pairs() -> list[tuple[tuple[int, int, int], str, str, str]]:
+def _checked_pairs() -> list[tuple[ReleaseVersion, str, str, str]]:
     releases = _releases()
     pairs = []
     for index, (version, sha, date) in enumerate(releases):
-        if version >= FIRST_CHECKED and index > 0:
+        if version[:3] >= FIRST_CHECKED and index > 0:
             pairs.append((version, sha, date, releases[index - 1][1]))
     if not pairs:
         pytest.skip("no release from 1.13.0 on is in this checkout")
