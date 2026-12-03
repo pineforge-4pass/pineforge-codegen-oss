@@ -333,7 +333,6 @@ def _plain_close_cpp(source, monkeypatch):
     _close_request(merge="gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on"),
     _close_request(merge="lookahead = barmerge.lookahead_off"),
     "mode = barmerge.lookahead_on\n" + _close_request(merge="lookahead = mode"),
-    _close_request(symbol='"NASDAQ:MSFT"'),
     _close_request(symbol="ticker.heikinashi(syminfo.tickerid)"),
     'values = request.security_lower_tf(syminfo.tickerid, "W", close)\n'
     'weekly_close = array.size(values) > 0 ? array.get(values, 0) : na',
@@ -343,6 +342,14 @@ def test_other_close_requests_keep_plain_cpp(request_body, monkeypatch):
     actual = transpile(source)
     assert actual == _plain_close_cpp(source, monkeypatch)
     assert _registrations(actual)
+    assert "PineSecurityChartPublisher" not in actual
+
+
+def test_other_symbol_close_request_keeps_plain_cpp(monkeypatch):
+    # A request on another symbol emits no register_security_eval call, so byte equality with the plain build is its check.
+    source = _weekly_close_source(_close_request(symbol='"NASDAQ:MSFT"'))
+    actual = transpile(source)
+    assert actual == _plain_close_cpp(source, monkeypatch)
     assert "PineSecurityChartPublisher" not in actual
 
 
