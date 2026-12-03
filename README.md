@@ -20,7 +20,7 @@ Release **1.4.0 grades <!-- pf:releases[1.4.0].scoreboard.excellent|int -->7,983
 
 Release 1.3.0 recorded <!-- pf:releases[1.3.0].scoreboard.excellent|int -->7,982<!-- /pf --> excellent / <!-- pf:releases[1.3.0].scoreboard.strong|int -->7<!-- /pf --> strong on <!-- pf:releases[1.3.0].scoreboard.graded|int -->7,989<!-- /pf --> probes; its historical result remains scoped to that pair.
 
-The quantities above render from the public [facts tokens](https://github.com/pineforge-4pass/pineforge-release/blob/main/facts/facts.json). Maintain them with `lab facts render --repo . --facts <local facts file or pinned raw URL>`; `lab facts check` with the same inputs reports drift. Grades are registry-derived; the authored-script and closed-trade inventory is explicitly sourced to a historical public README for the identical population, not to registry row or slug totals.
+The quantities above render from the public [facts tokens](https://github.com/pineforge-4pass/pineforge-release/blob/main/facts/facts.json). Maintain them with `lab facts render --repo . --facts <local facts file or pinned raw URL>`; `lab facts check` with the same inputs reports drift. Grades are registry-derived; the authored-script and closed-trade inventory is explicitly sourced to a historical public README for the 1.0.1 population, not to registry row or slug totals.
 
 The engine's [validation scoreboard](https://github.com/pineforge-4pass/pineforge-engine#validation-scoreboard)
 describes how a probe is graded.
@@ -33,7 +33,7 @@ See the [changelog](https://github.com/pineforge-4pass/pineforge-codegen-oss/blo
 for the changes in each release from 1.0.0 on and the release-note policy.
 
 - **Pure Python, zero runtime dependencies** — `transpile()` and
-  `transpile_full()` are the supported Python entry points.
+  `transpile_full()` are the Python entry points covered by the 1.0 contract; `transpile_with_request_inventory()` adds a request feed inventory.
 - **Located diagnostics** — the support checker rejects unsupported Pine with
   a `file:line:col` location before any C++ is emitted, and
   `transpile_full()` returns nonfatal warnings and, since 1.5.0, notes for supported scripts,
@@ -42,7 +42,7 @@ for the changes in each release from 1.0.0 on and the release-note policy.
 ## Releases and this README
 
 <!-- Release lane: before a release is tagged, add it to the Engine pairing
-table and update every line that names `1.6.1` or `v1.6.1` as the current
+table and update every line that names `1.15.0` or `v1.15.0` as the current
 release or pair (this section's version and date, the baseline paragraph at
 the top, the engine `src/source/` link, the `@pf-trace` note, the clone
 command and its example output, "This section describes …", the timing note)
@@ -52,7 +52,7 @@ hosted-server line name no version. -->
 
 This README ships with each release as its package description on PyPI
 (`pineforge-codegen`); releases from 0.7.0 on are also on npm as
-`@pineforge/codegen-pyodide`. It describes 1.6.1 (2026-10-18)
+`@pineforge/codegen-pyodide`. It describes 1.15.0 (2026-12-02)
 and what changed since 0.10.4. The 1.4.0 release's behavior was validated
 before tagging on codegen `bfc4ddce` with engine `b3192bfc`, excluding engine
 request #356; those validation builds reported `1.3.0`. Historical measurements
@@ -188,6 +188,8 @@ transpile(
     check_support: bool = True,   # run the support checker before codegen
     filename: str = "<input>",    # name used in error locations
     libraries: Mapping[str, str] | None = None,   # imported Pine libraries (new in 1.0.0)
+    history_capacity: int | None = None,
+    drawing_capacity: int | None = None,
     loop_timeout_ms: int | None = None,   # 2000 ms per loop entry
 ) -> str
 ```
@@ -231,6 +233,8 @@ transpile_full(
     check_support: bool = True,
     filename: str = "<input>",
     libraries: Mapping[str, str] | None = None,   # new in 1.0.0
+    history_capacity: int | None = None,
+    drawing_capacity: int | None = None,
     loop_timeout_ms: int | None = None,
 ) -> dict
 ```
@@ -274,13 +278,13 @@ renamed or removed, and the changelog lists the values that changed.
 [List the other symbols a script requests](#list-the-other-symbols-a-script-requests)).
 A rejected script raises `CompileError` with its diagnostics. The Pyodide
 package ships `gate/glue.py`'s `transpile_json(source) -> str`, whose JSON
-success and error envelopes carry the same manifest and, since 1.0.0, the same
+manifest appears only in the success envelope. Both envelopes carry, since 1.0.0, the same
 warnings; since 1.1.0 the success envelope also carries `requests`. Since 1.5.0, notes, the
 informational level described under [Diagnostic codes](#diagnostic-codes),
 travel in the same `diagnostics` lists with `"severity": "note"`. See the
 [1.0 public contract](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/PUBLIC_CONTRACT.md)
 for the exact fields, severity values, and input key rules. There is no
-installed CLI or exit-code contract.
+transpilation CLI or exit-code contract. The package installs `pf-cpp-allowlist` to check generated C++.
 
 ### Diagnostic codes
 
@@ -330,7 +334,7 @@ See [Diagnostic codes](docs/PUBLIC_CONTRACT.md#diagnostic-codes).
 A run reads another symbol's bars only from the feed it is given for that
 symbol string and timeframe, matched byte for byte. `transpile_full()`'s
 `requests` (new in 1.1.0) names those feeds before the run, one entry per
-request site:
+symbol and timeframe combination at each request site:
 
 ```python
 from pineforge_codegen import transpile_full
@@ -465,7 +469,7 @@ cpp = transpile(pine)   # emitted on_bar tail records `r` each bar
 Trace a script variable or an expression over script variables and bar
 fields, such as `// @pf-trace gap=close - e` or
 `// @pf-trace body=math.abs(close - open)`. A `ta.*` call written in the
-pragma itself is not computed: `// @pf-trace rsi=ta.rsi(close, 14)` records
+pragma itself has no registered call site: `// @pf-trace rsi=ta.rsi(close, 14)` records
 `na` on every bar, and its C++ carries an `/* unsupported: ta.rsi */` marker.
 0.10.4, 1.0.0, 1.0.1, 1.1.0, 1.2.0 and 1.3.0 all behave this way.
 This placeholder is an implementation gap under the
@@ -489,8 +493,7 @@ pragmas = extract_pf_trace_pragmas(src)
 tokens  = Lexer(src, filename="strategy.pine").tokenize()
 ast     = Parser(tokens, source=src, filename="strategy.pine").parse()
 check_support_or_raise(ast, filename="strategy.pine")
-ctx     = Analyzer(ast, filename="strategy.pine").analyze()
-ctx.pf_trace_pragmas = pragmas
+ctx     = Analyzer(ast, filename="strategy.pine").analyze(trace_pragmas=pragmas)
 cpp     = CodeGen(ctx).generate()
 ```
 
@@ -532,7 +535,7 @@ located error.
 
 ## How it works
 
-`transpile()` runs these passes, in order:
+These are selected steps of `transpile()`, in order:
 
 ```
 pine source
@@ -540,7 +543,7 @@ pine source
   ├─ 1. extract_pf_trace_pragmas   // @pf-trace comments pulled out first
   ├─ 2. Lexer → Parser             token stream → Pine v6 AST
   ├─ 3. library inlining           imported Pine libraries inlined into the AST
-  ├─ 4. support_checker            reject anything the engine can't run faithfully
+  ├─ 4. support_checker            reject unsupported forms and report some approximations
   ├─ 5. AST rewrites               requests with no data, request.security contexts,
   │                                bounded TA lengths, builtin keyword arguments
   ├─ 6. Analyzer                   type inference, scope resolution, TA bookkeeping
@@ -559,7 +562,7 @@ in its constructor.
 
 ## Engine pairing
 
-Generated C++ compiles only against the engine it was generated for:
+Generated C++ is supported only with the matching engine release:
 
 | Codegen | Engine | Status |
 | --- | --- | --- |
@@ -573,6 +576,7 @@ Generated C++ compiles only against the engine it was generated for:
 | 1.5.0 (PyPI, 2026-10-12) | `v1.5.0` | Adds the nonfatal `note` diagnostic severity and diagnostic `user_message` templates. Regenerate and relink. |
 | 1.6.0 (PyPI, 2026-10-17) | `v1.6.0` | Emitted C++ and the Python, JSON and diagnostic contract are unchanged since 1.5.0; test and comment cleanup only (#200, #201, #202). Regenerate and relink. |
 | 1.6.1 (PyPI, 2026-10-18) | `v1.6.1` | Fixes emitted C++ for calendar built-ins called with `timezone=` and no positional `time`, and for `var` array initializers over unary-signed or mixed numeric constants (#205); the Python, JSON and diagnostic contract are unchanged since 1.6.0. Regenerate and relink. |
+| 1.15.0 | `v1.15.0` | Regenerate and relink. |
 | Later `X.Y.Z` releases | `vX.Y.Z` of the same version | See below. |
 
 On the 0.x line the engine and codegen versions are independent, and the
@@ -599,7 +603,7 @@ Pine as `strategy.pine`, write `strategy.generated.cpp` with the
 
 ```bash
 # 1.6.1 pairs with engine v1.6.1. For 0.10.4 use v0.13.1.
-git clone --branch v1.6.1 https://github.com/pineforge-4pass/pineforge-engine.git
+git clone --branch v1.15.0 https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
 cp ../strategy.generated.cpp tutorial/macd/generated.cpp   # the tutorial's strategy slot
 bash tutorial/run.sh    # needs cmake, a C++17 compiler and python3
@@ -725,7 +729,7 @@ quote. The commercial-license store (coming soon) will take orders online.
 
 ## Explicit Pine execution attachment
 
-This section describes the 1.6.1 and engine `v1.6.1` pair. The Pine execution adapter is
+This section describes the 1.15.0 and engine `v1.15.0` pair. The Pine execution adapter is
 the engine's full Pine execution runtime (`PineExecutionAdapter` and
 `PineStrategyHost` in the engine's `src/source/`): order lifecycle, bracket
 legs, fill-price and slippage rules, POOC / `calc_on_order_fills`, margin
