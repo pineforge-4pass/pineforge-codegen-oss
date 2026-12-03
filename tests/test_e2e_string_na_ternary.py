@@ -48,7 +48,7 @@ def test_numeric_ternary_na_arm_is_unchanged():
 
 def test_string_na_replays_tradingview_tape(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("xsym_string_na")
+    base = tmp_path_factory.mktemp("string_na_replay")
     exits = replay(engine, base, {"probe": Build(source("xc_string_na", FIXTURES))})
     # TradingView lists the position still open at the window's end with an
     # empty Signal: no close was sent for it.

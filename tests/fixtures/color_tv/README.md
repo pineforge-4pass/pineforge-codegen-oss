@@ -1,10 +1,8 @@
 # Colors as TradingView reads them back
 
-Copied unchanged from the engine repository, branch `r5/w11-time-color` at
-`4d43785d` (the time/color handling), `tests/fixtures/color_tv/`, where
-`tests/test_color_tapes.cpp` replays them through `include/pineforge/color.hpp`.
-Here `tests/test_e2e_color_tapes.py` replays them end to end, through the
-transpiler.
+These fixtures come from the engine's color tests for
+`include/pineforge/color.hpp`. Here `tests/test_e2e_color_tapes.py` checks
+the same color reads through the transpiler.
 
 TradingView stores a color's transparency `t` (0 opaque, 100 invisible) as
 the alpha byte nearest `255 * (100 - t) / 100`. `color.t` reads a byte `a`
@@ -24,25 +22,25 @@ The v6 packed ARGB inventory used by the input-color manifest is
 `white=0xFFFFFFFF`, and `yellow=0xFFFDD835`. Every value has `t=0`
 and therefore an `0xFF` alpha byte.
 
-Each directory is one TradingView export (the export covers the whole
-requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
-for byte, alongside `metrics.json` and `meta.json`, on BINANCE:ETHUSDT.P 15 from
-2025-04-01 00:00 UTC. Each probe opens positions on even bars and closes them
-on odd bars, and each exit's comment spells what the script read on the bar
+Each directory covers the full requested range on BINANCE:ETHUSDT.P
+(15 minutes), starting at 2025-04-01 00:00 UTC. `tv_trades.csv` (times at
+UTC+8) matches the export byte for byte. `strategy.pine` matches the export
+except for the reworded comment and shorter title. `metrics.json` and `meta.json` sit
+beside them. Each strategy opens positions on even bars and closes them on
+odd bars, and each exit's comment spells what the script read on the bar
 before its fill:
 
-- `w11-color-v6-eth15` and its `//@version=5` twin `w11-color-v5-eth15`:
+- `color-v6-eth15` and its `//@version=5` twin `color-v5-eth15`:
   - `n0` / `n1` / `n2`: `r,g,b,t` of the seventeen named constants;
   - `t<k>:`: `color.t` of `color.new(color.red, k)`, `color.new(color.red,
     k + 0.5)`, `color.rgb(10, 20, 30, k)`, `color.new(#123456, k)` and
     `color.new(color.new(color.blue, 50), k)`, for `k = 0 .. 100`.
 
-PineForge refuses a `//@version=5` script, so the v5 twin is replayed as its
-global code calling the synthetic v5 library `pftest/W11ColorV5/1`, which
-holds its color reads (`../library_scripts/w11_color_v5_import.pine`,
-`../pine_libraries`).
+PineForge refuses a `//@version=5` script, so the v5 replay uses a script
+that calls a synthetic Pine v5 library for its color reads
+(`../library_scripts/color_v5_import.pine`, `../pine_libraries`).
 
 | tape | range | trades | tv_trades.csv sha256 | strategy.pine sha256 |
 |---|---|---:|---|---|
-| `w11-color-v6-eth15` | 2025-04-01 .. 2025-04-04 | 576 | `a15d2aae0d9c4a4a234e9dd545fcee3b571076626515adfefd01d990096132a6` | `50c3b73997cfdab4ce949d84824f0cd4a4bcc2d4f189848b409002a481604f60` |
-| `w11-color-v5-eth15` | 2025-04-01 .. 2025-04-04 | 576 | `6173b30fbb1a0f21ed49b98b1678b51ff8badf500cc171ec0ae3eadc13e5688c` | `bf2fda0670eb73d4bfc2998e2367747199939b2f0966b5f724c7722e00dcad66` |
+| `color-v6-eth15` | 2025-04-01 .. 2025-04-04 | 576 | `a15d2aae0d9c4a4a234e9dd545fcee3b571076626515adfefd01d990096132a6` | `a84dbec115570583ae09810fb1e45b87c858cfad8b5fb9580f5cd5985295a0c3` |
+| `color-v5-eth15` | 2025-04-01 .. 2025-04-04 | 576 | `6173b30fbb1a0f21ed49b98b1678b51ff8badf500cc171ec0ae3eadc13e5688c` | `022c82b9a805c4943f47864283f0242d3bd0f497542a1edfc493b02e6b41e5a9` |

@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// Clean-room synthetic v5 library for PineForge's color tests (lane
-// CG-SESSION-REPIN). Not a published TradingView library. Its exported
-// functions hold the color reads of the synthetic v5 strategy
-// w11-color-v5-eth15 (fixtures/color_tv), whose TradingView tape pins what
-// v5 reads for every named color and a transparency sweep.
+// Synthetic v5 library for PineForge's color tests. Its exports read
+// every named color and a range of transparency values.
 
 //@version=5
-library("W11ColorV5")
+library("ColorV5")
 
 q(color c) =>
     str.tostring(color.r(c)) + "," + str.tostring(color.g(c)) + "," + str.tostring(color.b(c)) + "," + str.tostring(color.t(c))

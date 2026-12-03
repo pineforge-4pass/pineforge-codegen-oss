@@ -8,7 +8,7 @@ from .ast_nodes import (
 )
 
 
-# Pine v6 r,g,b,t readouts in tests/fixtures/color_tv/w11-color-v6-eth15,
+# Pine v6 r,g,b,t values in tests/fixtures/color_tv/color-v6-eth15,
 # n0/n1/n2. The native receipt test checks the corresponding engine symbols.
 COLOR_CONSTANT_VALUES = {
     "red": 0xFFF23645,

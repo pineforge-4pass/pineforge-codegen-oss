@@ -47,7 +47,7 @@ if m == 15 or m == 45
 
 def test_nested_helper_timeframes_replay_tradingview_tape(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("xsym_nested_tf_only")
+    base = tmp_path_factory.mktemp("nested_timeframe_replay")
     exits = replay(engine, base, {"probe": Build(source("xa_nested_tf_only", XSYM_TV)),
                                   "twin": Build(LITERAL_TWIN)})
     tape = tape_exits("xa_nested_tf_only", XSYM_TV)

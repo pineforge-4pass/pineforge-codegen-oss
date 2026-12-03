@@ -95,7 +95,7 @@ def _window_feed(engine: Path, base: Path) -> Path:
 @pytest.fixture(scope="module")
 def tape_runs(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("tail_f_tapes")
+    base = tmp_path_factory.mktemp("language_feature_replays")
     feed = _window_feed(engine, base)
     layout = Layout(base / "env")
     builds = {}
