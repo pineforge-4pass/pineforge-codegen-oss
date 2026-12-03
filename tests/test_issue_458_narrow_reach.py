@@ -28,6 +28,11 @@ def _assert_member(body, family, expected):
         assert "class _PFExecutedExtreme" not in cpp
 
 
+def _with_lowest(body):
+    """The row's script with its call written out."""
+    return re.sub("CALL", "ta.lowest(low, 5)", body)
+
+
 @pytest.mark.parametrize("body", [
     pytest.param("if gate\n    result := low\nelse\n    result := CALL", id="else"),
     pytest.param("if gate\n    result := low\nelse if close > open\n    result := CALL",
@@ -58,19 +63,97 @@ def test_if_block_position_keeps_execution_window(body):
 
 
 @pytest.mark.parametrize("body", [
-    pytest.param("if gate\n    result := close > open ? CALL : close", id="ternary-arm"),
+    pytest.param("if gate\n    result := close > open ? CALL : close", id="if-block-arm"),
+    pytest.param("if gate\n    result := close > open ? close : CALL", id="if-block-third-operand"),
+    pytest.param("if gate\n    result := close > open ? (high > low ? CALL : low) : close",
+                 id="if-block-nested-arm"),
+    # The shape TradingView's current output was read from: a declaration in
+    # the then-body of an `if`, the call in the second operand and a history
+    # read in the third.
+    pytest.param("if gate\n    float picked = inputLen > 0 ? CALL : low[2]\n    result := picked",
+                 id="if-block-declaration-arm"),
+])
+def test_ternary_arm_keeps_execution_window(body):
+    # In an `if` block only the chosen arm of `?:` runs, so a call in an arm
+    # is skipped on the bars that choose the other arm, as it is on the bars
+    # where the block does not run. The site counts its own executions
+    # (analyzer/call_handlers.py::_conditional_call_ids).
+    _assert_member(_with_lowest(body), "lowest", "_PFExecutedExtreme<false>")
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param("result := CALL", id="top-level-store"),
+    pytest.param("result := CALL < close ? low : high", id="ternary-condition"),
+    # Outside every block a call whose own history is read runs on every bar
+    # (codegen/ta.py::_lazy_edge_ta_hoist_plan), and its arguments with it.
+    pytest.param("result := gate ? CALL[1] : close", id="arm-history-read"),
+    pytest.param("result := gate ? ta.sma(CALL, 3)[1] : close",
+                 id="arm-history-read-argument"),
+])
+def test_every_bar_site_keeps_chart_window(body):
+    # A call that runs on every bar has no bar to skip: the condition of a
+    # `?:` runs whenever the `?:` does.
+    _assert_member(_with_lowest(body), "lowest", "pineforge::source::PineFixedLowest")
+
+
+@pytest.mark.parametrize("body", [
     pytest.param("bool ok = false\nif gate\n    ok := gate and close > CALL\nresult := ok ? low : high",
                  id="and-operand"),
     pytest.param("bool ok = false\nif gate\n    ok := gate or close > CALL\nresult := ok ? low : high",
                  id="or-operand"),
+    pytest.param("bool ok = gate and close > CALL\nresult := ok ? low : high",
+                 id="top-level-and-operand"),
+    # In a block, where an arm of `?:` marks its call: a lazy operand around
+    # the arm, and a lazy operand in the arm, stay held.
+    pytest.param("bool ok = false\nif gate\n    ok := gate and (close > open ? CALL : low) < close\n"
+                 "result := ok ? low : high", id="arm-in-and-operand"),
+    pytest.param("bool ok = false\nif gate\n    ok := close > open ? gate and close > CALL : false\n"
+                 "result := ok ? low : high", id="and-operand-in-arm"),
+    # Held: an arm of `?:` in a statement outside every `if`. Only the chosen
+    # arm runs there too, but TradingView's current output is read only for
+    # an arm inside an `if` block.
+    pytest.param("float picked = gate ? CALL : na\nresult := picked",
+                 id="held-top-level-ternary-arm"),
+    pytest.param("result := gate ? CALL : close", id="top-level-second-operand"),
+    pytest.param("result := gate ? close : CALL", id="top-level-third-operand"),
+    pytest.param("result := gate ? (close > open ? CALL : low) : close",
+                 id="top-level-nested-arm"),
+    pytest.param("if (gate ? CALL : low) < close\n    result := low", id="if-head-arm"),
 ])
 def test_unprobed_position_keeps_chart_window(body):
-    # A lazy operand has a clock of its own, and no TradingView capture
-    # relates it to its block's executions. Such a site is declared as every
-    # other site of the call is: for a constant or input length, with the
-    # engine's checked fixed-length type (tests/test_ta_fixed_length_checks.py).
+    # Held positions: each can skip the call on a bar, and no TradingView
+    # capture relates its window to its own executions. A lazy operand has a
+    # clock of its own, in an arm of `?:` or around one too; an arm of `?:`
+    # outside every `if` has no reading of its own. Such a site is declared
+    # as every other site of the call is: for a constant or input length,
+    # with the engine's checked fixed-length type
+    # (tests/test_ta_fixed_length_checks.py).
     _assert_member(body.replace("CALL", "ta.lowest(low, 5)"), "lowest",
                    "pineforge::source::PineFixedLowest")
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param("float picked = switch\n    gate => CALL\n    => close\nresult := picked",
+                 id="switch-arm"),
+    pytest.param("float picked = switch\n    gate => close > open ? CALL : low\n    => close\n"
+                 "result := picked", id="arm-in-switch-arm"),
+    pytest.param("float total = 0.0\nfor i = 1 to 2\n    total += CALL\nresult := total",
+                 id="loop-body"),
+    pytest.param("float total = 0.0\nfor i = 1 to 2\n    total += gate ? CALL : low\n"
+                 "result := total", id="arm-in-loop-body"),
+    pytest.param("pick(bool on) =>\n    on ? CALL : close\nresult := pick(gate)",
+                 id="arm-in-function-body"),
+    pytest.param("pick() =>\n    CALL\nif gate\n    result := pick()",
+                 id="function-called-in-if"),
+])
+def test_unmeasured_context_has_no_execution_window(body):
+    # A `switch` arm, a loop body and a function body can each skip the call
+    # on a bar too, but no TradingView capture shows the window of a call
+    # there, and an arm of `?:` inside one stays with it. No site of the
+    # script is marked: the execution-window class is not written.
+    cpp = transpile(_PREAMBLE + _with_lowest(body) + "\nplot(result)\n")
+    assert "_ta_lowest_" in cpp, "NOT COMPARED: ta.lowest members; expected at least 1, actual=0"
+    assert "class _PFExecutedExtreme" not in cpp
 
 
 @pytest.mark.parametrize(("family", "source", "kernel"), [

@@ -7,7 +7,10 @@ the window. #458 measured that for a direct ``x := ta.func(src, length)`` in
 the then-body of a top-level ``if``
 (tests/test_issue_458_last_five_executions.py). The same holds where the call
 is an operand of a store in an ``if`` nested in a block that runs only while a
-position is open, the usual place of a trailing stop.
+position is open, the usual place of a trailing stop, and where the call is in
+an arm of ``?:`` in such a block: only the chosen arm runs, so a bar on which
+the block runs and chooses the other arm is no execution of the call either
+(the ``if-ternary-arm`` rows).
 
 The engine's fixed-length class, which every other site is declared with, is a
 ring of ``length + 1`` slots addressed by ``bar_index``. When the call next
@@ -102,7 +105,27 @@ if strategy.position_size > 0 and armed
     strategy.entry("win|" + str.tostring(j) + "|" + f(seen - 0.25), strategy.long)
 """,
 }
-_SHAPES = {"nested-operand": _NESTED_OPERAND, "direct-store": _DIRECT_STORE}
+# The call in an arm of `?:`, in a declaration of a block that runs while the
+# script is long: only the chosen arm runs. The block also runs on the bar
+# after each run, where the other arm is chosen: that bar is no execution of
+# the call.
+_IF_TERNARY_ARM = {
+    "highest": f"""if strategy.position_size > 0
+    float seen = armed ? ta.highest(src, {LENGTH}) : na
+    if armed
+        strategy.entry("win|" + str.tostring(j) + "|" + f(seen + 0.25), strategy.long)
+""",
+    "lowest": f"""if strategy.position_size > 0
+    float seen = armed ? ta.lowest(src, {LENGTH}) : na
+    if armed
+        strategy.entry("win|" + str.tostring(j) + "|" + f(seen - 0.25), strategy.long)
+""",
+}
+_SHAPES = {
+    "nested-operand": _NESTED_OPERAND,
+    "direct-store": _DIRECT_STORE,
+    "if-ternary-arm": _IF_TERNARY_ARM,
+}
 
 
 def _script(family, shape):
@@ -130,7 +153,7 @@ def _expected_ids(family):
 
 
 @pytest.mark.parametrize("family", ["highest", "lowest"])
-@pytest.mark.parametrize("shape", ["nested-operand", "direct-store"])
+@pytest.mark.parametrize("shape", list(_SHAPES))
 def test_window_counts_the_call_executions_across_a_gap(tmp_path, shape, family):
     skip_if_no_engine_lib()
     engine = engine_root()
