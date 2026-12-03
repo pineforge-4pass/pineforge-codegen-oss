@@ -20,7 +20,23 @@ supported as exact pairs; on the 0.x line they are independent. See the
   the release commit. A prerelease note describes changes since the preceding
   prerelease or stable tag; the final stable note consolidates the series.
 
-## Unreleased
+## Unreleased (1.16.0)
+
+- When a non-`var` top-level scalar changes only after `request.security`,
+  the call reads its declaration value on the requested bar, directly or
+  through a copy. `PF-W2014` names the later writer. A plain assignment
+  before the copy and the call takes effect on the requested bar
+  ([#530](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/530)).
+- An assigned `if` or `switch` is refused with `PF-E5102` when an arm stores a
+  value of any type, not only a string, into a variable that a later
+  `request.security` call reads, and the script reads the assigned result.
+  This covers every arm of a declaration and the first arm of a
+  reassignment; a reassignment is refused at its own line
+  ([#538](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/538)).
+- The time element of a tuple returned by `request.security` keeps the full
+  millisecond timestamp (it was cut to 32 bits) and is `na` before the first
+  requested bar
+  ([#572](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/572)).
 
 ## 1.15.0 — 2026-12-02
 
