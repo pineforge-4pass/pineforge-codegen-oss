@@ -561,47 +561,83 @@ class CallHandlers:
             )
         return False
 
-    def _if_block_call_ids(self) -> set[int]:
-        """The calls of the script's own statements that run on every
-        execution of an ``if`` / ``else`` block, by node id.
+    def _conditional_call_ids(self) -> set[int]:
+        """The calls of the script's own statements that an ``if`` / ``else``
+        block runs, by node id: each is skipped on the bars where its block
+        does not run.
 
-        A block is the then- or else-body of an ``if``, at any depth and in
-        the statement or the value form (``x = if ...``); an ``else if`` is
-        an ``if`` inside the else block. A call counts wherever its
-        statement evaluates it each time the block runs: a store, a
-        declaration, a compound store, an operand, an argument, a nested
-        ``if`` condition or a history read.
+        One rule: Pine runs the statements of an ``if`` / ``else`` block only
+        when the block runs, and in a block an arm of ``?:`` only when the
+        condition chooses it. A call in either runs on some bars and is
+        skipped on the others.
+
+        * A block is the then- or else-body of an ``if``, at any depth and in
+          the statement or the value form (``x = if ...``); an ``else if`` is
+          an ``if`` inside the else block. A call counts wherever its
+          statement evaluates it each time the block runs: a store, a
+          declaration, a compound store, an operand, an argument, a nested
+          ``if`` condition or a history read.
+        * An arm is the second or the third operand of ``?:``, at any depth,
+          in a statement of a block. The condition is no arm: it runs
+          whenever the ``?:`` does.
+
+        HELD: an arm of ``?:`` in a statement outside every block marks no
+        call. Pine skips a call there on the bars that choose the other arm
+        too, but TradingView's current output is read only for an arm inside
+        a block. Until an arm outside a block has a reading of its own, the
+        walk gives an arm the state of its statement, so the third value of
+        an entry is true only inside a block and such a call keeps the
+        fixed-length class. The boundary of that case stays with it: outside
+        every block, a call whose own history the statement reads
+        (``call(...)[k]``) is no call of an arm, and neither are its
+        arguments, because TradingView evaluates such a call on every bar
+        and the emitter lifts the families it has recordings for out of the arm
+        (``codegen/ta.py::_lazy_edge_ta_hoist_plan``). While the case is
+        held, neither the third value nor that boundary decides a mark.
 
         Left out, each for a rule of its own that no TradingView capture
-        relates to the block's executions: the arms of ``?:`` and the right
-        operand of ``and`` / ``or`` (a lazy operand has its own clock,
+        relates to the call's executions: the right operand of ``and`` /
+        ``or``, in an arm too (a lazy operand has its own clock,
         ``codegen/ta.py::_lazy_edge_ta_hoist_plan``), a ``var`` / ``varip``
         initializer (it runs once), a loop or a ``switch`` (header and
         body: a loop can run the call several times on a bar), a function
         or method body (one member per call path) and a ``request.security``
         payload (its evaluator runs it on the requested clock)."""
         found: set[int] = set()
-        pending = [(statement, False) for statement in self._ast.body]
+        # Each entry: a node, whether an ``if`` block runs it, and whether an
+        # arm of ``?:`` in such a block does.
+        pending = [(statement, False, False) for statement in self._ast.body]
         while pending:
-            node, in_block = pending.pop()
+            node, in_block, in_arm = pending.pop()
             if not isinstance(node, ASTNode) or isinstance(node, (
                     FuncDef, MethodDef, ForStmt, ForInStmt, WhileStmt, SwitchStmt)):
                 continue
             if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
                 continue
             if isinstance(node, IfStmt):
-                pending.append((node.condition, in_block))
-                pending.extend((child, True) for child in node.body or ())
-                pending.extend((child, True) for child in node.else_body or ())
+                pending.append((node.condition, in_block, in_arm))
+                pending.extend((child, True, in_arm) for child in node.body or ())
+                pending.extend((child, True, in_arm) for child in node.else_body or ())
                 continue
             if isinstance(node, Ternary):
-                pending.append((node.condition, in_block))
+                pending.append((node.condition, in_block, in_arm))
+                # HELD: an arm outside every block. TradingView's current
+                # output is read only for an arm inside a block, so an arm is
+                # a conditional place only there and the third value is the
+                # block's state. It becomes ``True`` when an arm outside a
+                # block has a reading of its own.
+                pending.extend((arm, in_block, in_block) for arm in (node.true_val, node.false_val))
+                continue
+            if (isinstance(node, Subscript) and isinstance(node.object, FuncCall)
+                    and not in_block):
+                pending.append((node.object, False, False))
+                pending.append((node.index, in_block, in_arm))
                 continue
             if isinstance(node, BinOp) and node.op in ("and", "or"):
-                pending.append((node.left, in_block))
+                pending.append((node.left, in_block, in_arm))
                 continue
             if isinstance(node, FuncCall):
-                if in_block:
+                if in_block or in_arm:
                     found.add(id(node))
                 callee = node.callee
                 requested = (
@@ -610,17 +646,17 @@ class CallHandlers:
                     and callee.object.name == "request"
                     and callee.member in ("security", "security_lower_tf")
                 )
-                pending.append((callee, in_block))
+                pending.append((callee, in_block, in_arm))
                 pending.extend(
-                    (arg, in_block) for index, arg in enumerate(node.args)
+                    (arg, in_block, in_arm) for index, arg in enumerate(node.args)
                     if not (requested and index == 2)
                 )
                 pending.extend(
-                    (value, in_block) for key, value in node.kwargs.items()
+                    (value, in_block, in_arm) for key, value in node.kwargs.items()
                     if not (requested and key == "expression")
                 )
                 continue
-            pending.extend((child, in_block) for child in syntax_children(node))
+            pending.extend((child, in_block, in_arm) for child in syntax_children(node))
         return found
 
     def _mark_execution_window_sites(self) -> None:
@@ -636,11 +672,14 @@ class CallHandlers:
           or series length only) ``ta.highestbars``. The first loop below,
           unchanged.
         * The same rule for ``ta.lowest`` and ``ta.highest`` in every other
-          place where an ``if`` / ``else`` block alone decides when the call
-          runs (``_if_block_call_ids``): TradingView's current output for a
-          call that is an operand of a store in a nested ``if`` follows the
-          executions too. ``ta.highestbars`` is not measured there and keeps
-          the direct form only.
+          place where an ``if`` / ``else`` block decides when the call runs,
+          an arm of ``?:`` in the block included
+          (``_conditional_call_ids``): TradingView's current output follows
+          the executions for a call that is an operand of a store in a
+          nested ``if``, and for a call in an arm of ``?:`` in the then-body
+          of an ``if``. An arm of ``?:`` outside every block is held: no
+          reading covers it. ``ta.highestbars`` is not measured there and
+          keeps the direct form only.
 
         Both keep the explicit-source overload, the one every measurement
         used. Every other site keeps the engine's fixed-length class, a ring
@@ -677,11 +716,11 @@ class CallHandlers:
                     if not (site.ctor_nodes and qualifiers.is_simple_or_series(site.ctor_nodes[0])):
                         continue
                 site.uses_execution_window = True
-        block_calls = self._if_block_call_ids()
+        conditional_calls = self._conditional_call_ids()
         for site in sites.values():
             call = site.node
             if (site.class_name in ("ta::Lowest", "ta::Highest")
-                    and id(call) in block_calls
+                    and id(call) in conditional_calls
                     and len(call.args) + len(call.kwargs) == 2):
                 site.uses_execution_window = True
 
