@@ -1324,9 +1324,9 @@ class ExprVisitor:
                     # the session calendar answers at the bar's open
                     # (codegen/session_market.py). The time-of-day predicates
                     # read the instant alone: ismarket's reads a bar that
-                    # opens in a break out of market, and until engine lane
-                    # W11-ENG-TIME-COLOR it also missed the Sunday-evening
-                    # open of a ":23456" session and every "0000-2400" bar
+                    # opens in a break out of market. Before the engine change,
+                    # it also missed the Sunday evening open of a ":23456" session
+                    # and every "0000-2400" bar
                     # (tests/test_e2e_session_ismarket.py).
                     # A bar in market is in neither extended session; off it,
                     # the engine's windows decide. A request.security payload
