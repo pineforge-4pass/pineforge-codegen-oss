@@ -68,9 +68,10 @@ from dataclasses import replace
 from typing import Any
 
 from ..ast_nodes import (
-    ASTNode, Assignment, BinOp, BoolLiteral, ExprStmt, FuncCall, Identifier,
-    IfStmt, MemberAccess, NumberLiteral, StringLiteral, Subscript, SwitchStmt,
-    Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, NaLiteral,
+    ASTNode, Assignment, BinOp, BoolLiteral, ExprStmt, ForInStmt, ForStmt,
+    FuncCall, FuncDef, Identifier, IfStmt, MemberAccess, MethodDef,
+    NumberLiteral, StringLiteral, Subscript, SwitchStmt, Ternary, TupleAssign,
+    TupleLiteral, UnaryOp, VarDecl, NaLiteral, WhileStmt,
 )
 from ..method_binding import bind_function_defaults
 from ..input_defaults import (
@@ -80,7 +81,7 @@ from ..loop_types import (
     FLOAT_REASSIGNMENT, has_float_argument_value, has_fractional_int_value,
 )
 from ..errors import Phase
-from ..limits import MAX_NESTING_DEPTH, limit_error
+from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
 from ..security_contexts import CONTEXT_ANNOTATION, DEAD_ANNOTATION
 from ..symbols import PineType, unify_pine_types
@@ -560,8 +561,90 @@ class CallHandlers:
             )
         return False
 
+    def _if_block_call_ids(self) -> set[int]:
+        """The calls of the script's own statements that run on every
+        execution of an ``if`` / ``else`` block, by node id.
+
+        A block is the then- or else-body of an ``if``, at any depth and in
+        the statement or the value form (``x = if ...``); an ``else if`` is
+        an ``if`` inside the else block. A call counts wherever its
+        statement evaluates it each time the block runs: a store, a
+        declaration, a compound store, an operand, an argument, a nested
+        ``if`` condition or a history read.
+
+        Left out, each for a rule of its own that no TradingView capture
+        relates to the block's executions: the arms of ``?:`` and the right
+        operand of ``and`` / ``or`` (a lazy operand has its own clock,
+        ``codegen/ta.py::_lazy_edge_ta_hoist_plan``), a ``var`` / ``varip``
+        initializer (it runs once), a loop or a ``switch`` (header and
+        body: a loop can run the call several times on a bar), a function
+        or method body (one member per call path) and a ``request.security``
+        payload (its evaluator runs it on the requested clock)."""
+        found: set[int] = set()
+        pending = [(statement, False) for statement in self._ast.body]
+        while pending:
+            node, in_block = pending.pop()
+            if not isinstance(node, ASTNode) or isinstance(node, (
+                    FuncDef, MethodDef, ForStmt, ForInStmt, WhileStmt, SwitchStmt)):
+                continue
+            if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
+                continue
+            if isinstance(node, IfStmt):
+                pending.append((node.condition, in_block))
+                pending.extend((child, True) for child in node.body or ())
+                pending.extend((child, True) for child in node.else_body or ())
+                continue
+            if isinstance(node, Ternary):
+                pending.append((node.condition, in_block))
+                continue
+            if isinstance(node, BinOp) and node.op in ("and", "or"):
+                pending.append((node.left, in_block))
+                continue
+            if isinstance(node, FuncCall):
+                if in_block:
+                    found.add(id(node))
+                callee = node.callee
+                requested = (
+                    isinstance(callee, MemberAccess)
+                    and isinstance(callee.object, Identifier)
+                    and callee.object.name == "request"
+                    and callee.member in ("security", "security_lower_tf")
+                )
+                pending.append((callee, in_block))
+                pending.extend(
+                    (arg, in_block) for index, arg in enumerate(node.args)
+                    if not (requested and index == 2)
+                )
+                pending.extend(
+                    (value, in_block) for key, value in node.kwargs.items()
+                    if not (requested and key == "expression")
+                )
+                continue
+            pending.extend((child, in_block) for child in syntax_children(node))
+        return found
+
     def _mark_execution_window_sites(self) -> None:
-        """Mark direct then-body reassignments of the extrema measured by #458."""
+        """Mark the chart sites whose window counts their own executions.
+
+        TradingView takes a conditionally executed ``ta.lowest`` /
+        ``ta.highest`` over the call's own last ``length`` executions: a bar
+        on which the call does not run is not a slot of the window. Two
+        measurements name the sites.
+
+        * #458: a direct ``x := ta.func(src, length)`` in the then-body of a
+          top-level ``if``, for ``ta.lowest``, ``ta.highest`` and (a simple
+          or series length only) ``ta.highestbars``. The first loop below,
+          unchanged.
+        * The same rule for ``ta.lowest`` and ``ta.highest`` in every other
+          place where an ``if`` / ``else`` block alone decides when the call
+          runs (``_if_block_call_ids``): TradingView's current output for a
+          call that is an operand of a store in a nested ``if`` follows the
+          executions too. ``ta.highestbars`` is not measured there and keeps
+          the direct form only.
+
+        Both keep the explicit-source overload, the one every measurement
+        used. Every other site keeps the engine's fixed-length class, a ring
+        of ``length + 1`` slots addressed by ``bar_index``."""
         sites = {
             id(site.node): site for site in self._ta_call_sites
             if site.owner_func is None and isinstance(site.node, FuncCall)
@@ -593,6 +676,13 @@ class CallHandlers:
                         )
                     if not (site.ctor_nodes and qualifiers.is_simple_or_series(site.ctor_nodes[0])):
                         continue
+                site.uses_execution_window = True
+        block_calls = self._if_block_call_ids()
+        for site in sites.values():
+            call = site.node
+            if (site.class_name in ("ta::Lowest", "ta::Highest")
+                    and id(call) in block_calls
+                    and len(call.args) + len(call.kwargs) == 2):
                 site.uses_execution_window = True
 
     def _handle_ta_call(self, func_name: str, node: FuncCall) -> PineType:
