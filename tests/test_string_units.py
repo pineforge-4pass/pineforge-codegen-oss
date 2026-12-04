@@ -84,6 +84,7 @@ LENGTH_ROWS = [
     pytest.param(f"a{EMOJI}b", 4, id="derived-emoji-between-two-letters"),
     pytest.param(EMOJI + EMOJI, 4, id="derived-two-emoji"),
     pytest.param(f"a{CJK}b", 3, id="derived-cjk-between-two-letters"),
+    # measured on TradingView with owned scripts (2026-12-05)
     pytest.param("", 0, id="control-empty"),
     pytest.param("abc", 3, id="control-ascii-word"),
 ]
@@ -93,6 +94,20 @@ LENGTH_ROWS = [
 def test_length_counts_utf16_units(text, expected):
     script = f's = "{text}"\nn = str.length(s)\nplot(n)\n'
     assert _run(script, NUMBER) == f"{expected}\n"
+
+
+@pytest.mark.parametrize("body", [
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param('n = na("")', id="authored-empty-is-na"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param('string s = na\nn = na(s)', id="string-set-to-na"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param('n = na(str.substring("abc", 0, 0))', id="empty-substring-is-na"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param('n = "" == ""', id="empty-equals-empty"),
+])
+def test_empty_string_observation(body):
+    assert _run(body + "\nplot(n ? 1 : 0)\n", NUMBER) == "1\n"
 
 
 POS_ROWS = [

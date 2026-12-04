@@ -100,9 +100,12 @@ def test_committed_host_members_are_the_derived_set() -> None:
     """``codegen/host_members.py`` is exactly what the generator derives from
     this checkout's emitter and the engine's host header; after either
     changes, regenerate it with ``scripts/gen_host_members.py``."""
+    from pineforge_codegen import transpile
+    from pineforge_codegen.codegen.helpers import CPP_RESERVED
+    from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
+
     gen, cxx, includes = _clang_env()
     derived = gen.derive(REPO_ROOT, cxx, includes)
-    from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
     missing = sorted(derived.names - HOST_MEMBER_NAMES)
     stale = sorted(HOST_MEMBER_NAMES - derived.names)
     assert not missing and not stale, (
@@ -128,6 +131,25 @@ def test_committed_host_members_are_the_derived_set() -> None:
     assert {"pine_session_ispremarket", "pine_session_ispostmarket"} <= derived.names
     print(f"{len(derived.names)} of the host's {len(derived.host)} accessible members "
           f"reserved ({derived.host_class})")
+
+    # Daily chart publication adds a second direct base to the generated class.
+    # Its override names are reserved by the emitter alongside HOST_MEMBER_NAMES.
+    daily = transpile('//@version=6\nstrategy("Daily request")\n'
+                      'daily = request.security(syminfo.tickerid, "D", close, '
+                      'lookahead = barmerge.lookahead_on)\nplot(daily)\n')
+    declaration = re.search(r"\bclass\s+GeneratedStrategy\s*:\s*([^{]+)\{", daily)
+    assert declaration, "daily request emitted no strategy bases"
+    bases = re.findall(r"\bpublic\s+([\w:]+)", declaration[1])
+    headers = tuple(line for line in daily.splitlines() if line.startswith("#include"))
+    identifiers = gen.unqualified_identifiers(daily)
+    reads = {}
+    for base in bases:
+        members = (derived.host if base == derived.host_class
+                   else gen.host_members(base, headers, cxx, includes))
+        reads[base] = identifiers & members
+        assert reads[base] <= CPP_RESERVED, (base, sorted(reads[base] - CPP_RESERVED))
+    assert "register_security_chart_eval" in reads[derived.host_class]
+    assert "publish_security_chart" in reads["pineforge::source::PineSecurityChartPublisher"]
 
 
 def test_identifier_scan_skips_comments_and_literals_only() -> None:
