@@ -25,6 +25,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._e2e import reference_codegen, transpile_json
+from tests._number_format_cpp import with_number_formatter
 from tests._older_codegen import with_utf16_units
 from tests._pine_libraries import Layout
 from tests.test_builtin_named_locals_scope import (
@@ -121,15 +122,16 @@ def _glue_entry(diagnostic):
 
 
 def _assert_keeps_the_base_outcome(source, reference, tmp_path, libraries=None,
-                                   string_join_fixed=False):
+                                   string_join_fixed=False, uses_number_formatter=False):
     """Assert that this checkout gives ``source`` exactly what the reference
     commit gives it: the same C++ where the reference accepts the script, the
-    same diagnostics where it refuses it. ``string_join_fixed`` repairs, in the
-    reference's C++, the one join of a string local with its previous value
-    that the reference wrapped in std::to_string (issue #354); that site is
-    then the whole difference that is allowed, with one other: the reference
-    counted ``str.length`` in bytes, through no unit helper."""
+    same diagnostics where it refuses it. Accepted library rows account for
+    the updated number formatter and the corrected string join. The reference
+    also counted ``str.length`` in bytes, through no unit helper."""
     expected = _reference_outcome(source, reference, tmp_path, libraries)
+    if uses_number_formatter:
+        assert expected[0] == "accepted", expected
+        expected = ("accepted", with_number_formatter(expected[1], reference))
     if string_join_fixed and expected[0] == "accepted":
         from tests.test_string_local_history_concat import with_string_join_fixed
 
@@ -248,7 +250,7 @@ def test_price_named_string_library_local_history_keeps_the_base_outcome(
     _assert_keeps_the_base_outcome(
         _LIBRARY_SCRIPT, reference, tmp_path,
         libraries={_LIBRARY_PATH: _library_text(name)},
-        string_join_fixed=True,
+        string_join_fixed=True, uses_number_formatter=True,
     )
 
 

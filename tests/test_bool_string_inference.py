@@ -20,6 +20,7 @@ from tests._e2e import (
     build_strategy_library, reference_codegen, run_strategy,
     skip_unless_e2e_env, transpile_json,
 )
+from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._pine_libraries import Layout
 
 
@@ -481,9 +482,8 @@ def test_numeric_tostring_keeps_complete_reference_cpp(tmp_path, body, expressio
     previous = transpile_json(pine, reference)
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
-    # The rows with a ta.sma build it from the checked fixed-length type
-    # today; a reference without such a call is compared as it is.
-    assert current["cpp"] == with_pine_source_ta(previous["cpp"])
+    expected = with_pine_source_ta(previous["cpp"])
+    assert current["cpp"] == with_number_formatter(expected, reference)
 
 
 @pytest.mark.parametrize("initializer", (
@@ -493,7 +493,7 @@ def test_str_format_keeps_complete_reference_cpp(tmp_path, initializer):
     _assert_reference_cpp(tmp_path, _source(
         f"flag = {initializer}\n",
         'str.format("{0} {1}", flag, session.isfirstbar_regular)',
-    ))
+    ), uses_number_formatter=True)
 
 
 @pytest.mark.parametrize("consumer", (
@@ -563,11 +563,14 @@ def test_string_consumers_keep_explicit_bool_conversion(
         _assert_native_text(tmp_path, native_env, body, expression, condition)
 
 
-@pytest.mark.parametrize("comment", ('"plain"', "str.tostring(close)", 'str.format("{0}", close)'))
+@pytest.mark.parametrize("comment", (
+    '"plain"', NumberFormatCase("str.tostring(close)"), NumberFormatCase('str.format("{0}", close)'),
+))
 def test_order_comments_without_bool_conversion_keep_reference_cpp(tmp_path, comment):
     _assert_reference_cpp(
         tmp_path, HEADER
         + f'strategy.order("L", strategy.long, qty = 1, comment = {comment})\n',
+        uses_number_formatter=isinstance(comment, NumberFormatCase),
     )
 
 
@@ -606,23 +609,17 @@ def test_log_format_arguments_keep_their_cpp_bool_type(tmp_path, native_env, cha
 
 
 @pytest.mark.parametrize("statement", (
-    'alert(str.tostring(session.isfirstbar_regular), alert.freq_all)',
+    NumberFormatCase('alert(str.tostring(session.isfirstbar_regular), alert.freq_all)'),
     'alertcondition(session.isfirstbar_regular, title = "first", message = "first")',
-    'label.new(bar_index, close, tooltip = str.tostring(session.isfirstbar_regular))',
-    'strategy.order("L", strategy.long, qty = 1, comment = str.tostring(session.isfirstbar_regular))',
+    NumberFormatCase('label.new(bar_index, close, tooltip = str.tostring(session.isfirstbar_regular))'),
+    NumberFormatCase('strategy.order("L", strategy.long, qty = 1, comment = str.tostring(session.isfirstbar_regular))'),
 ))
 def test_omitted_text_sinks_keep_reference_cpp(tmp_path, statement):
     """Frozen-C++ control: alerts, constructor tooltip and order comment are omitted."""
-    reference = reference_codegen(NUMERIC_REFERENCE)
-    assert reference is not None, "required C++ reference is unavailable"
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(HEADER + statement + "\n", encoding="utf-8")
-    current = transpile_json(pine)
-    previous = transpile_json(pine, reference)
-    assert current["ok"], current.get("diagnostics")
-    assert previous["ok"], previous.get("diagnostics")
-    cpp = current["cpp"]
-    assert cpp == previous["cpp"]
+    _assert_reference_cpp(
+        tmp_path, HEADER + statement + "\n",
+        uses_number_formatter=isinstance(statement, NumberFormatCase),
+    )
 
 
 @pytest.mark.parametrize("body,comment", (
@@ -649,7 +646,7 @@ def test_order_with_a_bool_text_comment_compiles_and_runs(
     assert float(ran[native_env[2] - 1]) > 0, "the order was placed and filled"
 
 
-def _assert_reference_cpp(tmp_path, source):
+def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False):
     reference = reference_codegen(NUMERIC_REFERENCE)
     assert reference is not None, "required C++ reference is unavailable"
     pine = tmp_path / "strategy.pine"
@@ -658,7 +655,10 @@ def _assert_reference_cpp(tmp_path, source):
     previous = transpile_json(pine, reference)
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
-    assert current["cpp"] == previous["cpp"]
+    expected = previous["cpp"]
+    if uses_number_formatter:
+        expected = with_number_formatter(expected, reference)
+    assert current["cpp"] == expected
 
 
 @pytest.mark.parametrize("initializer", (
@@ -712,7 +712,7 @@ def test_correct_bool_text_keeps_reference_behavior(
 def test_numeric_shadow_does_not_inherit_bool_text(tmp_path, body, call):
     body = body.format(conversion=call.format(value="flag"))
     argument = "render(2.5)" if "render(flag)" in body else "render()"
-    _assert_reference_cpp(tmp_path, _source(body, argument))
+    _assert_reference_cpp(tmp_path, _source(body, argument), uses_number_formatter=True)
 
 
 @pytest.mark.parametrize("initializer", (
@@ -748,7 +748,7 @@ def test_v5_observers_keep_their_accepted_reference_cpp(tmp_path, value):
     previous = transpile_json(pine, reference, extra_env=layout.env)
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
-    assert current["cpp"] == previous["cpp"]
+    assert current["cpp"] == with_number_formatter(previous["cpp"], reference)
 
 
 def test_native_session_bool_text_matches_the_numeric_flags(tmp_path):

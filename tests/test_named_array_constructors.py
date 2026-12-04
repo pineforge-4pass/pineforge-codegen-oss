@@ -10,6 +10,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
+from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._slice_identity import assert_slice_cpp
 
 
@@ -504,7 +505,7 @@ _IDENTITY_REFERENCE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
     "values = array.new<float>(3)\n",
     "values = array.new<float>(3, close)\n",
     "values = array.new_int(3, time)\n",
-    "values = array.new_string(2, str.tostring(close))\n",
+    NumberFormatCase("values = array.new_string(2, str.tostring(close))\n"),
     _COPIED_SLICE_BODY,
     "values = array.from(1.0, close)\nvalues.set(index = 0, value = 7.0)\nvalues.fill(3.0, index_to = 1)\n",
     "m = matrix.new<float>(2, 3, close)\nm.sort(order = order.descending)\n",
@@ -530,4 +531,6 @@ def test_unrelated_lowerings_keep_cpp_diagnostics_and_manifests(tmp_path, body):
     pine.write_text(HEADER + body)
     current = transpile_json(pine)
     assert previous["ok"] and current["ok"], (previous, current)
+    if isinstance(body, NumberFormatCase):
+        previous["cpp"] = with_number_formatter(previous["cpp"], reference)
     _assert_matches_reference(body, previous, current)
