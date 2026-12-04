@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 
 from ..ast_nodes import (
     ASTNode, Assignment, EnumDecl, ForInStmt, ForStmt, FuncCall, FuncDef,
-    Identifier, IfStmt, MemberAccess, MethodDef, Program, StrategyDecl, SwitchStmt,
+    Identifier, IfStmt, MemberAccess, MethodDef, Program, StrategyDecl, Subscript, SwitchStmt,
     TupleAssign, TypeDecl, VarDecl, WhileStmt,
 )
 from ..errors import Phase
@@ -183,6 +183,62 @@ class ValueBindings(DiagnosticsHelper):
     @staticmethod
     def write_declaration(node: Identifier) -> tuple[int, str] | None:
         return (node.annotations or {}).get(_WRITE_DECL)
+
+    def bind_parameter_copy_history(self) -> None:
+        """An immutable local copying a numeric parameter shares its history.
+
+        Only a declaration executed on every invocation is an alias. A
+        declaration inside another branch, a conversion, or a reassigned
+        local needs storage of its own. Resolve by declaration, so shadowing
+        either name cannot redirect a history read.
+        """
+        positions = None
+        for func in self.program.body:
+            if not isinstance(func, FuncDef) or (func.annotations or {}).get("pine_version") == 5:
+                continue
+            hints = dict(zip(func.params, (func.annotations or {}).get("param_type_hints", ())))
+            aliases = {}
+            for stmt in func.body:
+                if (not isinstance(stmt, VarDecl) or stmt.is_var or stmt.is_varip
+                        or not isinstance(stmt.value, Identifier)):
+                    continue
+                actual = stmt.value
+                key = id(stmt), stmt.name
+                param = id(func), actual.name
+                if (self.declaration_bindings.get(id(actual)) == param
+                        and hints.get(actual.name) in ("float", "int")
+                        and (not stmt.type_hint or stmt.type_hint == hints[actual.name])
+                        and key not in self.written_declarations
+                        and param not in self.written_declarations):
+                    aliases[key] = actual
+            if not aliases:
+                continue
+            # Share an existing parameter history. Promoting a scalar formal
+            # just because a local has history would also change which
+            # arguments a requested call can accept.
+            indexed = set()
+            copies = []
+            for read, _ in iter_ast_nodes(func):
+                if not isinstance(read, Subscript) or not isinstance(read.object, Identifier):
+                    continue
+                key = self.declaration_bindings.get(id(read.object))
+                if key in aliases:
+                    copies.append((read, aliases[key]))
+                elif key is not None and key[0] == id(func):
+                    indexed.add(key[1])
+            for read, actual in copies:
+                if actual.name not in indexed:
+                    continue
+                receiver = read.object
+                # Keep the source location of the read. The binder must
+                # still see the formal, not a later declaration of its name.
+                if positions is None:
+                    positions = {id(node): (scope, pos) for node, scope, pos, _ in self.uses}
+                scope, position = positions[id(receiver)]
+                binding = scope.resolve(actual.name, position)
+                if binding is not None and binding.declaration == id(func):
+                    read.object = replace(actual, loc=receiver.loc)
+                    self.declaration_bindings[id(read.object)] = (id(func), actual.name)
 
     def _record_write(self, node: Identifier, key: tuple[int, str]) -> None:
         self.written_declarations.add(key)

@@ -706,6 +706,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             self._ast, self._value_bindings, trace_pragmas,
         )
         separate_builtin_callable_locals(self._ast, self._value_bindings)
+        self._value_bindings.bind_parameter_copy_history()
         # A later reassignment prevents an initializer from proving a
         # condition's type. Use the same spellings as the main visit.
         self._condition_reassigned_names = {

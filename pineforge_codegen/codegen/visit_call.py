@@ -3268,7 +3268,10 @@ class CallVisitor:
                 def timeframe_call(tf_arg: str) -> str:
                     if func_name == "change":
                         # Keep the symbol-clock overload for calendar and
-                        # session-anchored intraday boundaries.
+                        # session-anchored intraday boundaries. The engine
+                        # declares it as PineStrategyHost::tf_change in
+                        # <pineforge/source/pine_strategy_host.hpp>; it calls
+                        # pineforge::tf_change from <pineforge/timeframe.hpp>.
                         return (
                             f'tf_change(prev_bar_timestamp_, current_bar_.timestamp, {tf_arg}, '
                             'syminfo_.timezone, syminfo_.session)'

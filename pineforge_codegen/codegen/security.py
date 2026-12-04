@@ -4386,9 +4386,21 @@ class SecurityEmitter:
                 # A caller binding keeps its own value and type.
                 return False
             field = self._security_bar_history_field(source)
-            if field is None:
+            if field is not None:
+                cpp_type = self._security_bar_hist_type(field)
+            elif (not owner.method and self._security_is_bar_index(bound)
+                  and self.ctx.identifier_decl_bindings.get(id(bound)) is None):
+                # The requested index is evaluator state, not a Bar field.
+                # Sample that counter at the call, in the formal's type
+                # so its missing history has the correct numeric sentinel.
+                info = self._func_info_map[owner.call.callee.name]
+                index = info.node.params.index(read.object.name)
+                cpp_type = self._series_param_element_cpp_type(
+                    info, index, self._callable_target_callsite_idx(info, owner.call))
+                if cpp_type not in ("double", "int", "int64_t"):
+                    return False
+            else:
                 return False
-            cpp_type = self._security_bar_hist_type(field)
         offset = (None if self._security_index_reads_helper_local(read.index, bindings)
                   else self._resolve_security_index_literal(read.index, bindings))
         if offset is not None and offset <= 0:
@@ -4684,7 +4696,8 @@ class SecurityEmitter:
                         registered = self._security_register_sparse_argument(n, bound, bindings)
                         sample = self._security_sampled_argument(
                             n.object.name, bindings, type_query=True)
-                        if sample is not None and sample.counted_loop:
+                        if sample is not None and (
+                                sample.counted_loop or self._security_is_bar_index(bound)):
                             # The argument and offset belong to their own
                             # scopes; the parameter lag reads the call's ring.
                             walk(bound, bound_stack)
