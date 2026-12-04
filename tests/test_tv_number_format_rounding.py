@@ -1,4 +1,4 @@
-"""Compile the emitted formatter and pin shortest-decimal, half-up rounding.
+"""Compile the emitted formatter and check numeric rounding and padding.
 
 The test driver uses the exact C++ helper that codegen emits. Only the engine's
 mintick helper is stubbed; none of these cases calls that separate path, whose
@@ -60,6 +60,69 @@ CASES = (
     ("negative_005", "_pf_tv_decimal(-0.005, 0, 2, false)", "-0.01"),
     ("negative_zero", "_pf_tv_decimal(-0.0, 0, 2, false)", "0"),
     ("min_fraction", '_pf_tv_pattern(1.2, "#.00")', "1.20"),
+    # measured on TradingView with owned scripts (2026-11-02)
+    ("required_18_two", '_pf_tv_pattern(2.5, "0.000000000000000000")',
+     "2.500000000000000000"),
+    # measured on TradingView with owned scripts (2026-11-02)
+    ("required_18_three", '_pf_tv_pattern(3.5, "0.000000000000000000")',
+     "3.500000000000000000"),
+    # measured on TradingView with owned scripts (2026-11-02)
+    ("required_18_four", '_pf_tv_pattern(4.5, "0.000000000000000000")',
+     "4.500000000000000000"),
+    # measured on TradingView with owned scripts (2026-12-02)
+    ("optional_20_above_tie", '_pf_tv_pattern(0.12345678901234025, "#.####################")',
+     "0.1234567890123403"),
+    # measured on TradingView with owned scripts (2026-12-02)
+    ("required_20_above_tie", '_pf_tv_pattern(0.12345678901234025, "0.00000000000000000000")',
+     "0.12345678901234030000"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("optional_20_one_seventh", '_pf_tv_pattern(1.0 / 7.0, "#.####################")',
+     "0.1428571428571428"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("required_20_one_seventh", '_pf_tv_pattern(1.0 / 7.0, "0.00000000000000000000")',
+     "0.14285714285714280000"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("optional_20_below_tie_even", '_pf_tv_pattern(0.12345678901230045, "#.####################")',
+     "0.1234567890123004"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("required_20_below_tie_even", '_pf_tv_pattern(0.12345678901230045, "0.00000000000000000000")',
+     "0.12345678901230040000"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("optional_20_below_tie_odd", '_pf_tv_pattern(0.12345678901230055, "#.####################")',
+     "0.1234567890123005"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("required_20_below_tie_odd", '_pf_tv_pattern(0.12345678901230055, "0.00000000000000000000")',
+     "0.12345678901230050000"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("optional_20_short_decimal", '_pf_tv_pattern(0.3, "#.####################")',
+     "0.3"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("required_20_short_decimal", '_pf_tv_pattern(0.3, "0.00000000000000000000")',
+     "0.30000000000000000000"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("optional_20_inexact_sum", '_pf_tv_pattern(0.1 + 0.2, "#.####################")',
+     "0.3"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("required_20_inexact_sum", '_pf_tv_pattern(0.1 + 0.2, "0.00000000000000000000")',
+     "0.30000000000000000000"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("optional_20_full_integer", '_pf_tv_pattern(99999999999999984.0, "#.####################")',
+     "99999999999999984"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("required_20_full_integer", '_pf_tv_pattern(99999999999999984.0, "0.00000000000000000000")',
+     "99999999999999984.00000000000000000000"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("optional_20_tie_even_digit", '_pf_tv_pattern(16181.0 / 131072.0, "#.####################")',
+     "0.1234512329101562"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("required_20_tie_even_digit", '_pf_tv_pattern(16181.0 / 131072.0, "0.00000000000000000000")',
+     "0.12345123291015620000"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("optional_20_tie_odd_digit", '_pf_tv_pattern(16183.0 / 131072.0, "#.####################")',
+     "0.1234664916992188"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    ("required_20_tie_odd_digit", '_pf_tv_pattern(16183.0 / 131072.0, "0.00000000000000000000")',
+     "0.12346649169921880000"),
     ("default_tostring", "pine_str_tostring_tv(0.1234567890123)",
      "0.123456789"),
     ("tostring_percent", 'pine_str_tostring_tv(1.005, "percent")', "1.01%"),
