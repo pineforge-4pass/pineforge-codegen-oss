@@ -34,6 +34,7 @@ from tests._compile import (
     run_emitted_tu,
 )
 from tests._e2e import reference_codegen, transpile_json
+from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 
 
 _BASE = "9b17c40e074a1bcab7ec581b5e71f13b171deb42"
@@ -345,18 +346,22 @@ _KIND_REQUESTS = {
     "foreign": 'v = request.security("PF:A", "60", sample())\nplot(v)\n',
     "heikinashi": ('v = request.security(ticker.heikinashi(syminfo.tickerid), "15", sample())\n'
                    "plot(v)\n"),
-    "runtime_context": ('chosen = bar_index >= 0 ? "D" : str.tostring(bar_index)\n'
-                        "v = request.security(syminfo.tickerid, chosen, sample())\nplot(v)\n"),
+    "runtime_context": NumberFormatCase(
+        'chosen = bar_index >= 0 ? "D" : str.tostring(bar_index)\n'
+        "v = request.security(syminfo.tickerid, chosen, sample())\nplot(v)\n"),
 }
 
 
-def _same_outcome_as_base(source, tmp_path, base=_BASE):
+def _same_outcome_as_base(source, tmp_path, base=_BASE, *, uses_number_formatter=False):
     reference = reference_codegen(base)
     assert reference is not None, f"NOT COMPARED: base {base} unavailable; head has source"
     path = tmp_path / "script.pine"
     path.write_text(source, encoding="utf-8")
     before = transpile_json(path, root=reference)
     after = transpile_json(path)
+    if uses_number_formatter:
+        assert before["ok"], before.get("diagnostics")
+        before["cpp"] = with_number_formatter(before["cpp"], reference)
     assert after == before, (
         f"head ok={after['ok']}, base ok={before['ok']}; "
         f"head diagnostics {after['diagnostics']}, base diagnostics {before['diagnostics']}"
@@ -380,11 +385,12 @@ plot(out)
 def test_other_request_kinds_keep_the_base_outcome(kind, tmp_path):
     # The whole answer of the base for a conditional helper call in each
     # other kind of request: its C++, or its refusal, byte for byte.
+    request = _KIND_REQUESTS[kind]
     _same_outcome_as_base(
         '//@version=6\nstrategy("Other request kinds")\n'
         "lag(float x) => x[1]\n"
         "sample() => close > open ? lag(close) : lag(open)\n"
-        + _KIND_REQUESTS[kind], tmp_path)
+        + request, tmp_path, uses_number_formatter=isinstance(request, NumberFormatCase))
 
 
 def test_a_caller_binding_is_not_a_bar_field_by_its_spelling():
