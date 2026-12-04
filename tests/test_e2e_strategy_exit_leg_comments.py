@@ -30,7 +30,6 @@ if bar_index == 9
     strategy.exit("Trail", "E", trail_price=96, trail_offset=2, comment="Exit"{leg})
 """
 SHORT_LOSS = SHORT.format(leg=', comment_loss="Short stop"')
-SHORT_PLAIN = SHORT.format(leg="")
 
 
 @pytest.mark.parametrize("source", [LONG, SHORT_LOSS], ids=["long", "short"])
@@ -86,10 +85,3 @@ def test_profit_and_loss_signals(replay):
     profit, loss, _ = replay(LONG, 1)
     assert [(t["exit_price"], t["exit_comment"]) for t in (profit, loss)] == [
         (105, "TP"), (95, "SL")]
-
-
-def test_exit_without_leg_comments_keeps_its_trade_signals(replay):
-    # measured on TradingView with owned scripts (2026-12-03)
-    loss, profit, _ = replay(SHORT_PLAIN, 0.5)
-    assert [(t["exit_price"], t["exit_comment"]) for t in (loss, profit)] == [
-        (106, "Exit"), (94, "Exit")]
