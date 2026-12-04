@@ -4087,9 +4087,26 @@ class CallVisitor:
                     "profit_ticks": (profit_ticks, profit_n, "na<double>()"),
                     "loss_ticks": (loss_ticks, loss_n, "na<double>()"),
                 }, form="levels")
-                return (f"strategy_exit({exit_id}, {from_id}, {limit_val}, {stop_val}, "
-                        f"{trail_pts}, {trail_off}, {trail_pr}, {qty_pct}, {comment}, "
-                        f"{qty_val}, {oca_val}, {profit_ticks}, {loss_ticks})")
+                exit_args = (
+                    f"{exit_id}, {from_id}, {limit_val}, {stop_val}, "
+                    f"{trail_pts}, {trail_off}, {trail_pr}, {qty_pct}, {comment}, "
+                    f"{qty_val}, {oca_val}, {profit_ticks}, {loss_ticks}"
+                )
+                leg_comments = tuple(
+                    None if isinstance(arg, NaLiteral) else arg
+                    for arg in (
+                        p.get("comment_profit"),
+                        p.get("comment_loss"),
+                        p.get("comment_trailing"),
+                    )
+                )
+                if any(arg is not None for arg in leg_comments):
+                    leg_args = ", ".join(
+                        "std::nullopt" if arg is None else self._strategy_string_arg(arg)
+                        for arg in leg_comments
+                    )
+                    return f"strategy_exit_with_leg_comments({exit_args}, {leg_args})"
+                return f"strategy_exit({exit_args})"
             comment = self._strategy_string_arg(comment_n)
             record_order_call(self, node, "exit", {
                 "id": (exit_id, p.get("id")), "from_entry": (from_id, p.get("from_entry")),
