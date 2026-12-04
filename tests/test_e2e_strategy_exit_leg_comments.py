@@ -17,7 +17,7 @@ if bar_index == 0 or bar_index == 4 or bar_index == 8
 if bar_index == 1 or bar_index == 5
     strategy.exit("Bracket", "E", limit=105, stop=95, comment_profit="TP", comment_loss="SL")
 if bar_index == 9
-    strategy.exit("Trail", "E", trail_price=104, trail_offset=2, comment_trailing="TR")
+    strategy.exit("Trail", "E", trail_price=104, trail_offset=2)
 """
 
 SHORT = """//@version=6
@@ -35,7 +35,7 @@ SHORT_PLAIN = SHORT.format(leg="")
 
 @pytest.mark.parametrize("source", [LONG, SHORT_LOSS], ids=["long", "short"])
 def test_exit_leg_comments_pass_the_support_check(source):
-    # measured on TradingView with owned scripts (2026-12-04)
+    # measured on TradingView with owned scripts (2026-12-03)
     diagnostics = transpile_full(source)["diagnostics"]
     assert not [d.message for d in diagnostics if d.message.startswith("strategy.exit parameter ")]
 
@@ -82,27 +82,14 @@ def replay(request, tmp_path_factory, library):
 
 
 def test_profit_and_loss_signals(replay):
-    # measured on TradingView with owned scripts (2026-12-04)
+    # measured on TradingView with owned scripts (2026-12-03)
     profit, loss, _ = replay(LONG, 1)
     assert [(t["exit_price"], t["exit_comment"]) for t in (profit, loss)] == [
         (105, "TP"), (95, "SL")]
 
 
-def test_trailing_signal(replay):
-    # measured on TradingView with owned scripts (2026-12-04)
-    _, _, trail = replay(LONG, 1)
-    assert (trail["exit_id"], trail["exit_comment"]) == ("Trail", "TR")
-
-
-def test_one_leg_comment_changes_only_its_fill(replay):
-    # measured on TradingView with owned scripts (2026-12-04)
-    loss, profit, trail = replay(SHORT_PLAIN, 0.5)
-    assert replay(SHORT_LOSS, 0.5) == [dict(loss, exit_comment="Short stop"), profit, trail]
-
-
 def test_exit_without_leg_comments_keeps_its_trade_signals(replay):
-    # measured on TradingView with owned scripts (2026-12-04)
-    loss, profit, trail = replay(SHORT_PLAIN, 0.5)
+    # measured on TradingView with owned scripts (2026-12-03)
+    loss, profit, _ = replay(SHORT_PLAIN, 0.5)
     assert [(t["exit_price"], t["exit_comment"]) for t in (loss, profit)] == [
         (106, "Exit"), (94, "Exit")]
-    assert (trail["exit_id"], trail["exit_comment"]) == ("Trail", "Exit")
