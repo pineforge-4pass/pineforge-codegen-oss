@@ -64,6 +64,7 @@ ACCENT = "\U000000e9"
 CJK = "\U00004e2d"
 EMOJI = "\U0001F600"
 FEFF = "\U0000feff"
+ROCKET = "\U0001F680"
 
 
 def _run(script: str, observe: str) -> str:
@@ -81,9 +82,11 @@ LENGTH_ROWS = [
     pytest.param(EMOJI, 2, id="measured-emoji-is-two-units"),
     pytest.param("a", 1, id="measured-ascii-letter"),
     pytest.param(f"a{FEFF}b", 3, id="measured-zero-width-no-break-space-between-letters"),
-    pytest.param(f"a{EMOJI}b", 4, id="derived-emoji-between-two-letters"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param(f"a{EMOJI}b", 4, id="measured-emoji-between-two-letters"),
     pytest.param(EMOJI + EMOJI, 4, id="derived-two-emoji"),
     pytest.param(f"a{CJK}b", 3, id="derived-cjk-between-two-letters"),
+    pytest.param(f"xy{ROCKET}z", 5, id="derived-variant-another-emoji-after-two-letters"),
     # measured on TradingView with owned scripts (2026-12-05)
     pytest.param("", 0, id="control-empty"),
     pytest.param("abc", 3, id="control-ascii-word"),
@@ -117,7 +120,9 @@ POS_ROWS = [
     pytest.param(f"a{EMOJI}b", "b", 3, id="measured-after-an-emoji"),
     pytest.param("aab", "b", 2, id="measured-after-an-ascii-letter"),
     pytest.param(f"{EMOJI}{EMOJI}b", "b", 4, id="derived-after-two-emoji"),
-    pytest.param(f"a{EMOJI}b", EMOJI, 1, id="derived-the-emoji-itself"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param(f"a{EMOJI}b", EMOJI, 1, id="measured-the-emoji-itself"),
+    pytest.param(f"xy{ROCKET}z", "z", 4, id="derived-variant-after-another-emoji"),
     # Issue #382 item 5: an absent match is na, including after non-ASCII text.
     pytest.param(f"a{EMOJI}b", "x", "na", id="control-not-found"),
     pytest.param(f"a{CJK}b", CJK, 1, id="control-the-bmp-character-itself"),
@@ -203,6 +208,9 @@ SUBSTRING_ROWS = [
     pytest.param(f"a{EMOJI}b", 3, 4, "62", id="derived-the-letter-after-the-emoji"),
     pytest.param(f"a{EMOJI}b", 0, 4, "61f09f988062", id="derived-everything"),
     pytest.param(f"a{EMOJI}b", 0, 2, "61eda0bd", id="design-cut-after-the-high-half"),
+    # measured on TradingView with owned scripts (2026-12-05): one unit, half of the
+    # emoji; the bytes of the half follow the design rule above.
+    pytest.param(f"a{EMOJI}b", 1, 2, "eda0bd", id="measured-one-unit-cuts-the-emoji"),
     pytest.param(f"a{ACCENT}b", 1, 2, "c3a9", id="derived-one-accent"),
     pytest.param("abc", 1, 2, "62", id="control-ascii-middle-letter"),
 ]
