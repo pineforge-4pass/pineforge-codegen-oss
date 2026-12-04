@@ -2224,12 +2224,11 @@ class CallVisitor:
                     and self._infer_type(node.args[0]) == "std::string"):
                 # A string na is stored as the empty string (the engine's
                 # ``na<std::string>()``), which has no ``is_na`` overload.
-                self._codegen_warning(
-                    node,
-                    "na() of a string reads the empty string as na: PineForge "
-                    "stores a string na as \"\", so an authored empty string "
-                    "is na here, while TradingView tells the two apart.",
-                )
+                # na("") is true, the same as na of a string set to na
+                # (measured on TradingView with owned scripts (2026-12-05)),
+                # so reading the empty string as na is the rule, not a
+                # difference: PF-W5006 is no longer emitted (its catalog
+                # entry stays, as codes are never removed).
                 return f"({self._visit_expr(node.args[0])}).empty()"
             if len(node.args) == 1:
                 if self._udt_array_field_target(node.args[0]) is not None:
