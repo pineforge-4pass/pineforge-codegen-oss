@@ -11,8 +11,8 @@ A pure-Python library that turns a PineScript v6 strategy into a complete C++
 source file you can compile against the [`pineforge-engine`](https://github.com/pineforge-4pass/pineforge-engine)
 runtime.
 
-**Measured <!-- pf:scoreboard.date -->2026-12-03<!-- /pf -->** on main engine <!-- pf:scoreboard.engineCommit|short-code -->`88204072`<!-- /pf --> with codegen-oss <!-- pf:scoreboard.codegenCommit|short-code -->`35393265`<!-- /pf --> (baseline <!-- pf:scoreboard.id|code -->`pineforge-parity-baseline-20261203-engine-88204072`<!-- /pf -->, snapshot <!-- pf:scoreboard.snapshotSha256|short-code -->`25ea500d`<!-- /pf -->): <!-- pf:scoreboard.excellent|int -->10,021<!-- /pf --> of <!-- pf:scoreboard.graded|int -->10,261<!-- /pf --> TradingView probes
-graded excellent and <!-- pf:scoreboard.strong|int -->146<!-- /pf --> strong, with <!-- pf:scoreboard.belowStrong|int -->94<!-- /pf --> below strong; <!-- pf:scoreboard.anomaliesExcluded|int -->106<!-- /pf --> more probes are held out as TradingView-side anomalies.
+**Measured <!-- pf:scoreboard.date -->2026-12-04<!-- /pf -->** on main engine <!-- pf:scoreboard.engineCommit|short-code -->`fa9bc71a`<!-- /pf --> with codegen-oss <!-- pf:scoreboard.codegenCommit|short-code -->`16a6ee3e`<!-- /pf --> (baseline <!-- pf:scoreboard.id|code -->`pineforge-parity-baseline-20261204-rebaseline-35073775`<!-- /pf -->, snapshot <!-- pf:scoreboard.snapshotSha256|short-code -->`35073775`<!-- /pf -->): <!-- pf:scoreboard.excellent|int -->10,110<!-- /pf --> of <!-- pf:scoreboard.graded|int -->10,350<!-- /pf --> TradingView probes
+graded excellent and <!-- pf:scoreboard.strong|int -->147<!-- /pf --> strong, with <!-- pf:scoreboard.belowStrong|int -->93<!-- /pf --> below strong; <!-- pf:scoreboard.anomaliesExcluded|int -->17<!-- /pf --> more probes are held out as TradingView-side anomalies.
 A probe is a strategy exported from TradingView with its trade list and replayed
 trade for trade on the same bars.
 
