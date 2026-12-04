@@ -602,7 +602,7 @@ Pine as `strategy.pine`, write `strategy.generated.cpp` with the
 [file example](#transpile-a-file-to-a-cpp) above, then from the same directory:
 
 ```bash
-# 1.6.1 pairs with engine v1.6.1. For 0.10.4 use v0.13.1.
+# 1.15.0 pairs with engine v1.15.0. For 0.10.4 use v0.13.1.
 git clone --branch v1.15.0 https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
 cp ../strategy.generated.cpp tutorial/macd/generated.cpp   # the tutorial's strategy slot
