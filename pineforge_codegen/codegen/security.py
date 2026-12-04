@@ -2610,18 +2610,12 @@ class SecurityEmitter:
     def _security_chart_publication_eligible(
         self, item: dict, resolved_tf: str | None,
     ) -> bool:
-        """Select only the direct issue-694 case-5 request shape.
+        """Select the chart symbol's bare built-in ``close`` for two literal requests.
 
-        The engine's publication door is deliberately opt-in per site. Keep
-        this first generator adapter narrower than the full publication
-        contract: direct chart symbols, a literal daily timeframe, direct
-        ``close`` with no history offset, omitted gaps (the report's default),
-        and the literal ``lookahead_on`` enum. The engine decides at runtime
-        whether that daily request is actually higher than the chart timeframe;
-        equal or otherwise ineligible registrations simply retain their live
-        fallback. Aliases, explicit gaps, foreign/HA/dynamic requests,
-        tuples, helper payloads, and every offset remain on the old route until
-        their chart calculation is implemented.
+        Both require literal ``barmerge.lookahead_on`` and omitted gaps.
+        For ``D`` or ``1D``, the engine decides whether the request is higher
+        than the chart. For ``W`` or ``1W``, only a daily chart registers for
+        publication; other chart timeframes register the plain evaluator.
         """
         if (
             item.get("dead")
@@ -2631,19 +2625,9 @@ class SecurityEmitter:
             or item.get("runtime_context")
             or item.get("series_tf_extra")
             or item.get("series_tf_sites")
-            or resolved_tf not in {"D", "1D"}
+            or item.get("gaps_node") is not None
+            or resolved_tf not in {"D", "1D", "W", "1W"}
         ):
-            return False
-        symbol = item.get("symbol_node")
-        if not (
-            isinstance(symbol, MemberAccess)
-            and isinstance(symbol.object, Identifier)
-            and symbol.object.name == "syminfo"
-            and symbol.member in {"tickerid", "ticker"}
-        ):
-            return False
-        timeframe = item.get("tf_node")
-        if not isinstance(timeframe, StringLiteral) or timeframe.value not in {"D", "1D"}:
             return False
         expression = item.get("expr_node")
         if not (
@@ -2652,15 +2636,39 @@ class SecurityEmitter:
             and self.ctx.identifier_binding_nodes.get(id(expression)) is None
         ):
             return False
-        lookahead = item.get("lookahead_node")
-        if not (
-            isinstance(lookahead, MemberAccess)
+        if resolved_tf in {"W", "1W"}:
+            # A helper's registration can already hold its caller's literal
+            # timeframe. Check the arguments written at the request itself.
+            requests = getattr(self, "_weekly_close_requests", None)
+            if requests is None:
+                requests = self._weekly_close_requests = {
+                    id(node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")): node
+                    for node, _ in iter_ast_nodes(self.ctx.ast)
+                    if isinstance(node, FuncCall)
+                    and self._resolve_callee(node.callee) == ("security", "request")
+                }
+            call = requests.get(id(expression))
+            if call is None:
+                return False
+            symbol = call.args[0] if call.args else call.kwargs.get("symbol")
+            timeframe = call.args[1] if len(call.args) > 1 else call.kwargs.get("timeframe")
+            lookahead = call.kwargs.get("lookahead")
+        else:
+            symbol = item.get("symbol_node")
+            timeframe = item.get("tf_node")
+            lookahead = item.get("lookahead_node")
+        return (
+            isinstance(symbol, MemberAccess)
+            and isinstance(symbol.object, Identifier)
+            and symbol.object.name == "syminfo"
+            and symbol.member in {"tickerid", "ticker"}
+            and isinstance(timeframe, StringLiteral)
+            and timeframe.value == resolved_tf
+            and isinstance(lookahead, MemberAccess)
             and isinstance(lookahead.object, Identifier)
             and lookahead.object.name == "barmerge"
             and lookahead.member == "lookahead_on"
-        ):
-            return False
-        return item.get("gaps_node") is None
+        )
 
     def _security_ta_tuple_element_field(self, name: str) -> str | None:
         """The result field a global names when a top-level tuple declaration
