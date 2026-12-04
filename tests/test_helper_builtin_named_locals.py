@@ -11,6 +11,7 @@ from pineforge_codegen.codegen.visit_expr import _REALTIME_ONLY_VARS
 from pineforge_codegen.lexer import KEYWORDS
 from pineforge_codegen.signatures import BUILTIN_VARIABLES
 from tests._e2e import reference_codegen, transpile_json
+from tests._number_format_cpp import with_number_formatter
 from tests.test_helper_series_words import (
     _REFERENCE, _STORE_CALL, _references, helper_source,
 )
@@ -93,7 +94,7 @@ def test_unshadowed_calendar_read_keeps_complete_cpp(
     if string:
         from tests.test_string_local_history_concat import with_string_join_fixed
 
-        # The reference joined a string local with its previous value through
-        # std::to_string (issue #354); that one site is the whole difference.
+        expected = with_number_formatter(expected, reference)
+        # The reference joined the two strings through std::to_string.
         expected = with_string_join_fixed(expected)
     assert transpile(source) == expected

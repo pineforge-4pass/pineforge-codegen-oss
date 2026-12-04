@@ -46,11 +46,14 @@ you delete or weaken the special case, the test will tell you.
    (`iter_ast_nodes`: `_walk_ast` skipped a tuple literal, so a
    `request.security` tuple payload's `str.tostring` left it undeclared;
    `tests/test_e2e_tostring_tuple_payload.py`).
-   Numeric rounding converts a double to its shortest round-trip decimal with
-   C++17 `std::to_chars`, shifts the decimal point as digits, then rounds the
-   first discarded digit half-up; it uses no floating-point intermediate or
-   `long double`. `tests/test_tv_number_format_rounding.py` pins 42 edge
-   cases on AppleClang arm64 and GCC 13 Linux amd64.
+   Numeric patterns that keep at most 16 significant digits round the shortest
+   round-trip decimal half-up at the pattern's last place. Wider patterns
+   round the exact binary value to nearest at 16 significant digits, ties to
+   even, when the integer part has fewer than 16 digits; larger integer parts
+   print in full. Both paths use C++17 `std::to_chars` and pad required
+   fraction places with zeros. `tests/test_tv_number_format_rounding.py` pins
+   63 edge cases on
+   AppleClang arm64 and GCC 13 Linux amd64.
    The lowering is `visit_call._str_format_expr`, shared with
    `log.info` / `log.warning` / `log.error(fmt, arg0, ...)` (TradingView:
    the second overloads of `log.*()` have "the same parameter signature and

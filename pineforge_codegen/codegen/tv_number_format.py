@@ -51,12 +51,11 @@ static std::string _pf_tv_decimal(double value, int min_fraction,
                                   int decimal_shift = 0) {
     if (std::isnan(value)) return "NaN";
     if (std::isinf(value)) return value < 0 ? "-Infinity" : "Infinity";
-    max_fraction = std::max(0, std::min(max_fraction, 15));
+    max_fraction = std::max(0, max_fraction);
     min_fraction = std::max(0, std::min(min_fraction, max_fraction));
 
-    // C++17's no-precision to_chars gives the shortest round-trip decimal
-    // spelling of this binary64 value. All subsequent scaling and rounding
-    // operate on its digits, never on a floating-point intermediate.
+    // The shortest round-trip spelling gives the decimal point and the
+    // digits for half-up rounding at the pattern's last place.
     char buffer[128];
     const auto converted = std::to_chars(buffer, buffer + sizeof buffer, value);
     if (converted.ec != std::errc{})
@@ -102,12 +101,29 @@ static std::string _pf_tv_decimal(double value, int min_fraction,
     }
 
     // The retained digits form an integer in units of 10^-max_fraction.
-    // The first discarded decimal digit decides a half-up tie exactly.
     std::string units;
     if (digits == "0") {
         units = "0";
     } else {
-        const int keep = decimal_point + max_fraction;
+        int keep = decimal_point + max_fraction;
+        // Wide patterns round the exact binary value to nearest at this
+        // many significant digits, leaving larger integer parts in full.
+        constexpr int significant_digits = 16;
+        if (keep > significant_digits && decimal_point < significant_digits) {
+            const auto rounded = std::to_chars(
+                buffer, buffer + sizeof buffer, value, std::chars_format::scientific,
+                significant_digits - 1);
+            if (rounded.ec != std::errc{})
+                _PF_ENGINE_INVARIANT("scientific conversion failed", std::runtime_error);
+            const auto e = std::find(buffer, rounded.ptr, 'e');
+            digits.assign(buffer + (negative ? 1 : 0), e);
+            digits.erase(1, 1);  // Scientific notation has one digit before the point.
+            const char* power = e + 1;
+            if (*power == '+') ++power;
+            int rounded_exponent = 0;
+            std::from_chars(power, rounded.ptr, rounded_exponent);
+            keep = 1 + rounded_exponent + decimal_shift + max_fraction;
+        }
         if (keep < 0) {
             units = "0";
         } else if (keep == 0) {

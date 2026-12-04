@@ -455,15 +455,9 @@ def test_tradingview_alternating_entry_quantities(runs, name, suffix):
 
 
 @pytest.mark.parametrize("suffix", ["", "_twin"])
-def test_known_gap_counter_tostring(runs, run_environment, suffix):
-    """TV prints 2.500000000000000000; we print 2.500000000000000 (15 places).
-
-    Quantity and entry counts match the tape; ids are a known formatter gap.
-    This row must flip to the recorded TV ids when the formatter is fixed.
-    """
+def test_tradingview_counter_tostring_ids(runs, run_environment, suffix):
     # The _twin suffix is an engine-vs-engine control, not TradingView evidence.
-    gap = TV["known_gaps"]["counter_tostring"]
-    name = gap["probe"]
+    name = "counter_string"
     pattern = TV["entry_id_patterns"][name]
     evidence = TV["evidence"][name]["sha256"]
     outcome = ok(runs, name + suffix)
@@ -476,11 +470,10 @@ def test_known_gap_counter_tostring(runs, run_environment, suffix):
     assert all(
         entry["qty"] == TV["entry_quantities"][name] for entry in entries
     ), evidence
+    # measured on TradingView with owned scripts (2026-11-02)
     recorded = Counter(dict(zip(pattern["ids"], pattern["counts"])))
-    current = Counter(dict(zip(gap["current_entry_ids"], pattern["counts"])))
     actual = Counter(entry["entry_id"] for entry in entries)
-    assert actual == current, (evidence, actual, current)
-    assert actual != recorded, (evidence, "formatter gap closed; assert the TV ids")
+    assert actual == recorded, (evidence, actual, recorded)
 
 
 @pytest.mark.parametrize("name", sorted(CARRIER_SOURCES.keys() - KNOWN_CARRIER_GAPS))
