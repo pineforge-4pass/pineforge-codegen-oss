@@ -13,6 +13,7 @@ from pineforge_codegen.errors import CompileError
 from tests._checked_ta_cpp import with_pine_source_ta
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import without_loop_watchdog
+from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 
 
 BASE = "8d615dd27b31acd4fe92b57be7c1811cc42ecbda"
@@ -382,8 +383,8 @@ UNCHANGED = (
     'observed = request.security(syminfo.tickerid, "60", close[1])\n',
     "read() =>\n    x = close + 1\n    x[1]\n"
     'observed = request.security(syminfo.tickerid, "60", read())\n',
-    "read() =>\n    x = str.tostring(close)\n    x[1]\n"
-    'observed = request.security(syminfo.tickerid, "60", read())\n',
+    NumberFormatCase("read() =>\n    x = str.tostring(close)\n    x[1]\n"
+                     'observed = request.security(syminfo.tickerid, "60", read())\n'),
     "label.new(bar_index, close)\n",
     "line.new(bar_index, close, bar_index + 1, close + 1)\n",
     "box.new(bar_index, close + 1, bar_index + 1, close)\n",
@@ -424,6 +425,8 @@ def test_under_capacity_scripts_keep_the_entire_reference_cpp(tmp_path, body, he
     assert before["ok"], before.get("diagnostics")
     cpp = transpile(source)
     expected = before["cpp"]
+    if isinstance(body, NumberFormatCase):
+        expected = with_number_formatter(expected, reference)
     if "ta.roc(" in body:
         expected = _with_pine_roc_member(expected)
     # The ta.sma row builds its object from the checked fixed-length type

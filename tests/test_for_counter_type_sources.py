@@ -17,7 +17,9 @@ from pineforge_codegen.loop_types import LoopTypeSources, _CounterQuery
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.symbols import PineType, TypeSpec
 from tests import _compile as compile_env
+from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import without_loop_watchdog
+from tests._number_format_cpp import with_number_formatter
 from tests._for_counter_header_cases import INT_START_SOURCES
 from tests._for_float_step import (
     DIVISION_STARTS, DIVISION_VALUE_STARTS, assert_float_step_refused, loop_step_source,
@@ -91,8 +93,11 @@ def main_cpp_hashes():
     return document["sources"]
 
 
-@pytest.mark.parametrize("name", sorted(BASELINE_SOURCES))
-def test_source_inventory_and_unchanged_cpp(name, main_cpp_hashes):
+@pytest.mark.parametrize("name,uses_number_formatter", [
+    pytest.param(name, name in {"string_global", "string_mixed", "string_var"}, id=name)
+    for name in sorted(BASELINE_SOURCES)
+])
+def test_source_inventory_and_unchanged_cpp(name, uses_number_formatter, main_cpp_hashes, tmp_path):
     pine = BASELINE_SOURCES[name]
     baseline = main_cpp_hashes[name]
     assert hashlib.sha256(pine.encode("utf-8")).hexdigest() == baseline["source_sha256"]
@@ -105,6 +110,21 @@ def test_source_inventory_and_unchanged_cpp(name, main_cpp_hashes):
         "",
         cpp,
     )
+    if uses_number_formatter:
+        revision = baseline.get("cpp_revision", MAIN_COMMIT)
+        reference = reference_codegen(revision)
+        assert reference is not None, f"NOT COMPARED: missing C++ reference {revision}"
+        path = tmp_path / "strategy.pine"
+        path.write_text(pine, encoding="utf-8")
+        before = transpile_json(path, reference)
+        assert before["ok"], before.get("diagnostics")
+        old = before["cpp"]
+        old_digest = hashlib.sha256(old.encode("utf-8")).hexdigest()
+        assert old_digest == baseline["cpp_sha256"], (
+            f"NOT COMPARED: {name} C++ at {revision}: {old_digest}, fixture: {baseline['cpp_sha256']}"
+        )
+        assert cpp == with_number_formatter(old, reference)
+        return
     digest = hashlib.sha256(cpp.encode("utf-8")).hexdigest()
     if name in FLOAT_COUNTER_SOURCES:
         assert digest != baseline["cpp_sha256"], name
