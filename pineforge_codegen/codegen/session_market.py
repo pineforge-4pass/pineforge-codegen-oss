@@ -21,9 +21,9 @@ session and timezone (the adapter reads an empty session as ``24x7`` and an
 empty timezone as ``UTC``), resolved once per session day and read as the
 kernel reads it (a day the calendar cannot resolve is out of session). The
 time-of-day predicate ``pine_session_ismarket`` is a second reading of the
-session string, which the kernel does not run (until engine lane
-W11-ENG-TIME-COLOR it tested a day mask on the instant's own weekday and did
-not parse ``2400``).
+session string, which the kernel does not run. Before an engine change, the
+predicate applied the day mask to the instant's own weekday and did not
+parse ``2400``.
 
 ``SESSION_MARKET_CPP`` precedes the strategy class; each strategy holds one
 ``SESSION_MARKET_MEMBER`` after its checkpointed script state (a cache of an

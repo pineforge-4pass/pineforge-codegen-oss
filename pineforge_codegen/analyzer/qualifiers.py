@@ -48,6 +48,37 @@ def _declared_qualifiers(definition):
     return notes.get("param_qualifiers") or notes.get("method_param_qualifiers", ())
 
 
+def assignment_controls(body):
+    """Map each write to the branch and loop inputs that decide whether it runs."""
+    result = {}
+
+    def visit(statements, controls):
+        for node in statements:
+            if isinstance(node, Assignment):
+                result[id(node)] = controls
+            elif isinstance(node, IfStmt):
+                branch = (*controls, node.condition)
+                visit(node.body, branch)
+                visit(node.else_body, branch)
+            elif isinstance(node, SwitchStmt):
+                branch = (*controls, node.expr, *(expr for expr, _ in node.cases))
+                for _, arm in node.cases:
+                    visit(arm, branch)
+                visit(node.default_body, branch)
+            elif isinstance(node, (ForStmt, WhileStmt, ForInStmt)):
+                conditions = (
+                    (node.start, node.end, node.step) if isinstance(node, ForStmt)
+                    else (node.condition,) if isinstance(node, WhileStmt)
+                    else (node.iterable,)
+                )
+                visit(node.body, (*controls, *conditions))
+            elif isinstance(node, (FuncDef, MethodDef)):
+                visit(node.body, ())
+
+    visit(body, ())
+    return result
+
+
 class ParameterQualifiers(DiagnosticsHelper):
     """Read-only qualifier queries shared by user and builtin contracts."""
 
@@ -72,7 +103,7 @@ class ParameterQualifiers(DiagnosticsHelper):
         self.types = {}
         self.enums = set()
         self.writes = {}
-        self.controls = {}
+        self.controls = assignment_controls(program.body)
         self.calls = {}
         self.expressions = {}
         self.returns = {}
@@ -92,29 +123,6 @@ class ParameterQualifiers(DiagnosticsHelper):
                     child for child, _ in iter_ast_nodes(node)
                     if isinstance(child, FuncCall)
                 ]
-        self._record_controls(program.body, ())
-
-    def _record_controls(self, body, controls):
-        for node in body:
-            if isinstance(node, Assignment):
-                self.controls[id(node)] = controls
-            elif isinstance(node, IfStmt):
-                self._record_controls(node.body, (*controls, node.condition))
-                self._record_controls(node.else_body, (*controls, node.condition))
-            elif isinstance(node, SwitchStmt):
-                conditions = (node.expr, *(expr for expr, _ in node.cases))
-                for _, branch in node.cases:
-                    self._record_controls(branch, (*controls, *conditions))
-                self._record_controls(node.default_body, (*controls, *conditions))
-            elif isinstance(node, (ForStmt, WhileStmt, ForInStmt)):
-                conditions = (
-                    (node.start, node.end, node.step) if isinstance(node, ForStmt)
-                    else (node.condition,) if isinstance(node, WhileStmt)
-                    else (node.iterable,)
-                )
-                self._record_controls(node.body, (*controls, *conditions))
-            elif isinstance(node, (FuncDef, MethodDef)):
-                self._record_controls(node.body, ())
 
     def check(self, definition, values, function_name):
         if self.active:

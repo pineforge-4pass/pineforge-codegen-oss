@@ -37,7 +37,7 @@ def test_switch_local_in_helper_replays_tradingview_tape(tmp_path_factory):
     probe = source("xa_switch_helper", XSYM_TV)
     assert "/* unknown */" not in transpile(probe)
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("xsym_switch_helper")
+    base = tmp_path_factory.mktemp("security_switch_replay")
     exits = replay(engine, base, {"probe": Build(probe), "ema": Build(EMA_TWIN)})
     tape = tape_exits("xa_switch_helper", XSYM_TV)
     assert len(tape) == 265

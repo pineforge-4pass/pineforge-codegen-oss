@@ -5,7 +5,7 @@ The review of the #466 change left notes on what a conditional
 them as its target:
 
 * a ``ta.*`` site the evaluator computed where it opens advanced with the
-  requested bar, while ``x[1]`` beside it counted the call's completed runs
+  requested bar, while ``x[1]`` beside it held the last completed argument
   (N1);
 * a ``var`` kept the seed of the first run that reached it, even when that
   run was a provisional one the completed evaluation replaced (N3);
@@ -18,6 +18,8 @@ capture date.
 """
 
 from __future__ import annotations
+
+import math
 
 import pytest
 
@@ -61,7 +63,7 @@ int main() {
 """
 
 
-def _rows(source, highs, label, *, historical_security_lookahead_projection=None):
+def _rows(source, highs, label, *, historical_security_lookahead_projection=None, taken=_TAKEN):
     """Evaluator rows ``(requested bar, complete, close, high, value)``.
 
     The #466 feed: three five-minute children per requested bar, with the
@@ -75,7 +77,7 @@ def _rows(source, highs, label, *, historical_security_lookahead_projection=None
     bars = [
         f"Bar{{10, {highs(i)[child]}, 9, {11 if take else 9}, 1, {timestamp + child * 300_000}LL}}"
         for i, timestamp in enumerate(_TIMES)
-        for child, take in enumerate((i not in _TAKEN, i in _TAKEN, i in _TAKEN))
+        for child, take in enumerate((i not in taken, i in taken, i in taken))
     ]
     decls, setup = historical_security_lookahead_projection_setup(
         historical_security_lookahead_projection
@@ -102,8 +104,8 @@ def _rows(source, highs, label, *, historical_security_lookahead_projection=None
         f"NOT COMPARED: completed bars {completed}, expected one each of {len(_TIMES)}"
     )
     completed_takes = [i for i, complete, close, *_ in rows if complete and close > 10]
-    assert completed_takes == list(_TAKEN), (
-        f"NOT COMPARED: completed calls {completed_takes}, expected {_TAKEN}"
+    assert completed_takes == list(taken), (
+        f"NOT COMPARED: completed calls {completed_takes}, expected {taken}"
     )
     if historical_security_lookahead_projection is False:
         provisional = [i for i, complete, *_ in rows if not complete]
@@ -125,6 +127,49 @@ def _rows(source, highs, label, *, historical_security_lookahead_projection=None
             f"NOT COMPARED: expected one completed evaluation per bucket, observed {rows}"
         )
     return rows
+
+
+_LATE_CALLS = (2, 5, 6, 10, 14, 15)
+
+
+@pytest.mark.parametrize("depth", (1, 2), ids=("previous-bar", "two-bars-back"))
+def test_parameter_keeps_one_entry_per_requested_bar_from_its_first_call(depth):
+    source = f"""//@version=6
+strategy("First call on the third bar")
+lag(float x) => x[{depth}]
+out = request.security(syminfo.tickerid, "15", close > open ? lag(high) : -2, lookahead=barmerge.lookahead_on)
+plot(out)
+"""
+    rows = _rows(source, lambda i: (20 + i,) * 3, "argument after gaps", taken=_LATE_CALLS)
+    # TradingView chart measurements give one entry per bar for the parameter.
+    for i, _, close, _, value in rows:
+        prior = [j for j in _LATE_CALLS if j <= i - depth]
+        if close > 10 and not prior:
+            assert math.isnan(value), (i, depth, value)
+        else:
+            expected = 20 + prior[-1] if close > 10 else -2
+            assert value == expected, (i, depth, value, expected)
+
+
+def test_control_local_two_calls_back_minus_parameter_two_requested_bars_back():
+    source = """//@version=6
+strategy("Two histories in a conditional call")
+lag(float x) =>
+    y = x
+    y[2] - x[2]
+out = request.security(syminfo.tickerid, "15", close > open ? lag(high) : -2, lookahead=barmerge.lookahead_on)
+plot(out)
+"""
+    rows = _rows(source, lambda i: (20 + i,) * 3, "local minus parameter", taken=_LATE_CALLS)
+    for i, _, close, _, value in rows:
+        calls = [j for j in _LATE_CALLS if j < i]
+        if close <= 10:
+            assert value == -2, (i, value)
+        elif len(calls) < 2:
+            assert math.isnan(value), (i, value)
+        else:
+            expected = calls[-2] - max(j for j in calls if j <= i - 2)
+            assert value == expected, (i, value, expected)
 
 
 # --- N1 ---------------------------------------------------------------------
@@ -164,7 +209,7 @@ plot(out)
 def test_hoisted_ta_follows_the_call_clock(name):
     # Requested bar i has high 20 + i. At a run of the call, x[1] is the high
     # of the last completed call and ta.sma(x[1], 2) the mean of that and of
-    # the completed call before it: both count completed calls. The value
+    # the completed call before it. Skipped bars retain the argument. The value
     # keeps them apart, 1000 * mean + x[1].
     source, reaches = _CALL_CLOCK_TA[name]
     rows = _rows(source, lambda i: (20 + i,) * 3, f"ta.* on a conditional call's clock ({name})")

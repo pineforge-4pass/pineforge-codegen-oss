@@ -5993,17 +5993,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         hist_fields |= self._collect_security_ohlc_hist_fields(stmt)
                 self._security_ohlc_hist_fields_by_sec[sec_id] = hist_fields
                 for i, el in enumerate(expr_node.elements):
-                    ctype = self._infer_cpp_type_for_security_elem(el)
+                    epoch = self._security_tuple_epoch_element(item, i)
+                    ctype = (
+                        "int64_t" if epoch else self._infer_cpp_type_for_security_elem(el)
+                    )
                     if ctype == "int" and item.get("foreign"):
-                        # Another symbol's int element (its time, time_close,
-                        # bar_index) is held as a double: a millisecond
-                        # stamp overflows an int, and it reads na until the
-                        # symbol's first bar.
+                        # Other integer elements from another symbol keep
+                        # their double storage and missing value.
                         ctype = "double"
                     if ctype == "std::vector<double>":
                         lines.append(f"    {ctype} _req_sec_{sec_id}_{i}{{}};")
                     else:
-                        default = {
+                        default = "na<int64_t>()" if epoch else {
                             "double": "na<double>()",
                             "bool": "false",
                             "int": "0",

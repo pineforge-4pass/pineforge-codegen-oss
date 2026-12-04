@@ -6,8 +6,9 @@ import math
 
 import pytest
 
-from pineforge_codegen import transpile
+from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.analyzer import Analyzer
+from pineforge_codegen.errors import Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import run_emitted_tu, skip_if_no_engine_lib
@@ -59,6 +60,29 @@ accAlias = acc
 htf = request.security(syminfo.tickerid, "240", accAlias)
 for i = 0 to 1
     acc += 1
+plot(htf)
+"""
+
+LATE_COPIED_PLAIN_SOURCE_UPDATE = LATE_COPIED_SOURCE_UPDATE.replace(
+    "for i = 0 to 1\n    acc += 1\n",
+    "acc += 1\n",
+)
+
+LATE_DIRECT_SOURCE_UPDATE = LATE_COPIED_SOURCE_UPDATE.replace(
+    "accAlias = acc\n", "",
+).replace("accAlias)", "acc)")
+
+LATE_DIRECT_PLAIN_SOURCE_UPDATE = LATE_DIRECT_SOURCE_UPDATE.replace(
+    "for i = 0 to 1\n    acc += 1\n",
+    "acc += 1\n",
+)
+
+EARLY_COPIED_SOURCE_UPDATE = """//@version=6
+strategy("t")
+float acc = close
+acc += 2
+accAlias = acc
+htf = request.security(syminfo.tickerid, "240", accAlias)
 plot(htf)
 """
 
@@ -337,6 +361,39 @@ def assert_requested_values(rows, expected):
             assert math.isnan(actual), (timestamp, actual, wanted)
         else:
             assert actual == pytest.approx(wanted), (timestamp, actual, wanted)
+
+
+@pytest.mark.parametrize("source, statement", [
+    pytest.param(LATE_COPIED_SOURCE_UPDATE, "for loop", id="copy-loop-after"),
+    pytest.param(LATE_COPIED_PLAIN_SOURCE_UPDATE, "assignment", id="copy-assignment-after"),
+    pytest.param(LATE_DIRECT_SOURCE_UPDATE, "for loop", id="direct-loop-after"),
+    pytest.param(LATE_DIRECT_PLAIN_SOURCE_UPDATE, "assignment", id="direct-assignment-after"),
+])
+def test_late_global_write_stays_outside_requested_read(source, statement):
+    skip_if_no_engine_lib()
+    out = transpile_full(source)
+    bars, observed = observe_requested(source, cpp=out["cpp"])
+    expected = [bars[start + 3][3] for start in range(0, len(bars), 4)]
+    # Measured on TradingView with owned scripts (2026-12-02).
+    assert_requested_values(observed, expected)
+
+    request_line = next(
+        i for i, line in enumerate(source.splitlines(), 1) if line.startswith("htf =")
+    )
+    warnings = [d for d in out["diagnostics"] if d.level == Level.WARNING]
+    assert [(d.code, d.args) for d in warnings] == [
+        ("PF-W2014", {"line": request_line, "name": "acc", "statement": statement}),
+    ]
+    writer = warnings[0].location
+    assert (writer.line, writer.col) == (request_line + 1, 1)
+
+
+def test_early_global_write_is_replayed_in_requested_read():
+    skip_if_no_engine_lib()
+    bars, observed = observe_requested(EARLY_COPIED_SOURCE_UPDATE)
+    expected = [bars[start + 3][3] + 2.0 for start in range(0, len(bars), 4)]
+    # A write before the call is part of the requested evaluation.
+    assert_requested_values(observed, expected)
 
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])

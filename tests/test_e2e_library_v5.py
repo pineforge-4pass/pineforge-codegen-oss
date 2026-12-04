@@ -107,7 +107,7 @@ def cut_feeds(engine: Path, base: Path) -> tuple[Path, Path]:
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("xsym_library_v5")
+    base = tmp_path_factory.mktemp("v5_library_replay")
     script = (SCRIPTS / "v5rules_import.pine").read_text(encoding="utf-8")
     env = Layout(base / "env").pin_all("v5rules-import", script, "pftest/V5Rules/1")
     relabeled = Layout(base / "env-v6")

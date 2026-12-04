@@ -128,6 +128,13 @@ class MutableGlobalInfo:
     is_var: bool = False
     decl_node: Any = None
     source_stmts: list = field(default_factory=list)
+    declaration_type: TypeSpec | None = None
+
+    @property
+    def is_plain_scalar(self) -> bool:
+        spec = self.declaration_type
+        return (not self.is_var and spec is not None and spec.kind == "primitive"
+                and spec.name in {"float", "int", "int64", "bool", "string", "color"})
 
 
 @dataclass

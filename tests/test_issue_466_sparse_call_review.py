@@ -8,8 +8,8 @@ each test here has one of them as its target:
   requested-bar history of that argument, which must stay declared (F1);
 * state a helper keeps on such a call -- a local read with history, a
   ``var`` -- advances with the call's completed runs (F2);
-* only ``request.security`` counts calls; the other request kinds keep the
-  requested-bar clock they had (F3);
+* ``request.security`` keeps one parameter entry per requested bar; the
+  other request kinds retain their earlier history (F3);
 * a name the caller binds is never read as a bar field for its spelling (F4).
 
 No value here is TradingView's. As in the #466 rows, the expectations are the
@@ -331,9 +331,10 @@ _OTHER_REQUEST_KINDS = ("is_lower_tf_array", "foreign", "heikinashi", "runtime_c
 
 
 @pytest.mark.parametrize("kind", _OTHER_REQUEST_KINDS)
-def test_only_request_security_counts_calls(kind):
-    assert _registered_ring_types({}, Identifier(name="close")) == ["double"], (
-        "NOT COMPARED: request.security registered no call-clock ring"
+def test_only_standard_request_security_keeps_a_parameter_entry_per_requested_bar(kind):
+    actual = _registered_ring_types({}, Identifier(name="close"))
+    assert actual == ["double"], (
+        f"NOT COMPARED: expected one double series for requested-bar entries, got {actual}"
     )
     assert _registered_ring_types({kind: True}, Identifier(name="close")) == []
 
@@ -404,9 +405,9 @@ def _with_runtime_call_history(cpp):
     return cpp
 
 
-def _same_outcome_as_base(source, tmp_path, *, kind=None):
-    reference = reference_codegen(_BASE)
-    assert reference is not None, f"NOT COMPARED: base {_BASE} unavailable; head has source"
+def _same_outcome_as_base(source, tmp_path, base=_BASE, *, kind=None):
+    reference = reference_codegen(base)
+    assert reference is not None, f"NOT COMPARED: base {base} unavailable; head has source"
     path = tmp_path / "script.pine"
     path.write_text(source, encoding="utf-8")
     before = transpile_json(path, root=reference)
@@ -437,6 +438,18 @@ def _same_outcome_as_base(source, tmp_path, *, kind=None):
         f"head diagnostics {after['diagnostics']}, base diagnostics {before['diagnostics']}"
     )
     return before
+
+
+def test_daily_called_average_passed_to_a_conditional_reader_keeps_its_cpp(tmp_path):
+    source = """//@version=6
+strategy("One average each day")
+prior(float x) => nz(ta.sma(x, 2)[1], -1)
+showValue(float v) => close > open ? v + v : -9
+out = request.security(syminfo.tickerid, "D", showValue(prior(high)))
+plot(out)
+"""
+    before = _same_outcome_as_base(source, tmp_path, "1936fd649445612e4f6993b6309aade38c1c17c1")
+    assert before["ok"] and before["cpp"], f"NOT COMPARED: expected generated C++, got {before}"
 
 
 @pytest.mark.parametrize("kind", _OTHER_REQUEST_KINDS)

@@ -38,7 +38,7 @@ def test_the_bound_variable_is_returned():
 
 def test_function_last_bindings_replay_tradingview_tape(tmp_path_factory):
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("xsym_decl_return")
+    base = tmp_path_factory.mktemp("function_last_binding")
     exits = replay(engine, base, {"probe": Build(source("xc_decl_return", FIXTURES))})
     tape = {k: v for k, v in tape_exits("xc_decl_return", FIXTURES).items() if v}
     assert len(tape) == 96
