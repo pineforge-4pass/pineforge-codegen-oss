@@ -7,9 +7,9 @@ replayed beside each case to show what it missed:
 
 * ``TypeInferer._series_type_for`` / ``_expr_returns_wide_int``: 64-bit epoch
   provenance widens every name an epoch reaches to ``int64_t``; the epoch-width
-  narrowing fix (originally commit c86c0de) ends that provenance at ``/``, a comparison, ``and`` / ``or`` and
-  ``not``, and widens only a name whose Pine type is no float, bool or
-  string. Main stored ``hours = (time - time[1]) / 3600000.0`` in a
+  narrowing fix (pull request #146) ends that provenance at ``/``, a
+  comparison, ``and`` / ``or`` and ``not``, and widens only names whose Pine
+  type is neither float, bool nor string. Main stored ``hours = (time - time[1]) / 3600000.0`` in a
   ``Series<int64_t>`` and read 0 for a quarter hour; the integrated tree
   keeps floats and bools at their own types while int names, and a copy of
   one, keep their 64 bits.

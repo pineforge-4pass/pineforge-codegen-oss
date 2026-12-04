@@ -408,20 +408,23 @@ class StmtVisitor:
                     # unrelated same-named global/callable UDT must not target-
                     # type a later ``name := na`` as ``State{}``.
                     self._lexical_udt_types[name] = None
-                    self._tuple_binding_cpp_types_by_name[name] = (
+                    binding_cpp_type = (
                         tuple_cpp_types[index]
                         if index < len(tuple_cpp_types)
                         else "double"
                     )
+                    if (binding_cpp_type == "int64_t"
+                            and self._requested_tuple_epoch_value(node.value, index)):
+                        if self._decl_binding_is_series(id(node), name):
+                            binding_cpp_type = self._series_type_for(name)
+                        elif id(node) in self._direct_program_tuple_decl_nodes:
+                            binding_cpp_type = self._slot_scalar_cpp_type(name) or binding_cpp_type
+                    self._tuple_binding_cpp_types_by_name[name] = binding_cpp_type
                     if (getattr(self, "_active_func_name", None) is not None
                             and not self._decl_binding_is_series(
                                 id(node), name
                             )):
-                        self._current_func_local_types[name] = (
-                            tuple_cpp_types[index]
-                            if index < len(tuple_cpp_types)
-                            else "double"
-                        )
+                        self._current_func_local_types[name] = binding_cpp_type
                     self._lexical_series_bindings[name] = (
                         self._decl_binding_is_series(id(node), name)
                     )
@@ -1676,7 +1679,8 @@ class StmtVisitor:
                 source = self._tuple_element_value(node.value, idx, None)
                 if (destination == "double" and idx < len(element_types)
                         and element_types[idx] in ("int", "int64_t")
-                        and (source is None
+                        and (self._requested_tuple_epoch_value(node.value, idx)
+                             or source is None
                              or self._int_operand_may_be_na(source[0], source[1]))):
                     value = self._coerce_int_slot(value, None, destination)
                 if name in series_names:
@@ -1823,6 +1827,13 @@ class StmtVisitor:
             return self._infer_selection_tuple_types(node.value, count)
         if not isinstance(node.value, FuncCall):
             return ["double"] * count
+        if self._resolve_callee(node.value.callee) == ("security", "request"):
+            item = self._security_call_for_request(node.value)
+            if item is not None and isinstance(item["expr_node"], TupleLiteral):
+                return [
+                    "int64_t" if self._security_tuple_epoch_element(item, index) else "double"
+                    for index in range(count)
+                ]
         fi = self._tuple_call_info(node.value)
         if (fi is not None
                 and fi.node is not None

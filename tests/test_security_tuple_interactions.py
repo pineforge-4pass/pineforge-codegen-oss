@@ -593,3 +593,211 @@ int main() {
     assert not math.isclose(values[0], 0.0, abs_tol=1e-12)
     assert math.isclose(values[0], values[1], rel_tol=1e-9)
     assert math.isclose(values[0], values[2], rel_tol=1e-9)
+
+
+_REQUESTED_TUPLE_TIME_SOURCE = '''//@version=6
+strategy("requested tuple time")
+[tuplePrice, tupleTime] = request.security(syminfo.tickerid, "3", [close, time], barmerge.gaps_off, barmerge.lookahead_off)
+scalarPrice = request.security(syminfo.tickerid, "3", close, barmerge.gaps_off, barmerge.lookahead_off)
+scalarTime = request.security(syminfo.tickerid, "3", time, barmerge.gaps_off, barmerge.lookahead_off)
+tupleTimeMissing = na(tupleTime)
+scalarTimeMissing = na(scalarTime)
+plot(tuplePrice)
+plot(tupleTime)
+plot(scalarPrice)
+plot(scalarTime)
+'''
+
+_REQUESTED_TUPLE_TIME_STAMPS = tuple(
+    1_704_067_200_000 + i * 60_000 for i in range(9)
+)
+
+_REQUESTED_TUPLE_TIME_DRIVER = r"""
+#include <iomanip>
+#include <iostream>
+#include <limits>
+
+struct Observe : GeneratedStrategy {
+    void on_source_bar(const Bar& bar) override {
+        GeneratedStrategy::on_source_bar(bar);
+        std::cout << bar.timestamp;
+        const auto emit = [](auto value, bool missing) {
+            std::cout << ' ';
+            if (missing)
+                std::cout << "na";
+            else
+                std::cout << value;
+        };
+        emit(tupleTime, tupleTimeMissing);
+        emit(scalarTime, scalarTimeMissing);
+        emit(tuplePrice, is_na(tuplePrice));
+        emit(scalarPrice, is_na(scalarPrice));
+        std::cout << '\n';
+    }
+};
+
+int main() {
+    Bar bars[] = {
+""" + "\n".join(
+    f"        Bar{{{i + 1}.0, {i + 1}.0, {i + 1}.0, {i + 1}.0, 1.0, {stamp}LL}},"
+    for i, stamp in enumerate(_REQUESTED_TUPLE_TIME_STAMPS)
+) + r"""
+    };
+    Observe strategy;
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
+    strategy.run(bars, sizeof(bars) / sizeof(bars[0]), "1", "1");
+    if (!strategy.last_error().empty()) {
+        std::cerr << "NOT COMPARED: expected a completed run, got "
+                  << strategy.last_error() << '\n';
+        return 1;
+    }
+}
+"""
+
+_REQUESTED_TUPLE_OBSERVATIONS = [
+    (str(stamp), 5) for stamp in _REQUESTED_TUPLE_TIME_STAMPS
+]
+
+
+def test_requested_tuple_time_keeps_full_milliseconds():
+    output = compile_env.run_emitted_tu(
+        transpile(_REQUESTED_TUPLE_TIME_SOURCE), _REQUESTED_TUPLE_TIME_DRIVER,
+        opt="-O2", label="requested tuple time milliseconds",
+    )
+    rows = [line.split() for line in output.splitlines()]
+    observations = [(row[0] if row else "", len(row)) for row in rows]
+    assert observations == _REQUESTED_TUPLE_OBSERVATIONS, (
+        f"NOT COMPARED: expected {_REQUESTED_TUPLE_OBSERVATIONS}, got {observations}"
+    )
+    expected = [
+        str(_REQUESTED_TUPLE_TIME_STAMPS[3 * ((i - 2) // 3)])
+        for i in range(2, len(_REQUESTED_TUPLE_TIME_STAMPS))
+    ]
+    scalar = [row[2] for row in rows[2:]]
+    assert scalar == expected, (
+        f"NOT COMPARED: expected scalar times {expected}, got {scalar}"
+    )
+    actual = [row[1] for row in rows[2:]]
+    assert actual == expected, f"expected requested times {expected}, got {actual}"
+
+
+def test_requested_tuple_time_is_na_before_first_requested_bar():
+    output = compile_env.run_emitted_tu(
+        transpile(_REQUESTED_TUPLE_TIME_SOURCE), _REQUESTED_TUPLE_TIME_DRIVER,
+        opt="-O2", label="requested tuple time before first bar",
+    )
+    rows = [line.split() for line in output.splitlines()]
+    observations = [(row[0] if row else "", len(row)) for row in rows]
+    assert observations == _REQUESTED_TUPLE_OBSERVATIONS, (
+        f"NOT COMPARED: expected {_REQUESTED_TUPLE_OBSERVATIONS}, got {observations}"
+    )
+    expected = ["na", "na"]
+    scalar = [row[2] for row in rows[:2]]
+    assert scalar == expected, (
+        f"NOT COMPARED: expected scalar times {expected}, got {scalar}"
+    )
+    actual = [row[1] for row in rows[:2]]
+    assert actual == expected, f"expected missing times {expected}, got {actual}"
+
+
+def test_requested_tuple_companion_matches_scalar_request():
+    output = compile_env.run_emitted_tu(
+        transpile(_REQUESTED_TUPLE_TIME_SOURCE), _REQUESTED_TUPLE_TIME_DRIVER,
+        opt="-O2", label="requested tuple companion price",
+    )
+    rows = [line.split() for line in output.splitlines()]
+    observations = [(row[0] if row else "", len(row)) for row in rows]
+    assert observations == _REQUESTED_TUPLE_OBSERVATIONS, (
+        f"NOT COMPARED: expected {_REQUESTED_TUPLE_OBSERVATIONS}, got {observations}"
+    )
+    expected = ["na", "na"] + [
+        str(3 * (1 + (i - 2) // 3))
+        for i in range(2, len(_REQUESTED_TUPLE_TIME_STAMPS))
+    ]
+    scalar = [row[4] for row in rows]
+    assert scalar == expected, (
+        f"NOT COMPARED: expected scalar prices {expected}, got {scalar}"
+    )
+    actual = [row[3] for row in rows]
+    assert actual == scalar, f"expected companion prices {scalar}, got {actual}"
+
+
+_OTHER_SYMBOL_TUPLE_TIME_SOURCE = '''//@version=6
+strategy("Other symbol tuple time")
+[tuplePrice, tupleTime] = request.security("PF:A", "60", [close, time],
+    barmerge.gaps_off, barmerge.lookahead_off)
+scalarTime = request.security("PF:A", "60", time, barmerge.gaps_off, barmerge.lookahead_off)
+log.info("Requested times {0} {1} {2}", str.tostring(time, "0"),
+    na(tupleTime) ? "na" : str.tostring(tupleTime, "0"),
+    na(scalarTime) ? "na" : str.tostring(scalarTime, "0"))
+if not na(tupleTime) and not na(scalarTime) and tuplePrice > close
+    strategy.entry("Long", strategy.long, qty = 1)
+'''
+_OTHER_SYMBOL_TUPLE_TIME_CHART = "BINANCE:ETHUSDT"
+_OTHER_SYMBOL_TUPLE_TIME_BAR_MS = 15 * 60_000
+_OTHER_SYMBOL_TUPLE_TIME_STAMPS = tuple(
+    1_704_067_200_000 + i * _OTHER_SYMBOL_TUPLE_TIME_BAR_MS for i in range(13)
+)
+_OTHER_SYMBOL_TUPLE_TIME_PREFIX = "[INFO] Requested times "
+
+
+# The tuple keeps the other symbol's full time and reads na before its first bar is available.
+def test_requested_tuple_time_for_another_symbol_keeps_milliseconds_and_na(tmp_path, monkeypatch):
+    from tests._e2e import run_strategy, skip_unless_e2e_env
+    from tests._requests import build, hourly, write_root
+
+    engine = skip_unless_e2e_env()
+    chart = tmp_path / "chart.csv"
+    chart.write_text(
+        "timestamp,open,high,low,close,volume\n"
+        + "".join(f"{stamp},90,91,89,90,1\n" for stamp in _OTHER_SYMBOL_TUPLE_TIME_STAMPS),
+        encoding="utf-8",
+    )
+    other = hourly("PF:A", _OTHER_SYMBOL_TUPLE_TIME_STAMPS[0] + 60 * 60_000, 2)
+    work = tmp_path / "other-symbol-tuple-time"
+    build(_OTHER_SYMBOL_TUPLE_TIME_SOURCE, work)
+    root = write_root(tmp_path, work.name, _OTHER_SYMBOL_TUPLE_TIME_CHART, "15", [other])
+    monkeypatch.setenv("PINEFORGE_REQUESTS_ROOT", str(root))
+    _, _, output = run_strategy(
+        engine, work, chart,
+        {
+            "input_tf": "15",
+            "script_tf": "15",
+            "runtime_overrides": {
+                "tickerid": _OTHER_SYMBOL_TUPLE_TIME_CHART, "ticker": "ETHUSDT",
+                "type": "crypto", "timezone": "UTC", "session": "24x7",
+            },
+        },
+        "tuple_time",
+    )
+    rows = [
+        line.removeprefix(_OTHER_SYMBOL_TUPLE_TIME_PREFIX).split()
+        for line in output.splitlines()
+        if line.startswith(_OTHER_SYMBOL_TUPLE_TIME_PREFIX)
+    ]
+    stamps = _OTHER_SYMBOL_TUPLE_TIME_STAMPS
+    assert len(rows) == len(stamps), (
+        f"NOT COMPARED: expected {len(stamps)} observations, got {len(rows)}: {rows}"
+    )
+    for stamp, row in zip(stamps, rows, strict=True):
+        assert len(row) == 3, (
+            f"NOT COMPARED: expected 3 fields for chart time {stamp}, got {len(row)}: {row}"
+        )
+        assert row[0] == str(stamp), (
+            f"NOT COMPARED: expected chart time {stamp}, got {row[0]}"
+        )
+
+    expected = [
+        next(
+            (str(open_ms) for open_ms, close_ms, _ in reversed(other.bars)
+             if close_ms <= stamp + _OTHER_SYMBOL_TUPLE_TIME_BAR_MS),
+            "na",
+        )
+        for stamp in stamps
+    ]
+    scalar = [row[2] for row in rows]
+    assert scalar == expected, (
+        f"NOT COMPARED: expected scalar times {expected}, got {scalar}"
+    )
+    actual = [row[1] for row in rows]
+    assert actual == expected, f"expected requested tuple times {expected}, got {actual}"

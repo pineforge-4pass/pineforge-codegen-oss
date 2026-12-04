@@ -9,7 +9,7 @@ a double transparency since the time/color handling changed, and the transpiler 
 it the transparency unrounded (``helpers.color_alpha_cast``); it used to
 truncate one to an int, so ``color.new(c, 10.5)`` read 10.
 
-The tape ``w11-color-v6-eth15`` (``fixtures/color_tv``) spells what a
+The ``color-v6-eth15`` fixture (``fixtures/color_tv``) spells what a
 synthetic probe read in every exit comment on
 BINANCE:ETHUSDT.P 15: the r,g,b,t of the seventeen named constants and
 ``color.t`` of ``color.new`` / ``color.rgb`` over whole and half
@@ -18,14 +18,14 @@ replays on flat bars stamped at the chart's bars, from the range's first bar
 to the tape's last exit, and every trade carries the tape's entry id and exit
 comment at the tape's times.
 
-PineForge transpiles Pine v6 scripts only: the tape's ``//@version=5`` twin
-``w11-color-v5-eth15`` is refused, so v5's color reads reach the transpiler
+PineForge transpiles Pine v6 scripts only: the ``//@version=5`` twin
+``color-v5-eth15`` is refused, so v5's color reads reach the transpiler
 only as a v5 library's code, whose ``color.red``, ``color.teal`` and
 ``color.yellow`` are v5's (#FF5252, #00897B, #FFEB3B: ``library_v5``) and
 every other constant the engine's, which v5 and v6 share. The twin's global
-code calling the synthetic v5 library ``pftest/W11ColorV5/1`` that holds its
-color reads (``fixtures/library_scripts/w11_color_v5_import.pine``) replays
-the v5 tape the same way.
+code calls the synthetic v5 library for its color reads
+(``fixtures/library_scripts/color_v5_import.pine``) and replays the v5
+fixture the same way.
 """
 
 from __future__ import annotations
@@ -49,9 +49,9 @@ from tests._pine_libraries import Layout
 FIXTURES = Path(__file__).parent / "fixtures" / "color_tv"
 # tape -> (the script replayed for it, the library it imports)
 SOURCES = {
-    "w11-color-v6-eth15": (FIXTURES / "w11-color-v6-eth15" / "strategy.pine", None),
-    "w11-color-v5-eth15": (Path(__file__).parent / "fixtures" / "library_scripts"
-                           / "w11_color_v5_import.pine", "pftest/W11ColorV5/1"),
+    "color-v6-eth15": (FIXTURES / "color-v6-eth15" / "strategy.pine", None),
+    "color-v5-eth15": (Path(__file__).parent / "fixtures" / "library_scripts"
+                       / "color_v5_import.pine", "pftest/ColorV5/1"),
 }
 TAPES = tuple(SOURCES)
 QUARTER_HOUR_MS = 900_000
@@ -122,11 +122,11 @@ def test_tapes_are_the_recorded_exports() -> None:
         assert len(read_tape(slug)) == metrics["trades"], slug
     # t<k>: color.t of color.new(color.red, k) and of color.new(color.red, k + 0.5), ...
     sweep = {comment.split(":")[0]: comment.split(":")[1].split(",")
-             for _, _, _, comment in read_tape("w11-color-v6-eth15") if comment.startswith("t")}
+             for _, _, _, comment in read_tape("color-v6-eth15") if comment.startswith("t")}
     assert len(sweep) == 101
     assert sweep["t10"][:2] == ["10", "11"] and sweep["t20"][:2] == ["20", "20"]
     v6, v5 = ({comment for _, _, _, comment in read_tape(slug)}
-              for slug in ("w11-color-v6-eth15", "w11-color-v5-eth15"))
+              for slug in ("color-v6-eth15", "color-v5-eth15"))
     assert v6 - v5 == {"n2 242,54,69,0|178,181,190,0|8,153,129,0|255,255,255,0|253,216,53,0"}
     assert v5 - v6 == {"n2 255,82,82,0|178,181,190,0|0,137,123,0|255,255,255,0|255,235,59,0"}
 
@@ -147,7 +147,7 @@ def test_every_exit_reads_like_the_tape(slug: str, replays) -> None:
 def test_the_v5_twin_itself_is_refused() -> None:
     """Needs no engine: a //@version=5 strategy is refused before any
     lowering, so no v5 script's colors reach the C++."""
-    result = transpile_json(FIXTURES / "w11-color-v5-eth15" / "strategy.pine")
+    result = transpile_json(FIXTURES / "color-v5-eth15" / "strategy.pine")
     assert not result["ok"]
     (message,) = [d["message"] for d in result["diagnostics"]]
     assert message.startswith("PineForge supports PineScript v6 only (found //@version=5)."), message

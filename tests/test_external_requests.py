@@ -212,7 +212,7 @@ def test_watchlist_trades_like_the_strategy_without_it(tmp_path_factory):
     PineForge builds both, books one set of trades for the two, and holds
     every one of TradingView's."""
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("xsym_watchlist")
+    base = tmp_path_factory.mktemp("watchlist_replay")
     feed = tape_feed(engine, base)
     runs = execute_all(engine, feed, base, {
         "watch": Build(source("xa_watchlist", XSYM_TV)),
@@ -235,7 +235,7 @@ def test_request_read_only_in_an_arm_never_taken_runs(tmp_path_factory):
     Signal; overriding the selector to the arm reading request.earnings stops
     the run with the request named, and to "Boom" with its runtime.error."""
     engine = skip_unless_e2e_env()
-    base = tmp_path_factory.mktemp("xsym_default_arm")
+    base = tmp_path_factory.mktemp("default_arm_replay")
     from tests._security_tapes import mismatches, replay, tape_exits
     exits = replay(engine, base, {"probe": Build(source("xa_default_arm", XSYM_TV))})
     tape = tape_exits("xa_default_arm", XSYM_TV)

@@ -2056,6 +2056,16 @@ private:
                             f"        {RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, input_tf_);"
                         )
+                    elif info.get("chart_publication") and tf in {"W", "1W"}:
+                        args = f"{sec_id}, {tf_expr}, input_tf_, {la}, {go}"
+                        lines.extend([
+                            '        if (input_tf_ == "D" || input_tf_ == "1D") {',
+                            f"            {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}({args}, false);",
+                            "        } else {",
+                            f"            {RUNTIME_REGISTER_SECURITY_EVAL_FN}({args});",
+                            f"            _chart_sec_{sec_id} = _req_sec_{sec_id};",
+                            "        }",
+                        ])
                     elif info.get("chart_publication"):
                         lines.append(
                             f"        {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}"

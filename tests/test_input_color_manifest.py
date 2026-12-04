@@ -21,7 +21,7 @@ plot(close, color=lineColor)
 """
 
 # Hand-transcribed from the independent TradingView v6 readout in
-# fixtures/color_tv/w11-color-v6-eth15/{strategy.pine,tv_trades.csv}: n0, n1,
+# fixtures/color_tv/color-v6-eth15/{strategy.pine,tv_trades.csv}: n0, n1,
 # n2 spell each named color's r,g,b,t. All seventeen have transparency 0.
 # The fixture README records this inventory's provenance and packed-ARGB
 # spelling; this is test evidence, never the production palette or an engine
@@ -73,7 +73,7 @@ def test_reporters_exact_script_publishes_a_round_trippable_default():
 
 def test_reference_palette_agrees_with_the_recorded_pine_v6_readout():
     assert set(dict(V6_REFERENCE)) == set(COLOR_CONST_MAP)
-    fixture = Path(__file__).parent / "fixtures" / "color_tv" / "w11-color-v6-eth15"
+    fixture = Path(__file__).parent / "fixtures" / "color_tv" / "color-v6-eth15"
     source = (fixture / "strategy.pine").read_text()
     with (fixture / "tv_trades.csv").open(encoding="utf-8-sig") as stream:
         comments = {row["Signal"] for row in csv.DictReader(stream)

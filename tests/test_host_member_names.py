@@ -226,6 +226,37 @@ def test_generated_code_reads_no_unreserved_host_member() -> None:
     print(f"{transpiled} TUs name {len(named)} host members, all reserved")
 
 
+def test_daily_request_reserves_engine_members_from_both_strategy_bases():
+    from pineforge_codegen import transpile
+    from pineforge_codegen.codegen.helpers import CPP_EMITTER_NAMES
+    from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
+
+    cpp = transpile('//@version=6\nstrategy("Daily close")\n'
+                    'daily = request.security(syminfo.tickerid, "D", close, '
+                    'lookahead=barmerge.lookahead_on)\nplot(daily)\n')
+    declaration = re.search(r"class GeneratedStrategy\s*:\s*([^{]+)\{", cpp)
+    assert declaration, "NOT COMPARED: expected strategy base classes, got no declaration"
+    bases = re.findall(r"\bpublic\s+([\w:]+)", declaration[1])
+    required = {
+        "pineforge::source::PineStrategyHost": "register_security_chart_eval",
+        "pineforge::source::PineSecurityChartPublisher": "publish_security_chart",
+    }
+    assert set(bases) == required.keys(), f"NOT COMPARED: expected {list(required)}, got {bases}"
+    headers = tuple(line for line in cpp.splitlines() if line.startswith("#include"))
+    gen, cxx, includes = _clang_env()
+    used = gen.unqualified_identifiers(cpp)
+    overrides = set(re.findall(r"\b(\w+)\([^();{}]*\)\s*(?:const\s+)?override\b", cpp))
+    for base in bases:
+        members = gen.host_members(base, headers, cxx, includes) & used
+        assert required[base] in members, (
+            f"NOT COMPARED: expected {required[base]} from {base}, got {sorted(members)}"
+        )
+        # Inherited reads belong to the derived inventory. An override also
+        # has a declaration in the generated class and can be reserved there.
+        missing = members - HOST_MEMBER_NAMES - (overrides & CPP_EMITTER_NAMES)
+        assert not missing, (base, sorted(missing))
+
+
 @cache
 def _private_battery_host():
     """Derive the host once, when a private battery case first needs it."""
