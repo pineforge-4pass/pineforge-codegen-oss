@@ -1,6 +1,10 @@
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
 
+# Not measured on TradingView:
+# - a direct `left or high >= ta.highest(high, 5)` call with no helper: no capture covers it, and this
+#   change does not alter direct call sites;
+# - the warm-up boundary at the first call, before ta.highest(high, 5) has a full window.
 
 _SCRIPT = """//@version=6
 strategy("Highest history")
@@ -57,6 +61,7 @@ def _answers(source: str, *, libraries: dict[str, str] | None = None) -> list[fl
 
 
 def test_v6_or_helper_highest_uses_its_own_runs():
+    # Measured on TradingView with owned scripts (2026-12-03).
     source = (
         _SCRIPT + _OBSERVED + "helper() =>\n" + _HELPER_BODY
         + _LEFT + "cond = left or helper()\n" + _REPORT
@@ -74,6 +79,7 @@ def test_v6_or_helper_highest_uses_its_own_runs():
 
 
 def test_v5_or_helper_highest_uses_every_chart_bar():
+    # Measured on TradingView with owned scripts (2026-12-03).
     library = (
         '//@version=5\nlibrary("Peaks")\n'
         + "helper(array<float> observed) =>\n" + _HELPER_BODY
@@ -92,19 +98,4 @@ def test_v5_or_helper_highest_uses_every_chart_bar():
         111,  # Bar 11 has the highest high in bars 8 through 12.
         113,  # Bar 13 has the highest high in bars 10 through 14.
         115,  # Bar 15 has the highest high in bars 12 through 16.
-    ]
-
-
-def test_v6_or_direct_highest_uses_its_own_runs():
-    source = _SCRIPT + _LEFT + """cond = left or high >= ta.highest(high, 5)
-var float answer = na
-answer := cond ? 1.0 : 0.0
-plot(answer)
-"""
-    answers = _answers(source)
-    # Read the full windows, where including a skipped high would change the result.
-    assert [answers[i] for i in _REACHED[4:]] == [
-        0,  # 17 is below the highest reached high, 21.
-        1,  # 19 is the highest once 21 leaves the window.
-        1,  # 20 is the new highest reached high.
     ]
