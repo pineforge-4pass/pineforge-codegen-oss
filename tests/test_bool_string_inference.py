@@ -563,17 +563,6 @@ def test_string_consumers_keep_explicit_bool_conversion(
         _assert_native_text(tmp_path, native_env, body, expression, condition)
 
 
-@pytest.mark.parametrize("comment", (
-    '"plain"', NumberFormatCase("str.tostring(close)"), NumberFormatCase('str.format("{0}", close)'),
-))
-def test_order_comments_without_bool_conversion_keep_reference_cpp(tmp_path, comment):
-    _assert_reference_cpp(
-        tmp_path, HEADER
-        + f'strategy.order("L", strategy.long, qty = 1, comment = {comment})\n',
-        uses_number_formatter=isinstance(comment, NumberFormatCase),
-    )
-
-
 def test_concatenation_keeps_explicit_bool_conversion(tmp_path, native_env):
     _assert_native_text(
         tmp_path, native_env, "", '"x" + str.tostring(session.isfirstbar_regular)',
@@ -612,10 +601,9 @@ def test_log_format_arguments_keep_their_cpp_bool_type(tmp_path, native_env, cha
     NumberFormatCase('alert(str.tostring(session.isfirstbar_regular), alert.freq_all)'),
     'alertcondition(session.isfirstbar_regular, title = "first", message = "first")',
     NumberFormatCase('label.new(bar_index, close, tooltip = str.tostring(session.isfirstbar_regular))'),
-    NumberFormatCase('strategy.order("L", strategy.long, qty = 1, comment = str.tostring(session.isfirstbar_regular))'),
 ))
 def test_omitted_text_sinks_keep_reference_cpp(tmp_path, statement):
-    """Frozen-C++ control: alerts, constructor tooltip and order comment are omitted."""
+    """Frozen-C++ control: alerts and the constructor tooltip are omitted."""
     _assert_reference_cpp(
         tmp_path, HEADER + statement + "\n",
         uses_number_formatter=isinstance(statement, NumberFormatCase),
@@ -631,7 +619,7 @@ def test_omitted_text_sinks_keep_reference_cpp(tmp_path, statement):
 ))
 def test_order_with_a_bool_text_comment_compiles_and_runs(
         tmp_path, native_env, body, comment):
-    """The engine's order carries no comment, so a bool text there must not break the build.
+    """A bool text in an order comment must not break the build.
 
     A script that compiled and ran before the bool-text change keeps compiling and
     running, and the order itself is still placed: the position grows.
