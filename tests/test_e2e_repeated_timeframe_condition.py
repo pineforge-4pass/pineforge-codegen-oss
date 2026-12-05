@@ -8,6 +8,10 @@ computed timeframe must equal the same choice written out over requests with
 the literal timeframes "1D" and "240" on every bar. The rows also hold that
 the condition takes both sides and that the two literal streams differ, so a
 request that stayed on one stream cannot pass.
+
+On TradingView a timeframe chosen per bar from "1D" and "240" reads the same
+request bar_index and ta.cum values as the fixed "1D" and "240" requests:
+measured on TradingView with owned scripts (2026-12-05).
 """
 
 from __future__ import annotations

@@ -76,3 +76,28 @@ def test_a_var_counter_condition_in_two_ternaries_registers_only_the_reached_pai
     # The counter changes between bars, never between the two conditions of
     # one evaluation of the declaration.
     assert registered_timeframes(transpile(pine)) == {"1D", "240"}
+
+
+def test_a_stateful_call_in_a_repeated_condition_keeps_every_combination():
+    pine = (HEADER + COUNTER
+            + 'tf = (c % 2 == 0 ? (math.sum(c, 2) % 2 == 0 ? "1" : "240") : "60")'
+            ' + (math.sum(c, 2) % 2 == 0 ? "D" : "")\n'
+            "a = request.security(syminfo.tickerid, tf, bar_index)\n"
+            "plot(a)\n")
+    # Each math.sum call keeps its own window, and the inner one advances only
+    # on the bars where c is even: it sums the last two even values of c, an
+    # even number, while the outer one sums c + (c - 1), an odd one. On every
+    # even bar after the first the inner condition holds and the outer one
+    # does not, so the bar requests "1".
+    assert declared_values(pine, "tf") == {"1", "1D", "240", "240D", "60", "60D"}
+
+
+def test_an_argument_only_call_in_a_repeated_condition_takes_one_side():
+    pine = (HEADER + COUNTER
+            + 'tf = (c % 2 == 0 ? (math.abs(c) % 2 == 0 ? "1" : "240") : "60")'
+            ' + (math.abs(c) % 2 == 0 ? "D" : "")\n'
+            "a = request.security(syminfo.tickerid, tf, bar_index)\n"
+            "plot(a)\n")
+    # math.abs depends on its argument alone, so its two conditions take one
+    # side on every bar: no bar requests "1" or "240D".
+    assert declared_values(pine, "tf") == {"1D", "240", "60D", "60"}

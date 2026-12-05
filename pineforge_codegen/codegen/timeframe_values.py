@@ -28,6 +28,28 @@ from .constant_fold import _constant_arguments, fold_constant_expression
 from .timeframe_from_seconds import timeframe_from_seconds
 
 
+# The only calls a condition key may hold (see _condition_key). Each result is
+# a function of the call's argument values alone, so two equal calls in one
+# evaluation return one value. Every other call leaves its condition
+# independent, with both sides kept: math.sum keeps a window per call that
+# advances only on the bars reaching the call, math.random draws a new number,
+# math.round_to_mintick, str.tostring, str.format and str.format_time can read
+# the symbol's tick size or time zone, and str.split returns a new array.
+_ARGUMENT_ONLY_CALLS = frozenset({
+    ("math", "abs"), ("math", "acos"), ("math", "asin"), ("math", "atan"),
+    ("math", "atan2"), ("math", "avg"), ("math", "ceil"), ("math", "cos"),
+    ("math", "exp"), ("math", "floor"), ("math", "log"), ("math", "log10"),
+    ("math", "max"), ("math", "min"), ("math", "pow"), ("math", "round"),
+    ("math", "sign"), ("math", "sin"), ("math", "sqrt"), ("math", "tan"),
+    ("math", "todegrees"), ("math", "toradians"),
+    ("str", "contains"), ("str", "endswith"), ("str", "length"),
+    ("str", "lower"), ("str", "match"), ("str", "pos"), ("str", "repeat"),
+    ("str", "replace"), ("str", "replace_all"), ("str", "startswith"),
+    ("str", "substring"), ("str", "tonumber"), ("str", "trim"),
+    ("str", "upper"),
+})
+
+
 class OpenTimeframeSet(Exception):
     """No complete, bounded inventory can be proved."""
 
@@ -207,9 +229,9 @@ class TimeframeValues:
     def _condition_key(self, node):
         """Equal keys have one value within one evaluation; None otherwise.
 
-        Names compare by binding. Calls must be deterministic math or str
-        built-ins; any other call, history or member read stays independent.
-        Conditions without a name read are left to _constant_bool.
+        Names compare by binding. Calls must be in _ARGUMENT_ONLY_CALLS; any
+        other call, history or member read stays independent. Conditions
+        without a name read are left to _constant_bool.
         """
         names = []
 
@@ -231,8 +253,7 @@ class TimeframeValues:
                 return None if None in parts else ("ternary", *parts)
             if isinstance(expr, FuncCall) and not expr.kwargs:
                 called = self._builtin_call(expr)
-                if (called is None or called[0] not in ("math", "str")
-                        or called == ("math", "random")):
+                if called not in _ARGUMENT_ONLY_CALLS:
                     return None
                 args = tuple(key(arg) for arg in expr.args)
                 return None if None in args else ("call", *called, *args)
