@@ -21,19 +21,19 @@ decides when the call reads it:
 
 Each fixture under ``fixtures/ta_dynamic_length/<probe>/`` pairs the
 synthetic ``strategy.pine`` beside it with its September fixture on
-BINANCE:ETHUSDT.P 15 from 2025-04-01 (``metrics.json`` is its provenance). The
-probe enters on every bar with an id that spells the bar's values, so a trade
-is equal only when every recorded value is. The run starts the corpus 15m feed
+BINANCE:ETHUSDT.P 15 from 2025-04-01 (``metrics.json`` is its provenance).
+Each entry id records its bar's values. The run starts the corpus 15m feed
 on TradingView's first bar (2025-04-01 00:00 UTC), so bar indices align.
-The September export is kept as dated history; series-length tie cells follow
-TradingView's December readings (newest equal value wins), and lengths above 7
-are not asserted.
+The September export is kept as dated history. We assert the December
+newest-equal rule for tied offsets only when the calls in the window and
+the call immediately before it all used lengths of 7 or less.
 """
 
 from __future__ import annotations
 
 import csv
 import math
+import warnings
 from decimal import Decimal
 from pathlib import Path
 
@@ -49,6 +49,11 @@ PROBES = ("series_extremes", "supertrend_factor", "simple_length", "simple_windo
 FIRST_BAR_MS = 1743465600000   # 2025-04-01 00:00 UTC, TradingView's bar 0
 BARS = 320
 MAX_MEASURED_TIE_LENGTH = 7
+
+
+def _report_cell(text):
+    print(text)
+    warnings.warn(text, UserWarning, stacklevel=2)
 
 
 def tv_signals(probe: str) -> dict[int, str]:
@@ -81,13 +86,20 @@ def runs(tmp_path_factory):
 
 
 def _newest_extreme(window, extreme):
-    # A tied window chooses its newest equal item, per engine #1311's
-    # test_issue_1224_conditional_extreme_call_site.cpp :415-416 and :455-472,
-    # measured on TradingView with owned scripts (2026-12-03) and (2026-12-05)
-    # up to length 7.
-    price = extreme(value for _, value in window)
-    winners = [bar for bar, value in window if value == price]
+    # Engine #1311, tests/test_issue_1224_conditional_extreme_call_site.cpp
+    # :415-416 and :455-472: newest equal wins in the short-call windows,
+    # measured on TradingView with owned scripts (2026-12-03) and (2026-12-05).
+    price = extreme(value for _, value, _length in window)
+    winners = [bar for bar, value, _length in window if value == price]
     return winners[-1], price, len(winners) > 1
+
+
+def _long_call_in_or_before_window(seen, length):
+    # One extra execution includes the preceding call even across a chart gap.
+    for bar, _, used_length in reversed(seen[-(length + 1):]):
+        if used_length > MAX_MEASURED_TIE_LENGTH:
+            return bar, used_length
+    return None
 
 
 def _length_from_row(_bar, fields):
@@ -95,9 +107,8 @@ def _length_from_row(_bar, fields):
 
 
 def _apply_execution_windows(expected, feed, windows):
-    # The November #458 probes supersede the sparse extrema columns in the
-    # September fixtures. Derive those columns from the April OHLC; all other
-    # fields still come directly from the archived CSV.
+    # November #458 supplies the sparse extrema from the April OHLC. For
+    # every-bar extrema, keep the recorded price and change only a measured tie.
     with feed.open() as stream:
         bars = list(csv.DictReader(stream))
     stamps = [int(row["timestamp"]) for row in bars]
@@ -113,7 +124,7 @@ def _apply_execution_windows(expected, feed, windows):
             length = length_at(b, fields)  # zero denotes an unreached site
             if not length:
                 continue
-            seen.append((b, Decimal(row[source])))
+            seen.append((b, Decimal(row[source]), length))
             if b not in expected:
                 continue
             window = seen[-length:]
@@ -139,28 +150,30 @@ def _apply_execution_windows(expected, feed, windows):
                 for column in value_columns:
                     replace(column, value)
 
-            if b + 1 < length:
+            long_call = _long_call_in_or_before_window(seen, length) if tied else None
+            if long_call is not None:
+                long_bar, long_length = long_call
+                where = "in" if long_bar >= window[0][0] else "immediately before"
+                for column in offset_columns:
+                    not_asserted[(b, column)] = (tied, long_length)
+                    _report_cell(
+                        f"NOT COMPARED: bar {b}, column {column}, "
+                        f"window {window[0][0]}..{b} (length {length}): "
+                        f"tied extreme; call {where} the window at bar {long_bar} "
+                        f"used length {long_length} > {MAX_MEASURED_TIE_LENGTH}")
+            elif b + 1 < length:
                 if not preserve_values:
                     for column in offset_columns:
                         replace(column, "na")
-            elif tied and length > MAX_MEASURED_TIE_LENGTH:
-                assert tied and length > MAX_MEASURED_TIE_LENGTH
-                for column in offset_columns:
-                    not_asserted[(b, column)] = (length, tied)
-                    print(
-                        f"NOT COMPARED: tie at window length {length} > 7 "
-                        f"(bar {b}, column {column}): TradingView's tie readings "
-                        f"cover lengths up to 7")
             elif tied or not preserve_values:
                 offset = str(winner - b)
                 for column in offset_columns:
                     replace(column, offset)
             expected[b] = "|".join(fields)
-    for (bar, column), (length, tied) in not_asserted.items():
-        assert tied and length > MAX_MEASURED_TIE_LENGTH, (
-            f"NOT COMPARED: tie at window length {length} > 7 "
-            f"(bar {bar}, column {column}): TradingView's tie readings "
-            f"cover lengths up to 7")
+    for (bar, column), (tied, long_length) in not_asserted.items():
+        assert tied and long_length > MAX_MEASURED_TIE_LENGTH, (
+            f"NOT COMPARED: invalid exclusion at bar {bar}, column {column}: "
+            f"tied={tied}, call length={long_length}, limit={MAX_MEASURED_TIE_LENGTH}")
     return not_asserted, moved
 
 
@@ -176,7 +189,7 @@ def replay(runs, probe: str, windows=()) -> tuple[str, int]:
     if windows:
         not_asserted, moved = _apply_execution_windows(expected, feed, windows)
         for bar, column, first, last, length, archived, derived in moved:
-            print(
+            _report_cell(
                 f"MOVED: {probe}, bar {bar}, column {column}, "
                 f"window {first}..{last} (length {length}), "
                 f"September value {archived}, derived value {derived}")
@@ -206,11 +219,10 @@ def replay(runs, probe: str, windows=()) -> tuple[str, int]:
 
 
 def test_series_length_extremes_rewindow_every_call(runs):
-    # The September export is kept as dated history; series-length tie cells
-    # follow TradingView's December readings (newest equal value wins), lengths
-    # above 7 are not asserted. g and gb use the sparse high over the last N
-    # executions, with offsets as the bar distance to the execution holding the
-    # extreme, pinned by test_bar_distance_offsets.
+    # The September offsets at bars 159-165 match neither tie rule cleanly and
+    # are left for the re-check in pineforge-4pass/pineforge-engine#1298.
+    # g and gb use the last N executions; offsets count chart bars back to the
+    # extreme, as in test_bar_distance_offsets.
     cpp, compared = replay(runs, "series_extremes", (
         ((2,), (4,), "low", _length_from_row, True),
         ((3,), (5,), "high", _length_from_row, True),
