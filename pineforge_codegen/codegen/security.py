@@ -836,7 +836,6 @@ class SecurityEmitter:
         owned.update(self._security_ta_hist_series_names(sec_id))
         owned.update(self._security_expr_hist_series_names(sec_id))
         owned.update(self._security_sparse_clock_members(sec_id))
-        owned.update(self._security_owned_ta_clock_members(sec_id))
         owned.update(cell.member for cell in self._security_arg_histories.get(sec_id, {}).values())
         if sec_id in self._security_bar_index_secs:
             owned.add(self._security_bar_index_member(sec_id))
@@ -4374,9 +4373,10 @@ class SecurityEmitter:
     def _security_sparse_request(self, sec_id) -> bool:
         """Whether this request gives a conditional helper call its own clock.
 
-        On standard bars of the chart symbol, a timeframe chosen per bar
-        gives its calls the same history as a fixed timeframe. A request
-        promoted into a runtime parent keeps its requested-bar clock.
+        Only ``request.security`` of the chart's symbol on standard bars, with
+        the timeframe its evaluator is registered on, does. ``request.
+        security_lower_tf``, another symbol's feed, Heikin-Ashi bars and a
+        runtime timeframe keep the requested-bar clock they had.
         """
         calls = getattr(self, "_security_calls", ())
         if sec_id is None or not 0 <= sec_id < len(calls):
@@ -4384,8 +4384,7 @@ class SecurityEmitter:
         item = calls[sec_id]
         return not (
             item.get("is_lower_tf_array") or item.get("foreign")
-            or item.get("heikinashi")
-            or (item.get("runtime_context") and not item.get("series_selected_timeframe")))
+            or item.get("heikinashi") or item.get("runtime_context"))
 
     def _security_register_sparse_argument(self, read, bound, bindings) -> bool:
         """Give a sparse parameter its call's clock, beside the dense one."""
