@@ -2,8 +2,8 @@ from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
 
 # Not measured on TradingView:
-# - a direct `left or high >= ta.highest(high, 5)` call with no helper: no capture covers it, and this
-#   change does not alter direct call sites;
+# - a direct `left or high >= ta.highest(high, 5)` call with no helper: not measured on TradingView,
+#   and this change does not alter direct call sites;
 # - the warm-up boundary at the first call, before ta.highest(high, 5) has a full window.
 
 _SCRIPT = """//@version=6
