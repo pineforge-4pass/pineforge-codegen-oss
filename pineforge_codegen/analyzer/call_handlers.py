@@ -1923,6 +1923,11 @@ class CallHandlers:
         declared_specs = list(
             self._func_param_type_specs.get(func_name, ())
         )
+        from ..symbols import TypeSpec
+        arg_specs = [
+            self._type_spec_from_expr(arg) if arg is not None else None
+            for arg in bound_args
+        ]
         fractional_args = set()
         if self._pine_version == 6 and not self._in_v5_library_definition(func_def):
             for index, (arg, param_type) in enumerate(zip(bound_args, param_types)):
@@ -1939,6 +1944,12 @@ class CallHandlers:
                     # the callable boundary would discard its fraction.
                     param_types[index] = PineType.FLOAT
                     fractional_args.add(index)
+                elif (param_type in (PineType.INT, PineType.VOID, PineType.UNKNOWN)
+                        and arg is not None
+                        and (index >= len(declared_specs) or declared_specs[index] is None)
+                        and not self._in_v5_library_definition(arg)
+                        and arg_specs[index] == TypeSpec.primitive("float")):
+                    param_types[index] = PineType.FLOAT
                 elif (param_type in (PineType.VOID, PineType.UNKNOWN)
                         and arg is not None
                         and (index >= len(declared_specs)
@@ -1954,6 +1965,12 @@ class CallHandlers:
                     # only source evidence of a float value types the slot.
                     param_types[index] = PineType.FLOAT
                     fractional_args.add(index)
+                elif (param_type in (PineType.VOID, PineType.UNKNOWN)
+                        and arg is not None
+                        and (index >= len(declared_specs) or declared_specs[index] is None)
+                        and not self._in_v5_library_definition(arg)
+                        and arg_specs[index] == TypeSpec.primitive("int")):
+                    param_types[index] = PineType.INT
         effective_param_types = [
             (
                 self._primitive_pine_type_from_spec(declared_specs[index])
@@ -1977,10 +1994,6 @@ class CallHandlers:
             getattr(self, "_func_param_type_specs", {}).get(func_name)
             or self._param_type_specs_from_def(func_def)
         )
-        arg_specs = [
-            self._type_spec_from_expr(arg) if arg is not None else None
-            for arg in bound_args
-        ]
         for index in fractional_args:
             # A named quotient can still have the legacy int TypeSpec.
             # Its value proof must also reach the emitted parameter type.

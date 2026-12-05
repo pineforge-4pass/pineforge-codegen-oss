@@ -79,6 +79,7 @@ import functools
 import re
 
 from ..errors import Phase
+from ..loop_types import for_in_element_spec
 from ..ast_nodes import (
     ASTNode,
     Assignment,
@@ -1207,7 +1208,12 @@ class StmtVisitor:
         # Requested helper state already stores numeric values as doubles.
         # Its caller supplies the emitted operand families after converting
         # the RHS; the chart AST's int hint cannot type those series reads.
-        if (self._infer_type(target_node) != "std::string"
+        target_type = self._infer_type(target_node)
+        if (op == "+=" and target_type == "std::string"
+                and getattr(self, "_may_split_utf16", False)
+                and self._infer_type(value_node) == "std::string"):
+            return self._rejoin_string_units(f"({target_read} + {val_cpp})")
+        if (target_type != "std::string"
                 and ((not target_is_double and self._integer_na_operand(target_node))
                      or (not value_is_double and self._integer_na_operand(value_node)))):
             expression = BinOp(left=target_node, op=op[0], right=value_node)
@@ -2542,11 +2548,7 @@ class StmtVisitor:
         if (iterable_spec is not None and iterable_spec.kind == "array"
                 and (self._array_history_value_names() or self._nullable_local_arrays)):
             iterable = f"_pf_array_id({iterable})"
-        elem_spec = (
-            iterable_spec.element
-            if iterable_spec is not None and iterable_spec.kind == "array"
-            else None
-        )
+        elem_spec = for_in_element_spec(iterable_spec)
         if node.var:
             self._current_loop_vars.add(node.var)
             if elem_spec is not None:
@@ -2570,9 +2572,7 @@ class StmtVisitor:
                         self._current_loop_var_specs.pop(v, None)
                     if (idx == 0 and len(node.vars) == 2
                             and iterable_spec is not None
-                            and iterable_spec.kind == "array"):
-                        # The first binder of an array's [index, value] form
-                        # is the element's position: always a present int.
+                            and iterable_spec.kind in {"array", "matrix"}):
                         self._current_loop_index_vars.add(v)
         map_pair_loop = (
             iterable_spec is not None
@@ -2581,7 +2581,33 @@ class StmtVisitor:
             and len(node.vars) == 2
         )
         timer = self._start_loop_watchdog(node, lines, indent)
-        if node.var:
+        if (iterable_spec is not None and iterable_spec.kind == "matrix"
+                and elem_spec is not None
+                and (node.var or (node.vars and len(node.vars) == 2))):
+            index_name, row_name = ("_", node.var) if node.var else node.vars
+            authored_names = (
+                self._all_bound_names | self._current_func_param_types.keys()
+                | self._func_names | self._udt_defs.keys()
+            )
+            occupied = {self._safe_name(name) for name in authored_names}
+            fid = self._for_counter
+            self._for_counter += 1
+            matrix_token = self._allocate_generated_cpp_name(f"_pf_matrix_iter_{fid}", occupied)
+            index_token = self._allocate_generated_cpp_name(f"_pf_matrix_index_{fid}", occupied)
+            lines.append(f"{pad}auto {matrix_token} = ({iterable});")
+            lines.append(
+                f"{pad}for (int {index_token} = 0; "
+                f"{index_token} < (int){matrix_token}.rows(); ++{index_token}) {{"
+            )
+            if index_name != "_":
+                lines.append(f"{pad}    int {self._safe_name(index_name)} = {index_token};")
+            if row_name != "_":
+                row_cpp = self._type_spec_to_cpp(elem_spec)
+                lines.append(
+                    f"{pad}    {row_cpp} {self._safe_name(row_name)} = "
+                    f"{matrix_token}.row({index_token});"
+                )
+        elif node.var:
             v_cpp = self._safe_name(node.var)
             # User UDT elements are numeric object-ID handles.  Copying the
             # loop binding preserves Pine semantics: field writes still reach
@@ -2634,12 +2660,12 @@ class StmtVisitor:
                 else internal_key
             )
             lines.append(f"{pad}auto {map_token} = {iterable};")
-            lines.append(f"{pad}for (auto {key_cpp} : {map_token}.keys()) {{")
+            keys = self._map_method_expr(map_token, "keys", [], iterable_spec)
+            lines.append(f"{pad}for (auto {key_cpp} : {keys}) {{")
             if value_name != "_":
                 value_cpp = self._safe_name(value_name)
-                lines.append(
-                    f"{pad}    auto {value_cpp} = {map_token}.get({key_cpp});"
-                )
+                value = self._map_method_expr(map_token, "get", [key_cpp], iterable_spec)
+                lines.append(f"{pad}    auto {value_cpp} = {value};")
         elif node.vars and elem_spec is not None and len(node.vars) == 2:
             # ``for [i, v] in arr``: the index and the element. A vector has
             # no pairs to decompose (``auto [i, v] : arr`` did not compile);

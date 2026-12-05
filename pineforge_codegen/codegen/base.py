@@ -903,9 +903,20 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._random_call_counter = 0
         self._for_counter = 0
         self._uses_tv_float_step_end = False
+        self._map_key_cpp_name: str | None = None
         # Request timeframe expressions can be rendered and cached in __init__,
         # before _generate_cpp runs: these flags are initialized only here.
         self._uses_tv_string_units = False
+        self._may_split_utf16 = any(
+            isinstance(node, FuncCall)
+            and isinstance(node.callee, MemberAccess)
+            and node.callee.member in {"substring", "split", "match"}
+            and isinstance(node.callee.object, Identifier)
+            and node.callee.object.name == "str"
+            and not ValueBindings.has_value_binding(node.callee.object)
+            for root in (ctx.ast, *(pragma.expr_node for pragma in ctx.pf_trace_pragmas or ()))
+            for node, _depth in iter_ast_nodes(root)
+        )
         self._uses_tv_string_trim = False
         self._uses_case_mapping = False
         self._timeframe_from_seconds_name: str | None = None
@@ -2389,29 +2400,64 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             stmt for stmt in ctx.ast.body
             if not isinstance(stmt, (FuncDef, MethodDef))
         ]
-        pending = [
-            target
-            for call in self._iter_func_calls(roots)
-            for target in targets(call, None)
-        ]
+        highest_owners = {
+            site.member_name: site.owner_func for site in ctx.ta_call_sites
+            if site.class_name == "ta::Highest" and site.owner_func is not None
+        }
+        lazy_rhs, separate_clock = (
+            self._v6_logical_rhs_call_nodes() if highest_owners else (set(), set())
+        )
+
+        def reaches(body, parent, gated):
+            for call in self._iter_func_calls(body):
+                call_gated = (gated or id(call) in lazy_rhs) and id(call) not in separate_clock
+                for target in targets(call, parent):
+                    yield target, call_gated
+
+        pending_reaches = list(reaches(roots, None, False))
+        visited: set[tuple[str, bool]] = set()
         live: set[str] = set()
         live_owners: set[str] = set()
         used_ta: set[str] = set()
-        while pending:
+        lazy_extrema: set[str] = set()
+        eager_extrema: set[str] = set()
+        while pending_reaches:
             if self._budget is not None:
                 self._budget.check(phase=Phase.CODEGEN)
-            name = pending.pop()
-            if name in live:
+            name, gated = pending_reaches.pop()
+            if (name, gated) in visited:
                 continue
+            visited.add((name, gated))
             live.add(name)
             instance = instances.get(name)
             if instance is None:
                 continue
             owner = instance["fname"]
             live_owners.add(owner)
-            used_ta.update(instance.get("ta_remap", {}).values())
-            for call in self._iter_func_calls(func_bodies.get(owner, ())):
-                pending.extend(targets(call, instance))
+            members = instance.get("ta_remap", {}).values()
+            used_ta.update(members)
+            if lazy_rhs:
+                info = self._func_info_map.get(owner)
+                annotations = getattr(getattr(info, "node", None), "annotations", None)
+                gated = gated and (annotations or {}).get("pine_version") != 5
+                extrema = lazy_extrema if gated else eager_extrema
+                # Borrowed members are classified where the callee uses them.
+                extrema.update(
+                    member for member in members if highest_owners.get(member) == owner
+                )
+            pending_reaches.extend(reaches(func_bodies.get(owner, ()), instance, gated))
+
+        # A helper reached only through a logical right operand can use the
+        # samples it has once the chart has enough bars. A member with an
+        # eager path keeps its usual window.
+        sparse_extrema = lazy_extrema - eager_extrema
+        loop_calls = self._ta_loop_call_nodes() if sparse_extrema else ()
+        self._lazy_helper_extreme_members = {
+            site.member_name for site in ctx.ta_call_sites
+            if site.member_name in sparse_extrema
+            and site.ctor_nodes and id(site.node) not in loop_calls
+            and self._ta_cached_plan(site) is None
+        }
 
         # A reachable callable keeps its already-resolved natural variants,
         # including state borrowed while analyzing an uncalled caller. Only
@@ -5611,7 +5657,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if self._uses_array_slice_views:
             from .array_slice import SUPPORT_MARKER
             lines.append(SUPPORT_MARKER)
-        tv_float_step_end_at = len(lines)
+        support_at = len(lines)
         if self._array_journal_members:
             lines.append(graph_journal.runtime(self, ARRAY_JOURNAL_CPP).replace(
                 "@JOURNAL@", self._array_journal_cpp_name))
@@ -6743,15 +6789,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         exports: list[str] = []
         emit_capabilities_exports(self, exports)
         lines[self._capabilities_export_at:self._capabilities_export_at] = exports
+        if self._map_key_cpp_name is not None:
+            from .map_keys import MAP_KEY_CPP
+            lines.insert(support_at, MAP_KEY_CPP.replace("@MAP_KEY@", self._map_key_cpp_name))
         # A float counter may first appear in a requested evaluator.
         if self._uses_tv_float_step_end:
-            lines.insert(tv_float_step_end_at, TV_FLOAT_STEP_END_CPP)
+            lines.insert(support_at, TV_FLOAT_STEP_END_CPP)
         # Share the existing immediate-stop constant if both forms occur.
         if self._loop_watchdog_count:
             support = [] if "stop" in self._endless_for_actions.values() else [
                 self._loop_timeout_constant(), ""]
             support.extend([LOOP_WATCHDOG_CPP.replace("@TYPE@", self._loop_watchdog_type()), ""])
-            lines[tv_float_step_end_at:tv_float_step_end_at] = support
+            lines[support_at:support_at] = support
             lines.insert(0, LOOP_CLOCK_INCLUDE)
         # Function bodies and security evaluators can select the enum lookup.
         if self._uses_enum_string_lookup:

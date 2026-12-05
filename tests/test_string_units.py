@@ -27,7 +27,7 @@ Row names say where the expected value comes from:
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import run_emitted_tu
+from tests._compile import compile_cpp, run_emitted_tu
 
 HEADER = '//@version=6\nstrategy("string units")\n'
 
@@ -81,7 +81,8 @@ LENGTH_ROWS = [
     pytest.param(EMOJI, 2, id="measured-emoji-is-two-units"),
     pytest.param("a", 1, id="measured-ascii-letter"),
     pytest.param(f"a{FEFF}b", 3, id="measured-zero-width-no-break-space-between-letters"),
-    pytest.param(f"a{EMOJI}b", 4, id="derived-emoji-between-two-letters"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param(f"a{EMOJI}b", 4, id="measured-emoji-between-two-letters"),
     pytest.param(EMOJI + EMOJI, 4, id="derived-two-emoji"),
     pytest.param(f"a{CJK}b", 3, id="derived-cjk-between-two-letters"),
     pytest.param("", 0, id="control-empty"),
@@ -95,6 +96,20 @@ def test_length_counts_utf16_units(text, expected):
     assert _run(script, NUMBER) == f"{expected}\n"
 
 
+@pytest.mark.parametrize("body", [
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param('n = na("")', id="authored-empty-is-na"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param('string s = na\nn = na(s)', id="string-set-to-na"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param('n = na(str.substring("abc", 0, 0))', id="empty-substring-is-na"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param('n = "" == ""', id="empty-equals-empty"),
+])
+def test_empty_string_observation(body):
+    assert _run(body + "\nplot(n ? 1 : 0)\n", NUMBER) == "1\n"
+
+
 POS_ROWS = [
     # The position of "b" in "a" + one character + "b".
     pytest.param(f"a{ACCENT}b", "b", 2, id="measured-after-an-accent"),
@@ -102,7 +117,8 @@ POS_ROWS = [
     pytest.param(f"a{EMOJI}b", "b", 3, id="measured-after-an-emoji"),
     pytest.param("aab", "b", 2, id="measured-after-an-ascii-letter"),
     pytest.param(f"{EMOJI}{EMOJI}b", "b", 4, id="derived-after-two-emoji"),
-    pytest.param(f"a{EMOJI}b", EMOJI, 1, id="derived-the-emoji-itself"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param(f"a{EMOJI}b", EMOJI, 1, id="measured-the-emoji-itself"),
     # Issue #382 item 5: an absent match is na, including after non-ASCII text.
     pytest.param(f"a{EMOJI}b", "x", "na", id="control-not-found"),
     pytest.param(f"a{CJK}b", CJK, 1, id="control-the-bmp-character-itself"),
@@ -118,6 +134,33 @@ def test_pos_counts_utf16_units(text, needle, expected):
         'else std::cout << strategy.p << "\\n";'
     )
     assert _run(script, observe) == f"{expected}\n"
+
+
+# measured on TradingView with owned scripts (2026-12-05)
+def test_the_two_halves_of_a_character_join_back():
+    script = (
+        f'textValue = "{EMOJI}"\n'
+        'head = str.substring(textValue, 0, 1)\n'
+        'tail = str.substring(textValue, 1, 2)\n'
+        'joined = (head + tail) == textValue\n'
+        'plot(joined ? 1 : 0)\n'
+    )
+    assert _run(script, 'std::cout << strategy.joined;') == "1"
+
+
+# measured on TradingView with owned scripts (2026-12-05)
+def test_one_unit_cut_inside_an_emoji_has_one_unit():
+    script = f's = "a{EMOJI}b"\nn = str.length(str.substring(s, 1, 2))\nplot(n)\n'
+    assert _run(script, NUMBER) == "1\n"
+
+
+def test_missing_position_is_na_and_uses_the_nz_replacement():
+    script = (
+        'p = str.pos("abc", "x")\nmissing = na(p)\nreplacement = nz(p, 0)\n'
+        'plot(replacement)\n'
+    )
+    # The replacement is not measured on TradingView: this row only builds the generated code.
+    compile_cpp(transpile(HEADER + script), label="missing position replacement")
 
 
 TAIL_ROWS = [
@@ -159,6 +202,9 @@ SUBSTRING_ROWS = [
     pytest.param(f"a{EMOJI}b", 3, 4, "62", id="derived-the-letter-after-the-emoji"),
     pytest.param(f"a{EMOJI}b", 0, 4, "61f09f988062", id="derived-everything"),
     pytest.param(f"a{EMOJI}b", 0, 2, "61eda0bd", id="design-cut-after-the-high-half"),
+    # The bytes of the half follow the design rule above (its unit count is checked in
+    # test_one_unit_cut_inside_an_emoji_has_one_unit).
+    pytest.param(f"a{EMOJI}b", 1, 2, "eda0bd", id="design-one-unit-cuts-the-emoji"),
     pytest.param(f"a{ACCENT}b", 1, 2, "c3a9", id="derived-one-accent"),
     pytest.param("abc", 1, 2, "62", id="control-ascii-middle-letter"),
 ]

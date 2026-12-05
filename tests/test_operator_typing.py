@@ -20,6 +20,23 @@ from pineforge_codegen.symbols import TypeSpec
 from tests._compile import compile_cpp
 
 
+@pytest.mark.parametrize("operator", ("<", "<=", ">", ">="))
+def test_string_ordering_is_refused_at_the_operator(operator):
+    source = (
+        '//@version=6\nstrategy("String ordering")\n'
+        'textValue = str.tostring(close)\n'
+        f'bad = textValue {operator} "b"\n'
+    )
+    with pytest.raises(CompileError) as error:
+        transpile(source)
+    assert any(
+        diagnostic.level == Level.ERROR and diagnostic.phase == Phase.ANALYZER
+        and diagnostic.location is not None and diagnostic.location.line == 4
+        and "string" in diagnostic.message
+        for diagnostic in error.value.diagnostics
+    ), error.value.diagnostics
+
+
 FIXTURES = Path(__file__).parent / "fixtures"
 TAPES = json.loads((FIXTURES / "operator_typing_tv.json").read_text())
 FOLLOWUPS = json.loads((FIXTURES / "operator_typing_followups.json").read_text())

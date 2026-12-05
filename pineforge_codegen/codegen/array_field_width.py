@@ -212,7 +212,8 @@ def prepare_array_widths(gen):
             if fn in {"copy", "slice", "concat"} | gen._WIDE_ARRAY_ELEMENT_READS:
                 receiver = None
                 if ns == "array":
-                    receiver = expr.args[0] if expr.args else expr.kwargs.get("id")
+                    key = "id1" if fn == "concat" else "id"
+                    receiver = expr.args[0] if expr.args else expr.kwargs.get(key)
                 elif isinstance(expr.callee, MemberAccess):
                     receiver = expr.callee.object
                 receiver_spec = spec_of(receiver, owner, seen)
@@ -337,7 +338,8 @@ def prepare_array_widths(gen):
                     connect({("field", ns, field.name)}, slots(actual, owner))
             receiver = None
             if ns == "array":
-                receiver = node.args[0] if node.args else node.kwargs.get("id")
+                key = "id1" if fn == "concat" else "id"
+                receiver = node.args[0] if node.args else node.kwargs.get(key)
             elif isinstance(node.callee, MemberAccess):
                 receiver = node.callee.object
             if fn in gen._WIDE_ARRAY_ELEMENT_READS:

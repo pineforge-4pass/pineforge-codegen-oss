@@ -2745,7 +2745,7 @@ private:
             ) from exc
         # A bookkeeping visit may set the flag but discard its expression.
         if self._uses_tv_string_units and re.search(
-            r"\b(?:_pf_u16_length|_pf_u16_pos|_pf_u16_substr_checked|_pf_u8_match)\(",
+            r"\b_pf_(?:u16_(?:length|pos|substr_checked|contains|affix|rejoin)|u8_match)\(",
             cpp_code_only("\n".join(lines)),
         ):
             lines[marker] = TV_STRING_UNITS_CPP

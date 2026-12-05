@@ -22,7 +22,12 @@ from ..collection_history import (
     COLLECTION_HISTORY_CPP,
     COLLECTION_HISTORY_GENERIC_MATRIX_CPP,
     COLLECTION_HISTORY_MATRIX_CPP,
+    CONCAT_HISTORY_PREFIX,
+    CONCAT_HISTORY_SUFFIX,
+    CONCAT_NA_PREFIX,
+    CONCAT_NA_SUFFIX,
     NA_MATRIX_MESSAGE,
+    has_history_concat,
     history_annotation,
     literal_offset,
 )
@@ -33,6 +38,29 @@ from .history_sharing import (
     CACHED_COLLECTION_HISTORY_CPP, HISTORY_VERSION_CLOCK_CPP, HistorySharingPlan,
 )
 from .tables import ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS
+
+
+_CONCAT_HISTORY_MEMBERS = r"""
+private:
+    bool _pf_from_history = false;
+public:
+    template <typename E, typename A>
+    _PFArrayHistoryValue(@ARRAY@<E, A>& value)
+        : _PFArrayHistoryValue((value.share_identity(), std::as_const(value))) {}
+
+    template <typename H, typename V>
+    static _PFArrayHistoryValue _pf_concat_read(const H& history, int offset, V& current) {
+        if (offset == 0) return current;
+        auto _pf_id = history.reference(offset);
+        _pf_id._pf_from_history = true;
+        return _pf_id;
+    }
+    T& _pf_concat_target(int64_t bar) const {
+        if (!value_) _PF_COLLECTION_STOP("na_reference", "array", @NA_STOP@);
+        if (_pf_from_history) _PF_COLLECTION_STOP("historical_modified", "array", @HISTORY_STOP@);
+        return *value_;
+    }
+"""
 
 
 _LOCAL_ARRAY_HISTORY_CPP = r"""
@@ -181,6 +209,7 @@ class CollectionHistoryEmitter:
         cached = getattr(self, "_array_history_value_specs", None)
         if cached is not None:
             return cached
+        concat_history = has_history_concat(self.ctx.ast)
         bindings = {}
         specs = {}
         callable_depth = None
@@ -198,17 +227,17 @@ class CollectionHistoryEmitter:
                 name, value = node.target.name, node.value
             else:
                 continue
-            annotation = history_annotation(value)
-            if annotation is not None and annotation["use"] == "reference":
-                specs[name] = annotation["spec"]
-            else:
-                values = [value]
-                while values:
-                    source_value = values.pop()
-                    if isinstance(source_value, Identifier):
-                        bindings.setdefault(source_value.name, []).append(name)
-                    elif isinstance(source_value, Ternary):
-                        values.extend((source_value.true_val, source_value.false_val))
+            values = [value]
+            while values:
+                source = values.pop()
+                annotation = history_annotation(source)
+                if (annotation is not None and annotation["use"] == "reference"
+                        and (source is value or concat_history)):
+                    specs[name] = annotation["spec"]
+                elif isinstance(source, Identifier):
+                    bindings.setdefault(source.name, []).append(name)
+                elif isinstance(source, Ternary):
+                    values.extend((source.true_val, source.false_val))
         pending = list(specs)
         while pending:
             source = pending.pop()
@@ -234,6 +263,10 @@ class CollectionHistoryEmitter:
         values = [value]
         while values:
             source = values.pop()
+            annotation = history_annotation(source)
+            if (annotation is not None and annotation["use"] == "reference"
+                    and has_history_concat(self.ctx.ast)):
+                return self._history_reference_cpp_type(source, annotation)
             if isinstance(source, Identifier):
                 local_type = self._nullable_local_array_type(source)
                 if local_type:
@@ -405,7 +438,9 @@ class CollectionHistoryEmitter:
 
     def _emit_collection_history_helper(self, lines: list[str]) -> None:
         variables = self._collection_history_variables()
-        if not (variables or self._local_array_histories or self._array_history_value_names()):
+        concat_history = has_history_concat(self.ctx.ast)
+        if not (variables or self._local_array_histories or concat_history
+                or self._array_history_value_names()):
             return
         float_spec = TypeSpec.primitive("float")
         matrices = [v.spec for v in variables if v.kind == "matrix"]
@@ -424,8 +459,17 @@ class CollectionHistoryEmitter:
             # copy as a bare array when freezing the contents of that ID.
             frozen_contents = "_PFCollectionTraits<T>::copy(value.get())"
         lines.append(array_traits.strip("\n"))
-        lines.append(COLLECTION_HISTORY_ARRAY_VALUE_CPP.replace(
-            "@FROZEN_ARRAY_CONTENTS@", frozen_contents).strip("\n"))
+        concat_members = ""
+        if concat_history:
+            def message(prefix, suffix):
+                return (f'("{self._cpp_string_escape(prefix)}" + std::to_string(bar) + '
+                        f'"{self._cpp_string_escape(suffix)}").c_str()')
+
+            concat_members = (_CONCAT_HISTORY_MEMBERS.replace("@ARRAY@", self._slice_array_cpp)
+                              .replace("@NA_STOP@", message(CONCAT_NA_PREFIX, CONCAT_NA_SUFFIX))
+                              .replace("@HISTORY_STOP@", message(CONCAT_HISTORY_PREFIX, CONCAT_HISTORY_SUFFIX)))
+        lines.append(COLLECTION_HISTORY_ARRAY_VALUE_CPP.replace("@CONCAT_MEMBERS@", concat_members)
+                     .replace("@FROZEN_ARRAY_CONTENTS@", frozen_contents).strip("\n"))
         if any(spec.element == float_spec for spec in matrices):
             lines.append(COLLECTION_HISTORY_MATRIX_CPP.strip("\n"))
         if any(spec.element != float_spec for spec in matrices):
@@ -509,6 +553,10 @@ class CollectionHistoryEmitter:
             return str(offset)
         return self._history_offset_cpp(self._visit_expr(node.index), node.index)
 
+    def _history_reference_cpp_type(self, node, annotation) -> str:
+        spec = self._type_spec_from_expr(node) or annotation["spec"]
+        return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
+
     def _lower_collection_history(self, node) -> str | None:
         """The C++ of an annotated array or matrix history read, by its use:
         a ``const`` copy a built-in reads (``at``), a copy for a variable or a
@@ -523,9 +571,7 @@ class CollectionHistoryEmitter:
         use = annotation["use"]
         offset = literal_offset(node)
         if use == "reference" and offset == 0:
-            cpp_type = self._type_spec_to_cpp(
-                self._type_spec_from_expr(node) or annotation["spec"])
-            return f"_PFArrayHistoryValue<{cpp_type}>({current})"
+            return f"{self._history_reference_cpp_type(node, annotation)}({current})"
         if use == "loop" or offset == 0:
             return current
         member = self._collection_history_member(self._collection_history_of(annotation))
@@ -534,6 +580,9 @@ class CollectionHistoryEmitter:
         if use == "change":
             return f"{member}.changed({index}, {current})"
         if use == "reference":
+            if has_history_concat(self.ctx.ast):
+                cpp_type = self._history_reference_cpp_type(node, annotation)
+                return f"{cpp_type}::_pf_concat_read({member}, {index}, {current})"
             return (f"{member}.reference({index}, {current})" if dynamic
                     else f"{member}.reference({index})")
         if use == "copy":

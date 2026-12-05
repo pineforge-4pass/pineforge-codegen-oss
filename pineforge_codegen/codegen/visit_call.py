@@ -133,6 +133,7 @@ all tables it needs come from ``codegen/tables.py``, AST classes from
 from __future__ import annotations
 
 from . import graph_journal
+from .map_keys import KEY_ARGUMENT, encoded_key_type
 
 from ..ast_nodes import (
     ASTNode,
@@ -907,7 +908,7 @@ class CallVisitor:
                      else list(CHECKED_ARRAY_METHOD_KWARGS[method]))
             optional = ARRAY_OPTIONAL_PARAMS.get(method, {})
             aliases = {}
-            receiver = "id"
+            receiver = "id1" if method == "concat" else "id"
         else:
             return list(node.args)
         if functional:
@@ -1212,6 +1213,9 @@ class CallVisitor:
         extending temporary receiver lifetime through the operation.
         """
         args = [self._visit_expr(arg) for arg in arg_nodes]
+        key_type = encoded_key_type(spec)
+        if key_type and method in KEY_ARGUMENT:
+            args[0] = self._coerce_int_slot(args[0], arg_nodes[0], key_type)
         if (method == "put" and arg_nodes and spec is not None
                 and spec.value is not None and spec.value.kind == "primitive"
                 and spec.value.name == "float"):
@@ -2220,12 +2224,11 @@ class CallVisitor:
                     and self._infer_type(node.args[0]) == "std::string"):
                 # A string na is stored as the empty string (the engine's
                 # ``na<std::string>()``), which has no ``is_na`` overload.
-                self._codegen_warning(
-                    node,
-                    "na() of a string reads the empty string as na: PineForge "
-                    "stores a string na as \"\", so an authored empty string "
-                    "is na here, while TradingView tells the two apart.",
-                )
+                # na("") is true, the same as na of a string set to na
+                # (measured on TradingView with owned scripts (2026-12-05)),
+                # so reading the empty string as na is the rule, not a
+                # difference: PF-W5006 is no longer emitted (its catalog
+                # entry stays, as codes are never removed).
                 return f"({self._visit_expr(node.args[0])}).empty()"
             if len(node.args) == 1:
                 if self._udt_array_field_target(node.args[0]) is not None:
@@ -3264,7 +3267,10 @@ class CallVisitor:
                 def timeframe_call(tf_arg: str) -> str:
                     if func_name == "change":
                         # Keep the symbol-clock overload for calendar and
-                        # session-anchored intraday boundaries.
+                        # session-anchored intraday boundaries. The engine
+                        # declares it as PineStrategyHost::tf_change in
+                        # <pineforge/source/pine_strategy_host.hpp>; it calls
+                        # pineforge::tf_change from <pineforge/timeframe.hpp>.
                         return (
                             f'tf_change(prev_bar_timestamp_, current_bar_.timestamp, {tf_arg}, '
                             'syminfo_.timezone, syminfo_.session)'
@@ -4087,9 +4093,26 @@ class CallVisitor:
                     "profit_ticks": (profit_ticks, profit_n, "na<double>()"),
                     "loss_ticks": (loss_ticks, loss_n, "na<double>()"),
                 }, form="levels")
-                return (f"strategy_exit({exit_id}, {from_id}, {limit_val}, {stop_val}, "
-                        f"{trail_pts}, {trail_off}, {trail_pr}, {qty_pct}, {comment}, "
-                        f"{qty_val}, {oca_val}, {profit_ticks}, {loss_ticks})")
+                exit_args = (
+                    f"{exit_id}, {from_id}, {limit_val}, {stop_val}, "
+                    f"{trail_pts}, {trail_off}, {trail_pr}, {qty_pct}, {comment}, "
+                    f"{qty_val}, {oca_val}, {profit_ticks}, {loss_ticks}"
+                )
+                leg_comments = tuple(
+                    None if isinstance(arg, NaLiteral) else arg
+                    for arg in (
+                        p.get("comment_profit"),
+                        p.get("comment_loss"),
+                        p.get("comment_trailing"),
+                    )
+                )
+                if any(arg is not None for arg in leg_comments):
+                    leg_args = ", ".join(
+                        "std::nullopt" if arg is None else self._strategy_string_arg(arg)
+                        for arg in leg_comments
+                    )
+                    return f"strategy_exit_with_leg_comments({exit_args}, {leg_args})"
+                return f"strategy_exit({exit_args})"
             comment = self._strategy_string_arg(comment_n)
             record_order_call(self, node, "exit", {
                 "id": (exit_id, p.get("id")), "from_entry": (from_id, p.get("from_entry")),
@@ -4522,6 +4545,22 @@ class CallVisitor:
                     lambda a: f'[&](){{ std::string __pf_s={a[0]}; auto __pf_p=__pf_s.find({a[1]}); if(__pf_p!=std::string::npos) __pf_s.replace(__pf_p,{a[1]}.length(),{a[2]}); return __pf_s; }}()',
                     "_pf_str_a")
             return 'std::string("")'
+
+        if (func_name in {"contains", "startswith", "endswith"}
+                and getattr(self, "_may_split_utf16", False) and len(args) == 2):
+            self._uses_tv_string_units = True
+
+            def test_units(bound):
+                text, part = bound
+                if func_name == "contains":
+                    return f"::_pf_u16_contains({text}, {part})"
+                at_end = "true" if func_name == "endswith" else "false"
+                return f"::_pf_u16_affix({text}, {part}, {at_end})"
+
+            return evaluate_args_once(args, range(2), test_units, "_pf_str_a")
+
+        if func_name == "split" and getattr(self, "_uses_array_slice_views", False):
+            return STR_FUNC_MAP[func_name](args, result_type="std::vector<std::string>")
 
         if func_name in STR_FUNC_MAP and STR_FUNC_MAP[func_name] is not None:
             if func_name in ("length", "pos", "match"):

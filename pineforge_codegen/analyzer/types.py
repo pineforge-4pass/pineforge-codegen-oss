@@ -40,6 +40,7 @@ from __future__ import annotations
 from typing import Any
 
 from .. import signatures as sigs
+from ..array_binding import ARRAY_TYPED_RESULTS, array_result_spec
 from ..ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, ColorLiteral, ExprStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, StringLiteral, Subscript, Ternary,
@@ -598,6 +599,13 @@ class TypeHelper:
             targs = self._template_args_from_call(value)
             if isinstance(cal, MemberAccess):
                 typed_receiver_spec = self._type_spec_from_expr(cal.object)
+                if (ns == "array" and func in ARRAY_TYPED_RESULTS
+                        and typed_receiver_spec is None
+                        and ValueBindings.has_value_binding(cal.object)):
+                    # A return type can be queried after the local scope has closed.
+                    binding = self._value_bindings.declaration_bindings.get(id(cal.object))
+                    if binding is not None:
+                        typed_receiver_spec = self._operator_types_by_node.get(binding[0])
                 typed_receiver_name = method_receiver_type_name(
                     typed_receiver_spec
                 )
@@ -699,29 +707,18 @@ class TypeHelper:
                     first = self._visit(value.args[0])
                     return TypeSpec.array(self._pine_type_to_spec(first))
                 return TypeSpec.array(TypeSpec.primitive("float"))
-            # Functional-form array element/copy accessors: the receiver is
-            # the first argument (``array.copy(arr)``), or the exact ``id``
-            # keyword for ``array.copy(id=arr)``.  The latter deliberately
-            # uses the shape validator shared by terminal-return recovery so
-            # duplicate/unknown keyword forms do not acquire a type by
-            # accident.
-            if (ns == "array"
-                    and func in ("copy", "slice", "sort_indices", "get", "first", "last",
-                                 "pop", "shift", "remove")):
-                receiver = None
+            if (ns == "array" and func in ARRAY_TYPED_RESULTS
+                    and (not ValueBindings.has_value_binding(cal.object)
+                         or (typed_receiver_spec is not None
+                             and typed_receiver_spec.kind == "primitive"))):
                 if func == "copy":
                     receiver = self._direct_namespace_array_copy_source(value)
-                elif value.args:
-                    receiver = value.args[0]
-                elif func == "sort_indices":
-                    receiver = value.kwargs.get("id")
-                arg_spec = self._type_spec_from_expr(receiver)
-                if arg_spec is not None and arg_spec.kind == "array":
-                    if func == "sort_indices":
-                        return TypeSpec.array(TypeSpec.primitive("int"))
-                    if func in ("copy", "slice"):
-                        return arg_spec
-                    return arg_spec.element
+                else:
+                    key = "id1" if func == "concat" else "id"
+                    receiver = value.args[0] if value.args else value.kwargs.get(key)
+                result = array_result_spec(func, self._type_spec_from_expr(receiver))
+                if result is not None:
+                    return result
             if ns == "matrix" and func == "new":
                 if targs:
                     elem = self._type_spec_from_hint(targs[0]) or self._named_element_spec(targs[0])
@@ -735,6 +732,15 @@ class TypeHelper:
                 receiver_spec = self._type_spec_from_expr(receiver)
                 if receiver_spec is not None and receiver_spec.kind == "matrix":
                     return receiver_spec
+            if (ns == "matrix" and func in {"row", "col", "get", "eigenvalues"}
+                    and not ValueBindings.has_value_binding(cal.object)):
+                receiver = value.args[0] if value.args else value.kwargs.get("id")
+                recv_spec = self._type_spec_from_expr(receiver)
+                if recv_spec is not None and recv_spec.kind == "matrix":
+                    if func == "get":
+                        return recv_spec.element
+                    element = TypeSpec.primitive("float") if func == "eigenvalues" else recv_spec.element
+                    return TypeSpec.array(element)
             if ns == "map" and func == "new":
                 key = self._type_spec_from_hint(targs[0]) if len(targs) > 0 else TypeSpec.primitive("string")
                 val = self._type_spec_from_hint(targs[1]) if len(targs) > 1 else TypeSpec.primitive("float")
@@ -782,13 +788,8 @@ class TypeHelper:
                 return TypeSpec.udt(ns)
             if isinstance(cal, MemberAccess):
                 recv_spec = self._type_spec_from_expr(cal.object)
-                if recv_spec is not None and recv_spec.kind == "array":
-                    if func == "sort_indices":
-                        return TypeSpec.array(TypeSpec.primitive("int"))
-                    if func in ("get", "first", "last", "pop", "shift", "remove"):
-                        return recv_spec.element
-                    if func in ("copy", "slice"):
-                        return recv_spec
+                if (result := array_result_spec(func, recv_spec)) is not None:
+                    return result
                 if recv_spec is not None and recv_spec.kind == "map":
                     if func in ("put", "get", "remove"):
                         return recv_spec.value
