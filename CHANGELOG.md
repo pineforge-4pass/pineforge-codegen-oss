@@ -37,6 +37,12 @@ supported as exact pairs; on the 0.x line they are independent. See the
   millisecond timestamp (it was cut to 32 bits) and is `na` before the first
   requested bar
   ([#572](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/572)).
+- A `request.security` timeframe built from ternaries that test the same
+  condition, such as `str.tostring(c % 2 == 0 ? 1 : 240) + (c % 2 == 0 ? "D" : "")`,
+  now declares only the timeframes a bar can request, here `1D` and `240`.
+  The paired engine no longer refuses such a script before its first bar
+  for a combination no bar reaches
+  ([pineforge-engine#1331](https://github.com/pineforge-4pass/pineforge-engine/issues/1331)).
 
 ## 1.15.0 — 2026-12-02
 
