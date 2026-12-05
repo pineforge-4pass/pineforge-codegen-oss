@@ -4222,7 +4222,11 @@ class SecurityEmitter:
                     if name != "annotations":
                         yield from nodes(value)
 
-        if any(isinstance(n, (FuncCall, Subscript))
+        # An initializer holds expression nodes only: a block (``if``,
+        # ``switch``, a loop) can declare, assign and keep its own state.
+        if any(isinstance(n, (FuncCall, Subscript, VarDecl, Assignment, TupleAssign,
+                              IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt,
+                              BreakStmt, ContinueStmt))
                for stmt in leading for n in nodes(stmt.value)):
             return False
         return not any(

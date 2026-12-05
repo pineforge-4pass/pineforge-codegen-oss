@@ -1,4 +1,7 @@
-"""#466: helper parameter history uses the bars of its execution context."""
+"""#466: helper parameter history uses the bars of its execution context.
+
+The expected values follow rules measured on TradingView with owned scripts (2026-12-05).
+"""
 
 from __future__ import annotations
 
@@ -280,6 +283,39 @@ plot(out)
             else 0
         ),
     )
+
+
+def test_u0_if_block_local_is_refused():
+    source = """//@version=6
+strategy("context history u0 if block")
+lag(float x) =>
+    y = if x > 5
+        var float acc = 0.0
+        acc := acc + 1
+        acc
+    else
+        0.0
+    y - x[2]
+out = request.security(syminfo.tickerid, "15", lag(bar_index), lookahead=barmerge.lookahead_on)
+plot(out)
+"""
+    with pytest.raises(CompileError, match="derived helper-parameter history requires dependency-aware helper evaluation for this body"):
+        transpile(source)
+
+
+def test_u0_switch_block_local_is_refused():
+    source = """//@version=6
+strategy("context history u0 switch block")
+lag(float x) =>
+    y = switch
+        x > 5 => x + 1
+        => 0.0
+    y - x[2]
+out = request.security(syminfo.tickerid, "15", lag(bar_index), lookahead=barmerge.lookahead_on)
+plot(out)
+"""
+    with pytest.raises(CompileError, match="derived helper-parameter history requires dependency-aware helper evaluation for this body"):
+        transpile(source)
 
 
 def test_uX_unconditional_parameter_history_uses_request_bars():
@@ -588,12 +624,7 @@ def test_dynamic_timeframe_controls_follow_the_selected_context():
     try:
         cpp = transpile(_DYNAMIC_SOURCE)
     except CompileError as error:
-        reason = str(error)
-        for name in ("h2", "h3", "h4"):
-            _report_cell(
-                f"NOT COMPARED: {name} timeframe chosen on each bar: {reason}"
-            )
-        return
+        pytest.fail(str(error))
 
     output = run_emitted_tu(
         cpp,
