@@ -25,6 +25,9 @@ BINANCE:ETHUSDT.P 15 from 2025-04-01 (``metrics.json`` is its provenance). The
 probe enters on every bar with an id that spells the bar's values, so a trade
 is equal only when every recorded value is. The run starts the corpus 15m feed
 on TradingView's first bar (2025-04-01 00:00 UTC), so bar indices align.
+The September export is kept as dated history; series-length tie cells follow
+TradingView's December readings (newest equal value wins), and lengths above 7
+are not asserted.
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ PROBES = ("series_extremes", "supertrend_factor", "simple_length", "simple_windo
           "scoping_copies")
 FIRST_BAR_MS = 1743465600000   # 2025-04-01 00:00 UTC, TradingView's bar 0
 BARS = 320
+MAX_MEASURED_TIE_LENGTH = 7
 
 
 def tv_signals(probe: str) -> dict[int, str]:
@@ -76,6 +80,20 @@ def runs(tmp_path_factory):
     return engine, feed, base, outcomes
 
 
+def _newest_extreme(window, extreme):
+    # A tied window chooses its newest equal item, per engine #1311's
+    # test_issue_1224_conditional_extreme_call_site.cpp :415-416 and :455-472,
+    # measured on TradingView with owned scripts (2026-12-03) and (2026-12-05)
+    # up to length 7.
+    price = extreme(value for _, value in window)
+    winners = [bar for bar, value in window if value == price]
+    return winners[-1], price, len(winners) > 1
+
+
+def _length_from_row(_bar, fields):
+    return int(fields[1]) if fields is not None else 0
+
+
 def _apply_execution_windows(expected, feed, windows):
     # The November #458 probes supersede the sparse extrema columns in the
     # September fixtures. Derive those columns from the April OHLC; all other
@@ -85,24 +103,65 @@ def _apply_execution_windows(expected, feed, windows):
     stamps = [int(row["timestamp"]) for row in bars]
     wanted = [FIRST_BAR_MS + b * 900_000 for b in range(BARS)]
     assert stamps == wanted, f"NOT COMPARED: chart grid; expected={wanted}, native={stamps}"
-    for value_columns, offset_columns, source, length_at in windows:
+    not_asserted = {}
+    moved = []
+    for value_columns, offset_columns, source, length_at, preserve_values in windows:
         seen = []
         extreme = min if source == "low" else max
         for b, row in enumerate(bars):
-            length = length_at(b)  # zero denotes an unreached site
+            fields = expected[b].split("|") if b in expected else None
+            length = length_at(b, fields)  # zero denotes an unreached site
             if not length:
                 continue
             seen.append((b, Decimal(row[source])))
-            if b in expected:
-                winner, price = extreme(seen[-length:], key=lambda item: item[1])
-                value = "na" if b + 1 < length else format(price.normalize(), "f")
-                offset = "na" if b + 1 < length else str(winner - b)
-                fields = expected[b].split("|")
+            if b not in expected:
+                continue
+            window = seen[-length:]
+            winner, price, tied = _newest_extreme(window, extreme)
+            value = "na" if b + 1 < length else format(price.normalize(), "f")
+
+            def replace(column, derived):
+                archived = fields[column]
+                if archived != derived:
+                    moved.append((
+                        b, column, window[0][0], window[-1][0], length,
+                        archived, derived))
+                fields[column] = derived
+
+            if preserve_values:
+                if tied and b + 1 >= length:
+                    for column in value_columns:
+                        assert fields[column] == value, (
+                            f"NOT COMPARED: bar {b}, column {column}: "
+                            f"September value {fields[column]} != "
+                            f"feed extreme {value}")
+            else:
                 for column in value_columns:
-                    fields[column] = value
+                    replace(column, value)
+
+            if b + 1 < length:
+                if not preserve_values:
+                    for column in offset_columns:
+                        replace(column, "na")
+            elif tied and length > MAX_MEASURED_TIE_LENGTH:
+                assert tied and length > MAX_MEASURED_TIE_LENGTH
                 for column in offset_columns:
-                    fields[column] = offset
-                expected[b] = "|".join(fields)
+                    not_asserted[(b, column)] = (length, tied)
+                    print(
+                        f"NOT COMPARED: tie at window length {length} > 7 "
+                        f"(bar {b}, column {column}): TradingView's tie readings "
+                        f"cover lengths up to 7")
+            elif tied or not preserve_values:
+                offset = str(winner - b)
+                for column in offset_columns:
+                    replace(column, offset)
+            expected[b] = "|".join(fields)
+    for (bar, column), (length, tied) in not_asserted.items():
+        assert tied and length > MAX_MEASURED_TIE_LENGTH, (
+            f"NOT COMPARED: tie at window length {length} > 7 "
+            f"(bar {bar}, column {column}): TradingView's tie readings "
+            f"cover lengths up to 7")
+    return not_asserted, moved
 
 
 def replay(runs, probe: str, windows=()) -> tuple[str, int]:
@@ -112,29 +171,52 @@ def replay(runs, probe: str, windows=()) -> tuple[str, int]:
     trades = closed_trades(engine, base / probe, feed)
     engine_ids = {int(t["entry_id"].split("|")[0]): t["entry_id"] for t in trades}
     expected = tv_signals(probe)
+    not_asserted = {}
+    moved = []
     if windows:
-        _apply_execution_windows(expected, feed, windows)
+        not_asserted, moved = _apply_execution_windows(expected, feed, windows)
+        for bar, column, first, last, length, archived, derived in moved:
+            print(
+                f"MOVED: {probe}, bar {bar}, column {column}, "
+                f"window {first}..{last} (length {length}), "
+                f"September value {archived}, derived value {derived}")
     compared = 0
     for bar in sorted(expected):
         if bar not in engine_ids:
             # The last recorded entry stays open at the end of the fed range.
             assert bar == max(expected), f"{probe}: no engine entry on bar {bar}"
             continue
-        assert engine_ids[bar] == expected[bar], (
-            f"{probe} bar {bar}:\n  engine      {engine_ids[bar]}\n"
+        engine_fields = engine_ids[bar].split("|")
+        expected_fields = expected[bar].split("|")
+        assert len(engine_fields) == len(expected_fields), (
+            f"{probe} bar {bar}: field count differs\n"
+            f"  engine      {engine_ids[bar]}\n"
             f"  expected    {expected[bar]}")
+        for column, (engine_value, expected_value) in enumerate(
+                zip(engine_fields, expected_fields)):
+            if (bar, column) in not_asserted:
+                continue
+            assert engine_value == expected_value, (
+                f"{probe} bar {bar} column {column}:\n"
+                f"  engine      {engine_value}\n"
+                f"  expected    {expected_value}")
         compared += 1
     assert compared >= len(expected) - 1
     return outcome.transpiled["cpp"], compared
 
 
 def test_series_length_extremes_rewindow_every_call(runs):
-    # g and gb both take the sparse high. The November TradingView reading
-    # (values over the last N executions; offsets as the bar distance to the
-    # execution holding the extreme, pinned by test_bar_distance_offsets)
-    # supersedes the September columns 7 and 8; the CSV stays as dated history.
+    # The September export is kept as dated history; series-length tie cells
+    # follow TradingView's December readings (newest equal value wins), lengths
+    # above 7 are not asserted. g and gb use the sparse high over the last N
+    # executions, with offsets as the bar distance to the execution holding the
+    # extreme, pinned by test_bar_distance_offsets.
     cpp, compared = replay(runs, "series_extremes", (
-        ((7,), (8,), "high", lambda b: (b - 30) % 12 + 1 if b >= 30 and (b - 30) % 12 < 8 else 0),
+        ((2,), (4,), "low", _length_from_row, True),
+        ((3,), (5,), "high", _length_from_row, True),
+        ((7,), (8,), "high",
+         lambda b, _: (b - 30) % 12 + 1
+         if b >= 30 and (b - 30) % 12 < 8 else 0, False),
     ))
     assert "#include <pineforge/source/pine_ta_length.hpp>" in cpp
     for cls in ("SeriesLowest", "SeriesHighest", "SeriesLowestBars", "SeriesHighestBars"):
@@ -172,8 +254,8 @@ def test_simple_length_is_the_constant(runs):
 def test_simple_window_length_reads_the_execution_window(runs):
     # SW3 pins both length forms to the same values and bar distances.
     cpp, compared = replay(runs, "simple_window", (
-        ((2, 3), (), "low", lambda b: 5 if b % 9 < 2 else 0),
-        ((), (4, 5), "high", lambda b: 5 if b % 9 < 2 else 0),
+        ((2, 3), (), "low", lambda b, _: 5 if b % 9 < 2 else 0, False),
+        ((), (4, 5), "high", lambda b, _: 5 if b % 9 < 2 else 0, False),
     ))
     assert "_PFExecutedExtreme<false> " in cpp
     assert "_PFExecutedExtreme<true, true> " in cpp
@@ -187,8 +269,8 @@ def test_scopes_and_request_security_copies(runs):
     # callable's request.security cloned per call site. sh and sq are chart
     # extrema inside if bodies; the five requested-context columns are not.
     cpp, compared = replay(runs, "scoping_copies", (
-        ((1,), (), "high", lambda b: b % 7 + 1 if b % 3 else 0),
-        ((2,), (), "low", lambda b: 4 if b % 9 < 2 else 0),
+        ((1,), (), "high", lambda b, _: b % 7 + 1 if b % 3 else 0, False),
+        ((2,), (), "low", lambda b, _: 4 if b % 9 < 2 else 0, False),
     ))
     assert "pineforge::source::SeriesHighest " in cpp
     assert "_PFExecutedExtreme<true> " in cpp
