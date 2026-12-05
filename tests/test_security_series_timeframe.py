@@ -225,8 +225,7 @@ def test_fixed_timeframe_keeps_its_cpp_bytes_and_has_no_series_mark():
     from tests._e2e import reference_codegen, transpile_json
 
     base = reference_codegen("1936fd649445612e4f6993b6309aade38c1c17c1")
-    if base is None:
-        pytest.skip("NOT COMPARED: expected codegen 1936fd64, got no checkout")
+    assert base is not None, "NOT COMPARED: expected codegen 1936fd64, got no checkout"
     path = FIXTURES / "fixed-selection-name.pine"
     before, after = transpile_json(path, base), transpile_json(path)
     assert before["ok"] and after["ok"], (
