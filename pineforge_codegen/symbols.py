@@ -56,6 +56,9 @@ class TypeSpec:
 
     @classmethod
     def map(cls, key: TypeSpec, value: TypeSpec) -> TypeSpec:
+        # Map keys and the elements returned by keys() keep the full Pine integer.
+        if key.kind == "primitive" and key.name == "int":
+            key = cls.primitive("int64")
         return cls(kind="map", key=key, value=value)
 
     @classmethod

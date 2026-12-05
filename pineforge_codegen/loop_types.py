@@ -46,6 +46,16 @@ _ARRAY_ELEMENTS = frozenset({
 })
 
 
+def for_in_element_spec(iterable: TypeSpec | None) -> TypeSpec | None:
+    if iterable is None or iterable.element is None:
+        return None
+    if iterable.kind == "array":
+        return iterable.element
+    if iterable.kind == "matrix":
+        return TypeSpec.array(iterable.element)
+    return None
+
+
 def _hint_spec(hint):
     hint = (hint or "").replace(" ", "")
     if hint in {"int", "float"}:

@@ -14,14 +14,18 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.collection_history import NA_MATRIX_MESSAGE
+from pineforge_codegen.collection_history import (
+    CONCAT_HISTORY_PREFIX, CONCAT_HISTORY_SUFFIX, CONCAT_NA_PREFIX, CONCAT_NA_SUFFIX,
+    NA_MATRIX_MESSAGE,
+)
 from pineforge_codegen.errors import CompileError
-from tests._compile import compile_cpp
+from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import (
     Build, assert_run_stopped_with, chart_feed_head, execute_all, ok,
     skip_unless_e2e_env, trade_count,
 )
 from tests.test_matrix_arithmetic_overloads import HEADER, witness
+from tests.test_string_split_empty_separator import DRIVER
 
 
 # Rows [10, 1] and [20, 0].
@@ -379,19 +383,80 @@ def test_callee_na_preserves_base_refusal(shape):
     assert all(diagnostic.code for diagnostic in error.value.diagnostics)
 
 
-@pytest.mark.parametrize("binding", [
-    "c = a.concat(b)",
-    "c = array.concat(a, b)",
-    "c = array.new<float>()\nc := array.concat(a, b)",
-    "c = array.new<float>()\nc := a.concat(b)",
-    "var c = a.concat(b)",
-    "array<float> d = na\nc = d.concat(b)",
-    "c = array.copy(a).concat(b)",
+@pytest.mark.parametrize("binding, first_size", [
+    pytest.param("c = a.concat(b)", 3, id="method"),
+    pytest.param("c = array.concat(a, b)", 3, id="namespace"),
+    pytest.param("c = array.concat(id2=b, id1=a)", 3, id="named"),
+    pytest.param("c = array.new<float>()\nc := array.concat(a, b)", 3, id="namespace-rebind"),
+    pytest.param("c = array.new<float>()\nc := a.concat(b)", 3, id="method-rebind"),
+    pytest.param("var c = a.concat(b)", 3, id="persistent"),
+    pytest.param("c = array.copy(a).concat(b)", 1, id="temporary"),
 ])
-def test_bound_concat_spellings_refuse(binding):
-    with pytest.raises(CompileError, match=r"array\.concat\(\.\.\.\) is not implemented") as error:
-        transpile(HEADER + "a = array.from(1.0)\nb = array.from(2.0)\n" + binding + "\n")
-    assert all(diagnostic.code for diagnostic in error.value.diagnostics)
+def test_concat_returns_the_array_it_appended_to(binding, first_size):
+    source = (
+        HEADER + "a = array.from(1.25)\nb = array.from(2.5)\n" + binding + "\n"
+        "joinedCount = c.size()\njoinedFirst = c.get(0)\njoinedSecond = c.get(1)\n"
+        "c.push(3.75)\nfirstSize = a.size()\nsecondSize = b.size()\njoinedLast = c.get(2)\n"
+        "plot(joinedCount + firstSize + secondSize + joinedFirst + joinedSecond + joinedLast)\n"
+    )
+    # The joined values are not measured on TradingView: this row only builds the generated code.
+    compile_cpp(transpile(source), label="joined array identity")
+
+
+CONCAT_HISTORY_SOURCE = (
+    HEADER + "a = array.from(1.25)\nb = array.from(2.5)\n"
+    "prior = a[1]\nc = array.concat(prior, b)\nplot(c.size())\n"
+)
+
+
+def _concat_bars(source, code):
+    # Record the original array size on each completed bar and the exact stop on the next.
+    driver = DRIVER.replace(
+        "GeneratedStrategy strategy;", r"""struct : GeneratedStrategy {
+        bool expected_stop = false;
+        void on_source_bar(const Bar& bar) override {
+            try { GeneratedStrategy::on_source_bar(bar); }
+            catch (const std::exception& error) {
+#ifdef PINEFORGE_HAS_RUN_FAILURE_CODES_V1
+                expected_stop = std::string(run_failure_code_name(classify_run_failure(error).code)) == "EXPECTED_CODE";
+#else
+                expected_stop = true;
+#endif
+                std::cout << error.what();
+                throw;
+            }
+            std::cout << a.size() << '\n';
+        }
+    } strategy;""".replace("EXPECTED_CODE", code),
+    ).replace("return 14;", "return strategy.expected_stop ? 0 : 14;")
+    return run_emitted_tu(transpile(source), driver, opt="-O0", label="array history concat").splitlines()
+
+
+# measured on TradingView with owned scripts (2026-12-03).
+def test_concat_on_a_missing_array_stops_the_script():
+    assert _concat_bars(CONCAT_HISTORY_SOURCE, "pine_na_reference") == [
+        CONCAT_NA_PREFIX + "0" + CONCAT_NA_SUFFIX,
+    ]
+
+
+# measured on TradingView with owned scripts (2026-12-03).
+def test_concat_on_a_selected_historical_array_stops_the_script():
+    source = CONCAT_HISTORY_SOURCE.replace("prior = a[1]", "prior = bar_index > 0 ? a[1] : a")
+    assert _concat_bars(source, "pine_array_error") == [
+        "2", CONCAT_HISTORY_PREFIX + "1" + CONCAT_HISTORY_SUFFIX,
+    ]
+
+
+def test_split_arrays_can_be_concatenated_and_shared():
+    source = HEADER + (
+        'firstParts = str.split("a,b", ",")\n'
+        'moreParts = str.split("c", "")\n'
+        'joinedParts = array.concat(firstParts, moreParts)\n'
+        'joinedParts.push("d")\n'
+        'joinedText = array.join(firstParts, "")\nplot(str.length(joinedText))\n'
+    )
+    # The joined text is not measured on TradingView: this row only builds the generated code.
+    compile_cpp(transpile(source), label="split array concatenation")
 
 
 @pytest.mark.parametrize("statement", [

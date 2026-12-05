@@ -24,7 +24,7 @@ an array or a matrix.
 
 * ``SUPPORTED``: a variable of the script's top level or of one of its blocks,
   read where a built-in reads or changes it, by ``na()``, as a ``for...in``
-  iterable, or bound to a variable or given to a function that only reads it.
+  iterable, bound for reads or concat, or given to a function that only reads it.
   A nonpersistent array declared in a function supports direct built-in reads
   and ``na()`` on the history of that written call.
   The analyzer annotates the read (``COLLECTION_HISTORY_ANNOTATION``).
@@ -36,8 +36,8 @@ an array or a matrix.
 * ``REFUSED``: what TradingView refuses (CE10123, CE10173, CE10101, CE10122,
   CE10009, CE10013), and the TradingView-valid uses whose earlier lowering
   could not compile (it read an element where the script needs the
-  collection, or the current collection where it needs a value): a change
-  through a variable or a slice bound to the history, a matrix's history in
+  collection, or the current collection where it needs a value): an unchecked
+  write through a history binding or slice, a matrix's history in
   a function, a selection's or a function's result that needs the collection.
 """
 
@@ -62,6 +62,7 @@ from .limits import iter_ast_nodes, syntax_children
 # read it), ``loop`` (a for...in iterable: the variable's current array, as
 # TradingView iterates) or ``na`` (``na()``).
 COLLECTION_HISTORY_ANNOTATION = "pf_collection_history"
+HISTORY_CONCAT_ANNOTATION = "pf_history_concat"
 
 SUPPORTED = "supported"
 LEGACY = "legacy"
@@ -76,6 +77,10 @@ HISTORICAL_CHANGE_MESSAGE = (
 )
 NA_ARRAY_MESSAGE = "Cannot call array methods when id of array is na."
 NA_MATRIX_MESSAGE = "Cannot call matrix methods when id of matrix is na."
+CONCAT_NA_PREFIX = "Error on bar "
+CONCAT_NA_SUFFIX = ": Cannot call array methods when id of array is na."
+CONCAT_HISTORY_PREFIX = "Error on bar "
+CONCAT_HISTORY_SUFFIX = ": Cannot modify the elements of a historical array or any slices of that array. Instead of modifying an array referenced by an ID retrieved with the `[]` operator, create a shallow copy of the array with `array.copy()`, then modify the copy or a slice of that copy."
 
 # The built-ins that change the array or matrix they are called on (method
 # syntax) or given first (namespace syntax).
@@ -328,7 +333,7 @@ public:
         return *value_;
     }
     operator T&() const { return get(); }
-
+@CONCAT_MEMBERS@
 private:
     std::shared_ptr<T> value_;
 };
@@ -474,6 +479,11 @@ def history_annotation(node) -> dict | None:
     return (getattr(node, "annotations", None) or {}).get(COLLECTION_HISTORY_ANNOTATION)
 
 
+def has_history_concat(node) -> bool:
+    """Whether this call, or a call in this program, checks a bound array ID."""
+    return bool((getattr(node, "annotations", None) or {}).get(HISTORY_CONCAT_ANNOTATION))
+
+
 def literal_offset(node: Subscript) -> int | None:
     """The offset of ``node`` when it is an integer literal, else None."""
     index = node.index
@@ -562,6 +572,7 @@ class Use:
     crosses_callable: bool = False  # a copy given to a user function's or
                                     # method's parameter (a method's receiver
                                     # is its first)
+    concat_call: FuncCall | None = None
 
     def tag(self) -> str:
         """The use's class, by which ``_ELEMENT_LOWERING_FAILS`` and its
@@ -590,11 +601,15 @@ class NameUses:
     other: Use | None = None
     crosses_parameter: bool = False
     tags: dict[str, Use] = field(default_factory=dict)   # every use's class
+    concat_calls: set[int] = field(default_factory=set)
+    other_write: bool = False
 
     def merge(self, other: "NameUses | None") -> None:
         if other is None:
             return
         self.crosses_parameter |= other.crosses_parameter
+        self.concat_calls.update(other.concat_calls)
+        self.other_write |= other.other_write
         for key in ("collection", "element", "change", "reject", "other"):
             if getattr(self, key) is None and getattr(other, key) is not None:
                 setattr(self, key, getattr(other, key))
@@ -609,6 +624,10 @@ class NameUses:
             self.merge(NameUses(collection=use))
         elif how == "change":
             self.merge(NameUses(collection=use, change=use))
+            if use.concat_call is None:
+                self.other_write = True
+            else:
+                self.concat_calls.add(id(use.concat_call))
         elif how in ("na", "render"):
             self.merge(NameUses(element=use))
         elif how == "reject":
@@ -618,6 +637,7 @@ class NameUses:
             # TradingView refuses reaches the history.
             self.merge(NameUses(collection=use))
             if use.names is not None:
+                self.other_write |= use.names.change is not None
                 self.merge(NameUses(change=use.names.change,
                                     reject=use.names.reject))
                 if use.names.element is not None or use.names.other is not None:
@@ -625,6 +645,8 @@ class NameUses:
         elif how in ("copy", "flow"):
             self.crosses_parameter |= use.crosses_callable
             self.merge(use.names)
+            if how == "flow" and use.form != "ternary" and use.names is not None:
+                self.other_write |= use.names.change is not None
             if use.needs_collection:
                 self.merge(NameUses(collection=use))
         elif how == "other":
@@ -687,6 +709,9 @@ class CollectionHistoryChecker:
         self._nodes_by_id: dict[int, object] = {}
         self._program = program
         for node, _depth in iter_ast_nodes(program):
+            if has_history_concat(node):
+                node.annotations = dict(node.annotations)
+                del node.annotations[HISTORY_CONCAT_ANNOTATION]
             self._nodes_by_id[id(node)] = node
             for child in syntax_children(node):
                 self._parent[id(child)] = node
@@ -733,6 +758,7 @@ class CollectionHistoryChecker:
                     current = self._parent.get(id(current))
         self._emitted = self._emitted_callables()
         self._decisions: dict[int, Decision] = {}
+        self.concat_calls: set[int] = set()
         self._uses: dict[tuple, Use] = {}
         self._name_uses: dict[tuple, NameUses] = {}
         self._in_progress: set[tuple] = set()
@@ -985,7 +1011,11 @@ class CollectionHistoryChecker:
             if kind == "array" and method == "slice":
                 return self._slice_use(call, node, label, "receiver")
             if self._changing(kind, method):
-                return Use("change", node, form="receiver")
+                builtin_concat = (kind == "array" and method == "concat"
+                                  and not any(collection_hint(d.type_name) == kind
+                                              for d in self._methods.get(method, ())))
+                return Use("change", node, form="receiver",
+                           concat_call=call if builtin_concat else None)
             return Use("read", node, form="receiver")
         if method in self._methods:
             definitions = self._definitions_for(self._methods[method], 0, None, kind)
@@ -1119,7 +1149,8 @@ class CollectionHistoryChecker:
             if namespace == "array" and member not in _ARRAY_RESULT_FUNCTIONS:
                 form += self._value_consumer(call)
             if self._changing(namespace, member):
-                return Use("change", node, form=form)
+                return Use("change", node, form=form, concat_call=(
+                    call if namespace == kind == "array" and member == "concat" else None))
             return Use("read", node, form=form)
         slots = _COLLECTION_SLOTS.get(namespace, {}).get(member, set())
         if positional in slots or keyword in ("id2", "array_id"):
@@ -1290,7 +1321,8 @@ class CollectionHistoryChecker:
                 return Use("discard", node)
         names = NameUses()
         names.add(self.use(holder, kind, label))
-        return Use("flow", node, names=names)
+        return Use("flow", node, names=names,
+                   form="ternary" if isinstance(holder, Ternary) else None)
 
     def _tuple_flow(self, tuple_node: TupleLiteral, node, kind: str, label: str) -> Use:
         """An element of a function's result tuple: each tuple declaration
@@ -1521,6 +1553,11 @@ class CollectionHistoryChecker:
                                 message=uses.other.message or
                                 f"{label}.slice() is not supported in PineForge here.")
             return Decision(SUPPORTED, "read")
+        if (kind == "array" and (use.how == "copy" or use.form == "ternary")
+                and uses.concat_calls and not uses.other_write and not uses.crosses_parameter
+                and uses.other is None and not any(t.startswith("render") for t in uses.tags)):
+            self.concat_calls.update(uses.concat_calls)
+            return Decision(SUPPORTED, "reference")
         if use.how == "copy":
             if uses.change is not None:
                 return self._change_refusal(read, label, uses.change, "a name bound to it")
@@ -1680,6 +1717,11 @@ class CollectionHistoryChecker:
         ``name`` (``name#<ordinal>`` for a later declaration of the name);
         each read's annotation names its key (``member``)."""
         by_declaration: dict[tuple, HistoryVariable] = {}
+        if self.concat_calls:
+            # Keep the check on the call when an expression is copied for emission.
+            for key in (*self.concat_calls, id(self._program)):
+                site = self._nodes_by_id[key]
+                site.annotations = {**(site.annotations or {}), HISTORY_CONCAT_ANNOTATION: True}
         keyed: list[tuple[dict, tuple]] = []
         for read in reads:
             decision = self._decisions.get(id(read.node))

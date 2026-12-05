@@ -36,92 +36,6 @@ inline int _pf_u16_length(const std::string& text) {
     return static_cast<int>(units);
 }
 
-inline int _pf_u16_pos(const std::string& text, const std::string& needle) {
-    const std::size_t at = text.find(needle);
-    // Absent: na, as TradingView answers (issue #382).
-    if (at == std::string::npos) return na<int>();
-    return _pf_u16_length(text.substr(0, at));
-}
-
-// str.match over characters, not UTF-8 bytes (issue #382). The engine's
-// matcher reads bytes, so a regex atom would consume one byte of a multi-byte
-// character. Each distinct non-ASCII code point of the source and the pattern
-// is given one byte of 0x80..0xFF, in ascending code-point order (a range
-// between two characters keeps the characters between them), the engine
-// matches the mapped text, and the answer is mapped back. ASCII text, and text
-// with more distinct non-ASCII characters than there are such bytes, is passed
-// to the engine as it is.
-inline std::vector<uint32_t> _pf_u8_decode_points(const std::string& text) {
-    std::vector<uint32_t> points;
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const unsigned char lead = static_cast<unsigned char>(text[i]);
-        std::size_t width = lead >= 0xF0u ? 4 : lead >= 0xE0u ? 3 : lead >= 0xC0u ? 2 : 1;
-        uint32_t code = lead;
-        if (width > text.size() - i) {
-            width = 1;
-        } else if (width > 1) {
-            code = lead & (0xFFu >> (width + 1));
-            for (std::size_t k = 1; k < width; ++k)
-                code = (code << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3Fu);
-        }
-        i += width;
-        points.push_back(code);
-    }
-    return points;
-}
-
-inline std::string _pf_u8_match(const std::string& source, const std::string& pattern) {
-    bool ascii = true;
-    for (const char c : source) if (static_cast<unsigned char>(c) >= 0x80u) { ascii = false; break; }
-    for (const char c : pattern) if (static_cast<unsigned char>(c) >= 0x80u) { ascii = false; break; }
-    if (ascii) return pine_str_match(source, pattern);
-    const std::vector<uint32_t> source_points = _pf_u8_decode_points(source);
-    const std::vector<uint32_t> pattern_points = _pf_u8_decode_points(pattern);
-    std::vector<uint32_t> wide;
-    for (const uint32_t p : source_points) if (p >= 0x80u) wide.push_back(p);
-    for (const uint32_t p : pattern_points) if (p >= 0x80u) wide.push_back(p);
-    std::sort(wide.begin(), wide.end());
-    wide.erase(std::unique(wide.begin(), wide.end()), wide.end());
-    if (wide.size() > 0x80u) return pine_str_match(source, pattern);
-    const auto narrow = [&](const std::vector<uint32_t>& points) {
-        std::string out;
-        out.reserve(points.size());
-        for (const uint32_t p : points) {
-            if (p < 0x80u) {
-                out.push_back(static_cast<char>(p));
-            } else {
-                const std::size_t slot = static_cast<std::size_t>(
-                    std::lower_bound(wide.begin(), wide.end(), p) - wide.begin());
-                out.push_back(static_cast<char>(0x80u + slot));
-            }
-        }
-        return out;
-    };
-    const std::string mapped = pine_str_match(narrow(source_points), narrow(pattern_points));
-    std::string text;
-    for (const char c : mapped) {
-        const unsigned char byte = static_cast<unsigned char>(c);
-        uint32_t code = byte < 0x80u ? byte : wide[byte - 0x80u];
-        if (code < 0x80u) {
-            text.push_back(static_cast<char>(code));
-        } else if (code < 0x800u) {
-            text.push_back(static_cast<char>(0xC0u | (code >> 6)));
-            text.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
-        } else if (code < 0x10000u) {
-            text.push_back(static_cast<char>(0xE0u | (code >> 12)));
-            text.push_back(static_cast<char>(0x80u | ((code >> 6) & 0x3Fu)));
-            text.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
-        } else {
-            text.push_back(static_cast<char>(0xF0u | (code >> 18)));
-            text.push_back(static_cast<char>(0x80u | ((code >> 12) & 0x3Fu)));
-            text.push_back(static_cast<char>(0x80u | ((code >> 6) & 0x3Fu)));
-            text.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
-        }
-    }
-    return text;
-}
-
 inline std::vector<uint16_t> _pf_u16_decode(const std::string& text) {
     std::vector<uint16_t> units;
     units.reserve(text.size());
@@ -181,6 +95,108 @@ inline std::string _pf_u16_encode(const std::vector<uint16_t>& units, std::size_
         }
     }
     return text;
+}
+
+inline bool _pf_u16_half_at(const std::string& text, std::size_t at) {
+    return at < text.size() && text.size() - at >= 3
+        && static_cast<unsigned char>(text[at]) == 0xEDu
+        && (static_cast<unsigned char>(text[at + 1]) & 0xE0u) == 0xA0u
+        && (static_cast<unsigned char>(text[at + 2]) & 0xC0u) == 0x80u;
+}
+
+inline bool _pf_u16_has_half(const std::string& text) {
+    for (auto i = text.find('\355'); i != std::string::npos; i = text.find('\355', i + 1))
+        if (_pf_u16_half_at(text, i)) return true;
+    return false;
+}
+
+inline int _pf_u16_pos(const std::string& text, const std::string& needle) {
+    if (needle.empty()) return 0;
+    if (!_pf_u16_has_half(needle) && !_pf_u16_has_half(text)) {
+        const auto at = text.find(needle);
+        return at == std::string::npos ? na<int>() : _pf_u16_length(text.substr(0, at));
+    }
+    const auto units = _pf_u16_decode(text);
+    const auto part = _pf_u16_decode(needle);
+    const auto at = std::search(units.begin(), units.end(), part.begin(), part.end());
+    return at == units.end() ? na<int>() : static_cast<int>(at - units.begin());
+}
+
+inline bool _pf_u16_contains(const std::string& text, const std::string& part) {
+    return !is_na(_pf_u16_pos(text, part));
+}
+
+inline bool _pf_u16_affix(const std::string& text, const std::string& part, bool at_end) {
+    if (!_pf_u16_has_half(part) && !_pf_u16_has_half(text)) {
+        return part.size() <= text.size()
+            && text.compare(at_end ? text.size() - part.size() : 0, part.size(), part) == 0;
+    }
+    const auto units = _pf_u16_decode(text);
+    const auto affix = _pf_u16_decode(part);
+    return affix.size() <= units.size() && std::equal(
+        affix.begin(), affix.end(), at_end ? units.end() - affix.size() : units.begin());
+}
+
+inline std::string _pf_u16_rejoin(std::string text) {
+    std::string joined;
+    std::size_t copied = 0;
+    for (auto i = text.find('\355'); i != std::string::npos; i = text.find('\355', i + 1)) {
+        if (text.size() - i < 6) break;
+        if (!_pf_u16_half_at(text, i) || !_pf_u16_half_at(text, i + 3)
+                || (static_cast<unsigned char>(text[i + 1]) & 0x10u) != 0
+                || (static_cast<unsigned char>(text[i + 4]) & 0x10u) == 0)
+            continue;
+        const auto payload = [&](std::size_t at) {
+            return ((static_cast<unsigned char>(text[at + 1]) & 0x0Fu) << 6)
+                | (static_cast<unsigned char>(text[at + 2]) & 0x3Fu);
+        };
+        const uint32_t code = 0x10000u + (payload(i) << 10) + payload(i + 3);
+        if (copied == 0) joined.reserve(text.size());
+        joined.append(text, copied, i - copied);
+        joined.push_back(static_cast<char>(0xF0u | (code >> 18)));
+        joined.push_back(static_cast<char>(0x80u | ((code >> 12) & 0x3Fu)));
+        joined.push_back(static_cast<char>(0x80u | ((code >> 6) & 0x3Fu)));
+        joined.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+        copied = i + 6;
+        i = copied - 1;
+    }
+    if (copied == 0) return text;
+    joined.append(text, copied, std::string::npos);
+    return joined;
+}
+
+// The matcher reads one byte per atom. Map each distinct non-ASCII unit
+// in order so ranges keep their ordering and ASCII regex syntax stays intact.
+inline std::string _pf_u8_match(const std::string& source, const std::string& pattern) {
+    const auto non_ascii = [](const std::string& text) {
+        return std::any_of(text.begin(), text.end(),
+                           [](unsigned char byte) { return byte >= 0x80u; });
+    };
+    if (!non_ascii(source) && !non_ascii(pattern)) return pine_str_match(source, pattern);
+    const auto source_units = _pf_u16_decode(source);
+    const auto pattern_units = _pf_u16_decode(pattern);
+    std::vector<uint16_t> wide;
+    for (const auto unit : source_units) if (unit >= 0x80u) wide.push_back(unit);
+    for (const auto unit : pattern_units) if (unit >= 0x80u) wide.push_back(unit);
+    std::sort(wide.begin(), wide.end());
+    wide.erase(std::unique(wide.begin(), wide.end()), wide.end());
+    if (wide.size() > 0x80u) return pine_str_match(source, pattern);
+    const auto narrow = [&](const std::vector<uint16_t>& units) {
+        std::string mapped;
+        mapped.reserve(units.size());
+        for (const auto unit : units) {
+            const auto byte = unit < 0x80u ? unit
+                : 0x80u + (std::lower_bound(wide.begin(), wide.end(), unit) - wide.begin());
+            mapped.push_back(static_cast<char>(byte));
+        }
+        return mapped;
+    };
+    const std::string mapped = pine_str_match(narrow(source_units), narrow(pattern_units));
+    std::vector<uint16_t> units;
+    units.reserve(mapped.size());
+    for (const unsigned char byte : mapped)
+        units.push_back(byte < 0x80u ? byte : wide[byte - 0x80u]);
+    return _pf_u16_encode(units, 0, units.size());
 }
 
 // std::string::substr in units: past the end it throws std::out_of_range with

@@ -12,7 +12,7 @@ from hashlib import sha256
 import pytest
 
 from tests._legacy_cpp import legacy_cpp
-from pineforge_codegen import transpile
+from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests.test_pinemap_semantics import _compile_and_run
@@ -27,7 +27,8 @@ from tests._numeric_expected import integer_arithmetic, integer_store, require_n
 strategy("typed map key boundary")
 var map<int, float> values = na
 ''',
-            "map keys must be string",
+            # TradingView accepts int keys (measured on TradingView with owned scripts, 2026-12-03).
+            None,
         ),
         (
             '''//@version=6
@@ -67,7 +68,8 @@ type Payload
 method unused(Payload self, map<int, float> values) => self, 0
 observed = 0
 ''',
-            "map keys must be string",
+            # TradingView accepts int keys (measured on TradingView with owned scripts, 2026-12-03).
+            None,
         ),
         (
             '''//@version=6
@@ -92,8 +94,14 @@ observed = 0
     ],
 )
 def test_declared_map_and_matrix_boundaries_fail_closed(
-    source: str, message: str
+    source: str, message: str | None
 ) -> None:
+    # TradingView accepts int keys (measured on TradingView with owned scripts, 2026-12-03).
+    if message is None:
+        result = transpile_full(source)
+        assert result["cpp"]
+        assert not any("map keys must" in d.message for d in result["diagnostics"])
+        return
     with pytest.raises(CompileError, match=message):
         transpile(source)
 

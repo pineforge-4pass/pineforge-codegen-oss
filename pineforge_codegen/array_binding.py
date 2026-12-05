@@ -1,4 +1,4 @@
-"""Bind array constructor arguments to their registered formal slots."""
+"""Argument binding and result types for array calls."""
 
 from __future__ import annotations
 
@@ -9,6 +9,27 @@ from .ast_nodes import ASTNode, FuncCall
 from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from .pine_spelling import expr_start
+from .symbols import TypeSpec
+
+
+_ARRAY_NEW_RESULT_ELEMENTS = {"abs": "float", "standardize": "float", "sort_indices": "int"}
+_ARRAY_SAME_TYPE_RESULTS = frozenset({"copy", "slice", "concat"})
+_ARRAY_ELEMENT_RESULTS = frozenset({"get", "first", "last", "pop", "shift", "remove"})
+ARRAY_TYPED_RESULTS = (
+    _ARRAY_NEW_RESULT_ELEMENTS.keys() | _ARRAY_SAME_TYPE_RESULTS | _ARRAY_ELEMENT_RESULTS
+)
+
+
+def array_result_spec(method: str, receiver: TypeSpec | None) -> TypeSpec | None:
+    if receiver is None or receiver.kind != "array":
+        return None
+    if method in _ARRAY_SAME_TYPE_RESULTS:
+        return receiver
+    if method in _ARRAY_ELEMENT_RESULTS:
+        return receiver.element
+    if element := _ARRAY_NEW_RESULT_ELEMENTS.get(method):
+        return TypeSpec.array(TypeSpec.primitive(element))
+    return None
 
 
 def _error(node: ASTNode, message: str) -> NoReturn:

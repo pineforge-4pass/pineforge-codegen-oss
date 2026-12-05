@@ -1078,7 +1078,10 @@ ARRAY_METHODS = {
     "reverse":   lambda a, args: f"std::reverse({a}.begin(),{a}.end())",
     "copy":      lambda a, args: f"std::vector<double>({a})",
     "slice":     lambda a, args: checked_array_slice(a, args, result_type="std::vector<double>"),
-    "concat":    lambda a, args: f"{a}.insert({a}.end(),{args[0]}.begin(),{args[0]}.end())",
+    # The two names may refer to one vector. Copy its source range before insertion.
+    "concat":    lambda a, args: (
+        f"([&]() {{ const std::vector __pf_c({args[0]}.begin(), {args[0]}.end()); "
+        f"{a}.insert({a}.end(), __pf_c.begin(), __pf_c.end()); }}(), {a})"),
     "sum":       lambda a, args: f"({a}.empty()?na<double>():std::accumulate({a}.begin(),{a}.end(),0.0))",
     "avg":       lambda a, args: f"({a}.empty()?na<double>():std::accumulate({a}.begin(),{a}.end(),0.0)/{a}.size())",
     "min":       lambda a, args: f"({a}.empty()?na<double>():*std::min_element({a}.begin(),{a}.end()))",
@@ -1164,7 +1167,7 @@ def journal_array_method(a: str, method: str, args: list[str], journal: str,
     if method == "reverse":
         return f"{journal}.reverse({a}, {a}.begin(), {a}.end())"
     if method == "concat":
-        return f"{journal}.concat({a}, {a}.end(), {args[0]}.begin(), {args[0]}.end())"
+        return f"({journal}.concat({a}, {a}.end(), {args[0]}.begin(), {args[0]}.end()), {a})"
     raise AssertionError(f"unclassified array mutation: {method}")
 
 # The ARRAY_METHODS arguments (receiver excluded) a template reads more than
@@ -1184,6 +1187,7 @@ ARRAY_ARGS_READ_REPEATEDLY = {
 # (``id``) separate lets method syntax merge ``a.get(index = i)`` while the
 # namespace-functional path merges ``array.get(id = a, index = i)``.
 CHECKED_ARRAY_METHOD_KWARGS: dict[str, list[str]] = {
+    "concat": ["id2"],
     "get": ["index"],
     "set": ["index", "value"],
     "remove": ["index"],
@@ -1523,7 +1527,7 @@ MATH_FUNC_MAP = {
 }
 
 
-def _str_split_expr(args: list[str]) -> str:
+def _str_split_expr(args: list[str], result_type: str | None = None) -> str:
     """``str.split(source, separator)``.
 
     A non-empty separator is split by the engine as it always was. An empty
@@ -1535,8 +1539,9 @@ def _str_split_expr(args: list[str]) -> str:
     which the length of such a part is one unit. The empty text has one part,
     the empty text: TradingView's split of it gives an array of size 1 (the size
     was read; what the part holds is the engine's own answer, kept)."""
+    signature = "[&](){" if result_type is None else f"[&]() -> {result_type} {{"
     return (
-        "[&](){ "
+        f"{signature} "
         f"const std::string __pf_s = ({args[0]}); "
         f"const std::string __pf_t = ({args[1]}); "
         "if (!__pf_t.empty()) return pine_str_split(__pf_s, __pf_t); "

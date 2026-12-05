@@ -7,10 +7,10 @@ their delimiters), character literals, identifiers, preprocessor lines,
 digraphs, trigraphs, line splices and NUL -- never on raw text, so text a
 Pine script lands inside a literal or a comment is inert.
 
-The allowed ``#include`` set is read from ``codegen/emit_top.py`` at import
-time; the allowed ``#define`` lines and fixed ``#error`` texts are read from
-``codegen/emit_top.py`` and ``codegen/run_stops.py``.  They therefore cannot
-silently drift from the emitter.
+Allowed ``#include`` lines come from ``codegen/emit_top.py`` and
+``codegen/map_keys.py``. Allowed ``#define`` lines come from the top-level
+emitter and ``codegen/run_stops.py``. Fixed ``#error`` texts come from the
+top-level emitter alone.
 
 Two generated constructs are allowed by exact shape (see ASSESSMENT.md
 section 1f): the ``timestamp(...)`` and time-field timezone lambdas in
@@ -34,6 +34,7 @@ from pathlib import Path
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _EMIT_TOP = _PACKAGE_DIR / "codegen" / "emit_top.py"
+_MAP_KEYS = _PACKAGE_DIR / "codegen" / "map_keys.py"
 _RUN_STOPS = _PACKAGE_DIR / "codegen" / "run_stops.py"
 
 #: Reasons are fixed per rule: no token, file name or script text is ever
@@ -118,7 +119,7 @@ def _load_policy() -> tuple[
     stops = _directive_lines(_RUN_STOPS)
 
     includes: set[str] = set()
-    for line, _lineno in emit:
+    for line, _lineno in emit + _directive_lines(_MAP_KEYS):
         match = _INCLUDE_DIRECTIVE_RE.match(line)
         if match:
             includes.add(match.group(1))
