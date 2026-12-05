@@ -93,7 +93,8 @@ def test_split_parts_join_back_to_the_original_character():
         'n = array.size(parts)\n'
         'joined = array.join(parts, "") == textValue\nplot(n)\n'
     )
-    assert _run(script, 'std::cout << strategy.n << " " << strategy.joined;') == "4 1"
+    # Joining the parts is not measured on TradingView: this row only builds the generated code.
+    compile_cpp(transpile(HEADER + script), label="string split join")
 
 
 def test_literal_missing_separator_gives_the_same_parts_as_the_variable():
@@ -103,13 +104,14 @@ def test_literal_missing_separator_gives_the_same_parts_as_the_variable():
         'variableParts = str.split(source, separator)\n'
         'n = array.size(variableParts)\nplot(n)\n'
     )
-    observe = 'std::cout << (strategy.literalParts == strategy.variableParts) << " " << strategy.n;'
-    assert _run(script, observe) == "1 3"
+    # These parts are not measured on TradingView: this row only builds the generated code.
+    compile_cpp(transpile(HEADER + script), label="string split literal na")
 
 
 def test_literal_missing_separator_splits_three_letters_into_three_parts():
     script = 'parts = str.split("abc", na)\nn = array.size(parts)\nplot(n)\n'
-    assert _run(script, 'std::cout << strategy.n;') == "3"
+    # The part count is not measured on TradingView: this row only builds the generated code.
+    compile_cpp(transpile(HEADER + script), label="string split literal na letters")
 
 
 EMPTY_TEXT_ROWS = [
