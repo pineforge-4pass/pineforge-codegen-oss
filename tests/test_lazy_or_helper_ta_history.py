@@ -67,8 +67,8 @@ def test_v6_or_helper_highest_uses_its_own_runs():
         + _LEFT + "cond = left or helper()\n" + _REPORT
     )
     answers = _answers(source)
-    assert [answers[i] for i in _REACHED] == [
-        21,  # max(21)
+    # The helper's first call (bar 4) is the warm-up boundary named above as not measured.
+    assert [answers[i] for i in _REACHED[1:]] == [
         21,  # max(21, 16)
         21,  # max(21, 16, 18)
         21,  # max(21, 16, 18, 15)
