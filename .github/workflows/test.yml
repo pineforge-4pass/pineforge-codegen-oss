@@ -463,6 +463,7 @@ jobs:
           cd "$work/candidate"
           python -m pytest -q -n auto -ra --junitxml="$out/junit.xml" \
             tests/test_host_member_names.py::test_committed_host_members_are_the_derived_set \
+            tests/test_host_member_names.py::test_generated_code_reads_no_unreserved_host_member \
             tests/test_e2e_daily_close_on_hourly.py \
             tests/test_sparse_parameter_history.py \
             tests/test_string_units.py::test_empty_string_observation \
