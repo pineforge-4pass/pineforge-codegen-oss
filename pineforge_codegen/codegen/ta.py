@@ -39,7 +39,7 @@ from ..collection_history import history_annotation
 from ..errors import CompileError, Phase
 from ..limits import iter_ast_nodes, syntax_children
 from ..pine_spelling import blank_string_literals
-from ..security_contexts import GLOBAL_ANNOTATION
+from ..security_contexts import GLOBAL_ANNOTATION, _request_name, _request_payload
 from ..session_reads import _dropped_arguments
 from ..symbols import PineType
 from .helpers import pine_index_int_cast
@@ -443,6 +443,42 @@ class TaSiteHelper:
 
     def _ta_call_nodes_under_lazy_rhs(self) -> set[int]:
         return self._ta_call_nodes_by_lazy_scope()[1]
+
+    def _v6_logical_rhs_call_nodes(self) -> tuple[set[int], set[int]]:
+        """Calls behind a logical right operand, and calls with a separate clock."""
+        calls: set[int] = set()
+        separate_clock: set[int] = set()
+        work: list[tuple[ASTNode, bool | None, bool]] = [
+            (self.ctx.ast, False, self.ctx.ast.version == 6),
+        ]
+        while work:
+            node, gated, v6 = work.pop()
+            if self._budget is not None:
+                self._budget.check(node.loc, Phase.CODEGEN)
+            if isinstance(node, (FuncDef, MethodDef)):
+                gated = False
+                v6 = (node.annotations or {}).get("pine_version") != 5
+            if (gated is not None and v6
+                    and isinstance(node, BinOp) and node.op in ("and", "or")):
+                work.append((node.left, gated, v6))
+                work.append((node.right, True, v6))
+                continue
+            if isinstance(node, FuncCall):
+                if gated is None:
+                    separate_clock.add(id(node))
+                elif gated:
+                    calls.add(id(node))
+            # A request or a call read at an offset can run outside the operand.
+            boundary = None
+            if _request_name(node) in ("security", "security_lower_tf"):
+                boundary = _request_payload(node)
+            elif isinstance(node, Subscript) and isinstance(node.object, FuncCall):
+                boundary = node.object
+            work.extend(
+                (child, None if child is boundary else gated, v6)
+                for child in syntax_children(node)
+            )
+        return calls - separate_clock, separate_clock
 
     # ------------------------------------------------------------------
     # TradingView's per-family clocks below a top-level lazy edge
@@ -1054,7 +1090,7 @@ class TaSiteHelper:
         self._lazy_edge_hoist_plan_cache = plan
         return plan
 
-    # Only the chart sites marked by the analyzer use these kernels.
+    # Conditional chart sites can use these kernels.
     _BLOCK_EXTREME_TYPES = {
         "ta::Highest": "_PFExecutedExtreme<true>",
         "ta::Lowest": "_PFExecutedExtreme<false>",
@@ -1062,7 +1098,10 @@ class TaSiteHelper:
     }
 
     def _is_block_extreme(self, site: "TACallSite") -> bool:
-        return site.uses_execution_window
+        return (
+            site.uses_execution_window
+            or site.member_name in getattr(self, "_lazy_helper_extreme_members", ())
+        )
 
     def _lazy_edge_hoisted_ta_call_nodes(self) -> set[int]:
         return self._lazy_edge_ta_hoist_plan()["call_nodes"]
