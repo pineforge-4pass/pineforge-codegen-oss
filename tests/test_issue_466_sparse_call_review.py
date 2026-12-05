@@ -352,7 +352,62 @@ _KIND_REQUESTS = {
 }
 
 
-def _same_outcome_as_base(source, tmp_path, base=_BASE, *, uses_number_formatter=False):
+def _with_runtime_call_history(cpp):
+    """Add the two written calls to the expected runtime evaluator and its state."""
+    rings = ("_sec0_call_hist_0", "_sec0_call_hist_1")
+    members = (*rings, "_sec0_call_open_0", "_sec0_call_open_1")
+    last = "_sec0_hist_open"
+
+    def replace(old, new):
+        nonlocal cpp
+        count = cpp.count(old)
+        assert count == 1, f"NOT COMPARED: expected one {old!r}, got {count}"
+        cpp = cpp.replace(old, new, 1)
+
+    def following(old, lines):
+        replace(old, "\n".join((old, *lines)))
+
+    following(f"    Series<double> {last};", [
+        f"    Series<double> {n};" if n in rings else f"    bool {n} = false;" for n in members])
+    for form, added in (
+        ("        decltype(GeneratedStrategy::{0}) {0};", members),
+        ("            pineforge::observe_owned_storage(out, {0});", members),
+        ("            {0},", members),
+        ("                {0}.clear();", rings),
+    ):
+        following(form.format(last), [form.format(n) for n in added])
+    copy = "{0}(owner_value->{0})"
+    replace(copy.format(last), ", ".join(copy.format(n) for n in (last, *members)))
+    following(f"        this->{last} = decltype(this->{last}){{}};", [
+        f"        this->{n} = decltype(this->{n}){{}};" if n in rings else f"        this->{n} = false;"
+        for n in members])
+
+    # The result, close and open occupy slots 0, 1 and 2 before the new members.
+    def shift_slot(match):
+        index = int(match[2])
+        return match[1] + str(index + len(members)) if index > 2 else match[0]
+
+    cpp = re.sub(r"((?:decltype\(GeneratedStrategy::\w+\) |_pf_script_state_checkpoint_->)_pf_value_)(\d+)",
+                 shift_slot, cpp)
+    following(f"        decltype(GeneratedStrategy::{last}) _pf_value_2;", [
+        f"        decltype(GeneratedStrategy::{n}) _pf_value_{i};" for i, n in enumerate(members, 3)])
+
+    following("    void _eval_security_0(_RuntimeSec0& _pf_state, const Bar& bar, bool is_complete) {", [
+        f"        double {r}_next = na<double>(); bool {r}_set = false;" for r in rings])
+    for i, (field, r) in enumerate(zip(("close", "open"), rings, strict=True)):
+        replace(f"_pf_state._sec0_hist_{field}[0]", "([&]() {\n"
+                f"        const double _pf_arg_{i} = bar.{field};\n"
+                f"        {r}_next = _pf_arg_{i}; {r}_set = true;\n"
+                f"return _pf_state.{r}[0]; }}())")
+    following("            _pf_state._sec0_hist_open.push(bar.open);\n        }", [
+        "        if (is_complete) {",
+        *(f"            _pf_state.{r}.push({r}_set ? {r}_next : (_pf_state.{r}[0]));" for r in rings),
+        "        }",
+    ])
+    return cpp
+
+
+def _same_outcome_as_base(source, tmp_path, base=_BASE, *, kind=None, uses_number_formatter=False):
     reference = reference_codegen(base)
     assert reference is not None, f"NOT COMPARED: base {base} unavailable; head has source"
     path = tmp_path / "script.pine"
@@ -362,6 +417,27 @@ def _same_outcome_as_base(source, tmp_path, base=_BASE, *, uses_number_formatter
     if uses_number_formatter:
         assert before["ok"], before.get("diagnostics")
         before["cpp"] = with_number_formatter(before["cpp"], reference)
+    # Expectation moved: a timeframe chosen per bar is a series timeframe, so its runtime template now marks its cursor (2026-12-03).
+    if kind == "runtime_context":
+        assert before["ok"] and after["ok"], (
+            f"NOT COMPARED: expected two successful translations; base={before['ok']} "
+            f"{before['diagnostics']}, head={after['ok']} {after['diagnostics']}"
+        )
+        mark = "cursor.series_selected_timeframe = true;"
+        counts = tuple(sum(line.strip() == mark for line in cpp.splitlines())
+                       for cpp in (before["cpp"], after["cpp"]))
+        assert counts == (0, 1), f"NOT COMPARED: expected (base, head) marks (0, 1), got {counts}"
+        empty = re.search(
+            r"^        _RuntimeSec0\([^\n]*\)\n            : [^\n]+ \{\}$",
+            before["cpp"], re.MULTILINE)
+        assert empty is not None, (
+            "NOT COMPARED: expected an empty _RuntimeSec0 constructor in base, found none"
+        )
+        marked = empty[0].removesuffix(" {}") + f" {{\n            {mark}\n        }}"
+        # Expectation moved: a function called inside a request whose timeframe is chosen per bar keeps its own history per call (2026-12-03).
+        expected = _with_runtime_call_history(before["cpp"].replace(empty[0], marked, 1))
+        assert after == {**before, "cpp": expected}
+        return before
     assert after == before, (
         f"head ok={after['ok']}, base ok={before['ok']}; "
         f"head diagnostics {after['diagnostics']}, base diagnostics {before['diagnostics']}"
@@ -390,7 +466,7 @@ def test_other_request_kinds_keep_the_base_outcome(kind, tmp_path):
         '//@version=6\nstrategy("Other request kinds")\n'
         "lag(float x) => x[1]\n"
         "sample() => close > open ? lag(close) : lag(open)\n"
-        + request, tmp_path, uses_number_formatter=isinstance(request, NumberFormatCase))
+        + request, tmp_path, kind=kind, uses_number_formatter=isinstance(request, NumberFormatCase))
 
 
 def test_a_caller_binding_is_not_a_bar_field_by_its_spelling():

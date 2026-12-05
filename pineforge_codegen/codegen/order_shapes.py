@@ -14,6 +14,7 @@ from ..ast_nodes import (
 from ..limits import iter_ast_nodes, syntax_children
 from ..signatures import STRATEGY_SIZING_CONSTANTS
 from .capabilities import READ_ONLY_STRATEGY_CALLS, _expression
+from .helpers import SECURITY_SERIES_MARK
 from .host_members import HOST_MEMBER_NAMES
 
 
@@ -108,24 +109,37 @@ def _declares_a_member_of_its_own(text: str, start: int, end: int) -> bool:
     return re.search(r"\boverride\b", text[index:tail_end]) is None
 
 
-def _is_host_read(text: str, match: re.Match[str]) -> bool:
+def _is_host_read(text: str, match: re.Match[str], qualified_only=()) -> bool:
     return (match.group() in HOST_MEMBER_NAMES
+            and (match.group() not in qualified_only
+                 or text.endswith("PineStrategyHost::", 0, match.start()))
             and not _is_member_of_other_object(text, match.start())
             and not _declares_a_member_of_its_own(text, match.start(), match.end()))
 
 
 def scan_host_reads(cpp: str) -> set[str]:
     """Cross-check host tokens, excluding C++ strings and comments."""
+    # A Pine field or method can have the optional engine call's name.
+    # In that case only a qualified call can refer to the engine.
+    qualified_only = ()
+    if SECURITY_SERIES_MARK in cpp:
+        opening = re.compile(r"\s*\(")
+        if any(m.group() == SECURITY_SERIES_MARK
+               and (not opening.match(cpp, m.end())
+                    or _declares_a_member_of_its_own(cpp, m.start(), m.end()))
+               for m in CPP_TOKENS.finditer(cpp)):
+            qualified_only = (SECURITY_SERIES_MARK,)
     return {match.group() for match in CPP_TOKENS.finditer(cpp)
-            if _is_host_read(cpp, match)}
+            if _is_host_read(cpp, match, qualified_only)}
 
 
 class HostReadLines(list):
     """Record scaffold references when each fragment enters the emission buffer."""
 
-    def __init__(self, reads: set[str]):
+    def __init__(self, reads: set[str], qualified_only=()):
         super().__init__()
         self.reads = reads
+        self.qualified_only = qualified_only
         self.in_comment = False
 
     def _record(self, fragment: str) -> None:
@@ -137,7 +151,7 @@ class HostReadLines(list):
             self.in_comment = False
         for match in CPP_TOKENS.finditer(fragment):
             token = match.group()
-            if _is_host_read(fragment, match):
+            if _is_host_read(fragment, match, self.qualified_only):
                 self.reads.add(token)
             if token.startswith("/*") and not token.endswith("*/"):
                 self.in_comment = True

@@ -698,6 +698,8 @@ class SecurityEmitter:
                         break
                 if runtime:
                     break
+            # Keep the authored choice on each copy, including the original site.
+            item["series_selected_timeframe"] = not item.get("is_lower_tf_array")
             if runtime:
                 # Inventory bounds limit this optimization, not the language.
                 # The authored argument is evaluated at its reached call; one
@@ -764,6 +766,13 @@ class SecurityEmitter:
                         continue
                     nested = self._runtime_security_call_for_request(node)
                     if nested is not None and nested is not item:
+                        if not nested.get("runtime_context"):
+                            # Promotion takes the request out of its static arm group.
+                            for site in nested.get("series_tf_sites", ()):
+                                self._security_calls[site]["series_selected_timeframe"] = False
+                        # A promoted request is never marked, even when its own
+                        # timeframe set is open.
+                        nested["series_selected_timeframe"] = False
                         nested["runtime_context"] = True
                         nested["series_tf_sites"] = [nested["sec_id"]]
                         nested.setdefault("series_tf_state_node", nested["tf_node"])
@@ -827,6 +836,7 @@ class SecurityEmitter:
         owned.update(self._security_ta_hist_series_names(sec_id))
         owned.update(self._security_expr_hist_series_names(sec_id))
         owned.update(self._security_sparse_clock_members(sec_id))
+        owned.update(self._security_owned_ta_clock_members(sec_id))
         owned.update(cell.member for cell in self._security_arg_histories.get(sec_id, {}).values())
         if sec_id in self._security_bar_index_secs:
             owned.add(self._security_bar_index_member(sec_id))
@@ -872,7 +882,15 @@ class SecurityEmitter:
             lines.append(
                 f"        _RuntimeSec{sec_id}(GeneratedStrategy* owner_value, const std::string& tf, "
                 "bool lookahead, bool gaps, bool lower, bool heikinashi)")
-            lines.append("            : " + ", ".join(initializers) + " {}")
+            initializer = "            : " + ", ".join(initializers)
+            if item.get("series_selected_timeframe"):
+                lines.extend((
+                    initializer + " {",
+                    "            cursor.series_selected_timeframe = true;",
+                    "        }",
+                ))
+            else:
+                lines.append(initializer + " {}")
             lines.extend((
                 "        void consume(pineforge::RuntimeContextService&, pineforge::RuntimeContextHandle,",
                 "                     const pineforge::RuntimeContextEvent& event) override {",
@@ -4356,10 +4374,9 @@ class SecurityEmitter:
     def _security_sparse_request(self, sec_id) -> bool:
         """Whether this request gives a conditional helper call its own clock.
 
-        Only ``request.security`` of the chart's symbol on standard bars, with
-        the timeframe its evaluator is registered on, does. ``request.
-        security_lower_tf``, another symbol's feed, Heikin-Ashi bars and a
-        runtime timeframe keep the requested-bar clock they had.
+        On standard bars of the chart symbol, a timeframe chosen per bar
+        gives its calls the same history as a fixed timeframe. A request
+        promoted into a runtime parent keeps its requested-bar clock.
         """
         calls = getattr(self, "_security_calls", ())
         if sec_id is None or not 0 <= sec_id < len(calls):
@@ -4367,7 +4384,8 @@ class SecurityEmitter:
         item = calls[sec_id]
         return not (
             item.get("is_lower_tf_array") or item.get("foreign")
-            or item.get("heikinashi") or item.get("runtime_context"))
+            or item.get("heikinashi")
+            or (item.get("runtime_context") and not item.get("series_selected_timeframe")))
 
     def _security_register_sparse_argument(self, read, bound, bindings) -> bool:
         """Give a sparse parameter its call's clock, beside the dense one."""

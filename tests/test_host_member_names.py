@@ -109,7 +109,8 @@ def test_committed_host_members_are_the_derived_set() -> None:
         == gen.render(derived)
     for name in ("session_isfirstbar_", "session_islastbar_", "session_isfirstbar_regular_",
                  "session_islastbar_regular_", "session_ismarket_", "syminfo_", "current_bar_",
-                 "bar_index_", "trades_", "closed_trade_profit", "open_trade_max_drawdown"):
+                 "bar_index_", "trades_", "closed_trade_profit", "open_trade_max_drawdown",
+                 "mark_security_series_selected"):
         assert name in derived.names, name
     # A private member cannot be read by the generated class, and a Pine name
     # the emitter only looks up or matches on (``strategy.position_avg_price``'s
