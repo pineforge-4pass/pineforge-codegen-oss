@@ -1,7 +1,8 @@
 """Conservative value sets for computed requested timeframes.
 
 Selections contribute every arm unless a literal-only boolean proves which
-arm is taken. Chart and setup-input conditions retain their full union.
+arm is taken. Chart and setup-input conditions retain their full union,
+except that equal conditions repeated within one expression take one side.
 Storage contributes its seed and every write until its inventory is closed.
 Unknown values and unsupported semantics invalidate the entire proof.
 """
@@ -25,6 +26,28 @@ from ..security_contexts import ScriptIndex, TIMEFRAME_SOURCES_ANNOTATION
 from ..symbols import PineType, TypeSpec
 from .constant_fold import _constant_arguments, fold_constant_expression
 from .timeframe_from_seconds import timeframe_from_seconds
+
+
+# The only calls a condition key may hold (see _condition_key). Each result is
+# a function of the call's argument values alone, so two equal calls in one
+# evaluation return one value. Every other call leaves its condition
+# independent, with both sides kept: math.sum keeps a window per call that
+# advances only on the bars reaching the call, math.random draws a new number,
+# math.round_to_mintick, str.tostring, str.format and str.format_time can read
+# the symbol's tick size or time zone, and str.split returns a new array.
+_ARGUMENT_ONLY_CALLS = frozenset({
+    ("math", "abs"), ("math", "acos"), ("math", "asin"), ("math", "atan"),
+    ("math", "atan2"), ("math", "avg"), ("math", "ceil"), ("math", "cos"),
+    ("math", "exp"), ("math", "floor"), ("math", "log"), ("math", "log10"),
+    ("math", "max"), ("math", "min"), ("math", "pow"), ("math", "round"),
+    ("math", "sign"), ("math", "sin"), ("math", "sqrt"), ("math", "tan"),
+    ("math", "todegrees"), ("math", "toradians"),
+    ("str", "contains"), ("str", "endswith"), ("str", "length"),
+    ("str", "lower"), ("str", "match"), ("str", "pos"), ("str", "repeat"),
+    ("str", "replace"), ("str", "replace_all"), ("str", "startswith"),
+    ("str", "substring"), ("str", "tonumber"), ("str", "trim"),
+    ("str", "upper"),
+})
 
 
 class OpenTimeframeSet(Exception):
@@ -56,6 +79,9 @@ class TimeframeValues:
         self.active = set()
         self.functions = set()
         self.numeric = None
+        # Ternary id -> the side its repeated condition takes (see _frame).
+        self.assumed = {}
+        self.groups = {}
 
     def mutable(self, node):
         return isinstance(node, Identifier) and self._binding(node) in self.unstable
@@ -123,15 +149,124 @@ class TimeframeValues:
         return tuple(result)
 
     def strings(self, node):
-        values = self._values(node, {})
+        values = self._frame(node, {})
         if any(type(value) is not str for value in values):
             raise OpenTimeframeSet
         return [StringLiteral(value=value, loc=node.loc) for value in values]
 
+    def _frame(self, root, env):
+        """Evaluate one expression once per side of its repeated conditions.
+
+        The expression runs at once and holds no statement or user call, so
+        no binding changes between two of its conditions: equal conditions
+        over the same bindings take one side. The union over every choice of
+        sides keeps each value a bar can reach.
+        """
+        groups = self._repeated_conditions(root)
+        if not groups:
+            return self._values(root, env)
+        if 2 ** len(groups) > MAX_SECURITY_TIMEFRAME_VALUES:
+            # Too many repeated conditions is an over-limit set.
+            raise OpenTimeframeSet
+        outer = self.assumed
+        values = []
+        try:
+            for sides in product((True, False), repeat=len(groups)):
+                self.assumed = {**outer, **{id(ternary): side
+                                            for group, side in zip(groups, sides)
+                                            for ternary in group}}
+                values.extend(self._values(root, env))
+        finally:
+            self.assumed = outer
+        return self._bounded(values)
+
+    def _repeated_conditions(self, root):
+        """Ternaries of one expression grouped by equal condition keys."""
+        cached = self.groups.get(id(root))
+        if cached is not None and cached[0] is root:
+            return cached[1]
+        groups = {}
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            notes = getattr(node, "annotations", None) or {}
+            if (TIMEFRAME_SOURCES_ANNOTATION in notes
+                    or notes.get("pine_version") == 5):
+                groups = {}
+                break
+            if isinstance(node, (StringLiteral, NumberLiteral, BoolLiteral, Identifier)):
+                continue
+            if isinstance(node, Ternary):
+                key = self._condition_key(node.condition)
+                if key is not None:
+                    groups.setdefault(key, []).append(node)
+                pending.extend((node.false_val, node.true_val))
+            elif isinstance(node, BinOp):
+                pending.extend((node.right, node.left))
+            elif isinstance(node, UnaryOp):
+                pending.append(node.operand)
+            elif isinstance(node, FuncCall) and self._builtin_call(node) is not None:
+                pending.extend(reversed([*node.args, *node.kwargs.values()]))
+            else:
+                # A block or a user call can assign between two conditions.
+                groups = {}
+                break
+        result = [group for group in groups.values() if len(group) > 1]
+        self.groups[id(root)] = (root, result)
+        return result
+
+    def _builtin_call(self, node):
+        """The (namespace, name) of a pure built-in call, else None."""
+        if (isinstance(node.callee, MemberAccess)
+                and isinstance(node.callee.object, Identifier)
+                and self._binding(node.callee.object) is not None):
+            return None
+        name, namespace = self.emitter._resolve_callee(node.callee)
+        if namespace is None and name in self.index.funcs:
+            return None
+        return (namespace, name) if _Taint._is_pure(namespace, name) else None
+
+    def _condition_key(self, node):
+        """Equal keys have one value within one evaluation; None otherwise.
+
+        Names compare by binding. Calls must be in _ARGUMENT_ONLY_CALLS; any
+        other call, history or member read stays independent. Conditions
+        without a name read are left to _constant_bool.
+        """
+        names = []
+
+        def key(expr):
+            if isinstance(expr, (StringLiteral, NumberLiteral, BoolLiteral)):
+                return (type(expr).__name__, type(expr.value), expr.value)
+            if isinstance(expr, Identifier):
+                names.append(expr)
+                return ("name", expr.name, self._binding(expr))
+            if isinstance(expr, UnaryOp):
+                operand = key(expr.operand)
+                return None if operand is None else ("unary", expr.op, operand)
+            if isinstance(expr, BinOp):
+                left, right = key(expr.left), key(expr.right)
+                return (None if left is None or right is None
+                        else ("binary", expr.op, left, right))
+            if isinstance(expr, Ternary):
+                parts = (key(expr.condition), key(expr.true_val), key(expr.false_val))
+                return None if None in parts else ("ternary", *parts)
+            if isinstance(expr, FuncCall) and not expr.kwargs:
+                called = self._builtin_call(expr)
+                if called not in _ARGUMENT_ONLY_CALLS:
+                    return None
+                args = tuple(key(arg) for arg in expr.args)
+                return None if None in args else ("call", *called, *args)
+            return None
+
+        result = key(node)
+        return result if names else None
+
     def _values(self, node, env):
         self._tick()
         key = (id(node), tuple((binding, tuple((type(value), value) for value in values))
-                               for binding, values in env.items()))
+                               for binding, values in env.items()),
+               tuple(self.assumed.items()))
         if key in self.cache:
             return self.cache[key]
         if key in self.active or len(self.active) >= MAX_NESTING_DEPTH:
@@ -204,11 +339,13 @@ class TimeframeValues:
             if binding in self.unstable:
                 return self._storage(binding, decl, env)
             # A caller's locals cannot capture names in a global initializer.
-            values = self._values(decl.value, {})
+            values = self._frame(decl.value, {})
             return self._typed(values, decl.type_hint)
         if isinstance(node, Ternary):
             self._condition(node.condition)
             chosen = self._constant_bool(node.condition)
+            if chosen is None:
+                chosen = self.assumed.get(id(node))
             if chosen is not None:
                 return self._values(node.true_val if chosen else node.false_val, env)
             return (*self._values(node.true_val, env),
