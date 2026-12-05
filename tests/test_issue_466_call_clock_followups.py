@@ -12,9 +12,9 @@ them as its target:
 * a call a helper reads in two arms was lowered once per arm, each lowering
   with its own state behind the call's single flag (N5).
 
-No value here is TradingView's. As in the #466 rows, the expectations are the
-issue's call-site rule on a synthetic feed: there is no stored fixture and no
-capture date.
+As in the #466 rows, the expectations are the issue's call-site rule on a
+synthetic feed: there is no stored fixture. The local-copy control is the one
+expectation measured on TradingView with owned scripts (2026-12-05).
 """
 
 from __future__ import annotations
@@ -139,6 +139,11 @@ def _rows(source, highs, label, *, historical_security_lookahead_projection=None
 _LATE_CALLS = (2, 5, 6, 10, 14, 15)
 
 
+def _last_call_value(values, calls, bar, depth):
+    """The last argument at or before the chosen context bar, or na."""
+    return next((values[j] for j in reversed(calls) if j <= bar - depth), math.nan)
+
+
 @pytest.mark.parametrize("depth", (1, 2), ids=("previous-bar", "two-bars-back"))
 def test_parameter_keeps_one_entry_per_requested_bar_from_its_first_call(depth):
     source = f"""//@version=6
@@ -158,7 +163,8 @@ plot(out)
             assert value == expected, (i, depth, value, expected)
 
 
-def test_control_local_two_calls_back_minus_parameter_two_requested_bars_back():
+def test_local_and_parameter_share_history_two_requested_bars_back():
+    """Its expectation is measured on TradingView with owned scripts (2026-12-05)."""
     source = """//@version=6
 strategy("Two histories in a conditional call")
 lag(float x) =>
@@ -167,16 +173,17 @@ lag(float x) =>
 out = request.security(syminfo.tickerid, "15", close > open ? lag(high) : -2, lookahead=barmerge.lookahead_on)
 plot(out)
 """
-    rows = _rows(source, lambda i: (20 + i,) * 3, "local minus parameter", taken=_LATE_CALLS)
-    # pineforge-4pass/pineforge-engine#1311 changed local history in conditional calls.
-    # The taken branch awaits a TradingView reading of y[2] - x[2] in this request.
+    highs = [20 + i for i in range(len(_TIMES))]
+    rows = _rows(source, lambda i: (highs[i],) * 3, "local minus parameter", taken=_LATE_CALLS)
     for i, _, close, _, value in rows:
         if close <= 10:
             assert value == -2, (i, value)
         else:
-            _report_cell(
-                f"NOT COMPARED: bar {i}, value seen {value}: "
-                "local history of a conditional call: not measured on TradingView")
+            prior = _last_call_value(highs, _LATE_CALLS, i, 2)
+            if math.isnan(prior):
+                assert math.isnan(value), (i, value)
+            else:
+                assert value == 0, (i, value, prior)
 
 
 # --- N1 ---------------------------------------------------------------------

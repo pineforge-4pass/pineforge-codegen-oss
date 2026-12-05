@@ -213,10 +213,8 @@ class ValueBindings(DiagnosticsHelper):
                     aliases[key] = actual
             if not aliases:
                 continue
-            # Share an existing parameter history. Promoting a scalar formal
-            # just because a local has history would also change which
-            # arguments a requested call can accept.
-            indexed = set()
+            # Share the formal's history. A local copy must not create a
+            # second series when its value is the unchanged parameter.
             copies = []
             for read, _ in iter_ast_nodes(func):
                 if not isinstance(read, Subscript) or not isinstance(read.object, Identifier):
@@ -224,11 +222,7 @@ class ValueBindings(DiagnosticsHelper):
                 key = self.declaration_bindings.get(id(read.object))
                 if key in aliases:
                     copies.append((read, aliases[key]))
-                elif key is not None and key[0] == id(func):
-                    indexed.add(key[1])
             for read, actual in copies:
-                if actual.name not in indexed:
-                    continue
                 receiver = read.object
                 # Keep the source location of the read. The binder must
                 # still see the formal, not a later declaration of its name.
