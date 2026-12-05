@@ -1851,6 +1851,15 @@ private:
         if sp.get("calc_on_order_fills") is True:
             ctor_body.append("        cfg.calc_on_order_fills = true;")
 
+        # The engine runs the script on each history tick of a bar and
+        # restores the generated checkpoint between those executions; varip
+        # state lives outside it (_varip_state_member_names).
+        if sp.get("calc_on_every_history_tick") is True:
+            ctor_body.append(
+                "        cfg.varip_storage = decltype(cfg.varip_storage)::OutsideStore;"
+            )
+            ctor_body.append("        cfg.calc_on_every_history_tick = true;")
+
         bfla = sp.get("backtest_fill_limits_assumption")
         if (
             (type(bfla) is int and bfla > 0)
