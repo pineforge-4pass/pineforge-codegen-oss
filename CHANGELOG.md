@@ -42,6 +42,10 @@ supported as exact pairs; on the 0.x line they are independent. See the
   names the next open day; with an older engine, and inside a
   `request.security` call on another symbol, it keeps its earlier value
   ([pineforge-engine#1385](https://github.com/pineforge-4pass/pineforge-engine/issues/1385)).
+- `ta.highest`, `ta.lowest` and `ta.highestbars` called inside a condition no
+  longer count a missing source as one of their last N samples, and the offset
+  form reports the newest of equal extremes
+  ([pineforge-engine#1404](https://github.com/pineforge-4pass/pineforge-engine/issues/1404)).
 
 ## 1.15.0 — 2026-12-02
 

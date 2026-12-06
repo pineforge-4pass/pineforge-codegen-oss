@@ -64,4 +64,5 @@ def test_offsets_use_the_newest_high_among_five_present_calls():
     assert layout == expected, f"NOT COMPARED: expected (fields, bar, calls) {expected}, got {layout}"
     # Bar 19 sees equal highs on 10 and 18. Bar 37 still sees the unique
     # high on 18 because the missing source on 28 took no slot.
+    # The rule these rows pin was measured on TradingView with owned scripts (2026-12-06).
     assert [row[2] for row in rows] == [-1, -19]

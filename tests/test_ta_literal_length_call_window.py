@@ -78,6 +78,7 @@ def test_missing_source_keeps_the_last_five_present_calls():
     assert layout == expected, f"NOT COMPARED: expected (fields, bar, calls) {expected}, got {layout}"
     # Low, low offset, high, high offset. Bar 28 has no sample. On bar 37
     # the lows on bars 27 and 37 tie; the offset belongs to the newer one.
+    # The rule these rows pin was measured on TradingView with owned scripts (2026-12-06).
     assert [row[2:] for row in rows] == [
         (0, -9, 3, -1),
         (0, -26, 3, -18),
