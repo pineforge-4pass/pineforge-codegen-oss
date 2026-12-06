@@ -37,6 +37,11 @@ supported as exact pairs; on the 0.x line they are independent. See the
   millisecond timestamp (it was cut to 32 bits) and is `na` before the first
   requested bar
   ([#572](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/572)).
+- `time_tradingday` reads the engine's symbol calendar when the engine offers
+  it, so a night session that opens the evening before an exchange holiday
+  names the next open day; with an older engine, and inside a
+  `request.security` call on another symbol, it keeps its earlier value
+  ([pineforge-engine#1385](https://github.com/pineforge-4pass/pineforge-engine/issues/1385)).
 
 ## 1.15.0 — 2026-12-02
 
