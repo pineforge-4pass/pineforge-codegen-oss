@@ -79,6 +79,57 @@ def test_an_offset_inside_a_security_payload_is_refused():
                   'if x > 0\n    strategy.entry("L", strategy.long)\n')
 
 
+# time_tradingday's lowering before the class-scope helper; the helper's
+# fallback branch keeps it, with its argument ``t`` for the bar's open.
+TRADINGDAY_FREE = "pine_time_tradingday(current_bar_.timestamp, syminfo_.session, syminfo_.timezone)"
+TRADINGDAY_DEF = "    std::int64_t _pf_time_tradingday_(std::int64_t t) const {"
+TRADINGDAY_READ = HEAD + 'x = time_tradingday\nif x > 0\n    strategy.entry("L", strategy.long)\n'
+
+
+def _tradingday_helper(cpp: str) -> list[str]:
+    """The lines of the one helper definition, its signature to its close."""
+    lines = cpp.splitlines()
+    assert lines.count(TRADINGDAY_DEF) == 1, "no single time_tradingday helper"
+    start = lines.index(TRADINGDAY_DEF)
+    return lines[start:start + 7]
+
+
+def test_time_tradingday_reads_one_guarded_class_helper():
+    cpp = transpile(TRADINGDAY_READ)
+    helper = _tradingday_helper(cpp)
+    assert helper[1] == "#ifdef PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1"
+    assert helper[2] == "        return pine_time_tradingday_calendar(t);"
+    assert helper[3] == "#else"
+    assert helper[5:] == ["#endif", "    }"]
+    assert "_pf_time_tradingday_(current_bar_.timestamp)" in cpp
+    assert TRADINGDAY_FREE not in cpp
+
+
+def test_time_tradingday_helper_fallback_is_the_free_call_on_its_argument():
+    helper = _tradingday_helper(transpile(TRADINGDAY_READ))
+    fallback = TRADINGDAY_FREE.replace("current_bar_.timestamp", "t")
+    assert helper[4] == f"        return {fallback};"
+
+
+def test_a_script_without_time_tradingday_has_no_helper():
+    cpp = transpile(HEAD + 'x = time\nif x > 0\n    strategy.entry("L", strategy.long)\n')
+    assert "_pf_time_tradingday_" not in cpp
+    assert "PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1" not in cpp
+
+
+@pytest.mark.parametrize("symbol, call", [
+    # The chart's symbol on another timeframe: the chart's calendar holds its bars.
+    ("syminfo.tickerid", "_pf_time_tradingday_(bar.timestamp)"),
+    # Another symbol's bar: the chart's calendar does not describe it.
+    ('"PF:A"', TRADINGDAY_FREE.replace("current_bar_.", "bar.")),
+], ids=["chart-symbol", "other-symbol"])
+def test_time_tradingday_inside_a_security_payload(symbol, call):
+    cpp = transpile(HEAD + f'x = request.security({symbol}, "60", time_tradingday)\n'
+                    'if x > 0\n    strategy.entry("L", strategy.long)\n')
+    assert call in cpp
+    assert ("_pf_time_tradingday_(bar.timestamp)" in cpp) == call.startswith("_pf_")
+
+
 @pytest.mark.parametrize("name", ["te_time_bb_chart", "te_time_bb_tf"])
 def test_the_offset_tapes_replay(name, tmp_path):
     engine = skip_unless_e2e_env()

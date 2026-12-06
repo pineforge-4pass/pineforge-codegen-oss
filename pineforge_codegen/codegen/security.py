@@ -105,7 +105,7 @@ from .tables import (
     ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS, MATRIX_VOID_METHODS,
     BAR_BUILTINS, DRAWING_TYPE_TO_CPP, MATH_FUNC_MAP, PINE_TYPE_TO_CPP, SECURITY_BAR_FIELDS,
     SECURITY_BAR_FIELD_EXPRS, SECURITY_BAR_FIELD_TYPES, SECURITY_PRICE_LOCAL_NAMES,
-    TA_TUPLE_FIELDS, TIMEZONE_LAMBDA_BODIES,
+    TA_TUPLE_FIELDS, TIME_TRADINGDAY_CPP, TIME_TRADINGDAY_FREE, TIMEZONE_LAMBDA_BODIES,
     _math_minmax_na_expr, _math_round_digits_expr, _merge_kwargs,
 )
 
@@ -2813,6 +2813,11 @@ class SecurityEmitter:
         security_mutable_names: set[str],
         helper_binding_stack: tuple[dict[str, ASTNode], ...] | None = None,
     ) -> str:
+        if TIME_TRADINGDAY_CPP in cpp and self._security_foreign(sec_id):
+            # Another symbol's bar: the run's calendar is the chart symbol's,
+            # so time_tradingday keeps the session string's reading there.
+            cpp = cpp.replace(TIME_TRADINGDAY_CPP,
+                              TIME_TRADINGDAY_FREE.format(t="current_bar_.timestamp"))
         # The names below are C++ tokens of the rendered text: a string
         # literal's contents (``"bull"`` beside a helper local ``bull``) stay.
         result = cpp.replace("current_bar_.", "bar.")
