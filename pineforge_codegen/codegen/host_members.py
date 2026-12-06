@@ -93,6 +93,7 @@ HOST_MEMBER_NAMES = frozenset({
     "main_period",
     "make_runtime_security_cursor",
     "margin_liquidation_price",
+    "mark_security_series_selected",
     "max_contracts_held_all",
     "max_contracts_held_long",
     "max_contracts_held_short",

@@ -556,6 +556,10 @@ CPP_RESERVED = set(
     HOST_MEMBER_NAMES | LIBC_RESERVED_NAMES
 )
 
+# Qualify this optional engine call if Pine declares its name. A script
+# that never calls the engine member then keeps its original C++ spelling.
+SECURITY_SERIES_MARK = "mark_security_series_selected"
+
 # Temporaries the emitter declares in the C++ it generates around a user's
 # expression: nz's ``[&]{ auto _nz_v = (x); ... }()``, a comparison's
 # ``_pna_l`` / ``_pna_r``, a history read's ``_hv``, a switch's
@@ -776,8 +780,11 @@ class NamingHelper:
         self._safe_name_map: dict[str, str] = {}
         self._safe_name_occupied = authored
         self._safe_name_bound = bound
+        self._qualified_engine_calls = bound & {SECURITY_SERIES_MARK}
         for name in sorted(bound):
-            if (name in CPP_RESERVED or name in BUILTIN_ACCESSOR_NAMES
+            if name in self._qualified_engine_calls:
+                self._safe_name_map[name] = name
+            elif (name in CPP_RESERVED or name in BUILTIN_ACCESSOR_NAMES
                     or is_emitter_temporary(name)):
                 self._allocate_safe_name(name)
         # A script-scope declaration the analyzer named apart from a built-in
