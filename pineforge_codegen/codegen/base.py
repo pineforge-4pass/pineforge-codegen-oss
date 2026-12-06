@@ -93,6 +93,7 @@ from .tables import (
     MATRIX_SORT_ALLOWED_GENERIC_ELEMS,
     MATH_FUNC_MAP,
     STR_FUNC_MAP,
+    TIME_TRADINGDAY_HELPER_CPP,
     _MATH_SIGN_CPP_FN,
     _merge_kwargs,
 )
@@ -6772,6 +6773,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # complete so no generated path can accidentally opt a reader into
         # streaming.
         self._settle_trade_history_policy(lines)
+
+        # 11c. time_tradingday's class-scope helper (codegen/tables.py), once
+        #      every body and evaluator is emitted, and only where a call of it
+        #      survives: other scripts keep the text they had.
+        if re.search(r"\b_pf_time_tradingday_\(", cpp_code_only("\n".join(lines))):
+            lines.extend(("", TIME_TRADINGDAY_HELPER_CPP))
 
         # 12. Close class
         lines.append("};")
