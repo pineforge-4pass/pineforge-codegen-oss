@@ -51,6 +51,7 @@ tests/test_e2e_strategy_defaults.py::test_the_pre_lane_build_missed_every_omitte
 tests/test_e2e_strategy_defaults.py::test_the_pre_lane_build_missed_every_omitted_default[tvd-qty-value1-v6-eth15]
 tests/test_e2e_strategy_defaults.py::test_the_tapes_are_the_recorded_exports
 tests/test_host_member_names.py::test_committed_host_members_are_the_derived_set
+tests/test_host_member_names.py::test_generated_code_reads_no_unreserved_host_member
 tests/test_sparse_parameter_history.py::test_history_counts_bars_across_skipped_calls[chart]
 tests/test_sparse_parameter_history.py::test_history_counts_bars_across_skipped_calls[requested-hour]
 tests/test_string_units.py::test_empty_string_observation[authored-empty-is-na]
