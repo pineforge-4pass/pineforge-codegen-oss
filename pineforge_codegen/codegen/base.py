@@ -1447,6 +1447,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "ignore_invalid_node": item.get("ignore_invalid_node"),
                 "series_tf_invalid": item.get("series_tf_invalid"),
                 "runtime_context": bool(item.get("runtime_context")),
+                "series_selected_timeframe": item.get("series_selected_timeframe", False),
                 "chart_publication": chart_publication,
             })
         self._security_arg_history_sec = None
@@ -5648,7 +5649,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self.block_locals_needing_names = self._block_locals_needing_names()
 
         from .order_shapes import HostReadLines
-        lines: list[str] = HostReadLines(self._order_shape_host_reads)
+        lines: list[str] = HostReadLines(self._order_shape_host_reads, self._qualified_engine_calls)
 
         # One source-selected fallback reaches every bare Series constructor.
         _mbb = self._series_decl_suffix()

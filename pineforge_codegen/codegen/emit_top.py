@@ -111,7 +111,7 @@ from .tables import (
 )
 from ..limits import iter_ast_nodes
 from .drawing import DRAWING_LIFETIME_CPP, POLYLINE_HANDLE_CPP
-from .helpers import cpp_code_only
+from .helpers import SECURITY_SERIES_MARK, cpp_code_only
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_MARKER, timeframe_from_seconds_cpp
 from .tv_number_format import TV_NUMBER_FORMAT_CPP
 from .tv_string_trim import TV_STRING_TRIM_CPP, TV_STRING_TRIM_MARKER, TV_STRING_TRIM_NAME
@@ -2089,6 +2089,11 @@ private:
                             f"        {RUNTIME_REGISTER_SECURITY_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, "
                             f"input_tf_, {la}, {go}{ha_arg});")
+                        if info.get("series_selected_timeframe"):
+                            mark = SECURITY_SERIES_MARK
+                            if mark in self._qualified_engine_calls:
+                                mark = f"pineforge::source::PineStrategyHost::{mark}"
+                            lines.append(f"        {mark}({sec_id});")
             lines.append("    }")
 
     def _emit_foreign_security_lookups(self, lines: list[str]) -> None:

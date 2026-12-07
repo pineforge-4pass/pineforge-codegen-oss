@@ -201,6 +201,69 @@ def test_each_literal_arm_registers_independently(name, timeframes):
     assert "void _eval_security_1(" in cpp
 
 
+@pytest.mark.parametrize("name,first,second", (
+    pytest.param("counter-selected", "1D", "240", id="counter"),
+    pytest.param("ternary-price", "240", "1D", id="ternary"),
+    pytest.param("loop-selected", "1D", "240", id="loop"),
+))
+def test_series_timeframe_registration_marks_each_arm(name, first, second):
+    cpp = transpile(source(name))
+    setup = member_body(cpp, "void configure_security_evaluators() override")
+    arms = registrations(setup)
+    expected = [f'{i}, "{tf}", input_tf_, false, false' for i, tf in enumerate((first, second))]
+    assert arms == expected, f"NOT COMPARED: expected registrations {expected}, got {arms}"
+    assert setup.splitlines() == [
+        "        security_eval_states_.clear();",
+        f'        register_security_eval(0, "{first}", input_tf_, false, false);',
+        "        mark_security_series_selected(0);",
+        f'        register_security_eval(1, "{second}", input_tf_, false, false);',
+        "        mark_security_series_selected(1);",
+    ]
+
+
+def test_fixed_timeframe_keeps_its_cpp_bytes_and_has_no_series_mark():
+    from tests._e2e import reference_codegen, transpile_json
+
+    base = reference_codegen("1936fd649445612e4f6993b6309aade38c1c17c1")
+    assert base is not None, "NOT COMPARED: expected codegen 1936fd64, got no checkout"
+    path = FIXTURES / "fixed-selection-name.pine"
+    before, after = transpile_json(path, base), transpile_json(path)
+    assert before["ok"] and after["ok"], (
+        f"NOT COMPARED: base {before['diagnostics']}, current {after['diagnostics']}")
+    cpp = after["cpp"]
+    assert registrations(cpp) == ['0, "240", input_tf_, false, false']
+    setup = member_body(cpp, "void configure_security_evaluators() override")
+    assert "mark_security_series_selected(" not in setup
+    assert cpp.encode() == before["cpp"].encode()
+
+
+def test_lower_timeframe_arrays_have_no_series_mark_or_cursor_flag():
+    pine = (HEADER
+            + 'chosen_tf = close > open ? "1" : "5"\n'
+            'parts_v = request.security_lower_tf(syminfo.tickerid, chosen_tf, close)\n'
+            'open_tf = str.tostring(1 + bar_index)\n'
+            'more_v = request.security_lower_tf(syminfo.tickerid, open_tf, close)\n'
+            'plot(array.size(parts_v) + array.size(more_v))\n')
+    cpp = transpile(pine)
+    calls = cpp.count("register_security_lower_tf_eval(")
+    templates = cpp.count(" : pineforge::RuntimeContextEvaluator {")
+    assert (calls, templates) == (2, 1), (
+        f"NOT COMPARED: expected 2 array registrations and 1 template, got {calls} and {templates}")
+    assert "mark_security_series_selected(" not in cpp
+    assert "cursor.series_selected_timeframe" not in cpp
+
+
+def test_static_and_runtime_series_requests_compile_with_the_engine_members():
+    from tests._compile import compile_cpp
+
+    pine = (HEADER + 'chosen_tf = close > open ? "1D" : "240"\n'
+            'mark_security_series_selected = request.security(syminfo.tickerid, chosen_tf, bar_index)\n'
+            'open_tf = str.tostring(1 + bar_index)\n'
+            'other_bar = request.security(syminfo.tickerid, open_tf, bar_index)\n'
+            'plot(mark_security_series_selected + other_bar)\n')
+    compile_cpp(transpile(pine), label="series-timeframe-engine-members")
+
+
 @pytest.mark.parametrize("name,condition", (
     ("if-price", "auto _pna_l = (current_bar_.close); auto _pna_r = (current_bar_.open);"),
     ("ternary-price", "auto _pna_l = (current_bar_.close); auto _pna_r = (current_bar_.open);"),
@@ -825,6 +888,12 @@ def test_value_set_optimization_limit_falls_back_to_one_runtime_template():
     assert cpp.count(" : pineforge::RuntimeContextEvaluator {") == 1
     assert not registrations(cpp)
     assert "_runtime_request_0(chosen_tf" in chart_body(cpp)
+    template = member_body(cpp, "struct _RuntimeSec0 : pineforge::RuntimeContextEvaluator")
+    constructor = re.search(
+        r"(?m)^ +_RuntimeSec0\([^\n]*\)\n +: [^\n]*cursor\(owner_value->"
+        r"make_runtime_security_cursor\([^\n]* \{([^{}]*)\}", template)
+    assert constructor, "NOT COMPARED: expected a cursor initializer in _RuntimeSec0, got none"
+    assert "cursor.series_selected_timeframe = true;" in constructor[1]
 
 
 @pytest.mark.parametrize("persistent", ("var", "varip"))
@@ -1876,16 +1945,30 @@ def test_pure_but_unevaluated_string_call_uses_authored_runtime_value():
     assert not registrations(cpp)
 
 
-def test_nested_runtime_templates_retain_the_enclosing_context():
+@pytest.mark.parametrize("inner_tf", (
+    pytest.param('"15"', id="fixed"),
+    pytest.param('close > open ? "15" : "30"', id="two-choices"),
+    pytest.param('str.tostring(15 + bar_index)', id="open-set"),
+))
+def test_nested_runtime_templates_retain_the_enclosing_context(inner_tf):
     pine = (HEADER
-            + "inner_value() => request.security(syminfo.tickerid, \"15\", ta.cum(close))\n"
+            + f"inner_value() => request.security(syminfo.tickerid, {inner_tf}, ta.cum(close))\n"
             + "chosen_tf = str.tostring(60 + bar_index)\n"
             + "requested = request.security(syminfo.tickerid, chosen_tf, inner_value())\n"
             + "plot(requested)\n")
     cpp = transpile(pine)
     assert cpp.count(" : pineforge::RuntimeContextEvaluator {") == 2
     assert cpp.count("arguments, service.active_context()") == 2
-    assert not registrations(cpp)
+    if inner_tf == '"15"':
+        assert not registrations(cpp)
+    parents = re.findall(r"_runtime_request_(\d+)\(", chart_body(cpp))
+    assert len(parents) == 1, f"NOT COMPARED: expected one runtime parent, got {parents}"
+    children = set(re.findall(r"struct _RuntimeSec(\d+) :", cpp)) - set(parents)
+    assert len(children) == 1, f"NOT COMPARED: expected one promoted request, got {children}"
+    (child,) = children
+    template = member_body(cpp, f"struct _RuntimeSec{child} : pineforge::RuntimeContextEvaluator")
+    assert "series_selected_timeframe" not in template
+    assert "mark_security_series_selected(" not in cpp
 
 
 @pytest.mark.parametrize("name", (
