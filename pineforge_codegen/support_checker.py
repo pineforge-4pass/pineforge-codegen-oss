@@ -1360,49 +1360,6 @@ class SupportChecker:
                 hint="Use one of: close, open, high, low, hl2, hlc3, ohlc4.",
             )
 
-    def _resolve_strategy_setting_value(self, decl: StrategyDecl, expr: ASTNode) -> tuple[object, bool]:
-        if isinstance(expr, BoolLiteral):
-            return expr.value, True
-        from .codegen.constant_fold import NON_CONSTANT, fold_constant_expression
-        from .codegen.strategy_declaration import _NAMED_CONSTANTS
-        known_values: dict[str, object] = {}
-        for statement in self._ast.body:
-            if statement is decl:
-                break
-            if isinstance(statement, VarDecl):
-                if statement.value is None:
-                    value, proven = NON_CONSTANT, False
-                else:
-                    value, proven = fold_constant_expression(
-                        statement.value, known_values, _NAMED_CONSTANTS,
-                    )
-                if (not proven or statement.is_var or statement.is_varip
-                        or statement.name in self._scalar_rebinds
-                        or (statement.annotations or {}).get("qualifier") in ("series", "simple")):
-                    value = NON_CONSTANT
-                elif statement.type_hint == "float" and type(value) is int:
-                    value = float(value)
-                known_values[statement.name] = value
-            elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
-                known_values[statement.name] = NON_CONSTANT
-        return fold_constant_expression(expr, known_values, _NAMED_CONSTANTS)
-
-    def _check_strategy_declaration_settings(self, node: StrategyDecl) -> None:
-        arg = node.kwargs.get("calc_on_every_history_tick")
-        if arg is None:
-            idx = sigs.STRATEGY_PARAMETERS.index("calc_on_every_history_tick")
-            if idx < len(node.args):
-                arg = node.args[idx]
-        if arg is None:
-            return
-        value, proven = self._resolve_strategy_setting_value(node, arg)
-        if proven and value is True:
-            warn_node = arg if getattr(arg, "loc", None) is not None else node
-            self._warn(
-                warn_node,
-                "strategy(...) setting 'calc_on_every_history_tick = true' is not emulated by PineForge; the backtest runs once per bar",
-            )
-
     def _visit_StrategyDecl(self, node: StrategyDecl) -> None:
         kind = (node.annotations or {}).get("decl_kind", "strategy")
         if kind != "strategy":
@@ -1411,8 +1368,6 @@ class SupportChecker:
                 f"{kind}() declarations are not supported; PineForge runs strategies only.",
                 hint="Replace the declaration with strategy(...) and add explicit entry/exit calls.",
             )
-        else:
-            self._check_strategy_declaration_settings(node)
         # strategy(...) kwargs legitimately carry constant-namespace members
         # (e.g. scale=scale.right, format=format.price).
         self._visit_children_const_ok(node)
