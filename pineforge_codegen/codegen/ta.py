@@ -787,9 +787,10 @@ class TaSiteHelper:
         only ``ta.sma`` under an ``and`` RHS and ``ta.ema``. The analyzer
         never marks a site inside an ``if``/loop/function scope static, and a
         ``request.security*`` payload is not classified: its own evaluator
-        lowers it. A conditional extreme in a top-level ``if`` body
-        (``_is_block_extreme``) keeps its execution window and never precalcs
-        either."""
+        lowers it. A conditional extreme the analyzer marked
+        (``_is_block_extreme``: a ``ta.lowest`` / ``ta.highest`` an ``if`` /
+        ``else`` block runs, ``_mark_execution_window_sites``) keeps its
+        execution window and never precalcs either."""
         if not getattr(site, "is_static", False) or self._is_block_extreme(site):
             return False
         if self._ta_dynamic_plan(site) is not None:
@@ -1090,7 +1091,10 @@ class TaSiteHelper:
         self._lazy_edge_hoist_plan_cache = plan
         return plan
 
-    # Conditional chart sites can use these kernels.
+    # Conditional chart sites can use these kernels: the sites the analyzer
+    # marks (``analyzer/call_handlers.py::_mark_execution_window_sites``) and
+    # the extremes of helpers that only a logical right operand reaches
+    # (``_lazy_helper_extreme_members``).
     _BLOCK_EXTREME_TYPES = {
         "ta::Highest": "_PFExecutedExtreme<true>",
         "ta::Lowest": "_PFExecutedExtreme<false>",
@@ -1788,8 +1792,10 @@ class TaSiteHelper:
     #   first execution; a length goes through ``simple_ta_length`` (0, a
     #   negative length or na stops the run, as TradingView does).
     # * series, for ta.highest / ta.lowest / ta.highestbars / ta.lowestbars:
-    #   re-windowed on every call. The #458 probe sites use `_PFExecutedExtreme`;
-    #   other sites use ``pineforge::source::Series*``.
+    #   re-windowed on every call. The sites the analyzer marks for the
+    #   execution window (``_mark_execution_window_sites``: the #458 sites,
+    #   and a ta.lowest / ta.highest an ``if`` / ``else`` block runs)
+    #   use `_PFExecutedExtreme`; other sites use ``pineforge::source::Series*``.
     # * series, for ta.percentile_nearest_rank: each call appends to its own
     #   buffer and passes source, length and percentage to
     #   ``pineforge::source::SeriesPercentileNearestRank``.
