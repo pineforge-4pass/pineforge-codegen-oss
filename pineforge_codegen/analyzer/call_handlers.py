@@ -575,11 +575,19 @@ class CallHandlers:
           the statement or the value form (``x = if ...``); an ``else if`` is
           an ``if`` inside the else block. A call counts wherever its
           statement evaluates it each time the block runs: a store, a
-          declaration, a compound store, an operand, an argument, a nested
-          ``if`` condition or a history read.
+          declaration, a compound store, an operand, an argument or a history
+          read.
         * An arm is the second or the third operand of ``?:``, at any depth,
           in a statement of a block. The condition is no arm: it runs
           whenever the ``?:`` does.
+
+        HELD: the condition of an ``if`` marks no call, at any depth, the
+        condition of an ``else if`` and of an ``if`` nested in a block
+        included. Measured on TradingView with owned scripts (2026-12-07), a
+        call in an ``else if`` condition follows the chart window, and a call
+        in the condition of a nested ``if`` follows the chart window on some
+        rows and its own executions on others, so such a call keeps the
+        fixed-length class.
 
         HELD: an arm of ``?:`` in a statement outside every block marks no
         call. Pine skips a call there on the bars that choose the other arm
@@ -595,7 +603,7 @@ class CallHandlers:
         (``codegen/ta.py::_lazy_edge_ta_hoist_plan``). While the case is
         held, neither the third value nor that boundary decides a mark.
 
-        Left out, each for a rule of its own that no TradingView capture
+        Left out, each for a rule of its own that no TradingView reading
         relates to the call's executions: the right operand of ``and`` /
         ``or``, in an arm too (a lazy operand has its own clock,
         ``codegen/ta.py::_lazy_edge_ta_hoist_plan``), a ``var`` / ``varip``
@@ -615,7 +623,12 @@ class CallHandlers:
             if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
                 continue
             if isinstance(node, IfStmt):
-                pending.append((node.condition, in_block, in_arm))
+                # HELD: the condition, in a block too. TradingView's output
+                # follows the chart window for an ``else if`` condition and
+                # is mixed for a nested ``if`` condition, so the condition is
+                # walked as a statement outside every block and its calls
+                # keep the fixed-length class.
+                pending.append((node.condition, False, False))
                 pending.extend((child, True, in_arm) for child in node.body or ())
                 pending.extend((child, True, in_arm) for child in node.else_body or ())
                 continue
@@ -662,8 +675,9 @@ class CallHandlers:
     def _mark_execution_window_sites(self) -> None:
         """Mark the chart sites whose window counts their own executions.
 
-        TradingView takes a conditionally executed ``ta.lowest`` /
-        ``ta.highest`` over the call's own last ``length`` executions: a bar
+        The class is the execution window of a conditional extreme:
+        TradingView takes a ``ta.lowest`` / ``ta.highest`` that runs on some
+        bars only over the call's own last ``length`` executions, and a bar
         on which the call does not run is not a slot of the window. Two
         measurements name the sites.
 
@@ -674,12 +688,14 @@ class CallHandlers:
         * The same rule for ``ta.lowest`` and ``ta.highest`` in every other
           place where an ``if`` / ``else`` block decides when the call runs,
           an arm of ``?:`` in the block included
-          (``_conditional_call_ids``): TradingView's current output follows
-          the executions for a call that is an operand of a store in a
-          nested ``if``, and for a call in an arm of ``?:`` in the then-body
-          of an ``if``. An arm of ``?:`` outside every block is held: no
-          reading covers it. ``ta.highestbars`` is not measured there and
-          keeps the direct form only.
+          (``_conditional_call_ids``), measured on TradingView with owned
+          scripts (2026-12-07): an ``else`` body, an ``else if`` body, a
+          nested ``if`` body and an operand there, the value form of ``if``,
+          an argument, a declaration, a tuple declaration, a compound store,
+          and an arm of ``?:`` in a block. The condition of an ``if`` is
+          held, and so is an arm of ``?:`` outside every block: no reading
+          covers it. ``ta.highestbars`` keeps the direct form only, the one
+          form #458 read for it.
 
         Both keep the explicit-source overload, the one every measurement
         used. Every other site keeps the engine's fixed-length class, a ring

@@ -37,12 +37,9 @@ def _with_lowest(body):
     pytest.param("if gate\n    result := low\nelse\n    result := CALL", id="else"),
     pytest.param("if gate\n    result := low\nelse if close > open\n    result := CALL",
                  id="else-if-body"),
-    pytest.param("if gate\n    result := low\nelse if close > CALL\n    result := close",
-                 id="else-if-condition"),
     pytest.param("if gate\n    if close > open\n        result := CALL", id="nested-if-body"),
-    pytest.param("if gate\n    if close > CALL\n        result := close", id="nested-if-condition"),
-    # The shape TradingView's current output was read from: an operand of a
-    # store, in an `if` nested in the block.
+    # An operand of a store, in an `if` nested in the block. Measured in twin
+    # form: the same statement over a seeded source.
     pytest.param("if gate\n    if close > open\n        result := math.min(result, CALL + 0.25)",
                  id="nested-if-operand"),
     pytest.param("result := if gate\n    CALL\nelse\n    close", id="value-if"),
@@ -52,14 +49,33 @@ def _with_lowest(body):
     pytest.param("if gate\n    localValue = CALL\n    result := localValue", id="local-declaration"),
     pytest.param("if gate\n    [mid, hi, lo] = ta.bb(CALL, 3, 2)\n    result := mid",
                  id="tuple-declaration"),
+    # Measured in twin form: the same statement over a seeded source.
     pytest.param("if gate\n    result += CALL", id="compound-assignment"),
 ])
 def test_if_block_position_keeps_execution_window(body):
-    # Wherever an `if` / `else` block alone decides when the call runs, the
-    # site counts its own executions, as the direct store does
+    # The class is the execution window of a conditional extreme: wherever an
+    # `if` / `else` block alone decides when the call runs, the site counts
+    # its own executions, as the direct store does, measured on TradingView
+    # with owned scripts (2026-12-07) for every row here
     # (analyzer/call_handlers.py::_mark_execution_window_sites).
     _assert_member(body.replace("CALL", "ta.lowest(low, 5)"), "lowest",
                    "_PFExecutedExtreme<false>")
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param("if gate\n    result := low\nelse if close > CALL\n    result := close",
+                 id="else-if-condition"),
+    pytest.param("if gate\n    if close > CALL\n        result := close", id="nested-if-condition"),
+])
+def test_if_condition_keeps_chart_window(body):
+    # The condition of an `if` in a block, measured on TradingView with owned
+    # scripts (2026-12-07): the `else if` condition follows the chart window,
+    # and the nested `if` condition follows the chart window on some rows and
+    # its own executions on others. Both keep main's behaviour, the engine's
+    # checked fixed-length type
+    # (analyzer/call_handlers.py::_conditional_call_ids).
+    _assert_member(body.replace("CALL", "ta.lowest(low, 5)"), "lowest",
+                   "pineforge::source::PineFixedLowest")
 
 
 @pytest.mark.parametrize("body", [
@@ -76,8 +92,9 @@ def test_if_block_position_keeps_execution_window(body):
 def test_ternary_arm_keeps_execution_window(body):
     # In an `if` block only the chosen arm of `?:` runs, so a call in an arm
     # is skipped on the bars that choose the other arm, as it is on the bars
-    # where the block does not run. The site counts its own executions
-    # (analyzer/call_handlers.py::_conditional_call_ids).
+    # where the block does not run. The site counts its own executions,
+    # measured on TradingView with owned scripts (2026-12-07) for every row
+    # here (analyzer/call_handlers.py::_conditional_call_ids).
     _assert_member(_with_lowest(body), "lowest", "_PFExecutedExtreme<false>")
 
 
@@ -122,7 +139,7 @@ def test_every_bar_site_keeps_chart_window(body):
 ])
 def test_unprobed_position_keeps_chart_window(body):
     # Held positions: each can skip the call on a bar, and no TradingView
-    # capture relates its window to its own executions. A lazy operand has a
+    # reading relates its window to its own executions. A lazy operand has a
     # clock of its own, in an arm of `?:` or around one too; an arm of `?:`
     # outside every `if` has no reading of its own. Such a site is declared
     # as every other site of the call is: for a constant or input length,
@@ -148,7 +165,7 @@ def test_unprobed_position_keeps_chart_window(body):
 ])
 def test_unmeasured_context_has_no_execution_window(body):
     # A `switch` arm, a loop body and a function body can each skip the call
-    # on a bar too, but no TradingView capture shows the window of a call
+    # on a bar too, but no TradingView reading shows the window of a call
     # there, and an arm of `?:` inside one stays with it. No site of the
     # script is marked: the execution-window class is not written.
     cpp = transpile(_PREAMBLE + _with_lowest(body) + "\nplot(result)\n")

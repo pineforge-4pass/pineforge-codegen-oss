@@ -1793,8 +1793,8 @@ class TaSiteHelper:
     #   negative length or na stops the run, as TradingView does).
     # * series, for ta.highest / ta.lowest / ta.highestbars / ta.lowestbars:
     #   re-windowed on every call. The sites the analyzer marks for the
-    #   execution window (``_mark_execution_window_sites``: the #458 probe
-    #   sites, and a ta.lowest / ta.highest an ``if`` / ``else`` block runs)
+    #   execution window (``_mark_execution_window_sites``: the #458 sites,
+    #   and a ta.lowest / ta.highest an ``if`` / ``else`` block runs)
     #   use `_PFExecutedExtreme`; other sites use ``pineforge::source::Series*``.
     # * series, for ta.percentile_nearest_rank: each call appends to its own
     #   buffer and passes source, length and percentage to

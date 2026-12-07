@@ -28,11 +28,13 @@ under the ring. Outside the block's bars the source holds a value beyond
 every other, which a window that advanced on every bar would answer.
 
 Every execution places an entry whose id spells the bar and the value the
-script derived from the call, as the #458 probe does. The ``direct-store``
-rows are the control: the form #458 already lowers to the execution window,
-on the same bars, with the same expected ids. No row is a value recorded on
-TradingView: the expected ids are the last five executions of the invented
-source.
+script derived from the call, as #458's script does. The class is the
+execution window of a conditional extreme, measured on TradingView with owned
+scripts (2026-12-07): the ``nested-operand`` rows in twin form, the same
+statement over a seeded source, and the ``if-ternary-arm`` rows verbatim. The
+``direct-store`` rows are the control: the form #458 already lowers to the
+execution window, on the same bars, with the same expected ids. The expected
+ids are the last five executions of the invented source.
 """
 
 from datetime import datetime, timezone
@@ -166,7 +168,7 @@ def test_window_counts_the_call_executions_across_a_gap(tmp_path, shape, family)
         f"NOT COMPARED: the gap is not a multiple of length + 1; gap={gap}, length={LENGTH}"
     )
 
-    pine = tmp_path / "probe.pine"
+    pine = tmp_path / "script.pine"
     pine.write_text(_script(family, shape), encoding="ascii")
     result = transpile_json(pine)
     assert result["ok"], result.get("diagnostics")
