@@ -21,6 +21,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen
+from tests._slice_identity import assert_slice_cpp
 
 
 HEADER = '''//@version=6
@@ -419,6 +420,27 @@ def test_unmeasured_lifetimes_keep_base_emission(source):
     assert cpp == _reference_cpp(source)
 
 
+def test_history_tick_recalculation_keeps_the_plain_binding():
+    # calc_on_every_history_tick re-runs the script inside a bar, as
+    # calc_on_order_fills does ("intrabar-recalculation" above). Its
+    # constructor differs from the byte oracle's, so only the binding is read.
+    assert "_PFRetainedArray" in transpile(NO_LATER_PUSH)
+    cpp = transpile(NO_LATER_PUSH.replace(
+        "pyramiding = 0,", "pyramiding = 0, calc_on_every_history_tick = true,"))
+    assert "_PFRetainedArray" not in cpp
+
+
+_PARAMETER_ARRAY_SLICE = HEADER + '''type Book
+    array<int> stamps
+method portion(array<int> values) =>
+    values.slice(0, 0)
+var source = array.new<int>()
+var b = Book.new(source)
+sliced = source.portion()
+observed = b.stamps.size() + sliced.size()
+'''
+
+
 @pytest.mark.parametrize("source", [
     pytest.param(HEADER + '''type Book
     array<int> stamps
@@ -438,17 +460,12 @@ var b = Book.new(source)
 copied = source.duplicate()
 observed = b.stamps.size() + copied.size()
 ''', id="parameter-array-copy"),
-    pytest.param(HEADER + '''type Book
-    array<int> stamps
-method portion(array<int> values) =>
-    values.slice(0, 0)
-var source = array.new<int>()
-var b = Book.new(source)
-sliced = source.portion()
-observed = b.stamps.size() + sliced.size()
-''', id="parameter-array-slice"),
+    pytest.param(_PARAMETER_ARRAY_SLICE, id="parameter-array-slice"),
 ])
 def test_unresolved_callable_types_keep_base_emission(source):
     cpp = transpile(source)
     assert "_PFRetainedArray" not in cpp
+    if source == _PARAMETER_ARRAY_SLICE:
+        assert_slice_cpp(_reference_cpp(source), cpp, book=True)
+        return
     assert cpp == _reference_cpp(source)

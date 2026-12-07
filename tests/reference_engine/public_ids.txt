@@ -5,6 +5,8 @@ tests/test_e2e_bar_magnifier_flag.py::test_the_library_says_what_the_script_decl
 tests/test_e2e_bar_magnifier_flag.py::test_the_library_says_what_the_script_declares[w9mag-fx-eth-15-off]
 tests/test_e2e_bar_magnifier_flag.py::test_the_pre_lane_build_ran_the_declaring_script_unmagnified
 tests/test_e2e_bar_magnifier_flag.py::test_the_tapes_are_the_recorded_exports
+tests/test_e2e_daily_close_on_hourly.py::test_daily_close_on_hourly_chart[current-day-close]
+tests/test_e2e_daily_close_on_hourly.py::test_daily_close_on_hourly_chart[previous-day-close]
 tests/test_e2e_function_global_history.py::test_chart_builtins_keep_the_pre_lane_lowering
 tests/test_e2e_function_global_history.py::test_every_trade_is_tradingviews[w8e-r4-fn-global-history]
 tests/test_e2e_function_global_history.py::test_every_trade_is_tradingviews[w8e-r5-fn-builtin-history]
@@ -48,3 +50,12 @@ tests/test_e2e_strategy_defaults.py::test_the_pre_lane_build_missed_every_omitte
 tests/test_e2e_strategy_defaults.py::test_the_pre_lane_build_missed_every_omitted_default[tvd-qty-typefixed-v6-eth15]
 tests/test_e2e_strategy_defaults.py::test_the_pre_lane_build_missed_every_omitted_default[tvd-qty-value1-v6-eth15]
 tests/test_e2e_strategy_defaults.py::test_the_tapes_are_the_recorded_exports
+tests/test_host_member_names.py::test_committed_host_members_are_the_derived_set
+tests/test_host_member_names.py::test_generated_code_reads_no_unreserved_host_member
+tests/test_sparse_parameter_history.py::test_history_counts_bars_across_skipped_calls[chart]
+tests/test_sparse_parameter_history.py::test_history_counts_bars_across_skipped_calls[requested-hour]
+tests/test_string_units.py::test_empty_string_observation[authored-empty-is-na]
+tests/test_string_units.py::test_empty_string_observation[empty-equals-empty]
+tests/test_string_units.py::test_empty_string_observation[empty-substring-is-na]
+tests/test_string_units.py::test_empty_string_observation[string-set-to-na]
+tests/test_string_units.py::test_length_counts_utf16_units[control-empty]

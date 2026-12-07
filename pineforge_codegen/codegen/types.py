@@ -37,6 +37,7 @@ import contextlib
 import re
 
 from . import graph_journal
+from .map_keys import KEY_ARGUMENT, codec, encoded_key_type
 
 from ..ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, ColorLiteral, ExprStmt,
@@ -46,7 +47,7 @@ from ..ast_nodes import (
     Subscript, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
 )
 from ..analyzer.value_bindings import ValueBindings
-from ..collection_history import history_annotation
+from ..collection_history import has_history_concat, history_annotation
 from ..cpp_names import cpp_identifier_fragment
 from ..errors import CodegenInvariantError, Phase
 from ..external_requests import UNPINNED_ANNOTATION
@@ -69,6 +70,7 @@ from .helpers import (
     requested_string_global,
 )
 from .. import signatures as sigs
+from ..array_binding import ARRAY_TYPED_RESULTS, array_result_spec
 from .tables import (
     ALERT_FREQ_VALUES,
     ARRAY_ARGS_READ_REPEATEDLY,
@@ -117,12 +119,6 @@ _BOOL_RESULT_BINOPS = frozenset({
     "==", "!=", "<", ">", "<=", ">=", "and", "or", "&&", "||",
 })
 
-
-# Element types of methods that build a new array. Sort indices are integers,
-# independent of the source array's element type.
-ARRAY_RESULT_METHODS = {
-    "abs": "float", "standardize": "float", "sort_indices": "int",
-}
 
 class TypeInferer:
     """Type-spec / C++-type inference helpers shared across visitor mixins.
@@ -204,7 +200,8 @@ class TypeInferer:
         if spec.kind == "array":
             return f"std::vector<{self._type_spec_to_cpp(spec.element)}>"
         if spec.kind == "map":
-            return f"PineMap<{self._type_spec_to_cpp(spec.key)}, {self._type_spec_to_cpp(spec.value)}>"
+            key = "std::string" if encoded_key_type(spec) else self._type_spec_to_cpp(spec.key)
+            return f"PineMap<{key}, {self._type_spec_to_cpp(spec.value)}>"
         if spec.kind == "matrix":
             elem = self._type_spec_to_cpp(spec.element)
             if spec.element.kind == "primitive" and spec.element.name == "float":
@@ -3255,18 +3252,12 @@ class TypeInferer:
                         or TypeSpec.primitive("float")
                     )
                 return TypeSpec.array(TypeSpec.primitive("float"))
-            # Functional-form array element/copy accessors: the receiver is
-            # the first argument (``array.copy(arr)``), mirroring the
-            # method-form handling below (``arr.copy()``).
-            if (namespace == "array"
-                    and func_name in ("copy", "slice", "get", "first", "last",
-                                      "pop", "shift", "remove")):
-                receiver_node = node.args[0] if node.args else node.kwargs.get("id")
-                arg_spec = self._type_spec_from_expr(receiver_node)
-                if arg_spec is not None and arg_spec.kind == "array":
-                    if func_name in ("copy", "slice"):
-                        return arg_spec
-                    return arg_spec.element
+            if namespace == "array" and func_name in ARRAY_TYPED_RESULTS:
+                receiver_key = "id1" if func_name == "concat" else "id"
+                receiver_node = node.args[0] if node.args else node.kwargs.get(receiver_key)
+                result = array_result_spec(func_name, self._type_spec_from_expr(receiver_node))
+                if result is not None:
+                    return result
             if namespace == "matrix" and (func_name in MATRIX_RETURNING_METHODS or (
                     func_name == "sum" and matrix_sum_has_rhs(node, namespace=True))):
                 receiver_node = (node.args[0] if node.args else
@@ -3284,12 +3275,6 @@ class TypeInferer:
                     if func_name == "eigenvalues":
                         return TypeSpec.array(TypeSpec.primitive("float"))
                     return TypeSpec.array(receiver_spec.element)
-            # These methods build a new array with a fixed element type.
-            if namespace == "array" and func_name in ARRAY_RESULT_METHODS:
-                receiver_node = node.args[0] if node.args else node.kwargs.get("id")
-                receiver_spec = self._type_spec_from_expr(receiver_node)
-                if receiver_spec is not None and receiver_spec.kind == "array":
-                    return TypeSpec.array(TypeSpec.primitive(ARRAY_RESULT_METHODS[func_name]))
             if namespace == "map" and func_name == "new":
                 key = self._type_spec_from_hint_name(targs[0]) if len(targs) > 0 else TypeSpec.primitive("string")
                 val = self._type_spec_from_hint_name(targs[1]) if len(targs) > 1 else TypeSpec.primitive("float")
@@ -3322,15 +3307,8 @@ class TypeInferer:
             if isinstance(node.callee, MemberAccess):
                 recv_spec = self._type_spec_from_expr(node.callee.object)
                 member_name = node.callee.member
-                if recv_spec is not None and recv_spec.kind == "array":
-                    if member_name in (
-                        "get", "first", "last", "pop", "shift", "remove",
-                    ):
-                        return recv_spec.element
-                    if member_name in ("copy", "slice"):
-                        return recv_spec
-                    if member_name in ARRAY_RESULT_METHODS:
-                        return TypeSpec.array(TypeSpec.primitive(ARRAY_RESULT_METHODS[member_name]))
+                if (result := array_result_spec(member_name, recv_spec)) is not None:
+                    return result
                 if recv_spec is not None and recv_spec.kind == "map":
                     if member_name in ("put", "get", "remove"):
                         return recv_spec.value
@@ -3558,15 +3536,31 @@ class TypeInferer:
             f"return {lowered}; }}()"
         )
 
+    def _rejoin_string_units(self, value: str) -> str:
+        if getattr(self, "_may_split_utf16", False):
+            self._uses_tv_string_units = True
+            return f"::_pf_u16_rejoin({value})"
+        return value
+
     def _array_method_expr(
         self, array_expr: str, method: str, args: list[str],
         spec: TypeSpec | None = None, node: ASTNode | None = None,
     ) -> str:
         """Lower ``arr.method(...)`` to its C++ form, validating numeric requirements."""
-        if self._array_history_value_names() or self._nullable_local_arrays:
-            array_expr = f"_pf_array_id({array_expr})"
+        checked_concat = method == "concat" and has_history_concat(node)
+        if self._array_history_value_names() or self._nullable_local_arrays or checked_concat:
+            array_expr = (f"({array_expr})._pf_concat_target(this->bar_index_)" if checked_concat
+                          else f"_pf_array_id({array_expr})")
             if method in ("covariance", "concat") and args:
                 args = [f"_pf_array_id({args[0]})", *args[1:]]
+        if method == "concat":
+            if len(args) != 1:
+                self._codegen_error(node, f"array.{method}: wrong number of arguments")
+            if getattr(self, "_slice_concat_cpp", None) is not None:
+                return (
+                    f"::{self._slice_concat_cpp}(({array_expr}), "
+                    f"[&]() -> decltype(auto) {{ return ({args[0]}); }})"
+                )
         spec = spec or TypeSpec.array(TypeSpec.primitive("float"))
         arr_cpp_type = self._type_spec_to_cpp(spec)
         elem_cpp = self._type_spec_to_cpp(spec.element) if spec.element is not None else "double"
@@ -3601,9 +3595,11 @@ class TypeInferer:
             )
         elif method == "join" and elem_cpp == "std::string":
             join_args = list(args) or ['std::string(",")']
+            result = (self._rejoin_string_units("std::move(__pf_r)")
+                      if getattr(self, "_may_split_utf16", False) else "__pf_r")
             lower_receiver = lambda recv: evaluate_args_once(
                 join_args, ARRAY_ARGS_READ_REPEATEDLY["join"],
-                lambda a: f"[&](){{ std::string __pf_r; for(size_t __pf_i=0;__pf_i<{recv}.size();__pf_i++){{ if(__pf_i>0)__pf_r+={a[0]}; __pf_r+={recv}[__pf_i]; }} return __pf_r; }}()",
+                lambda a: f"[&](){{ std::string __pf_r; for(size_t __pf_i=0;__pf_i<{recv}.size();__pf_i++){{ if(__pf_i>0)__pf_r+={a[0]}; __pf_r+={recv}[__pf_i]; }} return {result}; }}()",
                 "_pf_array_a",
             )
         else:
@@ -3729,6 +3725,11 @@ class TypeInferer:
         once; the typed-parameter lane may still wrap arguments to impose
         Pine's source evaluation order.
         """
+        key_type = encoded_key_type(spec)
+        if key_type and method == "keys":
+            return f"{codec(self, key_type)}::keys({map_expr}.keys())"
+        if key_type and method in KEY_ARGUMENT:
+            args = [f"{codec(self, key_type)}::encode({args[0]})", *args[1:]]
         if method == "put":
             return f"{map_expr}.put({args[0]}, {args[1]})"
         if method == "get":

@@ -201,6 +201,9 @@ ALERT_FREQ_VALUES = {
 }
 
 
+# time_tradingday's call of its class-scope helper (TIME_TRADINGDAY_HELPER_CPP).
+TIME_TRADINGDAY_CPP = "_pf_time_tradingday_(current_bar_.timestamp)"
+
 BAR_BUILTINS = {
     "bar_index": "pine_bar_index()",
     "time": "current_bar_.timestamp",
@@ -208,9 +211,16 @@ BAR_BUILTINS = {
     "timenow": "current_bar_.timestamp",
     "last_bar_index": "pine_last_bar_index()",
     "last_bar_time": "last_bar_time_",
-    # time_tradingday: Unix-ms of the session-open of the trading day that
-    # contains the current bar. Backed by pine_time_tradingday() in the engine.
-    "time_tradingday": "pine_time_tradingday(current_bar_.timestamp, syminfo_.session, syminfo_.timezone)",
+    # time_tradingday: the trading day that holds the current bar, through the
+    # class-scope helper TIME_TRADINGDAY_HELPER_CPP (below). On an engine with
+    # PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1 it returns the host's
+    # pine_time_tradingday_calendar(t): with the run's symbol calendar, 00:00
+    # UTC of the calendar session day's date, so a night session that opens
+    # the evening before exchange holidays names the next open day; without a
+    # calendar, the free function's value. Without the macro it returns
+    # pine_time_tradingday(t, session, timezone), which reads the session
+    # string only. The text keeps ``current_bar_`` for this table's readers.
+    "time_tradingday": TIME_TRADINGDAY_CPP,
     "hl2": "((current_bar_.high + current_bar_.low) / 2.0)",
     "hlc3": "((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0)",
     "hlcc4": "((current_bar_.high + current_bar_.low + current_bar_.close + current_bar_.close) / 4.0)",
@@ -232,6 +242,23 @@ BAR_BUILTINS = {
                      "month", "year", "weekofyear")
     },
 }
+
+# time_tradingday's lowering before its helper, ``{t}`` the bar's open: the
+# helper's fallback branch, and a request.security payload on another
+# symbol's bars, which the chart symbol's calendar does not describe.
+TIME_TRADINGDAY_FREE = "pine_time_tradingday({t}, syminfo_.session, syminfo_.timezone)"
+# The class member BAR_BUILTINS["time_tradingday"] calls; the emitter adds it
+# only when a call of it survives (codegen/base.py), so a script that does not
+# read time_tradingday keeps its text.
+TIME_TRADINGDAY_HELPER_CPP = "\n".join((
+    "    std::int64_t _pf_time_tradingday_(std::int64_t t) const {",
+    "#ifdef PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1",
+    "        return pine_time_tradingday_calendar(t);",
+    "#else",
+    "        return " + TIME_TRADINGDAY_FREE.format(t="t") + ";",
+    "#endif",
+    "    }",
+))
 
 BAR_SERIES_PUSH = {
     "close": "current_bar_.close", "open": "current_bar_.open", "high": "current_bar_.high",
@@ -1078,7 +1105,10 @@ ARRAY_METHODS = {
     "reverse":   lambda a, args: f"std::reverse({a}.begin(),{a}.end())",
     "copy":      lambda a, args: f"std::vector<double>({a})",
     "slice":     lambda a, args: checked_array_slice(a, args, result_type="std::vector<double>"),
-    "concat":    lambda a, args: f"{a}.insert({a}.end(),{args[0]}.begin(),{args[0]}.end())",
+    # The two names may refer to one vector. Copy its source range before insertion.
+    "concat":    lambda a, args: (
+        f"([&]() {{ const std::vector __pf_c({args[0]}.begin(), {args[0]}.end()); "
+        f"{a}.insert({a}.end(), __pf_c.begin(), __pf_c.end()); }}(), {a})"),
     "sum":       lambda a, args: f"({a}.empty()?na<double>():std::accumulate({a}.begin(),{a}.end(),0.0))",
     "avg":       lambda a, args: f"({a}.empty()?na<double>():std::accumulate({a}.begin(),{a}.end(),0.0)/{a}.size())",
     "min":       lambda a, args: f"({a}.empty()?na<double>():*std::min_element({a}.begin(),{a}.end()))",
@@ -1164,7 +1194,7 @@ def journal_array_method(a: str, method: str, args: list[str], journal: str,
     if method == "reverse":
         return f"{journal}.reverse({a}, {a}.begin(), {a}.end())"
     if method == "concat":
-        return f"{journal}.concat({a}, {a}.end(), {args[0]}.begin(), {args[0]}.end())"
+        return f"({journal}.concat({a}, {a}.end(), {args[0]}.begin(), {args[0]}.end()), {a})"
     raise AssertionError(f"unclassified array mutation: {method}")
 
 # The ARRAY_METHODS arguments (receiver excluded) a template reads more than
@@ -1184,6 +1214,7 @@ ARRAY_ARGS_READ_REPEATEDLY = {
 # (``id``) separate lets method syntax merge ``a.get(index = i)`` while the
 # namespace-functional path merges ``array.get(id = a, index = i)``.
 CHECKED_ARRAY_METHOD_KWARGS: dict[str, list[str]] = {
+    "concat": ["id2"],
     "get": ["index"],
     "set": ["index", "value"],
     "remove": ["index"],
@@ -1523,7 +1554,7 @@ MATH_FUNC_MAP = {
 }
 
 
-def _str_split_expr(args: list[str]) -> str:
+def _str_split_expr(args: list[str], result_type: str | None = None) -> str:
     """``str.split(source, separator)``.
 
     A non-empty separator is split by the engine as it always was. An empty
@@ -1535,8 +1566,9 @@ def _str_split_expr(args: list[str]) -> str:
     which the length of such a part is one unit. The empty text has one part,
     the empty text: TradingView's split of it gives an array of size 1 (the size
     was read; what the part holds is the engine's own answer, kept)."""
+    signature = "[&](){" if result_type is None else f"[&]() -> {result_type} {{"
     return (
-        "[&](){ "
+        f"{signature} "
         f"const std::string __pf_s = ({args[0]}); "
         f"const std::string __pf_t = ({args[1]}); "
         "if (!__pf_t.empty()) return pine_str_split(__pf_s, __pf_t); "

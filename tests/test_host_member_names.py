@@ -28,7 +28,10 @@ import json
 import os
 import re
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from functools import cache
+from itertools import repeat
+from multiprocessing import get_context
 from pathlib import Path
 
 import pytest
@@ -97,9 +100,12 @@ def test_committed_host_members_are_the_derived_set() -> None:
     """``codegen/host_members.py`` is exactly what the generator derives from
     this checkout's emitter and the engine's host header; after either
     changes, regenerate it with ``scripts/gen_host_members.py``."""
+    from pineforge_codegen import transpile
+    from pineforge_codegen.codegen.helpers import CPP_RESERVED
+    from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
+
     gen, cxx, includes = _clang_env()
     derived = gen.derive(REPO_ROOT, cxx, includes)
-    from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
     missing = sorted(derived.names - HOST_MEMBER_NAMES)
     stale = sorted(HOST_MEMBER_NAMES - derived.names)
     assert not missing and not stale, (
@@ -109,7 +115,8 @@ def test_committed_host_members_are_the_derived_set() -> None:
         == gen.render(derived)
     for name in ("session_isfirstbar_", "session_islastbar_", "session_isfirstbar_regular_",
                  "session_islastbar_regular_", "session_ismarket_", "syminfo_", "current_bar_",
-                 "bar_index_", "trades_", "closed_trade_profit", "open_trade_max_drawdown"):
+                 "bar_index_", "trades_", "closed_trade_profit", "open_trade_max_drawdown",
+                 "mark_security_series_selected"):
         assert name in derived.names, name
     # A private member cannot be read by the generated class, and a Pine name
     # the emitter only looks up or matches on (``strategy.position_avg_price``'s
@@ -125,6 +132,25 @@ def test_committed_host_members_are_the_derived_set() -> None:
     assert {"pine_session_ispremarket", "pine_session_ispostmarket"} <= derived.names
     print(f"{len(derived.names)} of the host's {len(derived.host)} accessible members "
           f"reserved ({derived.host_class})")
+
+    # Daily chart publication adds a second direct base to the generated class.
+    # Its override names are reserved by the emitter alongside HOST_MEMBER_NAMES.
+    daily = transpile('//@version=6\nstrategy("Daily request")\n'
+                      'daily = request.security(syminfo.tickerid, "D", close, '
+                      'lookahead = barmerge.lookahead_on)\nplot(daily)\n')
+    declaration = re.search(r"\bclass\s+GeneratedStrategy\s*:\s*([^{]+)\{", daily)
+    assert declaration, "daily request emitted no strategy bases"
+    bases = re.findall(r"\bpublic\s+([\w:]+)", declaration[1])
+    headers = tuple(line for line in daily.splitlines() if line.startswith("#include"))
+    identifiers = gen.unqualified_identifiers(daily)
+    reads = {}
+    for base in bases:
+        members = (derived.host if base == derived.host_class
+                   else gen.host_members(base, headers, cxx, includes))
+        reads[base] = identifiers & members
+        assert reads[base] <= CPP_RESERVED, (base, sorted(reads[base] - CPP_RESERVED))
+    assert "register_security_chart_eval" in reads[derived.host_class]
+    assert "publish_security_chart" in reads["pineforge::source::PineSecurityChartPublisher"]
 
 
 def test_identifier_scan_skips_comments_and_literals_only() -> None:
@@ -167,6 +193,10 @@ def _battery_members(sources: list[Path], gen, host: set[str]) -> tuple[dict[str
     return named, transpiled
 
 
+def _scan_battery_chunk(sources: list[Path], names: set[str]) -> tuple[dict[str, str], int]:
+    return _battery_members(sources, _generator(), names)
+
+
 def test_generated_code_reads_no_unreserved_host_member() -> None:
     """Every host member a transpiled battery names unqualified (the public
     test fixtures, the gate corpus and the engine's public corpus) is in the
@@ -175,7 +205,22 @@ def test_generated_code_reads_no_unreserved_host_member() -> None:
     gen, cxx, includes = _clang_env()
     from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
     host = gen.derive(REPO_ROOT, cxx, includes).host
-    named, transpiled = _battery_members(_battery(), gen, host)
+    sources = _battery()
+    chunks = [sources[i:i + 16] for i in range(0, len(sources), 16)]
+    named: dict[str, str] = {}
+    transpiled = 0
+    available = (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity")
+                 else os.cpu_count() or 1)
+    workers = min(4, available, max(1, len(chunks)))
+    if workers == 1:
+        named, transpiled = _battery_members(sources, gen, host)
+    else:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
+            for found, count in pool.map(_scan_battery_chunk, chunks, repeat(host)):
+                transpiled += count
+                for name, where in found.items():
+                    named.setdefault(name, where)
+    print(f"Scanned {len(sources)} Pine inputs.")
     assert transpiled > 100
     unreserved = {name: where for name, where in named.items() if name not in HOST_MEMBER_NAMES}
     assert not unreserved, f"host members read but not reserved: {unreserved}"

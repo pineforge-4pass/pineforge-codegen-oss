@@ -121,5 +121,7 @@ def test_tuple_selections_run_like_their_elements(runs):
 def test_na_of_a_string_reads_the_empty_string(runs):
     print("string na:", assert_same_runs(ok(runs, "string_na"),
                                          ok(runs, "string_na_reference")))
-    warnings = [d.message for d in transpile_full(STRING_NA)["diagnostics"]]
-    assert any("na() of a string reads the empty string as na" in m for m in warnings)
+    # na("") is true, the same as na of a string set to na (measured on
+    # TradingView with owned scripts (2026-12-05)): no difference to warn about.
+    codes = [d.code for d in transpile_full(STRING_NA)["diagnostics"]]
+    assert "PF-W5006" not in codes

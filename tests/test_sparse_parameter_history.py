@@ -1,0 +1,91 @@
+"""A parameter and its local copy read the last call at or before bar i - N."""
+
+import pytest
+
+from pineforge_codegen import transpile
+from tests._compile import run_emitted_tu
+
+
+HELPER = """//@version=6
+strategy("Sparse parameter history")
+history(float x) =>
+    y = x
+    [x[1], x[2], y[1], y[2]]
+"""
+
+# Both contexts evaluate the same declaration, with no intervening helper.
+# The default distinguishes a skipped call from the missing first history.
+BODY = """take = bar_index >= 2 and (bar_index % 5 == 0 or bar_index % 5 == 1 or bar_index % 5 == 3)
+[first, secondLag, copyFirst, copySecond] = switch
+    take => history(bar_index)
+    => [-2.0, -2.0, -2.0, -2.0]
+"""
+
+DRIVER = r"""
+#include <iostream>
+struct Observer : GeneratedStrategy {
+    void row(const Bar& bar, double a, double b, double c, double d) {
+        std::cout << bar.timestamp;
+        for (double v : {a, b, c, d}) {
+            if (is_na(v)) std::cout << " na";
+            else std::cout << ' ' << v;
+        }
+        std::cout << '\n';
+    }
+    OBSERVE
+};
+int main() {
+    std::vector<Bar> bars(64);
+    for (int i = 0; i < 64; ++i)
+        bars[i] = Bar{100, 101, 99, 100, 1, 1704067200000LL + 900000LL * i};
+    Observer strategy;
+    strategy.run(bars.data(), bars.size(), "15", "15");
+    if (!strategy.last_error().empty()) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("context", [
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param("chart", id="chart"),
+    # measured on TradingView with owned scripts (2026-12-05)
+    pytest.param("requested", id="requested-hour"),
+])
+def test_history_counts_bars_across_skipped_calls(context):
+    if context == "chart":
+        source = HELPER + BODY + "plot(first)\n"
+        observe = """void on_source_bar(const Bar& bar) override {
+            GeneratedStrategy::on_source_bar(bar);
+            row(bar, first, secondLag, copyFirst, copySecond);
+        }"""
+        minutes, count = 15, 64
+    else:
+        source = (HELPER + BODY
+                  + '[p, q, r, s] = request.security(syminfo.tickerid, "60", '
+                    '[first, secondLag, copyFirst, copySecond], '
+                    'lookahead = barmerge.lookahead_off)\nplot(p)\n')
+        observe = """void evaluate_security(int id, const Bar& bar, bool complete) override {
+            GeneratedStrategy::evaluate_security(id, bar, complete);
+            if (id == 0 && complete)
+                row(bar, _req_sec_0_0, _req_sec_0_1, _req_sec_0_2, _req_sec_0_3);
+        }"""
+        minutes, count = 60, 16
+
+    output = run_emitted_tu(transpile(source), DRIVER.replace("OBSERVE", observe),
+                            opt="-O0", label=f"{context} parameter and local history")
+    rows = [line.split() for line in output.splitlines()]
+    assert [int(ts) for ts, *_ in rows] == [
+        1_704_067_200_000 + i * minutes * 60_000 for i in range(count)]
+    calls = [i for i in range(count) if i >= 2 and i % 5 in (0, 1, 3)]
+    for i, (_, *values) in enumerate(rows):
+        if i not in calls:
+            assert values == ["-2"] * 4, (context, i, values)
+            continue
+        # At bar 8 the call on bar 6 was two bars back; the second previous
+        # call was on bar 5. At bar 3 both lags have no prior argument.
+        lags = [str(max((j for j in calls if j <= i - offset), default="na"))
+                for offset in (1, 2)]
+        assert values == lags + lags, (context, i, values, lags)

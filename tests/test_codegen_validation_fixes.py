@@ -1536,6 +1536,81 @@ def test_strategy_exit_profit_loss_passes_relative_ticks_to_engine():
     assert ", 100.0, \"\", na<double>(), \"\", 40, 20);" in cpp
 
 
+def test_strategy_exit_passes_all_leg_comments():
+    cpp = _cpp(
+        "if bar_index == 0\n"
+        '    strategy.entry("L", strategy.long)\n'
+        '    strategy.exit("X", "L", limit=110, stop=90, '
+        'comment_trailing="trail", comment_profit="target", comment_loss="stop")\n'
+        "plot(close)"
+    )
+    assert (
+        'strategy_exit_with_leg_comments(std::string("X"), std::string("L"), 110, 90, '
+        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), "", na<double>(), na<double>(), '
+        'std::string("target"), std::string("stop"), std::string("trail"));'
+    ) in cpp
+
+
+def test_strategy_exit_passes_only_loss_comment():
+    cpp = _cpp(
+        "if bar_index == 0\n"
+        '    strategy.entry("S", strategy.short)\n'
+        '    strategy.exit("Y", "S", limit=82, stop=127, comment_loss="short loss")\n'
+        "plot(close)"
+    )
+    assert (
+        'strategy_exit_with_leg_comments(std::string("Y"), std::string("S"), 82, 127, '
+        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), "", na<double>(), na<double>(), '
+        'std::nullopt, std::string("short loss"), std::nullopt);'
+    ) in cpp
+
+
+def test_strategy_exit_without_leg_comments_keeps_existing_call():
+    cpp = _cpp(
+        "if bar_index == 0\n"
+        '    strategy.entry("L2", strategy.long)\n'
+        '    strategy.exit("Z", "L2", limit=115, stop=93)\n'
+        "plot(close)"
+    )
+    assert (
+        'strategy_exit(std::string("Z"), std::string("L2"), 115, 93, '
+        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), "", na<double>(), na<double>());'
+    ) in cpp
+
+
+def test_strategy_exit_treats_na_leg_comment_as_omitted():
+    cpp = _cpp(
+        "if bar_index == 0\n"
+        '    strategy.entry("SN", strategy.short)\n'
+        '    strategy.exit("N", "SN", limit=76, stop=132, '
+        'comment_profit="target", comment_loss=na)\n'
+        "plot(close)"
+    )
+    assert (
+        'strategy_exit_with_leg_comments(std::string("N"), std::string("SN"), 76, 132, '
+        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), "", na<double>(), na<double>(), '
+        'std::string("target"), std::nullopt, std::nullopt);'
+    ) in cpp
+
+
+def test_strategy_exit_with_only_na_leg_comment_keeps_existing_call():
+    cpp = _cpp(
+        "if bar_index == 0\n"
+        '    strategy.entry("LN", strategy.long)\n'
+        '    strategy.exit("N2", "LN", limit=126, stop=96, comment_trailing=na)\n'
+        "plot(close)"
+    )
+    assert (
+        'strategy_exit(std::string("N2"), std::string("LN"), 126, 96, '
+        'na<double>(), na<double>(), na<double>(), 100.0, "", '
+        'na<double>(), "", na<double>(), na<double>());'
+    ) in cpp
+
+
 def test_string_concat_preserves_top_level_local_string_types():
     cpp = _cpp(
         "if barstate.islast\n"

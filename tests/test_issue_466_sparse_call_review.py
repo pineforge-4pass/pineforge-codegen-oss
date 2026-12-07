@@ -1,8 +1,8 @@
-"""#466 review: what a conditional helper call's own clock must keep working.
+"""#466: argument history and local state at a conditional helper call.
 
-The first #466 change gave ``x[k]`` of a bar-field argument the clock of its
-written call when that call is conditional. Its review named four defects;
-each test here has one of them as its target:
+For ``x[k]`` of a bar-field argument, a written call's history keeps one
+entry per requested bar. When the call does not run on a bar, that entry
+retains the last argument. The checks below cover four cases:
 
 * a ``ta.*`` site the evaluator computes where it opens still reads the
   requested-bar history of that argument, which must stay declared (F1);
@@ -187,7 +187,8 @@ def test_helper_state_counts_completed_calls(name):
     completed_takes = [index[int(t)] for t, flag, close, *_ in rows
                        if flag == "1" and float(close) > 10]
     assert completed_takes == list(_TAKEN), (
-        f"NOT COMPARED: completed calls {completed_takes}, expected {_TAKEN}"
+        f"NOT COMPARED: requested bars that ran the helper at completion: "
+        f"{completed_takes}, expected {_TAKEN}"
     )
     # As on TradingView (pineforge-engine#1142): on historical bars a lookahead_on request reads the
     # requested bucket's final value (regular chart and Deep Backtesting), so
@@ -245,12 +246,14 @@ def test_helper_state_counts_completed_calls_with_provisional_evaluations(name):
     completed_takes = [index[int(t)] for t, flag, close, *_ in rows
                        if flag == "1" and float(close) > 10]
     assert completed_takes == list(_TAKEN), (
-        f"NOT COMPARED: completed calls {completed_takes}, expected {_TAKEN}"
+        f"NOT COMPARED: requested bars that ran the helper at completion: "
+        f"{completed_takes}, expected {_TAKEN}"
     )
     provisional_takes = [index[int(t)] for t, flag, close, *_ in rows
                          if flag == "0" and float(close) > 10]
     assert provisional_takes == list(range(len(times))), (
-        f"NOT COMPARED: provisional calls {provisional_takes}, expected one per bucket"
+        f"NOT COMPARED: requested bars that ran the helper provisionally: "
+        f"{provisional_takes}, expected each bucket once"
     )
     for timestamp, complete, close, sparse, *dense in rows:
         i = index[int(timestamp)]
@@ -304,8 +307,8 @@ plot(request.security(syminfo.tickerid, "15", close > open ? f(close) : g))
 # --- F3 and F4 --------------------------------------------------------------
 
 def _registered_ring_types(request_flags, argument, caller_frames=()):
-    """Element types of the call-clock rings discovery registers for
-    ``lag(argument)``'s ``x[1]``, the call being conditional."""
+    """Types of argument histories with one entry per requested bar for a
+    conditional ``lag(argument)`` that reads ``x[1]``."""
     call = FuncCall(callee=Identifier(name="lag"), args=[argument])
     frame = security_module._SecurityHelperArgumentFrame(
         {"x": argument}, tuple(caller_frames), call=call)
@@ -352,7 +355,7 @@ _KIND_REQUESTS = {
 }
 
 
-def _same_outcome_as_base(source, tmp_path, base=_BASE, *, uses_number_formatter=False):
+def _same_outcome_as_base(source, tmp_path, base=_BASE, *, kind=None, uses_number_formatter=False):
     reference = reference_codegen(base)
     assert reference is not None, f"NOT COMPARED: base {base} unavailable; head has source"
     path = tmp_path / "script.pine"
@@ -362,6 +365,27 @@ def _same_outcome_as_base(source, tmp_path, base=_BASE, *, uses_number_formatter
     if uses_number_formatter:
         assert before["ok"], before.get("diagnostics")
         before["cpp"] = with_number_formatter(before["cpp"], reference)
+    # A timeframe chosen per bar is a series timeframe: its runtime template marks its cursor.
+    if kind == "runtime_context":
+        assert before["ok"] and after["ok"], (
+            f"NOT COMPARED: expected two successful translations; base={before['ok']} "
+            f"{before['diagnostics']}, head={after['ok']} {after['diagnostics']}"
+        )
+        mark = "cursor.series_selected_timeframe = true;"
+        counts = tuple(sum(line.strip() == mark for line in cpp.splitlines())
+                       for cpp in (before["cpp"], after["cpp"]))
+        assert counts == (0, 1), f"NOT COMPARED: expected (base, head) marks (0, 1), got {counts}"
+        empty = re.search(
+            r"^        _RuntimeSec0\([^\n]*\)\n            : [^\n]+ \{\}$",
+            before["cpp"], re.MULTILINE)
+        assert empty is not None, (
+            "NOT COMPARED: expected an empty _RuntimeSec0 constructor in base, found none"
+        )
+        marked = empty[0].removesuffix(" {}") + f" {{\n            {mark}\n        }}"
+        assert marked in after["cpp"], (
+            "NOT COMPARED: expected the marked _RuntimeSec0 constructor in head, found none"
+        )
+        after = {**after, "cpp": after["cpp"].replace(marked, empty[0], 1)}
     assert after == before, (
         f"head ok={after['ok']}, base ok={before['ok']}; "
         f"head diagnostics {after['diagnostics']}, base diagnostics {before['diagnostics']}"
@@ -390,7 +414,7 @@ def test_other_request_kinds_keep_the_base_outcome(kind, tmp_path):
         '//@version=6\nstrategy("Other request kinds")\n'
         "lag(float x) => x[1]\n"
         "sample() => close > open ? lag(close) : lag(open)\n"
-        + request, tmp_path, uses_number_formatter=isinstance(request, NumberFormatCase))
+        + request, tmp_path, kind=kind, uses_number_formatter=isinstance(request, NumberFormatCase))
 
 
 def test_a_caller_binding_is_not_a_bar_field_by_its_spelling():

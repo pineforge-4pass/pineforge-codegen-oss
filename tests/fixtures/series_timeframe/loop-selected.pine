@@ -1,0 +1,7 @@
+//@version=6
+strategy("Series timeframe loop")
+requested_bar = 0.0
+for step_counter = 0 to 1
+    chosen_tf = step_counter == 0 ? "1D" : "240"
+    requested_bar := request.security(syminfo.tickerid, chosen_tf, bar_index)
+plot(requested_bar)

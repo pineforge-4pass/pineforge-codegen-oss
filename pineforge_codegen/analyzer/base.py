@@ -35,7 +35,7 @@ from ..errors import SourceLocation, Diagnostic, CompileError, Level, Phase
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..builtin_constants import BUILTIN_ENUM_STORAGE, contains_builtin_enum, is_builtin_enum
 from ..input_keys import assign_input_keys
-from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type
+from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type, for_in_element_spec
 from ..security_contexts import (
     GLOBAL_ANNOTATION, PASS_WARNINGS_ANNOTATION, context_key, plan_security_rebind_stmt,
     reads_bar_series, _request_name, _request_payload,
@@ -707,6 +707,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             self._ast, self._value_bindings, trace_pragmas,
         )
         separate_builtin_callable_locals(self._ast, self._value_bindings)
+        self._value_bindings.bind_parameter_copy_history()
         # A later reassignment prevents an initializer from proving a
         # condition's type. Use the same spellings as the main visit.
         self._condition_reassigned_names = {
@@ -4943,12 +4944,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                         self._func_call_site_count[sub] = count
                         changed = True
 
+        self._resolve_callable_callsite_value_specs(call_edges, func_info_by_name)
         self._resolve_callable_callsite_primitive_types(
             call_edges,
             func_info_by_name,
             _bound_user_call_args,
         )
-        self._resolve_callable_callsite_value_specs(call_edges, func_info_by_name)
 
     def _resolve_callable_callsite_value_specs(self, call_edges, infos):
         """Bind exact value profiles to the variants the emitter actually uses."""
@@ -5056,6 +5057,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 for sub, _depth in iter_ast_nodes(value)
             )
 
+        collection_actuals: dict[int, list[tuple]] = {}
+        for (_owner, profile, call_id), actuals in self._callable_edge_specs.items():
+            if any(spec is not None and spec.kind != "primitive" for spec in profile):
+                collection_actuals.setdefault(call_id, []).append(actuals)
+
         conflicted: set[str] = set()
         # The first conflicting call of each directly conflicted function:
         # (parameter index, shared family, call family, call).
@@ -5072,11 +5078,26 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             )
             for index in params:
                 if (index >= len(actuals) or index >= len(recorded)
-                        or actuals[index] is None
-                        or reads(actuals[index], owner_params)):
+                        or actuals[index] is None):
+                    continue
+                shared = shared_family(callee, index)
+                if reads(actuals[index], owner_params):
+                    # The definition was visited without a concrete collection
+                    # type. Its element can now prove a numeric family.
+                    for profile in collection_actuals.get(id(call), ()):
+                        family = self._primitive_pine_type_from_spec(
+                            profile[index] if index < len(profile) else None
+                        )
+                        if family == PineType.FLOAT and shared == PineType.INT:
+                            conflicted.add(callee)
+                            self._family_conflict_calls[callee] = (
+                                index, shared, family, call,
+                            )
+                            break
+                    if callee in conflicted:
+                        break
                     continue
                 family = recorded[index]
-                shared = shared_family(callee, index)
                 info_specs = func_info_by_name[callee].param_type_specs
                 incoming_spec = (
                     recorded_specs[index] if index < len(recorded_specs) else None
@@ -5652,10 +5673,23 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     }
                     incoming: list[PineType] = []
                     owner_param_names = set(owner_info.node.params)
+                    value_profile = self._func_callsite_param_specs.get(
+                        (owner, owner_cs), tuple(owner_info.param_type_specs),
+                    )
+                    collection_actuals = (
+                        self._callable_edge_specs.get((owner, value_profile, id(call)), ())
+                        if any(spec is not None and spec.kind != "primitive"
+                               for spec in value_profile)
+                        else ()
+                    )
                     for index, actual in enumerate(actuals):
                         inferred = self._callsite_primitive_expr_type(
                             actual, param_map
                         )
+                        if inferred == PineType.UNKNOWN and index < len(collection_actuals):
+                            exact = self._primitive_pine_type_from_spec(collection_actuals[index])
+                            if exact in (PineType.INT, PineType.FLOAT):
+                                inferred = exact
                         if (
                             inferred == PineType.UNKNOWN
                             and not mentions_owner_parameter(
@@ -8589,14 +8623,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         try:
             self._visit(node.iterable)
             iterable_spec = self._type_spec_from_expr(node.iterable)
-            element_spec = (
-                iterable_spec.element
-                if iterable_spec is not None and iterable_spec.kind == "array"
-                else None
-            )
+            element_spec = for_in_element_spec(iterable_spec)
             tuple_specs: list[TypeSpec | None] = []
             if iterable_spec is not None and iterable_spec.kind == "map":
                 tuple_specs = [iterable_spec.key, iterable_spec.value]
+            elif element_spec is not None:
+                tuple_specs = [TypeSpec.primitive("int"), element_spec]
             self._symbols.enter_scope("for_in")
             if node.var:
                 loc = node.loc or SourceLocation(file=self._filename, line=1, col=1, end_col=1)
@@ -10375,9 +10407,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                         node_id: parameter_specs.get(name)
                         for node_id, name in parameter_nodes.items()
                     }
-                    callee_specs[param_name] = self._history_receiver_type_spec(
+                    inferred = self._history_receiver_type_spec(
                         arg, overrides
                     )
+                    if (inferred is None and parameter_nodes
+                            and any(spec is not None and spec.kind != "primitive"
+                                    for spec in overrides.values())):
+                        facts = {
+                            name: parameter_specs.get(name)
+                            for name in parameter_nodes.values()
+                        }
+                        inferred = OperatorTypeQuery(self, facts)._type_spec_from_expr(arg)
+                    callee_specs[param_name] = inferred
                 # A bare ``na`` actual argument acquires the one unambiguous
                 # map type carried by its sibling arguments.  This is needed
                 # for wrappers such as ``select(c, m) => choose(c, m, na)``;

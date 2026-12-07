@@ -325,7 +325,8 @@ jobs:
     # way the native job builds it; every historical leg runs against the
     # reference engine, the exact release commit below, which the tests read
     # from PINEFORGE_REFERENCE_ENGINE.
-    # The four modules have two halves. The public cases run here:
+    # Engine main also runs the clang host-member check and both measured
+    # daily request rows. The public cases run here:
     # scripts/check_reference_engine_junit.py requires exactly the ids of
     # tests/reference_engine/public_ids.txt to run and pass, and allows a skip
     # only for "private fixtures not present". The private-fixture cases run
@@ -392,10 +393,12 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-      - name: "Install with dev extras"
+      - name: "Install Clang and Python test dependencies"
         shell: "bash"
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang
           cd candidate
           python -m pip install -e ".[dev]"
       - name: "Build engine main and fetch its public corpus feed"
@@ -416,7 +419,7 @@ jobs:
             -DPINEFORGE_BUILD_TESTS=OFF -DPINEFORGE_BUILD_SOURCE_LAYER=ON \
             "-DCMAKE_CXX_COMPILER=$CXX"
           cmake --build reference-engine/build --parallel "$(nproc)"
-      - name: "Run the historical generator comparisons"
+      - name: "Run native host, daily request and historical generator checks"
         shell: "bash"
         run: |
           set -euo pipefail
@@ -459,6 +462,12 @@ jobs:
           export PINEFORGE_REQUIRE_NATIVE=1
           cd "$work/candidate"
           python -m pytest -q -n auto -ra --junitxml="$out/junit.xml" \
+            tests/test_host_member_names.py::test_committed_host_members_are_the_derived_set \
+            tests/test_host_member_names.py::test_generated_code_reads_no_unreserved_host_member \
+            tests/test_e2e_daily_close_on_hourly.py \
+            tests/test_sparse_parameter_history.py \
+            tests/test_string_units.py::test_empty_string_observation \
+            'tests/test_string_units.py::test_length_counts_utf16_units[control-empty]' \
             tests/test_e2e_session_ismarket.py \
             tests/test_e2e_bar_magnifier_flag.py \
             tests/test_e2e_function_global_history.py \
