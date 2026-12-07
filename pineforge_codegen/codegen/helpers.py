@@ -298,6 +298,7 @@ CPP_STANDARD_MACROS = frozenset("""
     PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1
     PINEFORGE_HAS_RUNTIME_CONTEXT_SERVICE_V1
     PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1
+    PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1
     _PF_NO_DATA_STOP _PF_OTHER_SYMBOL_STOP _PF_ARRAY_STOP _PF_COLLECTION_STOP
     _PF_NA_STOP _PF_LIMIT_STOP _PF_UNSUPPORTED_STOP _PF_STRING_STOP _PF_TIMEZONE_STOP
     _PF_ENGINE_INVARIANT _PF_INVARIANT_AT _PF_SETTING_FAILURE
@@ -447,7 +448,7 @@ CPP_EMITTER_NAMES = frozenset("""
     pine_bar_index pine_last_bar_index prev_chart_close is_first_tick is_last_tick
     history_advances_new_bar security_series_slot_is_new last_bar_dual_entry_path
     live_position_size pending_order_count market_admission_journal
-    pine_time pine_time_close pine_time_tradingday pine_random
+    pine_time pine_time_close pine_time_tradingday pine_time_tradingday_calendar pine_random
     pine_time_offset pine_hour pine_minute pine_second pine_dayofmonth
     pine_dayofweek pine_month pine_year pine_weekofyear
     pine_log_info pine_log_warning pine_log_error
@@ -458,7 +459,7 @@ CPP_EMITTER_NAMES = frozenset("""
     pine_na_stop pine_limit_stop pine_unsupported_stop pine_string_stop
     pine_timezone_stop pine_engine_invariant note_run_failure note_run_failure_unknown
     pine_session_ispostmarket pine_session_ispremarket _PFSessionMarket
-    _pf_session_market_ script_tf_
+    _pf_session_market_ _pf_time_tradingday_ script_tf_
     tf_change tf_is_daily tf_is_intraday tf_is_monthly tf_is_seconds
     tf_is_weekly tf_multiplier tf_to_seconds time_close timestamp main_period
     round_to_mintick calc_qty

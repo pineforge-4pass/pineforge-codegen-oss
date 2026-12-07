@@ -725,18 +725,19 @@ private:
     double update(int bar, double src, int n) {
         if (n <= 0) return na<double>();
         if (!samples_.empty() && samples_.back().bar == bar)
-            samples_.back().value = src;
-        else
+            samples_.pop_back();
+        if (!is_na(src))
             samples_.push_back({bar, src});
         // A series length (no constructor length) may grow past all previous lengths.
-        if (length_ > 0 && samples_.size() > static_cast<std::size_t>(n)) samples_.pop_front();
+        // A fixed window needs one spare: the open bar may be recomputed as na.
+        if (length_ > 0 && samples_.size() > static_cast<std::size_t>(n) + 1)
+            samples_.pop_front();
         if (bar < n - 1) return na<double>();
 
         const auto count = std::min(samples_.size(), static_cast<std::size_t>(n));
         const Sample* best = nullptr;
         for (auto it = samples_.end() - count; it != samples_.end(); ++it) {
-            if (!is_na(it->value) && (!best || (High ? it->value > best->value
-                                                      : it->value < best->value)))
+            if (!best || (High ? it->value >= best->value : it->value <= best->value))
                 best = &*it;
         }
         if (!best) return na<double>();

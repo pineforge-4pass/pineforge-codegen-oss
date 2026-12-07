@@ -177,6 +177,7 @@ HOST_MEMBER_NAMES = frozenset({
     "strategy_entry",
     "strategy_exit",
     "strategy_exit_cancel_bracket",
+    "strategy_exit_with_leg_comments",
     "strategy_order",
     "stream_phase_",
     "symbol_facts_",
