@@ -24,6 +24,8 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 - Conditional `ta.range`, `ta.stoch` and `ta.wpr` with constant lengths now count their own calls.
 
+- `request.security` accepts arithmetic arguments read with history in conditional helpers.
+
 - When a non-`var` top-level scalar changes only after `request.security`,
   the call reads its declaration value on the requested bar, directly or
   through a copy. `PF-W2014` names the later writer. A plain assignment
