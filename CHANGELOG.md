@@ -34,6 +34,10 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - A `request.security` timeframe built from correlated ternaries no longer
   registers periods that no bar can request
   ([#604](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/604)).
+- `strategy.order` passes its comment to the engine, so the entry keeps it as
+  its signal text, and the support check no longer reports the comment as
+  unsupported
+  ([#592](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/592)).
 - When a non-`var` top-level scalar changes only after `request.security`,
   the call reads its declaration value on the requested bar, directly or
   through a copy. `PF-W2014` names the later writer. A plain assignment

@@ -4146,6 +4146,8 @@ class CallVisitor:
             stop_arg = self._visit_float_arg(p.get("stop"))
             oca_name = self._strategy_string_arg(p.get("oca_name"))
             oca_type = self._visit_expr(p.get("oca_type")) if "oca_type" in p else "0"
+            comment = p.get("comment")
+            comment_val = self._strategy_string_arg(comment)
             record_order_call(self, node, "order", {
                 "id": (order_id, p.get("id")), "direction": (direction, direction_node),
                 "qty": (qty, p.get("qty"), "na<double>()"),
@@ -4153,7 +4155,10 @@ class CallVisitor:
                 "stop": (stop_arg, p.get("stop"), "na<double>()"),
                 "oca_name": (oca_name, p.get("oca_name"), '""'),
                 "oca_type": (oca_type, p.get("oca_type"), "0"),
+                **({"comment": (comment_val, comment, '""')} if comment is not None else {}),
             })
+            if comment is not None:
+                return f"strategy_order({order_id}, {direction}, {qty}, {limit_arg}, {stop_arg}, {oca_name}, {oca_type}, {comment_val})"
             return f"strategy_order({order_id}, {direction}, {qty}, {limit_arg}, {stop_arg}, {oca_name}, {oca_type})"
 
         if func_name == "risk":
