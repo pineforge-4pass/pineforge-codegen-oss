@@ -705,7 +705,12 @@ class CallHandlers:
             if site.owner_func is None and isinstance(site.node, FuncCall)
             and site.class_name in ("ta::Lowest", "ta::Highest", "ta::HighestBars")
         }
-        if not sites:
+        fixed_sites = [
+            site for site in self._ta_call_sites
+            if site.owner_func is None and isinstance(site.node, FuncCall)
+            and site.class_name in ("ta::Range", "ta::Stoch", "ta::WPR") and site.ctor_nodes
+        ]
+        if not sites and not fixed_sites:
             return
         qualifiers = None
         for statement in self._ast.body:
@@ -739,6 +744,17 @@ class CallHandlers:
                     and id(call) in conditional_calls
                     and len(call.args) + len(call.kwargs) == 2):
                 site.uses_execution_window = True
+
+        for site in fixed_sites:
+            if id(site.node) not in conditional_calls:
+                continue
+            if qualifiers is None:
+                from .qualifiers import ParameterQualifiers
+                qualifiers = ParameterQualifiers(
+                    self._ast, self._value_bindings.declaration_bindings,
+                    self._filename, self._budget, infer_only=True,
+                )
+            site.uses_fixed_call_window = qualifiers.is_constant(site.ctor_nodes[0])
 
     def _handle_ta_call(self, func_name: str, node: FuncCall) -> PineType:
         """Handle ta.* function calls."""

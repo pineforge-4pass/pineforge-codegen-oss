@@ -495,6 +495,12 @@ class TopLevelEmitter:
             for class_name, row in self._TA_PINE_LAYER_CLASSES.items()
             if class_name in used
         ]
+        if any(
+            index not in self._dead_ta_indices and site.uses_fixed_call_window
+            and self._ta_cached_plan(site) is None
+            for index, site in enumerate(self.ctx.ta_call_sites)
+        ):
+            declared.append((self._TA_LENGTH_HEADER, None))
         declared.extend((row[1], row[2]) for row in self._ta_series_length_rows())
         lines: list[str] = []
         for header, include in self._TA_PINE_LAYER_INCLUDES.items():
