@@ -4110,7 +4110,7 @@ class SecurityEmitter:
         path = self._security_argument_call_path((*owner.caller_stack, owner))
         sparse_ternary_argument = (
             self._security_sparse_arithmetic_argument(
-                bound, owner, path, parameter
+                bound, owner, path, read.object.name
             ) is not None
         )
         if ((self._security_argument_call_is_conditional(root.call, owner.call)
