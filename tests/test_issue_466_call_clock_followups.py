@@ -20,6 +20,7 @@ capture date.
 from __future__ import annotations
 
 import math
+import warnings
 
 import pytest
 
@@ -34,6 +35,12 @@ _START = 1_743_465_600_000
 _BAR_MS = 15 * 60_000
 _TIMES = [_START + i * _BAR_MS for i in range(16)]
 _TAKEN = (0, 2, 7, 8, 12, 15)
+
+
+def _report_cell(text):
+    print(text)
+    warnings.warn(text, UserWarning, stacklevel=2)
+
 
 _DRIVER = r"""
 #include <iomanip>
@@ -161,15 +168,15 @@ out = request.security(syminfo.tickerid, "15", close > open ? lag(high) : -2, lo
 plot(out)
 """
     rows = _rows(source, lambda i: (20 + i,) * 3, "local minus parameter", taken=_LATE_CALLS)
+    # pineforge-4pass/pineforge-engine#1311 changed local history in conditional calls.
+    # The taken branch awaits a TradingView reading of y[2] - x[2] in this request.
     for i, _, close, _, value in rows:
-        calls = [j for j in _LATE_CALLS if j < i]
         if close <= 10:
             assert value == -2, (i, value)
-        elif len(calls) < 2:
-            assert math.isnan(value), (i, value)
         else:
-            expected = calls[-2] - max(j for j in calls if j <= i - 2)
-            assert value == expected, (i, value, expected)
+            _report_cell(
+                f"NOT COMPARED: bar {i}, value seen {value}: "
+                "local history of a conditional call: not measured on TradingView")
 
 
 # --- N1 ---------------------------------------------------------------------

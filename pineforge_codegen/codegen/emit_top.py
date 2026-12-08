@@ -111,7 +111,7 @@ from .tables import (
 )
 from ..limits import iter_ast_nodes
 from .drawing import DRAWING_LIFETIME_CPP, POLYLINE_HANDLE_CPP
-from .helpers import cpp_code_only
+from .helpers import SECURITY_SERIES_MARK, cpp_code_only
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_MARKER, timeframe_from_seconds_cpp
 from .tv_number_format import TV_NUMBER_FORMAT_CPP
 from .tv_string_trim import TV_STRING_TRIM_CPP, TV_STRING_TRIM_MARKER, TV_STRING_TRIM_NAME
@@ -725,18 +725,19 @@ private:
     double update(int bar, double src, int n) {
         if (n <= 0) return na<double>();
         if (!samples_.empty() && samples_.back().bar == bar)
-            samples_.back().value = src;
-        else
+            samples_.pop_back();
+        if (!is_na(src))
             samples_.push_back({bar, src});
         // A series length (no constructor length) may grow past all previous lengths.
-        if (length_ > 0 && samples_.size() > static_cast<std::size_t>(n)) samples_.pop_front();
+        // A fixed window needs one spare: the open bar may be recomputed as na.
+        if (length_ > 0 && samples_.size() > static_cast<std::size_t>(n) + 1)
+            samples_.pop_front();
         if (bar < n - 1) return na<double>();
 
         const auto count = std::min(samples_.size(), static_cast<std::size_t>(n));
         const Sample* best = nullptr;
         for (auto it = samples_.end() - count; it != samples_.end(); ++it) {
-            if (!is_na(it->value) && (!best || (High ? it->value > best->value
-                                                      : it->value < best->value)))
+            if (!best || (High ? it->value >= best->value : it->value <= best->value))
                 best = &*it;
         }
         if (!best) return na<double>();
@@ -1851,6 +1852,15 @@ private:
         if sp.get("calc_on_order_fills") is True:
             ctor_body.append("        cfg.calc_on_order_fills = true;")
 
+        # The engine runs the script on each history tick of a bar and
+        # restores the generated checkpoint between those executions; varip
+        # state lives outside it (_varip_state_member_names).
+        if sp.get("calc_on_every_history_tick") is True:
+            ctor_body.append(
+                "        cfg.varip_storage = decltype(cfg.varip_storage)::OutsideStore;"
+            )
+            ctor_body.append("        cfg.calc_on_every_history_tick = true;")
+
         bfla = sp.get("backtest_fill_limits_assumption")
         if (
             (type(bfla) is int and bfla > 0)
@@ -2079,6 +2089,11 @@ private:
                             f"        {RUNTIME_REGISTER_SECURITY_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, "
                             f"input_tf_, {la}, {go}{ha_arg});")
+                        if info.get("series_selected_timeframe"):
+                            mark = SECURITY_SERIES_MARK
+                            if mark in self._qualified_engine_calls:
+                                mark = f"pineforge::source::PineStrategyHost::{mark}"
+                            lines.append(f"        {mark}({sec_id});")
             lines.append("    }")
 
     def _emit_foreign_security_lookups(self, lines: list[str]) -> None:

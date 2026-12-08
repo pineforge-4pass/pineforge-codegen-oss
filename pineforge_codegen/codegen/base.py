@@ -93,6 +93,7 @@ from .tables import (
     MATRIX_SORT_ALLOWED_GENERIC_ELEMS,
     MATH_FUNC_MAP,
     STR_FUNC_MAP,
+    TIME_TRADINGDAY_HELPER_CPP,
     _MATH_SIGN_CPP_FN,
     _merge_kwargs,
 )
@@ -1446,6 +1447,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "ignore_invalid_node": item.get("ignore_invalid_node"),
                 "series_tf_invalid": item.get("series_tf_invalid"),
                 "runtime_context": bool(item.get("runtime_context")),
+                "series_selected_timeframe": item.get("series_selected_timeframe", False),
                 "chart_publication": chart_publication,
             })
         self._security_arg_history_sec = None
@@ -5647,7 +5649,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self.block_locals_needing_names = self._block_locals_needing_names()
 
         from .order_shapes import HostReadLines
-        lines: list[str] = HostReadLines(self._order_shape_host_reads)
+        lines: list[str] = HostReadLines(self._order_shape_host_reads, self._qualified_engine_calls)
 
         # One source-selected fallback reaches every bare Series constructor.
         _mbb = self._series_decl_suffix()
@@ -6772,6 +6774,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # complete so no generated path can accidentally opt a reader into
         # streaming.
         self._settle_trade_history_policy(lines)
+
+        # 11c. time_tradingday's class-scope helper (codegen/tables.py), once
+        #      every body and evaluator is emitted, and only where a call of it
+        #      survives: other scripts keep the text they had.
+        if re.search(r"\b_pf_time_tradingday_\(", cpp_code_only("\n".join(lines))):
+            lines.extend(("", TIME_TRADINGDAY_HELPER_CPP))
 
         # 12. Close class
         lines.append("};")

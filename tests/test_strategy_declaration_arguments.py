@@ -280,6 +280,7 @@ _CONFIG = {
     "close_entries_rule": "cfg.close_entries_rule_any = true;",  # ANY enables the non-FIFO rule.
     "margin_long": "cfg.margin_long = 25.0;",  # Long margin is twenty-five percent.
     "margin_short": "cfg.margin_short = 50.0;",  # Short margin is fifty percent.
+    "calc_on_every_history_tick": "cfg.calc_on_every_history_tick = true;",  # A true flag runs each history tick.
 }
 
 

@@ -1,0 +1,4 @@
+//@version=6
+strategy("Fixed requested bar")
+mark_security_series_selected = request.security(syminfo.tickerid, "240", bar_index)
+plot(mark_security_series_selected)

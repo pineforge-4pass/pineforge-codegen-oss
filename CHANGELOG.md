@@ -37,6 +37,25 @@ supported as exact pairs; on the 0.x line they are independent. See the
   millisecond timestamp (it was cut to 32 bits) and is `na` before the first
   requested bar
   ([#572](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/572)).
+- `time_tradingday` reads the engine's symbol calendar when the engine offers
+  it, so a night session that opens the evening before an exchange holiday
+  names the next open day; with an older engine, and inside a
+  `request.security` call on another symbol, it keeps its earlier value
+  ([pineforge-engine#1385](https://github.com/pineforge-4pass/pineforge-engine/issues/1385)).
+- `ta.highest`, `ta.lowest` and `ta.highestbars` called inside a condition no
+  longer count a missing source as one of their last N samples, and the offset
+  form reports the newest of equal extremes
+  ([pineforge-engine#1404](https://github.com/pineforge-4pass/pineforge-engine/issues/1404)).
+- `strategy(calc_on_every_history_tick = true)` now reaches the engine: the
+  generated strategy sets `calc_on_every_history_tick` in its configuration,
+  with `varip_storage` stating that `varip` state stays outside the rollback
+  checkpoint, so the script runs on each history tick of a bar as on
+  TradingView, with `var` state rolled back between a bar's executions. The
+  setting no longer raises the "not emulated" warning `PF-W1554` (the code
+  stays in the catalog). Trades of such a strategy can change. Requires an
+  engine whose `PineStrategyConfig` has both fields; regenerate C++ and
+  relink
+  ([#598](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/598)).
 
 ## 1.15.0 — 2026-12-02
 

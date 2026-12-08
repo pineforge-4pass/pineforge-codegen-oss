@@ -40,7 +40,8 @@ def prepare(cg):
     # the covered shapes. Do not change their representation or generated text.
     if (cg._security_calls or cg.ctx.collection_history
             or cg.ctx.strategy_params.get("calc_on_order_fills") is True
-            or cg.ctx.strategy_params.get("calc_on_every_tick") is True):
+            or cg.ctx.strategy_params.get("calc_on_every_tick") is True
+            or cg.ctx.strategy_params.get("calc_on_every_history_tick") is True):
         return
     nodes = [node for node, _ in iter_ast_nodes(cg.ctx.ast)]
     top = {id(node) for node in cg.ctx.ast.body}

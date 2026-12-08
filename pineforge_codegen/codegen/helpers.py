@@ -298,6 +298,7 @@ CPP_STANDARD_MACROS = frozenset("""
     PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1
     PINEFORGE_HAS_RUNTIME_CONTEXT_SERVICE_V1
     PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1
+    PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1
     _PF_NO_DATA_STOP _PF_OTHER_SYMBOL_STOP _PF_ARRAY_STOP _PF_COLLECTION_STOP
     _PF_NA_STOP _PF_LIMIT_STOP _PF_UNSUPPORTED_STOP _PF_STRING_STOP _PF_TIMEZONE_STOP
     _PF_ENGINE_INVARIANT _PF_INVARIANT_AT _PF_SETTING_FAILURE
@@ -447,7 +448,7 @@ CPP_EMITTER_NAMES = frozenset("""
     pine_bar_index pine_last_bar_index prev_chart_close is_first_tick is_last_tick
     history_advances_new_bar security_series_slot_is_new last_bar_dual_entry_path
     live_position_size pending_order_count market_admission_journal
-    pine_time pine_time_close pine_time_tradingday pine_random
+    pine_time pine_time_close pine_time_tradingday pine_time_tradingday_calendar pine_random
     pine_time_offset pine_hour pine_minute pine_second pine_dayofmonth
     pine_dayofweek pine_month pine_year pine_weekofyear
     pine_log_info pine_log_warning pine_log_error
@@ -458,7 +459,7 @@ CPP_EMITTER_NAMES = frozenset("""
     pine_na_stop pine_limit_stop pine_unsupported_stop pine_string_stop
     pine_timezone_stop pine_engine_invariant note_run_failure note_run_failure_unknown
     pine_session_ispostmarket pine_session_ispremarket _PFSessionMarket
-    _pf_session_market_ script_tf_
+    _pf_session_market_ _pf_time_tradingday_ script_tf_
     tf_change tf_is_daily tf_is_intraday tf_is_monthly tf_is_seconds
     tf_is_weekly tf_multiplier tf_to_seconds time_close timestamp main_period
     round_to_mintick calc_qty
@@ -554,6 +555,10 @@ CPP_RESERVED = set(
     CPP_NATIVE_TYPE_NAMES | CPP_STANDARD_MACROS | CPP_EMITTER_NAMES |
     HOST_MEMBER_NAMES | LIBC_RESERVED_NAMES
 )
+
+# Qualify this optional engine call if Pine declares its name. A script
+# that never calls the engine member then keeps its original C++ spelling.
+SECURITY_SERIES_MARK = "mark_security_series_selected"
 
 # Temporaries the emitter declares in the C++ it generates around a user's
 # expression: nz's ``[&]{ auto _nz_v = (x); ... }()``, a comparison's
@@ -775,8 +780,11 @@ class NamingHelper:
         self._safe_name_map: dict[str, str] = {}
         self._safe_name_occupied = authored
         self._safe_name_bound = bound
+        self._qualified_engine_calls = bound & {SECURITY_SERIES_MARK}
         for name in sorted(bound):
-            if (name in CPP_RESERVED or name in BUILTIN_ACCESSOR_NAMES
+            if name in self._qualified_engine_calls:
+                self._safe_name_map[name] = name
+            elif (name in CPP_RESERVED or name in BUILTIN_ACCESSOR_NAMES
                     or is_emitter_temporary(name)):
                 self._allocate_safe_name(name)
         # A script-scope declaration the analyzer named apart from a built-in

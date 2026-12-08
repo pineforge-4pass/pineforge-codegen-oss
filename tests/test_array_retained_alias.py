@@ -420,6 +420,16 @@ def test_unmeasured_lifetimes_keep_base_emission(source):
     assert cpp == _reference_cpp(source)
 
 
+def test_history_tick_recalculation_keeps_the_plain_binding():
+    # calc_on_every_history_tick re-runs the script inside a bar, as
+    # calc_on_order_fills does ("intrabar-recalculation" above). Its
+    # constructor differs from the byte oracle's, so only the binding is read.
+    assert "_PFRetainedArray" in transpile(NO_LATER_PUSH)
+    cpp = transpile(NO_LATER_PUSH.replace(
+        "pyramiding = 0,", "pyramiding = 0, calc_on_every_history_tick = true,"))
+    assert "_PFRetainedArray" not in cpp
+
+
 _PARAMETER_ARRAY_SLICE = HEADER + '''type Book
     array<int> stamps
 method portion(array<int> values) =>
