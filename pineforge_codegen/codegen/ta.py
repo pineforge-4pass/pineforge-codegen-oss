@@ -791,7 +791,8 @@ class TaSiteHelper:
         (``_is_block_extreme``: a ``ta.lowest`` / ``ta.highest`` an ``if`` /
         ``else`` block runs, ``_mark_execution_window_sites``) keeps its
         execution window and never precalcs either."""
-        if not getattr(site, "is_static", False) or self._is_block_extreme(site):
+        if (not getattr(site, "is_static", False) or self._is_block_extreme(site)
+                or site.uses_fixed_call_window):
             return False
         if self._ta_dynamic_plan(site) is not None:
             # The length is read on the bar (its first execution, or every
@@ -2916,6 +2917,11 @@ class TaSiteHelper:
     _TA_LENGTH_HEADER = "pine_ta_length"
     _TA_FLAT_RANGE_HEADER = "pine_ta_flat_range"
     _TA_CCI_HEADER = "pine_ta_cci"
+    _TA_FIXED_CALL_WINDOW_TYPES = {
+        "ta::Range": "pineforge::source::PineFixedRange",
+        "ta::Stoch": "pineforge::source::PineFixedStoch",
+        "ta::WPR": "pineforge::source::PineFixedWpr",
+    }
     _TA_PINE_LAYER_CLASSES = {
         # The EMA family checks its lengths. The Keltner shims retain their
         # existing seeding scope and wrap PineKc/PineKcw.
@@ -3243,6 +3249,8 @@ class TaSiteHelper:
 
     def _ta_plan_cpp_type(self, site: "TACallSite", plan: dict | None, *, chart: bool) -> str:
         if plan is None:
+            if chart and site.uses_fixed_call_window:
+                return self._TA_FIXED_CALL_WINDOW_TYPES[site.class_name]
             return self._ta_kernel_type(site, chart=chart)
         if plan["kind"] == "series_extreme":
             if chart and self._is_block_extreme(site):

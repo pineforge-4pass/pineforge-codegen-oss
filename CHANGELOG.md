@@ -22,6 +22,10 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ## Unreleased (1.16.0)
 
+- `ta.range`, `ta.stoch` and `ta.wpr` calls with a constant length inside an
+  `if` block now use the fixed-window class, so they count only the bars on
+  which the call runs
+  ([#586](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/586)).
 - When a non-`var` top-level scalar changes only after `request.security`,
   the call reads its declaration value on the requested bar, directly or
   through a copy. `PF-W2014` names the later writer. A plain assignment
