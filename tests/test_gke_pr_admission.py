@@ -43,6 +43,27 @@ NATIVE_CALL = """    needs: [admit]
       definition: ${{ github.sha }}
       workers: "8"
 """
+# The docs-only route: admit runs the base copy of the docs rule on the bound
+# base and head (head commit as git data only) and publishes docs_only. On a
+# docs-only head the four pod legs and test-check are skipped, and gate
+# accepts exactly that. Without the docs output every head runs every leg.
+# The step fails open: the rule writes to its own temporary file, and only its
+# exit 0 with the exact line docs_only=true there publishes true; any error
+# publishes false, so a code head still runs every leg.
+DOCS_COMMAND = "\n".join([
+    "docs_only=false",
+    'if verdict="$(mktemp)" \\',
+    '  && GITHUB_OUTPUT="$verdict" node .github/pineforge/ci/codegen-docs-check.mjs . "$BASE_SHA" "$HEAD_SHA" \\',
+    "  && grep -qx 'docs_only=true' \"$verdict\"; then",
+    "  docs_only=true",
+    "fi",
+    'echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"',
+])
+DOCS_OUTPUT = "${{ steps.docs.outputs.docs_only }}"
+POD_GUARD = "${{ needs.admit.outputs.allowed == 'true' }}"
+DOCS_POD_GUARD = "${{ needs.admit.outputs.allowed == 'true' && needs.admit.outputs.docs_only != 'true' }}"
+DOCS_TEST_CHECK_GUARD = "${{ always() && needs.admit.outputs.docs_only != 'true' }}"
+DOCS_DESCRIPTION = "docs-only preflight+docs; no sweep"
 
 
 def require(condition, message):
@@ -690,6 +711,7 @@ def check_workflows(sources):
     bodies = jobs(workflow)
     require(set(bodies) == (bootstrap_new if has_native else bootstrap_old),
             "admission job inventory differs")
+    has_docs = "docs_only" in mapping_at(bodies["admit"], "outputs", 4)
     for name, body in bodies.items():
         if name == "engine-main":
             require(body.strip() == NATIVE_CALL.strip(),
@@ -708,7 +730,7 @@ def check_workflows(sources):
                 f"{name}: check name differs")
         if is_pod:
             require(value_at(body, 4, "needs") == "[admit]", f"{name}: admission dependency differs")
-            require(value_at(body, 4, "if") == "${{ needs.admit.outputs.allowed == 'true' }}",
+            require(value_at(body, 4, "if") == (DOCS_POD_GUARD if has_docs else POD_GUARD),
                     f"{name}: allowed guard differs")
             require(not re.search(r"github\s*(?:\[\s*['\"]token|[.]\s*token)", body)
                     and "GH_TOKEN:" not in body, f"{name}: credential refused")
@@ -774,9 +796,12 @@ def check_workflows(sources):
         else:
             require(name == "test-check", f"{name}: checkout missing")
         if name in {"test-check", "result"}:
-            require(value_at(body, 4, "if") == "always()", f"{name}: always() required")
+            require(value_at(body, 4, "if")
+                    == (DOCS_TEST_CHECK_GUARD if has_docs and name == "test-check" else "always()"),
+                    f"{name}: always() required")
     require(runs(bodies["admit"]) == [
         CHECKER + " --identity", CHECKER + " --workflows",
+        *([DOCS_COMMAND] if has_docs else []),
         'echo "allowed=true" >> "$GITHUB_OUTPUT"',
     ], "identity, workflow checks and last admission output must be ordered and exact")
     require("        id: allowed\n        run: echo \"allowed=true\" >> \"$GITHUB_OUTPUT\""
@@ -786,15 +811,23 @@ def check_workflows(sources):
             and value_at(bodies["admit"], 6, "base_sha") == "${{ steps.identity.outputs.base_sha }}",
             "admission output binding differs")
     admit_steps = step_blocks(bodies["admit"])
-    require(len(admit_steps) == 4 and value_at(admit_steps[1], 8, "id") == "identity",
+    require(len(admit_steps) == 4 + has_docs and value_at(admit_steps[1], 8, "id") == "identity",
             "identity step order differs")
+    if has_docs:
+        require(mapping_at(bodies["admit"], "outputs", 4)["docs_only"] == DOCS_OUTPUT
+                and value_at(admit_steps[3], 8, "id") == "docs"
+                and step_env(admit_steps[3]) == {
+                    "BASE_SHA": "${{ steps.identity.outputs.base_sha }}",
+                    "HEAD_SHA": "${{ steps.identity.outputs.head_sha }}",
+                },
+                "docs-only classification must run the base rule on the identity base and head")
     require(step_env(admit_steps[1]) == identity_env(), "identity environment binding differs")
     require(step_env(admit_steps[2]) == {
         "REPO": "${{ github.repository }}",
         "HEAD_SHA": "${{ steps.identity.outputs.head_sha }}",
         "GH_TOKEN": "${{ github.token }}",
     }, "workflow check must use the identity head")
-    require(not step_env(admit_steps[0]) and not step_env(admit_steps[3]),
+    require(not step_env(admit_steps[0]) and not step_env(admit_steps[-1]),
             "admission checkout and last output must not override env")
     require(runs(bodies["result"]) == [CHECKER + " --result"], "result must use the base checker")
     result_steps = step_blocks(bodies["result"])
@@ -1015,28 +1048,38 @@ def admit_workflows(env, api=gh_json):
     check_workflows(sources)
 
 
-def proof_success(needs, expected):
+def proof_success(needs, expected, skipped=frozenset()):
     return (isinstance(needs, dict) and set(needs) == set(expected)
-            and all(isinstance(row, dict) and row.get("result") == "success"
-                    for row in needs.values())
+            and all(isinstance(row, dict)
+                    and row.get("result") == ("skipped" if name in skipped else "success")
+                    for name, row in needs.items())
             and isinstance(needs["admit"].get("outputs"), dict)
             and needs["admit"].get("outputs", {}).get("allowed") == "true")
 
 
 def report_result(env, api=gh_json):
+    docs_only = False
     try:
         # Decide from the installed base caller, never from supplied NEEDS.
         # The six-leg predicate disappears with this entire bootstrap delta
         # at activation. A new installed caller cannot accept old NEEDS.
         root = Path(__file__).resolve().parents[1]
         installed = read_sources(root, [".github/workflows/gke-pr.yml"])
-        expected = set(jobs(installed[".github/workflows/gke-pr.yml"]))
+        installed_jobs = jobs(installed[".github/workflows/gke-pr.yml"])
+        expected = set(installed_jobs)
         old = POD_JOBS | {"admit", "test-check", "result"}
         require(expected in (old, old | {"engine-main"}), "installed caller inventory differs")
         has_native = "engine-main" in expected
+        # Only an installed caller whose admit publishes the docs verdict may
+        # skip legs, and then exactly the pod legs and test-check are skipped.
+        has_docs = "docs_only" in mapping_at(installed_jobs["admit"], "outputs", 4)
         expected -= {"result"}
         needs = json.loads(env["NEEDS"])
-        passed = (proof_success(needs, expected)
+        admit = needs.get("admit") if isinstance(needs, dict) else None
+        outputs = admit.get("outputs") if isinstance(admit, dict) else None
+        docs_only = has_docs and isinstance(outputs, dict) and outputs.get("docs_only") == "true"
+        skipped = POD_JOBS | {"test-check"} if docs_only else set()
+        passed = (proof_success(needs, expected, skipped)
                   and needs["admit"]["outputs"].get("head_sha") == env["HEAD_SHA"]
                   and needs["admit"]["outputs"].get("base_sha") == env["BASE_SHA"]
                   and (not has_native
@@ -1051,10 +1094,12 @@ def report_result(env, api=gh_json):
         passed = False
     require(SHA.fullmatch(env["HEAD_SHA"]), "invalid status head SHA")
     state = "success" if passed else "failure"
+    description = ((DOCS_DESCRIPTION if docs_only else "Full PR checks passed") if passed
+                   else "PR admission or checks failed")
     subprocess.run([
         "gh", "api", "--method", "POST", f"repos/{env['REPO']}/statuses/{env['HEAD_SHA']}",
         "-f", "context=gate", "-f", f"state={state}",
-        "-f", "description=Full PR checks passed" if passed else "description=PR admission or checks failed",
+        "-f", f"description={description}",
         "-f", f"target_url={env['GITHUB_SERVER_URL']}/{env['REPO']}/actions/runs/{env['GITHUB_RUN_ID']}",
     ], check=True)
     require(passed, "PR admission or checks failed")
@@ -2769,6 +2814,141 @@ def test_bootstrap_reporter_keeps_old_results_only_for_installed_old_caller(monk
         else:
             report_result(env, lambda endpoint: responses[endpoint])
             assert "state=success" in calls.pop()
+
+
+# The docs step's run block as the workflow spells it: the fail-open command.
+DOCS_RUN_BLOCK = "        run: |\n" + textwrap.indent(DOCS_COMMAND, " " * 10) + "\n"
+# A bare call of the rule: it fails admit, and with it gate, on any classifier error.
+FAIL_CLOSED_RUN = '        run: node .github/pineforge/ci/codegen-docs-check.mjs . "$BASE_SHA" "$HEAD_SHA"\n'
+
+
+def docs_route_workflow(original):
+    """The real workflow with the docs-only route, whichever shape it has.
+
+    A text whose admit already runs the docs rule is returned as it is; one that
+    does not gets the docs step, its output and the docs-aware guards by exact
+    replacements, where the rule expects them.
+    """
+    if "docs_only" in mapping_at(jobs(original)["admit"], "outputs", 4):
+        return original
+    head = "      head_sha: ${{ steps.identity.outputs.head_sha }}\n"
+    text = replace_once(original, head, head + "      docs_only: " + DOCS_OUTPUT + "\n")
+    last = "      - name: Admit the checked immutable head\n"
+    text = replace_once(text, last, (
+        "      - name: Classify the head diff with the base docs rule\n"
+        "        id: docs\n"
+        "        env:\n"
+        "          BASE_SHA: ${{ steps.identity.outputs.base_sha }}\n"
+        "          HEAD_SHA: ${{ steps.identity.outputs.head_sha }}\n") + DOCS_RUN_BLOCK + last)
+    for name, before, after in [
+        *[(pod, POD_GUARD, DOCS_POD_GUARD) for pod in sorted(POD_JOBS)],
+        ("test-check", "always()", DOCS_TEST_CHECK_GUARD),
+    ]:
+        body = jobs(text)[name]
+        text = replace_once(text, body, replace_once(body, f"    if: {before}\n", f"    if: {after}\n"))
+    return text
+
+
+def test_docs_route_is_admitted_and_every_pod_job_keeps_its_allowed_guard():
+    import pytest
+
+    root = Path(__file__).resolve().parents[1]
+    sources = read_sources(root, workflow_paths(root))
+    path = ".github/workflows/gke-pr.yml"
+    docs = docs_route_workflow(sources[path])
+    # The fail-open docs step is admitted.
+    check_workflows({**sources, path: docs})
+    # The fail-closed bare command, and one that lets the rule write the job's
+    # outputs itself and then hides its exit, are refused.
+    for run in (FAIL_CLOSED_RUN, FAIL_CLOSED_RUN.replace('"\n', '" || true\n')):
+        with pytest.raises(ValueError, match="ordered and exact"):
+            check_workflows({**sources, path: replace_once(docs, DOCS_RUN_BLOCK, run)})
+    for name in sorted(POD_JOBS):
+        body = jobs(docs)[name]
+        for guard in ("${{ needs.admit.outputs.docs_only != 'true' }}", POD_GUARD):
+            changed = replace_once(body, f"    if: {DOCS_POD_GUARD}\n", f"    if: {guard}\n")
+            with pytest.raises(ValueError, match=f"{name}: allowed guard differs"):
+                check_workflows({**sources, path: replace_once(docs, body, changed)})
+    for before, after in (
+        ("          HEAD_SHA: ${{ steps.identity.outputs.head_sha }}\n        run: |",
+         "          HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n        run: |"),
+        ("          BASE_SHA: ${{ steps.identity.outputs.base_sha }}\n"
+         "          HEAD_SHA: ${{ steps.identity.outputs.head_sha }}\n        run: |",
+         "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n"
+         "          HEAD_SHA: ${{ steps.identity.outputs.head_sha }}\n        run: |"),
+        ("      docs_only: " + DOCS_OUTPUT + "\n", "      docs_only: 'true'\n"),
+    ):
+        with pytest.raises(ValueError, match="docs-only classification"):
+            check_workflows({**sources, path: replace_once(docs, before, after)})
+    # test-check keeping always() under the docs route is refused.
+    body = jobs(docs)["test-check"]
+    changed = replace_once(body, f"    if: {DOCS_TEST_CHECK_GUARD}\n", "    if: always()\n")
+    with pytest.raises(ValueError, match=re.escape("test-check: always() required")):
+        check_workflows({**sources, path: replace_once(docs, body, changed)})
+    # The docs step placed after the allowed output is refused.
+    *_, docs_step, allowed_step = step_blocks(jobs(docs)["admit"])
+    with pytest.raises(ValueError, match="ordered and exact"):
+        check_workflows({**sources, path: replace_once(
+            docs, docs_step + allowed_step, allowed_step + docs_step)})
+
+
+def test_result_reports_docs_only_success_only_with_exactly_the_legs_skipped(monkeypatch):
+    import copy
+
+    root = Path(__file__).resolve().parents[1]
+    sources = read_sources(root, workflow_paths(root))
+    path = ".github/workflows/gke-pr.yml"
+    docs_caller = docs_route_workflow(bootstrap_fixture(sources, native=False)[path])
+    installed = {}
+    monkeypatch.setattr(sys.modules[__name__], "read_sources",
+                        lambda root, paths: {path: installed[path]})
+    env, responses = identity_fixture()
+    env.update(GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="1")
+    legs = POD_JOBS | {"test-check"}
+    docs = {name: {"result": "skipped"} for name in legs}
+    docs["admit"] = {"result": "success", "outputs": {
+        "allowed": "true", "head_sha": env["HEAD_SHA"], "base_sha": env["BASE_SHA"],
+        "docs_only": "true",
+    }}
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: calls.append(argv))
+
+    def outcome(rows):
+        env["NEEDS"] = json.dumps(rows)
+        try:
+            report_result(env, lambda endpoint: responses[endpoint])
+        except ValueError as error:
+            assert "PR admission or checks failed" in str(error)
+        posted = calls.pop()
+        state = "success" if "state=success" in posted else "failure"
+        return state, next(arg for arg in posted if arg.startswith("description="))
+
+    installed[path] = docs_caller
+    assert outcome(docs) == ("success", f"description={DOCS_DESCRIPTION}")
+    # A docs-only verdict with any leg not skipped is a failure.
+    for name in sorted(legs):
+        for result in ("success", "failure", "cancelled", None):
+            changed = copy.deepcopy(docs)
+            changed[name]["result"] = result
+            assert outcome(changed) == ("failure", "description=PR admission or checks failed")
+    # Without a docs-only verdict a skipped leg is a failure; all legs green is today's success.
+    full = {name: {"result": "success"} for name in legs}
+    full["admit"] = copy.deepcopy(docs["admit"])
+    for verdict in ("false", "", None):
+        changed = copy.deepcopy(docs)
+        changed["admit"]["outputs"]["docs_only"] = verdict
+        assert outcome(changed) == ("failure", "description=PR admission or checks failed")
+        green = copy.deepcopy(full)
+        green["admit"]["outputs"]["docs_only"] = verdict
+        assert outcome(green) == ("success", "description=Full PR checks passed")
+        for name in sorted(legs):
+            changed = copy.deepcopy(green)
+            changed[name]["result"] = "skipped"
+            assert outcome(changed) == ("failure", "description=PR admission or checks failed")
+    # An installed caller whose admit has no docs output never honours a docs_only verdict.
+    installed[path] = replace_once(docs_caller, "      docs_only: " + DOCS_OUTPUT + "\n", "")
+    assert outcome(docs) == ("failure", "description=PR admission or checks failed")
+    assert outcome(full) == ("success", "description=Full PR checks passed")
 
 
 if __name__ == "__main__":
