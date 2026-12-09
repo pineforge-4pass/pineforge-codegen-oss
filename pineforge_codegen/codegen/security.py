@@ -357,6 +357,7 @@ class _SecurityArgumentSample:
     # the body runs; its current argument is separate.
     completed_type: str | None = None
     counted_loop: bool = False
+    derived: bool = False
 
 
 class SecurityEmitter:
@@ -4106,8 +4107,17 @@ class SecurityEmitter:
                 "derived helper-parameter history capacity is not representable "
                 "by the requested argument-history store",
             )
-        if (self._security_argument_call_is_conditional(root.call, owner.call)
-                or self._security_argument_has_conditional_producer(bound, owner.caller_stack)):
+        path = self._security_argument_call_path((*owner.caller_stack, owner))
+        sparse_ternary_argument = (
+            self._security_sparse_arithmetic_argument(
+                bound, owner, path, parameter
+            ) is not None
+        )
+        if ((self._security_argument_call_is_conditional(root.call, owner.call)
+             and not sparse_ternary_argument)
+                or self._security_argument_has_conditional_producer(
+                    bound, owner.caller_stack
+                )):
             self._codegen_error(
                 read,
                 "derived helper-parameter history requires an unconditional "
@@ -4391,22 +4401,28 @@ class SecurityEmitter:
         For argument sampling, record calls in an if branch inside a counted loop.
         """
         lazy_calls, counted_calls = set(), set()
+        ternary_calls, excluded_calls = set(), set()
         # None is outside a plain helper or below a different kind of loop.
-        work = [(self.ctx.ast, False, None, False)]
-        work.extend((item["expr_node"], False, None, False) for item in self._security_calls)
+        work = [(self.ctx.ast, False, None, False, False)]
+        work.extend((item["expr_node"], False, None, False, False) for item in self._security_calls)
         seen = set()
         while work:
-            node, lazy, counted_body, loop_branch = work.pop()
-            key = (id(node), lazy, counted_body, loop_branch)
+            node, lazy, counted_body, loop_branch, ternary = work.pop()
+            key = (id(node), lazy, counted_body, loop_branch, ternary)
             if node is None or key in seen:
                 continue
             seen.add(key)
             if self._budget is not None:
                 self._budget.check(node.loc, Phase.CODEGEN)
-            if lazy and isinstance(node, FuncCall):
-                lazy_calls.add(id(node))
-                if counted_body and loop_branch:
-                    counted_calls.add(id(node))
+            if isinstance(node, FuncCall):
+                if lazy:
+                    lazy_calls.add(id(node))
+                    if counted_body and loop_branch:
+                        counted_calls.add(id(node))
+                if ternary is None:
+                    excluded_calls.add(id(node))
+                elif ternary:
+                    ternary_calls.add(id(node))
             eager = None
             if isinstance(node, (IfStmt, Ternary, WhileStmt)):
                 eager = (node.condition,)
@@ -4422,6 +4438,12 @@ class SecurityEmitter:
                 eager = ()
             for child in self._security_dependency_children(node):
                 child_is_lazy = eager is not None and all(child is not value for value in eager)
+                child_ternary = ternary
+                if isinstance(node, (ForStmt, ForInStmt, WhileStmt)) or (
+                        isinstance(node, VarDecl) and (node.is_var or node.is_varip)):
+                    child_ternary = None
+                elif ternary is not None and isinstance(node, Ternary) and child_is_lazy:
+                    child_ternary = True
                 child_counted = counted_body
                 child_branch = loop_branch
                 if isinstance(node, (MethodDef, WhileStmt, ForInStmt)):
@@ -4435,8 +4457,11 @@ class SecurityEmitter:
                     child_branch = False
                 elif isinstance(node, IfStmt) and counted_body and child_is_lazy:
                     child_branch = True
-                work.append((child, lazy or child_is_lazy, child_counted, child_branch))
+                work.append((child, lazy or child_is_lazy, child_counted, child_branch,
+                             child_ternary))
         self._security_counted_loop_call_ids = counted_calls
+        self._security_ternary_call_ids = ternary_calls
+        self._security_ternary_excluded_call_ids = excluded_calls
         return lazy_calls
 
     def _security_sparse_request(self, sec_id) -> bool:
@@ -4454,6 +4479,36 @@ class SecurityEmitter:
         return not (
             item.get("is_lower_tf_array") or item.get("foreign")
             or item.get("heikinashi") or item.get("runtime_context"))
+
+    def _security_sparse_arithmetic_argument(self, bound, owner, path, parameter) -> str | None:
+        """Type of arithmetic the selected arm can evaluate on its requested bar."""
+        if (owner.method or not isinstance(bound, (BinOp, UnaryOp))
+                or not any(site in self._security_ternary_call_ids for site in path)
+                or any(site in self._security_ternary_excluded_call_ids for site in path)):
+            return None
+        info = self._func_info_map[owner.call.callee.name]
+        if (not self._security_body_is_expression(info.node)
+                or info.name in self.ctx.func_ta_ranges
+                or self._security_argument_body_needs_dependencies(info.node.body, {parameter})):
+            return None
+        # Literal arithmetic and unshadowed bar values have no other state to replay.
+        for node, _ in iter_ast_nodes(bound):
+            if isinstance(node, NumberLiteral):
+                continue
+            if isinstance(node, BinOp) and node.op in ("+", "-", "*", "/", "%"):
+                continue
+            if isinstance(node, UnaryOp) and node.op in ("+", "-"):
+                continue
+            if (isinstance(node, Identifier)
+                    and self.ctx.identifier_decl_bindings.get(id(node)) is None
+                    and self._security_lookup_helper_binding_context(
+                        node.name, owner.caller_stack) is None
+                    and (node.name in SECURITY_BAR_FIELDS or self._security_is_bar_index(node))):
+                continue
+            return None
+        index = info.node.params.index(parameter)
+        return self._series_param_element_cpp_type(
+            info, index, self._callable_target_callsite_idx(info, owner.call))
 
     def _security_register_sparse_argument(self, read, bound, bindings) -> bool:
         """Give a sparse parameter its call's clock, beside the dense one."""
@@ -4475,6 +4530,7 @@ class SecurityEmitter:
             and self._security_body_is_expression(
                 self._func_info_map[owner.call.callee.name].node)
         )
+        derived = False
         if counted_loop:
             # This invocation can supply an expression of the counter.
             # Sample the caller's value, with its numeric type.
@@ -4486,14 +4542,17 @@ class SecurityEmitter:
         else:
             source = bound.object if isinstance(bound, Subscript) else bound
             if not isinstance(source, Identifier):
-                return False
-            if (not self._security_identifier_is_global_binding(source)
+                cpp_type = self._security_sparse_arithmetic_argument(
+                    bound, owner, path, read.object.name)
+                if cpp_type not in ("double", "int", "int64_t"):
+                    return False
+                derived = True
+            elif (not self._security_identifier_is_global_binding(source)
                     and self._security_lookup_helper_binding_context(
                         source.name, owner.caller_stack) is not None):
                 # A caller binding keeps its own value and type.
                 return False
-            field = self._security_bar_history_field(source)
-            if field is not None:
+            elif (field := self._security_bar_history_field(source)) is not None:
                 cpp_type = self._security_bar_hist_type(field)
             elif (not owner.method and self._security_is_bar_index(bound)
                   and self.ctx.identifier_decl_bindings.get(id(bound)) is None):
@@ -4519,7 +4578,7 @@ class SecurityEmitter:
         if key not in cells:
             cells[key] = _SecurityArgumentSample(
                 f"_pf_arg_{len(cells)}", f"_sec{sec_id}_call_hist_{len(cells)}",
-                cpp_type, counted_loop=counted_loop)
+                cpp_type, counted_loop=counted_loop, derived=derived)
             self._security_register_call_clock(sec_id, path)
         return True
 
@@ -4648,7 +4707,7 @@ class SecurityEmitter:
                 if sample is None:
                     continue
                 value = render_argument(arg, frame.caller_stack, lines)
-                if sample.counted_loop:
+                if sample.counted_loop or sample.derived:
                     value = self._security_local_value(
                         value, arg, sample.completed_type, frame.caller_stack)
                 # One slot per completed requested bar, pushed after every
@@ -4842,7 +4901,8 @@ class SecurityEmitter:
                         sample = self._security_sampled_argument(
                             n.object.name, bindings, type_query=True)
                         if sample is not None and (
-                                sample.counted_loop or self._security_is_bar_index(bound)):
+                                sample.counted_loop or sample.derived
+                                or self._security_is_bar_index(bound)):
                             # The argument and offset belong to their own
                             # scopes; the parameter lag reads the call's ring.
                             walk(bound, bound_stack)
