@@ -2712,6 +2712,12 @@ def test_native_driver_pin_uses_complete_bytes_against_the_real_base_policy():
     with pytest.raises(ValueError, match="^pytest: proof steps must not be skipped$"):
         policy["check_workflows"](old)
 
+    def without_action_pins(text):
+        # An action pin bump keeps the historical comparison: each action keeps
+        # its name, while its 40-hex pin and the version comment after it become
+        # one fixed token. Any other change in the compared text still fails.
+        return re.sub(r"(uses: [^\s@]+)@[0-9a-f]{40}(?: +#[^\n]*)?", r"\1@<pin>", text)
+
     historical_old, historical_new = dict(old), dict(new)
     for path in (pr_workflow, push_workflow):
         historical = subprocess.run(
@@ -2722,7 +2728,9 @@ def test_native_driver_pin_uses_complete_bytes_against_the_real_base_policy():
         current_body = jobs(sources[path])["pytest"]
         historical_steps, current_steps = step_blocks(historical_body), step_blocks(current_body)
         assert len(historical_steps) == 4 and len(current_steps) == 5
-        assert historical_steps[:3] == current_steps[:3]
+        assert [without_action_pins(step) for step in historical_steps[:3]] == [
+            without_action_pins(step) for step in current_steps[:3]
+        ]
         assert is_pytest_junit_upload(current_steps[4])
         historical_run, current_run = runs(historical_steps[3]), runs(current_steps[3])
         assert historical_run == ["python -m pytest -q -n auto"]
@@ -2735,7 +2743,7 @@ def test_native_driver_pin_uses_complete_bytes_against_the_real_base_policy():
         projected = replace_once(
             current_body, current_steps[3] + current_steps[4], historical_steps[3],
         )
-        assert projected == historical_body
+        assert without_action_pins(projected) == without_action_pins(historical_body)
         for original, fixture in ((old, historical_old), (new, historical_new)):
             assert jobs(original[path])["pytest"] == current_body
             fixture[path] = replace_once(original[path], current_body, projected)
