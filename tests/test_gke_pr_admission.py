@@ -2818,7 +2818,7 @@ def test_bootstrap_reporter_keeps_old_results_only_for_installed_old_caller(monk
 
 # The docs step's run block as the workflow spells it: the fail-open command.
 DOCS_RUN_BLOCK = "        run: |\n" + textwrap.indent(DOCS_COMMAND, " " * 10) + "\n"
-# Round 1's bare command: it fails admit, and with it gate, on any classifier error.
+# A bare call of the rule: it fails admit, and with it gate, on any classifier error.
 FAIL_CLOSED_RUN = '        run: node .github/pineforge/ci/codegen-docs-check.mjs . "$BASE_SHA" "$HEAD_SHA"\n'
 
 
@@ -2872,10 +2872,24 @@ def test_docs_route_is_admitted_and_every_pod_job_keeps_its_allowed_guard():
     for before, after in (
         ("          HEAD_SHA: ${{ steps.identity.outputs.head_sha }}\n        run: |",
          "          HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n        run: |"),
+        ("          BASE_SHA: ${{ steps.identity.outputs.base_sha }}\n"
+         "          HEAD_SHA: ${{ steps.identity.outputs.head_sha }}\n        run: |",
+         "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n"
+         "          HEAD_SHA: ${{ steps.identity.outputs.head_sha }}\n        run: |"),
         ("      docs_only: " + DOCS_OUTPUT + "\n", "      docs_only: 'true'\n"),
     ):
         with pytest.raises(ValueError, match="docs-only classification"):
             check_workflows({**sources, path: replace_once(docs, before, after)})
+    # test-check keeping always() under the docs route is refused.
+    body = jobs(docs)["test-check"]
+    changed = replace_once(body, f"    if: {DOCS_TEST_CHECK_GUARD}\n", "    if: always()\n")
+    with pytest.raises(ValueError, match=re.escape("test-check: always() required")):
+        check_workflows({**sources, path: replace_once(docs, body, changed)})
+    # The docs step placed after the allowed output is refused.
+    *_, docs_step, allowed_step = step_blocks(jobs(docs)["admit"])
+    with pytest.raises(ValueError, match="ordered and exact"):
+        check_workflows({**sources, path: replace_once(
+            docs, docs_step + allowed_step, allowed_step + docs_step)})
 
 
 def test_result_reports_docs_only_success_only_with_exactly_the_legs_skipped(monkeypatch):
