@@ -31,6 +31,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
   outside a conditional; deeper or stateful arguments in the arms are still
   refused
   ([#466](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/466)).
+- A `request.security` timeframe built from correlated ternaries no longer
+  registers periods that no bar can request
+  ([#604](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/604)).
 - When a non-`var` top-level scalar changes only after `request.security`,
   the call reads its declaration value on the requested bar, directly or
   through a copy. `PF-W2014` names the later writer. A plain assignment
