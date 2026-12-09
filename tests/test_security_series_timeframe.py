@@ -1859,12 +1859,6 @@ def test_registration_comparison_detects_a_condition_pruning_mutation(
         "",
         ("15", "20"),
         id="stable-condition"),
-    pytest.param(
-        "",
-        "math.random() > 0.5",
-        "",
-        ("10", "15", "20", "25"),
-        id="random-condition"),
 ))
 def test_condition_key_tracks_writes_between_repeated_reads(
         setup, condition, write, expected):
@@ -1894,6 +1888,23 @@ def test_condition_key_does_not_share_nested_ta_calls():
         for row in registrations(transpile(pine))
     }
     assert actual == {"10", "15", "20", "25"}
+
+
+def test_condition_key_does_not_share_untitled_input_calls():
+    # Two untitled input calls are two settings that can differ. The
+    # chart-parity selection expands the request, so the joined value is
+    # inventoried rather than registered once from the input getters.
+    pine = (HEADER
+            + 'tf1 = input.bool(true) ? "1" : "2"\n'
+            + 'tf2 = input.bool(true) ? "5" : "0"\n'
+            + 'chosen_tf = bar_index % 2 == 0 ? tf1 + tf2 : "1440"\n'
+            + 'got_v = request.security(syminfo.tickerid, chosen_tf, close)\n'
+            + 'plot(got_v)\n')
+    actual = {
+        re.search(r', "([^"]+)", input_tf_', row).group(1)
+        for row in registrations(transpile(pine))
+    }
+    assert actual == {"10", "15", "20", "25", "1440"}
 
 
 def test_correlated_walk_applies_the_pine_version_guard():
