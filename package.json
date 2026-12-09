@@ -10,7 +10,7 @@
     "gate:selftest": "node gate/selftest.mjs"
   },
   "devDependencies": {
-    "pyodide": "314.0.7",
-    "tar": "^8.0.4"
+    "pyodide": "314.0.8",
+    "tar": "^8.1.3"
   }
 }
