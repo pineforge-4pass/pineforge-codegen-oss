@@ -782,6 +782,7 @@ jobs:
         if: steps.ci.outputs.green == 'true'
         with:
           node-version: '22'
+          package-manager-cache: false
 
       - name: Install campaign dependencies
         if: steps.ci.outputs.green == 'true'
