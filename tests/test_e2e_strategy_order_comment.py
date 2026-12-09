@@ -39,6 +39,23 @@ def test_order_comment_passes_the_support_check():
                 if d.message.startswith("strategy.order parameter 'comment' ")]
 
 
+FORMATTED_SOURCE = """//@version=6
+strategy("Order comments")
+strategy.order("F", strategy.long, 1, comment = str.format("{0}", close))
+"""
+
+
+def test_order_formatted_comment_emission():
+    # checks generated C++ only; it does not observe a platform result
+    cpp = transpile_full(FORMATTED_SOURCE)["cpp"]
+    calls = [line.strip() for line in cpp.splitlines()
+             if line.strip().startswith("strategy_order(")]
+    assert len(calls) == 1, (
+        f"NOT COMPARED: expected 1 strategy_order call, got {len(calls)}: {calls}")
+    assert "pine_str_format_tv(" in calls[0]
+    assert "_PFTvFormatValue(" in calls[0]
+
+
 REPLAY_SOURCE = """//@version=6
 strategy("Order comments")
 if bar_index == 0 and strategy.position_size == 0
