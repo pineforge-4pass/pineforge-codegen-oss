@@ -1,7 +1,8 @@
 """Conservative value sets for computed requested timeframes.
 
 Selections contribute every arm unless a literal-only boolean proves which
-arm is taken. Repeated pure ternary conditions retain their shared branch.
+arm is taken. Repeated conditions share a branch only when each read has the
+same value within a bar.
 Storage contributes its seed and every write until its inventory is closed.
 Unknown values and unsupported semantics invalidate the entire proof.
 """
@@ -19,7 +20,6 @@ from ..ast_nodes import (
 )
 from ..external_requests import _Taint
 from ..analyzer import BUILTIN_VARS
-from ..analyzer.base import _BUILTIN_NAMESPACE_NAMES
 from ..limits import (
     MAX_NESTING_DEPTH, MAX_SECURITY_TIMEFRAME_VALUES,
     MAX_SECURITY_TIMEFRAME_WORK, MAX_SOURCE_CHARS, iter_ast_nodes,
@@ -30,6 +30,21 @@ from ..symbols import PineType, TypeSpec
 from .constant_fold import _constant_arguments, fold_constant_expression
 from .tables import BAR_BUILTINS
 from .timeframe_from_seconds import timeframe_from_seconds
+
+
+_BUILTIN_NAMESPACE_IDENTIFIERS = frozenset({
+    "ta", "math", "str", "array", "map", "matrix", "color", "input",
+    "request", "strategy", "syminfo", "timeframe", "barstate", "session",
+    "chart", "label", "line", "box", "table", "linefill", "polyline", "log",
+    "runtime", "ticker", "dividends", "earnings", "splits", "currency",
+    "display", "extend", "format", "hline", "location", "order", "plot",
+    "position", "scale", "shape", "size", "text", "xloc", "yloc", "alert",
+    "barmerge", "font", "adjustment", "backadjustment", "settlement_as_close",
+    "dayofweek", "footprint", "volume_row", "timenow", "time",
+})
+_SAME_VALUE_CONDITION_NAMESPACES = frozenset({
+    "str", "timeframe", "syminfo", "input", "request",
+})
 
 
 class OpenTimeframeSet(Exception):
@@ -141,6 +156,10 @@ class TimeframeValues:
     def _condition_key(self, node):
         """Return a source-shape key that keeps equal branch tests together."""
         self._tick()
+        if isinstance(node, FuncCall):
+            _name, namespace = self.emitter._resolve_callee(node.callee)
+            if namespace not in _SAME_VALUE_CONDITION_NAMESPACES:
+                return ("FuncCall", id(node))
         if isinstance(node, Identifier):
             binding = self._binding(node)
             if (binding in self.unstable
@@ -148,7 +167,7 @@ class TimeframeValues:
                         and node.name not in BUILTIN_VARS
                         and node.name not in BAR_BUILTINS
                         and node.name not in BUILTIN_FUNCTIONS
-                        and node.name not in _BUILTIN_NAMESPACE_NAMES)):
+                        and node.name not in _BUILTIN_NAMESPACE_IDENTIFIERS)):
                 return ("Identifier", id(node))
             return ("Identifier", node.name, binding)
         if isinstance(node, ASTNode):
