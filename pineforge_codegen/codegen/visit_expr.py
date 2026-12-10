@@ -282,13 +282,7 @@ class ExprVisitor:
         if isinstance(node, NaLiteral):
             return "na<double>()"
         if isinstance(node, ColorLiteral):
-            lowered = _color_literal_to_int64(node.value)
-            if lowered is None:
-                # TradingView takes six or eight hex digits. The lexer refuses
-                # any other count in a v6 script; a v5 library's reaches here.
-                self._codegen_error(node, *render_diagnostic(
-                    "PF-E0043", {"value": node.value}))
-            return lowered
+            return _color_literal_to_int64(node.value)
         if isinstance(node, Identifier):
             return self._visit_ident(node)
         if isinstance(node, MemberAccess):

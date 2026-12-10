@@ -67,7 +67,7 @@ left in the two files, by Pine member.
 
 | Location | Construct | Status |
 |---|---|---|
-| `visit_expr.py:140` | `ColorLiteral` → `"0"` | Valid color literals lower to int64 constants. A malformed literal is refused with PF-E0043 at the literal; the lexer refuses one in a v6 source, so only a v5 library's reaches the emitter. |
+| `visit_expr.py:140` | `ColorLiteral` → `"0"` | Valid color literals lower to int64 constants. A zero substituted for a malformed literal is a placeholder defect. |
 | `visit_expr.py:218` | `strategy.short` → `"false"` | Known enum constant. |
 | `visit_expr.py:288` | `strategy.fixed` → `"0"` | Known qty-type constant. |
 | `visit_expr.py:339` | `chart.is_*` non-standard chart types → `"false"` | Correct semantics (batch is always standard OHLCV). |
