@@ -3332,7 +3332,6 @@ class CallVisitor:
                     function_name = intrinsic.name
                     parameter_type = parameter.pine_type.value
                     name = parameter.name
-                    from ..pine_spelling import expr_start
 
                     self._codegen_error(
                         expr_start(argument),
