@@ -204,6 +204,26 @@ val = close
     assert "abs_val" in body
 
 
+def test_transpile_pragma_time_call_defines_its_session_day_shim():
+    """A ``time(tf)`` / ``time_close(tf)`` read only inside a pragma lowers
+    to ``pine_time`` / ``pine_time_close`` with the
+    ``PF_PINE_TIME_SESSION_DAY_ARGS`` tail, so the prelude defines that
+    macro even when the script body calls neither (#602). Left undefined,
+    the tail is a bare identifier and the C++ fails with ``expected ')'``.
+    """
+    src = """//@version=6
+strategy("PragmaTime")
+x = close
+// @pf-trace d_open=time("D")
+// @pf-trace h_close=time_close("240")
+"""
+    cpp = transpile(src, check_support=False)
+    body = _on_bar_body(cpp)
+    assert "PF_PINE_TIME_SESSION_DAY_ARGS(syminfo_.timezone, syminfo_.session)" in body, body
+    assert "#ifdef PF_PINE_TIME_HAS_SESSION_DAY" in cpp, cpp[:2000]
+    assert "#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess" in cpp, cpp[:2000]
+
+
 def test_transpile_is_deterministic_across_runs():
     """Same source -> same generated trace block (no hashing /
     iteration-order surprises). Catches accidental dict ordering bugs
