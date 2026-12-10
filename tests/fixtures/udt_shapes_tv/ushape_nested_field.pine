@@ -1,0 +1,36 @@
+//@version=6
+// Synthetic script: a field of a user-defined type typed as another
+// user-defined type, inside a var object. The script builds the outer
+// object with a nested new, updates the inner object's fields through the
+// outer one and through a variable that holds the inner object, reads
+// them back, and every fourth bar rebinds the outer object's field to a
+// new inner object. Each close's comment spells the fields the script
+// reads on that bar.
+strategy("UDT nested field", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+type Inner
+    float hits
+    float level
+
+type Outer
+    Inner inner
+    float count
+
+var nest = Outer.new(Inner.new(0.0, 0.0), 0.0)
+nest.count := nest.count + 1.0
+nest.inner.hits := nest.inner.hits + 1.0
+held = nest.inner
+held.level := held.level + 0.5
+if bar_index % 4 == 3
+    nest.inner := Inner.new(100.0, 0.0)
+
+outerCount = nest.count
+innerHits = nest.inner.hits
+innerLevel = nest.inner.level
+heldHits = held.hits
+
+mn = minute(time, "UTC")
+if mn == 0 or mn == 30
+    strategy.entry("L", strategy.long)
+if mn == 15 or mn == 45
+    strategy.close("L", comment = str.tostring(outerCount) + "|" + str.tostring(innerHits) + "|" + str.tostring(innerLevel) + "|" + str.tostring(heldHits))
