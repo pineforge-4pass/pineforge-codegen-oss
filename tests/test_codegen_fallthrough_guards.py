@@ -23,6 +23,8 @@ from pineforge_codegen.ast_nodes import (
     Identifier,
     MemberAccess,
 )
+from pineforge_codegen.diagnostic_codes import render_diagnostic
+from pineforge_codegen.errors import CompileError, Level, Phase, SourceLocation
 
 
 def _codegen() -> CodeGen:
@@ -40,14 +42,48 @@ def _codegen() -> CodeGen:
     return CodeGen(ctx)
 
 
+GUARD_FILE = "guards.pine"
+
+
+def _at(col: int) -> SourceLocation:
+    """A position on line 3 of the script a synthetic node stands for."""
+    return SourceLocation(file=GUARD_FILE, line=3, col=col, end_col=col + 1)
+
+
+def _assert_located_refusal(visit, code: str, args: dict, at: SourceLocation) -> None:
+    """``visit()`` refuses the construct with one located codegen error.
+
+    The diagnostic is the catalog entry ``code`` rendered with ``args``, at
+    the construct's first token, and no ValueError escapes."""
+    try:
+        visit()
+    except CompileError as error:
+        diagnostic, = error.diagnostics
+    except ValueError as error:
+        pytest.fail(f"a ValueError escaped: {error}")
+    else:
+        pytest.fail("no CompileError was raised")
+    assert diagnostic.level is Level.ERROR
+    assert diagnostic.phase is Phase.CODEGEN
+    assert diagnostic.code == code
+    assert (diagnostic.message, diagnostic.hint) == render_diagnostic(code, args)
+    location = diagnostic.location
+    assert (location.file, location.line, location.col) == (at.file, at.line, at.col)
+
+
 # --- F2.1: timeframe.<unknown> member access ---------------------------------
 
 
 def test_unknown_timeframe_member_raises():
     cg = _codegen()
-    node = MemberAccess(object=Identifier(name="timeframe"), member="bogus")
-    with pytest.raises(ValueError, match=r"unhandled timeframe\.bogus"):
-        cg._visit_member_access(node)
+    # x = timeframe.bogus
+    node = MemberAccess(
+        object=Identifier(name="timeframe", loc=_at(5)), member="bogus", loc=_at(14),
+    )
+    _assert_located_refusal(
+        lambda: cg._visit_member_access(node),
+        "PF-E5036", {"name": "timeframe.bogus"}, _at(5),
+    )
 
 
 def test_known_timeframe_member_still_ok():
@@ -62,9 +98,14 @@ def test_known_timeframe_member_still_ok():
 
 def test_unknown_syminfo_member_raises():
     cg = _codegen()
-    node = MemberAccess(object=Identifier(name="syminfo"), member="bogus")
-    with pytest.raises(ValueError, match=r"unhandled syminfo\.bogus"):
-        cg._visit_member_access(node)
+    # x = syminfo.bogus
+    node = MemberAccess(
+        object=Identifier(name="syminfo", loc=_at(5)), member="bogus", loc=_at(12),
+    )
+    _assert_located_refusal(
+        lambda: cg._visit_member_access(node),
+        "PF-E1081", {"member": "bogus"}, _at(5),
+    )
 
 
 def test_known_syminfo_member_still_ok():
@@ -79,12 +120,18 @@ def test_known_syminfo_member_still_ok():
 
 def test_unknown_strategy_call_raises():
     cg = _codegen()
+    # strategy.bogus()
     node = FuncCall(
-        callee=MemberAccess(object=Identifier(name="strategy"), member="bogus"),
+        callee=MemberAccess(
+            object=Identifier(name="strategy", loc=_at(1)), member="bogus", loc=_at(9),
+        ),
         args=[],
+        loc=_at(15),
     )
-    with pytest.raises(ValueError, match=r"unhandled strategy\.bogus"):
-        cg._visit_strategy_call("bogus", node)
+    _assert_located_refusal(
+        lambda: cg._visit_strategy_call("bogus", node),
+        "PF-E1045", {"name": "bogus"}, _at(1),
+    )
 
 
 # --- F2.4: bare barssince(...) -----------------------------------------------
@@ -92,9 +139,12 @@ def test_unknown_strategy_call_raises():
 
 def test_bare_barssince_call_raises():
     cg = _codegen()
-    node = FuncCall(callee=Identifier(name="barssince"), args=[])
-    with pytest.raises(ValueError, match=r"bare barssince"):
-        cg._visit_func_call(node)
+    # x = barssince()
+    node = FuncCall(callee=Identifier(name="barssince", loc=_at(5)), args=[], loc=_at(14))
+    _assert_located_refusal(
+        lambda: cg._visit_func_call(node),
+        "PF-E1040", {}, _at(5),
+    )
 
 
 # --- F2.5: array / map unknown method ----------------------------------------

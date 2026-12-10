@@ -15,7 +15,11 @@ def drawing_all_kind(node):
     if (isinstance(node, MemberAccess) and node.member == "all"
             and isinstance(node.object, Identifier)
             and node.object.name in DRAWING_ALL_KINDS):
-        return node.object.name
+        from .analyzer.value_bindings import ValueBindings
+        # The snapshot walk also runs before the analyzer binds identifiers.
+        # An explicit None there means this .all was an ordinary field.
+        if (node.annotations or {}).get(DRAWING_ALL_SNAPSHOT, True) is not None:
+            return ValueBindings.namespace_name(node.object)
     return None
 
 
@@ -96,6 +100,9 @@ def drawing_all_uses(program):
     def kind_of(node):
         kind = drawing_all_kind(node)
         if kind is not None:
+            if any(kind in scope for scope in reversed(scopes)):
+                annotate(node, None)
+                return None
             return kind
         if isinstance(node, Identifier):
             for scope in reversed(scopes):

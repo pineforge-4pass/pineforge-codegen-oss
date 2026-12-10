@@ -106,6 +106,15 @@ class ValueBindings(DiagnosticsHelper):
     copy them without copying the lexical environment.
     """
 
+    @staticmethod
+    def copy_history_parameter(read: Subscript) -> str | None:
+        """The scalar formal copied by this history read's local declaration."""
+        return (read.annotations or {}).get("copy_history_parameter")
+
+    @staticmethod
+    def copied_history_parameters(func: FuncDef | MethodDef) -> tuple[str, ...]:
+        return (func.annotations or {}).get("copied_history_parameters", ())
+
     def __init__(self, program: Program, filename: str,
                  budget: TimeBudget | None = None) -> None:
         self.program = program
@@ -154,6 +163,36 @@ class ValueBindings(DiagnosticsHelper):
         """Whether a namespace-shaped receiver names an authored value."""
         use = (node.annotations or {}).get(_VALUE_USE)
         return isinstance(use, _ValueUse) and use.binding is not None
+
+    @staticmethod
+    def bind_fieldless_receiver(receiver: Identifier, spec) -> None:
+        """Keep the type known to have no fields after its lexical scope ends."""
+        receiver.annotations = {**(receiver.annotations or {}), "fieldless_member_type": spec}
+
+    @staticmethod
+    def namespace_name(receiver, *, symbol=None, owner_spec=None) -> str | None:
+        """Return the qualifier's spelling only if this read can name a namespace."""
+        if not isinstance(receiver, Identifier):
+            return None
+        notes = receiver.annotations or {}
+        fieldless = notes.get("fieldless_member_type")
+        if ((owner_spec is not None and owner_spec.kind != "udt")
+                or (fieldless is not None and (owner_spec is None or owner_spec == fieldless))):
+            return receiver.name
+        use = notes.get(_VALUE_USE)
+        if isinstance(use, _ValueUse):
+            binding = use.binding
+            # A copied use keeps its original scope. A qualifier deliberately
+            # left behind when its variable was renamed still names the builtin.
+            if (binding is not None and binding.kind != "builtin"
+                    and binding.name == receiver.name):
+                return None
+        elif (getattr(symbol, "_pf_decl_node_id", None) is not None
+              or getattr(symbol, "_pf_parameter_owner", None) is not None
+              or (owner_spec is not None and owner_spec.kind == "udt")):
+            # A synthetic read can still have a resolved symbol or receiver type.
+            return None
+        return receiver.name
 
     @staticmethod
     def declaration_of(node: Identifier) -> tuple[int, str] | None:
@@ -213,10 +252,9 @@ class ValueBindings(DiagnosticsHelper):
                     aliases[key] = actual
             if not aliases:
                 continue
-            # Share an existing parameter history. Promoting a scalar formal
-            # just because a local has history would also change which
-            # arguments a requested call can accept.
+            # Share an existing series, but keep a scalar parameter scalar.
             indexed = set()
+            copied_parameters = set()
             copies = []
             for read, _ in iter_ast_nodes(func):
                 if not isinstance(read, Subscript) or not isinstance(read.object, Identifier):
@@ -227,8 +265,6 @@ class ValueBindings(DiagnosticsHelper):
                 elif key is not None and key[0] == id(func):
                     indexed.add(key[1])
             for read, actual in copies:
-                if actual.name not in indexed:
-                    continue
                 receiver = read.object
                 # Keep the source location of the read. The binder must
                 # still see the formal, not a later declaration of its name.
@@ -237,8 +273,22 @@ class ValueBindings(DiagnosticsHelper):
                 scope, position = positions[id(receiver)]
                 binding = scope.resolve(actual.name, position)
                 if binding is not None and binding.declaration == id(func):
-                    read.object = replace(actual, loc=receiver.loc)
-                    self.declaration_bindings[id(read.object)] = (id(func), actual.name)
+                    if actual.name in indexed:
+                        read.object = replace(actual, loc=receiver.loc)
+                        self.declaration_bindings[id(read.object)] = (id(func), actual.name)
+                    else:
+                        # A skipped call holds the last argument. Retain its
+                        # identity without imposing a series on every caller.
+                        read.annotations = {
+                            **(read.annotations or {}), "copy_history_parameter": actual.name,
+                        }
+                        copied_parameters.add(actual.name)
+            if copied_parameters:
+                func.annotations = {
+                    **(func.annotations or {}),
+                    "copied_history_parameters": tuple(
+                        p for p in func.params if p in copied_parameters),
+                }
 
     def _record_write(self, node: Identifier, key: tuple[int, str]) -> None:
         self.written_declarations.add(key)
@@ -371,6 +421,12 @@ class ValueBindings(DiagnosticsHelper):
             if self.budget is not None:
                 self.budget.check(node.loc, Phase.ANALYZER)
             binding = scope.resolve(node.name, position)
+            if role == "qualifier" and _VALUE_USE not in (node.annotations or {}):
+                # A copied v5 receiver needs the same lexical provenance for
+                # dispatch; it does not participate in v6 use diagnostics.
+                node.annotations = {
+                    **(node.annotations or {}), _VALUE_USE: _ValueUse(binding, None),
+                }
             if binding is not None and binding.kind != "builtin":
                 key = (binding.declaration, binding.name)
                 self._v5_ctor_bindings[id(node)] = key

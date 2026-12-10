@@ -32,6 +32,10 @@ evaluates before the first bar), and a ``value`` is computed only over
 defaults, ``+ == != and or not``, ternaries and ``ticker.inherit`` /
 ``standard`` -- so discovery states a value where the run computes the same
 one from the same expression.
+
+A site with a currency target also describes the target and the key of the
+converted request, including when the underlying symbol is the chart's. The
+instrument feed itself is still looked up by symbol and timeframe.
 """
 
 from __future__ import annotations
@@ -41,9 +45,11 @@ from .ast_nodes import (
     NumberLiteral, StringLiteral, Subscript, SwitchStmt, Ternary, UnaryOp,
 )
 from .errors import CompileError, Phase
-from .external_requests import FEED_LOWERING, LOWERING_ANNOTATION, _nodes
+from .external_requests import FEED_LOWERING, LOWERING_ANNOTATION, _nodes, security_request_key
 from .pine_spelling import is_input_call, pine_string_literal
-from .security_contexts import _REGISTRATION_INPUTS, ScriptIndex, _reached, ticker_symbol_arg
+from .security_contexts import (
+    _REGISTRATION_INPUTS, ScriptIndex, _reached, context_key, security_arguments, ticker_symbol_arg,
+)
 
 # A deferred refusal's lowering (``support_checker._lower_no_data_request``,
 # ``external_requests.unpin_requests``).
@@ -102,16 +108,17 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
         entries.append(((*where, len(entries)), entry))
 
     budget = getattr(gen, "_budget", None)
-    foreign = [info for info in gen._security_eval_info if info.get("foreign")]
+    requested = [info for info in gen._security_eval_info
+                 if info.get("foreign") or info.get("currency_node") is not None]
     helpers: set[str] = set()
     unreached: set[str] = set()
-    if any(getattr(calls.get(info["sec_id"]), "containing_func", "") for info in foreign):
+    if any(getattr(calls.get(info["sec_id"]), "containing_func", "") for info in requested):
         # A helper nothing reaches never runs: its registration is never read.
         index = ScriptIndex(ctx.ast)
         helpers = set(index.funcs)
         unreached = helpers - _reached(index)
     try:
-        for info in foreign:
+        for info in requested:
             helper = getattr(calls.get(info["sec_id"]), "containing_func", "")
             if helper in helpers and helper in unreached:
                 continue
@@ -128,6 +135,13 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                 "ignore_invalid_symbol": _guarded(
                     _flag, gen, info.get("ignore_invalid_node"), expand=expand),
             }
+            if (currency := info.get("currency_node")) is not None:
+                item = gen._security_calls[info["sec_id"]]
+                entry["currency"] = _guarded(_currency, gen, currency, expand=expand)
+                entry["key"] = security_request_key(
+                    entry, item["expr_node"], item["gaps_node"], item["lookahead_node"],
+                    info["ignore_invalid_node"],
+                    identifier_binding_nodes=ctx.identifier_binding_nodes)
             column = gen._security_footprint_column(info["sec_id"])
             if column:
                 entry["column"] = column
@@ -140,7 +154,11 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
             symbol, timeframe = _request_args(site)
             gaps, lookahead = _gaps_lookahead(site)
             ignore = site.kwargs.get("ignore_invalid_symbol")
-            add(site.loc, {
+            bound = security_arguments(site)
+            currency = bound[6]
+            if currency is not None:
+                symbol, timeframe, expression, gaps, lookahead, ignore, _ = bound
+            entry = {
                 "symbol": {"kind": "unresolvable", "expr": _spell(symbol)},
                 "timeframe": _guarded(_timeframe, gen, timeframe, expand=False),
                 "lookahead": _barmerge(lookahead, "lookahead_on"),
@@ -148,7 +166,13 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                 "ignore_invalid_symbol": (
                     False if ignore is None else
                     ignore.value if isinstance(ignore, BoolLiteral) else None),
-            })
+            }
+            if currency is not None:
+                entry["currency"] = _guarded(_currency, gen, currency, expand=False)
+                entry["key"] = security_request_key(
+                    entry, expression, gaps, lookahead, ignore,
+                    identifier_binding_nodes=ctx.identifier_binding_nodes)
+            add(site.loc, entry)
     finally:
         # Expanding a name registers a reassigned global's read with the
         # first-bar replay; generation is over, so leave its record as it was.
@@ -198,6 +222,20 @@ def _symbol(gen, node, expand: bool = True) -> dict:
     if not expand:
         return {"kind": "computed", "expr": _spell(node)}
     return _computed(gen, node, resolved, timeframe=False)
+
+
+def _currency(gen, node, expand: bool = True) -> dict:
+    """Describe the target string; an unevaluated expression is not a currency code."""
+    target = _expand(gen, node) if expand else node
+    if (isinstance(target, MemberAccess) and isinstance(target.object, Identifier)
+            and target.object.name == "currency"
+            and gen.ctx.identifier_binding_nodes.get(id(target.object)) is None):
+        return {"kind": "literal", "value": target.member}
+    if isinstance(target, StringLiteral):
+        return {"kind": "literal", "value": target.value}
+    if _is_registered_input(target):
+        return _input(gen, target)
+    return {"kind": "computed", "expr": _spell(target), "binding": context_key(target)}
 
 
 def _registered_timeframe(gen, info: dict, expand: bool = True) -> dict:

@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 import pineforge_codegen.codegen.security as security_module
+from pineforge_codegen.analyzer.contracts import FuncInfo
 from pineforge_codegen import transpile
 from pineforge_codegen.ast_nodes import FuncCall, Identifier, NumberLiteral, Subscript
 from pineforge_codegen.errors import CompileError
@@ -311,7 +312,8 @@ def _registered_ring_types(request_flags, argument, caller_frames=()):
     conditional ``lag(argument)`` that reads ``x[1]``."""
     call = FuncCall(callee=Identifier(name="lag"), args=[argument])
     frame = security_module._SecurityHelperArgumentFrame(
-        {"x": argument}, tuple(caller_frames), call=call)
+        {"x": argument}, tuple(caller_frames),
+        FuncInfo(name="lag", param_types=[], return_type=None), call=call)
     emitter = security_module.SecurityEmitter()
     emitter.ctx = SimpleNamespace(identifier_binding_scopes={})
     emitter._security_calls = [{"sec_id": 0, **request_flags}]
@@ -425,7 +427,8 @@ def test_a_caller_binding_is_not_a_bar_field_by_its_spelling():
     )
     outer = FuncCall(callee=Identifier(name="wrapped"), args=[Identifier(name="close")])
     caller = security_module._SecurityHelperArgumentFrame(
-        {"time": outer.args[0]}, (), call=outer)
+        {"time": outer.args[0]}, (),
+        FuncInfo(name="wrapped", param_types=[], return_type=None), call=outer)
     assert _registered_ring_types({}, Identifier(name="time"), (caller,)) == []
 
 

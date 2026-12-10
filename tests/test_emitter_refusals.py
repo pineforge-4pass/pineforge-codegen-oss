@@ -1,0 +1,153 @@
+"""Located emitter refusals and their source order in synthetic v6 scripts."""
+
+from __future__ import annotations
+
+import pytest
+
+from pineforge_codegen import transpile
+from pineforge_codegen.diagnostic_codes import render_diagnostic
+from pineforge_codegen.errors import CompileError, Level, Phase
+
+FILENAME = "refusals.pine"
+
+
+def _script(*body: str) -> str:
+    """A v6 strategy whose body starts on line 3."""
+    head = ("//@version=6", 'strategy("Emitter refusals")')
+    return "\n".join(head + body) + "\n"
+
+
+def _in_switch_arm(statement: str) -> str:
+    """``statement`` as the body of a switch arm, on line 4 from column 21.
+
+    The support checker only warns about what it finds in a switch's
+    non-default arm, so a call it refuses elsewhere reaches the emitter."""
+    return _script("switch", f"    close > open => {statement}")
+
+
+def _assert_refused(source: str, code: str, args: dict, line: int, col: int) -> None:
+    with pytest.raises(CompileError) as caught:
+        transpile(source, filename=FILENAME)
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.level is Level.ERROR
+    assert diagnostic.phase is Phase.CODEGEN
+    assert diagnostic.code == code
+    assert (diagnostic.message, diagnostic.hint) == render_diagnostic(code, args)
+    location = diagnostic.location
+    assert (location.file, location.line, location.col) == (FILENAME, line, col)
+
+
+def test_unknown_chart_member_is_refused() -> None:
+    """chart.<member> outside the chart variables raised a bare ValueError.
+
+    The read sits inside na(...): a whole statement that only reads the
+    chart namespace is a visual omission the emitter drops unvisited."""
+    _assert_refused(_script("x = na(chart.nonexistent)"), "PF-E5036",
+                    {"name": "chart.nonexistent"}, 3, 8)
+
+
+@pytest.mark.parametrize("arguments", [
+    'timeframe.unlisted, "Frame"',
+    '"D", "Frame", options=["D", timeframe.unlisted]',
+], ids=["default", "option"])
+def test_string_input_reports_the_member_refusal(arguments: str) -> None:
+    declaration = f"choice = input.string({arguments})"
+    _assert_refused(_script(declaration), "PF-E5036", {"name": "timeframe.unlisted"},
+                    3, declaration.index("timeframe.") + 1)
+
+
+@pytest.mark.parametrize("read", [
+    "barstate.unlisted", "session.unlisted", "color.unlisted",
+    "backadjustment.unlisted", "settlement_as_close.unlisted",
+    "adjustment.unlisted", "dayofweek.unlisted",
+    "na(line.unlisted)", "na(table.unlisted)",
+    "strategy.oca.unlisted", "strategy.direction.unlisted",
+    "strategy.commission.unlisted", "strategy.closedtrades.unlisted",
+    "strategy.opentrades.unlisted",
+])
+def test_unlisted_read_does_not_mask_a_later_chart_error(read: str) -> None:
+    """The handwritten tables cannot establish a refusal at the first read."""
+    _assert_refused(_script(f"firstRead = {read}", "x = na(chart.nonexistent)"),
+                    "PF-E5036", {"name": "chart.nonexistent"}, 4, 8)
+
+
+def test_unknown_color_function_is_refused() -> None:
+    """An unknown color.* function in a switch arm was lowered to 0."""
+    _assert_refused(_in_switch_arm("color.nonexistent()"), "PF-E1053",
+                    {"name": "nonexistent"}, 4, 21)
+
+
+def test_unknown_map_function_is_refused() -> None:
+    """An unknown map.* function in a switch arm was lowered to 0."""
+    _assert_refused(_in_switch_arm("map.nonexistent()"), "PF-E1057",
+                    {"name": "nonexistent"}, 4, 21)
+
+
+def test_unknown_array_function_is_refused() -> None:
+    """An unknown array.* function in a switch arm was lowered to 0."""
+    _assert_refused(_in_switch_arm("array.nonexistent()"), "PF-E1056",
+                    {"name": "nonexistent"}, 4, 21)
+
+
+def test_array_function_without_its_array_is_refused() -> None:
+    """The emitter names the missing id argument at the array.size() call."""
+    _assert_refused(_script("array.size()"), "PF-E2025",
+                    {"key": "array.size", "name": "id"}, 3, 1)
+
+
+def test_two_array_function_without_its_arrays_is_refused() -> None:
+    """array.covariance() in a switch arm names neither array: the refusal
+    names its first parameter, id1, where a one-array function names id."""
+    _assert_refused(_in_switch_arm("array.covariance()"), "PF-E2025",
+                    {"key": "array.covariance", "name": "id1"}, 4, 21)
+
+
+def test_unknown_timeframe_function_is_refused() -> None:
+    """An unknown timeframe.* function in a switch arm raised a bare
+    ValueError."""
+    _assert_refused(_in_switch_arm("timeframe.nonexistent()"), "PF-E1052",
+                    {"name": "nonexistent"}, 4, 21)
+
+
+@pytest.mark.parametrize("side", ["closedtrades", "opentrades"])
+def test_unknown_trade_accessor_is_refused(side: str) -> None:
+    """An unknown trade accessor in a switch arm read the trade's profit."""
+    _assert_refused(_in_switch_arm(f"strategy.{side}.nonexistent(0)"),
+                    "PF-E1045", {"name": f"{side}.nonexistent"}, 4, 21)
+
+
+def test_unknown_strategy_risk_function_is_refused() -> None:
+    """An unknown strategy.risk.* function in a switch arm, which the risk
+    statement lowering does not take, is refused with its sub-namespace in
+    the name."""
+    _assert_refused(_in_switch_arm("strategy.risk.nonexistent()"),
+                    "PF-E1045", {"name": "risk.nonexistent"}, 4, 21)
+
+
+@pytest.mark.parametrize("name", [
+    "exit_price", "exit_time", "exit_bar_index", "exit_comment", "exit_id",
+])
+def test_open_trade_exit_accessor_is_refused(name: str) -> None:
+    """The switch-arm diagnostic names the accessor and points to closedtrades."""
+    hint = (f"strategy.opentrades has no '{name}' accessor in Pine v6 "
+            "(it only exists on strategy.closedtrades).")
+    _assert_refused(_in_switch_arm(f"strategy.opentrades.{name}(0)"),
+                    "PF-E1044",
+                    {"full": f"strategy.opentrades.{name}", "hint": hint},
+                    4, 21)
+
+
+@pytest.mark.parametrize("call, key, parameter", [
+    ("color.new(transp = 50)", "color.new", "color"),
+    ("color.rgb(255, 0)", "color.rgb", "blue"),
+    ("color.r()", "color.r", "color"),
+    ("color.from_gradient(close, 0, 100, color.red)",
+     "color.from_gradient", "top_color"),
+    ("color()", "color", "x"),
+])
+def test_color_builder_without_a_required_argument_is_refused(
+        call: str, key: str, parameter: str) -> None:
+    """A color builder or cast that leaves a required parameter without an
+    argument was lowered to 0."""
+    _assert_refused(_script(f"c = {call}"), "PF-E2025",
+                    {"key": key, "name": parameter}, 3, 5)

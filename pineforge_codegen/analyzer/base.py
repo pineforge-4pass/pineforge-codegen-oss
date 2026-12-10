@@ -134,10 +134,9 @@ _BUILTIN_NAMESPACE_NAMES = frozenset({
     "dayofweek", "footprint", "volume_row", "timenow", "time",
 })
 
-# The spellings whose bare read ``Analyzer._visit_Identifier`` leaves to a
-# namespace handler: such a read gets no value type and no declaration binding
-# there. A script declaration under one of them that is also a built-in
-# variable's name is named apart before the type visit
+# A bare read of one of these spellings is a namespace prefix unless a
+# value declaration owns the read. A script declaration under one of them
+# that is also a built-in variable's name is named apart before the type visit
 # (``callable_history_names.separate_builtin_script_declarations``).
 _NAMESPACE_PREFIX_IDENTIFIERS = frozenset({
     "strategy", "ta", "input", "math", "str", "color",
@@ -5931,6 +5930,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     symbol=sec.symbol,
                     foreign=sec.foreign,
                     ignore_invalid=sec.ignore_invalid,
+                    currency=sec.currency,
                     loc=sec.loc,
                     string_replay_origin=sec.string_replay_origin,
                     string_history_reads=sec.string_history_reads,
@@ -6466,7 +6466,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         if isinstance(node, ColorLiteral):
             return True
         if isinstance(node, MemberAccess):
-            return isinstance(node.object, Identifier) and node.object.name == "color"
+            return ValueBindings.namespace_name(node.object) == "color"
         if isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess):
             callee = node.callee
             return (isinstance(callee.object, Identifier) and callee.object.name == "color"
@@ -10875,15 +10875,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
     def _visit_Identifier(self, node: Identifier) -> PineType:
         sym = self._symbols.resolve(node.name)
+        if (node.name in _NAMESPACE_PREFIX_IDENTIFIERS
+                and ValueBindings.namespace_name(node, symbol=sym) is not None):
+            return PineType.VOID
         local_builtin = (
             node.name in BUILTIN_VARS and sym is not None
             and sym.scope != "global" and bool(self._collection_scope_stack)
             and getattr(sym, "_pf_decl_node_id", None) is not None
         )
-        # Some identifiers are namespace prefixes handled elsewhere
-        if not local_builtin and node.name in _NAMESPACE_PREFIX_IDENTIFIERS:
-            return PineType.VOID
-
         block_owner = getattr(sym, "_pf_script_block_owner", None)
         if id(node) not in self._identifier_decl_bindings:
             # Later type queries can revisit this node after its source scope
@@ -10951,6 +10950,29 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         return PineType.FLOAT
 
     def _visit_MemberAccess(self, node: MemberAccess) -> PineType:
+        if isinstance(node.object, Identifier):
+            # A declaration named apart from a builtin may have kept a
+            # qualifier in its original spelling. Once its returned type
+            # is known to be a record, this read needs its actual storage.
+            binding = ValueBindings.declaration_of(node.object)
+            if binding is not None and binding[1] != node.object.name:
+                bound = self._symbols.resolve(binding[1])
+                spec = getattr(bound, "type_spec", None)
+                if spec is not None and spec.kind == "udt" and spec.name in self._udt_fields:
+                    node.object.name = binding[1]
+            sym = self._symbols.resolve(node.object.name)
+            if ValueBindings.namespace_name(node.object, symbol=sym) is None:
+                # Record this read while its lexical scope is still active.
+                self._visit_Identifier(node.object)
+                udt_name = getattr(sym, "udt_type_name", None)
+                spec = getattr(sym, "type_spec", None) or self._type_spec_from_expr(node.object)
+                if udt_name is None and spec is not None and spec.kind == "udt":
+                    udt_name = spec.name
+                if udt_name in self._udt_fields:
+                    return self._udt_fields.get(udt_name, {}).get(node.member, PineType.UNKNOWN)
+                if spec is None:
+                    return PineType.UNKNOWN
+                ValueBindings.bind_fieldless_receiver(node.object, spec)
         constant = self._builtin_constant_info(node)
         if constant is not None:
             return constant.storage_type
@@ -11162,22 +11184,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if ns in ("dividends", "earnings", "splits"):
                 return PineType.FLOAT
 
-            sym = self._symbols.resolve(ns)
-            # A field read's receiver is an identifier read like any other:
-            # codegen needs its binding scope (``_call_site_var_name``).
-            self._identifier_binding_scopes[id(node.object)] = (
-                getattr(sym, "scope", None) if sym is not None else None
-            )
-            udt_name = None
-            if sym is not None:
-                udt_name = sym.udt_type_name
-                if udt_name is None and sym.type_spec is not None and sym.type_spec.kind == "udt":
-                    udt_name = sym.type_spec.name
-            if udt_name:
-                field_type = (self._udt_fields.get(udt_name) or {}).get(node.member)
-                if field_type is not None:
-                    return field_type
-
         # Handle nested member access (e.g., strategy.oca.reduce,
         # strategy.closedtrades.profit, strategy.commission.percent)
         if isinstance(node.object, MemberAccess):
@@ -11192,8 +11198,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     return self._type_hint_to_pine(str(field_spec))
             self._visit(node.object)
             # strategy.closedtrades.* and strategy.opentrades.* return types
-            if (isinstance(node.object.object, Identifier) and
-                    node.object.object.name == "strategy"):
+            if ValueBindings.namespace_name(node.object.object) == "strategy":
                 sub = node.object.member
                 if sub in ("closedtrades", "opentrades"):
                     # .profit, .entry_price, .exit_price, .commission, etc. → FLOAT

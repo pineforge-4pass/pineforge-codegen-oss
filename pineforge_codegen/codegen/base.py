@@ -348,7 +348,7 @@ from .emit_top import ENUM_STRING_INCLUDE, LOOP_CLOCK_INCLUDE, LOOP_WATCHDOG_CPP
 # plus the per-kind handlers for var-decl, assignment, tuple-assign,
 # if/for/while/switch and the if/switch-as-expression lowering).
 from .visit_stmt import StmtVisitor
-from .visit_expr import ExprVisitor, _BUILTIN_NAMESPACE_NAMES
+from .visit_expr import ExprVisitor, _BUILTIN_NAMESPACE_NAMES, _MemberFallback
 from .visit_call import CallVisitor
 
 # DrawingVisitor owns the drawing-objects-as-data dispatch (line/box/label/
@@ -952,10 +952,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._array_receiver_counter = 0
         # UDT / enum (needed before _collect_known_vars for input.enum)
         self._udt_defs: dict[str, list] = {}
+        self._udt_names_by_cpp_type: dict[str, str] = {}
         self._enum_defs: dict[str, list[str]] = {}
         for stmt in ctx.ast.body:
             if isinstance(stmt, TypeDecl):
                 self._udt_defs[stmt.name] = stmt.fields
+                self._udt_names_by_cpp_type[self._safe_name(stmt.name)] = stmt.name
             if isinstance(stmt, EnumDecl):
                 self._enum_defs[stmt.name] = stmt.members
         self._enum_member_strings: dict[str, list[str]] = getattr(
@@ -1127,8 +1129,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._fixnan_site_map[id(_fsite.node)] = _fsite
             elif id(_fsite.node) not in self._fixnan_site_map:
                 self._fixnan_site_map[id(_fsite.node)] = _fsite
-        # Track strategy series vars (e.g., strategy.closedtrades[1])
-        self._strategy_series_vars: set[str] = set()
+        # Strategy series names and the scalar reads that supply their samples.
+        self._strategy_series_vars: dict[str, MemberAccess] = {}
         # session.* flags read at an offset at the top level (their per-bar
         # Series): _prescan_session_history.
         self._session_history_flags: set[str] = set()
@@ -1444,6 +1446,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # a helper nothing reaches keeps the chart registration.
                 "foreign": bool(item.get("foreign")) and not item.get("dead"),
                 "symbol_node": item.get("symbol_node"),
+                "currency_node": None if item.get("dead") else item.get("currency_node"),
                 "ignore_invalid_node": item.get("ignore_invalid_node"),
                 "series_tf_invalid": item.get("series_tf_invalid"),
                 "runtime_context": bool(item.get("runtime_context")),
@@ -3126,17 +3129,24 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         Gates the PF_PINE_TIME_SESSION_DAY_ARGS prelude shim (emit_top.py) so
         scripts that never call ``time(tf[, session[, tz]])`` /
         ``time_close(...)`` stay byte-identical. A ``var`` initializer is
-        also text-scanned, mirroring ``_detect_matrix_usage``.
+        also text-scanned, mirroring ``_detect_matrix_usage``. A
+        ``// @pf-trace`` expression lowers through the same visitor, so it
+        is walked too: a pragma-only ``time("D")`` needs the shim (#602).
         """
         pat = re.compile(r"(?<![\w.])time(?:_close)?\s*\(")
         for _, _, init_str in self.ctx.var_members:
             if init_str and pat.search(str(init_str)):
                 return True
-        for node in self._walk_ast(self.ctx.ast):
-            if isinstance(node, FuncCall) and (node.args or node.kwargs):
-                fn, ns = self._resolve_callee(node.callee)
-                if ns is None and fn in ("time", "time_close"):
-                    return True
+        roots = [self.ctx.ast] + [
+            pragma.expr_node for pragma in (self.ctx.pf_trace_pragmas or [])
+            if getattr(pragma, "expr_node", None) is not None
+        ]
+        for root in roots:
+            for node in self._walk_ast(root):
+                if isinstance(node, FuncCall) and (node.args or node.kwargs):
+                    fn, ns = self._resolve_callee(node.callee)
+                    if ns is None and fn in ("time", "time_close"):
+                        return True
         return False
 
     def _detect_vwap_usage(self) -> bool:
@@ -3887,10 +3897,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return False
         if isinstance(node, MemberAccess):
             if isinstance(node.object, Identifier):
-                if (_spell_read is not None
-                        and ValueBindings.has_value_binding(node.object)):
-                    return False
-                ns = node.object.name
+                ns = ValueBindings.namespace_name(node.object)
                 if ns == "timeframe":
                     return node.member in self._TF_STABLE_MEMBERS
                 if ns == "math":
@@ -4148,8 +4155,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if node.value.name in self._timeframe_period_vars:
                 self._timeframe_period_vars.add(node.name)
         elif (isinstance(node.value, MemberAccess)
-              and isinstance(node.value.object, Identifier)
-              and node.value.object.name == "timeframe"
+              and ValueBindings.namespace_name(node.value.object) == "timeframe"
               and node.value.member == "period"):
             self._timeframe_period_vars.add(node.name)
         # Input calls: extract default value
@@ -4259,31 +4265,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
     def _prescan_strategy_series(self) -> None:
         """Pre-scan AST to find strategy.* variables used with history operator."""
-        def walk(node):
-            if node is None:
-                return
+        for node, _ in iter_ast_nodes(self.ctx.ast):
             if isinstance(node, Subscript) and isinstance(node.object, MemberAccess):
-                if isinstance(node.object.object, Identifier) and node.object.object.name == "strategy":
-                    self._strategy_series_vars.add(f"_strat_{node.object.member}")
-            for attr in ("body", "else_body", "cases"):
-                children = getattr(node, attr, None)
-                if isinstance(children, list):
-                    for child in children:
-                        walk(child)
-            for attr in ("value", "target", "condition", "true_val", "false_val",
-                         "left", "right", "object", "operand", "callee", "index"):
-                child = getattr(node, attr, None)
-                if child is not None:
-                    walk(child)
-            args = getattr(node, "args", None)
-            if isinstance(args, list):
-                for a in args:
-                    walk(a)
-            kwargs = getattr(node, "kwargs", None)
-            if isinstance(kwargs, dict):
-                for v in kwargs.values():
-                    walk(v)
-        walk(self.ctx.ast)
+                if ValueBindings.namespace_name(node.object.object) == "strategy":
+                    self._register_strategy_series(node.object)
 
     def _prepare_trace_history(self) -> None:
         """Register strategy buffers and refuse builtins with no history
@@ -4317,10 +4302,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         continue
                     elif self._is_session_flag(node.object):
                         continue  # _prescan_session_history includes traces
-                    elif (root == "strategy" and len(parts) == 1
-                          and parts[0] in self._STRAT_SERIES_PUSH):
-                        self._strategy_series_vars.add(f"_strat_{parts[0]}")
-                        continue
+                    elif root == "strategy" and len(parts) == 1:
+                        pine_type = sigs.get_variable_type(root, parts[0])
+                        if pine_type not in (PineType.BOOL, PineType.STRING):
+                            # Share the sampler, including zero for a scalar fallback.
+                            self._register_strategy_series(node.object)
+                            continue
                     name = ".".join([root, *reversed(parts)])
                 else:
                     continue
@@ -4884,13 +4871,22 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # chart's history.
         global_reads = getattr(self.ctx, "func_global_history_reads", {}) or {}
         for fi in self.ctx.func_infos:
-            names = global_reads.get(fi.name)
-            if not names or fi.node is None:
+            if fi.node is None:
+                continue
+            names = global_reads.get(fi.name, ())
+            copied = ValueBindings.copied_history_parameters(fi.node)
+            if not names and not copied:
                 continue
             for context in self._inline_history_contexts_for_owner(fi.name):
                 if (context is None or (fi.name, context)
                         in self._requested_context_only_inline_contexts):
                     continue
+                for param in copied:
+                    register_one(
+                        "udf_series_arg", (id(fi.node), param),
+                        self._series_param_element_cpp_type(fi, fi.node.params.index(param)),
+                        context,
+                    )
                 for name in names:
                     register_one(
                         "fn_global_hist",
@@ -4970,8 +4966,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     def _is_session_flag(node) -> bool:
         """Whether ``node`` is a ``session.*`` boolean (``session.ismarket``)."""
         return (isinstance(node, MemberAccess)
-                and isinstance(node.object, Identifier)
-                and node.object.name == "session"
+                and ValueBindings.namespace_name(node.object) == "session"
                 and node.member in SESSION_FLAG_MEMBERS)
 
     def _session_history_member(self, flag: str) -> str:
@@ -6386,14 +6381,21 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lines.append(f"    {cpp_type} {site.member_name} = na<{cpp_type}>();")
 
         # 8. Strategy series (e.g., strategy.closedtrades[1])
-        for svar in sorted(self._strategy_series_vars):
-            member = svar.replace("_strat_", "")
-            # Determine type: int for count vars, double for float vars
-            if member in ("closedtrades", "opentrades", "wintrades", "losstrades",
-                          "eventrades"):
-                lines.append(f"    Series<int> {svar}{_mbb};")
+        strategy_samples: dict[str, str] = {}
+        for svar, access in sorted(self._strategy_series_vars.items()):
+            value = self._visit_expr(access)
+            cpp_type = "double"
+            if isinstance(value, _MemberFallback):
+                value = "0"
             else:
-                lines.append(f"    Series<double> {svar}{_mbb};")
+                pine_type = sigs.get_variable_type("strategy", access.member)
+                if pine_type == PineType.INT:
+                    cpp_type = "int"
+                elif pine_type in (PineType.BOOL, PineType.STRING):
+                    # Known nonnumeric members keep their legacy slot value.
+                    value = "double{}"
+            lines.append(f"    Series<{cpp_type}> {svar}{_mbb};")
+            strategy_samples[svar] = value
 
         # 8. session.* flags read at an offset at the top level: one Series per
         #    flag, pushed on every chart bar (emit_top.py).
@@ -6722,7 +6724,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         # 11. on_bar()
         self._current_instance_name = None
-        self._emit_on_bar(lines)
+        self._emit_on_bar(lines, strategy_samples)
         lines.append("")
 
         # 11a2. precalculate and run
@@ -7034,10 +7036,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 return True
             # strategy.risk.* — handled in _visit_stmt, not skipped
         if isinstance(node, MemberAccess):
-            if isinstance(node.object, Identifier) and node.object.name in SKIP_NAMESPACES:
+            if ValueBindings.namespace_name(node.object) in SKIP_NAMESPACES:
                 return True
             # strategy.risk member access — not skipped (handled in _visit_stmt)
-        if isinstance(node, Identifier) and node.name in SKIP_NAMESPACES:
+        if isinstance(node, Identifier) and ValueBindings.namespace_name(node) in SKIP_NAMESPACES:
             return True
         return False
 

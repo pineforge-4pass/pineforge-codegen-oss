@@ -38,8 +38,6 @@ Mixin contract — host class must provide the following attributes
   members whose first-bar init is emitted in ``_emit_on_bar``.
 - ``self._array_vars`` (``set[str]``): array-typed var members.
 - ``self._map_vars`` (``set[str]``): map-typed var members.
-- ``self._strategy_series_vars`` (``set[str]``): series mirrors of
-  ``strategy.*`` member values pushed every bar.
 - ``self._reads_trade_history`` (``bool``): set when emitted code reads a
   ``strategy.closedtrades.*`` accessor; drives the deferred retention policy
   and the exported reader bit.
@@ -97,6 +95,7 @@ from ..ast_nodes import (
     TupleLiteral, VarDecl, WhileStmt,
 )
 from ..analyzer import FuncInfo, TACallSite
+from ..analyzer.value_bindings import ValueBindings
 from ..cpp_names import cpp_identifier_fragment
 from ..symbols import PineType, method_receiver_cpp_token
 from .tables import (
@@ -495,6 +494,12 @@ class TopLevelEmitter:
             for class_name, row in self._TA_PINE_LAYER_CLASSES.items()
             if class_name in used
         ]
+        if any(
+            index not in self._dead_ta_indices and site.uses_fixed_call_window
+            and self._ta_cached_plan(site) is None
+            for index, site in enumerate(self.ctx.ta_call_sites)
+        ):
+            declared.append((self._TA_LENGTH_HEADER, None))
         declared.extend((row[1], row[2]) for row in self._ta_series_length_rows())
         lines: list[str] = []
         for header, include in self._TA_PINE_LAYER_INCLUDES.items():
@@ -2199,19 +2204,6 @@ private:
             "#endif",
         ])
 
-    # Map strategy series member name to push expression
-    _STRAT_SERIES_PUSH = {
-        "position_size": "signed_position_size()",
-        "closedtrades": "((int)trades_.size())",
-        "opentrades": "((signed_position_size() != 0) ? 1 : 0)",
-        "wintrades": "count_wintrades()",
-        "losstrades": "count_losstrades()",
-        "equity": "(current_equity() + open_profit(current_bar_.close))",
-        "netprofit": "net_profit()",
-        "openprofit": "open_profit(current_bar_.close)",
-        "initial_capital": "initial_capital_",
-    }
-
     def _emit_history_series_write(
             self, lines: list[str], pad: str, member: str, value: str) -> None:
         """Emit one Pine-series write without conflating history with isnew.
@@ -2246,7 +2238,7 @@ private:
         lines.append(f"{pad}else {member}.update({value});")
         lines.append(f"{pad}{flag} = true;")
 
-    def _emit_on_bar(self, lines: list[str]) -> None:
+    def _emit_on_bar(self, lines: list[str], strategy_samples: dict[str, str]) -> None:
         self._lexical_drawing_types = {}
         self._lexical_udt_types = {}
         self._lexical_series_bindings = {}
@@ -2348,11 +2340,9 @@ private:
                 continue
             self._emit_history_series_write(lines, "        ", _bsafe, _bexpr)
 
-        # a2. Push strategy series
-        for svar in sorted(self._strategy_series_vars):
-            member = svar.replace("_strat_", "")
-            push_expr = self._STRAT_SERIES_PUSH.get(member, "0")
-            self._emit_history_series_write(lines, "        ", svar, push_expr)
+        # a2. Write the samples chosen with the strategy series declarations.
+        for svar, value in strategy_samples.items():
+            self._emit_history_series_write(lines, "        ", svar, value)
 
         # a3. Push the session.* flags the top level reads at an offset: its
         #     history is the chart bars', whether or not the read runs on this
@@ -3456,6 +3446,14 @@ private:
 
         lines.append(f"    {ret_type} {func_name}({', '.join(param_strs)}) {{")
         self._emit_function_global_history_updates(fi, lines)
+        for param in ValueBindings.copied_history_parameters(node):
+            member = self._inline_history_member_by_key.get(
+                ("udf_series_arg", id(node), param, self._current_instance_name))
+            if member is not None:
+                value = self._series_bridge_value_expr(
+                    self._visit_expr(Identifier(name=param)),
+                    self._series_param_element_cpp_type(fi, node.params.index(param)))
+                lines.append(f"        {member}.update({value});")
 
         # A session.* flag the body reads at an offset: its history is this
         # call site's calls, so push the flag once per call, before a lazy

@@ -59,6 +59,7 @@ class TACallSite:
     ctor_nodes: list = field(default_factory=list)
     # Chart clock of the written site. Requested-context copies keep their own clock.
     uses_execution_window: bool = False
+    uses_fixed_call_window: bool = False
 
 
 @dataclass
@@ -222,6 +223,8 @@ class SecurityCallInfo:
     # under the shared replay check; one registered as a current value leaves
     # when a store feeding it before the call would be passed over.
     string_history_reads: dict = field(default_factory=dict)
+    # Optional target currency of request.security, distinct from the symbol's quote.
+    currency: Any = None
 
 
 @dataclass

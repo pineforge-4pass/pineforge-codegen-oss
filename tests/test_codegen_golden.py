@@ -127,11 +127,10 @@ def test_g2_backadjustment_on_wrong_decl_type_control():
 
 
 @pytest.mark.parametrize(
-    "name", ["backadjustment", "settlement_as_close", "adjustment"])
+    "name",
+    ["backadjustment", "settlement_as_close", "adjustment", "timeframe", "h"])
 def test_g2_authored_instance_named_like_an_adjustment_namespace(name):
-    """A record instance bound to a name that spells a data-adjustment namespace
-    is an authored receiver, not the namespace: reading its float field keeps
-    floating storage instead of the namespace constants' integer storage."""
+    """A tuple-bound record supplies its field value and type for any name."""
     cpp = _gen(
         "type Holder\n"
         "    float factor = 0.0\n"
@@ -141,6 +140,7 @@ def test_g2_authored_instance_named_like_an_adjustment_namespace(name):
         f"v = {name}.factor\n"
     )
     assert_member_type(cpp, "v", "double")
+    assert f"v = _pf_udt_Holder.read({name}).factor;" in cpp
 
 
 def test_g2_adjustment_dividends_no_string():

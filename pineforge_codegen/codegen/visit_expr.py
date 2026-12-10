@@ -68,10 +68,8 @@ Mixin contract — host class must provide the following attributes
 - ``self._enum_defs`` (``dict[str, dict[str, ...]]``): enum name →
   member map; ``_visit_member_access`` consults it before falling
   through to the generic ``Identifier.member`` path.
-- ``self._strategy_series_vars`` (``set[str]``): collected by
-  ``_visit_subscript`` whenever it encounters a
-  ``strategy.<member>[k]`` history access; the emitter creates
-  matching ``_strat_<member>`` series later.
+- ``self._strategy_series_vars`` (``dict[str, MemberAccess]``):
+  ``strategy.<member>[k]`` buffer names and their scalar source reads.
 
 Sibling-mixin methods consumed via ``self``:
 
@@ -92,7 +90,10 @@ from .constant_fold import NON_CONSTANT, fold_constant_expression
 from .run_stops import checked_history_offset, history_offset_guard, request_stop
 from .capacities import literal_history_offset
 
+from ..diagnostic_codes import render_diagnostic
+from ..analyzer.value_bindings import ValueBindings
 from ..errors import CodegenInvariantError, Phase
+from ..pine_spelling import expr_start
 from ..symbols import TypeSpec
 from ..builtin_constants import builtin_constant
 from ..external_requests import UNPINNED_ANNOTATION
@@ -224,6 +225,18 @@ def _ast_children(node):
             yield from _ast_nodes_in(value)
 
 
+def _member_path(node: MemberAccess) -> str:
+    """The dotted spelling of a member read on a namespace name
+    (``strategy.oca.reduce``), for a diagnostic that names it."""
+    members = []
+    while isinstance(node, MemberAccess):
+        members.append(node.member)
+        node = node.object
+    if isinstance(node, Identifier):
+        members.append(node.name)
+    return ".".join(reversed(members))
+
+
 def _ast_nodes_in(value):
     if isinstance(value, ASTNode):
         yield value
@@ -233,6 +246,10 @@ def _ast_nodes_in(value):
     elif isinstance(value, dict):
         for item in value.values():
             yield from _ast_nodes_in(item)
+
+
+class _MemberFallback(str):
+    """The legacy C++ string for a member without a scalar lowering."""
 
 
 class ExprVisitor:
@@ -885,17 +902,20 @@ class ExprVisitor:
         # this branch only fires on input that already failed to compile, so
         # the all-green corpus never exercises it.)
         if not self._ident_is_resolvable(name):
-            hint = None
-            if name in _REALTIME_ONLY_VARS:
-                hint = (f"'{name}' is a realtime-only Pine v6 builtin with no "
-                        f"value in a batch backtest.")
-            self._codegen_error(
-                node,
-                f"Unknown variable '{name}' — not a PineForge builtin or a "
-                f"declared variable.",
-                hint=hint,
-            )
+            self._unknown_variable_error(node, name)
         return safe
+
+    def _unknown_variable_error(self, node: ASTNode, name: str) -> None:
+        hint = None
+        if name in _REALTIME_ONLY_VARS:
+            hint = (f"'{name}' is a realtime-only Pine v6 builtin with no "
+                    f"value in a batch backtest.")
+        self._codegen_error(
+            node,
+            f"Unknown variable '{name}' — not a PineForge builtin or a "
+            f"declared variable.",
+            hint=hint,
+        )
 
     def _nonfinite_int_read(self, safe: str) -> str:
         """A read of a ``_nonfinite_int_names`` name: an infinity reads na, as
@@ -971,29 +991,31 @@ class ExprVisitor:
             return self._visit_expr(StringLiteral(value=currency))
         return "syminfo_.currency"
 
+    def _refuse_unknown_member(self, node: MemberAccess) -> None:
+        """Locate an unhandled namespace read that used to raise ValueError."""
+        self._codegen_error(expr_start(node), *render_diagnostic(
+            "PF-E5036", {"name": _member_path(node)}))
+
     def _visit_member_access(self, node: MemberAccess) -> str:
         from ..drawing_all import drawing_all_kind, drawing_all_refusal
-        kind = drawing_all_kind(node)
-        if kind is not None:
-            if kind == "polyline":
-                self._codegen_error(node, drawing_all_refusal(kind))
-            return self._emit_drawing_all_snapshot(kind)
+        owner_spec = self._type_spec_from_expr(node.object)
+        ns = ValueBindings.namespace_name(node.object, owner_spec=owner_spec)
         # UDT field whose type was a drawing primitive (label/line/box/
         # linefill/polyline/table/chart.point) — the field is dropped from
         # the emitted struct, so a raw ``recv.field`` would fail to compile.
         # Emit a labelled zero placeholder so any read site stays well-formed.
         # See: pineforge-codegen issue #10.
-        if self._is_omitted_udt_field(node):
+        if ns is None and self._is_omitted_udt_field(node):
             return "/* drawing field omitted */ 0"
 
         # User-defined objects are numeric handles into a per-type arena.  The
         # arena lookup returns a real record lvalue, so this one lowering serves
         # reads, assignment targets, nested field chains and method receivers.
-        owner_spec = self._type_spec_from_expr(node.object)
         if (
-            owner_spec is not None
+            ns is None and owner_spec is not None
             and owner_spec.kind == "udt"
             and owner_spec.name in self._udt_defs
+            and node.member in self.ctx.udt_defs[owner_spec.name]
         ):
             owner = self._visit_expr(node.object)
             arena = self._udt_arena_member_name(owner_spec.name)
@@ -1019,11 +1041,15 @@ class ExprVisitor:
                 # call reaches the array it holds.
                 return f"(*{field})"
             return field
-        sizing = self._builtin_sizing_constant(node)
-        if sizing is not None:
-            return self._visit_expr(StringLiteral(value=sizing.value))
-        if isinstance(node.object, Identifier):
-            ns = node.object.name
+        if ns is not None:
+            kind = drawing_all_kind(node)
+            if kind is not None:
+                if kind == "polyline":
+                    self._codegen_error(node, drawing_all_refusal(kind))
+                return self._emit_drawing_all_snapshot(kind)
+            sizing = self._builtin_sizing_constant(node)
+            if sizing is not None:
+                return self._visit_expr(StringLiteral(value=sizing.value))
             constant = builtin_constant(ns, node.member)
             if constant is not None:
                 return f'std::string("{self._cpp_string_escape(constant.value)}")'
@@ -1226,13 +1252,7 @@ class ExprVisitor:
                                    "left_visible_bar_time",
                                    "right_visible_bar_time"):
                     return "0"
-                # Defensive: support_checker (COSMETIC_MEMBERS / UNSUPPORTED_MEMBERS)
-                # should already have warned/rejected any unhandled chart.* member.
-                # Reaching here is a bug.
-                raise ValueError(
-                    f"codegen: unhandled chart.{node.member} — analyzer should have rejected. "
-                    f"Add a handler above or extend UNSUPPORTED_MEMBERS."
-                )
+                self._refuse_unknown_member(node)
             if ns == "timeframe":
                 if node.member == "period":
                     return 'script_tf_'
@@ -1259,14 +1279,7 @@ class ExprVisitor:
                 if node.member == "isticks":
                     # Batch engine does not support tick-resolution data.
                     return "false"
-                # Defensive: the if-chain above covers every Pine v6 timeframe.*
-                # namespace variable. An unknown member is invalid Pine that
-                # would otherwise emit a silent "0". Mirror the chart.* guard.
-                raise ValueError(
-                    f"codegen: unhandled timeframe.{node.member} — not a valid "
-                    f"Pine v6 timeframe namespace variable. Add a handler above "
-                    f"if this is a new builtin."
-                )
+                self._refuse_unknown_member(node)
             if ns == "barstate":
                 if node.member == "isfirst":
                     return "(bar_index_ == 0)"
@@ -1289,10 +1302,9 @@ class ExprVisitor:
                 # backadjustment.{on,off,inherit} / settlement_as_close.{on,off,inherit}
                 # Emit as integer constants (accepted by engine, which ignores them).
                 # Codegen silently drops these from request.security kwargs.
-                # Unknown member falls back to "inherit" (2).
                 return ON_OFF_INHERIT_MAP.get(node.member, "2")
             if ns == "adjustment":
-                # adjustment.none / dividends / splits. Unknown member -> "none" (0).
+                # adjustment.none / dividends / splits.
                 return ADJUSTMENT_MAP.get(node.member, "0")
             if ns == "barmerge":
                 # A barmerge constant held or compared as a value (the
@@ -1384,13 +1396,12 @@ class ExprVisitor:
                 _syminfo = SYMINFO_MEMBER_MAP.get(node.member)
                 if _syminfo is not None:
                     return _syminfo
-                # Defensive: support_checker rejects any syminfo.* member not in
-                # SUPPORTED_SYMINFO (== frozenset(SYMINFO_MEMBER_MAP)). Reaching
-                # here means the checker was bypassed or the two tables drifted.
-                raise ValueError(
-                    f"codegen: unhandled syminfo.{node.member} — analyzer should "
-                    f"have rejected. Add it to SYMINFO_MEMBER_MAP."
-                )
+                # The support checker refuses a syminfo.* member outside
+                # SUPPORTED_SYMINFO (== frozenset(SYMINFO_MEMBER_MAP)) with
+                # the same code, but only warns in a switch arm, so the
+                # emitter refuses it too.
+                self._codegen_error(expr_start(node), *render_diagnostic(
+                    "PF-E1081", {"member": node.member}))
             if ns == "display":
                 # plot_display (ints for C++; TV uses these in settings — backtest ignores)
                 return DISPLAY_MAP.get(node.member, "0")
@@ -1414,7 +1425,7 @@ class ExprVisitor:
         # Handle nested member access: strategy.oca.reduce, strategy.closedtrades.profit(), etc.
         if isinstance(node.object, MemberAccess):
             if isinstance(node.object.object, Identifier):
-                outer_ns = node.object.object.name
+                outer_ns = ValueBindings.namespace_name(node.object.object)
                 if outer_ns == "strategy":
                     sub = node.object.member
                     # strategy.commission.percent, strategy.oca.*, strategy.direction.*
@@ -1450,27 +1461,17 @@ class ExprVisitor:
                     return "0"
 
         # Enum member access: EnumName.Member -> named int constant (matches emitted const)
-        if isinstance(node.object, Identifier):
-            name = node.object.name
-            if name in self._enum_defs:
-                members = self._enum_defs[name]
-                if node.member in members:
-                    return (
-                        f"{self._safe_name(name)}_"
-                        f"{self._safe_name(node.member)}"
-                    )
+        if ns in self._enum_defs and node.member in self._enum_defs[ns]:
+            return f"{self._safe_name(ns)}_{self._safe_name(node.member)}"
 
-        # Unknown member access — emit as string constant (e.g., enum values)
+        # No record field or namespace member matched. Only chart.point
+        # exposes raw host fields here.
         obj = self._visit_expr(node.object)
         if isinstance(node.object, Identifier):
             name = node.object.name
-            # If the variable is known (defined in symbol table or as a var),
-            # member access on a scalar C++ type is invalid. This happens when
-            # PineScript UDTs (type declarations) are used — we don't support
-            # them yet, so emit a safe default.
             sym = self.ctx.symbols.resolve(name)
             if (
-                sym is not None
+                ns is None or sym is not None
                 or name in self._var_names
                 or name in self._current_loop_vars
                 or name in self._current_func_param_types
@@ -1503,7 +1504,9 @@ class ExprVisitor:
                 )
             if name not in self.ctx.series_vars:
                 # Unknown identifier — likely an enum value
-                return f'std::string("{self._cpp_string_escape(node.member)}")'
+                return _MemberFallback(
+                    f'std::string("{self._cpp_string_escape(node.member)}")'
+                )
         recv_spec = self._type_spec_from_expr(node.object)
         point = (
             (recv_spec is not None and recv_spec.name == "chart.point")
@@ -2417,6 +2420,11 @@ class ExprVisitor:
                  f"({receiver}[1]).{field.member}.",
         )
 
+    def _register_strategy_series(self, access: MemberAccess) -> str:
+        name = f"_strat_{access.member}"
+        self._strategy_series_vars.setdefault(name, access)
+        return name
+
     def _visit_subscript(self, node: Subscript) -> str:
         # An array's or a matrix's history (collection_history.py).
         collection_history = self._lower_collection_history(node)
@@ -2439,6 +2447,14 @@ class ExprVisitor:
             name = node.object.name
             if requested_string_global(self.ctx, node.object):
                 return f"{self._safe_name(name)}[{series_idx}]"
+            parameter = ValueBindings.copy_history_parameter(node)
+            if parameter is not None:
+                info = self._func_info_map.get(getattr(self, "_active_func_name", None))
+                if info is not None:
+                    member = self._inline_history_member_by_key.get(
+                        ("udf_series_arg", id(info.node), parameter, self._current_instance_name))
+                    if member is not None:
+                        return f"{member}[{series_idx}]"
             # A script variable read through history in a plain UDF body: the
             # call site's own history of it.
             if id(node) in self.ctx.func_global_history_nodes:
@@ -2499,16 +2515,10 @@ class ExprVisitor:
                     )
                 return f"{receiver}[{checked_idx}]"
         # Handle strategy.* history access (e.g., strategy.position_size[1])
-        if isinstance(node.object, MemberAccess):
-            if isinstance(node.object.object, Identifier):
-                ns = node.object.object.name
-                if ns == "strategy":
-                    # Strategy variables with history operator — use series tracking
-                    member = node.object.member
-                    series_name = f"_strat_{member}"
-                    if series_name not in self._strategy_series_vars:
-                        self._strategy_series_vars.add(series_name)
-                    return f"{series_name}[{series_idx}]"
+        if (isinstance(node.object, MemberAccess)
+                and ValueBindings.namespace_name(node.object.object) == "strategy"):
+            series_name = self._register_strategy_series(node.object)
+            return f"{series_name}[{series_idx}]"
         if self._is_session_flag(node.object):
             return self._visit_session_history(node, series_idx)
         # History reference applied directly to an inline call result, e.g.

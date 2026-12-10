@@ -1,7 +1,8 @@
 """Conservative value sets for computed requested timeframes.
 
 Selections contribute every arm unless a literal-only boolean proves which
-arm is taken. Chart and setup-input conditions retain their full union.
+arm is taken. Repeated conditions share a branch only when each read has the
+same value within a bar.
 Storage contributes its seed and every write until its inventory is closed.
 Unknown values and unsupported semantics invalidate the entire proof.
 """
@@ -10,21 +11,40 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import fields
 from itertools import product
 
 from ..ast_nodes import (
-    Assignment, BinOp, BoolLiteral, ExprStmt, FuncCall, Identifier, IfStmt,
+    ASTNode, Assignment, BinOp, BoolLiteral, ExprStmt, FuncCall, Identifier, IfStmt,
     MemberAccess, NumberLiteral, StringLiteral, SwitchStmt, Ternary, UnaryOp, VarDecl,
 )
 from ..external_requests import _Taint
+from ..analyzer import BUILTIN_VARS
 from ..limits import (
     MAX_NESTING_DEPTH, MAX_SECURITY_TIMEFRAME_VALUES,
     MAX_SECURITY_TIMEFRAME_WORK, MAX_SOURCE_CHARS, iter_ast_nodes,
 )
 from ..security_contexts import ScriptIndex, TIMEFRAME_SOURCES_ANNOTATION
+from ..signatures import BUILTIN_FUNCTIONS
 from ..symbols import PineType, TypeSpec
 from .constant_fold import _constant_arguments, fold_constant_expression
+from .tables import BAR_BUILTINS
 from .timeframe_from_seconds import timeframe_from_seconds
+
+
+_BUILTIN_NAMESPACE_IDENTIFIERS = frozenset({
+    "ta", "math", "str", "array", "map", "matrix", "color", "input",
+    "request", "strategy", "syminfo", "timeframe", "barstate", "session",
+    "chart", "label", "line", "box", "table", "linefill", "polyline", "log",
+    "runtime", "ticker", "dividends", "earnings", "splits", "currency",
+    "display", "extend", "format", "hline", "location", "order", "plot",
+    "position", "scale", "shape", "size", "text", "xloc", "yloc", "alert",
+    "barmerge", "font", "adjustment", "backadjustment", "settlement_as_close",
+    "dayofweek", "footprint", "volume_row", "timenow", "time",
+})
+_SAME_VALUE_CONDITION_NAMESPACES = frozenset({
+    "str", "timeframe", "syminfo", "request",
+})
 
 
 class OpenTimeframeSet(Exception):
@@ -123,10 +143,139 @@ class TimeframeValues:
         return tuple(result)
 
     def strings(self, node):
-        values = self._values(node, {})
+        try:
+            paths = self._correlated_values(node, {})
+            values = self._bounded(value for value, _conditions in paths)
+        except (OpenTimeframeSet, ValueError, TypeError, KeyError,
+                ArithmeticError, RecursionError):
+            values = self._values(node, {})
         if any(type(value) is not str for value in values):
             raise OpenTimeframeSet
         return [StringLiteral(value=value, loc=node.loc) for value in values]
+
+    def _condition_key(self, node):
+        """Return a source-shape key that keeps equal branch tests together."""
+        self._tick()
+        if isinstance(node, FuncCall):
+            _name, namespace = self.emitter._resolve_callee(node.callee)
+            if namespace not in _SAME_VALUE_CONDITION_NAMESPACES:
+                return ("FuncCall", id(node))
+        if isinstance(node, Identifier):
+            binding = self._binding(node)
+            if (binding in self.unstable
+                    or (binding is None
+                        and node.name not in BUILTIN_VARS
+                        and node.name not in BAR_BUILTINS
+                        and node.name not in BUILTIN_FUNCTIONS
+                        and node.name not in _BUILTIN_NAMESPACE_IDENTIFIERS)):
+                return ("Identifier", id(node))
+            return ("Identifier", node.name, binding)
+        if isinstance(node, ASTNode):
+            values = []
+            for field in fields(node):
+                if field.name not in ("loc", "annotations"):
+                    values.append((field.name, self._condition_key(getattr(node, field.name))))
+            return (type(node).__name__, tuple(values))
+        if isinstance(node, (list, tuple)):
+            return tuple(self._condition_key(value) for value in node)
+        if isinstance(node, dict):
+            return tuple(sorted(
+                (key, self._condition_key(value)) for key, value in node.items()
+            ))
+        try:
+            hash(node)
+        except TypeError:
+            return repr(node)
+        return node
+
+    @staticmethod
+    def _merge_conditions(left, right):
+        merged = dict(left)
+        for key, value in right:
+            if key in merged and merged[key] != value:
+                return None
+            merged[key] = value
+        return tuple(merged.items())
+
+    def _correlated_values(self, node, env, conditions=(), seen=frozenset()):
+        """Evaluate supported expressions while retaining repeated conditions."""
+        self._tick()
+        if (node.annotations or {}).get("pine_version") == 5:
+            raise OpenTimeframeSet
+        sources = (node.annotations or {}).get(TIMEFRAME_SOURCES_ANNOTATION)
+        if sources is not None:
+            return [(value, conditions) for value in self._values(node, env)]
+        if isinstance(node, (StringLiteral, NumberLiteral, BoolLiteral)):
+            return [(node.value, conditions)]
+        if isinstance(node, Identifier):
+            binding = self._binding(node)
+            if binding in env:
+                return [(value, conditions) for value in env[binding]]
+            decl = self.declarations.get(binding)
+            if decl is None or binding in seen:
+                raise OpenTimeframeSet
+            if binding in self.unstable:
+                return [(value, conditions) for value in self._values(node, env)]
+            return self._correlated_values(
+                decl.value, {}, conditions, seen | {binding})
+        if isinstance(node, Ternary):
+            self._condition(node.condition)
+            chosen = self._constant_bool(node.condition)
+            if chosen is not None:
+                branch = node.true_val if chosen else node.false_val
+                return self._correlated_values(branch, env, conditions, seen)
+            key = self._condition_key(node.condition)
+            paths = []
+            for selected, branch in ((True, node.true_val), (False, node.false_val)):
+                merged = self._merge_conditions(conditions, ((key, selected),))
+                if merged is not None:
+                    paths.extend(self._correlated_values(branch, env, merged, seen))
+            return paths
+        if isinstance(node, UnaryOp):
+            paths = self._correlated_values(node.operand, env, conditions, seen)
+            return [
+                (self._fold(UnaryOp(op=node.op, operand=self._literal(value))), branch)
+                for value, branch in paths
+            ]
+        if isinstance(node, BinOp):
+            left = self._correlated_values(node.left, env, conditions, seen)
+            right = self._correlated_values(node.right, env, conditions, seen)
+            paths = []
+            for left_value, left_conditions in left:
+                for right_value, right_conditions in right:
+                    merged = self._merge_conditions(left_conditions, right_conditions)
+                    if merged is not None:
+                        paths.append((
+                            self._fold(BinOp(
+                                left=self._literal(left_value),
+                                op=node.op,
+                                right=self._literal(right_value),
+                            )),
+                            merged,
+                        ))
+            return paths
+        if isinstance(node, FuncCall):
+            name, namespace = self.emitter._resolve_callee(node.callee)
+            if (namespace is None and name in self.index.funcs) or not _Taint._is_pure(
+                    namespace, name):
+                return [(value, conditions) for value in self._values(node, env)]
+            arguments = _constant_arguments(node) if node.kwargs else node.args
+            argument_paths = [
+                self._correlated_values(argument, env, conditions, seen)
+                for argument in arguments
+            ]
+            paths = []
+            for combination in product(*argument_paths):
+                values = [value for value, _branch in combination]
+                merged = conditions
+                for _value, branch in combination:
+                    merged = self._merge_conditions(merged, branch)
+                    if merged is None:
+                        break
+                if merged is not None:
+                    paths.append((self._builtin(namespace, name, values), merged))
+            return paths
+        return [(value, conditions) for value in self._values(node, env)]
 
     def _values(self, node, env):
         self._tick()

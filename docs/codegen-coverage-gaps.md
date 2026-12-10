@@ -57,30 +57,38 @@ tables (`HARD_REJECT_FUNC`, `HARD_REJECT_NAMESPACE`, `NOT_YET_FUNC`,
 
 ### Triage summary
 
+The locations are those of the 2026-05-28 tree; the status column was
+updated on 2026-12-10. `tests/test_emitter_refusals.py` pins each refusal
+named below except four: `tests/test_codegen_fallthrough_guards.py` pins
+the refusals of an unknown `timeframe.*` or `syminfo.*` member, a bare
+`barssince(...)` and a generic `strategy.<unknown>(...)`.
+`tests/test_emitter_placeholder_returns.py` lists every placeholder return
+left in the two files, by Pine member.
+
 | Location | Construct | Status |
 |---|---|---|
 | `visit_expr.py:140` | `ColorLiteral` → `"0"` | Valid color literals lower to int64 constants. A zero substituted for a malformed literal is a placeholder defect. |
 | `visit_expr.py:218` | `strategy.short` → `"false"` | Known enum constant. |
 | `visit_expr.py:288` | `strategy.fixed` → `"0"` | Known qty-type constant. |
 | `visit_expr.py:339` | `chart.is_*` non-standard chart types → `"false"` | Correct semantics (batch is always standard OHLCV). |
-| `visit_expr.py:340-345` | `chart.<unknown>` → `raise ValueError` | An internal guard must become a located refusal under the emission invariant. A bare exception is an error-reporting defect. |
-| `visit_expr.py:371-372` | `timeframe.isticks` → `"false"`; other `timeframe.*` → `"0"` | The known `isticks` branch describes batch data. The unknown-member catch-all is a placeholder defect even if upstream checks prevent it from running. |
+| `visit_expr.py:340-345` | `chart.<unknown>` → `raise ValueError` | Refused with PF-E5036 at the read. |
+| `visit_expr.py:371-372` | `timeframe.isticks` → `"false"`; other `timeframe.*` → `"0"` | The known `isticks` branch describes batch data; an unknown member is refused with PF-E5036 at the read. |
 | `visit_expr.py:385,388` | `barstate.isrealtime` → `"false"`; other `barstate.*` → `"false"` | The known historical-bar value is separate from the unknown-member catch-all, which is a placeholder defect. |
 | `visit_expr.py:396,405,412,417,423` | `backadjustment.*`, `settlement_as_close.*`, `adjustment.*`, `dayofweek.*` catch-alls | Known constants have defined values; unknown-member defaults are placeholder defects. An engine accepting an int does not establish Pine semantics. |
 | `visit_expr.py:443` | `session.<unknown>` → `"false"` | Known members being enumerated does not justify a value for an unknown member. The catch-all is a placeholder defect. |
-| `visit_expr.py:448` | `syminfo.<unknown>` → `"0"` | The historical whitelist blocked unknown members upstream; the emitter placeholder is still a defect. |
+| `visit_expr.py:448` | `syminfo.<unknown>` → `"0"` | Refused with PF-E1081, the support checker's code, at the read, including in a switch arm, where the checker only warns. |
 | `visit_expr.py:459` | `color.<unknown>` → `"0"` | The historical whitelist covered known constants; an unknown-member placeholder is still a defect. |
 | `visit_expr.py:461` (historical audit) | Legacy visual namespace fallbacks → `"0"` | Inventoried size, position, line/label style and shape constants now use typed string values from `builtin_constants.py` before these fallbacks. Remaining missing value lowerings are defects; rendering omissions do not justify substituting zero for a value. |
 | `visit_expr.py:484-507` | `strategy.oca.<unknown>`, `strategy.direction.<unknown>`, `strategy.commission.<unknown>`, `strategy.closedtrades.<unknown>`, `strategy.opentrades.<unknown>` catch-alls | Known enum values do not define unknown members. The catch-all defaults are placeholder defects. |
-| `visit_call.py:357` | `map.<unknown>(...)` → `"0"` | The historical whitelist rejected unknown functions upstream; the emitter placeholder is still a defect. |
-| `visit_call.py:404` | `array.<unknown>(...)` → `"0"` | The historical whitelist rejected unknown functions upstream; the emitter placeholder is still a defect. |
-| `visit_call.py:411-414` | `SKIP_NAMESPACES`/`SKIP_VAR_TYPES`/`SKIP_FUNC_NAMES` → `"0"` | The audit treated these as visual omissions. A missing lowering remains a defect even when its result is usually ignored. |
-| `visit_call.py:664,689` | `timestamp()` with 0 or 1 positional args → `"0"` | Arity must be checked against the applicable overload, including the string overload. A placeholder zero is not an arity check or a timestamp lowering. |
-| `visit_call.py:693` | `barssince(...)` → `"0"` | The historical checker rejected this bare call upstream; the emitter placeholder is still a defect. |
-| `visit_call.py:809-815` | `timeframe.<unknown>(...)` → `raise ValueError` | The historical whitelist rejected unknown functions upstream. The internal guard must become a located refusal. |
-| `visit_call.py:1057` | `strategy.opentrades.exit_time(idx)` → `"0"` | Accepting zero in the engine does not establish Pine semantics. Apply the accessor grammar and return semantics; any placeholder remains a defect. |
-| `visit_call.py:1088` | Generic `strategy.<unknown>(...)` → `"0"` | The historical checker rejected unknown functions upstream; the emitter placeholder is still a defect. |
-| `visit_call.py:1096-1109` | `color.new/r/g/b/t/rgb/from_gradient` with missing args → `"0"` | Missing required arguments need signature checks, not placeholder values. The historical rejection of `color.from_gradient` has since changed, as noted above. |
+| `visit_call.py:357` | `map.<unknown>(...)` → `"0"` | Refused with PF-E1057 at the call, including in a switch arm, where the support checker only warns. |
+| `visit_call.py:404` | `array.<unknown>(...)` → `"0"` | Refused with PF-E1056 at the call, including in a switch arm; an array function called without arguments is refused with PF-E2025 (its array is missing). `array.new_color`, `array.new_table` and a call whose arguments bind no array still lower to `0`: open gaps. |
+| `visit_call.py:411-414` | `SKIP_NAMESPACES`/`SKIP_VAR_TYPES`/`SKIP_FUNC_NAMES` → `"0"` | Unchanged, still open: a value lowering needs the engine's handles of visual objects and plots. |
+| `visit_call.py:664,689` | `timestamp()` with 0 or 1 positional args → `"0"` | No placeholder remains: the current tree lowers the overloads, the string overload included, and refuses a call without year, month and day or with a date string it cannot read (PF-E5027 to PF-E5030). |
+| `visit_call.py:693` | `barssince(...)` → `"0"` | A bare call is refused with PF-E1040, the support checker's code and hint, at the call, including in a switch arm, where the checker only warns. |
+| `visit_call.py:809-815` | `timeframe.<unknown>(...)` → `raise ValueError` | Refused with PF-E1052 at the call, including in a switch arm. |
+| `visit_call.py:1057` | `strategy.opentrades.exit_time(idx)` → `"0"` | TradingView declares the exit accessors on `strategy.closedtrades` only: every `strategy.opentrades.exit_*` call is refused with PF-E1044, including in a switch arm. An unknown trade accessor, which read the trade's profit, is refused with PF-E1045. |
+| `visit_call.py:1088` | Generic `strategy.<unknown>(...)` → `"0"` | Refused with PF-E1045 at the call, including in a switch arm, where the support checker only warns. |
+| `visit_call.py:1096-1109` | `color.new/r/g/b/t/rgb/from_gradient` with missing args → `"0"` | A call that leaves a required parameter without an argument is refused with PF-E2025, as is the cast `color()`; an unknown `color.*` function is refused with PF-E1053. The one-argument `color.new` of a v5 library and the transparent-black approximation of `color.from_gradient` remain open gaps. |
 
 ### Conclusion
 
@@ -93,15 +101,26 @@ or the engine ignores the result.
 Two `raise ValueError` guards (`visit_call.py:812`, `visit_expr.py:342`)
 were added to expose internal failures. Those errors still need conversion
 to located refusals where the emission invariant permits refusal.
+(2026-12-10: both are now located refusals, PF-E1052 and PF-E5036. So
+are the four guards that an older test pinned to `ValueError`: an unknown
+`timeframe.*` member (PF-E5036), an unknown `syminfo.*` member (PF-E1081),
+a bare `barssince(...)` (PF-E1040) and a generic `strategy.<unknown>(...)`
+(PF-E1045).)
 
 The audit's original conclusion of no further work does not resolve these
 defects or authorize new refusals of TradingView-valid, compiling scripts.
+
+## Strategy variable follow-up (2026-12-10)
+
+| Location | Construct | Status |
+| --- | --- | --- |
+| `codegen/visit_expr.py`, `codegen/base.py` (`_generate_cpp`) | A direct strategy member without a scalar lowering | The scalar read keeps the escaped member name as a string. `_generate_cpp` chooses `0` for its history sample. Both are open lowering gaps until the TradingView variable list can be compared. |
 
 ## Array range and slice follow-up (2026-09-25)
 
 TradingView probes on `BINANCE:ETHUSDT.P`, 15 minutes, 2025-04-01 through
 2025-04-08 used the operation's result in each order signal. An earlier
-unobserved probe let TradingView eliminate the operation and was discarded.
+unobserved probe let TradingView eliminate the operation and was dropped.
 
 | Operation | TradingView evidence | PineForge behavior |
 |---|---|---|
@@ -141,3 +160,25 @@ The 314 public corpus strategies all still transpile, and their emitted C++
 hashes are unchanged. There is no public TU or public trade tape to regrade
 for this change; the changed behavior is diagnostic or accepts a formerly
 over-rejected source.
+
+## Map values of a user-defined type (2026-12-10)
+
+The fixture stores objects of a user-defined type in a `map<string, T>`
+and a `map<int, T>`. PineForge refuses these declarations: the support
+checker reports PF-E1059, "map values must be primitive in PineForge's
+supported map subset.", at each `map.new<K, T>()` call
+(`pineforge_codegen/support_checker.py:1960-1961`), and a declared
+`map<K, T>` type is refused the same way (PF-E1002). This is a known gap,
+not intended behavior. Tests in `tests/test_pinemap_semantics.py`,
+`tests/test_pinemap_boundaries_and_order.py` and
+`tests/test_map_param_methods.py` still expect the refusal message for
+such maps; the fix updates them.
+
+The fix needs both sides, engine first. The engine's map Snapshot
+(`include/pineforge/map.hpp:602` at engine `c80646dd4cf48b9076d35257213e41bd4b268076`) static_asserts
+primitive values; its comment asks for a recursive, alias-aware checkpoint
+for user-defined types. Whether the engine's map holds handle values as it
+stands has not been checked. The codegen follows: admit the shape and emit
+`PineMap<K, T>` over the type's handle. Both are separate changes. The
+synthetic script `tests/fixtures/udt_shapes_tv/ushape_map_values.pine` holds
+the shape for a TradingView capture and for that fix. Refs #622.

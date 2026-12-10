@@ -22,6 +22,48 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ## Unreleased
 
+[#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
+
+- History reads of numeric `strategy.*` variables now sample the same value
+  as a direct read. This also covers trade counts and average prices
+  ([#625](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/625), [#630]).
+- `request.security` keys include the requested currency when one is given.
+  When registering a feed for another symbol, the emitter now passes a
+  positional `ignore_invalid_symbol` argument through just like the named
+  argument, even when currency is omitted ([#630]).
+- With [#630], the emitter diagnoses constructs it used to lower to a made-up
+  value or stop on with an internal exception: an unknown member of
+  `chart` or `timeframe` (`PF-E5036`); an unknown `map.*`, `array.*`,
+  `timeframe.*` or `color.*` function or trade accessor in a switch arm,
+  where the support checker only warns (`PF-E1057`, `PF-E1056`,
+  `PF-E1052`, `PF-E1053`, `PF-E1045`); an unknown `syminfo.*` member, a
+  bare `barssince(...)` or an unknown `strategy.*` function in a switch
+  arm, with the support checker's own codes (`PF-E1081`, `PF-E1040`,
+  `PF-E1045`); `strategy.opentrades.exit_*` (`PF-E1044`), since the
+  [Pine v6 reference](https://www.tradingview.com/pine-script-reference/v6/#fun_strategy.closedtrades.exit_price)
+  lists the exit accessors on `strategy.closedtrades` only; a color builder, the
+  `color()` cast or an array function called without a required argument
+  (`PF-E2025`).
+
+- `ta.range`, `ta.stoch` and `ta.wpr` calls with a constant length inside an
+  `if` block now use the fixed-window class, so they count only the bars on
+  which the call runs
+  ([#586](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/586), [#630]).
+- A helper called inside the arms of a `?:` in `request.security` now reads
+  the history of its requested call for a derived scalar argument, as it does
+  outside a conditional; deeper or stateful arguments in the arms are still
+  refused
+  ([#466](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/466), [#630]).
+- A `request.security` timeframe built from correlated ternaries no longer
+  registers periods that no bar can request; conditions whose values can
+  change between reads, including written variables and function calls, keep
+  every possible pairing of the arms
+  ([#604](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/604), [#630]).
+- `strategy.order` passes its comment to the engine, so the entry keeps it as
+  its signal text, and the support check no longer reports the comment as
+  unsupported
+  ([#592](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/592), [#630]).
+
 ## 1.16.0 — 2026-12-10
 
 - When a non-`var` top-level scalar changes only after `request.security`,

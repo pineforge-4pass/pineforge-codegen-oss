@@ -1,0 +1,43 @@
+//@version=6
+// Synthetic script: objects of a user-defined type held as map values,
+// under string keys and under int keys. The script puts objects in both
+// maps, gets them back, updates a field through the object it got and
+// reads the fields again; a put every fourth bar replaces one object.
+// Each close's comment spells the fields the script reads on that bar.
+strategy("UDT map values", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+type Slot
+    float hits
+    float level
+
+var byName = map.new<string, Slot>()
+var byId = map.new<int, Slot>()
+if bar_index == 0
+    byName.put("a", Slot.new(0.0, 0.0))
+    byName.put("b", Slot.new(0.0, 0.0))
+    byId.put(1, Slot.new(0.0, 0.0))
+    byId.put(2, Slot.new(0.0, 0.0))
+
+named = byName.get("a")
+named.hits += 1.0
+named.level := bar_index * 0.5
+keyed = byId.get(2)
+keyed.hits := keyed.hits + 2.0
+if bar_index % 4 == 0
+    byName.put("b", Slot.new(1000.0, 0.0))
+fresh = byName.get("b")
+fresh.hits += 1.0
+
+seen = byName.get("a")
+namedHits = seen.hits
+namedLevel = seen.level
+keyedHits = byId.get(2).hits
+freshHits = byName.get("b").hits
+idleHits = byId.get(1).hits
+slots = byName.size() + byId.size()
+
+mn = minute(time, "UTC")
+if mn == 0 or mn == 30
+    strategy.entry("L", strategy.long)
+if mn == 15 or mn == 45
+    strategy.close("L", comment = str.tostring(namedHits) + "|" + str.tostring(namedLevel) + "|" + str.tostring(keyedHits) + "|" + str.tostring(freshHits) + "|" + str.tostring(idleHits) + "|" + str.tostring(slots))

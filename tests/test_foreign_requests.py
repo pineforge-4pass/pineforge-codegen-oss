@@ -27,15 +27,16 @@ closed by its own close, with lookahead on the latest opened by its open.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen.errors import CompileError, Level
 from tests._compile import compile_cpp
-from tests._e2e import chart_feed_head, skip_unless_e2e_env
+from tests._e2e import chart_feed_head, reference_codegen, skip_unless_e2e_env, transpile_json
 from tests._requests import FACTS, build, hourly, run, same, write_root
 
 
@@ -85,6 +86,130 @@ def test_currency_and_ticker_constructors_stay_refused():
             ('c = request.security(ticker.modify("PF:A"), "60", close)\n', "ticker.modify(...)")):
         with pytest.raises(CompileError, match=re.escape(needle)):
             transpile(HEAD + body + TRADE)
+
+
+def _price_request(options="", *, symbol='"SYNTH:OTHER"'):
+    return (HEAD + f'price = request.security({symbol}, timeframe.period, close{options})\n'
+            'if price > open\n    strategy.entry("Sample", strategy.long)\n')
+
+
+_POSITIONAL = ", barmerge.gaps_off, barmerge.lookahead_off, "
+
+
+@pytest.mark.parametrize(("options", "code"), [
+    pytest.param(", currency = currency.CAD", "PF-E1082", id="keyword"),
+    pytest.param(_POSITIONAL + "false, currency.CAD", "PF-E1083", id="seventh"),
+])
+@pytest.mark.xfail(strict=True, raises=CompileError,
+                   reason="PF-E1082 / PF-E1083 stay until engine conversion is available")
+def test_currency_forms_compile_through_the_checked_path(options, code):
+    try:
+        transpile(_price_request(options))
+    except CompileError as exc:
+        assert {d.code for d in exc.diagnostics if d.level == Level.ERROR} == {code}
+        raise
+
+
+def _currency_record(options):
+    records = transpile_full(_price_request(options), check_support=False)["requests"]
+    assert len(records) == 1, records
+    return records[0]
+
+
+@pytest.mark.parametrize("ignore", [False, True])
+def test_currency_key_normalizes_named_and_seventh_positional_forms(ignore):
+    flag = str(ignore).lower()
+    named = _currency_record((", ignore_invalid_symbol = true" if ignore else "")
+                             + ", currency = currency.CAD")
+    positional = _currency_record(_POSITIONAL + flag + ", currency.CAD")
+    assert named["ignore_invalid_symbol"] is positional["ignore_invalid_symbol"] is ignore
+    assert named["key"] == positional["key"]
+    assert json.loads(named["key"])["currency"] == named["currency"] == {
+        "kind": "literal", "value": "CAD",
+    }
+
+
+def test_currency_key_separates_targets_on_one_request():
+    source = (HEAD + 'priceIn(string unit) => '
+              'request.security("SYNTH:OTHER", timeframe.period, close, currency = unit)\n'
+              'if priceIn(currency.CAD) > priceIn(currency.CHF)\n'
+              '    strategy.entry("Sample", strategy.long)\n')
+    records = transpile_full(source, check_support=False)["requests"]
+    assert len(records) == 2, records
+    first, second = records
+    assert first["key"] != second["key"]
+    a, b = json.loads(first["key"]), json.loads(second["key"])
+    assert {a.pop("currency")["value"], b.pop("currency")["value"]} == {"CAD", "CHF"}
+    assert a == b
+
+
+def test_currency_key_distinguishes_barmerge_fields_from_builtin_flags():
+    request = ('request.security("SYNTH:OTHER", timeframe.period, close, '
+               'gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on, '
+               'currency = currency.CAD)')
+    source = (HEAD + 'type MergeFlags\n    bool gaps_on\n    bool lookahead_on\n'
+              f'fromFlags(MergeFlags barmerge) => {request}\n'
+              'fromRecord = fromFlags(MergeFlags.new(false, false))\n'
+              f'fromNamespace = {request}\n'
+              'if fromRecord > fromNamespace\n    strategy.entry("Sample", strategy.long)\n')
+    records = transpile_full(source, check_support=False)["requests"]
+    assert len(records) == 2, records
+    bound, builtin = (json.loads(record["key"]) for record in records)
+    for flag in ("gaps", "lookahead"):
+        assert builtin[flag] is True
+        assert bound[flag] == [
+            "MemberAccess", ["member", f"{flag}_on"],
+            ["object", ["Identifier", ["name", "barmerge"]]],
+        ]
+
+
+def test_omitted_currency_keeps_base_key_descriptor_and_cpp(tmp_path):
+    sha = "00a69bf9e65733c5f8c711df000e1fca01bfebba"
+    reference = reference_codegen(sha)
+    if reference is None:
+        pytest.skip(f"NOT COMPARED: expected reference {sha}; checkout unavailable")
+    source = _price_request()
+    pine = tmp_path / "price.pine"
+    pine.write_text(source, encoding="utf-8")
+    base = transpile_json(pine, root=reference)
+    assert base["ok"], base["diagnostics"]
+    result = transpile_full(source)
+    record, = result["requests"]
+    assert (record["symbol"], record["timeframe"]) == (
+        {"kind": "literal", "value": "SYNTH:OTHER"}, {"kind": "chart"},
+    )
+    assert json.dumps(result["requests"]) == json.dumps(base["requests"])
+    assert result["cpp"].encode("utf-8") == base["cpp"].encode("utf-8")
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="OPEN: the paired engine registration has no target parameter")
+def test_currency_target_reaches_emitted_registration():
+    cpp = transpile(_price_request(", currency = currency.CAD", symbol="syminfo.tickerid"),
+                    check_support=False)
+    registrations = re.findall(r"\bregister_security_eval\(0, [^;]+;", cpp)
+    if not registrations:
+        pytest.fail("no registration for the requested chart site")
+    assert any('"CAD"' in call for call in registrations)
+
+
+def test_sixth_argument_sets_ignore_invalid_symbol_without_currency():
+    def registration(argument):
+        # A non-default switch arm retains its foreign feed registration
+        # when the checker warns about the sixth positional argument.
+        source = (HEAD + 'price = switch\n'
+                  '    close > open => request.security("SYNTH:OTHER", timeframe.period, close'
+                  f'{_POSITIONAL}{argument})\n'
+                  '    => close\n'
+                  'if price > open\n    strategy.entry("Sample", strategy.long)\n')
+        return [line.strip() for line in transpile(source).splitlines()
+                if "register_security_eval(0, _pf_symbol," in line]
+
+    named = registration("ignore_invalid_symbol = true")
+    assert named == [
+        "register_security_eval(0, _pf_symbol, script_tf_, input_tf_, false, false, true);"
+    ]
+    assert registration("true") == named
 
 
 def test_helper_symbols_are_contexts_per_call_path():

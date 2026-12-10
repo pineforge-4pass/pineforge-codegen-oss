@@ -7,10 +7,11 @@ import re
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.ast_nodes import BinOp
+from pineforge_codegen.ast_nodes import BinOp, StringLiteral
 from pineforge_codegen.codegen import CodeGen
-from pineforge_codegen.codegen.timeframe_values import TimeframeValues
+from pineforge_codegen.codegen.timeframe_values import OpenTimeframeSet, TimeframeValues
 from pineforge_codegen.errors import CompileError, Level, Phase
+from pineforge_codegen.security_contexts import TIMEFRAME_SOURCES_ANNOTATION
 from tests._numeric_expected import integer_arithmetic, integer_store, integer_to_double
 from tests._timeframe_value_cases import CASES as SCALAR_CASES
 
@@ -1843,6 +1844,90 @@ def test_registration_comparison_detects_a_condition_pruning_mutation(
     with pytest.raises(
             AssertionError, match="registered timeframes differ from authored values"):
         assert_registered_values(actual)
+
+
+@pytest.mark.parametrize("setup,condition,write,expected", (
+    pytest.param(
+        "c = close > open\n",
+        "c",
+        "c := close <= open\n",
+        ("10", "15", "20", "25"),
+        id="reassigned-condition"),
+    pytest.param(
+        "c = close > open\n",
+        "c",
+        "",
+        ("15", "20"),
+        id="stable-condition"),
+))
+def test_condition_key_tracks_writes_between_repeated_reads(
+        setup, condition, write, expected):
+    pine = (HEADER + setup
+            + f'tf1 = {condition} ? "1" : "2"\n'
+            + write
+            + f'tf2 = {condition} ? "5" : "0"\n'
+            + 'got_v = request.security(syminfo.tickerid, tf1 + tf2, close)\n'
+            + 'plot(got_v)\n')
+    actual = {
+        re.search(r', "([^"]+)", input_tf_', row).group(1)
+        for row in registrations(transpile(pine))
+    }
+    assert actual == set(expected)
+
+
+def test_condition_key_does_not_share_nested_ta_calls():
+    pine = (HEADER
+            + 'tf1 = (close > open ? ta.crossover(close, open) : '
+              'ta.crossover(close, open)) ? "1" : "2"\n'
+            + 'tf2 = (close > open ? ta.crossover(close, open) : '
+              'ta.crossover(close, open)) ? "5" : "0"\n'
+            + 'got_v = request.security(syminfo.tickerid, tf1 + tf2, close)\n'
+            + 'plot(got_v)\n')
+    actual = {
+        re.search(r', "([^"]+)", input_tf_', row).group(1)
+        for row in registrations(transpile(pine))
+    }
+    assert actual == {"10", "15", "20", "25"}
+
+
+def test_condition_key_does_not_share_untitled_input_calls():
+    # Two untitled input calls are two settings that can differ. The
+    # chart-parity selection expands the request, so the joined value is
+    # inventoried rather than registered once from the input getters.
+    pine = (HEADER
+            + 'tf1 = input.bool(true) ? "1" : "2"\n'
+            + 'tf2 = input.bool(true) ? "5" : "0"\n'
+            + 'chosen_tf = bar_index % 2 == 0 ? tf1 + tf2 : "1440"\n'
+            + 'got_v = request.security(syminfo.tickerid, chosen_tf, close)\n'
+            + 'plot(got_v)\n')
+    actual = {
+        re.search(r', "([^"]+)", input_tf_', row).group(1)
+        for row in registrations(transpile(pine))
+    }
+    assert actual == {"10", "15", "20", "25", "1440"}
+
+
+def test_correlated_walk_applies_the_pine_version_guard():
+    from tests._timeframe_value_cases import BY_NAME, inventory
+
+    evaluator, expression = inventory(BY_NAME["literal"].source())
+    expression.annotations = {"pine_version": 5}
+    with pytest.raises(OpenTimeframeSet):
+        evaluator._correlated_values(expression, {})
+
+
+def test_correlated_walk_uses_annotated_timeframe_sources():
+    from tests._timeframe_value_cases import BY_NAME, inventory
+
+    evaluator, expression = inventory(BY_NAME["literal"].source())
+    expression.annotations = {
+        TIMEFRAME_SOURCES_ANNOTATION: (
+            StringLiteral(value="10"),
+            StringLiteral(value="25"),
+        ),
+    }
+    assert [value for value, _conditions
+            in evaluator._correlated_values(expression, {})] == ["10", "25"]
 
 
 @pytest.mark.parametrize("setup,condition", (
