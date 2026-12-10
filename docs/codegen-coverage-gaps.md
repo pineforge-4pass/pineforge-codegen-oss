@@ -114,7 +114,7 @@ defects or authorize new refusals of TradingView-valid, compiling scripts.
 
 | Location | Construct | Status |
 | --- | --- | --- |
-| `visit_expr.py`, `emit_top.py` | A direct strategy member without a scalar lowering | The scalar read keeps the escaped member name as a string, and its history samples `0`. Both are open lowering gaps until the TradingView variable list can be compared. |
+| `codegen/visit_expr.py`, `codegen/base.py` (`_generate_cpp`) | A direct strategy member without a scalar lowering | The scalar read keeps the escaped member name as a string. `_generate_cpp` chooses `0` for its history sample. Both are open lowering gaps until the TradingView variable list can be compared. |
 
 ## Array range and slice follow-up (2026-09-25)
 
@@ -175,7 +175,7 @@ not intended behavior. Tests in `tests/test_pinemap_semantics.py`,
 such maps; the fix updates them.
 
 The fix needs both sides, engine first. The engine's map Snapshot
-(`include/pineforge/map.hpp:602` at engine `c80646d`) static_asserts
+(`include/pineforge/map.hpp:602` at engine `c80646dd4cf48b9076d35257213e41bd4b268076`) static_asserts
 primitive values; its comment asks for a recursive, alias-aware checkpoint
 for user-defined types. Whether the engine's map holds handle values as it
 stands has not been checked. The codegen follows: admit the shape and emit
