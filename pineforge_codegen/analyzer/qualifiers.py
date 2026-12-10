@@ -227,6 +227,9 @@ class ParameterQualifiers(DiagnosticsHelper):
         """Positive qualifier evidence at a chart site, excluding const and input."""
         return self.infer(expression, {}) in (_SIMPLE, _SERIES)
 
+    def is_constant(self, expression):
+        return self.infer(expression, {}) == _CONST
+
     def _is_chart_member(self, node, namespace, member):
         """``namespace.member`` with the namespace no script binding shadows."""
         return (
