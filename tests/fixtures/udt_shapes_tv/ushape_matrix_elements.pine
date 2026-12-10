@@ -1,0 +1,43 @@
+//@version=6
+// Synthetic script: objects of a user-defined type held as the elements
+// of a matrix. The script fills a two by two matrix with objects, gets
+// them back, updates a field through the object it got and reads the
+// fields again, also straight off a get; a set every fourth bar replaces
+// one object. Each close's comment spells the fields the script reads on
+// that bar.
+strategy("UDT matrix elements", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+type Cell
+    float hits
+    float level
+
+var grid = matrix.new<Cell>(2, 2)
+if bar_index == 0
+    grid.set(0, 0, Cell.new(0.0, 0.0))
+    grid.set(0, 1, Cell.new(0.0, 0.0))
+    grid.set(1, 0, Cell.new(0.0, 0.0))
+    grid.set(1, 1, Cell.new(0.0, 0.0))
+
+corner = grid.get(0, 0)
+corner.hits += 1.0
+corner.level := bar_index * 0.5
+other = grid.get(1, 1)
+other.hits := other.hits + 2.0
+if bar_index % 4 == 0
+    grid.set(0, 1, Cell.new(1000.0, 0.0))
+fresh = grid.get(0, 1)
+fresh.hits += 1.0
+
+seen = grid.get(0, 0)
+cornerHits = seen.hits
+cornerLevel = seen.level
+otherHits = grid.get(1, 1).hits
+freshHits = grid.get(0, 1).hits
+idleHits = grid.get(1, 0).hits
+cells = grid.rows() * grid.columns()
+
+mn = minute(time, "UTC")
+if mn == 0 or mn == 30
+    strategy.entry("L", strategy.long)
+if mn == 15 or mn == 45
+    strategy.close("L", comment = str.tostring(cornerHits) + "|" + str.tostring(cornerLevel) + "|" + str.tostring(otherHits) + "|" + str.tostring(freshHits) + "|" + str.tostring(idleHits) + "|" + str.tostring(cells))
