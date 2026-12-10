@@ -236,6 +236,28 @@ def _request_args(node: FuncCall) -> tuple[object, object]:
     return symbol, tf
 
 
+def security_arguments(node: FuncCall) -> tuple:
+    """The seven request.security slots, with None for omitted arguments."""
+    # The support checker imports this module. Reuse its Pine parameter
+    # order here without making the checked admission policy part of binding.
+    from .support_checker import SECURITY_PARAM_ORDER
+    return tuple(node.kwargs.get(name, node.args[i] if i < len(node.args) else None)
+                 for i, name in enumerate(SECURITY_PARAM_ORDER))
+
+
+def _request_currency(node: FuncCall):
+    if (len(node.args) > 6 or "currency" in node.kwargs) and _request_name(node) == "security":
+        return security_arguments(node)[6]
+    return None
+
+
+def _context_arguments(node: FuncCall):
+    symbol, timeframe = _request_args(node)
+    parts = (("symbol", symbol), ("timeframe", timeframe))
+    currency = _request_currency(node)
+    return parts if currency is None else (*parts, ("currency", currency))
+
+
 def _request_payload(node: FuncCall):
     """The expression a request evaluates on the requested bars."""
     return node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")
@@ -987,6 +1009,10 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None = 
         for request in requests:
             symbol, tf = _request_args(request)
             reads = _payload_params(prog, owner, request)
+            currency = _request_currency(request)
+            if (currency is not None and owner not in prog.methods
+                    and prog.depends_on_scope(currency)):
+                context_owned.add(id(request))
             local_selection = (
                 not _is_feed(request) and not prog.depends_on_scope(symbol)
                 and prog.local_timeframe_selection(tf))
@@ -1073,11 +1099,14 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None = 
     for signature, (fdef, memo) in defs.items():
         info = detail[signature]
         mapped = (lambda node: node) if memo is None else (lambda node, m=memo: m[id(node)])
-        for request, (symbol, tf), payload in info["contexts"]:
+        for request, values, payload in info["contexts"]:
+            symbol, tf, *currency = values
             target = mapped(request)
+            context = {"symbol": _alias_value(prog, symbol), "timeframe": tf}
+            if currency:
+                context["currency"] = _alias_value(prog, currency[0])
             target.annotations = {
-                **(target.annotations or {}),
-                CONTEXT_ANNOTATION: {"symbol": _alias_value(prog, symbol), "timeframe": tf}}
+                **(target.annotations or {}), CONTEXT_ANNOTATION: context}
             if payload:
                 values = dict(payload)
                 replace_nodes(target, {
@@ -1165,9 +1194,8 @@ def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
         here = path + ((func, env),)
         contexts = []
         for request in owned.get(func, []):
-            symbol, tf = _request_args(request)
             values = []
-            for what, arg in (("symbol", symbol), ("timeframe", tf)):
+            for what, arg in _context_arguments(request):
                 chain = " -> ".join(f"{name}()" for name, _ in here)
                 try:
                     values.append(prog.resolve(
@@ -1176,6 +1204,11 @@ def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
                             and prog.dynamic_requests))
                         if arg is not None else None)
                 except _Unresolvable as exc:
+                    if what == "currency":
+                        # Retain an unevaluated target as syntax. Recording it
+                        # does not require a new rule about what Pine accepts.
+                        values.append(arg)
+                        continue
                     if id(request) not in context_owned:
                         raise _Fallback([id(request)]) from exc
                     if _is_feed(request):
@@ -1845,7 +1878,7 @@ def _type_context_params(prog: ScriptIndex, owned: dict, leads: set[str]) -> Non
 
     for func, requests in owned.items():
         for request in requests:
-            for arg in _request_args(request):
+            for _, arg in _context_arguments(request):
                 carriers.setdefault(func, set()).update(carried_params(arg, func))
     changed = True
     while changed:

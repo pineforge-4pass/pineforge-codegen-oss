@@ -34,6 +34,9 @@ TradingView's value would not.
 
 from __future__ import annotations
 
+import json
+
+from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, BreakStmt, ContinueStmt,
     ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, IfStmt,
@@ -41,7 +44,7 @@ from .ast_nodes import (
     SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
 )
 from .errors import SourceLocation
-from .security_contexts import ScriptIndex, replace_nodes
+from .security_contexts import ScriptIndex, context_key, replace_nodes
 
 
 LOWERING_ANNOTATION = "pf_request_lowering"
@@ -215,6 +218,30 @@ def recorded_key(request: FuncCall) -> tuple[dict | None, str | None]:
         period_text = "-"
     return {"fn": fn, "symbol": symbol, "field": field_text, "period": period_text,
             "gaps": gaps, "lookahead": lookahead}, None
+
+
+def security_request_key(entry: dict, expression, gaps, lookahead, ignore_invalid, *,
+                         identifier_binding_nodes: dict[int, ASTNode | None]) -> str:
+    """Identity of a currency request, separate from the raw instrument feed key."""
+    parts = {"fn": "request.security", "symbol": entry["symbol"],
+             "timeframe": entry["timeframe"], "expression": context_key(expression),
+             "currency": entry["currency"]}
+    for name, node in (("gaps", gaps), ("lookahead", lookahead),
+                       ("ignore_invalid_symbol", ignore_invalid)):
+        # Omission and an explicit default bind alike. An input remains its
+        # own expression, even if another input has the same default value.
+        # Namespace members can bypass the receiver's type visit; lexical
+        # binding still distinguishes a parameter from the builtin there.
+        if node is None or isinstance(node, BoolLiteral) or (
+                isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+                and node.object.name == "barmerge"
+                and node.member in (f"{name}_on", f"{name}_off")
+                and identifier_binding_nodes.get(id(node.object)) is None
+                and not ValueBindings.has_value_binding(node.object)):
+            parts[name] = entry[name]
+        else:
+            parts[name] = context_key(node)
+    return json.dumps(parts, sort_keys=True, separators=(",", ":"))
 
 
 def footprint_column(request) -> str | None:

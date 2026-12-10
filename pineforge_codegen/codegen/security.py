@@ -2576,6 +2576,12 @@ class SecurityEmitter:
 
     def _normalize_security_call(self, item) -> dict:
         if hasattr(item, "sec_id"):
+            currency = getattr(item, "currency", None)
+            ignore = getattr(item, "ignore_invalid", None)
+            if currency is None and getattr(item, "ignore_invalid_positional", False):
+                # The legacy no-target ABI path only read the named ignore
+                # flag, even in contexts that suppressed the positional refusal.
+                ignore = None
             return {
                 "sec_id": item.sec_id,
                 "tf_node": item.timeframe,
@@ -2603,7 +2609,8 @@ class SecurityEmitter:
                 "dead": bool(getattr(item, "dead", False)),
                 "foreign": bool(getattr(item, "foreign", False)),
                 "symbol_node": getattr(item, "symbol", None),
-                "ignore_invalid_node": getattr(item, "ignore_invalid", None),
+                "currency_node": currency,
+                "ignore_invalid_node": ignore,
             }
         return {
             "sec_id": item[0],
@@ -2622,6 +2629,7 @@ class SecurityEmitter:
             "is_lower_tf_array": False,
             "containing_func": "",
             "callsite_idx": None,
+            "currency_node": None,
         }
 
     def _security_chart_publication_eligible(

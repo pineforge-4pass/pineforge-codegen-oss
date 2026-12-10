@@ -83,7 +83,7 @@ from ..loop_types import (
 from ..errors import Phase
 from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
-from ..security_contexts import CONTEXT_ANNOTATION, DEAD_ANNOTATION
+from ..security_contexts import CONTEXT_ANNOTATION, DEAD_ANNOTATION, security_arguments
 from ..symbols import PineType, unify_pine_types
 from .. import signatures as sigs
 from .. import tv_input_choices as tv_in
@@ -1019,17 +1019,8 @@ class CallHandlers:
     def _handle_request_call(self, func_name: str, node: FuncCall) -> PineType:
         """Handle request.* function calls."""
         if func_name == "security":
-            param_names = ["symbol", "timeframe", "expression", "gaps", "lookahead",
-                           "ignore_invalid_symbol", "currency"]
-            all_args = list(node.args)
-            for i, pname in enumerate(param_names):
-                if pname in node.kwargs:
-                    while len(all_args) <= i:
-                        all_args.append(None)
-                    all_args[i] = node.kwargs[pname]
-
-            tf_node = all_args[1] if len(all_args) > 1 else None
-            expr_node = all_args[2] if len(all_args) > 2 else None
+            (symbol_node, tf_node, expr_node, gaps_node, lookahead_node,
+             ignore, currency) = security_arguments(node)
 
             # Visit non-expression args first (symbol, tf, gaps, lookahead)
             for arg in node.args:
@@ -1114,17 +1105,14 @@ class CallHandlers:
                         returns_tuple = True
                         tuple_size = TA_TUPLE_ELEMENT_COUNTS.get(expr_func, 0)
 
-            gaps_node = all_args[3] if len(all_args) > 3 else None
-            lookahead_node = all_args[4] if len(all_args) > 4 else None
-
             mutable_globals, string_history_reads = self._security_replay_inventory(expr_node)
             # A helper request's symbol and timeframe, resolved through its
             # call paths (``security_contexts``), register in its place.
             notes = node.annotations or {}
             context = notes.get(CONTEXT_ANNOTATION)
-            symbol_node = all_args[0] if all_args else None
             if context is not None:
                 symbol_node, tf_node = context["symbol"], context["timeframe"]
+                currency = context.get("currency", currency)
             # Heikin-Ashi same-symbol read: request.security(ticker.heikinashi(
             # syminfo.tickerid), ...) (directly or via a global alias). The engine
             # applies the HA candle transform inside the security eval.
@@ -1159,10 +1147,13 @@ class CallHandlers:
                 containing_func=containing_func,
                 string_result=string_result,
                 symbol=symbol_node,
+                currency=currency,
                 context_resolved=context is not None,
                 dead=bool(notes.get(DEAD_ANNOTATION)),
                 foreign=notes.get(LOWERING_ANNOTATION) == FEED_LOWERING,
-                ignore_invalid=node.kwargs.get("ignore_invalid_symbol"),
+                ignore_invalid=ignore,
+                ignore_invalid_positional=(
+                    len(node.args) > 5 and "ignore_invalid_symbol" not in node.kwargs),
                 loc=node.loc,
                 string_history_reads=string_history_reads,
             ))
