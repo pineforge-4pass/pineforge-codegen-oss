@@ -3129,17 +3129,24 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         Gates the PF_PINE_TIME_SESSION_DAY_ARGS prelude shim (emit_top.py) so
         scripts that never call ``time(tf[, session[, tz]])`` /
         ``time_close(...)`` stay byte-identical. A ``var`` initializer is
-        also text-scanned, mirroring ``_detect_matrix_usage``.
+        also text-scanned, mirroring ``_detect_matrix_usage``. A
+        ``// @pf-trace`` expression lowers through the same visitor, so it
+        is walked too: a pragma-only ``time("D")`` needs the shim (#602).
         """
         pat = re.compile(r"(?<![\w.])time(?:_close)?\s*\(")
         for _, _, init_str in self.ctx.var_members:
             if init_str and pat.search(str(init_str)):
                 return True
-        for node in self._walk_ast(self.ctx.ast):
-            if isinstance(node, FuncCall) and (node.args or node.kwargs):
-                fn, ns = self._resolve_callee(node.callee)
-                if ns is None and fn in ("time", "time_close"):
-                    return True
+        roots = [self.ctx.ast] + [
+            pragma.expr_node for pragma in (self.ctx.pf_trace_pragmas or [])
+            if getattr(pragma, "expr_node", None) is not None
+        ]
+        for root in roots:
+            for node in self._walk_ast(root):
+                if isinstance(node, FuncCall) and (node.args or node.kwargs):
+                    fn, ns = self._resolve_callee(node.callee)
+                    if ns is None and fn in ("time", "time_close"):
+                        return True
         return False
 
     def _detect_vwap_usage(self) -> bool:
