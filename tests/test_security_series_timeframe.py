@@ -1846,19 +1846,32 @@ def test_registration_comparison_detects_a_condition_pruning_mutation(
         assert_registered_values(actual)
 
 
-@pytest.mark.parametrize("write,expected", (
+@pytest.mark.parametrize("setup,condition,write,expected", (
     pytest.param(
+        "c = close > open\n",
+        "c",
         "c := close <= open\n",
         ("10", "15", "20", "25"),
         id="reassigned-condition"),
-    pytest.param("", ("15", "20"), id="stable-condition"),
+    pytest.param(
+        "c = close > open\n",
+        "c",
+        "",
+        ("15", "20"),
+        id="stable-condition"),
+    pytest.param(
+        "",
+        "math.random() > 0.5",
+        "",
+        ("10", "15", "20", "25"),
+        id="random-condition"),
 ))
-def test_condition_key_tracks_writes_between_repeated_reads(write, expected):
-    pine = (HEADER
-            + "c = close > open\n"
-            + 'tf1 = c ? "1" : "2"\n'
+def test_condition_key_tracks_writes_between_repeated_reads(
+        setup, condition, write, expected):
+    pine = (HEADER + setup
+            + f'tf1 = {condition} ? "1" : "2"\n'
             + write
-            + 'tf2 = c ? "5" : "0"\n'
+            + f'tf2 = {condition} ? "5" : "0"\n'
             + 'got_v = request.security(syminfo.tickerid, tf1 + tf2, close)\n'
             + 'plot(got_v)\n')
     actual = {
@@ -1866,6 +1879,21 @@ def test_condition_key_tracks_writes_between_repeated_reads(write, expected):
         for row in registrations(transpile(pine))
     }
     assert actual == set(expected)
+
+
+def test_condition_key_does_not_share_nested_ta_calls():
+    pine = (HEADER
+            + 'tf1 = (close > open ? ta.crossover(close, open) : '
+              'ta.crossover(close, open)) ? "1" : "2"\n'
+            + 'tf2 = (close > open ? ta.crossover(close, open) : '
+              'ta.crossover(close, open)) ? "5" : "0"\n'
+            + 'got_v = request.security(syminfo.tickerid, tf1 + tf2, close)\n'
+            + 'plot(got_v)\n')
+    actual = {
+        re.search(r', "([^"]+)", input_tf_', row).group(1)
+        for row in registrations(transpile(pine))
+    }
+    assert actual == {"10", "15", "20", "25"}
 
 
 def test_correlated_walk_applies_the_pine_version_guard():
