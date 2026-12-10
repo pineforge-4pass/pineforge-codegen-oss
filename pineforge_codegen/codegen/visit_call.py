@@ -160,7 +160,7 @@ from ..external_requests import RECORDED_KEY_ANNOTATION, request_stop_marker
 from ..intrinsic_binding import bind_intrinsic_arguments, validate_intrinsic_keywords
 from ..limits import iter_ast_nodes
 from ..reference_casts import na_reference_cast_kind
-from ..security_contexts import ticker_symbol_arg
+from ..security_contexts import security_arguments, ticker_symbol_arg
 from ..symbols import (
     PineType,
     TypeSpec,
@@ -2669,14 +2669,8 @@ class CallVisitor:
                     f"return ({refusal}); }}())"
                 )
             if func_name == "security":
-                param_names = ["symbol", "timeframe", "expression", "gaps", "lookahead", "ignore_invalid_symbol", "currency"]
-                all_args = list(node.args)
-                for i, pname in enumerate(param_names):
-                    if pname in node.kwargs:
-                        while len(all_args) <= i:
-                            all_args.append(None)
-                        all_args[i] = node.kwargs[pname]
-                
+                timeframe, payload = security_arguments(node)[1:3]
+
                 # Find matching security call ID. A request.security whose
                 # timeframe is a UDF parameter called from multiple sites with
                 # multiple distinct literal timeframes is registered as N
@@ -2693,7 +2687,7 @@ class CallVisitor:
                     if not item.get("is_lower_tf_array")
                     and not item.get("series_tf_extra")
                     and (exprn := item["expr_node"]) is not None
-                    and (len(all_args) > 2 and exprn is all_args[2])
+                    and exprn is payload
                 ]
                 chosen = None
                 if len(candidates) == 1:
@@ -2714,7 +2708,7 @@ class CallVisitor:
                     ):
                         return f"_chart_sec_{sec_id}"
                     if chosen.get("series_tf_sites"):
-                        return self._security_series_tf_value(chosen, all_args[1])
+                        return self._security_series_tf_value(chosen, timeframe)
                     if isinstance(expr_node, TupleLiteral):
                         parts = []
                         for i, el in enumerate(expr_node.elements):

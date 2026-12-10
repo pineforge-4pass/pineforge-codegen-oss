@@ -222,6 +222,9 @@ class SecurityCallInfo:
     # under the shared replay check; one registered as a current value leaves
     # when a store feeding it before the call would be passed over.
     string_history_reads: dict = field(default_factory=dict)
+    # Optional target currency of request.security, distinct from the symbol's quote.
+    currency: Any = None
+    ignore_invalid_positional: bool = False
 
 
 @dataclass

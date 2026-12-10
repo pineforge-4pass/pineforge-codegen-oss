@@ -1446,6 +1446,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # a helper nothing reaches keeps the chart registration.
                 "foreign": bool(item.get("foreign")) and not item.get("dead"),
                 "symbol_node": item.get("symbol_node"),
+                "currency_node": None if item.get("dead") else item.get("currency_node"),
                 "ignore_invalid_node": item.get("ignore_invalid_node"),
                 "series_tf_invalid": item.get("series_tf_invalid"),
                 "runtime_context": bool(item.get("runtime_context")),
