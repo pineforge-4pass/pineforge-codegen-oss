@@ -93,6 +93,7 @@ from .run_stops import checked_history_offset, history_offset_guard, request_sto
 from .capacities import literal_history_offset
 
 from ..diagnostic_codes import render_diagnostic
+from ..analyzer.value_bindings import ValueBindings
 from ..errors import CodegenInvariantError, Phase
 from ..pine_spelling import expr_start
 from ..symbols import TypeSpec
@@ -1004,27 +1005,24 @@ class ExprVisitor:
 
     def _visit_member_access(self, node: MemberAccess) -> str:
         from ..drawing_all import drawing_all_kind, drawing_all_refusal
-        kind = drawing_all_kind(node)
-        if kind is not None:
-            if kind == "polyline":
-                self._codegen_error(node, drawing_all_refusal(kind))
-            return self._emit_drawing_all_snapshot(kind)
+        owner_spec = self._type_spec_from_expr(node.object)
+        ns = ValueBindings.namespace_name(node.object, owner_spec=owner_spec)
         # UDT field whose type was a drawing primitive (label/line/box/
         # linefill/polyline/table/chart.point) — the field is dropped from
         # the emitted struct, so a raw ``recv.field`` would fail to compile.
         # Emit a labelled zero placeholder so any read site stays well-formed.
         # See: pineforge-codegen issue #10.
-        if self._is_omitted_udt_field(node):
+        if ns is None and self._is_omitted_udt_field(node):
             return "/* drawing field omitted */ 0"
 
         # User-defined objects are numeric handles into a per-type arena.  The
         # arena lookup returns a real record lvalue, so this one lowering serves
         # reads, assignment targets, nested field chains and method receivers.
-        owner_spec = self._type_spec_from_expr(node.object)
         if (
-            owner_spec is not None
+            ns is None and owner_spec is not None
             and owner_spec.kind == "udt"
             and owner_spec.name in self._udt_defs
+            and node.member in self.ctx.udt_defs[owner_spec.name]
         ):
             owner = self._visit_expr(node.object)
             arena = self._udt_arena_member_name(owner_spec.name)
@@ -1050,11 +1048,15 @@ class ExprVisitor:
                 # call reaches the array it holds.
                 return f"(*{field})"
             return field
-        sizing = self._builtin_sizing_constant(node)
-        if sizing is not None:
-            return self._visit_expr(StringLiteral(value=sizing.value))
-        if isinstance(node.object, Identifier):
-            ns = node.object.name
+        if ns is not None:
+            kind = drawing_all_kind(node)
+            if kind is not None:
+                if kind == "polyline":
+                    self._codegen_error(node, drawing_all_refusal(kind))
+                return self._emit_drawing_all_snapshot(kind)
+            sizing = self._builtin_sizing_constant(node)
+            if sizing is not None:
+                return self._visit_expr(StringLiteral(value=sizing.value))
             constant = builtin_constant(ns, node.member)
             if constant is not None:
                 return f'std::string("{self._cpp_string_escape(constant.value)}")'
@@ -1451,7 +1453,7 @@ class ExprVisitor:
         # Handle nested member access: strategy.oca.reduce, strategy.closedtrades.profit(), etc.
         if isinstance(node.object, MemberAccess):
             if isinstance(node.object.object, Identifier):
-                outer_ns = node.object.object.name
+                outer_ns = ValueBindings.namespace_name(node.object.object)
                 if outer_ns == "strategy":
                     sub = node.object.member
                     # strategy.commission.percent, strategy.oca.*, strategy.direction.*
@@ -1491,27 +1493,17 @@ class ExprVisitor:
                     self._refuse_unknown_member(node)
 
         # Enum member access: EnumName.Member -> named int constant (matches emitted const)
-        if isinstance(node.object, Identifier):
-            name = node.object.name
-            if name in self._enum_defs:
-                members = self._enum_defs[name]
-                if node.member in members:
-                    return (
-                        f"{self._safe_name(name)}_"
-                        f"{self._safe_name(node.member)}"
-                    )
+        if ns in self._enum_defs and node.member in self._enum_defs[ns]:
+            return f"{self._safe_name(ns)}_{self._safe_name(node.member)}"
 
-        # Unknown member access — emit as string constant (e.g., enum values)
+        # A declared receiver that did not resolve to a record is not a
+        # namespace constant. Only chart.point has raw host fields here.
         obj = self._visit_expr(node.object)
         if isinstance(node.object, Identifier):
             name = node.object.name
-            # If the variable is known (defined in symbol table or as a var),
-            # member access on a scalar C++ type is invalid. This happens when
-            # PineScript UDTs (type declarations) are used — we don't support
-            # them yet, so emit a safe default.
             sym = self.ctx.symbols.resolve(name)
             if (
-                sym is not None
+                ns is None or sym is not None
                 or name in self._var_names
                 or name in self._current_loop_vars
                 or name in self._current_func_param_types
@@ -2540,16 +2532,13 @@ class ExprVisitor:
                     )
                 return f"{receiver}[{checked_idx}]"
         # Handle strategy.* history access (e.g., strategy.position_size[1])
-        if isinstance(node.object, MemberAccess):
-            if isinstance(node.object.object, Identifier):
-                ns = node.object.object.name
-                if ns == "strategy":
-                    # Strategy variables with history operator — use series tracking
-                    member = node.object.member
-                    series_name = f"_strat_{member}"
-                    if series_name not in self._strategy_series_vars:
-                        self._strategy_series_vars.add(series_name)
-                    return f"{series_name}[{series_idx}]"
+        if (isinstance(node.object, MemberAccess)
+                and ValueBindings.namespace_name(node.object.object) == "strategy"):
+            member = node.object.member
+            series_name = f"_strat_{member}"
+            if series_name not in self._strategy_series_vars:
+                self._strategy_series_vars.add(series_name)
+            return f"{series_name}[{series_idx}]"
         if self._is_session_flag(node.object):
             return self._visit_session_history(node, series_idx)
         # History reference applied directly to an inline call result, e.g.

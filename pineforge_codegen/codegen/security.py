@@ -11308,8 +11308,7 @@ class SecurityEmitter:
 
         if (
             isinstance(expr_node, MemberAccess)
-            and isinstance(expr_node.object, Identifier)
-            and expr_node.object.name == "timeframe"
+            and ValueBindings.namespace_name(expr_node.object) == "timeframe"
         ):
             resolved = self._build_security_timeframe_member(sec_id, expr_node.member)
             if resolved is not None:
@@ -13249,8 +13248,8 @@ class SecurityEmitter:
             if isinstance(node, Identifier) and node.name in (
                     set(SECURITY_BAR_FIELD_EXPRS) | {"hl2", "hlc3", "ohlc4", "time_close"}):
                 return True
-            if (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
-                    and node.object.name == "timeframe"):
+            if (isinstance(node, MemberAccess)
+                    and ValueBindings.namespace_name(node.object) == "timeframe"):
                 return self._build_security_timeframe_member(sec_id, node.member) is not None
         if not self._security_requested_calls:
             # Every earlier build's lowering, but an input read while a TA

@@ -156,6 +156,26 @@ class ValueBindings(DiagnosticsHelper):
         return isinstance(use, _ValueUse) and use.binding is not None
 
     @staticmethod
+    def namespace_name(receiver, *, symbol=None, owner_spec=None) -> str | None:
+        """Return the qualifier's spelling only if this read can name a namespace."""
+        if not isinstance(receiver, Identifier):
+            return None
+        use = (receiver.annotations or {}).get(_VALUE_USE)
+        if isinstance(use, _ValueUse):
+            binding = use.binding
+            # A copied use keeps its original scope. A qualifier deliberately
+            # left behind when its variable was renamed still names the builtin.
+            if (binding is not None and binding.kind != "builtin"
+                    and binding.name == receiver.name):
+                return None
+        elif (getattr(symbol, "_pf_decl_node_id", None) is not None
+              or getattr(symbol, "_pf_parameter_owner", None) is not None
+              or (owner_spec is not None and owner_spec.kind == "udt")):
+            # A synthetic read can still have a resolved symbol or receiver type.
+            return None
+        return receiver.name
+
+    @staticmethod
     def declaration_of(node: Identifier) -> tuple[int, str] | None:
         """Read an authored variable declaration without visiting its use."""
         use = (node.annotations or {}).get(_VALUE_USE)
@@ -371,6 +391,12 @@ class ValueBindings(DiagnosticsHelper):
             if self.budget is not None:
                 self.budget.check(node.loc, Phase.ANALYZER)
             binding = scope.resolve(node.name, position)
+            if role == "qualifier" and _VALUE_USE not in (node.annotations or {}):
+                # A copied v5 receiver needs the same lexical provenance for
+                # dispatch; it does not participate in v6 use diagnostics.
+                node.annotations = {
+                    **(node.annotations or {}), _VALUE_USE: _ValueUse(binding, None),
+                }
             if binding is not None and binding.kind != "builtin":
                 key = (binding.declaration, binding.name)
                 self._v5_ctor_bindings[id(node)] = key

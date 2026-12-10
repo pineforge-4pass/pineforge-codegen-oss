@@ -4346,8 +4346,7 @@ class CallVisitor:
                 base_node = arg_nodes[0]
                 if (isinstance(base_node, ColorLiteral)
                         or (isinstance(base_node, MemberAccess)
-                            and isinstance(base_node.object, Identifier)
-                            and base_node.object.name == "color")):
+                            and ValueBindings.namespace_name(base_node.object) == "color")):
                     # A literal color is never na; preserve the compact
                     # historical spelling (including input.color defaults).
                     return f"pine_color::new_color({base}, {alpha})"

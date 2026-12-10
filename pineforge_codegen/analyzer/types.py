@@ -205,10 +205,10 @@ class TypeHelper:
     def _builtin_constant_info(self, node):
         if not (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)):
             return None
-        bindings = getattr(self, "_value_bindings", None)
-        if bindings is not None and bindings.declaration_bindings.get(id(node.object)) is not None:
+        namespace = ValueBindings.namespace_name(node.object)
+        if namespace is None:
             return None
-        return builtin_constant(node.object.name, node.member)
+        return builtin_constant(namespace, node.member)
 
     def _template_args_from_call(self, node: FuncCall) -> list[str]:
         callee = node.callee
@@ -278,8 +278,7 @@ class TypeHelper:
         if isinstance(value, ColorLiteral):
             return True
         if isinstance(value, MemberAccess):
-            return (isinstance(value.object, Identifier)
-                    and value.object.name == "color")
+            return ValueBindings.namespace_name(value.object) == "color"
         if isinstance(value, FuncCall):
             callee = value.callee
             return (isinstance(callee, MemberAccess)
@@ -876,7 +875,8 @@ class TypeHelper:
                     return TypeSpec.udt(udt_return)
         if isinstance(value, MemberAccess):
             owner = self._type_spec_from_expr(value.object)
-            if owner is not None and owner.kind == "udt" and owner.name:
+            if (ValueBindings.namespace_name(value.object, owner_spec=owner) is None
+                    and owner is not None and owner.kind == "udt" and owner.name):
                 return (self._udt_field_type_specs.get(owner.name) or {}).get(value.member)
             if self._builtin_sizing_constant(value) is not None:
                 return TypeSpec.primitive("string")
