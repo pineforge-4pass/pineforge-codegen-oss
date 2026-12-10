@@ -47,8 +47,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
   refused
   ([#466](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/466)).
 - A `request.security` timeframe built from correlated ternaries no longer
-  registers periods that no bar can request. A condition whose variable is
-  written between its two reads still registers every pairing of the arms
+  registers periods that no bar can request; conditions whose values can
+  change between reads, including written variables and function calls, keep
+  every possible pairing of the arms
   ([#604](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/604)).
 - `strategy.order` passes its comment to the engine, so the entry keeps it as
   its signal text, and the support check no longer reports the comment as
