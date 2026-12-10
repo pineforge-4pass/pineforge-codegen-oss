@@ -24,11 +24,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 - The emitter refuses, at the construct, what it used to lower to a made-up
   value or stop on with an internal exception: an unknown member of
-  `chart`, `timeframe`, `barstate`, `session`, `color`, `line`, `box`,
-  `label`, `table`, `polyline`, `size`, `position`, `dayofweek`,
-  `adjustment`, `backadjustment`, `settlement_as_close`, `strategy.oca`,
-  `strategy.direction`, `strategy.commission`, `strategy.closedtrades` or
-  `strategy.opentrades` (`PF-E5036`); an unknown `map.*`, `array.*`,
+  `chart` or `timeframe` (`PF-E5036`); an unknown `map.*`, `array.*`,
   `timeframe.*` or `color.*` function or trade accessor in a switch arm,
   where the support checker only warns (`PF-E1057`, `PF-E1056`,
   `PF-E1052`, `PF-E1053`, `PF-E1045`); an unknown `syminfo.*` member, a

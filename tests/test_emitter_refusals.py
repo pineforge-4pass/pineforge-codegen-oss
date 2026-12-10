@@ -1,16 +1,4 @@
-"""The emitter refuses, at the construct's location, what it cannot lower.
-
-Its catch-alls used to return a placeholder value (``0``, ``false``, the
-profit of a trade) or raise a bare exception for a member or a call that
-TradingView does not declare, and for a builtin call that leaves a required
-argument out. The support checker refuses most such calls, but it only warns
-about what it finds in a switch's non-default arm, and it does not refuse an
-unknown member of most builtin namespaces at all: those scripts reached the
-emitter and transpiled with a made-up value. Each test below transpiles a
-small synthetic v6 script that reaches one family of those catch-alls, with
-the analyzer and the support checker in place, and checks the one located
-codegen diagnostic the emitter now raises instead.
-"""
+"""Located emitter refusals and their source order in synthetic v6 scripts."""
 
 from __future__ import annotations
 
@@ -58,67 +46,35 @@ def test_unknown_chart_member_is_refused() -> None:
                     {"name": "chart.nonexistent"}, 3, 8)
 
 
-def test_unknown_barstate_member_is_refused() -> None:
-    """An unknown barstate.* member was lowered to false."""
-    _assert_refused(_script("x = barstate.nonexistent"), "PF-E5036",
-                    {"name": "barstate.nonexistent"}, 3, 5)
+@pytest.mark.parametrize("arguments", [
+    'timeframe.unlisted, "Frame"',
+    '"D", "Frame", options=["D", timeframe.unlisted]',
+], ids=["default", "option"])
+def test_string_input_reports_the_member_refusal(arguments: str) -> None:
+    declaration = f"choice = input.string({arguments})"
+    _assert_refused(_script(declaration), "PF-E5036", {"name": "timeframe.unlisted"},
+                    3, declaration.index("timeframe.") + 1)
 
 
-def test_unknown_session_member_is_refused() -> None:
-    """An unknown session.* member was lowered to false."""
-    _assert_refused(_script("x = session.nonexistent"), "PF-E5036",
-                    {"name": "session.nonexistent"}, 3, 5)
-
-
-def test_unknown_color_member_is_refused() -> None:
-    """An unknown color.* constant was lowered to 0."""
-    _assert_refused(_script("x = color.nonexistent"), "PF-E5036",
-                    {"name": "color.nonexistent"}, 3, 5)
+@pytest.mark.parametrize("read", [
+    "barstate.unlisted", "session.unlisted", "color.unlisted",
+    "backadjustment.unlisted", "settlement_as_close.unlisted",
+    "adjustment.unlisted", "dayofweek.unlisted",
+    "na(line.unlisted)", "na(table.unlisted)",
+    "strategy.oca.unlisted", "strategy.direction.unlisted",
+    "strategy.commission.unlisted", "strategy.closedtrades.unlisted",
+    "strategy.opentrades.unlisted",
+])
+def test_unlisted_read_does_not_mask_a_later_chart_error(read: str) -> None:
+    """The handwritten tables cannot establish a refusal at the first read."""
+    _assert_refused(_script(f"firstRead = {read}", "x = na(chart.nonexistent)"),
+                    "PF-E5036", {"name": "chart.nonexistent"}, 4, 8)
 
 
 def test_unknown_color_function_is_refused() -> None:
     """An unknown color.* function in a switch arm was lowered to 0."""
     _assert_refused(_in_switch_arm("color.nonexistent()"), "PF-E1053",
                     {"name": "nonexistent"}, 4, 21)
-
-
-@pytest.mark.parametrize("member", [
-    "line.style_nonexistent",
-    "box.nonexistent",
-    "box.style_dashed",
-    "label.style_nonexistent",
-    "size.nonexistent",
-    "position.nonexistent",
-    "table.nonexistent",
-])
-def test_unknown_drawing_style_or_visual_member_is_refused(member: str) -> None:
-    """An unknown member of a drawing or visual namespace was lowered to 0.
-
-    The read sits inside na(...): a whole statement that only reads one of
-    these namespaces is a visual omission the emitter drops unvisited."""
-    _assert_refused(_script(f"x = na({member})"), "PF-E5036",
-                    {"name": member}, 3, 8)
-
-
-@pytest.mark.parametrize("sub", [
-    "oca", "direction", "commission", "closedtrades", "opentrades",
-])
-def test_unknown_strategy_subnamespace_member_is_refused(sub: str) -> None:
-    """strategy.<sub>.<unknown> was lowered to 0."""
-    member = f"strategy.{sub}.nonexistent"
-    _assert_refused(_script(f"x = {member}"), "PF-E5036",
-                    {"name": member}, 3, 5)
-
-
-@pytest.mark.parametrize("namespace", [
-    "backadjustment", "settlement_as_close", "adjustment", "dayofweek",
-])
-def test_unknown_adjustment_or_weekday_member_is_refused(namespace: str) -> None:
-    """An unknown member of these constant namespaces took a default value
-    (inherit, none, 0)."""
-    member = f"{namespace}.nonexistent"
-    _assert_refused(_script(f"x = {member}"), "PF-E5036",
-                    {"name": member}, 3, 5)
 
 
 def test_unknown_map_function_is_refused() -> None:
