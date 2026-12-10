@@ -20,7 +20,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
   the release commit. A prerelease note describes changes since the preceding
   prerelease or stable tag; the final stable note consolidates the series.
 
-## Unreleased (1.16.0)
+## Unreleased
+
+## 1.16.0 — 2026-12-10
 
 - When a non-`var` top-level scalar changes only after `request.security`,
   the call reads its declaration value on the requested bar, directly or
