@@ -41,6 +41,11 @@ supported as exact pairs; on the 0.x line they are independent. See the
   `if` block now use the fixed-window class, so they count only the bars on
   which the call runs
   ([#586](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/586)).
+- A helper called inside the arms of a `?:` in `request.security` now reads
+  the history of its requested call for a derived scalar argument, as it does
+  outside a conditional; deeper or stateful arguments in the arms are still
+  refused
+  ([#466](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/466)).
 - When a non-`var` top-level scalar changes only after `request.security`,
   the call reads its declaration value on the requested bar, directly or
   through a copy. `PF-W2014` names the later writer. A plain assignment
