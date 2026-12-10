@@ -90,8 +90,7 @@ def test_unknown_array_function_is_refused() -> None:
 
 
 def test_array_function_without_its_array_is_refused() -> None:
-    """array.size() names no array: TradingView requires its id argument,
-    and the emitter lowered the call to 0."""
+    """The emitter names the missing id argument at the array.size() call."""
     _assert_refused(_script("array.size()"), "PF-E2025",
                     {"key": "array.size", "name": "id"}, 3, 1)
 
@@ -129,8 +128,7 @@ def test_unknown_strategy_risk_function_is_refused() -> None:
     "exit_price", "exit_time", "exit_bar_index", "exit_comment", "exit_id",
 ])
 def test_open_trade_exit_accessor_is_refused(name: str) -> None:
-    """strategy.opentrades has no exit accessors in Pine v6; in a switch
-    arm each was lowered to a placeholder (0, na or an empty string)."""
+    """The switch-arm diagnostic names the accessor and points to closedtrades."""
     hint = (f"strategy.opentrades has no '{name}' accessor in Pine v6 "
             "(it only exists on strategy.closedtrades).")
     _assert_refused(_in_switch_arm(f"strategy.opentrades.{name}(0)"),

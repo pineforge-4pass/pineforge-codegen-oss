@@ -10,14 +10,10 @@ updates a field through the object it got and reads the fields again; each
 close's comment spells what the script read on that bar, for a later
 TradingView capture.
 
-TradingView compiles all three. An object is a handle into its type's
-record arena: the matrix holds handles, the outer record holds the inner
-object's handle, and a field update through a handle writes the record it
-names (``_pf_udt_T.get``), so every holder of the handle sees it. Those two
-scripts transpile, compile and run here. The map values script has no test
-here: PineForge does not lower that shape yet, a known gap recorded in
-``docs/codegen-coverage-gaps.md``; the script stays for the capture and for
-the fix.
+The C++ checks follow handles from the matrix and the outer record to
+their field reads and writes. The replay checks that both scripts run.
+The map values script has no execution test here: PineForge does not lower
+that shape yet. ``docs/codegen-coverage-gaps.md`` describes the refusal.
 """
 
 from __future__ import annotations

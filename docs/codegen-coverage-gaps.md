@@ -163,8 +163,8 @@ over-rejected source.
 
 ## Map values of a user-defined type (2026-12-10)
 
-TradingView compiles a `map<string, T>` or a `map<int, T>` whose values are
-objects of a user-defined type. PineForge refuses the shape: the support
+The fixture stores objects of a user-defined type in a `map<string, T>`
+and a `map<int, T>`. PineForge refuses these declarations: the support
 checker reports PF-E1059, "map values must be primitive in PineForge's
 supported map subset.", at each `map.new<K, T>()` call
 (`pineforge_codegen/support_checker.py:1960-1961`), and a declared

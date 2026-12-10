@@ -19,7 +19,7 @@ if bar_index == 6 and strategy.position_size > 0
 
 
 def test_order_comment_emission():
-    # measured on TradingView with owned scripts (2026-12-05)
+    """Only the generated call with a supplied comment has the extra argument."""
     cpp = transpile_full(SOURCE)["cpp"]
     calls = [line.strip() for line in cpp.splitlines()
              if line.strip().startswith("strategy_order(")]
@@ -33,7 +33,7 @@ def test_order_comment_emission():
 
 
 def test_order_comment_passes_the_support_check():
-    # measured on TradingView with owned scripts (2026-12-05)
+    """The support checker emits no diagnostic for the comment parameter."""
     diagnostics = transpile_full(SOURCE)["diagnostics"]
     assert not [d.message for d in diagnostics
                 if d.message.startswith("strategy.order parameter 'comment' ")]
@@ -70,7 +70,7 @@ if bar_index == 6 and strategy.position_size > 0
 
 
 def test_order_entry_comments(tmp_path):
-    # measured on TradingView with owned scripts (2026-12-05)
+    """The engine replay carries the supplied entry comment into the close."""
     skip_if_no_engine_lib()
     build_strategy_library(transpile_full(REPLAY_SOURCE)["cpp"], tmp_path)
     feed = tmp_path / "bars.csv"

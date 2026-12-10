@@ -30,8 +30,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
   `PF-E1052`, `PF-E1053`, `PF-E1045`); an unknown `syminfo.*` member, a
   bare `barssince(...)` or an unknown `strategy.*` function in a switch
   arm, with the support checker's own codes (`PF-E1081`, `PF-E1040`,
-  `PF-E1045`); `strategy.opentrades.exit_*`, which TradingView declares on
-  `strategy.closedtrades` only (`PF-E1044`); a color builder, the
+  `PF-E1045`); `strategy.opentrades.exit_*` (`PF-E1044`), since the
+  [Pine v6 reference](https://www.tradingview.com/pine-script-reference/v6/#fun_strategy.closedtrades.exit_price)
+  lists the exit accessors on `strategy.closedtrades` only; a color builder, the
   `color()` cast or an array function called without a required argument
   (`PF-E2025`).
 
