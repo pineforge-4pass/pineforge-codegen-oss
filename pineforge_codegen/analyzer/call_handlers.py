@@ -1152,8 +1152,6 @@ class CallHandlers:
                 dead=bool(notes.get(DEAD_ANNOTATION)),
                 foreign=notes.get(LOWERING_ANNOTATION) == FEED_LOWERING,
                 ignore_invalid=ignore,
-                ignore_invalid_positional=(
-                    len(node.args) > 5 and "ignore_invalid_symbol" not in node.kwargs),
                 loc=node.loc,
                 string_history_reads=string_history_reads,
             ))

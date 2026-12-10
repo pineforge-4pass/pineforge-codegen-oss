@@ -193,6 +193,25 @@ def test_currency_target_reaches_emitted_registration():
     assert any('"CAD"' in call for call in registrations)
 
 
+def test_sixth_argument_sets_ignore_invalid_symbol_without_currency():
+    def registration(argument):
+        # A non-default switch arm retains its foreign feed registration
+        # when the checker warns about the sixth positional argument.
+        source = (HEAD + 'price = switch\n'
+                  '    close > open => request.security("SYNTH:OTHER", timeframe.period, close'
+                  f'{_POSITIONAL}{argument})\n'
+                  '    => close\n'
+                  'if price > open\n    strategy.entry("Sample", strategy.long)\n')
+        return [line.strip() for line in transpile(source).splitlines()
+                if "register_security_eval(0, _pf_symbol," in line]
+
+    named = registration("ignore_invalid_symbol = true")
+    assert named == [
+        "register_security_eval(0, _pf_symbol, script_tf_, input_tf_, false, false, true);"
+    ]
+    assert registration("true") == named
+
+
 def test_helper_symbols_are_contexts_per_call_path():
     """Three symbols through three helper levels at two timeframes are six
     contexts, each registered with its own symbol string and timeframe (the
