@@ -312,17 +312,19 @@ class _SecurityHelperArgumentFrame(dict):
     """
 
     def __init__(self, values: dict, caller_stack: tuple[dict, ...],
-                 method: bool = False, call: FuncCall | None = None) -> None:
+                 func_info: FuncInfo, call: FuncCall | None = None) -> None:
         super().__init__(values)
         self.caller_stack = caller_stack
+        self.func_info = func_info
         self.call = call
         self.float_parameters: frozenset[str] = frozenset()
         # Runtime metadata only: the dict's values remain the authored ASTs,
         # which key TA discovery and binding signatures.
         self.samples: dict[str, _SecurityArgumentSample] = {}
-        # Bound by a typed method call, which every earlier build called on
-        # the chart (``_security_info_without_methods``).
-        self.method = method
+
+    @property
+    def method(self) -> bool:
+        return self.func_info.is_udt_method
 
 
 @dataclass(frozen=True)
@@ -4346,27 +4348,29 @@ class SecurityEmitter:
             if name not in frame:
                 continue
             bound = frame[name]
-            if isinstance(bound, Identifier) and bound.name == name:
-                continue
-            if not isinstance(frame, _SecurityHelperArgumentFrame):
-                return None
-            sample = frame.samples.get(name)
-            if sample is None and type_query and frame.call is not None:
+            sample = None
+            if isinstance(frame, _SecurityHelperArgumentFrame):
+                sample = frame.samples.get(name)
                 # Type queries rebuild the callee's frame without emitting
                 # its prelude. The field type belongs to the same written
                 # call path; the prelude's C++ local is not in scope here.
-                cells = self._security_sparse_cells(getattr(self, "_security_arg_history_sec", None))
-                if cells:
-                    path = self._security_argument_call_path((*frame.caller_stack, frame))
-                    sample = cells.get((path, name))
-            return sample
+                if sample is None and type_query and frame.call is not None:
+                    cells = self._security_sparse_cells(getattr(self, "_security_arg_history_sec", None))
+                    if cells:
+                        path = self._security_argument_call_path((*frame.caller_stack, frame))
+                        sample = cells.get((path, name))
+            # A forwarded name can have a sample at this call even when its
+            # spelling did not change between caller and callee.
+            if sample is not None or not (isinstance(bound, Identifier) and bound.name == name):
+                return sample
         return None
 
     def _security_sparse_history_type(self, node, bindings):
         if (bindings and isinstance(node, Subscript) and isinstance(node.object, Identifier)
                 and not self._security_identifier_is_global_binding(node.object)):
             sample = self._security_sampled_argument(
-                node.object.name, bindings, type_query=True)
+                ValueBindings.copy_history_parameter(node) or node.object.name,
+                bindings, type_query=True)
             if sample is not None:
                 return sample.completed_type
         return None
@@ -4521,21 +4525,39 @@ class SecurityEmitter:
         sec_id = self._security_arg_history_sec
         if not self._security_sparse_request(sec_id):
             return False
-        owner = next((frame for frame in reversed(bindings)
-                      if frame.get(read.object.name) is bound), None)
+        copied = ValueBindings.copy_history_parameter(read)
+        parameter = copied or read.object.name
+        if copied is None:
+            owner = next((frame for frame in reversed(bindings)
+                          if frame.get(parameter) is bound), None)
+        else:
+            # The copy belongs to this helper, even if its caller passed a
+            # parameter with exactly the same name.
+            owner = next((frame for frame in reversed(bindings)
+                          if isinstance(frame, _SecurityHelperArgumentFrame)
+                          and frame.call is not None), None)
         if not isinstance(owner, _SecurityHelperArgumentFrame) or owner.call is None:
+            return False
+        if parameter not in owner:
             return False
         path = self._security_argument_call_path((*owner.caller_stack, owner))
         if self._security_lazy_call_ids.isdisjoint(path):
             return False
         counted_loop = (
-            not owner.method
+            copied is None and not owner.method
             and id(owner.call) in getattr(self, "_security_counted_loop_call_ids", ())
-            and self._security_body_is_expression(
-                self._func_info_map[owner.call.callee.name].node)
+            and self._security_body_is_expression(owner.func_info.node)
         )
         derived = False
-        if counted_loop:
+        if copied is not None:
+            # The local already evaluates the argument whenever this call
+            # runs. Sample that same value in the parameter's declared type.
+            info = owner.func_info
+            cpp_type = self._series_param_element_cpp_type(
+                info, info.node.params.index(parameter),
+                self._callable_target_callsite_idx(info, owner.call))
+            derived = True
+        elif counted_loop:
             # This invocation can supply an expression of the counter.
             # Sample the caller's value, with its numeric type.
             cpp_type = self._security_argument_value_type(bound, owner.caller_stack)
@@ -4578,7 +4600,7 @@ class SecurityEmitter:
             # with the existing composer's diagnostics.
             return False
         cells = self._security_sparse_arg_histories.setdefault(sec_id, {})
-        key = (path, read.object.name)
+        key = (path, parameter)
         if key not in cells:
             cells[key] = _SecurityArgumentSample(
                 f"_pf_arg_{len(cells)}", f"_sec{sec_id}_call_hist_{len(cells)}",
@@ -4948,6 +4970,8 @@ class SecurityEmitter:
                         else:
                             walk(composed, bound_stack)
                     elif self._security_series_binding_target(bound) is not None:
+                        if ValueBindings.copy_history_parameter(n) is not None:
+                            self._security_register_sparse_argument(n, bound, bindings)
                         walk(n.index, bindings)
                     return
                 field = self._security_bar_history_field(n.object)
@@ -7832,9 +7856,9 @@ class SecurityEmitter:
                     default = defaults[index] if index < len(defaults) else None
                     target = declared if index and arg is default else written
                     target[param] = arg
-                frames = (_SecurityHelperArgumentFrame(written, base_stack, method=True, call=node),)
+                frames = (_SecurityHelperArgumentFrame(written, base_stack, fi, call=node),)
                 if declared:
-                    frames += (_SecurityHelperArgumentFrame(declared, (), method=True),)
+                    frames += (_SecurityHelperArgumentFrame(declared, (), fi),)
                 float_parameters = frozenset(
                     param for index, param in enumerate(params)
                     if self._func_param_int_cpp_type(
@@ -7886,6 +7910,7 @@ class SecurityEmitter:
                 for idx, param_name in enumerate(params)
             },
             base_stack,
+            fi,
             call=node,
         )
         new_frame.float_parameters = frozenset(
@@ -11493,7 +11518,8 @@ class SecurityEmitter:
                             f"return is_na(_pf_offset) ? na<std::string>() : {state}[_pf_offset]; }}())")
 
                 sample = self._security_sampled_argument(
-                    expr_node.object.name, helper_binding_stack)
+                    ValueBindings.copy_history_parameter(expr_node) or expr_node.object.name,
+                    helper_binding_stack)
                 if sample is not None and sample.member is not None:
                     offset = self._resolve_security_index_literal(
                         expr_node.index, helper_binding_stack)

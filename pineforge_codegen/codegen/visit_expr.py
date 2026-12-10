@@ -2447,6 +2447,14 @@ class ExprVisitor:
             name = node.object.name
             if requested_string_global(self.ctx, node.object):
                 return f"{self._safe_name(name)}[{series_idx}]"
+            parameter = ValueBindings.copy_history_parameter(node)
+            if parameter is not None:
+                info = self._func_info_map.get(getattr(self, "_active_func_name", None))
+                if info is not None:
+                    member = self._inline_history_member_by_key.get(
+                        ("udf_series_arg", id(info.node), parameter, self._current_instance_name))
+                    if member is not None:
+                        return f"{member}[{series_idx}]"
             # A script variable read through history in a plain UDF body: the
             # call site's own history of it.
             if id(node) in self.ctx.func_global_history_nodes:

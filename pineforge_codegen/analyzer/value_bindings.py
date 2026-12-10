@@ -106,6 +106,15 @@ class ValueBindings(DiagnosticsHelper):
     copy them without copying the lexical environment.
     """
 
+    @staticmethod
+    def copy_history_parameter(read: Subscript) -> str | None:
+        """The scalar formal copied by this history read's local declaration."""
+        return (read.annotations or {}).get("copy_history_parameter")
+
+    @staticmethod
+    def copied_history_parameters(func: FuncDef | MethodDef) -> tuple[str, ...]:
+        return (func.annotations or {}).get("copied_history_parameters", ())
+
     def __init__(self, program: Program, filename: str,
                  budget: TimeBudget | None = None) -> None:
         self.program = program
@@ -233,8 +242,9 @@ class ValueBindings(DiagnosticsHelper):
                     aliases[key] = actual
             if not aliases:
                 continue
-            # Share the formal's history. A local copy must not create a
-            # second series when its value is the unchanged parameter.
+            # Share an existing series, but keep a scalar parameter scalar.
+            indexed = set()
+            copied_parameters = set()
             copies = []
             for read, _ in iter_ast_nodes(func):
                 if not isinstance(read, Subscript) or not isinstance(read.object, Identifier):
@@ -242,6 +252,8 @@ class ValueBindings(DiagnosticsHelper):
                 key = self.declaration_bindings.get(id(read.object))
                 if key in aliases:
                     copies.append((read, aliases[key]))
+                elif key is not None and key[0] == id(func):
+                    indexed.add(key[1])
             for read, actual in copies:
                 receiver = read.object
                 # Keep the source location of the read. The binder must
@@ -251,8 +263,22 @@ class ValueBindings(DiagnosticsHelper):
                 scope, position = positions[id(receiver)]
                 binding = scope.resolve(actual.name, position)
                 if binding is not None and binding.declaration == id(func):
-                    read.object = replace(actual, loc=receiver.loc)
-                    self.declaration_bindings[id(read.object)] = (id(func), actual.name)
+                    if actual.name in indexed:
+                        read.object = replace(actual, loc=receiver.loc)
+                        self.declaration_bindings[id(read.object)] = (id(func), actual.name)
+                    else:
+                        # A skipped call holds the last argument. Retain its
+                        # identity without imposing a series on every caller.
+                        read.annotations = {
+                            **(read.annotations or {}), "copy_history_parameter": actual.name,
+                        }
+                        copied_parameters.add(actual.name)
+            if copied_parameters:
+                func.annotations = {
+                    **(func.annotations or {}),
+                    "copied_history_parameters": tuple(
+                        p for p in func.params if p in copied_parameters),
+                }
 
     def _record_write(self, node: Identifier, key: tuple[int, str]) -> None:
         self.written_declarations.add(key)

@@ -4871,13 +4871,22 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # chart's history.
         global_reads = getattr(self.ctx, "func_global_history_reads", {}) or {}
         for fi in self.ctx.func_infos:
-            names = global_reads.get(fi.name)
-            if not names or fi.node is None:
+            if fi.node is None:
+                continue
+            names = global_reads.get(fi.name, ())
+            copied = ValueBindings.copied_history_parameters(fi.node)
+            if not names and not copied:
                 continue
             for context in self._inline_history_contexts_for_owner(fi.name):
                 if (context is None or (fi.name, context)
                         in self._requested_context_only_inline_contexts):
                     continue
+                for param in copied:
+                    register_one(
+                        "udf_series_arg", (id(fi.node), param),
+                        self._series_param_element_cpp_type(fi, fi.node.params.index(param)),
+                        context,
+                    )
                 for name in names:
                     register_one(
                         "fn_global_hist",

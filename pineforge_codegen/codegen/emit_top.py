@@ -95,6 +95,7 @@ from ..ast_nodes import (
     TupleLiteral, VarDecl, WhileStmt,
 )
 from ..analyzer import FuncInfo, TACallSite
+from ..analyzer.value_bindings import ValueBindings
 from ..cpp_names import cpp_identifier_fragment
 from ..symbols import PineType, method_receiver_cpp_token
 from .tables import (
@@ -3445,6 +3446,14 @@ private:
 
         lines.append(f"    {ret_type} {func_name}({', '.join(param_strs)}) {{")
         self._emit_function_global_history_updates(fi, lines)
+        for param in ValueBindings.copied_history_parameters(node):
+            member = self._inline_history_member_by_key.get(
+                ("udf_series_arg", id(node), param, self._current_instance_name))
+            if member is not None:
+                value = self._series_bridge_value_expr(
+                    self._visit_expr(Identifier(name=param)),
+                    self._series_param_element_cpp_type(fi, node.params.index(param)))
+                lines.append(f"        {member}.update({value});")
 
         # A session.* flag the body reads at an offset: its history is this
         # call site's calls, so push the flag once per call, before a lazy
