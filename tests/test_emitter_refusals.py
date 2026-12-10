@@ -90,6 +90,7 @@ def test_unknown_color_function_is_refused() -> None:
     "label.style_nonexistent",
     "size.nonexistent",
     "position.nonexistent",
+    "table.nonexistent",
 ])
 def test_unknown_drawing_style_or_visual_member_is_refused(member: str) -> None:
     """An unknown member of a drawing or visual namespace was lowered to 0.
@@ -140,6 +141,13 @@ def test_array_function_without_its_array_is_refused() -> None:
                     {"key": "array.size", "name": "id"}, 3, 1)
 
 
+def test_two_array_function_without_its_arrays_is_refused() -> None:
+    """array.covariance() in a switch arm names neither array: the refusal
+    names its first parameter, id1, where a one-array function names id."""
+    _assert_refused(_in_switch_arm("array.covariance()"), "PF-E2025",
+                    {"key": "array.covariance", "name": "id1"}, 4, 21)
+
+
 def test_unknown_timeframe_function_is_refused() -> None:
     """An unknown timeframe.* function in a switch arm raised a bare
     ValueError."""
@@ -152,6 +160,14 @@ def test_unknown_trade_accessor_is_refused(side: str) -> None:
     """An unknown trade accessor in a switch arm read the trade's profit."""
     _assert_refused(_in_switch_arm(f"strategy.{side}.nonexistent(0)"),
                     "PF-E1045", {"name": f"{side}.nonexistent"}, 4, 21)
+
+
+def test_unknown_strategy_risk_function_is_refused() -> None:
+    """An unknown strategy.risk.* function in a switch arm, which the risk
+    statement lowering does not take, is refused with its sub-namespace in
+    the name."""
+    _assert_refused(_in_switch_arm("strategy.risk.nonexistent()"),
+                    "PF-E1045", {"name": "risk.nonexistent"}, 4, 21)
 
 
 @pytest.mark.parametrize("name", [
