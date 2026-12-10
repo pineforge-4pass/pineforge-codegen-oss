@@ -38,8 +38,8 @@ Mixin contract — host class must provide the following attributes
   members whose first-bar init is emitted in ``_emit_on_bar``.
 - ``self._array_vars`` (``set[str]``): array-typed var members.
 - ``self._map_vars`` (``set[str]``): map-typed var members.
-- ``self._strategy_series_vars`` (``set[str]``): series mirrors of
-  ``strategy.*`` member values pushed every bar.
+- ``self._strategy_series_vars`` (``dict[str, MemberAccess]``): series
+  mirrors of ``strategy.*`` members and the reads that feed them.
 - ``self._reads_trade_history`` (``bool``): set when emitted code reads a
   ``strategy.closedtrades.*`` accessor; drives the deferred retention policy
   and the exported reader bit.
@@ -88,7 +88,7 @@ from __future__ import annotations
 import math
 import re
 
-from ..signatures import STRATEGY_SIZING_CONSTANTS
+from ..signatures import STRATEGY_SIZING_CONSTANTS, get_variable_type
 from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP
 
 from ..ast_nodes import (
@@ -2199,19 +2199,6 @@ private:
             "#endif",
         ])
 
-    # Map strategy series member name to push expression
-    _STRAT_SERIES_PUSH = {
-        "position_size": "signed_position_size()",
-        "closedtrades": "((int)trades_.size())",
-        "opentrades": "((signed_position_size() != 0) ? 1 : 0)",
-        "wintrades": "count_wintrades()",
-        "losstrades": "count_losstrades()",
-        "equity": "(current_equity() + open_profit(current_bar_.close))",
-        "netprofit": "net_profit()",
-        "openprofit": "open_profit(current_bar_.close)",
-        "initial_capital": "initial_capital_",
-    }
-
     def _emit_history_series_write(
             self, lines: list[str], pad: str, member: str, value: str) -> None:
         """Emit one Pine-series write without conflating history with isnew.
@@ -2348,11 +2335,13 @@ private:
                 continue
             self._emit_history_series_write(lines, "        ", _bsafe, _bexpr)
 
-        # a2. Push strategy series
-        for svar in sorted(self._strategy_series_vars):
-            member = svar.replace("_strat_", "")
-            push_expr = self._STRAT_SERIES_PUSH.get(member, "0")
-            self._emit_history_series_write(lines, "        ", svar, push_expr)
+        # a2. Sample the same numeric strategy value as a scalar read.
+        for svar, access in sorted(self._strategy_series_vars.items()):
+            value = self._visit_expr(access)
+            if get_variable_type("strategy", access.member) in (PineType.BOOL, PineType.STRING):
+                # Known nonnumeric members keep their legacy numeric slot value.
+                value = "double{}"
+            self._emit_history_series_write(lines, "        ", svar, value)
 
         # a3. Push the session.* flags the top level reads at an offset: its
         #     history is the chart bars', whether or not the read runs on this
