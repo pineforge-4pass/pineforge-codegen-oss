@@ -18,6 +18,7 @@ plot(active ? 1 : 0)
 
 
 def test_chart_point_keeps_host_field_and_namespace_lookup():
+    # Pins main's lookup order as a regression guard; not a TradingView reading.
     cpp = transpile("""//@version=6
 strategy("Point member lookup")
 scalePrice(chart.point samplePoint, chart.point timeframe) =>
