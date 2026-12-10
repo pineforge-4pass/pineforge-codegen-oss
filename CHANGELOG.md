@@ -35,8 +35,6 @@ supported as exact pairs; on the 0.x line they are independent. See the
   `color()` cast or an array function called without a required argument
   (`PF-E2025`).
 
-## 1.16.0 — 2026-12-10
-
 - `ta.range`, `ta.stoch` and `ta.wpr` calls with a constant length inside an
   `if` block now use the fixed-window class, so they count only the bars on
   which the call runs
@@ -55,6 +53,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
   its signal text, and the support check no longer reports the comment as
   unsupported
   ([#592](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/592)).
+
+## 1.16.0 — 2026-12-10
+
 - When a non-`var` top-level scalar changes only after `request.security`,
   the call reads its declaration value on the requested bar, directly or
   through a copy. `PF-W2014` names the later writer. A plain assignment
