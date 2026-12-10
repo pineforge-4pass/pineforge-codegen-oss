@@ -37,8 +37,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
   `PF-E1045`); `strategy.opentrades.exit_*`, which TradingView declares on
   `strategy.closedtrades` only (`PF-E1044`); a color builder, the
   `color()` cast or an array function called without a required argument
-  (`PF-E2025`); and a malformed color literal of a v5 library
-  (`PF-E0043`).
+  (`PF-E2025`).
 
 ## 1.16.0 — 2026-12-10
 

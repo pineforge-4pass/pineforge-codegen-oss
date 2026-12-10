@@ -21,7 +21,6 @@ from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError, Level, Phase
 
 FILENAME = "refusals.pine"
-LIBRARY = "local/Forms/1"
 
 
 def _script(*body: str) -> str:
@@ -38,17 +37,16 @@ def _in_switch_arm(statement: str) -> str:
     return _script("switch", f"    close > open => {statement}")
 
 
-def _assert_refused(source: str, code: str, args: dict, line: int, col: int,
-                    *, file: str = FILENAME, libraries=None) -> None:
+def _assert_refused(source: str, code: str, args: dict, line: int, col: int) -> None:
     with pytest.raises(CompileError) as caught:
-        transpile(source, filename=FILENAME, libraries=libraries)
+        transpile(source, filename=FILENAME)
     diagnostic, = caught.value.diagnostics
     assert diagnostic.level is Level.ERROR
     assert diagnostic.phase is Phase.CODEGEN
     assert diagnostic.code == code
     assert (diagnostic.message, diagnostic.hint) == render_diagnostic(code, args)
     location = diagnostic.location
-    assert (location.file, location.line, location.col) == (file, line, col)
+    assert (location.file, location.line, location.col) == (FILENAME, line, col)
 
 
 def test_unknown_chart_member_is_refused() -> None:
@@ -199,17 +197,3 @@ def test_color_builder_without_a_required_argument_is_refused(
     argument was lowered to 0."""
     _assert_refused(_script(f"c = {call}"), "PF-E2025",
                     {"key": key, "name": parameter}, 3, 5)
-
-
-def test_malformed_color_literal_of_an_older_library_is_refused() -> None:
-    """A v5 library's color literal with five hex digits was lowered to 0.
-
-    The lexer refuses such a literal only in a v6 source, so an imported
-    v5 library function is the path that reaches the emitter. The location
-    is the literal in the library text."""
-    library = ("//@version=5\nlibrary(\"Older forms\")\n"
-               "export value(float x) =>\n"
-               "    x > 0 ? #12345 : color.red\n")
-    caller = _script(f"import {LIBRARY} as forms", "y = forms.value(close)")
-    _assert_refused(caller, "PF-E0043", {"value": "#12345"}, 4, 13,
-                    file=LIBRARY, libraries={LIBRARY: library})
