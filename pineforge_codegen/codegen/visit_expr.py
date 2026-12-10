@@ -68,10 +68,8 @@ Mixin contract — host class must provide the following attributes
 - ``self._enum_defs`` (``dict[str, dict[str, ...]]``): enum name →
   member map; ``_visit_member_access`` consults it before falling
   through to the generic ``Identifier.member`` path.
-- ``self._strategy_series_vars`` (``set[str]``): collected by
-  ``_visit_subscript`` whenever it encounters a
-  ``strategy.<member>[k]`` history access; the emitter creates
-  matching ``_strat_<member>`` series later.
+- ``self._strategy_series_vars`` (``dict[str, MemberAccess]``):
+  ``strategy.<member>[k]`` buffer names and their scalar source reads.
 
 Sibling-mixin methods consumed via ``self``:
 
@@ -1116,6 +1114,12 @@ class ExprVisitor:
                 if node.member == "account_currency":
                     return self._strategy_account_currency_expr()
                 # Sub-namespaces (oca, direction, risk, commission) handled below
+                # when used as part of a qualified read, not as scalar values.
+                self._codegen_error(
+                    node,
+                    f"Unknown variable 'strategy.{node.member}' — not a "
+                    "PineForge builtin or a declared variable.",
+                )
             if ns == "math":
                 if node.member == "pi":
                     return "M_PI"
@@ -2417,6 +2421,11 @@ class ExprVisitor:
                  f"({receiver}[1]).{field.member}.",
         )
 
+    def _register_strategy_series(self, access: MemberAccess) -> str:
+        name = f"_strat_{access.member}"
+        self._strategy_series_vars.setdefault(name, access)
+        return name
+
     def _visit_subscript(self, node: Subscript) -> str:
         # An array's or a matrix's history (collection_history.py).
         collection_history = self._lower_collection_history(node)
@@ -2503,11 +2512,7 @@ class ExprVisitor:
             if isinstance(node.object.object, Identifier):
                 ns = node.object.object.name
                 if ns == "strategy":
-                    # Strategy variables with history operator — use series tracking
-                    member = node.object.member
-                    series_name = f"_strat_{member}"
-                    if series_name not in self._strategy_series_vars:
-                        self._strategy_series_vars.add(series_name)
+                    series_name = self._register_strategy_series(node.object)
                     return f"{series_name}[{series_idx}]"
         if self._is_session_flag(node.object):
             return self._visit_session_history(node, series_idx)

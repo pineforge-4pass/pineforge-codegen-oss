@@ -1127,8 +1127,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._fixnan_site_map[id(_fsite.node)] = _fsite
             elif id(_fsite.node) not in self._fixnan_site_map:
                 self._fixnan_site_map[id(_fsite.node)] = _fsite
-        # Track strategy series vars (e.g., strategy.closedtrades[1])
-        self._strategy_series_vars: set[str] = set()
+        # Strategy series names and the scalar reads that supply their samples.
+        self._strategy_series_vars: dict[str, MemberAccess] = {}
         # session.* flags read at an offset at the top level (their per-bar
         # Series): _prescan_session_history.
         self._session_history_flags: set[str] = set()
@@ -4259,31 +4259,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
     def _prescan_strategy_series(self) -> None:
         """Pre-scan AST to find strategy.* variables used with history operator."""
-        def walk(node):
-            if node is None:
-                return
+        for node, _ in iter_ast_nodes(self.ctx.ast):
             if isinstance(node, Subscript) and isinstance(node.object, MemberAccess):
-                if isinstance(node.object.object, Identifier) and node.object.object.name == "strategy":
-                    self._strategy_series_vars.add(f"_strat_{node.object.member}")
-            for attr in ("body", "else_body", "cases"):
-                children = getattr(node, attr, None)
-                if isinstance(children, list):
-                    for child in children:
-                        walk(child)
-            for attr in ("value", "target", "condition", "true_val", "false_val",
-                         "left", "right", "object", "operand", "callee", "index"):
-                child = getattr(node, attr, None)
-                if child is not None:
-                    walk(child)
-            args = getattr(node, "args", None)
-            if isinstance(args, list):
-                for a in args:
-                    walk(a)
-            kwargs = getattr(node, "kwargs", None)
-            if isinstance(kwargs, dict):
-                for v in kwargs.values():
-                    walk(v)
-        walk(self.ctx.ast)
+                receiver = node.object.object
+                if isinstance(receiver, Identifier) and receiver.name == "strategy":
+                    self._register_strategy_series(node.object)
 
     def _prepare_trace_history(self) -> None:
         """Register strategy buffers and refuse builtins with no history
@@ -4317,10 +4297,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         continue
                     elif self._is_session_flag(node.object):
                         continue  # _prescan_session_history includes traces
-                    elif (root == "strategy" and len(parts) == 1
-                          and parts[0] in self._STRAT_SERIES_PUSH):
-                        self._strategy_series_vars.add(f"_strat_{parts[0]}")
-                        continue
+                    elif root == "strategy" and len(parts) == 1:
+                        pine_type = sigs.get_variable_type(root, parts[0])
+                        if pine_type not in (PineType.BOOL, PineType.STRING):
+                            # Let the scalar visitor diagnose unknown members.
+                            self._register_strategy_series(node.object)
+                            continue
                     name = ".".join([root, *reversed(parts)])
                 else:
                     continue
@@ -6386,14 +6368,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lines.append(f"    {cpp_type} {site.member_name} = na<{cpp_type}>();")
 
         # 8. Strategy series (e.g., strategy.closedtrades[1])
-        for svar in sorted(self._strategy_series_vars):
-            member = svar.replace("_strat_", "")
-            # Determine type: int for count vars, double for float vars
-            if member in ("closedtrades", "opentrades", "wintrades", "losstrades",
-                          "eventrades"):
-                lines.append(f"    Series<int> {svar}{_mbb};")
-            else:
-                lines.append(f"    Series<double> {svar}{_mbb};")
+        for svar, access in sorted(self._strategy_series_vars.items()):
+            pine_type = sigs.get_variable_type("strategy", access.member)
+            cpp_type = "int" if pine_type == PineType.INT else "double"
+            lines.append(f"    Series<{cpp_type}> {svar}{_mbb};")
 
         # 8. session.* flags read at an offset at the top level: one Series per
         #    flag, pushed on every chart bar (emit_top.py).
