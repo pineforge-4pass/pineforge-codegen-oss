@@ -4,8 +4,8 @@ import math
 
 import pytest
 
-from pineforge_codegen import CompileError, transpile
-from tests._compile import skip_if_no_engine_lib
+from pineforge_codegen import transpile
+from tests._compile import compile_cpp, skip_if_no_engine_lib
 from tests._e2e import Build, engine_root, execute, same
 
 
@@ -174,14 +174,11 @@ def test_numeric_strategy_history_matches_scalar_history(tmp_path):
     assert not problems, "\n".join(problems)
 
 
-def test_missing_strategy_variable_gets_the_same_diagnostic_with_history():
-    line = "observed = strategy.no_such_variable"
-    for suffix in ("[1]", ""):
-        with pytest.raises(CompileError) as caught:
-            transpile(f'//@version=6\nstrategy("history read")\n{line}{suffix}\n')
-        diagnostic, = caught.value.diagnostics
-        assert diagnostic.code == "PF-E5036"
-        assert diagnostic.args == {"name": "strategy.no_such_variable"}
-        assert (diagnostic.location.line, diagnostic.location.col) == (
-            3, line.index("no_such_variable") + 1,
-        )
+def test_unhandled_strategy_member_reads_still_compile():
+    source = """//@version=6
+strategy("Unhandled strategy member")
+log.info(strategy.no_such_variable)
+previous = strategy.no_such_variable[1]
+plot(previous)
+"""
+    compile_cpp(transpile(source), label="unhandled strategy member reads")

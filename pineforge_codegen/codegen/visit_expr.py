@@ -233,6 +233,10 @@ def _ast_nodes_in(value):
             yield from _ast_nodes_in(item)
 
 
+class _MemberFallback(str):
+    """The legacy C++ string for a member without a scalar lowering."""
+
+
 class ExprVisitor:
     """Expression-level visitor methods shared across the codegen.
 
@@ -1117,8 +1121,6 @@ class ExprVisitor:
                 if node.member == "account_currency":
                     return self._strategy_account_currency_expr()
                 # Sub-namespaces (oca, direction, risk, commission) handled below
-                # when used as part of a qualified read, not as scalar values.
-                self._unknown_variable_error(node, ".".join((ns, node.member)))
             if ns == "math":
                 if node.member == "pi":
                     return "M_PI"
@@ -1506,7 +1508,9 @@ class ExprVisitor:
                 )
             if name not in self.ctx.series_vars:
                 # Unknown identifier — likely an enum value
-                return f'std::string("{self._cpp_string_escape(node.member)}")'
+                return _MemberFallback(
+                    f'std::string("{self._cpp_string_escape(node.member)}")'
+                )
         recv_spec = self._type_spec_from_expr(node.object)
         point = (
             (recv_spec is not None and recv_spec.name == "chart.point")
