@@ -22,7 +22,16 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 ## Unreleased
 
-- The emitter refuses, at the construct, what it used to lower to a made-up
+[#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
+
+- History reads of numeric `strategy.*` variables now sample the same value
+  as a direct read. This also covers trade counts and average prices
+  ([#625](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/625), [#630]).
+- `request.security` keys include the requested currency when one is given.
+  When registering a feed for another symbol, the emitter now passes a
+  positional `ignore_invalid_symbol` argument through just like the named
+  argument, even when currency is omitted ([#630]).
+- With [#630], the emitter diagnoses constructs it used to lower to a made-up
   value or stop on with an internal exception: an unknown member of
   `chart` or `timeframe` (`PF-E5036`); an unknown `map.*`, `array.*`,
   `timeframe.*` or `color.*` function or trade accessor in a switch arm,
@@ -39,21 +48,21 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - `ta.range`, `ta.stoch` and `ta.wpr` calls with a constant length inside an
   `if` block now use the fixed-window class, so they count only the bars on
   which the call runs
-  ([#586](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/586)).
+  ([#586](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/586), [#630]).
 - A helper called inside the arms of a `?:` in `request.security` now reads
   the history of its requested call for a derived scalar argument, as it does
   outside a conditional; deeper or stateful arguments in the arms are still
   refused
-  ([#466](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/466)).
+  ([#466](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/466), [#630]).
 - A `request.security` timeframe built from correlated ternaries no longer
   registers periods that no bar can request; conditions whose values can
   change between reads, including written variables and function calls, keep
   every possible pairing of the arms
-  ([#604](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/604)).
+  ([#604](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/604), [#630]).
 - `strategy.order` passes its comment to the engine, so the entry keeps it as
   its signal text, and the support check no longer reports the comment as
   unsupported
-  ([#592](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/592)).
+  ([#592](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/592), [#630]).
 
 ## 1.16.0 — 2026-12-10
 
