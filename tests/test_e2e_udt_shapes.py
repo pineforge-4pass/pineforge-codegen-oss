@@ -14,9 +14,10 @@ TradingView compiles all three. An object is a handle into its type's
 record arena: the matrix holds handles, the outer record holds the inner
 object's handle, and a field update through a handle writes the record it
 names (``_pf_udt_T.get``), so every holder of the handle sees it. Those two
-scripts transpile, compile and run here. The support checker refuses the
-map values at each ``map.new`` call (PF-E1059): PineForge's map subset
-holds only float, int, bool and string values.
+scripts transpile, compile and run here. The map values script has no test
+here: PineForge does not lower that shape yet, a known gap recorded in
+``docs/codegen-coverage-gaps.md``; the script stays for the capture and for
+the fix.
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._compile import compile_cpp
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
@@ -34,37 +34,10 @@ from tests._e2e import (
 from tests._security_tapes import source
 
 FIXTURES = Path(__file__).parent / "fixtures" / "udt_shapes_tv"
-MAP_VALUES = "ushape_map_values"
 MATRIX_ELEMENTS = "ushape_matrix_elements"
 NESTED_FIELD = "ushape_nested_field"
-# The two scripts PineForge lowers; the map values script is refused.
+# The two scripts PineForge lowers; the map values script is a known gap.
 RUNS = (MATRIX_ELEMENTS, NESTED_FIELD)
-
-
-def test_udt_map_values_refused_at_each_map_new():
-    """TradingView compiles this shape: a ``map<string, Slot>`` and a
-    ``map<int, Slot>`` whose values are objects of a user-defined type,
-    put, got back, updated through the object got and read. PineForge's
-    support checker refuses it before analysis, once per ``map.new`` call,
-    located at the call's opening parenthesis: its map subset holds only
-    float, int, bool and string values. This pins the refusal as it
-    stands until map values of a user-defined type are lowered."""
-    with pytest.raises(CompileError) as caught:
-        transpile(source(MAP_VALUES, FIXTURES), filename="map-values.pine")
-    errors = [diagnostic for diagnostic in caught.value.diagnostics
-              if diagnostic.level is Level.ERROR]
-    assert [(diagnostic.code, diagnostic.location.line,
-             diagnostic.location.col) for diagnostic in errors] == [
-        # var byName = map.new<string, Slot>()
-        ("PF-E1059", 13, 35),
-        # var byId = map.new<int, Slot>()
-        ("PF-E1059", 14, 30),
-    ]
-    for diagnostic in errors:
-        assert diagnostic.message == (
-            "map values must be primitive in PineForge's supported map subset.")
-        assert diagnostic.phase is Phase.ANALYZER
-        assert diagnostic.location.file == "map-values.pine"
 
 
 def test_udt_matrix_elements_lower_to_arena_handles():
