@@ -7,10 +7,11 @@ import re
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.ast_nodes import BinOp
+from pineforge_codegen.ast_nodes import BinOp, StringLiteral
 from pineforge_codegen.codegen import CodeGen
-from pineforge_codegen.codegen.timeframe_values import TimeframeValues
+from pineforge_codegen.codegen.timeframe_values import OpenTimeframeSet, TimeframeValues
 from pineforge_codegen.errors import CompileError, Level, Phase
+from pineforge_codegen.security_contexts import TIMEFRAME_SOURCES_ANNOTATION
 from tests._numeric_expected import integer_arithmetic, integer_store, integer_to_double
 from tests._timeframe_value_cases import CASES as SCALAR_CASES
 
@@ -1843,6 +1844,51 @@ def test_registration_comparison_detects_a_condition_pruning_mutation(
     with pytest.raises(
             AssertionError, match="registered timeframes differ from authored values"):
         assert_registered_values(actual)
+
+
+@pytest.mark.parametrize("write,expected", (
+    pytest.param(
+        "c := close <= open\n",
+        ("10", "15", "20", "25"),
+        id="reassigned-condition"),
+    pytest.param("", ("15", "20"), id="stable-condition"),
+))
+def test_condition_key_tracks_writes_between_repeated_reads(write, expected):
+    pine = (HEADER
+            + "c = close > open\n"
+            + 'tf1 = c ? "1" : "2"\n'
+            + write
+            + 'tf2 = c ? "5" : "0"\n'
+            + 'got_v = request.security(syminfo.tickerid, tf1 + tf2, close)\n'
+            + 'plot(got_v)\n')
+    actual = {
+        re.search(r', "([^"]+)", input_tf_', row).group(1)
+        for row in registrations(transpile(pine))
+    }
+    assert actual == set(expected)
+
+
+def test_correlated_walk_applies_the_pine_version_guard():
+    from tests._timeframe_value_cases import BY_NAME, inventory
+
+    evaluator, expression = inventory(BY_NAME["literal"].source())
+    expression.annotations = {"pine_version": 5}
+    with pytest.raises(OpenTimeframeSet):
+        evaluator._correlated_values(expression, {})
+
+
+def test_correlated_walk_uses_annotated_timeframe_sources():
+    from tests._timeframe_value_cases import BY_NAME, inventory
+
+    evaluator, expression = inventory(BY_NAME["literal"].source())
+    expression.annotations = {
+        TIMEFRAME_SOURCES_ANNOTATION: (
+            StringLiteral(value="10"),
+            StringLiteral(value="25"),
+        ),
+    }
+    assert [value for value, _conditions
+            in evaluator._correlated_values(expression, {})] == ["10", "25"]
 
 
 @pytest.mark.parametrize("setup,condition", (
