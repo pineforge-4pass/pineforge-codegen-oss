@@ -8,7 +8,8 @@ of a known Pine constant (``KNOWN_CONSTANTS``) or at an open gap whose
 lowering is still missing (``OPEN_GAPS``). Each entry is named by the Pine
 member it stands for, not by a line number: a return is matched by its file,
 its function and the condition of the innermost ``if`` around it (``not
-(...)`` in an ``else`` branch). A new placeholder return fails this test,
+(...)`` in an ``else`` branch). A literal default in a returned mapping
+lookup is counted at the same condition. A new placeholder fails this test,
 and so does an entry whose return no longer exists.
 """
 
@@ -57,12 +58,39 @@ KNOWN_CONSTANTS = {
         "func_name == 'max_bars_back' and namespace is None"),
 }
 
-# Constructs TradingView accepts that still have no value lowering; each is
-# reported as an open gap until it gets one.
+# Unresolved lowerings, including namespace misses whose status in Pine is
+# not established by the emitter's handwritten member lists.
 OPEN_GAPS = {
-    "table.all": (
+    "unlisted barstate member": (
+        "visit_expr.py", "_visit_member_access", "ns == 'barstate'"),
+    "unlisted backadjustment or settlement_as_close member": (
         "visit_expr.py", "_visit_member_access",
-        "ns == 'table' and node.member == 'all'"),
+        "ns in ('backadjustment', 'settlement_as_close')"),
+    "unlisted adjustment member": (
+        "visit_expr.py", "_visit_member_access", "ns == 'adjustment'"),
+    "unlisted dayofweek member": (
+        "visit_expr.py", "_visit_member_access", "ns == 'dayofweek'"),
+    "unlisted session member": (
+        "visit_expr.py", "_visit_member_access", "ns == 'session'"),
+    "unlisted display member": (
+        "visit_expr.py", "_visit_member_access", "ns == 'display'"),
+    "unlisted color member": (
+        "visit_expr.py", "_visit_member_access", "ns == 'color'"),
+    "unlisted drawing style": (
+        "visit_expr.py", "_visit_member_access", "ns in DRAWING_STYLE_NS"),
+    "unlisted visual member, including table.all": (
+        "visit_expr.py", "_visit_member_access", "ns in SKIP_NAMESPACES"),
+    "unlisted order member (sort direction)": (
+        "visit_expr.py", "_visit_member_access", "ns == 'order'"),
+    "unlisted strategy.oca member": (
+        "visit_expr.py", "_visit_member_access", "sub == 'oca'"),
+    "unlisted strategy.direction member": (
+        "visit_expr.py", "_visit_member_access", "sub == 'direction'"),
+    "unlisted strategy.commission member": (
+        "visit_expr.py", "_visit_member_access", "sub == 'commission'"),
+    "unlisted nested strategy member, including open and closed trades": (
+        "visit_expr.py", "_visit_member_access",
+        "outer_ns == 'strategy'"),
     "array.<function>(...) whose arguments bind no array": (
         "visit_call.py", "_visit_func_call", "not all_nodes"),
     "array.new_color, array.new_table": (
@@ -95,10 +123,16 @@ def _placeholder_returns() -> Counter:
         stack = [(tree, "", "")]
         while stack:
             node, function, condition = stack.pop()
-            if (isinstance(node, ast.Return)
-                    and isinstance(node.value, ast.Constant)
-                    and node.value.value in PLACEHOLDERS):
-                found[(name, function, condition)] += 1
+            if isinstance(node, ast.Return):
+                value = node.value
+                if (isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Attribute)
+                        and value.func.attr == "get" and len(value.args) == 2):
+                    default = value.args[1]
+                    if isinstance(default, ast.Constant):
+                        found[(name, function, condition)] += 1
+                elif isinstance(value, ast.Constant) and value.value in PLACEHOLDERS:
+                    found[(name, function, condition)] += 1
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 stack.extend((child, node.name, "") for child in node.body)
             elif isinstance(node, ast.If):
