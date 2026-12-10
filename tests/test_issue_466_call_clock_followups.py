@@ -12,9 +12,9 @@ them as its target:
 * a call a helper reads in two arms was lowered once per arm, each lowering
   with its own state behind the call's single flag (N5).
 
-No value here is TradingView's. As in the #466 rows, the expectations are the
-issue's call-site rule on a synthetic feed: there is no stored fixture and no
-capture date.
+As in the #466 rows, the expectations are the issue's call-site rule on a
+synthetic feed: there is no stored fixture. The local-copy control is the one
+expectation measured on TradingView with owned scripts (2026-12-05).
 """
 
 from __future__ import annotations
@@ -164,6 +164,7 @@ plot(out)
 
 
 def test_local_and_parameter_share_history_two_requested_bars_back():
+    """Its expectation is measured on TradingView with owned scripts (2026-12-05)."""
     source = """//@version=6
 strategy("Two histories in a conditional call")
 lag(float x) =>
