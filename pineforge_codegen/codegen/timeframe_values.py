@@ -43,7 +43,7 @@ _BUILTIN_NAMESPACE_IDENTIFIERS = frozenset({
     "dayofweek", "footprint", "volume_row", "timenow", "time",
 })
 _SAME_VALUE_CONDITION_NAMESPACES = frozenset({
-    "str", "timeframe", "syminfo", "input", "request",
+    "str", "timeframe", "syminfo", "request",
 })
 
 
