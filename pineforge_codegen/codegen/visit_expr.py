@@ -90,7 +90,9 @@ from .constant_fold import NON_CONSTANT, fold_constant_expression
 from .run_stops import checked_history_offset, history_offset_guard, request_stop
 from .capacities import literal_history_offset
 
+from ..diagnostic_codes import render_diagnostic
 from ..errors import CodegenInvariantError, Phase
+from ..pine_spelling import expr_start
 from ..symbols import TypeSpec
 from ..builtin_constants import builtin_constant
 from ..external_requests import UNPINNED_ANNOTATION
@@ -222,6 +224,18 @@ def _ast_children(node):
             yield from _ast_nodes_in(value)
 
 
+def _member_path(node: MemberAccess) -> str:
+    """The dotted spelling of a member read on a namespace name
+    (``strategy.oca.reduce``), for a diagnostic that names it."""
+    members = []
+    while isinstance(node, MemberAccess):
+        members.append(node.member)
+        node = node.object
+    if isinstance(node, Identifier):
+        members.append(node.name)
+    return ".".join(reversed(members))
+
+
 def _ast_nodes_in(value):
     if isinstance(value, ASTNode):
         yield value
@@ -269,7 +283,13 @@ class ExprVisitor:
         if isinstance(node, NaLiteral):
             return "na<double>()"
         if isinstance(node, ColorLiteral):
-            return _color_literal_to_int64(node.value)
+            lowered = _color_literal_to_int64(node.value)
+            if lowered is None:
+                # TradingView takes six or eight hex digits. The lexer refuses
+                # any other count in a v6 script; a v5 library's reaches here.
+                self._codegen_error(node, *render_diagnostic(
+                    "PF-E0043", {"value": node.value}))
+            return lowered
         if isinstance(node, Identifier):
             return self._visit_ident(node)
         if isinstance(node, MemberAccess):
@@ -976,6 +996,17 @@ class ExprVisitor:
             return self._visit_expr(StringLiteral(value=currency))
         return "syminfo_.currency"
 
+    def _refuse_unknown_member(self, node: MemberAccess) -> None:
+        """Refuse a read of a member its builtin namespace does not declare.
+
+        TradingView refuses the read, and the emitter has no value for it:
+        it used to substitute a placeholder (``0``, ``false``) or raise a
+        bare exception. The located refusal names the member at the read's
+        first token, wherever the read is (a switch arm's warnings from the
+        support checker included)."""
+        self._codegen_error(expr_start(node), *render_diagnostic(
+            "PF-E5036", {"name": _member_path(node)}))
+
     def _visit_member_access(self, node: MemberAccess) -> str:
         from ..drawing_all import drawing_all_kind, drawing_all_refusal
         kind = drawing_all_kind(node)
@@ -1231,13 +1262,10 @@ class ExprVisitor:
                                    "left_visible_bar_time",
                                    "right_visible_bar_time"):
                     return "0"
-                # Defensive: support_checker (COSMETIC_MEMBERS / UNSUPPORTED_MEMBERS)
-                # should already have warned/rejected any unhandled chart.* member.
-                # Reaching here is a bug.
-                raise ValueError(
-                    f"codegen: unhandled chart.{node.member} — analyzer should have rejected. "
-                    f"Add a handler above or extend UNSUPPORTED_MEMBERS."
-                )
+                # The branches above cover every chart.* variable TradingView
+                # declares; neither the support checker nor the analyzer
+                # refuses another member, so it is refused here.
+                self._refuse_unknown_member(node)
             if ns == "timeframe":
                 if node.member == "period":
                     return 'script_tf_'
@@ -1289,23 +1317,32 @@ class ExprVisitor:
                 if node.member == "islastconfirmedhistory":
                     self._order_shape_host_reads.add("barstate_islast_")
                     return "barstate_islast_"
-                return "false"
+                # The seven barstate.* variables are handled above.
+                self._refuse_unknown_member(node)
             if ns in ("backadjustment", "settlement_as_close"):
                 # backadjustment.{on,off,inherit} / settlement_as_close.{on,off,inherit}
                 # Emit as integer constants (accepted by engine, which ignores them).
                 # Codegen silently drops these from request.security kwargs.
-                # Unknown member falls back to "inherit" (2).
-                return ON_OFF_INHERIT_MAP.get(node.member, "2")
+                value = ON_OFF_INHERIT_MAP.get(node.member)
+                if value is None:
+                    self._refuse_unknown_member(node)
+                return value
             if ns == "adjustment":
-                # adjustment.none / dividends / splits. Unknown member -> "none" (0).
-                return ADJUSTMENT_MAP.get(node.member, "0")
+                # adjustment.none / dividends / splits.
+                value = ADJUSTMENT_MAP.get(node.member)
+                if value is None:
+                    self._refuse_unknown_member(node)
+                return value
             if ns == "barmerge":
                 # A barmerge constant held or compared as a value (the
                 # analyzer types it int): on 1, off 0. A request's gaps or
                 # lookahead reads the constant as written.
                 return "1" if node.member in ("gaps_on", "lookahead_on") else "0"
             if ns == "dayofweek":
-                return DAYOFWEEK_MAP.get(node.member, "0")
+                value = DAYOFWEEK_MAP.get(node.member)
+                if value is None:
+                    self._refuse_unknown_member(node)
+                return value
             if ns == "session":
                 if node.member == "regular":
                     return 'std::string("regular")'
@@ -1384,7 +1421,8 @@ class ExprVisitor:
                 if node.member == "islastbar_regular":
                     self._order_shape_host_reads.add("session_islastbar_regular_")
                     return "session_islastbar_regular_"
-                return "false"
+                # Every session.* variable and constant is handled above.
+                self._refuse_unknown_member(node)
             if ns == "syminfo":
                 _syminfo = SYMINFO_MEMBER_MAP.get(node.member)
                 if _syminfo is not None:
@@ -1402,14 +1440,19 @@ class ExprVisitor:
             if ns == "color":
                 if node.member in COLOR_CONST_MAP:
                     return COLOR_CONST_MAP[node.member]
-                return "0"
+                self._refuse_unknown_member(node)
             # Inventoried constants were lowered above, independently of the
-            # renderer. Uninventoried members retain the legacy fallback here;
-            # namespace functions arrive as FuncCalls in visit_call.
+            # renderer, and the drawing collections (line.all, ...) at the
+            # top; namespace functions arrive as FuncCalls in visit_call.
+            # Another member of these namespaces is not Pine.
             if ns in DRAWING_STYLE_NS:
-                return "0"
+                self._refuse_unknown_member(node)
             if ns in SKIP_NAMESPACES:
-                return "0"
+                if ns == "table" and node.member == "all":
+                    # TradingView's table.all: tables are visual only here,
+                    # and no table collection exists to read (an open gap).
+                    return "0"
+                self._refuse_unknown_member(node)
             if ns == "currency":
                 return f'std::string("{self._cpp_string_escape(node.member)}")'
             if ns == "order":
@@ -1430,12 +1473,12 @@ class ExprVisitor:
                             return "2"
                         if node.member == "none":
                             return "0"
-                        return "0"
+                        self._refuse_unknown_member(node)
                     if sub == "direction":
                         value = STRATEGY_DIRECTION_VALUES.get(node.member)
                         if value is not None:
                             return f'std::string("{self._cpp_string_escape(value)}")'
-                        return "0"
+                        self._refuse_unknown_member(node)
                     if sub == "commission":
                         if node.member == "percent":
                             return "0"
@@ -1443,7 +1486,7 @@ class ExprVisitor:
                             return "1"
                         if node.member == "cash_per_contract":
                             return "2"
-                        return "0"
+                        self._refuse_unknown_member(node)
                     # strategy.closedtrades.first_index, strategy.opentrades.capital_held
                     if sub == "closedtrades" and node.member == "first_index":
                         # Hardcoded 0 is correct until the engine implements
@@ -1452,7 +1495,11 @@ class ExprVisitor:
                         return "0"
                     if sub == "opentrades" and node.member == "capital_held":
                         return "open_trades_capital_held()"
-                    return "0"
+                    # The two variables above are the only strategy.<sub>.*
+                    # reads besides the oca, direction and commission
+                    # constants; any other is not Pine (an accessor such as
+                    # strategy.closedtrades.profit is a function).
+                    self._refuse_unknown_member(node)
 
         # Enum member access: EnumName.Member -> named int constant (matches emitted const)
         if isinstance(node.object, Identifier):

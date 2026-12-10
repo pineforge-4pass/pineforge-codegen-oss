@@ -155,6 +155,7 @@ from ..ast_nodes import (
 from ..collection_history import history_annotation, literal_offset
 from ..array_binding import bind_array_constructor_arguments
 from ..diagnostic_codes import render_diagnostic
+from ..pine_spelling import expr_start
 from ..external_requests import RECORDED_KEY_ANNOTATION, request_stop_marker
 from ..intrinsic_binding import bind_intrinsic_arguments, validate_intrinsic_keywords
 from ..limits import iter_ast_nodes
@@ -175,7 +176,7 @@ from ..method_binding import (
     signature_from_callable,
 )
 from .. import signatures as sigs
-from .color_constants import color_arguments
+from .color_constants import COLOR_PARAMETERS, color_arguments
 from .drawing import ALL_DRAWING_METHODS
 from .helpers import (
     color_alpha_cast, cpp_is_plain_read, evaluate_args_once,
@@ -228,6 +229,12 @@ PINEFORGE_MEMBER_NAMES = frozenset(
 ) | frozenset(MAP_METHODS) | frozenset(MATRIX_METHODS) | frozenset(
     ALL_DRAWING_METHODS
 )
+
+# The array.* functions TradingView declares that have no lowering yet (the
+# visual-only typed constructors): the support checker refuses them outside
+# a switch arm, and the emitter keeps them apart from names that are not
+# array functions at all, which it refuses.
+_UNLOWERED_ARRAY_FUNCTIONS = frozenset({"new_color", "new_table"})
 
 
 def _spec_for_cpp_param(cpp: str | None):
@@ -2256,7 +2263,7 @@ class CallVisitor:
         # bar is pushed into the ring buffer twice). An immediately-invoked
         # lambda hoists x into a local `auto` so it is computed once and
         # both branches read the same value; `[&]` is safe here since the
-        # lambda is called synchronously and discarded, never escaping.
+        # lambda is called synchronously and dropped, never escaping.
         # Pine evaluates the replacement y on every call too, na source or
         # not, so a y that is more than a plain read is bound as well: in the
         # ternary it ran only on the bars whose x was na, and a stateful call
@@ -2384,7 +2391,11 @@ class CallVisitor:
                 return self._map_param_method_expr(
                     m, func_name, arg_nodes[1:], spec, node
                 )
-            return "0"
+            # map.new and every map function TradingView declares are
+            # handled above. The support checker refuses another name but
+            # only warns inside a switch arm; refuse it here the same way.
+            self._codegen_error(expr_start(node), *render_diagnostic(
+                "PF-E1057", {"name": func_name}))
 
         if (
             namespace_spec is not None
@@ -2565,7 +2576,20 @@ class CallVisitor:
                 spec = self._type_spec_from_expr(all_nodes[0])
                 rest = self._array_method_args(func_name, all_nodes[1:], spec)
                 return self._array_method_expr(arr, func_name, rest, spec, node)
-            return "0"
+            if func_name in ARRAY_METHODS:
+                # A call without arguments: every array function takes its
+                # array first, which TradingView requires.
+                receiver = "id1" if func_name in ("concat", "covariance") else "id"
+                self._codegen_error(expr_start(node), *render_diagnostic(
+                    "PF-E2025", {"key": f"array.{func_name}", "name": receiver}))
+            if func_name in _UNLOWERED_ARRAY_FUNCTIONS:
+                # TradingView declares them; the support checker refuses
+                # them outside a switch arm, and they have no lowering yet.
+                return "0"
+            # Not an array function: the support checker refuses it but
+            # only warns inside a switch arm; refuse it here the same way.
+            self._codegen_error(expr_start(node), *render_diagnostic(
+                "PF-E1056", {"name": func_name}))
 
         # color.* calls
         if namespace == "color":
@@ -2580,7 +2604,9 @@ class CallVisitor:
                 return self._coerce_int_slot_with_cast(
                     self._visit_expr(arg), arg, "int64_t",
                 )
-            return "0"
+            # TradingView's cast is color(x): x has no default.
+            self._codegen_error(expr_start(node), *render_diagnostic(
+                "PF-E2025", {"key": "color", "name": "x"}))
 
         # Drawing-objects-as-data namespace-functional form (spec §4.3 form 1):
         # line.new(...) / line.get_y2(ln) / box.set_top(b, v) / linefill.new(...)
@@ -3110,7 +3136,7 @@ class CallVisitor:
                 # semantics, `developing=false` (the default) means the pivot
                 # is computed from the LAST CLOSED period's HLC. With
                 # `anchor=true` constant, the "period" is one bar, so we
-                # consume the PREVIOUS bar's HLC via `_s_high[1]`, etc. The
+                # consume the PRIOR bar's HLC via `_s_high[1]`, etc. The
                 # analyzer registers high/low/close in `series_bar_fields` so
                 # those `Series<double>` members are guaranteed to exist.
                 # Previously we passed `current_bar_.high/low/close` which
@@ -3336,13 +3362,11 @@ class CallVisitor:
                     '([&]() { const std::string _pf_timeframe_arg = '
                     f'({argument_cpp}); return {call}; }}())'
                 )
-            # Defensive: support_checker.NOT_YET_FUNC should already have rejected
-            # any unhandled timeframe.* call. Reaching here implies the checker was
-            # bypassed.
-            raise ValueError(
-                f"codegen: unhandled timeframe.{func_name} — analyzer should have "
-                f"rejected this. Either add a handler above or extend NOT_YET_FUNC."
-            )
+            # change, in_seconds and from_seconds are handled above. The
+            # support checker refuses another name but only warns inside a
+            # switch arm; refuse it here the same way.
+            self._codegen_error(expr_start(node), *render_diagnostic(
+                "PF-E1052", {"name": func_name}))
 
         # UDT constructor: TypeName.new(field=val, ...)
         if namespace in self._udt_defs and func_name == "new":
@@ -4043,7 +4067,7 @@ class CallVisitor:
             })
             # The engine's ID-less strategy_close path closes the complete
             # position. Reuse it so close_all preserves the Pine order comment
-            # and same-tick fill flag instead of silently discarding both.
+            # and same-tick fill flag instead of silently dropping both.
             return f'strategy_close("", {comment}, na<double>(), na<double>(), {immediately})'
 
         if func_name == "exit":
@@ -4171,18 +4195,18 @@ class CallVisitor:
                     # counts and history reads are lowered by visit_expr and
                     # never enter this branch.
                     self._reads_trade_history = True
-                # Open trades have no exit metadata in Pine
+                # Open trades have no exit metadata in Pine v6: TradingView
+                # declares these accessors on strategy.closedtrades only and
+                # refuses them here. The support checker refuses them with
+                # this diagnostic but only warns inside a switch arm.
                 if is_open and func_name in (
                     "exit_price", "exit_time", "exit_comment", "exit_id", "exit_bar_index",
                 ):
-                    if func_name == "exit_bar_index":
-                        return "na<int>()"
-                    if func_name == "exit_time":
-                        return "0"
-                    if func_name == "exit_price":
-                        return "na<double>()"
-                    if func_name in ("exit_comment", "exit_id"):
-                        return "std::string()"
+                    self._codegen_error(expr_start(node), *render_diagnostic("PF-E1044", {
+                        "full": f"strategy.opentrades.{func_name}",
+                        "hint": (f"strategy.opentrades has no '{func_name}' accessor in "
+                                 "Pine v6 (it only exists on strategy.closedtrades)."),
+                    }))
 
                 prefix = "open_trade_" if is_open else "closed_trade_"
                 suffix_map = {
@@ -4206,7 +4230,13 @@ class CallVisitor:
                     "max_drawdown": "max_drawdown",
                     "max_drawdown_percent": "max_drawdown_percent",
                 }
-                fn = suffix_map.get(func_name, "profit")
+                fn = suffix_map.get(func_name)
+                if fn is None:
+                    # Not a trade accessor: the support checker refuses it
+                    # but only warns inside a switch arm. It used to read
+                    # the trade's profit.
+                    self._codegen_error(expr_start(node), *render_diagnostic(
+                        "PF-E1045", {"name": f"{inner.member}.{func_name}"}))
                 return f"{prefix}{fn}({idx})"
 
         # Defensive: support_checker rejects unknown strategy.* calls (name not
@@ -4259,14 +4289,32 @@ class CallVisitor:
                 return True
         return False
 
+    def _refuse_missing_color_argument(self, func_name: str, node,
+                                       parameters, arguments) -> None:
+        """Refuse a ``color.*`` builder call that leaves a required parameter
+        without an argument (``color.rgb(255, 0)``), as TradingView does:
+        the emitter has no value to build the color from."""
+        for index, parameter in enumerate(parameters):
+            if index >= len(arguments) or arguments[index] is None:
+                self._codegen_error(expr_start(node), *render_diagnostic(
+                    "PF-E2025", {"key": f"color.{func_name}", "name": parameter}))
+
     def _visit_color_call(self, func_name: str, node) -> str:
         """Emit color.* calls as integer representations."""
+        if func_name != "from_gradient" and func_name not in COLOR_PARAMETERS:
+            # The support checker refuses another color.* function, but only
+            # warns inside a switch arm; refuse it here the same way.
+            self._codegen_error(expr_start(node), *render_diagnostic(
+                "PF-E1053", {"name": func_name}))
         if func_name == "from_gradient":
+            aligned = _bind_kwargs_aligned(
+                node.args, node.kwargs, list(self._FROM_GRADIENT_PARAMS))
+            self._refuse_missing_color_argument(
+                func_name, node, self._FROM_GRADIENT_PARAMS, aligned)
             # Interpolation is approximated by transparent black (0), distinct
             # from a missing color. Stateful arguments still run once each,
             # in parameter order, so their histories and effects advance.
-            arguments = _merge_kwargs(node.args, node.kwargs,
-                                      list(self._FROM_GRADIENT_PARAMS), lambda a: a)
+            arguments = [argument for argument in aligned if argument is not None]
             effects = []
             for argument in arguments:
                 cpp = self._visit_expr(argument)
@@ -4280,8 +4328,16 @@ class CallVisitor:
         # Keyword arguments take their parameter's slot; TradingView evaluates
         # the arguments in parameter order, as the lowerings below do.
         arg_nodes = self._color_arg_nodes(func_name, node)
-        if any(a is None for a in arg_nodes):
-            return "0"
+        required = COLOR_PARAMETERS[func_name]
+        if func_name == "rgb":
+            # The transparency of color.rgb has a default.
+            required = required[:3]
+        elif func_name == "new":
+            # A v6 color.new(c) is refused before codegen (PF-E2088); a
+            # function of an older library may still call it, and that
+            # one-argument form keeps the lowering it had (an open gap).
+            required = required[:1]
+        self._refuse_missing_color_argument(func_name, node, required, arg_nodes)
         args = [self._visit_expr(a) for a in arg_nodes]
         if func_name == "new":
             if len(args) >= 2:
@@ -4308,38 +4364,34 @@ class CallVisitor:
                     f"return pine_color::new_color(_pf_color_base, "
                     f"{color_alpha_cast('_pf_color_alpha', whole)}); }}()"
                 )
+            # Only the one-argument call of an older library is left here.
             return "0"
         # These four fixed channel names are the only interpolated callees.
         if func_name in ("r", "g", "b", "t"):
-            if args:
-                return f'pine_color::{func_name}({args[0]})'
-            return "0"
-        if func_name == "rgb":
-            if len(args) >= 4:
-                channels = [
-                    self._coerce_int_slot(args[i], arg_nodes[i], "int64_t")
-                    for i in range(3)
-                ]
-                alpha = color_alpha_cast(args[3], _whole_transparency(arg_nodes[3]))
-                return (
-                    "pine_color::new_color(static_cast<int64_t>("
-                    f"(static_cast<uint64_t>({channels[0]}) & 0xFFULL) << 16 | "
-                    f"(static_cast<uint64_t>({channels[1]}) & 0xFFULL) << 8 | "
-                    f"(static_cast<uint64_t>({channels[2]}) & 0xFFULL)), {alpha})"
-                )
-            elif len(args) >= 3:
-                channels = [
-                    self._coerce_int_slot(args[i], arg_nodes[i], "int64_t")
-                    for i in range(3)
-                ]
-                return (
-                    "pine_color::new_color(static_cast<int64_t>("
-                    f"(static_cast<uint64_t>({channels[0]}) & 0xFFULL) << 16 | "
-                    f"(static_cast<uint64_t>({channels[1]}) & 0xFFULL) << 8 | "
-                    f"(static_cast<uint64_t>({channels[2]}) & 0xFFULL)), 0)"
-                )
-            return "0"
-        return "0"
+            return f'pine_color::{func_name}({args[0]})'
+        # color.rgb: its three channels are bound (checked above).
+        if len(args) >= 4:
+            channels = [
+                self._coerce_int_slot(args[i], arg_nodes[i], "int64_t")
+                for i in range(3)
+            ]
+            alpha = color_alpha_cast(args[3], _whole_transparency(arg_nodes[3]))
+            return (
+                "pine_color::new_color(static_cast<int64_t>("
+                f"(static_cast<uint64_t>({channels[0]}) & 0xFFULL) << 16 | "
+                f"(static_cast<uint64_t>({channels[1]}) & 0xFFULL) << 8 | "
+                f"(static_cast<uint64_t>({channels[2]}) & 0xFFULL)), {alpha})"
+            )
+        channels = [
+            self._coerce_int_slot(args[i], arg_nodes[i], "int64_t")
+            for i in range(3)
+        ]
+        return (
+            "pine_color::new_color(static_cast<int64_t>("
+            f"(static_cast<uint64_t>({channels[0]}) & 0xFFULL) << 16 | "
+            f"(static_cast<uint64_t>({channels[1]}) & 0xFFULL) << 8 | "
+            f"(static_cast<uint64_t>({channels[2]}) & 0xFFULL)), 0)"
+        )
 
     def _str_format_expr(self, fmt_node, arg_nodes) -> str:
         """Shared TradingView MessageFormat lowering for str.format and log.*."""

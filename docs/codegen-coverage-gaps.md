@@ -57,30 +57,35 @@ tables (`HARD_REJECT_FUNC`, `HARD_REJECT_NAMESPACE`, `NOT_YET_FUNC`,
 
 ### Triage summary
 
+The locations are those of the 2026-05-28 tree; the status column was
+updated on 2026-12-10. `tests/test_emitter_refusals.py` pins each refusal
+named below, and `tests/test_emitter_placeholder_returns.py` lists every
+placeholder return left in the two files, by Pine member.
+
 | Location | Construct | Status |
 |---|---|---|
-| `visit_expr.py:140` | `ColorLiteral` → `"0"` | Valid color literals lower to int64 constants. A zero substituted for a malformed literal is a placeholder defect. |
+| `visit_expr.py:140` | `ColorLiteral` → `"0"` | Valid color literals lower to int64 constants. A malformed literal is refused with PF-E0043 at the literal; the lexer refuses one in a v6 source, so only a v5 library's reaches the emitter. |
 | `visit_expr.py:218` | `strategy.short` → `"false"` | Known enum constant. |
 | `visit_expr.py:288` | `strategy.fixed` → `"0"` | Known qty-type constant. |
 | `visit_expr.py:339` | `chart.is_*` non-standard chart types → `"false"` | Correct semantics (batch is always standard OHLCV). |
-| `visit_expr.py:340-345` | `chart.<unknown>` → `raise ValueError` | An internal guard must become a located refusal under the emission invariant. A bare exception is an error-reporting defect. |
-| `visit_expr.py:371-372` | `timeframe.isticks` → `"false"`; other `timeframe.*` → `"0"` | The known `isticks` branch describes batch data. The unknown-member catch-all is a placeholder defect even if upstream checks prevent it from running. |
-| `visit_expr.py:385,388` | `barstate.isrealtime` → `"false"`; other `barstate.*` → `"false"` | The known historical-bar value is separate from the unknown-member catch-all, which is a placeholder defect. |
-| `visit_expr.py:396,405,412,417,423` | `backadjustment.*`, `settlement_as_close.*`, `adjustment.*`, `dayofweek.*` catch-alls | Known constants have defined values; unknown-member defaults are placeholder defects. An engine accepting an int does not establish Pine semantics. |
-| `visit_expr.py:443` | `session.<unknown>` → `"false"` | Known members being enumerated does not justify a value for an unknown member. The catch-all is a placeholder defect. |
-| `visit_expr.py:448` | `syminfo.<unknown>` → `"0"` | The historical whitelist blocked unknown members upstream; the emitter placeholder is still a defect. |
-| `visit_expr.py:459` | `color.<unknown>` → `"0"` | The historical whitelist covered known constants; an unknown-member placeholder is still a defect. |
-| `visit_expr.py:461` (historical audit) | Legacy visual namespace fallbacks → `"0"` | Inventoried size, position, line/label style and shape constants now use typed string values from `builtin_constants.py` before these fallbacks. Remaining missing value lowerings are defects; rendering omissions do not justify substituting zero for a value. |
-| `visit_expr.py:484-507` | `strategy.oca.<unknown>`, `strategy.direction.<unknown>`, `strategy.commission.<unknown>`, `strategy.closedtrades.<unknown>`, `strategy.opentrades.<unknown>` catch-alls | Known enum values do not define unknown members. The catch-all defaults are placeholder defects. |
-| `visit_call.py:357` | `map.<unknown>(...)` → `"0"` | The historical whitelist rejected unknown functions upstream; the emitter placeholder is still a defect. |
-| `visit_call.py:404` | `array.<unknown>(...)` → `"0"` | The historical whitelist rejected unknown functions upstream; the emitter placeholder is still a defect. |
-| `visit_call.py:411-414` | `SKIP_NAMESPACES`/`SKIP_VAR_TYPES`/`SKIP_FUNC_NAMES` → `"0"` | The audit treated these as visual omissions. A missing lowering remains a defect even when its result is usually ignored. |
-| `visit_call.py:664,689` | `timestamp()` with 0 or 1 positional args → `"0"` | Arity must be checked against the applicable overload, including the string overload. A placeholder zero is not an arity check or a timestamp lowering. |
-| `visit_call.py:693` | `barssince(...)` → `"0"` | The historical checker rejected this bare call upstream; the emitter placeholder is still a defect. |
-| `visit_call.py:809-815` | `timeframe.<unknown>(...)` → `raise ValueError` | The historical whitelist rejected unknown functions upstream. The internal guard must become a located refusal. |
-| `visit_call.py:1057` | `strategy.opentrades.exit_time(idx)` → `"0"` | Accepting zero in the engine does not establish Pine semantics. Apply the accessor grammar and return semantics; any placeholder remains a defect. |
-| `visit_call.py:1088` | Generic `strategy.<unknown>(...)` → `"0"` | The historical checker rejected unknown functions upstream; the emitter placeholder is still a defect. |
-| `visit_call.py:1096-1109` | `color.new/r/g/b/t/rgb/from_gradient` with missing args → `"0"` | Missing required arguments need signature checks, not placeholder values. The historical rejection of `color.from_gradient` has since changed, as noted above. |
+| `visit_expr.py:340-345` | `chart.<unknown>` → `raise ValueError` | Refused with PF-E5036 at the read. |
+| `visit_expr.py:371-372` | `timeframe.isticks` → `"false"`; other `timeframe.*` → `"0"` | The known `isticks` branch describes batch data. An unknown member still meets an internal `ValueError` guard: `tests/test_codegen_fallthrough_guards.py` pins that exception, so its conversion to a located refusal remains open. |
+| `visit_expr.py:385,388` | `barstate.isrealtime` → `"false"`; other `barstate.*` → `"false"` | The known historical-bar value stays; an unknown member is refused with PF-E5036. |
+| `visit_expr.py:396,405,412,417,423` | `backadjustment.*`, `settlement_as_close.*`, `adjustment.*`, `dayofweek.*` catch-alls | Known constants keep their values; an unknown member is refused with PF-E5036. |
+| `visit_expr.py:443` | `session.<unknown>` → `"false"` | Refused with PF-E5036. |
+| `visit_expr.py:448` | `syminfo.<unknown>` → `"0"` | An unknown member meets an internal `ValueError` guard, which `tests/test_codegen_fallthrough_guards.py` pins; its conversion to a located refusal remains open. |
+| `visit_expr.py:459` | `color.<unknown>` → `"0"` | Refused with PF-E5036. |
+| `visit_expr.py:461` (historical audit) | Legacy visual namespace fallbacks → `"0"` | Inventoried constants keep their typed values from `builtin_constants.py`; any other member of `line`, `box`, `label`, `table`, `polyline`, `chart`, `size` or `position` is refused with PF-E5036. `table.all` still lowers to `0`, an open gap: no table collection exists to read. An unknown `display.*` member still takes the `display.all` value, also an open gap. |
+| `visit_expr.py:484-507` | `strategy.oca.<unknown>`, `strategy.direction.<unknown>`, `strategy.commission.<unknown>`, `strategy.closedtrades.<unknown>`, `strategy.opentrades.<unknown>` catch-alls | Known enum values and variables stay; any other member is refused with PF-E5036. |
+| `visit_call.py:357` | `map.<unknown>(...)` → `"0"` | Refused with PF-E1057 at the call, including in a switch arm, where the support checker only warns. |
+| `visit_call.py:404` | `array.<unknown>(...)` → `"0"` | Refused with PF-E1056 at the call, including in a switch arm; an array function called without arguments is refused with PF-E2025 (its array is missing). `array.new_color`, `array.new_table` and a call whose arguments bind no array still lower to `0`: open gaps. |
+| `visit_call.py:411-414` | `SKIP_NAMESPACES`/`SKIP_VAR_TYPES`/`SKIP_FUNC_NAMES` → `"0"` | Unchanged, still open: a value lowering needs the engine's handles of visual objects and plots. |
+| `visit_call.py:664,689` | `timestamp()` with 0 or 1 positional args → `"0"` | No placeholder remains: the current tree lowers the overloads, the string overload included, and refuses a call without year, month and day or with a date string it cannot read (PF-E5027 to PF-E5030). |
+| `visit_call.py:693` | `barssince(...)` → `"0"` | A bare call meets an internal `ValueError` guard, which `tests/test_codegen_fallthrough_guards.py` pins; its conversion to a located refusal remains open. |
+| `visit_call.py:809-815` | `timeframe.<unknown>(...)` → `raise ValueError` | Refused with PF-E1052 at the call, including in a switch arm. |
+| `visit_call.py:1057` | `strategy.opentrades.exit_time(idx)` → `"0"` | TradingView declares the exit accessors on `strategy.closedtrades` only: every `strategy.opentrades.exit_*` call is refused with PF-E1044, including in a switch arm. An unknown trade accessor, which read the trade's profit, is refused with PF-E1045. |
+| `visit_call.py:1088` | Generic `strategy.<unknown>(...)` → `"0"` | An unknown call meets an internal `ValueError` guard, which `tests/test_codegen_fallthrough_guards.py` pins; its conversion to a located refusal remains open. |
+| `visit_call.py:1096-1109` | `color.new/r/g/b/t/rgb/from_gradient` with missing args → `"0"` | A call that leaves a required parameter without an argument is refused with PF-E2025, as is the cast `color()`; an unknown `color.*` function is refused with PF-E1053. The one-argument `color.new` of a v5 library and the transparent-black approximation of `color.from_gradient` remain open gaps. |
 
 ### Conclusion
 
@@ -93,6 +98,8 @@ or the engine ignores the result.
 Two `raise ValueError` guards (`visit_call.py:812`, `visit_expr.py:342`)
 were added to expose internal failures. Those errors still need conversion
 to located refusals where the emission invariant permits refusal.
+(2026-12-10: both are now located refusals, PF-E1052 and PF-E5036; the
+four guards the Triage summary names as pinned still raise `ValueError`.)
 
 The audit's original conclusion of no further work does not resolve these
 defects or authorize new refusals of TradingView-valid, compiling scripts.
@@ -107,7 +114,7 @@ defects or authorize new refusals of TradingView-valid, compiling scripts.
 
 TradingView probes on `BINANCE:ETHUSDT.P`, 15 minutes, 2025-04-01 through
 2025-04-08 used the operation's result in each order signal. An earlier
-unobserved probe let TradingView eliminate the operation and was discarded.
+unobserved probe let TradingView eliminate the operation and was dropped.
 
 | Operation | TradingView evidence | PineForge behavior |
 |---|---|---|
