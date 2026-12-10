@@ -619,6 +619,39 @@ def _assert_fixed_dynamic_controls():
             assert float(row[5]) == wanted[index], (request_id, index, row, wanted[index])
 
 
+def _dynamic_chart_rows(output, width):
+    rows = [line.split() for line in output.splitlines() if line.startswith("C ")]
+    expected_count = len(_DYNAMIC_DELTAS) * (_DAY_MS // _HOUR_MS)
+    if len(rows) != expected_count:
+        message = (
+            "NOT COMPARED: dynamic timeframe chart rows differ; "
+            f"observed {len(rows)}; expected {expected_count}"
+        )
+        _report_cell(message)
+        pytest.fail(message)
+    for index, row in enumerate(rows):
+        timestamp = index * _HOUR_MS
+        if len(row) != width or row[1] != str(timestamp):
+            message = (
+                f"NOT COMPARED: chart row {index} is {row}; "
+                f"expected {width} fields at {timestamp}"
+            )
+            _report_cell(message)
+            pytest.fail(message)
+        values = tuple(map(float, row[2:]))
+        # The tables describe completed requested bars. At each such close
+        # the fixed chart column must publish that bar's independent value.
+        for name, observed, period, table in (
+            ("h0", values[0], _DAY_MS, _DYNAMIC_A_VALUES),
+            ("h1", values[1], 2 * _DAY_MS, _DYNAMIC_B_VALUES),
+        ):
+            close_time = timestamp + _HOUR_MS
+            if close_time % period == 0:
+                expected = table[close_time // period - 1]
+                assert observed == expected, (index, name, observed, expected)
+        yield index, values
+
+
 def test_dynamic_timeframe_controls_follow_the_selected_context():
     _assert_fixed_dynamic_controls()
     try:
@@ -632,25 +665,8 @@ def test_dynamic_timeframe_controls_follow_the_selected_context():
         opt="-O2",
         label="context-bar dynamic timeframe controls",
     )
-    rows = [line.split() for line in output.splitlines() if line.startswith("C ")]
-    if len(rows) != len(_DYNAMIC_DELTAS) * 24:
-        message = (
-            "NOT COMPARED: dynamic timeframe chart rows differ; "
-            f"observed {len(rows)}; expected {len(_DYNAMIC_DELTAS) * 24}"
-        )
-        _report_cell(message)
-        pytest.fail(message)
     mismatches = []
-    for row in rows:
-        index = int(int(row[1]) // _HOUR_MS)
-        if len(row) != 7:
-            message = (
-                f"NOT COMPARED: dynamic timeframe row at chart bar {index} "
-                f"has {len(row)} fields; expected 7"
-            )
-            _report_cell(message)
-            pytest.fail(message)
-        h0, h1, h2, h3, h4 = map(float, row[2:7])
+    for index, (h0, h1, h2, h3, h4) in _dynamic_chart_rows(output, 7):
         chosen_h2 = h0 if (index + 1) % 2 == 0 else h1
         chosen_h3 = h1 if _DYNAMIC_DELTAS[index // 24] > 0 else h0
         if not _same_value(h2, chosen_h2):
@@ -725,25 +741,8 @@ def test_timeframe_from_a_run_time_string_follows_the_chosen_fixed_request():
         opt="-O2",
         label="context-bar run-time string timeframe",
     )
-    rows = [line.split() for line in output.splitlines() if line.startswith("C ")]
-    if len(rows) != len(_DYNAMIC_DELTAS) * 24:
-        message = (
-            "NOT COMPARED: run-time string timeframe chart rows differ; "
-            f"observed {len(rows)}; expected {len(_DYNAMIC_DELTAS) * 24}"
-        )
-        _report_cell(message)
-        pytest.fail(message)
     mismatches = []
-    for row in rows:
-        index = int(int(row[1]) // _HOUR_MS)
-        if len(row) != 5:
-            message = (
-                f"NOT COMPARED: run-time string timeframe row at chart bar {index} "
-                f"has {len(row)} fields; expected 5"
-            )
-            _report_cell(message)
-            pytest.fail(message)
-        h0, h1, h5 = map(float, row[2:5])
+    for index, (h0, h1, h5) in _dynamic_chart_rows(output, 5):
         # The counter on chart bar index is index + 1: "1D" (h0) when even, "2D" (h1) when odd.
         chosen = h0 if (index + 1) % 2 == 0 else h1
         if not _same_value(h5, chosen):
