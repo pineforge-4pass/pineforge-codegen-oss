@@ -97,6 +97,12 @@ to located refusals where the emission invariant permits refusal.
 The audit's original conclusion of no further work does not resolve these
 defects or authorize new refusals of TradingView-valid, compiling scripts.
 
+## Strategy variable follow-up (2026-12-10)
+
+| Location | Construct | Status |
+| --- | --- | --- |
+| `visit_expr.py`, `emit_top.py` | A direct strategy member without a scalar lowering | The scalar read keeps the escaped member name as a string, and its history samples `0`. Both are open lowering gaps until the TradingView variable list can be compared. |
+
 ## Array range and slice follow-up (2026-09-25)
 
 TradingView probes on `BINANCE:ETHUSDT.P`, 15 minutes, 2025-04-01 through

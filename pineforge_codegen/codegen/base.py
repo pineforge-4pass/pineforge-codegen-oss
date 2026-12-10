@@ -348,7 +348,7 @@ from .emit_top import ENUM_STRING_INCLUDE, LOOP_CLOCK_INCLUDE, LOOP_WATCHDOG_CPP
 # plus the per-kind handlers for var-decl, assignment, tuple-assign,
 # if/for/while/switch and the if/switch-as-expression lowering).
 from .visit_stmt import StmtVisitor
-from .visit_expr import ExprVisitor, _BUILTIN_NAMESPACE_NAMES
+from .visit_expr import ExprVisitor, _BUILTIN_NAMESPACE_NAMES, _MemberFallback
 from .visit_call import CallVisitor
 
 # DrawingVisitor owns the drawing-objects-as-data dispatch (line/box/label/
@@ -4300,7 +4300,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     elif root == "strategy" and len(parts) == 1:
                         pine_type = sigs.get_variable_type(root, parts[0])
                         if pine_type not in (PineType.BOOL, PineType.STRING):
-                            # Let the scalar visitor diagnose unknown members.
+                            # Share the sampler, including zero for a scalar fallback.
                             self._register_strategy_series(node.object)
                             continue
                     name = ".".join([root, *reversed(parts)])
@@ -6368,10 +6368,21 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lines.append(f"    {cpp_type} {site.member_name} = na<{cpp_type}>();")
 
         # 8. Strategy series (e.g., strategy.closedtrades[1])
+        strategy_samples: dict[str, str] = {}
         for svar, access in sorted(self._strategy_series_vars.items()):
-            pine_type = sigs.get_variable_type("strategy", access.member)
-            cpp_type = "int" if pine_type == PineType.INT else "double"
+            value = self._visit_expr(access)
+            cpp_type = "double"
+            if isinstance(value, _MemberFallback):
+                value = "0"
+            else:
+                pine_type = sigs.get_variable_type("strategy", access.member)
+                if pine_type == PineType.INT:
+                    cpp_type = "int"
+                elif pine_type in (PineType.BOOL, PineType.STRING):
+                    # Known nonnumeric members keep their legacy slot value.
+                    value = "double{}"
             lines.append(f"    Series<{cpp_type}> {svar}{_mbb};")
+            strategy_samples[svar] = value
 
         # 8. session.* flags read at an offset at the top level: one Series per
         #    flag, pushed on every chart bar (emit_top.py).
@@ -6700,7 +6711,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         # 11. on_bar()
         self._current_instance_name = None
-        self._emit_on_bar(lines)
+        self._emit_on_bar(lines, strategy_samples)
         lines.append("")
 
         # 11a2. precalculate and run

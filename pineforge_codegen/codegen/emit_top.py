@@ -38,8 +38,6 @@ Mixin contract — host class must provide the following attributes
   members whose first-bar init is emitted in ``_emit_on_bar``.
 - ``self._array_vars`` (``set[str]``): array-typed var members.
 - ``self._map_vars`` (``set[str]``): map-typed var members.
-- ``self._strategy_series_vars`` (``dict[str, MemberAccess]``): series
-  mirrors of ``strategy.*`` members and the reads that feed them.
 - ``self._reads_trade_history`` (``bool``): set when emitted code reads a
   ``strategy.closedtrades.*`` accessor; drives the deferred retention policy
   and the exported reader bit.
@@ -88,7 +86,7 @@ from __future__ import annotations
 import math
 import re
 
-from ..signatures import STRATEGY_SIZING_CONSTANTS, get_variable_type
+from ..signatures import STRATEGY_SIZING_CONSTANTS
 from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP
 
 from ..ast_nodes import (
@@ -2233,7 +2231,7 @@ private:
         lines.append(f"{pad}else {member}.update({value});")
         lines.append(f"{pad}{flag} = true;")
 
-    def _emit_on_bar(self, lines: list[str]) -> None:
+    def _emit_on_bar(self, lines: list[str], strategy_samples: dict[str, str]) -> None:
         self._lexical_drawing_types = {}
         self._lexical_udt_types = {}
         self._lexical_series_bindings = {}
@@ -2335,12 +2333,8 @@ private:
                 continue
             self._emit_history_series_write(lines, "        ", _bsafe, _bexpr)
 
-        # a2. Sample the same numeric strategy value as a scalar read.
-        for svar, access in sorted(self._strategy_series_vars.items()):
-            value = self._visit_expr(access)
-            if get_variable_type("strategy", access.member) in (PineType.BOOL, PineType.STRING):
-                # Known nonnumeric members keep their legacy numeric slot value.
-                value = "double{}"
+        # a2. Write the samples chosen with the strategy series declarations.
+        for svar, value in strategy_samples.items():
             self._emit_history_series_write(lines, "        ", svar, value)
 
         # a3. Push the session.* flags the top level reads at an offset: its
