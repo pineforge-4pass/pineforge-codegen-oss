@@ -2578,10 +2578,6 @@ class SecurityEmitter:
         if hasattr(item, "sec_id"):
             currency = getattr(item, "currency", None)
             ignore = getattr(item, "ignore_invalid", None)
-            if currency is None and getattr(item, "ignore_invalid_positional", False):
-                # The legacy no-target ABI path only read the named ignore
-                # flag, even in contexts that suppressed the positional refusal.
-                ignore = None
             return {
                 "sec_id": item.sec_id,
                 "tf_node": item.timeframe,

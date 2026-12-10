@@ -224,7 +224,6 @@ class SecurityCallInfo:
     string_history_reads: dict = field(default_factory=dict)
     # Optional target currency of request.security, distinct from the symbol's quote.
     currency: Any = None
-    ignore_invalid_positional: bool = False
 
 
 @dataclass

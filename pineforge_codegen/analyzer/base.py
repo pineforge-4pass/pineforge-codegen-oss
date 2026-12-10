@@ -5930,7 +5930,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     symbol=sec.symbol,
                     foreign=sec.foreign,
                     ignore_invalid=sec.ignore_invalid,
-                    ignore_invalid_positional=sec.ignore_invalid_positional,
                     currency=sec.currency,
                     loc=sec.loc,
                     string_replay_origin=sec.string_replay_origin,
