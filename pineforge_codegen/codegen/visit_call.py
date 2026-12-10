@@ -3049,14 +3049,11 @@ class CallVisitor:
                 return _timestamp_calendar_lambda(
                     "syminfo_.timezone", yr, mo, dy, hr, mn, sc)
 
-        # barssince() — unsupported. Defensive: support_checker rejects bare
-        # barssince(...) with a hint to use ta.barssince(...). Reaching here
-        # means the checker was bypassed.
+        # A bare barssince(...): the support checker refuses it with this
+        # code and its ta.barssince(...) hint, but only warns in a switch
+        # arm, so the emitter refuses it too.
         if func_name == "barssince" and namespace is None:
-            raise ValueError(
-                "codegen: bare barssince(...) is not supported — analyzer should "
-                "have rejected. Use ta.barssince(...)."
-            )
+            self._codegen_error(expr_start(node), *render_diagnostic("PF-E1040", {}))
 
         # Drawing casts of na use the same missing handle as a typed binding.
         if cast_kind := na_reference_cast_kind(node):
@@ -4239,14 +4236,15 @@ class CallVisitor:
                         "PF-E1045", {"name": f"{inner.member}.{func_name}"}))
                 return f"{prefix}{fn}({idx})"
 
-        # Defensive: support_checker rejects unknown strategy.* calls (name not
-        # in sigs.STRATEGY_FUNCTIONS) and unknown strategy.closedtrades.* /
-        # strategy.opentrades.* accessors (not in the side-specific accessor
-        # whitelists). Reaching here means the checker was bypassed or drifted.
-        raise ValueError(
-            f"codegen: unhandled strategy.{func_name}(...) — analyzer should "
-            f"have rejected. Add a handler above or extend STRATEGY_FUNCTIONS."
-        )
+        # The support checker refuses an unknown strategy.* function (name
+        # not in sigs.STRATEGY_FUNCTIONS) with this code, but only warns in
+        # a switch arm, so the emitter refuses it too. A nested callee
+        # keeps its sub-namespace in the name.
+        name = func_name
+        callee = node.callee
+        if isinstance(callee, MemberAccess) and isinstance(callee.object, MemberAccess):
+            name = f"{callee.object.member}.{func_name}"
+        self._codegen_error(expr_start(node), *render_diagnostic("PF-E1045", {"name": name}))
 
     def _trade_index_cpp(self, node: FuncCall) -> str:
         """The shared index slot of owning getters and in-place comparisons."""
