@@ -1,7 +1,7 @@
 """Conservative value sets for computed requested timeframes.
 
 Selections contribute every arm unless a literal-only boolean proves which
-arm is taken. Repeated ternary conditions retain their shared branch.
+arm is taken. Repeated pure ternary conditions retain their shared branch.
 Storage contributes its seed and every write until its inventory is closed.
 Unknown values and unsupported semantics invalidate the entire proof.
 """
@@ -18,13 +18,17 @@ from ..ast_nodes import (
     MemberAccess, NumberLiteral, StringLiteral, SwitchStmt, Ternary, UnaryOp, VarDecl,
 )
 from ..external_requests import _Taint
+from ..analyzer import BUILTIN_VARS
+from ..analyzer.base import _BUILTIN_NAMESPACE_NAMES
 from ..limits import (
     MAX_NESTING_DEPTH, MAX_SECURITY_TIMEFRAME_VALUES,
     MAX_SECURITY_TIMEFRAME_WORK, MAX_SOURCE_CHARS, iter_ast_nodes,
 )
 from ..security_contexts import ScriptIndex, TIMEFRAME_SOURCES_ANNOTATION
+from ..signatures import BUILTIN_FUNCTIONS
 from ..symbols import PineType, TypeSpec
 from .constant_fold import _constant_arguments, fold_constant_expression
+from .tables import BAR_BUILTINS
 from .timeframe_from_seconds import timeframe_from_seconds
 
 
@@ -138,7 +142,15 @@ class TimeframeValues:
         """Return a source-shape key that keeps equal branch tests together."""
         self._tick()
         if isinstance(node, Identifier):
-            return ("Identifier", node.name, self._binding(node))
+            binding = self._binding(node)
+            if (binding in self.unstable
+                    or (binding is None
+                        and node.name not in BUILTIN_VARS
+                        and node.name not in BAR_BUILTINS
+                        and node.name not in BUILTIN_FUNCTIONS
+                        and node.name not in _BUILTIN_NAMESPACE_NAMES)):
+                return ("Identifier", id(node))
+            return ("Identifier", node.name, binding)
         if isinstance(node, ASTNode):
             values = []
             for field in fields(node):
@@ -169,6 +181,11 @@ class TimeframeValues:
     def _correlated_values(self, node, env, conditions=(), seen=frozenset()):
         """Evaluate supported expressions while retaining repeated conditions."""
         self._tick()
+        if (node.annotations or {}).get("pine_version") == 5:
+            raise OpenTimeframeSet
+        sources = (node.annotations or {}).get(TIMEFRAME_SOURCES_ANNOTATION)
+        if sources is not None:
+            return [(value, conditions) for value in self._values(node, env)]
         if isinstance(node, (StringLiteral, NumberLiteral, BoolLiteral)):
             return [(node.value, conditions)]
         if isinstance(node, Identifier):
