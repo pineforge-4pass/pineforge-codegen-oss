@@ -10965,10 +10965,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 # Record this read while its lexical scope is still active.
                 self._visit_Identifier(node.object)
                 udt_name = getattr(sym, "udt_type_name", None)
-                spec = getattr(sym, "type_spec", None)
+                spec = getattr(sym, "type_spec", None) or self._type_spec_from_expr(node.object)
                 if udt_name is None and spec is not None and spec.kind == "udt":
                     udt_name = spec.name
-                return self._udt_fields.get(udt_name, {}).get(node.member, PineType.UNKNOWN)
+                if udt_name in self._udt_fields:
+                    return self._udt_fields.get(udt_name, {}).get(node.member, PineType.UNKNOWN)
+                if spec is None:
+                    return PineType.UNKNOWN
+                ValueBindings.bind_fieldless_receiver(node.object, spec)
         constant = self._builtin_constant_info(node)
         if constant is not None:
             return constant.storage_type

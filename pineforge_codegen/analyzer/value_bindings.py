@@ -165,11 +165,21 @@ class ValueBindings(DiagnosticsHelper):
         return isinstance(use, _ValueUse) and use.binding is not None
 
     @staticmethod
+    def bind_fieldless_receiver(receiver: Identifier, spec) -> None:
+        """Keep the type known to have no fields after its lexical scope ends."""
+        receiver.annotations = {**(receiver.annotations or {}), "fieldless_member_type": spec}
+
+    @staticmethod
     def namespace_name(receiver, *, symbol=None, owner_spec=None) -> str | None:
         """Return the qualifier's spelling only if this read can name a namespace."""
         if not isinstance(receiver, Identifier):
             return None
-        use = (receiver.annotations or {}).get(_VALUE_USE)
+        notes = receiver.annotations or {}
+        fieldless = notes.get("fieldless_member_type")
+        if ((owner_spec is not None and owner_spec.kind != "udt")
+                or (fieldless is not None and (owner_spec is None or owner_spec == fieldless))):
+            return receiver.name
+        use = notes.get(_VALUE_USE)
         if isinstance(use, _ValueUse):
             binding = use.binding
             # A copied use keeps its original scope. A qualifier deliberately

@@ -1464,8 +1464,8 @@ class ExprVisitor:
         if ns in self._enum_defs and node.member in self._enum_defs[ns]:
             return f"{self._safe_name(ns)}_{self._safe_name(node.member)}"
 
-        # A declared receiver that did not resolve to a record is not a
-        # namespace constant. Only chart.point has raw host fields here.
+        # No record field or namespace member matched. Only chart.point
+        # exposes raw host fields here.
         obj = self._visit_expr(node.object)
         if isinstance(node.object, Identifier):
             name = node.object.name
