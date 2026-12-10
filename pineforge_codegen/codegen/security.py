@@ -4126,7 +4126,8 @@ class SecurityEmitter:
             and set(self._func_info_map[n.callee.name].node.params).intersection(
                 self.ctx.func_series_vars.get(n.callee.name, ()))
             for n in producers)
-        if (owner is not root or len(body) != 1 or not isinstance(body[0], ExprStmt)
+        if (owner is not root or not body or not isinstance(body[-1], ExprStmt)
+                or not self._security_derived_history_locals_are_plain(body)
                 or consumes_in_ta or nested_history):
             self._codegen_error(
                 read,
@@ -4185,7 +4186,9 @@ class SecurityEmitter:
                 "scalar arguments only",
             )
         if cpp_type in ("int", "int64_t") and not (
-                isinstance(bound, NumberLiteral) and abs(bound.value) <= 2**53):
+                isinstance(bound, NumberLiteral) and abs(bound.value) <= 2**53) and not (
+                self._security_derived_history_counter_at_float_formal(
+                    bound, info, owner.call, parameter)):
             self._codegen_error(
                 read,
                 "this parameter type or width has no lossless requested "
@@ -4211,6 +4214,63 @@ class SecurityEmitter:
                 return None
             cell = plans[key] = replace(cell, capacity=capacity)
         return _SecurityArgumentHistoryRead(cell.member, offset)
+
+    def _security_derived_history_locals_are_plain(self, body) -> bool:
+        """Statements before the result expression that need no evaluation order.
+
+        Each one is an immutable local declaration computed from current
+        values alone: no call, no history read, and no later read of its own
+        history. The argument's samples, one per requested bar, then serve
+        every history read the body makes of the parameter.
+        """
+        leading = body[:-1]
+        names = set()
+        for stmt in leading:
+            if (not isinstance(stmt, VarDecl) or stmt.is_var
+                    or getattr(stmt, "is_varip", False)):
+                return False
+            names.add(stmt.name)
+        if not names:
+            return True
+
+        def nodes(node):
+            if isinstance(node, dict):
+                for child in node.values():
+                    yield from nodes(child)
+            elif isinstance(node, (list, tuple)):
+                for child in node:
+                    yield from nodes(child)
+            elif isinstance(node, ASTNode):
+                if self._budget is not None:
+                    self._budget.check(node.loc, Phase.CODEGEN)
+                yield node
+                for name, value in vars(node).items():
+                    if name != "annotations":
+                        yield from nodes(value)
+
+        if any(isinstance(n, (FuncCall, Subscript))
+               for stmt in leading for n in nodes(stmt.value)):
+            return False
+        return not any(
+            isinstance(n, Subscript) and isinstance(n.object, Identifier)
+            and n.object.name in names
+            for n in nodes(body))
+
+    def _security_derived_history_counter_at_float_formal(
+            self, bound, info, call, parameter) -> bool:
+        """The requested bar counter passed to a float formal.
+
+        The counter is evaluator state that is never na and stays exact in a
+        double, and the formal converts it to float at the call, so the
+        double argument store holds the parameter's own values.
+        """
+        if (parameter not in info.node.params
+                or not self._security_is_bar_index(bound)
+                or self.ctx.identifier_decl_bindings.get(id(bound)) is not None):
+            return False
+        index = info.node.params.index(parameter)
+        return self._series_param_element_cpp_type(
+            info, index, self._callable_target_callsite_idx(info, call)) == "double"
 
     def _security_argument_body_needs_dependencies(self, body, sampled, visiting=()):
         """TA/nested-history inputs that depend on a newly sampled parameter.
