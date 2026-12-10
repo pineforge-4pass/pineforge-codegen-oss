@@ -883,17 +883,20 @@ class ExprVisitor:
         # this branch only fires on input that already failed to compile, so
         # the all-green corpus never exercises it.)
         if not self._ident_is_resolvable(name):
-            hint = None
-            if name in _REALTIME_ONLY_VARS:
-                hint = (f"'{name}' is a realtime-only Pine v6 builtin with no "
-                        f"value in a batch backtest.")
-            self._codegen_error(
-                node,
-                f"Unknown variable '{name}' — not a PineForge builtin or a "
-                f"declared variable.",
-                hint=hint,
-            )
+            self._unknown_variable_error(node, name)
         return safe
+
+    def _unknown_variable_error(self, node: ASTNode, name: str) -> None:
+        hint = None
+        if name in _REALTIME_ONLY_VARS:
+            hint = (f"'{name}' is a realtime-only Pine v6 builtin with no "
+                    f"value in a batch backtest.")
+        self._codegen_error(
+            node,
+            f"Unknown variable '{name}' — not a PineForge builtin or a "
+            f"declared variable.",
+            hint=hint,
+        )
 
     def _nonfinite_int_read(self, safe: str) -> str:
         """A read of a ``_nonfinite_int_names`` name: an infinity reads na, as
@@ -1115,11 +1118,7 @@ class ExprVisitor:
                     return self._strategy_account_currency_expr()
                 # Sub-namespaces (oca, direction, risk, commission) handled below
                 # when used as part of a qualified read, not as scalar values.
-                self._codegen_error(
-                    node,
-                    f"Unknown variable 'strategy.{node.member}' — not a "
-                    "PineForge builtin or a declared variable.",
-                )
+                self._unknown_variable_error(node, ".".join((ns, node.member)))
             if ns == "math":
                 if node.member == "pi":
                     return "M_PI"
