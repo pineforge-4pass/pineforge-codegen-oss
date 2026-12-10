@@ -478,9 +478,7 @@ plot(h2)
 plot(h3)
 plot(h4)
 """
-# A timeframe built from a run-time string on each bar is kept out of this
-# source: that request is not covered by this change, and its refusal would
-# stop the h2-h4 requests from compiling. Its cells are printed NOT COMPARED.
+# Run-time string timeframe: see test_timeframe_from_a_run_time_string_follows_the_chosen_fixed_request.
 
 
 _FIXED_DYNAMIC_SOURCE = """//@version=6
@@ -595,11 +593,6 @@ def test_dynamic_timeframe_controls_follow_the_selected_context():
             _report_cell(
                 f"NOT COMPARED: {name} timeframe chosen on each bar: {reason}"
             )
-        for _ in range(len(_DYNAMIC_DELTAS) * 24):
-            _report_cell(
-                "NOT COMPARED: timeframe built from a run-time string on each bar: "
-                "not covered by this change"
-            )
         return
 
     output = run_emitted_tu(
@@ -629,10 +622,6 @@ def test_dynamic_timeframe_controls_follow_the_selected_context():
         h0, h1, h2, h3, h4 = map(float, row[2:7])
         chosen_h2 = h0 if (index + 1) % 2 == 0 else h1
         chosen_h3 = h1 if _DYNAMIC_DELTAS[index // 24] > 0 else h0
-        _report_cell(
-            "NOT COMPARED: timeframe built from a run-time string on each bar: "
-            "not covered by this change"
-        )
         if not _same_value(h2, chosen_h2):
             mismatches.append((index, "h2", h2, chosen_h2))
         if not _same_value(h3, chosen_h3):
@@ -647,3 +636,85 @@ def _same_value(observed, chosen):
     if math.isnan(observed) or math.isnan(chosen):
         return math.isnan(observed) and math.isnan(chosen)
     return observed == chosen
+
+
+_RUN_TIME_STRING_SOURCE = """//@version=6
+strategy("context history run-time string timeframe")
+var int counter = 0
+counter += 1
+A = "1D"
+B = "2D"
+lag(float x) => x[1]
+sample() => close > open ? nz(bar_index - lag(bar_index), 999) : -nz(bar_index - lag(bar_index), 999)
+h0 = request.security(syminfo.tickerid, A, sample())
+h1 = request.security(syminfo.tickerid, B, sample())
+tf5 = str.tostring(counter % 2 == 0 ? 1 : 2) + "D"
+h5 = request.security(syminfo.tickerid, tf5, sample())
+plot(h0)
+plot(h1)
+plot(h5)
+"""
+
+
+_RUN_TIME_STRING_DRIVER = r"""
+#include <iomanip>
+#include <iostream>
+#include <vector>
+struct Observer : GeneratedStrategy {
+    void on_source_bar(const Bar& bar) override {
+        GeneratedStrategy::on_source_bar(bar);
+        std::cout << "C " << bar.timestamp << ' '
+                  << static_cast<double>(h0) << ' '
+                  << static_cast<double>(h1) << ' '
+                  << static_cast<double>(h5) << '\n';
+    }
+};
+int main() {
+    Observer strategy;
+    std::cout << std::setprecision(17);
+    std::vector<Bar> bars = {BARS};
+    strategy.run(bars.data(), bars.size(), "60", "60");
+    if (!strategy.last_error().empty()) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
+    return 0;
+}
+"""
+
+
+def test_timeframe_from_a_run_time_string_follows_the_chosen_fixed_request():
+    """Measured on TradingView with owned scripts (2026-12-05): a request whose timeframe is chosen on each chart bar equals, on every chart bar, the fixed-timeframe request of the chosen timeframe.
+
+    Form: tf5 = str.tostring(counter % 2 == 0 ? 1 : 2) + "D", the timeframe of h5.
+    """
+    output = run_emitted_tu(
+        transpile(_RUN_TIME_STRING_SOURCE),
+        _RUN_TIME_STRING_DRIVER.replace("BARS", ",\n".join(_dynamic_feed())),
+        opt="-O2",
+        label="context-bar run-time string timeframe",
+    )
+    rows = [line.split() for line in output.splitlines() if line.startswith("C ")]
+    if len(rows) != len(_DYNAMIC_DELTAS) * 24:
+        message = (
+            "NOT COMPARED: run-time string timeframe chart rows differ; "
+            f"observed {len(rows)}; expected {len(_DYNAMIC_DELTAS) * 24}"
+        )
+        _report_cell(message)
+        pytest.fail(message)
+    mismatches = []
+    for row in rows:
+        index = int(int(row[1]) // _HOUR_MS)
+        if len(row) != 5:
+            message = (
+                f"NOT COMPARED: run-time string timeframe row at chart bar {index} "
+                f"has {len(row)} fields; expected 5"
+            )
+            _report_cell(message)
+            pytest.fail(message)
+        h0, h1, h5 = map(float, row[2:5])
+        # The counter on chart bar index is index + 1: "1D" (h0) when even, "2D" (h1) when odd.
+        chosen = h0 if (index + 1) % 2 == 0 else h1
+        if not _same_value(h5, chosen):
+            mismatches.append((index, "h5", h5, chosen))
+    assert not mismatches, mismatches
