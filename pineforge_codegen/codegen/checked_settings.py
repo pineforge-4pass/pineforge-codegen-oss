@@ -16,13 +16,15 @@ _STRING_ESCAPE_VALUES = {
 }
 
 
-def _string_setting_arg(expr, lowered: str) -> str | None:
+def _string_setting_arg(expr, lowered: str | None) -> str | None:
     """Use inventoried Pine strings, excluding nominal enum storage payloads.
 
     Name-echo strings are accepted only for inventoried currency/format members.
     Visual constants share their typed value with the body. Unknown constants
     leave the checked input unsupported.
     """
+    if lowered is None:
+        return None
     if isinstance(expr, MemberAccess):
         if isinstance(expr.object, Identifier):
             namespace = expr.object.name
@@ -40,12 +42,14 @@ def _string_setting_arg(expr, lowered: str) -> str | None:
     return lowered if _STRING_LITERAL.fullmatch(lowered) else None
 
 
-def _visit_setting_arg(emitter, expr) -> str:
+def _visit_setting_arg(emitter, expr, *, string_option: bool = False) -> str | None:
     """An input argument's C++ for the settings metadata. The metadata is
     emitted in the constructor, ahead of the script body: an error here is
     held until the body is generated (``CodeGen.generate``), so the script's
     first error in source order is the one raised."""
     try:
+        if string_option:
+            return emitter._visit_string_setting_value(expr)
         return emitter._visit_expr(expr)
     except CompileError as error:
         emitter._defer_settings_error(error)
@@ -239,7 +243,13 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
                 for option in declared:
                     if namespace == "input" and getter == "get_input_string":
                         option = emitter._string_input_argument(option, refuse_unproven=False)
-                    option_cpp = _visit_setting_arg(emitter, option)
+                    option_cpp = _visit_setting_arg(
+                        emitter, option,
+                        string_option=namespace == "input" and func_name == "string",
+                    )
+                    if option_cpp is None:
+                        supported = "false"
+                        continue
                     if getter == "get_input_string":
                         # An input's options stay C strings: they stop at the
                         # first NUL, as the default does.

@@ -87,6 +87,7 @@ def test_unknown_color_function_is_refused() -> None:
 @pytest.mark.parametrize("member", [
     "line.style_nonexistent",
     "box.nonexistent",
+    "box.style_dashed",
     "label.style_nonexistent",
     "size.nonexistent",
     "position.nonexistent",
