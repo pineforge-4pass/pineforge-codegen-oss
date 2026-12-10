@@ -1125,9 +1125,10 @@ class TypeInferer:
             info = self._narrow_int_name_info(node.name, scope_info)
             return info is None or info[1]
         if isinstance(node, MemberAccess) and isinstance(node.object, Identifier):
-            if node.object.name == "timeframe" and node.member == "multiplier":
+            namespace = ValueBindings.namespace_name(node.object)
+            if namespace == "timeframe" and node.member == "multiplier":
                 return False
-            if (node.object.name == "strategy"
+            if (namespace == "strategy"
                     and node.member in self._INTEGRAL_STRATEGY_MEMBERS):
                 return False
         if (isinstance(node, FuncCall) and isinstance(node.callee, Identifier)
@@ -2646,8 +2647,7 @@ class TypeInferer:
         if isinstance(node, ColorLiteral):
             return True
         if isinstance(node, MemberAccess):
-            return (isinstance(node.object, Identifier)
-                    and node.object.name == "color"
+            return (ValueBindings.namespace_name(node.object) == "color"
                     and node.member in COLOR_CONST_MAP)
         if isinstance(node, FuncCall):
             func_name, namespace = self._resolve_callee(node.callee)
@@ -3082,15 +3082,16 @@ class TypeInferer:
             return self._selection_type_spec(branches)
         if isinstance(node, MemberAccess):
             owner = self._type_spec_from_expr(node.object)
-            if owner is not None and owner.kind == "udt" and owner.name:
+            ns = ValueBindings.namespace_name(node.object, owner_spec=owner)
+            if ns is None and owner is not None and owner.kind == "udt" and owner.name:
                 spec = (self._udt_field_type_specs.get(owner.name) or {}).get(node.member)
                 plan = getattr(self, "_array_widths", None)
                 return (plan.widen(spec, {("field", owner.name, node.member)})
                         if plan is not None else spec)
-            if self._builtin_sizing_constant(node) is not None:
-                return TypeSpec.primitive("string")
-            if isinstance(node.object, Identifier):
-                constant = builtin_constant(node.object.name, node.member)
+            if ns is not None:
+                if self._builtin_sizing_constant(node) is not None:
+                    return TypeSpec.primitive("string")
+                constant = builtin_constant(ns, node.member)
                 if constant is not None:
                     return constant.type_spec
             return None
@@ -5049,12 +5050,12 @@ class TypeInferer:
             # A history read: ``x[1]`` is floating when ``x`` is.
             return self._int_cast_arg_is_floating(node.object, owner_info, seen)
         if isinstance(node, MemberAccess):
-            if (isinstance(node.object, Identifier)
-                    and node.object.name not in self._known_vars):
+            namespace = ValueBindings.namespace_name(node.object)
+            if namespace is not None and namespace not in self._known_vars:
                 # A builtin variable the signature tables type: float for
                 # ``strategy.equity`` or ``syminfo.mintick``, int for
                 # ``strategy.opentrades``.
-                key = f"{node.object.name}.{node.member}"
+                key = f"{namespace}.{node.member}"
                 for table in (sigs.STRATEGY_VARIABLES, sigs.SYMINFO_VARIABLES,
                               sigs.BUILTIN_VARIABLES):
                     if key in table:
@@ -5176,9 +5177,10 @@ class TypeInferer:
         if isinstance(node, MemberAccess) and isinstance(node.object, Identifier):
             # color.* lowers to a packed-ARGB integer constant; session.*
             # lowers to a ``pine_session_*`` predicate (bool).
-            if node.object.name in ("color", "session"):
+            namespace = ValueBindings.namespace_name(node.object)
+            if namespace in ("color", "session"):
                 return False
-            if (node.object.name == "strategy"
+            if (namespace == "strategy"
                     and node.member in self._INTEGRAL_STRATEGY_MEMBERS):
                 return False
         if isinstance(node, NaLiteral):
@@ -6626,21 +6628,20 @@ class TypeInferer:
             return "double"
         if isinstance(node, UnaryOp) and node.op == "not":
             return "bool"
-        if (isinstance(node, MemberAccess)
-                and isinstance(node.object, MemberAccess)
-                and isinstance(node.object.object, Identifier)
-                and node.object.object.name == "strategy"
-                and node.object.member == "direction"
-                and node.member in STRATEGY_DIRECTION_VALUES):
-            # Keep authored receivers ahead of the builtin namespace, as the
-            # member emitter does. Authored fields retain existing inference.
+        if isinstance(node, MemberAccess):
             owner = self._type_spec_from_expr(node.object)
-            if owner is None or owner.kind != "udt":
+            ename = ValueBindings.namespace_name(node.object, owner_spec=owner)
+            if ename is None and owner is not None and owner.kind == "udt":
+                spec = self._type_spec_from_expr(node)
+                if spec is not None:
+                    return self._type_spec_to_cpp(spec)
+            if (isinstance(node.object, MemberAccess)
+                    and ValueBindings.namespace_name(node.object.object) == "strategy"
+                    and node.object.member == "direction"
+                    and node.member in STRATEGY_DIRECTION_VALUES
+                    and (owner is None or owner.kind != "udt")):
                 return "std::string"
-        if isinstance(node, MemberAccess) and isinstance(node.object, Identifier):
-            ename = node.object.name
-            owner = self._type_spec_from_expr(node.object)
-            if owner is None:
+            if ename is not None:
                 constant = builtin_constant(ename, node.member)
                 if constant is not None:
                     return self._type_spec_to_cpp(constant.type_spec)
@@ -6650,16 +6651,7 @@ class TypeInferer:
                 return "int"
             # Data-adjustment setting constants have INT storage in the analyzer.
             if ename in ("backadjustment", "settlement_as_close", "adjustment"):
-                # Keep authored receivers ahead of the builtin namespace, as the
-                # member emitter does: an instance bound to one of these names
-                # keeps the type of the field it reads. A tuple declaration binds
-                # such a name without the refusal a plain declaration gets, and
-                # its record type is not recorded where a global's member type is
-                # chosen, so a name the symbol table holds is authored too.
-                owner = self._type_spec_from_expr(node.object)
-                if ((owner is None or owner.kind != "udt")
-                        and self.ctx.symbols.resolve(ename) is None):
-                    return "int"
+                return "int"
             if ename == "strategy" and node.member == "account_currency":
                 return "std::string"
             # format.* constants emit std::string literals (consumed by
@@ -6688,9 +6680,10 @@ class TypeInferer:
                 sym_key = f"syminfo.{node.member}"
                 if sym_key in _pf_sigs.SYMINFO_VARIABLES:
                     return PINE_TYPE_TO_CPP.get(_pf_sigs.SYMINFO_VARIABLES[sym_key], "double")
-            spec = self._type_spec_from_expr(node)
-            if spec is not None:
-                return self._type_spec_to_cpp(spec)
+            if ename is not None:
+                spec = self._type_spec_from_expr(node)
+                if spec is not None:
+                    return self._type_spec_to_cpp(spec)
         if isinstance(node, Ternary):
             if _ternary_types is None:
                 _ternary_types = self._ternary_type_specs(node)

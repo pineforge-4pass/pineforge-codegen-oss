@@ -402,16 +402,15 @@ class StmtVisitor:
                     self._active_var_remap.pop(self._safe_name(name), None)
             for index, name in enumerate(node.names):
                 if name and name != "_":
-                    # A supported tuple destructure creates fresh lexical
-                    # bindings. A primitive or array element installs a
-                    # tombstone for arbitrary UDT lookup: an
-                    # unrelated same-named global/callable UDT must not target-
-                    # type a later ``name := na`` as ``State{}``.
-                    self._lexical_udt_types[name] = None
                     binding_cpp_type = (
                         tuple_cpp_types[index]
                         if index < len(tuple_cpp_types)
                         else "double"
+                    )
+                    # Use this element's returned type, including an escaped
+                    # record name. Every other type masks an outer record.
+                    self._lexical_udt_types[name] = self._udt_names_by_cpp_type.get(
+                        binding_cpp_type
                     )
                     if (binding_cpp_type == "int64_t"
                             and self._requested_tuple_epoch_value(node.value, index)):

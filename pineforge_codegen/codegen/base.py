@@ -952,10 +952,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._array_receiver_counter = 0
         # UDT / enum (needed before _collect_known_vars for input.enum)
         self._udt_defs: dict[str, list] = {}
+        self._udt_names_by_cpp_type: dict[str, str] = {}
         self._enum_defs: dict[str, list[str]] = {}
         for stmt in ctx.ast.body:
             if isinstance(stmt, TypeDecl):
                 self._udt_defs[stmt.name] = stmt.fields
+                self._udt_names_by_cpp_type[self._safe_name(stmt.name)] = stmt.name
             if isinstance(stmt, EnumDecl):
                 self._enum_defs[stmt.name] = stmt.members
         self._enum_member_strings: dict[str, list[str]] = getattr(
@@ -3887,10 +3889,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return False
         if isinstance(node, MemberAccess):
             if isinstance(node.object, Identifier):
-                if (_spell_read is not None
-                        and ValueBindings.has_value_binding(node.object)):
-                    return False
-                ns = node.object.name
+                ns = ValueBindings.namespace_name(node.object)
                 if ns == "timeframe":
                     return node.member in self._TF_STABLE_MEMBERS
                 if ns == "math":
@@ -4148,8 +4147,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if node.value.name in self._timeframe_period_vars:
                 self._timeframe_period_vars.add(node.name)
         elif (isinstance(node.value, MemberAccess)
-              and isinstance(node.value.object, Identifier)
-              and node.value.object.name == "timeframe"
+              and ValueBindings.namespace_name(node.value.object) == "timeframe"
               and node.value.member == "period"):
             self._timeframe_period_vars.add(node.name)
         # Input calls: extract default value
@@ -4261,8 +4259,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         """Pre-scan AST to find strategy.* variables used with history operator."""
         for node, _ in iter_ast_nodes(self.ctx.ast):
             if isinstance(node, Subscript) and isinstance(node.object, MemberAccess):
-                receiver = node.object.object
-                if isinstance(receiver, Identifier) and receiver.name == "strategy":
+                if ValueBindings.namespace_name(node.object.object) == "strategy":
                     self._register_strategy_series(node.object)
 
     def _prepare_trace_history(self) -> None:
@@ -4952,8 +4949,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     def _is_session_flag(node) -> bool:
         """Whether ``node`` is a ``session.*`` boolean (``session.ismarket``)."""
         return (isinstance(node, MemberAccess)
-                and isinstance(node.object, Identifier)
-                and node.object.name == "session"
+                and ValueBindings.namespace_name(node.object) == "session"
                 and node.member in SESSION_FLAG_MEMBERS)
 
     def _session_history_member(self, flag: str) -> str:
@@ -7023,10 +7019,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 return True
             # strategy.risk.* — handled in _visit_stmt, not skipped
         if isinstance(node, MemberAccess):
-            if isinstance(node.object, Identifier) and node.object.name in SKIP_NAMESPACES:
+            if ValueBindings.namespace_name(node.object) in SKIP_NAMESPACES:
                 return True
             # strategy.risk member access — not skipped (handled in _visit_stmt)
-        if isinstance(node, Identifier) and node.name in SKIP_NAMESPACES:
+        if isinstance(node, Identifier) and ValueBindings.namespace_name(node) in SKIP_NAMESPACES:
             return True
         return False
 
