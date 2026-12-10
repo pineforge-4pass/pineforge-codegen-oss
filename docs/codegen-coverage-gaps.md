@@ -59,8 +59,11 @@ tables (`HARD_REJECT_FUNC`, `HARD_REJECT_NAMESPACE`, `NOT_YET_FUNC`,
 
 The locations are those of the 2026-05-28 tree; the status column was
 updated on 2026-12-10. `tests/test_emitter_refusals.py` pins each refusal
-named below, and `tests/test_emitter_placeholder_returns.py` lists every
-placeholder return left in the two files, by Pine member.
+named below except four: `tests/test_codegen_fallthrough_guards.py` pins
+the refusals of an unknown `timeframe.*` or `syminfo.*` member, a bare
+`barssince(...)` and a generic `strategy.<unknown>(...)`.
+`tests/test_emitter_placeholder_returns.py` lists every placeholder return
+left in the two files, by Pine member.
 
 | Location | Construct | Status |
 |---|---|---|
@@ -69,11 +72,11 @@ placeholder return left in the two files, by Pine member.
 | `visit_expr.py:288` | `strategy.fixed` → `"0"` | Known qty-type constant. |
 | `visit_expr.py:339` | `chart.is_*` non-standard chart types → `"false"` | Correct semantics (batch is always standard OHLCV). |
 | `visit_expr.py:340-345` | `chart.<unknown>` → `raise ValueError` | Refused with PF-E5036 at the read. |
-| `visit_expr.py:371-372` | `timeframe.isticks` → `"false"`; other `timeframe.*` → `"0"` | The known `isticks` branch describes batch data. An unknown member still meets an internal `ValueError` guard: `tests/test_codegen_fallthrough_guards.py` pins that exception, so its conversion to a located refusal remains open. |
+| `visit_expr.py:371-372` | `timeframe.isticks` → `"false"`; other `timeframe.*` → `"0"` | The known `isticks` branch describes batch data; an unknown member is refused with PF-E5036 at the read. |
 | `visit_expr.py:385,388` | `barstate.isrealtime` → `"false"`; other `barstate.*` → `"false"` | The known historical-bar value stays; an unknown member is refused with PF-E5036. |
 | `visit_expr.py:396,405,412,417,423` | `backadjustment.*`, `settlement_as_close.*`, `adjustment.*`, `dayofweek.*` catch-alls | Known constants keep their values; an unknown member is refused with PF-E5036. |
 | `visit_expr.py:443` | `session.<unknown>` → `"false"` | Refused with PF-E5036. |
-| `visit_expr.py:448` | `syminfo.<unknown>` → `"0"` | An unknown member meets an internal `ValueError` guard, which `tests/test_codegen_fallthrough_guards.py` pins; its conversion to a located refusal remains open. |
+| `visit_expr.py:448` | `syminfo.<unknown>` → `"0"` | Refused with PF-E1081, the support checker's code, at the read, including in a switch arm, where the checker only warns. |
 | `visit_expr.py:459` | `color.<unknown>` → `"0"` | Refused with PF-E5036. |
 | `visit_expr.py:461` (historical audit) | Legacy visual namespace fallbacks → `"0"` | Inventoried constants keep their typed values from `builtin_constants.py`; any other member of `line`, `box`, `label`, `table`, `polyline`, `chart`, `size` or `position` is refused with PF-E5036. `table.all` still lowers to `0`, an open gap: no table collection exists to read. An unknown `display.*` member still takes the `display.all` value, also an open gap. |
 | `visit_expr.py:484-507` | `strategy.oca.<unknown>`, `strategy.direction.<unknown>`, `strategy.commission.<unknown>`, `strategy.closedtrades.<unknown>`, `strategy.opentrades.<unknown>` catch-alls | Known enum values and variables stay; any other member is refused with PF-E5036. |
@@ -81,10 +84,10 @@ placeholder return left in the two files, by Pine member.
 | `visit_call.py:404` | `array.<unknown>(...)` → `"0"` | Refused with PF-E1056 at the call, including in a switch arm; an array function called without arguments is refused with PF-E2025 (its array is missing). `array.new_color`, `array.new_table` and a call whose arguments bind no array still lower to `0`: open gaps. |
 | `visit_call.py:411-414` | `SKIP_NAMESPACES`/`SKIP_VAR_TYPES`/`SKIP_FUNC_NAMES` → `"0"` | Unchanged, still open: a value lowering needs the engine's handles of visual objects and plots. |
 | `visit_call.py:664,689` | `timestamp()` with 0 or 1 positional args → `"0"` | No placeholder remains: the current tree lowers the overloads, the string overload included, and refuses a call without year, month and day or with a date string it cannot read (PF-E5027 to PF-E5030). |
-| `visit_call.py:693` | `barssince(...)` → `"0"` | A bare call meets an internal `ValueError` guard, which `tests/test_codegen_fallthrough_guards.py` pins; its conversion to a located refusal remains open. |
+| `visit_call.py:693` | `barssince(...)` → `"0"` | A bare call is refused with PF-E1040, the support checker's code and hint, at the call, including in a switch arm, where the checker only warns. |
 | `visit_call.py:809-815` | `timeframe.<unknown>(...)` → `raise ValueError` | Refused with PF-E1052 at the call, including in a switch arm. |
 | `visit_call.py:1057` | `strategy.opentrades.exit_time(idx)` → `"0"` | TradingView declares the exit accessors on `strategy.closedtrades` only: every `strategy.opentrades.exit_*` call is refused with PF-E1044, including in a switch arm. An unknown trade accessor, which read the trade's profit, is refused with PF-E1045. |
-| `visit_call.py:1088` | Generic `strategy.<unknown>(...)` → `"0"` | An unknown call meets an internal `ValueError` guard, which `tests/test_codegen_fallthrough_guards.py` pins; its conversion to a located refusal remains open. |
+| `visit_call.py:1088` | Generic `strategy.<unknown>(...)` → `"0"` | Refused with PF-E1045 at the call, including in a switch arm, where the support checker only warns. |
 | `visit_call.py:1096-1109` | `color.new/r/g/b/t/rgb/from_gradient` with missing args → `"0"` | A call that leaves a required parameter without an argument is refused with PF-E2025, as is the cast `color()`; an unknown `color.*` function is refused with PF-E1053. The one-argument `color.new` of a v5 library and the transparent-black approximation of `color.from_gradient` remain open gaps. |
 
 ### Conclusion
@@ -98,8 +101,11 @@ or the engine ignores the result.
 Two `raise ValueError` guards (`visit_call.py:812`, `visit_expr.py:342`)
 were added to expose internal failures. Those errors still need conversion
 to located refusals where the emission invariant permits refusal.
-(2026-12-10: both are now located refusals, PF-E1052 and PF-E5036; the
-four guards the Triage summary names as pinned still raise `ValueError`.)
+(2026-12-10: both are now located refusals, PF-E1052 and PF-E5036. So
+are the four guards that an older test pinned to `ValueError`: an unknown
+`timeframe.*` member (PF-E5036), an unknown `syminfo.*` member (PF-E1081),
+a bare `barssince(...)` (PF-E1040) and a generic `strategy.<unknown>(...)`
+(PF-E1045).)
 
 The audit's original conclusion of no further work does not resolve these
 defects or authorize new refusals of TradingView-valid, compiling scripts.

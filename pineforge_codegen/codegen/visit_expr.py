@@ -1292,14 +1292,9 @@ class ExprVisitor:
                 if node.member == "isticks":
                     # Batch engine does not support tick-resolution data.
                     return "false"
-                # Defensive: the if-chain above covers every Pine v6 timeframe.*
-                # namespace variable. An unknown member is invalid Pine that
-                # would otherwise emit a silent "0". Mirror the chart.* guard.
-                raise ValueError(
-                    f"codegen: unhandled timeframe.{node.member} — not a valid "
-                    f"Pine v6 timeframe namespace variable. Add a handler above "
-                    f"if this is a new builtin."
-                )
+                # The branches above cover every timeframe.* variable
+                # TradingView declares, so another member is refused here.
+                self._refuse_unknown_member(node)
             if ns == "barstate":
                 if node.member == "isfirst":
                     return "(bar_index_ == 0)"
@@ -1427,13 +1422,12 @@ class ExprVisitor:
                 _syminfo = SYMINFO_MEMBER_MAP.get(node.member)
                 if _syminfo is not None:
                     return _syminfo
-                # Defensive: support_checker rejects any syminfo.* member not in
-                # SUPPORTED_SYMINFO (== frozenset(SYMINFO_MEMBER_MAP)). Reaching
-                # here means the checker was bypassed or the two tables drifted.
-                raise ValueError(
-                    f"codegen: unhandled syminfo.{node.member} — analyzer should "
-                    f"have rejected. Add it to SYMINFO_MEMBER_MAP."
-                )
+                # The support checker refuses a syminfo.* member outside
+                # SUPPORTED_SYMINFO (== frozenset(SYMINFO_MEMBER_MAP)) with
+                # the same code, but only warns in a switch arm, so the
+                # emitter refuses it too.
+                self._codegen_error(expr_start(node), *render_diagnostic(
+                    "PF-E1081", {"member": node.member}))
             if ns == "display":
                 # plot_display (ints for C++; TV uses these in settings — backtest ignores)
                 return DISPLAY_MAP.get(node.member, "0")
