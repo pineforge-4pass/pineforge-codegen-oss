@@ -30,7 +30,9 @@ from ..ast_nodes import (
 )
 from .. import signatures as sigs
 from ..analyzer.value_bindings import ValueBindings
+from ..errors import CompileError, Phase
 from ..input_defaults import input_param_names, plain_input_type, resolved_plain_input_default
+from ..limits import syntax_children
 from ..pine_spelling import expr_start, global_input_calls, input_binding_names
 from ..symbols import PineType
 from .color_constants import literal_color_value
@@ -383,12 +385,13 @@ class InputHelper:
         default_cpp = self._coerce_string_input_default(getter, default_cpp)
         return f'{getter}({self._input_key_literal(title)}, {default_cpp})'
 
-    def _input_default_expression(self, node: FuncCall) -> tuple[str, int | None]:
+    def _input_default_expression(self, node: FuncCall) -> tuple[str | None, int | None]:
         """The getter's C++ default and its proven packed color value.
 
         Both getter emission and the settings descriptor use this path; the
         manifest reads the descriptor's value rather than evaluating a second
-        copy of the default. Unfoldable colors retain their previous metadata.
+        copy of the default. A refused string-setting member has no C++
+        default; the getter supplies an empty string in that case.
         """
         default = self._get_input_default(node)
         func_name, namespace = self._resolve_callee(node.callee)
@@ -407,7 +410,12 @@ class InputHelper:
             proof = resolver.input_default(node)
             if proof is not None:
                 return f"0x{proof.value:08X}LL", proof.value
-        cpp = self._visit_expr(default) if default is not None else "0"
+        if default is not None and string_input and func_name == "string":
+            cpp = self._visit_string_setting_value(default)
+            if cpp is None:
+                return None, None
+        else:
+            cpp = self._visit_expr(default) if default is not None else "0"
         if getter == "get_input_string":
             # An input's default stays a C string, cut at its first NUL as the
             # settings receipt documents; the manifest equals both.
@@ -417,6 +425,42 @@ class InputHelper:
             binding_check = ValueBindings.has_value_binding if namespace is None else None
             color = literal_color_value(default, is_bound=binding_check)
         return cpp, color
+
+    def _visit_string_setting_value(self, expr: ASTNode) -> str | None:
+        """Lower an input.string default or option; None means unsupported."""
+        try:
+            return self._visit_expr(expr)
+        except CompileError as error:
+            if getattr(error, "limit", False) or len(error.diagnostics) != 1:
+                raise
+            diagnostic, = error.diagnostics
+            if diagnostic.phase is not Phase.CODEGEN:
+                raise
+            # Most member errors point to the member token. Namespace
+            # refusals point to the first token; PF-E5036 also names bare
+            # variables, which must still raise.
+            args = diagnostic.args
+            unknown_member = diagnostic.code == "PF-E5036" and "." in args["name"]
+            pending = [expr]
+            while pending:
+                value = pending.pop()
+                if isinstance(value, FuncCall):
+                    # A callee label is not a property read. Nested inputs
+                    # handle their own arguments under their own contracts.
+                    if not self._is_input_call(value):
+                        pending.extend(value.args)
+                        pending.extend(value.kwargs.values())
+                        if isinstance(value.callee, MemberAccess):
+                            pending.append(value.callee.object)
+                elif isinstance(value, ASTNode):
+                    if isinstance(value, MemberAccess) and (
+                        value.loc == diagnostic.location
+                        or ((unknown_member or args.get("member") == value.member)
+                            and expr_start(value).loc == diagnostic.location)
+                    ):
+                        return None
+                    pending.extend(syntax_children(value))
+            raise
 
     def _string_input_argument(self, expr, *, refuse_unproven: bool = True):
         """Carry proven strings; only an unproven default requires a refusal."""
@@ -480,13 +524,15 @@ class InputHelper:
         the TU no longer compiles."""
         return f'"{self._cpp_string_escape(title)}"'
 
-    def _coerce_string_input_default(self, getter: str, default_cpp: str) -> str:
+    def _coerce_string_input_default(self, getter: str, default_cpp: str | None) -> str:
         """String getters take a ``std::string`` default. An unresolved default
         (e.g. ``input.string(size.tiny, ...)`` where ``size.tiny`` lowers to
         ``0``) would pass a null char* and crash ``strlen`` inside the getter,
         so coerce any non-string default to a safe empty string. (Label size is
         a visual no-op in the backtest, so the exact default does not affect
         trading logic.)"""
+        if default_cpp is None:
+            return 'std::string("")'
         if getter == "get_input_string":
             stripped = default_cpp.strip()
             if not stripped.startswith("std::string(") and not stripped.startswith('"'):
