@@ -147,3 +147,25 @@ The 314 public corpus strategies all still transpile, and their emitted C++
 hashes are unchanged. There is no public TU or public trade tape to regrade
 for this change; the changed behavior is diagnostic or accepts a formerly
 over-rejected source.
+
+## Map values of a user-defined type (2026-12-10)
+
+TradingView compiles a `map<string, T>` or a `map<int, T>` whose values are
+objects of a user-defined type. PineForge refuses the shape: the support
+checker reports PF-E1059, "map values must be primitive in PineForge's
+supported map subset.", at each `map.new<K, T>()` call
+(`pineforge_codegen/support_checker.py:1960-1961`), and a declared
+`map<K, T>` type is refused the same way (PF-E1002). This is a known gap,
+not intended behavior. Tests in `tests/test_pinemap_semantics.py`,
+`tests/test_pinemap_boundaries_and_order.py` and
+`tests/test_map_param_methods.py` still expect the refusal message for
+such maps; the fix updates them.
+
+The fix needs both sides, engine first. The engine's map Snapshot
+(`include/pineforge/map.hpp:602` at engine `c80646d`) static_asserts
+primitive values; its comment asks for a recursive, alias-aware checkpoint
+for user-defined types. Whether the engine's map holds handle values as it
+stands has not been checked. The codegen follows: admit the shape and emit
+`PineMap<K, T>` over the type's handle. Both are separate changes. The
+synthetic script `tests/fixtures/udt_shapes_tv/ushape_map_values.pine` holds
+the shape for a TradingView capture and for that fix. Refs #622.
