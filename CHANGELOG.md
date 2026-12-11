@@ -24,6 +24,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- When the analyzer binds `plotbar` or `plotarrow` to a script function,
+  the emitter now uses its return value in assignments and expressions
+  ([#620](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/620)).
 - Maps can hold objects of a user-defined type, including in declarations
   and function parameters. A fill recalculation restores which object each
   key referred to, and the object's arena restores its fields. This needs

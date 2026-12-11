@@ -7033,7 +7033,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # evaluations must still flow through declarations and calls.
                 return False
             if namespace is None and func_name in SKIP_FUNC_NAMES:
-                return True
+                return "bound_user_function" not in (node.annotations or {})
             if namespace in SKIP_NAMESPACES:
                 return True
             if namespace in SKIP_VAR_TYPES:

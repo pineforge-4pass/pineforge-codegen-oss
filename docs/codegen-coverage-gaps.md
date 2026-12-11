@@ -84,7 +84,7 @@ by a C++ comment.
 | `visit_expr.py:484-507` | `strategy.oca.<unknown>`, `strategy.direction.<unknown>`, `strategy.commission.<unknown>`, `strategy.closedtrades.<unknown>`, `strategy.opentrades.<unknown>` catch-alls | Known enum values do not define unknown members. The catch-all defaults are placeholder defects. |
 | `visit_call.py:357` | `map.<unknown>(...)` → `"0"` | Refused with PF-E1057 at the call, including in a switch arm, where the support checker only warns. |
 | `visit_call.py:404` | `array.<unknown>(...)` → `"0"` | An unknown function is refused with PF-E1056, including in a switch arm. A method called without its required array is refused; `array.copy` has its own receiver diagnostic. Named receivers with matching argument slots use the positional lowering. `array.new_color` uses the color array constructor. `array.new_table` and a keyword call that still binds no array retain the placeholder. |
-| `visit_call.py:411-414` | `SKIP_NAMESPACES`/`SKIP_VAR_TYPES`/`SKIP_FUNC_NAMES` → `"0"` | Unchanged, still open: a value lowering needs the engine's handles of visual objects and plots. |
+| `visit_call.py:411-414` | `SKIP_NAMESPACES`/`SKIP_VAR_TYPES`/`SKIP_FUNC_NAMES` → `"0"` | A bare call bound to an emitted script function uses that function. Built-in visual results still need their own value lowering. |
 | `visit_call.py:664,689` | `timestamp()` with 0 or 1 positional args → `"0"` | No placeholder remains: the current tree lowers the overloads, the string overload included, and refuses a call without year, month and day or with a date string it cannot read (PF-E5027 to PF-E5030). |
 | `visit_call.py:693` | `barssince(...)` → `"0"` | A bare call is refused with PF-E1040, the support checker's code and hint, at the call, including in a switch arm, where the checker only warns. |
 | `visit_call.py:809-815` | `timeframe.<unknown>(...)` → `raise ValueError` | Refused with PF-E1052 at the call, including in a switch arm. |
@@ -148,6 +148,52 @@ TradingView example before a missing receiver can be diagnosed.
 | `ta.*` function with no lowering | The fallback emits `na` with a comment. Bind the declared function to its calculation or diagnose a call the reference excludes. |
 | `syminfo.*` function with no lowering | The fallback emits `na` with a comment. A declaration and metadata source, or evidence for a located refusal, are needed. |
 | `request.security` without a registered call; other `request.*` calls without a lowering | The first needs the requested expression and context at registration. Other calls need the data source and result defined by their own request contract. |
+
+## Fall-through sites after real lowering (2026-12-11)
+
+`E` is `pineforge_codegen/codegen/visit_expr.py`, `C` is `pineforge_codegen/codegen/visit_call.py`.
+`L` means the value has a source; `G` means the remaining form lacks an established lowering;
+`U` means the indicated form cannot get there. “Unlisted” means any suffix left after the
+named cases in that row, not a claim that Pine declares such a suffix. A warning in a
+non-default switch arm can let a spelling reach the emitter. The last six rows are guards:
+reaching one produces a diagnostic, not a placeholder.
+
+| Site (file, function, condition) | Reached names or arguments | Class | What a lowering needs |
+| --- | --- | --- | --- |
+| E `_visit_member_access`: omitted record field | Any field declared `table` that the emitted record omits | G | A storable table reference shared by construction, assignment and reads. |
+| `codegen/color_constants.py` `color_literal_to_int64`: undecodable digits | Imported v5 literal with hex length other than six or eight, e.g. `#abc`; v6 rejects the length in the lexer | G (v5); U (v6) | The older language's accepted spellings and their packed values. |
+| E `_visit_member_access`: barmerge member outside the two on constants | `gaps_off` and `lookahead_off` already have value zero; unlisted suffixes in a constant-argument context or warned arm | G for unlisted | A declaration and value. The two off constants do not establish a value for another name. |
+| C `_trade_index_cpp`: no positional argument | Open or closed trade accessors without `trade_num`; an ordinary call naming `trade_num` already binds it | G | The registered signature requires an index; it defines no default trade. |
+| C `_visit_func_call`: remaining `ta` call | Unlisted calls that get through a warned arm without a TA site; a registered indicator on its normal path does not reach this return | G | A declared calculation and its site on the correct series clock. |
+| C `_visit_func_call`: remaining `syminfo` call | Calls other than `prefix` and `ticker`, including a variable spelling called as a function or an unlisted name in a warned arm | G | A function signature and its result. A variable of the same name is not a function. |
+| E `_visit_member_access`: `barstate` miss | Members other than `isfirst`, `islast`, `isnew`, `isconfirmed`, `ishistory`, `isrealtime`, `islastconfirmedhistory` | G | A declared predicate and its bar-state source. |
+| E `_visit_member_access`: `backadjustment` or `settlement_as_close` lookup default | Members other than `on`, `off`, `inherit` | G | A declared adjustment setting and value, not the code for `inherit`. |
+| E `_visit_member_access`: `adjustment` lookup default | Members other than `none`, `dividends`, `splits` | G | A declared adjustment setting and value. |
+| E `_visit_member_access`: `dayofweek` lookup default | Members outside `DAYOFWEEK_MAP` (the seven weekdays) | G | A declared day constant and value. |
+| E `_visit_member_access`: `session` miss | Members other than `regular`, `extended` and the seven `SESSION_FLAG_MEMBERS` | G | A declared session value or bar predicate and its source. |
+| E `_visit_member_access`: `display` lookup default | Members outside `DISPLAY_MAP` | G | A declared display option and value. The default is indistinguishable from `display.all`. |
+| E `_visit_member_access`: `color` miss | Members outside `COLOR_CONST_MAP` | G | A declared color and its packed channels. |
+| E `_visit_member_access`: `DRAWING_STYLE_NS` | Unlisted `line`, `box`, `label` members after known style and collection reads | G | A declared style value; the line styles used by box borders are already `line` constants. |
+| E `_visit_member_access`: `SKIP_NAMESPACES` | `table.all` and unlisted `table`, `polyline`, `size`, `position` members. `chart` and `display` dispatch earlier; `polyline.all` is refused earlier. | G | A live table collection for `table.all`; member declarations and values for the other reads. |
+| E `_visit_member_access`: `order` lookup default | Members other than `ascending`, `descending` | G | A declared sort direction, not the string for `ascending`. |
+| E `_visit_member_access`: nested `strategy.oca` miss | Members other than `none`, `cancel`, `reduce` | G | A declared order-group constant and value. |
+| E `_visit_member_access`: nested `strategy.direction` miss | Members outside `STRATEGY_DIRECTION_VALUES` | G | A declared direction constant and value. |
+| E `_visit_member_access`: nested `strategy.commission` miss | Members other than `percent`, `cash_per_order`, `cash_per_contract` | G | A declared commission constant and value. |
+| E `_visit_member_access`: remaining nested `strategy` read | Other `strategy.<group>.<member>` reads, including bare trade accessors; `closedtrades.first_index` and `opentrades.capital_held` already return earlier | G | A declared property and value. The accessor signatures describe calls with an index. |
+| C `_visit_func_call`: array method binds no nodes | All-keyword calls to `ARRAY_METHODS` for which both binders leave the receiver empty. A checked-method binding error, zero arguments or a failed `copy` binding takes another path. | G | Reference parameter names and optional slots for the method. Positional templates alone do not specify keywords. |
+| C `_visit_func_call`: `_UNLOWERED_ARRAY_FUNCTIONS` | `array.new_table` in a warned arm | G | A typed table reference that an array can store and initialize. |
+| C `_visit_func_call`: skipped namespace or variable type | Expression calls on `table`, `polyline`, `chart`, `display`, `size`, `position` after typed dispatch; point constructors and polyline `new`/`delete` return earlier | G | A declared operation and its result or effects. In particular, `table.new` needs a table reference. |
+| C `_visit_func_call`: bare `SKIP_FUNC_NAMES` | Bound script calls named `plotbar` or `plotarrow`; remaining built-in calls to `plot`, `plotshape`, `plotchar`, `plotcandle`, `plotbar`, `plotarrow`, `fill`, `hline`, `barcolor`, `bgcolor`, `alert`, `alertcondition` in expressions | L (bound script calls); G (remaining) | The emitter follows the analyzer's binding: it emits an ordinary script call when bound and keeps the visual path otherwise. Built-in `plot` and `hline` need reference values; void visuals and alerts need their expression-use and effect contract. |
+| C `_visit_func_call`: `request.security` without a matched payload | Missing `expression`, or a payload with no matching registered expression in this context | G | The expression, symbol, timeframe and matching registration. A missing expression has no defined requested value. |
+| C `_visit_func_call`: remaining `request` call | `economic`, `quandl`, `seed` or unlisted requests admitted in a warned arm; recorded or explicitly lowered requests take a different path | G | The request's declared inputs, data stream and result. |
+| C `_visit_color_call`: `from_gradient` without effects | The five bound arguments, positional or named. Calls with effects also yield zero after evaluating them. | G | Channel interpolation, rounding, transparency, missing inputs and equal bounds. The argument-order evidence does not measure colors. |
+| C `_visit_color_call`: `new` with only its color | Imported v5 `color.new(c)`; v6 refuses this before emission | G (v5); U (v6) | The older signature and the resulting transparency. |
+| E `_visit_member_access`: remaining `chart` read | Unknown `chart.<member>` in a value expression | G (guard) | A declared chart property and its value source; currently `PF-E5036`. |
+| E `_visit_member_access`: remaining `timeframe` read | Unknown `timeframe.<member>` | G (guard) | A declared timeframe property and its value source; currently `PF-E5036`. |
+| E `_visit_member_access`: `syminfo` lookup miss | Member outside `SYMINFO_MEMBER_MAP`, e.g. in a warned arm | G (guard) | A declared metadata property and source; currently `PF-E1081`. |
+| C `_visit_func_call`: bare `barssince` | Bare call in a warned arm. Ordinary uses are rejected by the support checker. | G (guard) | A declaration for that bare name or an established script binding; the declaration of `ta.barssince` is qualified. Currently `PF-E1040`. |
+| C `_visit_strategy_call`: unhandled strategy function or trade accessor | Unknown direct or nested call, including an unlisted trade accessor in a warned arm | G (guard) | A declared strategy operation or indexed getter; currently `PF-E1045`. |
+| C `_visit_func_call`: remaining `timeframe` call | Unknown `timeframe.<function>(...)` in a warned arm | G (guard) | A declared conversion or predicate beyond `change`, `in_seconds` and `from_seconds`; currently `PF-E1052`. |
 
 ## Strategy variable follow-up (2026-12-10)
 
