@@ -24,6 +24,10 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- Array functions and methods honor named arguments, including the bias
+  for variance, standard deviation and covariance, the rank for min and
+  max, and the separator for join
+  ([#634](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/634)).
 - Maps can hold objects of a user-defined type, including in declarations
   and function parameters. A fill recalculation restores which object each
   key referred to, and the object's arena restores its fields. This needs

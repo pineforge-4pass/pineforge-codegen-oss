@@ -24,21 +24,23 @@ ARRAY_TYPED_RESULTS = (
 )
 
 
-def array_namespace_arguments(call: FuncCall, method: str) -> list[ASTNode] | None:
-    """Return a complete positional binding, or leave the existing binder in charge."""
+def array_arguments(
+    method: str, args: list[ASTNode], kwargs: dict[str, ASTNode],
+) -> list[ASTNode] | None:
+    """Bind a call with its receiver first; leave gaps to the existing binder."""
     names = sigs.ARRAY_METHOD_PARAMETERS.get(method)
     if names is None:
         return None
-    count = len(call.args) + len(call.kwargs)
-    supplied = names[len(call.args):count]
-    if count > len(names) or call.kwargs.keys() != set(supplied):
+    count = len(args) + len(kwargs)
+    supplied = names[len(args):count]
+    if count > len(names) or kwargs.keys() != set(supplied):
         return None
     record = sigs.ARRAY_FUNCTIONS.get(method)
     optional = (sigs.ARRAY_OPTIONAL_PARAMS.get(method, {}) if record is None else
                 {p.name for p in record.primary.params if p.default is not None})
     if any(name not in optional for name in names[count:]):
         return None
-    return [*call.args, *(call.kwargs[name] for name in supplied)]
+    return [*args, *(kwargs[name] for name in supplied)]
 
 
 def bind_array_namespace_calls(program: Program) -> None:
@@ -58,7 +60,7 @@ def bind_array_namespace_calls(program: Program) -> None:
         if (not isinstance(callee, MemberAccess)
                 or ValueBindings.namespace_name(callee.object) != "array"):
             continue
-        bound = array_namespace_arguments(call, callee.member)
+        bound = array_arguments(callee.member, call.args, call.kwargs)
         if bound is not None:
             call.args = bound
             call.kwargs = {}

@@ -1078,6 +1078,41 @@ def _array_sort_indices(a: str, args: list[str]) -> str:
     )
 
 
+def _array_extreme(a: str, args: list[str], extreme: str, order: str) -> str:
+    if not args:
+        return f"({a}.empty()?na<double>():*std::{extreme}_element({a}.begin(),{a}.end()))"
+    # Read rank before taking iterators: its expression can change the array.
+    # Keep every element in the private copy. Order NaNs last in either
+    # direction so nth_element has a strict weak ordering.
+    return (
+        f"[&](){{ auto _pf_idx_v=({args[0]}); "
+        f"std::vector _pf_out({a}.begin(),{a}.end()); "
+        "if(!(_pf_idx_v>=0 && _pf_idx_v<(long double)_pf_out.size())) return na<double>(); "
+        "auto _pf_read=_pf_out.begin()+(size_t)_pf_idx_v; "
+        "std::nth_element(_pf_out.begin(),_pf_read,_pf_out.end(),"
+        "[](auto _pf_sort_left,auto _pf_sort_right){ return !std::isnan(_pf_sort_left) && "
+        f"(std::isnan(_pf_sort_right) || std::{order}<>()(_pf_sort_left,_pf_sort_right)); }}); "
+        "return (double)*_pf_read; }()"
+    )
+
+
+def _array_covariance(a: str, args: list[str]) -> str:
+    bias = ""
+    result = "return __pf_c/__pf_n;"
+    if len(args) > 1:
+        bias = f"const bool _pf_bool_v=({_pine_bool_arg(args[1])}); "
+        result = ("double __pf_d=_pf_bool_v?__pf_n:__pf_n-1; "
+                  "return __pf_d>0?__pf_c/__pf_d:na<double>();")
+    return (
+        f"[&](){{ auto&&__pf_b=({args[0]}); {bias}"
+        f"int __pf_n=std::min({a}.size(),__pf_b.size()); if(__pf_n<=0) return na<double>(); "
+        "double __pf_ma=0,__pf_mb=0; for(int __pf_i=0;__pf_i<__pf_n;__pf_i++){"
+        f"__pf_ma+={a}[__pf_i];__pf_mb+=__pf_b[__pf_i];}} __pf_ma/=__pf_n;__pf_mb/=__pf_n; "
+        f"double __pf_c=0; for(int __pf_i=0;__pf_i<__pf_n;__pf_i++)__pf_c+=({a}[__pf_i]-__pf_ma)*"
+        f"(__pf_b[__pf_i]-__pf_mb); {result} }}()"
+    )
+
+
 # Methods called as ``array.method(arr, ...)`` or ``arr.method(...)``.
 ARRAY_METHODS = {
     "get":       _checked_array_get,
@@ -1110,8 +1145,8 @@ ARRAY_METHODS = {
         f"{a}.insert({a}.end(), __pf_c.begin(), __pf_c.end()); }}(), {a})"),
     "sum":       lambda a, args: f"({a}.empty()?na<double>():std::accumulate({a}.begin(),{a}.end(),0.0))",
     "avg":       lambda a, args: f"({a}.empty()?na<double>():std::accumulate({a}.begin(),{a}.end(),0.0)/{a}.size())",
-    "min":       lambda a, args: f"({a}.empty()?na<double>():*std::min_element({a}.begin(),{a}.end()))",
-    "max":       lambda a, args: f"({a}.empty()?na<double>():*std::max_element({a}.begin(),{a}.end()))",
+    "min":       lambda a, args: _array_extreme(a, args, "min", "less"),
+    "max":       lambda a, args: _array_extreme(a, args, "max", "greater"),
     "range":     lambda a, args: f"({a}.empty()?na<double>():*std::max_element({a}.begin(),{a}.end())-*std::min_element({a}.begin(),{a}.end()))",
     "every":     lambda a, args: f"std::all_of({a}.begin(),{a}.end(),[](auto _pf_raw){{ using _pf_val_t=typename std::decay_t<decltype({a})>::value_type; _pf_val_t v=_pf_raw; if constexpr(std::is_same_v<_pf_val_t,bool>) return v; else return !is_na(v) && v!=0; }})",
     "some":      lambda a, args: f"std::any_of({a}.begin(),{a}.end(),[](auto _pf_raw){{ using _pf_val_t=typename std::decay_t<decltype({a})>::value_type; _pf_val_t v=_pf_raw; if constexpr(std::is_same_v<_pf_val_t,bool>) return v; else return !is_na(v) && v!=0; }})",
@@ -1139,7 +1174,7 @@ ARRAY_METHODS = {
     "abs":       lambda a, args: f"[&](){{ std::vector<double> __pf_r; for(auto v:{a})__pf_r.push_back(std::abs(v)); return __pf_r; }}()",
     "join":      lambda a, args: "[&](){{ std::string __pf_r; for(size_t __pf_i=0;__pf_i<{arr}.size();__pf_i++){{ if(__pf_i>0)__pf_r+={sep}; __pf_r+=std::to_string({arr}[__pf_i]); }} return __pf_r; }}()".format(arr=a, sep=args[0] if args else 'std::string(",")'),
     "standardize": lambda a, args: f"[&](){{ double __pf_m=std::accumulate({a}.begin(),{a}.end(),0.0)/{a}.size(); double __pf_s=0; for(auto v:{a})__pf_s+=(v-__pf_m)*(v-__pf_m); __pf_s=std::sqrt(__pf_s/{a}.size()); std::vector<double> __pf_r; for(auto v:{a})__pf_r.push_back(__pf_s==0?1.0:(v-__pf_m)/__pf_s); return __pf_r; }}()",
-    "covariance": lambda a, args: f"[&](){{ auto&&__pf_b=({args[0]}); int __pf_n=std::min({a}.size(),__pf_b.size()); if(__pf_n<=0) return na<double>(); double __pf_ma=0,__pf_mb=0; for(int __pf_i=0;__pf_i<__pf_n;__pf_i++){{__pf_ma+={a}[__pf_i];__pf_mb+=__pf_b[__pf_i];}} __pf_ma/=__pf_n;__pf_mb/=__pf_n; double __pf_c=0; for(int __pf_i=0;__pf_i<__pf_n;__pf_i++)__pf_c+=({a}[__pf_i]-__pf_ma)*(__pf_b[__pf_i]-__pf_mb); return __pf_c/__pf_n; }}()",
+    "covariance": _array_covariance,
     "binary_search": lambda a, args: f"[&](){{ auto __pf_it=std::lower_bound({a}.begin(),{a}.end(),{args[0]}); return (__pf_it!={a}.end()&&*__pf_it=={args[0]})?(double)(__pf_it-{a}.begin()):-1.0; }}()",
     "binary_search_leftmost": lambda a, args: f"[&](){{ auto __pf_it=std::lower_bound({a}.begin(),{a}.end(),{args[0]}); return (__pf_it!={a}.end()&&*__pf_it=={args[0]})?(double)(__pf_it-{a}.begin()):(double)(__pf_it-{a}.begin()-1); }}()",
     "binary_search_rightmost": lambda a, args: f"[&](){{ auto __pf_it=std::upper_bound({a}.begin(),{a}.end(),{args[0]}); return (__pf_it!={a}.begin()&&*(__pf_it-1)=={args[0]})?(double)(__pf_it-{a}.begin()-1):(double)(__pf_it-{a}.begin()); }}()",
