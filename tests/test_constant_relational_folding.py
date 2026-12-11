@@ -6,14 +6,14 @@ from pineforge_codegen.codegen.constant_fold import fold_constant_expression
 
 def test_folded_relations_on_missing_and_infinite_operands():
     ops = ("==", "!=", "<", "<=", ">", ">=")
-    equal = (True, False, False, True, False, True)
-    less = (False, True, True, True, False, False)
-    greater = (False, True, False, False, True, True)
+    equal = (False, False, False, True, False, True)
+    less = (False, False, True, True, False, False)
+    greater = (False, False, False, False, True, True)
     unordered = (False,) * len(ops)
     positive_inf = float("inf")
     negative_inf = -positive_inf
-    # Missing is unordered even for !=. Infinities compare by value, so
-    # equal infinities are equal and opposite infinities retain their order.
+    # == and !=: #607 and engine #1500. Neither holds for non-finite floats.
+    # Ordered columns: unchanged by this PR, not measured
     for a, b, expected in (
         (float("nan"), 1.0, unordered),
         (1, float("nan"), unordered),
@@ -41,12 +41,12 @@ def test_nonfinite_arithmetic_and_missing_casts_at_a_comparison():
     missing_int = FuncCall(callee=Identifier(name="int"), args=[infinity])
     minimum = number(float(-2**63))
     sentinel = FuncCall(callee=Identifier(name="int"), args=[minimum])
-    # Division by zero or overflow yields IEEE values; int(infinity) yields
-    # the engine's missing integer, not a finite integer or a true != result.
+    # == / !=: #607 and engine #1500. Division by zero or overflow yields
+    # IEEE values; narrowing an infinity yields the missing integer.
     for op, left, right, expected in (
-        ("==", infinity, infinity, True),
+        ("==", infinity, infinity, False),
         ("!=", nan, number(1), False),
-        ("<", overflow, number(-1), True),
+        ("<", overflow, number(-1), True),  # unchanged by this PR, not measured
         ("!=", missing_int, number(1.0), False),
         ("==", sentinel, minimum, False),
     ):
