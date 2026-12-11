@@ -227,9 +227,18 @@ class TypeInferer:
 
     def _udt_arena_member_name(self, type_name: str) -> str:
         """Per-strategy arena member owning one user-defined object's records."""
-        return getattr(self, "_udt_arena_member_names", {}).get(
-            type_name, f"_pf_udt_{type_name}"
-        )
+        names = getattr(self, "_udt_arena_member_names", {})
+        if type_name in names:
+            return names[type_name]
+        # Only the arena spelling needs the shared class member escape.
+        bound = getattr(self, "_safe_name_bound", set())
+        already_bound = type_name in bound
+        bound.add(type_name)
+        try:
+            return f"_pf_udt_{self._safe_name(type_name)}"
+        finally:
+            if not already_bound:
+                bound.remove(type_name)
 
     def _udt_arena_cpp_type(self, type_name: str) -> str:
         """Generated arena specialization for one user-defined object type."""

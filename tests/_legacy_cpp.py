@@ -7,31 +7,62 @@ from pineforge_codegen.codegen.run_stops import (
 from tests._cpp_tokens import code_only, regions
 
 
-def without_udt_namespace(cpp: str, source: str) -> str:
-    """Keep the historical spelling of handles in frozen C++ comparisons."""
-    names = re.findall(r"^type (\w+)$", source, re.MULTILINE)
-    if not names:
+def without_udt_namespace(cpp: str, source: str | None = None) -> str:
+    """Project emitted handles, including types inlined from libraries.
+
+    The optional source argument is kept for existing reference tests.
+    """
+    openings = list(re.finditer(r"^namespace pfudt \{\n", cpp, re.MULTILINE))
+    if openings:
+        inert = regions(cpp)
+        openings = [match for match in openings if not any(
+            start <= match.start() < end for _kind, start, end, _value in inert
+        )]
+    if not openings:
+        assert "pfudt::" not in code_only(cpp), "missing handle declarations"
         return cpp
 
-    def declaration(name):
-        return (f"struct {name} {{\n    int32_t __pf_id = -1;\n}};\n"
-                f"inline bool is_na(const {name}& _z) {{ return _z.__pf_id < 0; }}\n")
-
-    block = ("namespace pfudt {\n"
-             + "".join(declaration("pf_safe_" + name) for name in names) + "}\n\n")
-    assert cpp.count(block) == 1, "expected the complete handle declarations"
-    before, after = cpp.split(block)
+    assert len(openings) == 1, "expected one handle namespace"
+    (opening,) = openings
+    before = cpp[:opening.start()]
+    block, close, after = cpp[opening.end():].partition("\n}\n\n")
+    assert close, "expected the complete handle declarations"
+    block += "\n"
+    declaration = re.compile(
+        r"struct pf_safe_(?P<name>[A-Za-z_]\w*) \{\n"
+        r"    int32_t __pf_id = -1;\n"
+        r"(?:    using map_reference_value = void;\n)?"
+        r"\};\n"
+        r"inline bool is_na\(const pf_safe_(?P=name)& _z\) "
+        r"\{ return _z\.__pf_id < 0; \}\n"
+    )
+    handles = list(declaration.finditer(block))
+    assert handles and "".join(handle[0] for handle in handles) == block, (
+        "expected the complete handle declarations"
+    )
+    names = [handle["name"] for handle in handles]
+    assert len(set(names)) == len(names), "duplicate handle declarations"
     choices = "|".join(map(re.escape, names))
-    assert not re.search(rf"(?<![\w:])(?:pf_safe_)?(?:{choices})\b", code_only(after)), (
-        "unqualified handle outside its declaration")
-    qualified = re.compile(rf"::pfudt::pf_safe_({choices})\b")
-    pieces = [before, "".join(declaration(name) + "\n" for name in names)]
-    last = 0
-    for _kind, start, end, _value in regions(after):
-        pieces.extend((qualified.sub(r"\1", after[last:start]), after[start:end]))
-        last = end
-    pieces.append(qualified.sub(r"\1", after[last:]))
-    return "".join(pieces)
+    qualified = re.compile(rf"(?<![\w:])::pfudt::pf_safe_({choices})\b")
+    outside = qualified.sub(" ", code_only(before) + code_only(after))
+    assert "pfudt::" not in outside and not re.search(
+        rf"(?<![\w:])(?:{choices})\b|\bpf_safe_(?:{choices})\b", outside
+    ), "unqualified or unknown handle outside its declaration"
+
+    def legacy_references(text):
+        pieces = []
+        last = 0
+        for _kind, start, end, _value in regions(text):
+            pieces.extend((qualified.sub(r"\1", text[last:start]), text[start:end]))
+            last = end
+        pieces.append(qualified.sub(r"\1", text[last:]))
+        return "".join(pieces)
+
+    legacy_block = "".join(
+        handle[0].replace("pf_safe_" + name, name) + "\n"
+        for name, handle in zip(names, handles)
+    )
+    return legacy_references(before) + legacy_block + legacy_references(after)
 
 
 def loop_watchdog_tick(count: str, timer: str, pad: str) -> str:
