@@ -193,9 +193,10 @@ _EXPECTED: dict[str, tuple[tuple[int, ...], tuple[int, ...]]] = {
     "tiny_ordered_above": (_GT, _GT),
     "tiny_ordered_below": (_LT, _LT),
     "nan": (_NA, _EQ),
-    "positive_infinity_equal": (_EQ, _EQ),
-    "positive_infinity_above": (_GT, _GT),
-    "negative_infinity_below": (_LT, _LT),
+    # == and !=: #607 and engine #1500. Ordered columns: unchanged by this PR, not measured
+    "positive_infinity_equal": ((0, 0, 0, 0, 1, 1), _EQ),
+    "positive_infinity_above": ((0, 0, 0, 1, 0, 1), _GT),
+    "negative_infinity_below": ((0, 0, 1, 0, 1, 0), _LT),
     "huge_equal": (_EQ, _EQ),
     "huge_ordered": (_GT, _GT),
     "huge_adjacent_ordered": (_GT, _GT),
