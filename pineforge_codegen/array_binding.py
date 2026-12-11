@@ -10,9 +10,12 @@ from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from .limits import syntax_children
 from .pine_spelling import expr_start
-from .symbols import TypeSpec
+from .symbols import SCALAR_TYPE_NAMES, TypeSpec
 
 
+ARRAY_SCALAR_CTORS = {
+    f"new_{name}": TypeSpec.array(TypeSpec.primitive(name)) for name in SCALAR_TYPE_NAMES
+}
 _ARRAY_NEW_RESULT_ELEMENTS = {"abs": "float", "standardize": "float", "sort_indices": "int"}
 _ARRAY_SAME_TYPE_RESULTS = frozenset({"copy", "slice", "concat"})
 _ARRAY_ELEMENT_RESULTS = frozenset({"get", "first", "last", "pop", "shift", "remove"})

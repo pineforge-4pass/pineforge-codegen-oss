@@ -187,7 +187,6 @@ from .run_stops import request_stop
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_NAME, timeframe_from_seconds
 from .tv_string_trim import TV_STRING_TRIM_NAME
 from .tables import (
-    ARRAY_DRAWING_NEW_CTORS,
     ARRAY_NEW_CTORS,
     ARRAY_METHODS,
     ARRAY_OPTIONAL_PARAMS,
@@ -234,7 +233,7 @@ PINEFORGE_MEMBER_NAMES = frozenset(
 # visual-only typed constructors): the support checker refuses them outside
 # a switch arm, and the emitter keeps them apart from names that are not
 # array functions at all, which it refuses.
-_UNLOWERED_ARRAY_FUNCTIONS = frozenset({"new_color", "new_table"})
+_UNLOWERED_ARRAY_FUNCTIONS = frozenset({"new_table"})
 
 
 def _spec_for_cpp_param(cpp: str | None):
@@ -2434,7 +2433,7 @@ class CallVisitor:
 
         # Array operations — emit proper C++ vector operations
         if namespace == "array":
-            if func_name in ("new", "new_float", "new_int", "new_bool", "new_string") or func_name in ARRAY_DRAWING_NEW_CTORS:
+            if func_name == "new" or func_name in ARRAY_NEW_CTORS:
                 spec = self._type_spec_from_expr(node) or TypeSpec.array(TypeSpec.primitive("float"))
                 # The constructor of a wide int array (``_wide_int_array_names``)
                 # must spell the declared ``std::vector<int64_t>``: the

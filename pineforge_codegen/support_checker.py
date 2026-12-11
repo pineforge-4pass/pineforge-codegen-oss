@@ -73,7 +73,7 @@ from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
 from .analyzer import TA_CLASS_MAP
 from .codegen import (
     MATH_FUNC_MAP, STR_FUNC_MAP,
-    ARRAY_METHODS, ARRAY_DRAWING_NEW_CTORS, MAP_METHODS, MATRIX_METHODS,
+    ARRAY_METHODS, ARRAY_NEW_CTORS, MAP_METHODS, MATRIX_METHODS,
     SYMINFO_MEMBER_MAP, COLOR_CONST_MAP,
     SKIP_FUNC_NAMES, SKIP_NAMESPACES,
     BAR_BUILTINS, BAR_FIELDS,
@@ -108,7 +108,7 @@ SUPPORTED_MATH: frozenset[str] = frozenset(
 )
 SUPPORTED_STR: frozenset[str] = frozenset(set(STR_FUNC_MAP) | {"format_time"})
 SUPPORTED_INPUT: frozenset[str] = frozenset(sigs.INPUT_FUNCTIONS)
-SUPPORTED_ARRAY: frozenset[str] = frozenset(set(ARRAY_METHODS) | {"new", "new_float", "new_int", "new_bool", "new_string", "from"} | set(ARRAY_DRAWING_NEW_CTORS))
+SUPPORTED_ARRAY: frozenset[str] = frozenset(ARRAY_METHODS) | ARRAY_NEW_CTORS | {"new", "from"}
 SUPPORTED_MAP: frozenset[str] = frozenset(set(MAP_METHODS) | {"new"})
 _SUPPORTED_MAP_KEY_TYPES = frozenset({"string", *KEY_CPP})
 SUPPORTED_MATRIX: frozenset[str] = frozenset(set(MATRIX_METHODS) | {"new"})
@@ -1923,10 +1923,7 @@ class SupportChecker:
             self._err(node, f"array.{name}(...) is not implemented in PineForge runtime.")
             self._visit_children(node)
             return
-        if ns == "array" and (
-            name in ("new", "new_float", "new_int", "new_bool", "new_string")
-            or name in ARRAY_DRAWING_NEW_CTORS
-        ):
+        if ns == "array" and (name == "new" or name in ARRAY_NEW_CTORS):
             bind_array_constructor_arguments(node, name)
         if ns == "array" and name in ("new", "from"):
             # The element type names a C++ type in the emitted default

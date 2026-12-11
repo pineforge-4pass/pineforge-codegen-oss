@@ -16,6 +16,11 @@ class PineType(Enum):
     UNKNOWN = "unknown"
 
 
+# Scalar type names that can be written in a type hint. The other PineType
+# members describe an expression or the absence of a known result type.
+SCALAR_TYPE_NAMES = frozenset({"int", "float", "bool", "string", "color"})
+
+
 def unify_pine_types(left: PineType, right: PineType) -> PineType:
     """Resolve a bare ``na`` against its peer, without promoting other pairs."""
     if left == right:

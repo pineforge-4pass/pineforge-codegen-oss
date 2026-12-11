@@ -20,6 +20,7 @@ import json
 import re
 
 from ..intrinsic_binding import validate_intrinsic_keywords
+from ..array_binding import ARRAY_SCALAR_CTORS
 from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, IntrinsicFunc
 from ..symbols import PineType
 from ..builtin_constants import ENUM_CONSTANT_VALUES
@@ -548,9 +549,7 @@ ARRAY_VOID_METHODS = frozenset({
 })
 # All recognised ``array.new_*`` scalar+drawing constructor names (``new`` itself
 # is template-form and handled separately).
-ARRAY_NEW_CTORS = frozenset(
-    {"new_float", "new_int", "new_bool", "new_string"} | set(ARRAY_DRAWING_NEW_CTORS)
-)
+ARRAY_NEW_CTORS = frozenset(ARRAY_SCALAR_CTORS).union(ARRAY_DRAWING_NEW_CTORS)
 
 SKIP_FUNC_NAMES = {
     "plot", "plotshape", "plotchar", "plotcandle", "plotbar", "plotarrow",
