@@ -1294,6 +1294,7 @@ class CallHandlers:
         mutable_globals, string_history_reads = self._security_replay_inventory(expr_node)
         notes = node.annotations or {}
         context = notes.get(CONTEXT_ANNOTATION)
+        symbol = context["symbol"] if context is not None else (all_args[0] if all_args else None)
         self._security_calls.append(SecurityCallInfo(
             sec_id=sec_id,
             timeframe=context["timeframe"] if context is not None else tf_node,
@@ -1307,6 +1308,9 @@ class CallHandlers:
             depends_on_mutable_globals=bool(mutable_globals),
             mutable_globals=mutable_globals,
             is_lower_tf_array=True,
+            symbol=symbol,
+            foreign=notes.get(LOWERING_ANNOTATION) == FEED_LOWERING,
+            ignore_invalid=all_args[3] if len(all_args) > 3 else None,
             context_resolved=context is not None,
             dead=bool(notes.get(DEAD_ANNOTATION)),
             loc=node.loc,

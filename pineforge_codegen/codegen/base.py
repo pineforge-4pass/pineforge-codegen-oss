@@ -6013,21 +6013,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 lines.append(
                     f"    {result_type} _req_sec_lower_tf_{sec_id}{{}};"
                 )
-                for field in sorted(
-                    self._security_ohlc_hist_fields_by_sec.get(sec_id, ())
-                ):
-                    ctype = self._security_bar_hist_type(field)
-                    lines.append(
-                        f"    Series<{ctype}> {self._security_ohlc_hist_series_cpp(sec_id, field)}{_mbb};"
-                    )
-                self._security_ta_hist_idx_by_sec[sec_id] = (
-                    self._collect_security_ta_hist_indices(state_expr)
-                )
-                for name in self._security_ta_hist_series_names(sec_id):
-                    lines.append(f"    Series<double> {name}{_mbb};")
-                self._emit_security_expr_hist_members(sec_id, state_expr, lines, _mbb)
-                continue
-            if returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
+            elif returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
                 hist_fields: set[str] = set()
                 if state_expr is not None:
                     for el in expr_node.elements:
@@ -6100,8 +6086,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._emit_security_expr_hist_members(sec_id, state_expr, lines, _mbb)
             # Inside the declaration-derived snapshot/reset inventory. A new
             # run reuses the explicit constructor capacity, never Series' 500.
-            for cell in self._security_arg_histories.get(sec_id, {}).values():
-                lines.append(f"    Series<double> {cell.member}{{{cell.capacity}}};")
+            if not item.get("is_lower_tf_array"):
+                for cell in self._security_arg_histories.get(sec_id, {}).values():
+                    lines.append(f"    Series<double> {cell.member}{{{cell.capacity}}};")
             self._security_arg_history_discovering = False
             if item.get("foreign"):
                 # configure_security_evaluators() clears it when the site is

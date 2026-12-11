@@ -797,6 +797,15 @@ def _na_of(request: FuncCall, funcs: dict[str, FuncDef]) -> ASTNode:
     """The ``na`` a request lowers to when no data is read for it."""
     payload = None if no_data_request(request) else (
         request.args[2] if len(request.args) > 2 else request.kwargs.get("expression"))
+    if _call_name(request) == ("request", "security_lower_tf"):
+        # Keep the payload for its element types, including helper and TA
+        # tuples. There is no symbol or timeframe to register or specialize.
+        # A deferred read is marked on this replacement or on its consumers.
+        from .security_contexts import DEAD_ANNOTATION
+        lowering = (request.annotations or {}).get(LOWERING_ANNOTATION)
+        return FuncCall(callee=request.callee, kwargs={"expression": payload}, loc=request.loc,
+                        annotations={DEAD_ANNOTATION: True,
+                                     LOWERING_ANNOTATION: "inert" if lowering == "inert" else "unpinned"})
     return _na_like(payload, funcs) if payload is not None else NaLiteral(loc=request.loc)
 
 

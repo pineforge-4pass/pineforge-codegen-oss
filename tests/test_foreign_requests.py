@@ -623,25 +623,41 @@ def test_reassigned_tuple_request_stops_where_it_is_evaluated(tmp_path_factory):
 
 
 def test_lower_tf_request_of_another_symbol_never_reads_the_chart(tmp_path_factory):
-    """``request.security_lower_tf`` of another symbol read the chart's
-    intrabars. Its value reaching a trade (an array reaches one through any
-    ``array.*`` call), evaluating it stops the run with it named; a symbol
-    that can select the chart's keeps its lowering and warns."""
-    body = ('arr = request.security_lower_tf("PF:A", "5", close)\n'
+    """The selected symbol supplies the array; a missing feed stops its first read."""
+    body = ('arr = request.security_lower_tf("AAA:YYY", "5", close)\n'
             'c = array.size(arr) > 0 ? array.get(arr, 0) : 0.0\n' + TRADE)
     result = transpile_full(HEAD + body)
-    assert any(d.message == 'request.security_lower_tf("PF:A", "5", ...) at line 3: no data '
-                            'is pinned for this request; the run stops with an error where it '
-                            'is evaluated.' for d in result["diagnostics"])
-    either = transpile_full(HEAD + 'useOther = input.bool(false, "Other")\n' + body.replace(
-        '"PF:A"', 'useOther ? "PF:A" : syminfo.tickerid'))
-    assert any("whose lower-timeframe bars PineForge reads from the chart" in d.message
+    assert any(d.message == 'request.security_lower_tf("AAA:YYY", "5", ...) at line 3: '
+                            "another symbol's bars, read from the feed the requests manifest "
+                            "pins for it; with none installed, the run stops with an error "
+                            "where its value is read." for d in result["diagnostics"])
+    choice = ('useOther = input.bool(false, "Other")\n'
+              + body.replace('"AAA:YYY"', 'useOther ? "AAA:YYY" : syminfo.tickerid'))
+    either = transpile_full(HEAD + choice)
+    assert any("registered by the string the run computes" in d.message
                for d in either["diagnostics"])
-    assert "pine_runtime_error(std::string(\"request" not in either["cpp"]
+    assert "if (_pf_sec_missing_0)" in either["cpp"]
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("xe_lower_tf")
-    feed_path, _ = _chart(engine, base)
-    build(HEAD + body, base / "xe-lower-tf")
-    result = run(engine, base / "xe-lower-tf", feed_path, None)
-    assert not result.ok
-    assert f'request.security_lower_tf("PF:A", "5", ...) at line 3: {PINNED}' in result.error
+    chart = hourly("AAA:XXX", 1_800_000_000_000, 6, minutes=15)
+    feed_path = base / "chart.csv"
+    feed_path.write_text("timestamp,open,high,low,close,volume\n" + "".join(
+        f"{at},12,12,12,12,10\n" for at, _, _ in chart.bars))
+    other = hourly("AAA:YYY", chart.bars[0][0], 9, minutes=5, skip=frozenset({3, 4, 5}))
+    work = base / "xe-lower-tf"
+    build(_traced("c,count", choice + "count = array.size(arr)\n"), work)
+    timeframes = {"input_tf": chart.timeframe, "script_tf": chart.timeframe}
+    missing = run(engine, work, feed_path, None, tickerid=chart.symbol,
+                  inputs={**timeframes, "Other": "true"})
+    assert not missing.ok and PINNED in missing.error and "request.security_lower_tf" in missing.error
+    root = write_root(base, work.name, chart.symbol, chart.timeframe, [other])
+    for use_other in (True, False):
+        result = run(engine, work, feed_path, root, tickerid=chart.symbol,
+                     inputs={**timeframes, "Other": str(use_other).lower()}, tag=str(use_other))
+        assert result.ok, f"NOT COMPARED: expected success; got {result.error}"
+        opens = {at for at, _, _ in chart.bars}
+        assert result.trace.keys() == opens, (
+            f"NOT COMPARED: expected chart opens {opens}; got {set(result.trace)}")
+        for at, end, _ in chart.bars:
+            prices = [v for t, _, v in other.bars if at <= t < end] if use_other else [12] * 3
+            assert result.trace[at] == {"pf_count": len(prices), "pf_c": prices[0] if prices else 0}
