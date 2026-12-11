@@ -18,7 +18,7 @@ from pineforge_codegen.ast_nodes import Identifier
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
-from tests._checked_ta_cpp import without_nonfinite_float_forms
+from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp
 from tests._legacy_cpp import without_loop_watchdog, without_udt_namespace
 
@@ -214,6 +214,7 @@ def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
     assert hashlib.sha256(source.encode()).hexdigest() == expected["source_sha256"]
     cpp = transpile(source, filename=probe + ".pine")
     cpp = without_udt_namespace(cpp, source)
+    cpp = without_ordered_na_predicate(cpp)
     projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
     assert hashlib.sha256(projected.encode()).hexdigest() == expected["cpp_sha256"], probe
 

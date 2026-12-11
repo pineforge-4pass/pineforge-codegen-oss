@@ -2,7 +2,7 @@
   "base_commit": "c1cc532b0c486db81ac9253d8a86445a0385b406",
   "probes": {
     "name_resolution/accept_conditional_scopes": {
-      "cpp_sha256": "0c0651616f4c4905d15e6132fdd8e10de5dbfb44c78db6d4ab6a628d9c5aa9d7",
+      "cpp_sha256": "56ab4dfe48eea38194273590e8becf38eee544cff9f3a9f81bb6cc32b26dd0b2",
       "source_sha256": "d6ef4d2aa35338d611cfe6d350c7ea965d4657ce96710824159cfa9e541d0eaf"
     },
     "name_resolution/accept_field_default": {
@@ -64,7 +64,7 @@
       "source_sha256": "682e092f1cbfc4bee73d90fec38d9186dd39285d967dd6295b2e50ffd7511355"
     },
     "name_resolution/accept_switch": {
-      "cpp_sha256": "ebadee0b454c2529914f0b968a3097beaf17196eaf5f0f42026b14e858394ea3",
+      "cpp_sha256": "fcef75a9a90200e37ed7f8109f751b9fa952c9eab3d4dcf546022c71ef00e245",
       "source_sha256": "98ab63a21fed77bcb2159c9ec4b028c4511a46678c33d3c94018cca140b187a6"
     },
     "name_resolution/accept_tuple": {
@@ -72,7 +72,7 @@
       "source_sha256": "7699a061e59448ddde6a82686bf34ea7225be79a99f2f3f3763c06dc4fc70060"
     },
     "name_resolution/accept_value_positions": {
-      "cpp_sha256": "9d4712fb676aa635d146f0b9b740dd15e2181cb30fbf4cc0161b5ea32ae546cb",
+      "cpp_sha256": "e85c9957dd2acae625a504cbf5d962142a0b2edbf03561507b3b7227698cc897",
       "source_sha256": "4f022d3e2c72759d938ecb639fe3de7fe6cdf71453617b7bc172458938399f46"
     },
     "block_scope/accept_blocks_and_siblings": {

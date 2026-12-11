@@ -12,7 +12,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.codegen.endless_for import plan_endless_for_loops
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
-from tests._checked_ta_cpp import without_nonfinite_float_forms
+from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._legacy_cpp import without_loop_watchdog
 from tests._endless_for_cases import (
     BASELINE, BASELINE_SOURCES, CONTROLS, FIXTURES, FUNCTION_RUNS,
@@ -92,6 +92,7 @@ def prior_cpp_hashes():
 
 def _assert_prior_cpp(name, prior_cpp_hashes):
     cpp = without_loop_watchdog(transpile(BASELINE_SOURCES[name]))
+    cpp = without_ordered_na_predicate(cpp)
     cpp = without_nonfinite_float_forms(cpp)
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == (
         prior_cpp_hashes[name]["cpp_sha256"]

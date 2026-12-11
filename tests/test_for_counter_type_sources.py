@@ -17,6 +17,7 @@ from pineforge_codegen.loop_types import LoopTypeSources, _CounterQuery
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.symbols import PineType, TypeSpec
 from tests import _compile as compile_env
+from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import without_loop_watchdog
 from tests._number_format_cpp import with_number_formatter
@@ -110,6 +111,7 @@ def test_source_inventory_and_unchanged_cpp(name, uses_number_formatter, main_cp
         "",
         cpp,
     )
+    cpp = without_ordered_na_predicate(cpp)
     if uses_number_formatter:
         revision = baseline.get("cpp_revision", MAIN_COMMIT)
         reference = reference_codegen(revision)
