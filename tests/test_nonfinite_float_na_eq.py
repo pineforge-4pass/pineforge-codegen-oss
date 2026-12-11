@@ -118,6 +118,56 @@ def test_named_float_observation_uses_the_same_operand():
     assert assignment("na(x=posValue)") == assignment("na(posValue)")
 
 
+def test_ordered_na_predicate_follows_emitted_operand_types():
+    pine = """//@version=6
+strategy("Ordered operands")
+int limit = input.int(2)
+int rounded = math.floor(close)
+bool bothInts = limit > 0
+bool integralBuiltin = bar_index > 0
+bool rightFloat = bar_index > close
+bool storedFloat = rounded > 0
+"""
+    cpp = transpile(pine)
+
+    def assignment(name):
+        line, = [line for line in cpp.splitlines() if line.lstrip().startswith(f"{name} = ")]
+        return line
+
+    assert "_pf_v" not in assignment("bothInts")
+    assert "_pf_v" not in assignment("integralBuiltin")
+    assert "std::isnan(_pf_v)" in assignment("rightFloat")
+    assert "std::isnan(_pf_v)" in assignment("storedFloat")
+
+
+def test_precision_round_ordering_keeps_the_float_predicate():
+    cpp = transpile('//@version=6\nstrategy("Rounded order")\n'
+                    'bool observed = math.round(close, 2) > 0\n')
+    line, = [line for line in cpp.splitlines() if line.lstrip().startswith("observed = ")]
+    assert "std::isnan(_pf_v)" in line
+
+
+def test_requested_ordering_uses_substituted_operand_types():
+    def requested_assignment(declaration):
+        cpp = transpile(f"""//@version=6
+strategy("Requested ordering")
+{declaration}
+copyForChart = sourceValue
+bool observed = request.security(syminfo.tickerid, "15", sourceValue > 0)
+""")
+        line, = [line for line in cpp.splitlines()
+                 if line.lstrip().startswith("_req_sec_0 = ") and "_pna_l" in line]
+        return line
+
+    # The evaluator expands the initializers instead of reading the chart slots.
+    floating = requested_assignment("int sourceValue = math.floor(close)")
+    integral = requested_assignment("float sourceValue = bar_index")
+    assert "std::floor(bar.close)" in floating
+    assert "_sec0_bar_index_" in integral
+    assert "std::isnan(_pf_v)" in floating, floating
+    assert "_pf_v" not in integral, integral
+
+
 @pytest.mark.parametrize("expression,expected", [
     # == / !=: #607 and engine #1500. The finite values control the existing band.
     ("(7.0 / 0.0) == (7.0 / 0.0)", False),
