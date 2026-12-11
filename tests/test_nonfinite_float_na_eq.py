@@ -33,7 +33,7 @@ _OBSERVATIONS = {
 
 # Each == / != row uses #607 and engine #1500: neither holds for a non-finite
 # operand. The finite rows retain the existing band. For every ordered row:
-# unchanged by this PR; engine #1500: > and < keep the sign
+# engine #1500: an infinity keeps its sign; a NaN makes every comparison false
 _PAIRS = (
     ("posValue", "posValue", "<= >="),
     ("negValue", "negValue", "<= >="),
@@ -47,14 +47,19 @@ _PAIRS = (
     ("3", "negValue", "> >="),
     ("undefinedValue", "close", ""),
     ("close", "undefinedValue", ""),
+    ("undefinedValue", "posValue", ""),
+    ("posValue", "undefinedValue", ""),
+    ("undefinedValue", "negValue", ""),
+    ("negValue", "undefinedValue", ""),
     ("missingValue", "close", ""),
     ("close", "missingValue", ""),
     ("close", "(close + 0.00000000004)", "== <= >="),
     ("close", "(close + 0.0000000004)", "!= < <="),
 )
 for _left, _right, _true_ops in _PAIRS:
+    # engine #1500: an infinity keeps its sign; a NaN makes every comparison false
     for _op in ("==", "!=",  # #607 and engine #1500
-                "<", "<=", ">", ">="):  # unchanged by this PR; engine #1500: > and < keep the sign
+                "<", "<=", ">", ">="):
         _OBSERVATIONS[f"{_left} {_op} {_right}"] = _op in _true_ops.split()
 
 
@@ -120,8 +125,9 @@ def test_named_float_observation_uses_the_same_operand():
     ("(7.0 / 0.0) != 3", False),
     ("3 != (-7.0 / 0.0)", False),
     ("(0.0 / 0.0) != 3", False),
-    ("(-7.0 / 0.0) < 3", True),  # unchanged by this PR; engine #1500: > and < keep the sign
-    ("(7.0 / 0.0) >= (7.0 / 0.0)", True),  # unchanged by this PR, not measured
+    # engine #1500: an infinity keeps its sign; a NaN makes every comparison false
+    ("(-7.0 / 0.0) < 3", True),
+    ("(7.0 / 0.0) >= (7.0 / 0.0)", True),
     ("0.00000000004 == 0.0", True),
     ("0.0000000004 != 0.0", True),
 ])
