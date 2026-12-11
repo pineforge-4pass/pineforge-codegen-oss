@@ -66,6 +66,9 @@ KNOWN_CONSTANTS = {
 # Unresolved lowerings, including namespace misses whose status in Pine is
 # not established by the emitter's handwritten member lists.
 OPEN_GAPS = {
+    "read of an omitted table field in a record": (
+        "visit_expr.py", "_visit_member_access",
+        "ns is None and self._is_omitted_udt_field(node)"),
     "malformed color literal": (
         "color_constants.py", "color_literal_to_int64", "not (digits is not None)"),
     "unlisted barmerge member shares the off value": (

@@ -138,6 +138,7 @@ TradingView example before a missing receiver can be diagnosed.
 | Unlisted `line`, `box`, `label`, `table`, `polyline`, `size` and `position` members | The known style values do not define missing ones. A reference value or a capture of the read is needed. |
 | Visual calls used in an expression | The expression needs a value for the visual object or plot reference. Skipping a drawing does not supply its handle. |
 | `table.all`; `array.new_table` | The former needs the engine's live table collection; the latter needs storable table handles. |
+| A table field in a user-defined record | The backing record omits the field and a read emits zero. It needs a storable engine table handle. |
 | `color.from_gradient` | Argument evaluation is covered separately. Correct channel values need a reference for interpolation or a capture observing the result, including transparency and missing inputs. |
 | Malformed color literal | The color literal helper returns zero when it cannot decode the digits. A TradingView compile result, and the value if accepted, are needed. |
 | One-argument `color.new(c)` in an imported v5 library | Need a reference signature and result or a capture of the library call. |
