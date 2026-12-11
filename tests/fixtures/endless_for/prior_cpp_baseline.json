@@ -4,7 +4,7 @@
   "sources": {
     "changing_ternary": {
       "source_sha256": "51d1fe3beccca267671294c0ee9202dcb2cb0a50f86fc069a0cd5d1ad4ac928e",
-      "cpp_sha256": "994d33d444172510fac555eab1f58d1e30a41f3e3ac88ef85d89a44fcb57f213"
+      "cpp_sha256": "3add30ec07ac04c2153a382ea4b3c9f34fc9d6eaaa36812a5bfea3d5a05b9d76"
     },
     "first_read_disagreement": {
       "source_sha256": "a63e2222b1e5c1f174477dd2d816eebbf6b4e57cec4996ec93fd22cfa41ceaaa",
@@ -20,7 +20,7 @@
     },
     "function_called_in_dead_branch": {
       "source_sha256": "4cb393035849b04cabe05c43f35b33e6ed891be23a75e1f8b39585c8a5841835",
-      "cpp_sha256": "548a0762697a792d5d03c6ccfb2ef5ed85eaf39611c40e513290d078a3225de5"
+      "cpp_sha256": "c2df7519c15f98af8e030228c9d4fa0f9dd73d141b2ccf43c4b31d5a84804032"
     },
     "later_finite_loop_dead": {
       "source_sha256": "c35df97e8ebd2bf700c59072d5ccb64ce991b821a29a1841fa9b9549884129f7",
@@ -58,7 +58,7 @@
     },
     "uncalled_function_loop": {
       "source_sha256": "897669b6b774688ce1de81365ec561af584ca71a0c5c1724aa8bbb1ab7f194d7",
-      "cpp_sha256": "b873feec1a2637493e9f3eaf4a858a28f927d4bd0a38526ea1c79c2929da8777"
+      "cpp_sha256": "af1ca73b79f5a31ddada435cd860f2afaee74c9edbb33fecb79790cebdd8874e"
     },
     "variable_coefficient": {
       "source_sha256": "4400f2340364381505b43255415cfd032fa414ab649c2466d5f64892a2c2e9e6",

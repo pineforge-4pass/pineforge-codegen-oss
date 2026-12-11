@@ -197,6 +197,44 @@ CPP_CHANGED_BY_HEADER_COUNTER_LOWERING = frozenset({
 CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING = frozenset({
     "block_scope/accept_outer_restore",
 })
+
+# These accepted scripts compare floats with == or !=. #607 changed only that
+# comparator; keep their original main pins and record the new C++ separately.
+CPP_CHANGED_BY_FINITE_FLOAT_EQUALITY = frozenset({
+    "block_scope/accept_blocks_and_siblings",
+    "block_scope/accept_counter_capture",
+    "block_scope/accept_counter_shadow_outer",
+    "block_scope/accept_expression_results",
+    "block_scope/accept_function_blocks",
+    "block_scope/accept_function_returns",
+    "block_scope/accept_loop_results",
+    "block_scope/accept_map_and_aggregate_capture",
+    "block_scope/accept_method_return",
+    "block_scope/accept_outer_restore",
+    "block_scope/accept_persistent_inside",
+    "block_scope/accept_sibling_redeclaration",
+    "block_scope/accept_tuples",
+    "name_resolution/accept_conditional_scopes",
+    "name_resolution/accept_field_default",
+    "name_resolution/accept_for_in_binders",
+    "name_resolution/accept_function_local",
+    "name_resolution/accept_global",
+    "name_resolution/accept_initializer_outer",
+    "name_resolution/accept_loops",
+    "name_resolution/accept_method",
+    "name_resolution/accept_outer_before_shadow",
+    "name_resolution/accept_parameter",
+    "name_resolution/accept_parameter_default",
+    "name_resolution/accept_payload_global",
+    "name_resolution/accept_persistence_history",
+    "name_resolution/accept_qualified_names",
+    "name_resolution/accept_separate_functions",
+    "name_resolution/accept_switch",
+    "name_resolution/accept_tuple",
+    "name_resolution/accept_value_positions",
+})
+CPP_CHANGED_ON_PURPOSE = CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING | CPP_CHANGED_BY_FINITE_FLOAT_EQUALITY
+
 # The C++ this code generator emits for those scripts, pinned by hash as
 # main's is for the others: ``{"schema": "pineforge-scope-cpp-changed/v1",
 # "probes": {<probe>: {"source_sha256": ..., "cpp_sha256": ...}}}``.
@@ -206,7 +244,7 @@ CHANGED_CPP_PINS = FIXTURES / "changed_cpp.json"
 @pytest.mark.parametrize(
     "probe", [probe for probe in ACCEPTED
               if probe not in CPP_CHANGED_BY_HEADER_COUNTER_LOWERING
-              and probe not in CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING])
+              and probe not in CPP_CHANGED_ON_PURPOSE])
 def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
     source = (FIXTURES / (probe + ".pine")).read_text()
     expected = accepted_cpp_baseline[probe]
@@ -215,7 +253,7 @@ def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
     assert hashlib.sha256(without_loop_watchdog(cpp).encode()).hexdigest() == expected["cpp_sha256"], probe
 
 
-@pytest.mark.parametrize("probe", sorted(CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING))
+@pytest.mark.parametrize("probe", sorted(CPP_CHANGED_ON_PURPOSE))
 def test_acceptance_changed_on_purpose_keeps_its_own_pinned_cpp(probe, accepted_cpp_baseline):
     # A script whose C++ differs from main's on purpose is still pinned byte
     # for byte, to this code generator's own C++ for it, so a later change of

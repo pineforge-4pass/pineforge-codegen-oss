@@ -11,6 +11,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
+from tests._checked_ta_cpp import with_finite_float_equality
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
 from tests.test_e2e_session_history import function_rule, sources
@@ -466,7 +467,7 @@ def test_scripts_without_emitted_method_session_history_keep_exact_cpp(body, tmp
         assert _without_security_evaluators(now["cpp"]) == _without_security_evaluators(before["cpp"])
         assert now["cpp"].count("_sec0_expr_hist_0.push(") == 1
     else:
-        assert now["cpp"] == before["cpp"]
+        assert now["cpp"] == with_finite_float_equality(before["cpp"])
     compile_cpp(now["cpp"], label="unchanged method emission")
 
 
