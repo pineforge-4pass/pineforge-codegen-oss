@@ -19,7 +19,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
-from tests._checked_ta_cpp import with_finite_float_equality
+from tests._checked_ta_cpp import without_nonfinite_float_forms
 from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen
 from tests._slice_identity import assert_slice_cpp
@@ -392,7 +392,7 @@ def _reference_cpp(source):
 @pytest.mark.parametrize("source", [PER_BAR_RECORD, LITERAL])
 def test_unselected_neighbours_keep_base_emission(source):
     cpp = transpile(source)
-    assert cpp == with_finite_float_equality(_reference_cpp(source))
+    assert without_nonfinite_float_forms(cpp) == _reference_cpp(source)
     assert "_PFRetainedArray" not in cpp
 
 
