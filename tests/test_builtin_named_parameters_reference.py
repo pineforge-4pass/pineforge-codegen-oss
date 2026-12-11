@@ -7,7 +7,7 @@ import pytest
 from pineforge_codegen.ast_nodes import FuncDef
 from pineforge_codegen.library_modules import parse_library_module
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import without_loop_watchdog
+from tests._legacy_cpp import without_loop_watchdog, without_udt_namespace
 from tests._pine_libraries import Layout, library_text
 from tests.test_builtin_named_locals_scope import (
     _builtin_history_source, _chart_local_source, _outer_binding_source,
@@ -97,7 +97,7 @@ def test_scripts_without_builtin_named_parameters_keep_complete_cpp(
     before, after = _cpp_pair(source, paths, reference, tmp_path)
     if source == _ARGUMENT_HISTORY:
         after = without_loop_watchdog(after)
-    assert after == before
+    assert without_udt_namespace(after) == before
 
 
 def test_library_span_keeps_its_existing_private_names(reference, tmp_path):
@@ -116,4 +116,4 @@ def test_library_span_keeps_its_existing_private_names(reference, tmp_path):
     # The inliner qualifies these parameters before the history pass sees them.
     assert "Signals_v1__span__high" in after
     assert "Signals_v1__span__low" in after
-    assert after == before
+    assert without_udt_namespace(after) == before
