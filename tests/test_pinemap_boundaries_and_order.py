@@ -37,6 +37,7 @@ type Payload
     int value
 var map<string, Payload> values = na
 ''',
+            # Not measured on TradingView.
             None,
         ),
         (
@@ -48,6 +49,7 @@ type Holder
     map<string, Payload> values
 var Holder holder = Holder.new(na)
 ''',
+            # Not measured on TradingView.
             None,
         ),
         (
@@ -58,6 +60,7 @@ type Payload
 unused(map<string, Payload> values) => 0
 observed = 0
 ''',
+            # Not measured on TradingView.
             None,
         ),
         (
