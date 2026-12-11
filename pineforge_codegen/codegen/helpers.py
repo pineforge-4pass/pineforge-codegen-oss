@@ -419,7 +419,7 @@ CPP_STANDARD_MACROS |= frozenset(
 # Engine namespaces, types and callees are imported by ``using namespace
 # pineforge``; an authored UDT can make its unqualified type reads ambiguous.
 CPP_EMITTER_NAMES = frozenset("""
-    GeneratedStrategy BacktestEngine Bar Series PineArray PineMap PineMatrix
+    GeneratedStrategy BacktestEngine Bar Series PineArray PineMap PineMatrix map_reference_value
     PineGenericMatrix PineStrategyConfig PineStrategyHost PineSecurityChartPublisher StrategyOverrides
     SymInfo ReportC MagnifierDistribution ChartPoint Line Box Label Linefill
     std pineforge ta math report report_sink report_sequence

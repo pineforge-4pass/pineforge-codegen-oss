@@ -201,6 +201,9 @@ class TypeInferer:
             return f"std::vector<{self._type_spec_to_cpp(spec.element)}>"
         if spec.kind == "map":
             key = "std::string" if encoded_key_type(spec) else self._type_spec_to_cpp(spec.key)
+            if (spec.value is not None and spec.value.kind == "udt"
+                    and spec.value.name in self._udt_defs):
+                self._map_record_values.add(spec.value.name)
             return f"PineMap<{key}, {self._type_spec_to_cpp(spec.value)}>"
         if spec.kind == "matrix":
             elem = self._type_spec_to_cpp(spec.element)

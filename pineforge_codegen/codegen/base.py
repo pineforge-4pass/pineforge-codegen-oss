@@ -905,6 +905,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._for_counter = 0
         self._uses_tv_float_step_end = False
         self._map_key_cpp_name: str | None = None
+        self._map_record_values: set[str] = set()
         # Request timeframe expressions can be rendered and cached in __init__,
         # before _generate_cpp runs: these flags are initialized only here.
         self._uses_tv_string_units = False
@@ -5670,10 +5671,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # then its value record.
         # The two-phase order also permits self/nested UDT fields without
         # embedding a C++ type recursively by value.
+        handle_end: dict[str, int] = {}
         for type_name in self._udt_defs:
             safe_type_name = self._safe_name(type_name)
             lines.append(f"struct {safe_type_name} {{")
             lines.append("    int32_t __pf_id = -1;")
+            handle_end[type_name] = len(lines)
             lines.append("};")
             lines.append(
                 f"inline bool is_na(const {safe_type_name}& _z) "
@@ -6789,6 +6792,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         # 13. extern "C" interface
         self._emit_extern_c(lines)
+
+        # All map types have now been rendered, including those used only by
+        # a callable. A map snapshots the handle ID; mutable field access goes
+        # through the arena's first-write checkpoint.
+        for name in self._map_record_values:
+            lines[handle_end[name]] = "    using map_reference_value = void;\n};"
 
         if self._uses_session_market:
             lines.insert(_session_market_member_at, SESSION_MARKET_MEMBER)

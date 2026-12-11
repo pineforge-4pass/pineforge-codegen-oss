@@ -1206,7 +1206,7 @@ class CallVisitor:
         )
 
     def _map_param_method_expr(
-        self, map_expr: str, method: str, arg_nodes: list, spec: TypeSpec,
+        self, map_expr: str, method: str, arg_nodes: list, spec: TypeSpec | None,
         node=None,
     ) -> str:
         """Lower one map operation with receiver-first, ordered single use.
@@ -1217,7 +1217,15 @@ class CallVisitor:
         argument in source/signature order, while retaining lvalue aliases and
         extending temporary receiver lifetime through the operation.
         """
-        args = [self._visit_expr(arg) for arg in arg_nodes]
+        value = spec.value if spec is not None else None
+        handle_type = (self._type_spec_to_cpp(value)
+                       if value is not None and value.kind == "udt" else None)
+        args = [
+            self._visit_rhs_value(arg, target_cpp_type=handle_type)
+            if param == "value" and handle_type is not None
+            else self._visit_expr(arg)
+            for param, arg in zip(MAP_METHOD_KWARGS[method], arg_nodes, strict=True)
+        ]
         key_type = encoded_key_type(spec)
         if key_type and method in KEY_ARGUMENT:
             args[0] = self._coerce_int_slot(args[0], arg_nodes[0], key_type)

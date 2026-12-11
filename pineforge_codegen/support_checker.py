@@ -112,7 +112,7 @@ SUPPORTED_ARRAY: frozenset[str] = frozenset(ARRAY_METHODS) | ARRAY_NEW_CTORS | {
 SUPPORTED_MAP: frozenset[str] = frozenset(set(MAP_METHODS) | {"new"})
 _SUPPORTED_MAP_KEY_TYPES = frozenset({"string", *KEY_CPP})
 SUPPORTED_MATRIX: frozenset[str] = frozenset(set(MATRIX_METHODS) | {"new"})
-_SUPPORTED_MAP_VALUE_TYPES: frozenset[str] = frozenset(
+_PRIMITIVE_MAP_VALUE_TYPES: frozenset[str] = frozenset(
     {"float", "int", "bool", "string"}
 )
 SUPPORTED_SYMINFO: frozenset[str] = frozenset(SYMINFO_MEMBER_MAP)
@@ -1028,6 +1028,10 @@ class SupportChecker:
             name = f"new<{', '.join(parts)}>"
             self._refuse_map_function(node, name)
 
+    def _supports_map_value(self, name: str) -> bool:
+        """Maps store a primitive value or the handle of a declared record."""
+        return name in _PRIMITIVE_MAP_VALUE_TYPES or name in self._user_types
+
     def _validate_declared_type_hint(
         self,
         node: ASTNode,
@@ -1048,7 +1052,7 @@ class SupportChecker:
                 return
             self._check_map_key(node, parts)
             value_type = parts[1]
-            if value_type not in _SUPPORTED_MAP_VALUE_TYPES:
+            if not self._supports_map_value(value_type):
                 self._err(
                     node,
                     f"{context}: map values must be primitive in PineForge's "
@@ -1954,7 +1958,7 @@ class SupportChecker:
             targs = (getattr(node.callee, "annotations", None) or {}).get("template_args") or []
             targs = [str(t).replace(" ", "") for t in targs]
             self._check_map_key(node, targs)
-            if len(targs) > 1 and targs[1] not in _SUPPORTED_MAP_VALUE_TYPES:
+            if len(targs) > 1 and not self._supports_map_value(targs[1]):
                 self._err(node, "map values must be primitive in PineForge's supported map subset.")
         if ns == "matrix" and name == "new":
             targs = (getattr(node.callee, "annotations", None) or {}).get("template_args") or []
