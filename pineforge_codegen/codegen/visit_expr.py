@@ -1531,10 +1531,8 @@ class ExprVisitor:
           integer (not NaN), naive C++ diverges from Pine's falsy-on-na rule for
           EVERY relational — ordered (``<`` ``>`` ``<=`` ``>=``) and equality
           (``==`` ``!=``) alike.
-        * ``"float"`` — a ``double`` expression that can hold NaN. IEEE already
-          yields ``false`` for ``==`` ``<`` ``>`` ``<=`` ``>=`` against NaN
-          (matching Pine's falsy), so the ONLY diverging float cell is ``!=``
-          (IEEE ``NaN != x`` is true; Pine is falsy).
+        * ``"float"`` — a ``double`` expression that can hold NaN. The float
+          comparator handles both its missingness and its equality band.
         * ``None``     — provably not na (numeric/bool literal, inlined
           compile-time constant) or a non-scalar type with no ``is_na`` overload;
           the naive emission is already correct.
@@ -1578,11 +1576,10 @@ class ExprVisitor:
         derived from that same predicate, so strict ``<``/``>`` are suppressed
         inside the band while ``<=``/``>=`` accept it.
 
-        Exact equality is checked first so equal infinities remain equal;
-        opposite infinities and finite/infinite pairs remain normally ordered.
-        The subtraction can overflow only to infinity, which is safely outside
-        the equality band. The preceding ``is_na`` guard keeps every NaN
-        comparison falsy, including ``!=``.
+        Both ``==`` and ``!=`` are false if either operand is not finite.
+        The ordered operators still order infinities by sign, including ties
+        for ``<=`` and ``>=``. NaN and missing integers satisfy no relation.
+        A difference that overflows lies outside the finite equality band.
         """
         compare = {
             "==": "_pfc_eq",
@@ -1592,13 +1589,17 @@ class ExprVisitor:
             "<=": "(_pfc_l < _pfc_r) || _pfc_eq",
             ">=": "(_pfc_l > _pfc_r) || _pfc_eq",
         }[op]
+        finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
+        band = f"std::fabs(_pfc_l - _pfc_r) <= {constant_fold.PINE_FLOAT_COMPARISON_BAND!r}"
+        if op in ("==", "!="):
+            equality = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
+        else:
+            equality = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
         return (
             f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
             "double _pfc_l = static_cast<double>(_pna_l); "
             "double _pfc_r = static_cast<double>(_pna_r); "
-            "bool _pfc_eq = (_pfc_l == _pfc_r) || "
-            "(std::isfinite(_pfc_l) && std::isfinite(_pfc_r) && "
-            f"std::fabs(_pfc_l - _pfc_r) <= {constant_fold.PINE_FLOAT_COMPARISON_BAND!r}); "
+            f"{equality}"
             f"return !is_na(_pna_l) && !is_na(_pna_r) && "
             f"({compare}); }}())"
         )

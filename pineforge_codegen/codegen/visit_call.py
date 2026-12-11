@@ -2231,30 +2231,42 @@ class CallVisitor:
                 and self._pine_v5_body and node.args):
             self._refuse_v5_bool_na_observer(node, f"{func_name}()", node.args[:1])
 
-        # na(x) -> is_na(x); a drawing asks its arena (codegen/drawing.py).
+        # A float is missing when it is not finite; a drawing asks its arena.
         if func_name == "na" and namespace is None:
-            if (len(node.args) == 1 and not node.kwargs
-                    and self._infer_type(node.args[0]) == "std::string"):
-                # A string na is stored as the empty string (the engine's
-                # ``na<std::string>()``), which has no ``is_na`` overload.
-                # na("") is true, the same as na of a string set to na
-                # (measured on TradingView with owned scripts (2026-12-05)),
-                # so reading the empty string as na is the rule, not a
-                # difference: PF-W5006 is no longer emitted (its catalog
-                # entry stays, as codes are never removed).
-                return f"({self._visit_expr(node.args[0])}).empty()"
-            if len(node.args) == 1:
-                if self._udt_array_field_target(node.args[0]) is not None:
+            sources = _merge_kwargs(
+                node.args, node.kwargs, sigs.get_param_names(None, func_name),
+                lambda arg: arg, intrinsic=sigs.get_intrinsic(None, func_name),
+            )
+            if len(sources) == 1:
+                arg, = sources
+                cpp_type = self._infer_type(arg)
+                if cpp_type == "std::string":
+                    # A string na is stored as the empty string (the engine's
+                    # ``na<std::string>()``), which has no ``is_na`` overload.
+                    # na("") is true, the same as na of a string set to na
+                    # (measured on TradingView with owned scripts (2026-12-05)),
+                    # so reading the empty string as na is the rule, not a
+                    # difference: PF-W5006 is no longer emitted (its catalog
+                    # entry stays, as codes are never removed).
+                    return f"({self._visit_expr(arg)}).empty()"
+                if self._udt_array_field_target(arg) is not None:
                     # Observe the field's ID without dereferencing its array.
-                    field = self._visit_mutable_expr(node.args[0])
+                    field = self._visit_mutable_expr(arg)
                     return f"({field}).is_na()"
-                drawing = self._drawing_na_expr(node.args[0])
+                drawing = self._drawing_na_expr(arg)
                 if drawing is not None:
                     return drawing
-                history = self._collection_history_na(node.args[0])
+                history = self._collection_history_na(arg)
                 if history is not None:
                     return history
-            args = ", ".join(self._visit_expr(a) for a in node.args)
+                if cpp_type == "double":
+                    # Inference also returns double for unresolved reads. An
+                    # actual integer or reference keeps its own na predicate.
+                    return ("([](const auto& _pf_v) { "
+                            "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
+                            "return !std::isfinite(_pf_v); else return is_na(_pf_v); "
+                            f"}})({self._visit_expr(arg)})")
+            args = ", ".join(self._visit_expr(a) for a in sources)
             return f"is_na({args})"
 
         # nz(x) / nz(x, y)
