@@ -2066,7 +2066,13 @@ private:
                     # the bare identifier in an f-string here (the editor's
                     # built-in security scanner blocks file moves whose
                     # source text contains certain keywords as substrings).
-                    if info.get("is_lower_tf_array"):
+                    if info.get("foreign"):
+                        self._emit_foreign_security_registration(info, tf_expr, la, go, lines)
+                    elif info.get("is_lower_tf_array"):
+                        if (info["tf_node"] is None and info["symbol_node"] is None
+                                and self._security_calls[sec_id].get("dead")):
+                            # The no-data result has typed arrays but no context to register.
+                            continue
                         lines.append(
                             f"        {RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, input_tf_);"
@@ -2087,8 +2093,6 @@ private:
                             f"({sec_id}, {tf_expr}, input_tf_, {la}, {go}, "
                             f"{'true' if info.get('heikinashi') else 'false'});"
                         )
-                    elif info.get("foreign"):
-                        self._emit_foreign_security_registration(info, tf_expr, la, go, lines)
                     else:
                         lines.append(
                             f"        {RUNTIME_REGISTER_SECURITY_EVAL_FN}"
@@ -2171,18 +2175,26 @@ private:
         symbol = self._security_tf_runtime_expr(info["symbol_node"])
         column = self._security_footprint_column(sec_id)
         column = f', "{self._cpp_string_escape(column)}"' if column else ""
-        ignore_node = info.get("ignore_invalid_node")
-        if ignore_node is None:
-            ignore = "false"
-        elif isinstance(ignore_node, BoolLiteral):
-            ignore = "true" if ignore_node.value else "false"
+        chart_args = f"{sec_id}, {tf_expr}, input_tf_"
+        feed_args = f"{sec_id}, _pf_symbol, {tf_expr}, input_tf_"
+        if info.get("is_lower_tf_array"):
+            register = RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN
         else:
-            ignore = f"static_cast<bool>({self._security_tf_runtime_expr(ignore_node)})"
+            register = RUNTIME_REGISTER_SECURITY_EVAL_FN
+            ignore_node = info.get("ignore_invalid_node")
+            if ignore_node is None:
+                ignore = "false"
+            elif isinstance(ignore_node, BoolLiteral):
+                ignore = "true" if ignore_node.value else "false"
+            else:
+                ignore = f"static_cast<bool>({self._security_tf_runtime_expr(ignore_node)})"
+            chart_args += f", {la}, {go}"
+            feed_args += f", {la}, {go}, {ignore}"
         # A footprint is read from a feed's column, which the chart's bars do
         # not carry: its site reads a feed even for the chart's own symbol.
         chart = [] if column else [
             "            if (_pf_symbol_is_chart(_pf_symbol)) {",
-            f"                {RUNTIME_REGISTER_SECURITY_EVAL_FN}({sec_id}, {tf_expr}, input_tf_, {la}, {go});",
+            f"                {register}({chart_args});",
             f"                _pf_sec_missing_{sec_id} = false;",
         ]
         feed = f"if (_pf_symbol_data_installed(_pf_symbol, {tf_expr}{column})) {{"
@@ -2192,8 +2204,7 @@ private:
             f"            const std::string _pf_symbol = {symbol};",
             *chart,
             ("            } else " if chart else "            ") + feed,
-            f"                {RUNTIME_REGISTER_SECURITY_EVAL_FN}({sec_id}, _pf_symbol, {tf_expr}, "
-            f"input_tf_, {la}, {go}, {ignore});",
+            f"                {register}({feed_args});",
             f"                _pf_sec_missing_{sec_id} = false;",
             "            } else {",
             f"                _pf_sec_missing_{sec_id} = true;",

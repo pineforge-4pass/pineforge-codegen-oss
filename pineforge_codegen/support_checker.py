@@ -61,7 +61,7 @@ from .limits import iter_ast_nodes
 from .builtin_constants import builtin_constant
 from .pine_spelling import expr_start
 from .external_requests import (
-    ABSENT_LOWERING, CHART_FALLBACK_ANNOTATION, FEED_LOWERING, FEED_WARNING_ANNOTATION,
+    CHART_FALLBACK_ANNOTATION, FEED_LOWERING, FEED_WARNING_ANNOTATION,
     FOOTPRINT_COLUMN_ANNOTATION, LOWERING_ANNOTATION, NO_DATA_REQUEST_FUNCS,
     RECORDED_LOWERING, FootprintValues, TradeSlice, footprint_column, recorded_key,
     spell_call,
@@ -1820,7 +1820,7 @@ class SupportChecker:
         # timeframe literal here so codegen catches malformed TF strings early.
         if full == "request.security_lower_tf":
             self._check_request_security_lower_tf_tf(node)
-            self._check_request_security_lower_tf_symbol(node)
+            self._check_request_symbol(node)
             self._visit_children_const_ok(node)
             return
         if ns == "request" and name in sigs.REQUEST_FUNCTIONS:
@@ -2261,29 +2261,7 @@ class SupportChecker:
                     hint=allowed_hint,
                 )
 
-        # Symbol-must-be-current check.
-        symbol_node = None
-        if node.args:
-            symbol_node = node.args[0]
-        elif "symbol" in node.kwargs:
-            symbol_node = node.kwargs["symbol"]
-
-        if symbol_node is not None:
-            scoped_safe = self._is_current_symbol_expr(symbol_node)
-            legacy_safe = self._is_current_symbol_expr(symbol_node, legacy_names=True)
-            if not scoped_safe and not legacy_safe:
-                # Another symbol: its pinned feed, when one can be read.
-                self._lower_foreign_request(node, symbol_node)
-            elif not scoped_safe or not self._is_current_symbol_expr(
-                symbol_node, require_all_paths=True
-            ):
-                if not self._lower_alternate_symbol(node, symbol_node):
-                    self._warn(
-                        symbol_node,
-                        "request.security symbol can select an alternate symbol, but "
-                        "PineForge always loads the current chart symbol.",
-                        hint="Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.",
-                    )
+        self._check_request_symbol(node)
 
         # timeframe literal-format check (positional [1] or kwarg).
         tf_node = node.kwargs.get("timeframe")
@@ -2506,14 +2484,8 @@ class SupportChecker:
         return read[0] if read is not None else None
 
     def _foreign_feed_blocker(self, node: FuncCall, symbol_node: ASTNode) -> str | None:
-        """Why ``node`` cannot read another symbol's feed, or None: the
-        engine registers a feed site for ``request.security`` alone, keyed by
-        the symbol string and ``ignore_invalid_symbol`` as registration
-        computes them before the first bar (a symbol reaching the request
-        through a helper's parameters is resolved per call path, and falls
-        back there), with no other request in its expression."""
-        if _qualified_name(node.callee) != ("request", "security"):
-            return "it is request.security"
+        """Why registration cannot key this symbol and timeframe before the
+        first bar, or the payload cannot run on the requested bars."""
         if self._in_request_expression(node):
             return "it is outside another request's expression"
         index = self._trade_slice.index
@@ -2529,10 +2501,12 @@ class SupportChecker:
         if (tf is not None and not index.depends_on_scope(tf)
                 and not index.registers_timeframe(tf)):
             return "registration computes its timeframe before the first bar"
-        ignore = node.kwargs.get("ignore_invalid_symbol")
+        lower = node.callee.member == "security_lower_tf"
+        ignore = node.kwargs.get("ignore_invalid_symbol",
+                                 node.args[3] if lower and len(node.args) > 3 else None)
         if ignore is not None and not index.registration_value(ignore):
             return "registration computes its ignore_invalid_symbol before the first bar"
-        gaps, lookahead = _security_gaps_lookahead(node)
+        gaps, lookahead = (None, None) if lower else _security_gaps_lookahead(node)
         if not (gaps is None or self._is_barmerge_member(gaps, "gaps_on", "gaps_off")) or not (
                 lookahead is None
                 or self._is_lookahead_value(lookahead)):
@@ -3011,38 +2985,22 @@ class SupportChecker:
         message, hint = refusal
         self._err(tf_node, message, hint=hint)
 
-    def _check_request_security_lower_tf_symbol(self, node: FuncCall) -> None:
-        """``request.security_lower_tf`` reads the chart's intrabars: the
-        engine loads no other symbol's. For another symbol whose value can
-        reach a trade, evaluating the request stops the run with it named
-        (``ABSENT_LOWERING``), never reading the chart's bars in its place;
-        one reaching display and alert sinks only, or that can select the
-        chart's symbol, keeps its lowering and warns."""
+    def _check_request_symbol(self, node: FuncCall) -> None:
+        """Scalar and array requests use the same decision about whose bars to read."""
         symbol_node = node.args[0] if node.args else node.kwargs.get("symbol")
-        if symbol_node is None or self._is_current_symbol_expr(
-                symbol_node, require_all_paths=True):
+        if symbol_node is None:
             return
-        if self._trade_slice is None:
-            self._trade_slice = TradeSlice(self._ast)
-        reason = self._trade_slice.reason(node)
-        hint = "PineForge loads no other symbol's lower-timeframe bars."
-        if (reason is not None and not self._is_current_symbol_expr(symbol_node)
-                and not self._is_current_symbol_expr(symbol_node, legacy_names=True)):
-            node.annotations = {**(node.annotations or {}), LOWERING_ANNOTATION: ABSENT_LOWERING}
-            self._warn(
-                symbol_node,
-                f"{spell_call(node)}: no data is pinned for this request; the run stops with "
-                "an error where it is evaluated.",
-                hint=f"{hint} Its value can reach a trade: {reason}.")
-            return
-        self._warn(
-            symbol_node,
-            f"{spell_call(node)}: its symbol can be another symbol's, whose lower-timeframe "
-            "bars PineForge reads from the chart"
-            + ("; its value reaches only display/alert sinks, so trades are unaffected."
-               if reason is None else "."),
-            hint=hint + " Every reachable symbol value must resolve to syminfo.tickerid or "
-                        "syminfo.ticker for exact results.")
+        scoped_safe = self._is_current_symbol_expr(symbol_node)
+        if not scoped_safe and not self._is_current_symbol_expr(symbol_node, legacy_names=True):
+            self._lower_foreign_request(node, symbol_node)
+        elif not scoped_safe or not self._is_current_symbol_expr(symbol_node, require_all_paths=True):
+            if not self._lower_alternate_symbol(node, symbol_node):
+                self._warn(
+                    symbol_node,
+                    "request.security symbol can select an alternate symbol, but "
+                    "PineForge always loads the current chart symbol.",
+                    hint="Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.",
+                )
 
     def _check_request_security_lower_tf_tf(self, node: FuncCall) -> None:
         """Validate the ``timeframe`` argument literal for

@@ -189,14 +189,21 @@ def test_site_lowered_to_na_and_unreached_helper_are_not_listed():
 @pytest.mark.parametrize("body", [
     'c = request.security(syminfo.tickerid, "60", close)\n',
     'c = request.security(ticker.standard(syminfo.tickerid), "D", close)\n',
-    'c = array.size(request.security_lower_tf("BINANCE:ETHUSDT", "1", close))\n',
     'c = request.earnings("NASDAQ:AAPL")\n',
 ])
 def test_requests_reading_no_feed_are_not_listed(body):
-    """The chart's own symbol, another symbol's lower-timeframe request (it
-    stops the run where evaluated) and a recorded fundamentals series read
-    no feed of another symbol's bars."""
+    """The chart's own symbol and a recorded series need no other symbol's bars."""
     assert _requests(body + TRADE) == []
+
+
+def test_lower_tf_request_lists_its_symbol_and_timeframe():
+    entry = _only('c = array.size(request.security_lower_tf("AAA:YYY", "1", close))\n' + TRADE)
+    assert entry == {
+        "line": 3, "fn": "request.security_lower_tf",
+        "symbol": {"kind": "literal", "value": "AAA:YYY"},
+        "timeframe": {"kind": "literal", "value": "1"},
+        "lookahead": False, "gaps": False, "ignore_invalid_symbol": False,
+    }
 
 
 # ---------------------------------------------------------------------------

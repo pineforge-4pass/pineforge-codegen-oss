@@ -77,13 +77,14 @@ _PRECEDENCE = {"or": 1, "and": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4, ">=
 
 
 def request_sites(program) -> list[FuncCall]:
-    """The ``request.security`` calls the support checker lowered onto
+    """The scalar and array requests the support checker lowered onto
     another symbol's feed or to a deferred refusal, outside the helpers
     nothing reaches: taken before the passes that replace a refusal by its
     ``na`` (``lower_no_data_requests``) or turn a feed back into one
     (``unpin_requests``), which mark it so."""
     sites = [node for node in _nodes(program)
-             if isinstance(node, FuncCall) and _call_name(node) == ("request", "security")
+             if isinstance(node, FuncCall) and _call_name(node) in (
+                 ("request", "security"), ("request", "security_lower_tf"))
              and (node.annotations or {}).get(LOWERING_ANNOTATION)
              in (FEED_LOWERING, _UNPINNED_LOWERING)]
     if not sites:
@@ -101,8 +102,8 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
     calls = {call.sec_id: call for call in ctx.security_calls}
     mutable_reads = set(gen._security_tf_mutable_reads)
 
-    def add(loc, entry: dict) -> None:
-        entry = {"line": loc.line if loc is not None else None, "fn": "request.security",
+    def add(loc, function: str, entry: dict) -> None:
+        entry = {"line": loc.line if loc is not None else None, "fn": f"request.{function}",
                  **entry}
         where = (loc.line or 0, loc.col or 0) if loc is not None else (0, 0)
         entries.append(((*where, len(entries)), entry))
@@ -145,19 +146,26 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
             column = gen._security_footprint_column(info["sec_id"])
             if column:
                 entry["column"] = column
-            add(getattr(calls.get(info["sec_id"]), "loc", None), entry)
+            function = "security_lower_tf" if info.get("is_lower_tf_array") else "security"
+            add(getattr(calls.get(info["sec_id"]), "loc", None), function, entry)
         for site in sites:
             if (site.annotations or {}).get(LOWERING_ANNOTATION) != _UNPINNED_LOWERING:
                 continue
             # The C++ never registered it, so nothing expands its names here:
             # its arguments are listed as written.
             symbol, timeframe = _request_args(site)
-            gaps, lookahead = _gaps_lookahead(site)
-            ignore = site.kwargs.get("ignore_invalid_symbol")
-            bound = security_arguments(site)
-            currency = bound[6]
-            if currency is not None:
-                symbol, timeframe, expression, gaps, lookahead, ignore, _ = bound
+            function = site.callee.member
+            if function == "security_lower_tf":
+                gaps = lookahead = currency = None
+                ignore = site.kwargs.get("ignore_invalid_symbol",
+                                         site.args[3] if len(site.args) > 3 else None)
+            else:
+                gaps, lookahead = _gaps_lookahead(site)
+                ignore = site.kwargs.get("ignore_invalid_symbol")
+                bound = security_arguments(site)
+                currency = bound[6]
+                if currency is not None:
+                    symbol, timeframe, expression, gaps, lookahead, ignore, _ = bound
             entry = {
                 "symbol": {"kind": "unresolvable", "expr": _spell(symbol)},
                 "timeframe": _guarded(_timeframe, gen, timeframe, expand=False),
@@ -172,7 +180,7 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                 entry["key"] = security_request_key(
                     entry, expression, gaps, lookahead, ignore,
                     identifier_binding_nodes=ctx.identifier_binding_nodes)
-            add(site.loc, entry)
+            add(site.loc, function, entry)
     finally:
         # Expanding a name registers a reassigned global's read with the
         # first-bar replay; generation is over, so leave its record as it was.
