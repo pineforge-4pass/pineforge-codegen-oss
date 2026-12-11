@@ -509,6 +509,7 @@ def test_unsupported_shallow_checkpoint_shapes_fail_closed(
 
 
 def test_null_record_can_be_stored_distinct_from_an_absent_key():
+    """Not measured on TradingView."""
     cpp = transpile('''//@version=6
 strategy("Nullable map value")
 type Holder
