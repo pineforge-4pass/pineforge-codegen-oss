@@ -24,8 +24,8 @@ def test_temporary_udt_receiver_map_results_use_exact_persistent_type() -> None:
     cpp = transpile(_SOURCE)
     assert "PineMap<std::string, int> inferred;" in cpp
     assert "PineMap<std::string, int> typed_result;" in cpp
-    assert "Holder inferred;" not in cpp
-    assert "Holder typed_result;" not in cpp
+    assert "::pfudt::pf_safe_Holder inferred;" not in cpp
+    assert "::pfudt::pf_safe_Holder typed_result;" not in cpp
     driver = r'''
 #include <iostream>
 int main() {

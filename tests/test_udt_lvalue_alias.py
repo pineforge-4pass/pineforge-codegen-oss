@@ -52,9 +52,9 @@ plot(close)
 """
     cpp = transpile(src)
     body = _func_body(cpp, "upd")
-    assert re.search(r"pivot p = \(\(internal\) \? \(gLow\) : \(gHigh\)\);", body)
-    assert "pivot& p" not in body
-    assert "pivot* p" not in body
+    assert re.search(r"::pfudt::pf_safe_pivot p = \(\(internal\) \? \(gLow\) : \(gHigh\)\);", body)
+    assert "::pfudt::pf_safe_pivot& p" not in body
+    assert "::pfudt::pf_safe_pivot* p" not in body
     assert "_pf_udt_pivot.get(p).currentLevel = " in body
     assert "_pf_udt_pivot.get(p).crossed = " in body
 
@@ -73,9 +73,9 @@ plot(close)
 """
     cpp = transpile(src)
     body = _func_body(cpp, "disp")
-    assert re.search(r"pivot p = \(\(internal\) \? \(gHigh\) : \(gLow\)\);", body)
-    assert "pivot& p" not in body
-    assert "pivot* p" not in body
+    assert re.search(r"::pfudt::pf_safe_pivot p = \(\(internal\) \? \(gHigh\) : \(gLow\)\);", body)
+    assert "::pfudt::pf_safe_pivot& p" not in body
+    assert "::pfudt::pf_safe_pivot* p" not in body
     assert "_pf_udt_pivot.get(p).crossed = true;" in body
     assert re.search(r"p = \(\(internal\) \? \(gLow\) : \(gHigh\)\);", body)
 
@@ -92,9 +92,9 @@ plot(v)
 """
     cpp = transpile(src)
     body = _func_body(cpp, "mk")
-    assert "pivot& p" not in body
-    assert "pivot* p" not in body
-    assert "pivot p = _pf_udt_pivot.create(_PFUdtRecord_pivot{" in body
+    assert "::pfudt::pf_safe_pivot& p" not in body
+    assert "::pfudt::pf_safe_pivot* p" not in body
+    assert "::pfudt::pf_safe_pivot p = _pf_udt_pivot.create(_PFUdtRecord_pivot{" in body
     assert "_pf_udt_pivot.get(p).currentLevel = 2.0;" in body
 
 
@@ -109,9 +109,9 @@ plot(x)
 """
     cpp = transpile(src)
     body = _func_body(cpp, "rd")
-    assert "pivot& p" not in body
-    assert "pivot* p" not in body
-    assert "pivot p = " in body
+    assert "::pfudt::pf_safe_pivot& p" not in body
+    assert "::pfudt::pf_safe_pivot* p" not in body
+    assert "::pfudt::pf_safe_pivot p = " in body
     assert "_pf_udt_pivot.read(p).currentLevel" in body
 
 
@@ -131,12 +131,12 @@ plot(close)
 """
     cpp = transpile(src)
     body = _func_body(cpp, "upd")
-    assert "pivot p =" in body
+    assert "::pfudt::pf_safe_pivot p =" in body
     # Array checks now select the coded helper through the optional shim.
     assert "_PF_ARRAY_STOP" in body
     assert "}((i)); }((pivots));" in body
-    assert "pivot& p" not in body
-    assert "pivot* p" not in body
+    assert "::pfudt::pf_safe_pivot& p" not in body
+    assert "::pfudt::pf_safe_pivot* p" not in body
     assert "_pf_udt_pivot.get(p).currentLevel = " in body
     assert "_pf_udt_pivot.get(p).crossed = true;" in body
 
@@ -157,10 +157,10 @@ plot(close)
 """
     cpp = transpile(src)
     body = _func_body(cpp, "upd")
-    assert "pivot p =" in body
+    assert "::pfudt::pf_safe_pivot p =" in body
     assert "}((i)); }((items));" in body
-    assert "pivot& p" not in body
-    assert "pivot* p" not in body
+    assert "::pfudt::pf_safe_pivot& p" not in body
+    assert "::pfudt::pf_safe_pivot* p" not in body
     assert "_pf_udt_pivot.get(p).currentLevel = " in body
     assert "_pf_udt_pivot.get(p).crossed = true;" in body
 
@@ -189,11 +189,11 @@ plot(close)
 """
     cpp = transpile(src)
     # Fresh per-iteration handle aliases the array element's backing record.
-    assert "pivot p =" in cpp
+    assert "::pfudt::pf_safe_pivot p =" in cpp
     assert "pine_runtime_error" in cpp
     assert "}((wi)); }((pivots));" in cpp
-    assert "pivot& p" not in cpp
-    assert "pivot* p" not in cpp
+    assert "::pfudt::pf_safe_pivot& p" not in cpp
+    assert "::pfudt::pf_safe_pivot* p" not in cpp
     assert "_pf_udt_pivot.get(p).currentLevel = " in cpp
     assert "_pf_udt_pivot.get(p).crossed = true;" in cpp
 
@@ -210,11 +210,11 @@ for fi = 0 to array.size(pivots) - 1
 plot(close)
 """
     cpp = transpile(src)
-    assert "pivot p =" in cpp
+    assert "::pfudt::pf_safe_pivot p =" in cpp
     assert "pine_runtime_error" in cpp
     assert "}((fi)); }((pivots));" in cpp
-    assert "pivot& p" not in cpp
-    assert "pivot* p" not in cpp
+    assert "::pfudt::pf_safe_pivot& p" not in cpp
+    assert "::pfudt::pf_safe_pivot* p" not in cpp
     assert "_pf_udt_pivot.get(p).currentLevel = " in cpp
     assert "_pf_udt_pivot.get(p).crossed = true;" in cpp
 
@@ -229,10 +229,10 @@ for ri = 0 to array.size(pivots) - 1
 plot(acc)
 """
     cpp = transpile(src)
-    assert "pivot& p" not in cpp
-    assert "pivot* p" not in cpp
+    assert "::pfudt::pf_safe_pivot& p" not in cpp
+    assert "::pfudt::pf_safe_pivot* p" not in cpp
     # Plain value copy of the element remains.
-    assert "pivot p =" in cpp
+    assert "::pfudt::pf_safe_pivot p =" in cpp
     assert "pine_runtime_error" in cpp
     assert "}((ri)); }((pivots));" in cpp
 

@@ -723,7 +723,7 @@ class StmtVisitor:
                         target_cpp_type = self._type_spec_to_cpp(type_spec)
                     if (info.get("statement_ordered_aggregate")
                             and type_spec.kind == "udt"):
-                        target_cpp_type = type_spec.name
+                        target_cpp_type = self._type_spec_to_cpp(type_spec)
                     if (
                         target_cpp_type is not None
                         and type_spec is not None
@@ -1071,7 +1071,7 @@ class StmtVisitor:
                     target_cpp_type
                     if (target_cpp_type in DRAWING_TYPE_TO_CPP.values()
                         or target_cpp_type == "std::string")
-                    else self._series_handle_target(node.name)
+                    else self._series_handle_cpp_type(node.name)
                 ),
             )
             cpp_val = self._coerce_int_slot(
@@ -1090,7 +1090,7 @@ class StmtVisitor:
                     and (self._is_nullable_collection_cpp_type(cpp_type)
                          or cpp_type.startswith("std::vector")
                          or cpp_type in DRAWING_TYPE_TO_CPP.values()
-                         or cpp_type in self._udt_defs))
+                         or cpp_type in self._udt_names_by_cpp_type))
                 else self._nullable_collection_target_cpp_type(
                     name=node.name,
                     type_hint=node.type_hint,
@@ -1465,7 +1465,7 @@ class StmtVisitor:
                 target_name,
                 target_cpp_type=(
                     self._drawing_target_cpp_type(target_name, None)
-                    or self._series_handle_target(target_name)
+                    or self._series_handle_cpp_type(target_name)
                 ),
             )
             elem_int = self._int_slot_cpp_type(

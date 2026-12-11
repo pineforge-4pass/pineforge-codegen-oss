@@ -384,7 +384,7 @@ def test_pinemap_emission_uses_handle_identity_and_recursive_checkpoints() -> No
     assert "std::unordered_map<std::string, int>" not in handles
 
     checkpoint = transpile(_COOF_SOURCE)
-    assert "Holder holder;" in checkpoint
+    assert "::pfudt::pf_safe_Holder holder;" in checkpoint
     assert "PineMap<std::string, int> data" in checkpoint
     assert "_PFCheckpointTraits<PineMap<_PFKey, _PFValue>>" in checkpoint
     assert "std::optional<typename map_type::Snapshot>" in checkpoint
@@ -393,7 +393,7 @@ def test_pinemap_emission_uses_handle_identity_and_recursive_checkpoints() -> No
     assert "struct _PFCheckpointTraits<_PFUdtRecord_Nested>" in checkpoint
     assert (
         "struct _PFCheckpointTraits<"
-        "_PFUdtArena<Holder, _PFUdtRecord_Holder>>" in checkpoint
+        "_PFUdtArena<::pfudt::pf_safe_Holder, _PFUdtRecord_Holder>>" in checkpoint
     )
     assert "_PFCheckpointTraits<std::vector<_PFElement, _PFAllocator>>" in checkpoint
 
@@ -792,8 +792,8 @@ int main() {
     strategy.alias.put("wrong", 9);
     strategy._pf_udt_Holder.get(strategy.holder).data =
         PineMap<std::string, int>::new_();
-    Nested nested_record = strategy.nested;
-    Holder nested_inner = strategy._pf_udt_Nested.get(nested_record).inner;
+    ::pfudt::pf_safe_Nested nested_record = strategy.nested;
+    ::pfudt::pf_safe_Holder nested_inner = strategy._pf_udt_Nested.get(nested_record).inner;
     strategy._pf_udt_Holder.get(nested_inner).data =
         PineMap<std::string, int>::new_();
     strategy._pf_udt_Holder.get(strategy.holders[0]).data =
@@ -816,7 +816,7 @@ int main() {
     if (strategy.root.get("seed") != 1) return 6;
     if (strategy.alias.get("seed") != 1) return 7;
     if (strategy._pf_udt_Holder.get(strategy.holder).data.get("seed") != 1) return 8;
-    Holder restored_inner = strategy._pf_udt_Nested.get(strategy.nested).inner;
+    ::pfudt::pf_safe_Holder restored_inner = strategy._pf_udt_Nested.get(strategy.nested).inner;
     if (strategy._pf_udt_Holder.get(restored_inner).data.get("seed") != 1) return 9;
     if (strategy.holders.size() != 1) return 10;
     if (strategy._pf_udt_Holder.get(strategy.holders[0]).data.get("seed") != 1) return 11;
@@ -889,7 +889,7 @@ int main() {
 def test_map_return_specs_reach_lhs_and_arbitrary_receivers_compile() -> None:
     cpp = transpile(_MAP_RETURN_PROPAGATION_SOURCE)
     map_type = "PineMap<std::string, int>"
-    assert f"{map_type} _udt_H_get(H h)" in cpp
+    assert f"{map_type} _udt_H_get(::pfudt::pf_safe_H h)" in cpp
     assert f"{map_type} choose(bool cond" in cpp
     assert f"{map_type} choose_if(bool cond" in cpp
     for name in (
