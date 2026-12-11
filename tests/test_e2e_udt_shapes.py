@@ -10,10 +10,9 @@ updates a field through the object it got and reads the fields again; each
 close's comment spells what the script read on that bar, for a later
 TradingView capture.
 
-The C++ checks follow handles from the matrix and the outer record to
-their field reads and writes. The replay checks that both scripts run.
-The map values script has no execution test here: PineForge does not lower
-that shape yet. ``docs/codegen-coverage-gaps.md`` describes the refusal.
+The map and matrix fixtures check typed handles; the nested field fixture
+checks reads through both arenas. A separate pair of scripts compares map
+bindings and record fields across fill recalculations on synthetic bars.
 """
 
 from __future__ import annotations
@@ -23,17 +22,103 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import compile_cpp
+from tests._compile import compile_cpp, skip_if_no_engine_lib
 from tests._e2e import (
-    Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
+    Build, build_strategy_library, chart_feed_head, closed_trades, engine_root,
+    execute_all, ok, skip_unless_e2e_env,
 )
 from tests._security_tapes import source
 
 FIXTURES = Path(__file__).parent / "fixtures" / "udt_shapes_tv"
 MATRIX_ELEMENTS = "ushape_matrix_elements"
 NESTED_FIELD = "ushape_nested_field"
-# The two scripts PineForge lowers; the map values script is a known gap.
 RUNS = (MATRIX_ELEMENTS, NESTED_FIELD)
+
+
+def test_record_map_fixture_transpiles():
+    cpp = transpile(source("ushape_map_values", FIXTURES))
+    assert "PineMap<std::string, Slot> byName;" in cpp
+    assert "PineMap<std::string, Slot> byId;" in cpp
+    compile_cpp(cpp, label="record map fixture")
+
+
+_FILLS = '''//@version=6
+strategy("Record rollback", calc_on_order_fills = true)
+varip int executions = 0
+executions += 1
+'''
+
+_RECORD_STATE = '''
+type Cell
+    int marks
+var map<string, Cell> slots = map.new<string, Cell>()
+if barstate.isfirst
+    slots.put("left", Cell.new(0))
+    slots.put("right", Cell.new(7))
+    slots.put("active", slots.get("left"))
+    slots.put("other", slots.get("right"))
+held = slots.get("active")
+held.marks += bar_index + 1
+observed = slots.get("left").marks - slots.get("right").marks
+slots.put("active", slots.get("other"))
+slots.put("other", held)
+'''
+
+_PRIMITIVE_STATE = '''
+var slots = map.new<string, int>()
+var marks = map.new<int, int>()
+if barstate.isfirst
+    slots.put("left", 0)
+    slots.put("right", 1)
+    slots.put("active", slots.get("left"))
+    slots.put("other", slots.get("right"))
+    marks.put(0, 0)
+    marks.put(1, 7)
+held = slots.get("active")
+marks.put(held, marks.get(held) + bar_index + 1)
+observed = marks.get(slots.get("left")) - marks.get(slots.get("right"))
+slots.put("active", slots.get("other"))
+slots.put("other", held)
+'''
+
+_ORDERS = '''
+if bar_index % 4 == 1 and strategy.position_size == 0
+    strategy.entry("hold", strategy.long, qty = 1)
+if strategy.position_size > 0
+    note = str.tostring(observed) + ":" + str.tostring(executions - bar_index - 1)
+    strategy.close("hold", comment = note)
+'''
+
+
+def test_fill_recalculation_restores_map_bindings_and_record_fields(tmp_path):
+    programs = {"objects": _RECORD_STATE, "primitive": _PRIMITIVE_STATE}
+    cpp = {name: transpile(_FILLS + body + _ORDERS) for name, body in programs.items()}
+    skip_if_no_engine_lib()
+    feed = tmp_path / "bars.csv"
+    rows = ["timestamp,open,high,low,close,volume"]
+    for i in range(24):
+        price = 23 + i % 3
+        rows.append(f"{1800000000000 + i * 60000},{price},{price + 2},{price - 2},{price + 1},10")
+    feed.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    trades = {}
+    for name, unit in cpp.items():
+        work = tmp_path / name
+        work.mkdir()
+        build_strategy_library(unit, work)
+        trades[name] = closed_trades(engine_root(), work, feed, input_tf="1", script_tf="1")
+
+    actual, control = trades["objects"], trades["primitive"]
+    assert len(actual) == len(control) and len(control) > 1, (
+        f"NOT COMPARED: closed trades: objects={len(actual)}, primitive={len(control)}")
+    for name, run in trades.items():
+        comments = [trade["exit_comment"].split(":") for trade in run]
+        assert all(len(pair) == 2 for pair in comments), (
+            f"NOT COMPARED: expected state:extra-executions in {name}, got {comments}")
+        assert any(int(pair[1]) > 0 for pair in comments), (
+            f"NOT COMPARED: expected a fill recalculation in {name}, got {comments}")
+        assert len({pair[0] for pair in comments}) > 1, (
+            f"NOT COMPARED: expected changing field values in {name}, got {comments}")
+    assert actual == control
 
 
 def test_udt_matrix_elements_lower_to_arena_handles():

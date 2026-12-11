@@ -40,7 +40,7 @@ from __future__ import annotations
 from typing import Any
 
 from .. import signatures as sigs
-from ..array_binding import ARRAY_TYPED_RESULTS, array_result_spec
+from ..array_binding import ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_result_spec
 from ..ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, ColorLiteral, ExprStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, StringLiteral, Subscript, Ternary,
@@ -53,6 +53,7 @@ from ..input_defaults import plain_input_default, plain_input_type
 from ..matrix_overloads import matrix_sum_has_rhs
 from ..reference_casts import na_reference_cast_kind
 from ..symbols import (
+    SCALAR_TYPE_NAMES,
     PineType,
     TypeSpec,
     method_receiver_type_name,
@@ -68,15 +69,7 @@ _DRAWING_TYPE_NAMES = frozenset({
     "line", "box", "label", "linefill", "chart.point", "polyline",
 })
 _DRAWING_NS = frozenset({"line", "box", "label", "linefill"})
-_DIRECT_ARRAY_VALUE_PRODUCERS = frozenset({
-    "from",
-    "new",
-    "new_float",
-    "new_int",
-    "new_bool",
-    "new_string",
-    "copy",
-})
+_DIRECT_ARRAY_VALUE_PRODUCERS = frozenset(ARRAY_SCALAR_CTORS) | {"from", "new", "copy"}
 
 # Keep this analyzer-owned mirror in sync with
 # codegen.tables.MATRIX_RETURNING_METHODS.  The analyzer cannot import from
@@ -152,8 +145,7 @@ class TypeHelper:
         if not hint:
             return None
         hint = hint.strip().replace(" ", "")
-        primitive = {"int", "float", "bool", "string", "color"}
-        if hint in primitive:
+        if hint in SCALAR_TYPE_NAMES:
             return TypeSpec.primitive(hint)
         if hint.startswith("array<") and hint.endswith(">"):
             inner = hint[len("array<"):-1]
@@ -674,15 +666,9 @@ class TypeHelper:
                     and isinstance(cal.object.object, Identifier)
                     and cal.object.object.name == "chart" and cal.object.member == "point"):
                 return TypeSpec.udt("chart.point")
-            if ns == "array" and func in ("new", "new_float", "new_int", "new_bool", "new_string", "from"):
-                if func == "new_float":
-                    return TypeSpec.array(TypeSpec.primitive("float"))
-                if func == "new_int":
-                    return TypeSpec.array(TypeSpec.primitive("int"))
-                if func == "new_bool":
-                    return TypeSpec.array(TypeSpec.primitive("bool"))
-                if func == "new_string":
-                    return TypeSpec.array(TypeSpec.primitive("string"))
+            if ns == "array" and func in ARRAY_SCALAR_CTORS:
+                return ARRAY_SCALAR_CTORS[func]
+            if ns == "array" and func in ("new", "from"):
                 if targs:
                     elem = self._type_spec_from_hint(targs[0]) or self._named_element_spec(targs[0])
                     return TypeSpec.array(elem)
@@ -1331,14 +1317,8 @@ class TypeHelper:
             return None
 
         producer = callee.member
-        typed = {
-            "new_float": "float",
-            "new_int": "int",
-            "new_bool": "bool",
-            "new_string": "string",
-        }.get(producer)
-        if typed is not None:
-            return TypeSpec.array(TypeSpec.primitive(typed))
+        if producer in ARRAY_SCALAR_CTORS:
+            return ARRAY_SCALAR_CTORS[producer]
         if producer == "new":
             targs = self._template_args_from_call(value)
             if targs:

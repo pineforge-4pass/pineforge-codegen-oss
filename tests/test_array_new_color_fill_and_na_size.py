@@ -13,6 +13,7 @@ its coded stop; a present fill of any family keeps its emitted text.
 import pytest
 
 from pineforge_codegen import transpile
+from tests._compile import compile_cpp
 
 HEADER = '//@version=6\nstrategy("array.new color and size", initial_capital = 100000)\n'
 
@@ -21,6 +22,19 @@ def _emitted_line(cpp: str, needle: str) -> str:
     lines = [line for line in cpp.splitlines() if needle in line]
     assert len(lines) == 1, (needle, lines)
     return lines[0]
+
+
+def test_named_color_constructor_matches_the_generic_color_array():
+    body = """blank = array.new_color(bar_index)
+paint = array.new_color(initial_value = color.blue, size = bar_index)
+paint.push(color.red)
+observed = paint.last()
+"""
+    cpp = transpile(HEADER + body)
+    assert cpp == transpile(HEADER + body.replace("array.new_color", "array.new<color>"))
+    assert "std::vector<int64_t> paint;" in cpp
+    assert "na<int64_t>()" in _emitted_line(cpp, "blank = [&](auto _pf_array_new_size")
+    compile_cpp(cpp, label="named color array")
 
 
 @pytest.mark.parametrize(

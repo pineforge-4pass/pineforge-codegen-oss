@@ -153,7 +153,7 @@ from ..ast_nodes import (
     VarDecl,
 )
 from ..collection_history import history_annotation, literal_offset
-from ..array_binding import bind_array_constructor_arguments
+from ..array_binding import array_namespace_arguments, bind_array_constructor_arguments
 from ..diagnostic_codes import render_diagnostic
 from ..pine_spelling import expr_start
 from ..external_requests import RECORDED_KEY_ANNOTATION, request_stop_marker
@@ -187,7 +187,6 @@ from .run_stops import request_stop
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_NAME, timeframe_from_seconds
 from .tv_string_trim import TV_STRING_TRIM_NAME
 from .tables import (
-    ARRAY_DRAWING_NEW_CTORS,
     ARRAY_NEW_CTORS,
     ARRAY_METHODS,
     ARRAY_OPTIONAL_PARAMS,
@@ -234,7 +233,7 @@ PINEFORGE_MEMBER_NAMES = frozenset(
 # visual-only typed constructors): the support checker refuses them outside
 # a switch arm, and the emitter keeps them apart from names that are not
 # array functions at all, which it refuses.
-_UNLOWERED_ARRAY_FUNCTIONS = frozenset({"new_color", "new_table"})
+_UNLOWERED_ARRAY_FUNCTIONS = frozenset({"new_table"})
 
 
 def _spec_for_cpp_param(cpp: str | None):
@@ -998,11 +997,10 @@ class CallVisitor:
 
     def _array_function_arg_nodes(self, method: str, node: FuncCall) -> list:
         """Merge ``array.method(id=..., ...)`` arguments in signature order."""
+        bound = array_namespace_arguments(node, method)
+        if bound is not None:
+            return bound
         if method == "copy":
-            if len(node.args) == 1 and not node.kwargs:
-                return list(node.args)
-            if not node.args and set(node.kwargs) == {"id"}:
-                return [node.kwargs["id"]]
             self._codegen_error(
                 node,
                 "array.copy: expected exactly one receiver 'id'",
@@ -1208,7 +1206,7 @@ class CallVisitor:
         )
 
     def _map_param_method_expr(
-        self, map_expr: str, method: str, arg_nodes: list, spec: TypeSpec,
+        self, map_expr: str, method: str, arg_nodes: list, spec: TypeSpec | None,
         node=None,
     ) -> str:
         """Lower one map operation with receiver-first, ordered single use.
@@ -1219,7 +1217,15 @@ class CallVisitor:
         argument in source/signature order, while retaining lvalue aliases and
         extending temporary receiver lifetime through the operation.
         """
-        args = [self._visit_expr(arg) for arg in arg_nodes]
+        value = spec.value if spec is not None else None
+        handle_type = (self._type_spec_to_cpp(value)
+                       if value is not None and value.kind == "udt" else None)
+        args = [
+            self._visit_rhs_value(arg, target_cpp_type=handle_type)
+            if param == "value" and handle_type is not None
+            else self._visit_expr(arg)
+            for param, arg in zip(MAP_METHOD_KWARGS[method], arg_nodes, strict=True)
+        ]
         key_type = encoded_key_type(spec)
         if key_type and method in KEY_ARGUMENT:
             args[0] = self._coerce_int_slot(args[0], arg_nodes[0], key_type)
@@ -2435,7 +2441,7 @@ class CallVisitor:
 
         # Array operations — emit proper C++ vector operations
         if namespace == "array":
-            if func_name in ("new", "new_float", "new_int", "new_bool", "new_string") or func_name in ARRAY_DRAWING_NEW_CTORS:
+            if func_name == "new" or func_name in ARRAY_NEW_CTORS:
                 spec = self._type_spec_from_expr(node) or TypeSpec.array(TypeSpec.primitive("float"))
                 # The constructor of a wide int array (``_wide_int_array_names``)
                 # must spell the declared ``std::vector<int64_t>``: the

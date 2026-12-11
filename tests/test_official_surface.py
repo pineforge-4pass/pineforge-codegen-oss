@@ -161,15 +161,8 @@ OFFICIAL_STRATEGY_RISK = frozenset({
 # HARD_REJECT_* / NOT_YET_* / SKIP_* table or this file fails.
 # ---------------------------------------------------------------------------
 
-# array.new_<visual> constructors (label, line, box, table, linefill, color)
-# are visual-only; PineForge has no drawing runtime so they cannot be
-# stored in a usable array.
 KNOWN_ARRAY_VISUAL_OMISSIONS = frozenset({
-    # Drawing handle arrays (array.new_line/box/label/linefill) are now REAL
-    # supported (std::vector<Line/Box/Label/Linefill>) — only the purely visual
-    # color/table array ctors remain unsupported no-ops.
-    "new_color",
-    "new_table",
+    "new_table",  # The array needs engine table handles.
 })
 
 # matrix.median has no PineMatrix backing in the runtime today

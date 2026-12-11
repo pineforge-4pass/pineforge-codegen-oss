@@ -37,7 +37,7 @@ type Payload
     int value
 var map<string, Payload> values = na
 ''',
-            "map values must be primitive",
+            None,
         ),
         (
             '''//@version=6
@@ -48,7 +48,7 @@ type Holder
     map<string, Payload> values
 var Holder holder = Holder.new(na)
 ''',
-            "map values must be primitive",
+            None,
         ),
         (
             '''//@version=6
@@ -58,7 +58,7 @@ type Payload
 unused(map<string, Payload> values) => 0
 observed = 0
 ''',
-            "map values must be primitive",
+            None,
         ),
         (
             '''//@version=6

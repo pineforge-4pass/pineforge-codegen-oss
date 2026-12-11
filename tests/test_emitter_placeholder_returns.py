@@ -2,15 +2,16 @@
 
 An emitter catch-all used to return a placeholder (``"0"``, ``"false"`` or
 ``"na<double>()"``) for a construct it had no lowering for, so a script
-reached C++ with a made-up value. ``codegen/visit_expr.py`` and
-``codegen/visit_call.py`` may return one of these strings only as the value
+reached C++ with a made-up value. The expression and call visitors and
+the color literal helper may return one of these strings only as the value
 of a known Pine constant (``KNOWN_CONSTANTS``) or at an open gap whose
 lowering is still missing (``OPEN_GAPS``). Each entry is named by the Pine
 member it stands for, not by a line number: a return is matched by its file,
 its function and the condition of the innermost ``if`` around it (``not
-(...)`` in an ``else`` branch). A literal default in a returned mapping
-lookup is counted at the same condition. A new placeholder fails this test,
-and so does an entry whose return no longer exists.
+(...)`` in an ``else`` branch). Both arms of a conditional expression
+count, as does a literal default in a returned mapping lookup. A C++
+comment on a returned value does not change what it computes. A new
+placeholder fails this test, and so does an entry whose return no longer exists.
 """
 
 from __future__ import annotations
@@ -19,13 +20,17 @@ import ast
 from collections import Counter
 from pathlib import Path
 
+from pineforge_codegen.codegen.helpers import cpp_code_only
+
 CODEGEN = Path(__file__).resolve().parents[1] / "pineforge_codegen" / "codegen"
-FILES = ("visit_expr.py", "visit_call.py")
+FILES = ("visit_expr.py", "visit_call.py", "color_constants.py")
 PLACEHOLDERS = frozenset({"false", "0", "na<double>()"})
 
 # Pine values the returned constant is: na, a direction, a chart property
 # that a batch run on standard bars defines, a default argument.
 KNOWN_CONSTANTS = {
+    "false literal": ("visit_expr.py", "_visit_expr", "not (node.value)"),
+    "constant false read": ("visit_expr.py", "_visit_ident", "not (val)"),
     "na": ("visit_expr.py", "_visit_expr", "isinstance(node, NaLiteral)"),
     "na, read as a name": ("visit_expr.py", "_visit_ident", "name == 'na'"),
     "strategy.short": (
@@ -61,6 +66,20 @@ KNOWN_CONSTANTS = {
 # Unresolved lowerings, including namespace misses whose status in Pine is
 # not established by the emitter's handwritten member lists.
 OPEN_GAPS = {
+    "read of an omitted table field in a record": (
+        "visit_expr.py", "_visit_member_access",
+        "ns is None and self._is_omitted_udt_field(node)"),
+    "malformed color literal": (
+        "color_constants.py", "color_literal_to_int64", "not (digits is not None)"),
+    "unlisted barmerge member shares the off value": (
+        "visit_expr.py", "_visit_member_access",
+        "not (node.member in ('gaps_on', 'lookahead_on'))"),
+    "trade accessor with no trade number": (
+        "visit_call.py", "_trade_index_cpp", "not (node.args)"),
+    "ta call with no lowering": (
+        "visit_call.py", "_visit_func_call", "namespace == 'ta'"),
+    "syminfo call with no lowering": (
+        "visit_call.py", "_visit_func_call", "namespace == 'syminfo'"),
     "unlisted barstate member": (
         "visit_expr.py", "_visit_member_access", "ns == 'barstate'"),
     "unlisted backadjustment or settlement_as_close member": (
@@ -91,9 +110,9 @@ OPEN_GAPS = {
     "unlisted nested strategy member, including open and closed trades": (
         "visit_expr.py", "_visit_member_access",
         "outer_ns == 'strategy'"),
-    "array.<function>(...) whose arguments bind no array": (
+    "array call with no positional receiver and no matching keyword binding": (
         "visit_call.py", "_visit_func_call", "not all_nodes"),
-    "array.new_color, array.new_table": (
+    "array.new_table": (
         "visit_call.py", "_visit_func_call",
         "func_name in _UNLOWERED_ARRAY_FUNCTIONS"),
     "table.*, polyline.*, chart.*, display.*, size.*, position.* calls "
@@ -115,8 +134,32 @@ OPEN_GAPS = {
 }
 
 
+def _return_conditions(value, condition):
+    """Yield the condition for each literal result or mapping default."""
+    if isinstance(value, ast.IfExp):
+        test = ast.unparse(value.test)
+        yield from _return_conditions(value.body, test)
+        yield from _return_conditions(value.orelse, f"not ({test})")
+    elif (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+          and value.func.attr == "get" and len(value.args) == 2
+          and isinstance(value.args[1], ast.Constant)):
+        yield condition
+    else:
+        if isinstance(value, ast.JoinedStr):
+            # Keep substitutions as identifiers when reading the C++ text.
+            # They may be inside a comment or part of the expression itself.
+            result = "".join(part.value if isinstance(part, ast.Constant) else "expr"
+                             for part in value.values)
+        elif isinstance(value, ast.Constant) and isinstance(value.value, str):
+            result = value.value
+        else:
+            return
+        if cpp_code_only(result).strip() in PLACEHOLDERS:
+            yield condition
+
+
 def _placeholder_returns() -> Counter:
-    """The placeholder returns of both files, by (file, function, condition)."""
+    """The placeholder returns by (file, function, condition)."""
     found: Counter = Counter()
     for name in FILES:
         tree = ast.parse((CODEGEN / name).read_text(encoding="utf-8"))
@@ -124,15 +167,8 @@ def _placeholder_returns() -> Counter:
         while stack:
             node, function, condition = stack.pop()
             if isinstance(node, ast.Return):
-                value = node.value
-                if (isinstance(value, ast.Call)
-                        and isinstance(value.func, ast.Attribute)
-                        and value.func.attr == "get" and len(value.args) == 2):
-                    default = value.args[1]
-                    if isinstance(default, ast.Constant):
-                        found[(name, function, condition)] += 1
-                elif isinstance(value, ast.Constant) and value.value in PLACEHOLDERS:
-                    found[(name, function, condition)] += 1
+                found.update((name, function, arm)
+                             for arm in _return_conditions(node.value, condition))
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 stack.extend((child, node.name, "") for child in node.body)
             elif isinstance(node, ast.If):
@@ -158,6 +194,5 @@ def test_placeholder_returns_are_known_constants_or_open_gaps() -> None:
     assert not unlisted, (
         "placeholder returns that are neither a known constant nor an open "
         "gap: " + "; ".join(unlisted))
-    stale = sorted(name for name, key in {**KNOWN_CONSTANTS, **OPEN_GAPS}.items()
-                   if not found[key])
+    stale = sorted(_label(key) for key in listed - found)
     assert not stale, "listed placeholder returns not found: " + "; ".join(stale)

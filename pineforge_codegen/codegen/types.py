@@ -57,6 +57,7 @@ from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type
 from ..matrix_overloads import matrix_sum_has_rhs
 from ..reference_casts import na_reference_cast_kind
 from ..symbols import (
+    SCALAR_TYPE_NAMES,
     PineType,
     TypeSpec,
     method_receiver_type_name,
@@ -70,7 +71,7 @@ from .helpers import (
     requested_string_global,
 )
 from .. import signatures as sigs
-from ..array_binding import ARRAY_TYPED_RESULTS, array_result_spec
+from ..array_binding import ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_result_spec
 from .tables import (
     ALERT_FREQ_VALUES,
     ARRAY_ARGS_READ_REPEATEDLY,
@@ -144,8 +145,7 @@ class TypeInferer:
         if not name:
             return None
         name = name.strip().replace(" ", "")
-        primitives = {"float", "int", "bool", "string", "color"}
-        if name in primitives:
+        if name in SCALAR_TYPE_NAMES:
             return TypeSpec.primitive(name)
         if name.startswith("array<") and name.endswith(">"):
             inner = name[len("array<"):-1]
@@ -201,6 +201,9 @@ class TypeInferer:
             return f"std::vector<{self._type_spec_to_cpp(spec.element)}>"
         if spec.kind == "map":
             key = "std::string" if encoded_key_type(spec) else self._type_spec_to_cpp(spec.key)
+            if (spec.value is not None and spec.value.kind == "udt"
+                    and spec.value.name in self._udt_defs):
+                self._map_record_values.add(spec.value.name)
             return f"PineMap<{key}, {self._type_spec_to_cpp(spec.value)}>"
         if spec.kind == "matrix":
             elem = self._type_spec_to_cpp(spec.element)
@@ -3210,21 +3213,11 @@ class TypeInferer:
                     else TypeSpec.primitive("float")
                 )
                 return TypeSpec.matrix(elem or TypeSpec.primitive("float"))
-            if namespace == "array" and func_name in (
-                "new", "new_float", "new_int", "new_bool", "new_string", "from",
-            ) or (namespace == "array" and func_name in ARRAY_DRAWING_NEW_CTORS):
-                if func_name == "new_int":
-                    return TypeSpec.array(TypeSpec.primitive("int"))
-                if func_name == "new_bool":
-                    return TypeSpec.array(TypeSpec.primitive("bool"))
-                if func_name == "new_string":
-                    return TypeSpec.array(TypeSpec.primitive("string"))
-                if func_name == "new_float":
-                    return TypeSpec.array(TypeSpec.primitive("float"))
-                if func_name in ARRAY_DRAWING_NEW_CTORS:
-                    # array.new_line()/new_box()/new_label()/new_linefill() ->
-                    # std::vector<Line/Box/Label/Linefill> (typed alias of new<T>).
-                    return TypeSpec.array(TypeSpec.udt(ARRAY_DRAWING_NEW_CTORS[func_name]))
+            if namespace == "array" and func_name in ARRAY_SCALAR_CTORS:
+                return ARRAY_SCALAR_CTORS[func_name]
+            if namespace == "array" and func_name in ARRAY_DRAWING_NEW_CTORS:
+                return TypeSpec.array(TypeSpec.udt(ARRAY_DRAWING_NEW_CTORS[func_name]))
+            if namespace == "array" and func_name in ("new", "from"):
                 if targs:
                     return TypeSpec.array(self._type_spec_from_hint_name(targs[0]) or TypeSpec.udt(targs[0]))
                 if func_name == "from" and node.args:

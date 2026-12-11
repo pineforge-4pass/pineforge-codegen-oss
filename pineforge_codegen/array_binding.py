@@ -5,19 +5,63 @@ from __future__ import annotations
 from typing import NoReturn
 
 from . import signatures as sigs
-from .ast_nodes import ASTNode, FuncCall
+from .ast_nodes import ASTNode, FuncCall, FuncDef, MemberAccess, MethodDef, Program
 from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
+from .limits import syntax_children
 from .pine_spelling import expr_start
-from .symbols import TypeSpec
+from .symbols import SCALAR_TYPE_NAMES, TypeSpec
 
 
+ARRAY_SCALAR_CTORS = {
+    f"new_{name}": TypeSpec.array(TypeSpec.primitive(name)) for name in SCALAR_TYPE_NAMES
+}
 _ARRAY_NEW_RESULT_ELEMENTS = {"abs": "float", "standardize": "float", "sort_indices": "int"}
 _ARRAY_SAME_TYPE_RESULTS = frozenset({"copy", "slice", "concat"})
 _ARRAY_ELEMENT_RESULTS = frozenset({"get", "first", "last", "pop", "shift", "remove"})
 ARRAY_TYPED_RESULTS = (
     _ARRAY_NEW_RESULT_ELEMENTS.keys() | _ARRAY_SAME_TYPE_RESULTS | _ARRAY_ELEMENT_RESULTS
 )
+
+
+def array_namespace_arguments(call: FuncCall, method: str) -> list[ASTNode] | None:
+    """Return a complete positional binding, or leave the existing binder in charge."""
+    names = sigs.ARRAY_METHOD_PARAMETERS.get(method)
+    if names is None:
+        return None
+    count = len(call.args) + len(call.kwargs)
+    supplied = names[len(call.args):count]
+    if count > len(names) or call.kwargs.keys() != set(supplied):
+        return None
+    record = sigs.ARRAY_FUNCTIONS.get(method)
+    optional = (sigs.ARRAY_OPTIONAL_PARAMS.get(method, {}) if record is None else
+                {p.name for p in record.primary.params if p.default is not None})
+    if any(name not in optional for name in names[count:]):
+        return None
+    return [*call.args, *(call.kwargs[name] for name in supplied)]
+
+
+def bind_array_namespace_calls(program: Program) -> None:
+    """Give analysis and request lowering the same nodes as a positional call."""
+    from .analyzer.value_bindings import ValueBindings
+
+    stack = [program]
+    while stack:
+        call = stack.pop()
+        stack.extend(syntax_children(call))
+        if isinstance(call, (FuncDef, MethodDef)):
+            stack.extend(arg for arg in (call.annotations or {}).get("param_defaults", ())
+                         if arg is not None)
+        if not isinstance(call, FuncCall) or not call.kwargs:
+            continue
+        callee = call.callee
+        if (not isinstance(callee, MemberAccess)
+                or ValueBindings.namespace_name(callee.object) != "array"):
+            continue
+        bound = array_namespace_arguments(call, callee.member)
+        if bound is not None:
+            call.args = bound
+            call.kwargs = {}
 
 
 def array_result_spec(method: str, receiver: TypeSpec | None) -> TypeSpec | None:

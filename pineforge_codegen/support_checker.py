@@ -73,7 +73,7 @@ from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
 from .analyzer import TA_CLASS_MAP
 from .codegen import (
     MATH_FUNC_MAP, STR_FUNC_MAP,
-    ARRAY_METHODS, ARRAY_DRAWING_NEW_CTORS, MAP_METHODS, MATRIX_METHODS,
+    ARRAY_METHODS, ARRAY_NEW_CTORS, MAP_METHODS, MATRIX_METHODS,
     SYMINFO_MEMBER_MAP, COLOR_CONST_MAP,
     SKIP_FUNC_NAMES, SKIP_NAMESPACES,
     BAR_BUILTINS, BAR_FIELDS,
@@ -108,11 +108,11 @@ SUPPORTED_MATH: frozenset[str] = frozenset(
 )
 SUPPORTED_STR: frozenset[str] = frozenset(set(STR_FUNC_MAP) | {"format_time"})
 SUPPORTED_INPUT: frozenset[str] = frozenset(sigs.INPUT_FUNCTIONS)
-SUPPORTED_ARRAY: frozenset[str] = frozenset(set(ARRAY_METHODS) | {"new", "new_float", "new_int", "new_bool", "new_string", "from"} | set(ARRAY_DRAWING_NEW_CTORS))
+SUPPORTED_ARRAY: frozenset[str] = frozenset(ARRAY_METHODS) | ARRAY_NEW_CTORS | {"new", "from"}
 SUPPORTED_MAP: frozenset[str] = frozenset(set(MAP_METHODS) | {"new"})
 _SUPPORTED_MAP_KEY_TYPES = frozenset({"string", *KEY_CPP})
 SUPPORTED_MATRIX: frozenset[str] = frozenset(set(MATRIX_METHODS) | {"new"})
-_SUPPORTED_MAP_VALUE_TYPES: frozenset[str] = frozenset(
+_PRIMITIVE_MAP_VALUE_TYPES: frozenset[str] = frozenset(
     {"float", "int", "bool", "string"}
 )
 SUPPORTED_SYMINFO: frozenset[str] = frozenset(SYMINFO_MEMBER_MAP)
@@ -1028,6 +1028,10 @@ class SupportChecker:
             name = f"new<{', '.join(parts)}>"
             self._refuse_map_function(node, name)
 
+    def _supports_map_value(self, name: str) -> bool:
+        """Maps store a primitive value or the handle of a declared record."""
+        return name in _PRIMITIVE_MAP_VALUE_TYPES or name in self._user_types
+
     def _validate_declared_type_hint(
         self,
         node: ASTNode,
@@ -1048,7 +1052,7 @@ class SupportChecker:
                 return
             self._check_map_key(node, parts)
             value_type = parts[1]
-            if value_type not in _SUPPORTED_MAP_VALUE_TYPES:
+            if not self._supports_map_value(value_type):
                 self._err(
                     node,
                     f"{context}: map values must be primitive in PineForge's "
@@ -1923,10 +1927,7 @@ class SupportChecker:
             self._err(node, f"array.{name}(...) is not implemented in PineForge runtime.")
             self._visit_children(node)
             return
-        if ns == "array" and (
-            name in ("new", "new_float", "new_int", "new_bool", "new_string")
-            or name in ARRAY_DRAWING_NEW_CTORS
-        ):
+        if ns == "array" and (name == "new" or name in ARRAY_NEW_CTORS):
             bind_array_constructor_arguments(node, name)
         if ns == "array" and name in ("new", "from"):
             # The element type names a C++ type in the emitted default
@@ -1957,7 +1958,7 @@ class SupportChecker:
             targs = (getattr(node.callee, "annotations", None) or {}).get("template_args") or []
             targs = [str(t).replace(" ", "") for t in targs]
             self._check_map_key(node, targs)
-            if len(targs) > 1 and targs[1] not in _SUPPORTED_MAP_VALUE_TYPES:
+            if len(targs) > 1 and not self._supports_map_value(targs[1]):
                 self._err(node, "map values must be primitive in PineForge's supported map subset.")
         if ns == "matrix" and name == "new":
             targs = (getattr(node.callee, "annotations", None) or {}).get("template_args") or []

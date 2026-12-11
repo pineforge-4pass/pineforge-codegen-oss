@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from pineforge_codegen.errors import CompileError
 from pineforge_codegen import transpile
 from tests import _compile as compile_env
 from tests._legacy_cpp import without_source_rename
@@ -213,7 +212,7 @@ def test_typed_map_parameter_methods_route_by_typespec_and_keywords():
     assert merge.count("}((source))") == 1
 
 
-def test_udt_valued_map_parameter_remains_outside_supported_subset():
+def test_field_read_through_a_record_valued_map_parameter():
     source = '''//@version=6
 strategy("T")
 type Pivot
@@ -221,10 +220,12 @@ type Pivot
 probe(map<string, Pivot> values) =>
     values.get("x").level
 values = map.new<string, Pivot>()
+values.put("x", Pivot.new(close))
 observed = probe(values)
 '''
-    with pytest.raises(CompileError, match="map values must be primitive"):
-        transpile(source)
+    cpp = transpile(source)
+    assert "_pf_udt_Pivot.read(" in cpp
+    compile_env.compile_cpp(cpp, label="field through map parameter")
 
 
 def test_typed_map_parameter_methods_compile():
