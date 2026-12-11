@@ -38,7 +38,7 @@ Buckets:
 from __future__ import annotations
 
 import re
-from typing import Callable
+from typing import Callable, Iterator
 
 from .ast_nodes import (
     HISTORY_MEMBER_ANNOTATION,
@@ -70,7 +70,7 @@ from .external_requests import _nodes as _walk_nodes
 from .security_contexts import ticker_symbol_arg
 from . import signatures as sigs
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
-from .analyzer import TA_CLASS_MAP
+from .analyzer import SKIP_FUNCS, TA_CLASS_MAP
 from .codegen import (
     MATH_FUNC_MAP, STR_FUNC_MAP,
     ARRAY_METHODS, ARRAY_NEW_CTORS, MAP_METHODS, MATRIX_METHODS,
@@ -588,12 +588,12 @@ class SupportChecker:
         self._ast = ast
         self._filename = filename
         self._diagnostics: list[Diagnostic] = []
-        # Names defined locally (UDTs, enums, user functions, methods) so we
-        # don't flag user-defined identifiers as unknown built-ins.
+        # Names defined locally so we don't flag them as unknown built-ins.
         self._user_types: set[str] = set()
         self._user_enums: set[str] = set()
-        self._user_funcs: set[str] = set()
         self._user_methods: set[str] = set()
+        # Bare functions visible at the current top-level statement.
+        self._user_funcs: set[str] = set()
         # Drawing lifecycle gap guard (spec L.3/U.7): only bare identifiers are
         # promoted to Series<T> by analyzer/base.py::_visit_Subscript. A history
         # read on a drawing handle nested in a UDT field (``p.a[1]``) or on a
@@ -719,7 +719,7 @@ class SupportChecker:
         self._count_bindings(self._ast)
         from .codegen.strategy_declaration import declaration_only_constants
         self._strategy_constant_decls = declaration_only_constants(self._ast)
-        for stmt in self._ast.body:
+        for stmt in self._statements_with_visible_functions(self._ast):
             self._visit(stmt)
         return self._diagnostics
 
@@ -918,8 +918,17 @@ class SupportChecker:
             if isinstance(value, (ASTNode, list)):
                 self._count_bindings(value)
 
-    def _collect_user_definitions(self, ast: Program) -> None:
+    def _statements_with_visible_functions(self, ast: Program) -> Iterator[ASTNode]:
+        # Analyzer._visit_Program visits in source order, and _visit_FuncDef
+        # registers each function before visiting its body.
+        self._user_funcs.clear()
         for stmt in ast.body:
+            if isinstance(stmt, FuncDef):
+                self._user_funcs.add(stmt.name)
+            yield stmt
+
+    def _collect_user_definitions(self, ast: Program) -> None:
+        for stmt in self._statements_with_visible_functions(ast):
             if isinstance(stmt, TypeDecl):
                 self._user_types.add(stmt.name)
                 self._udt_field_type_names[stmt.name] = {
@@ -936,7 +945,6 @@ class SupportChecker:
             elif isinstance(stmt, EnumDecl):
                 self._user_enums.add(stmt.name)
             elif isinstance(stmt, FuncDef):
-                self._user_funcs.add(stmt.name)
                 tuple_returns = self._single_expr_tuple_drawing_mask(stmt)
                 if tuple_returns:
                     self._func_tuple_drawing_returns[stmt.name] = tuple_returns
@@ -1099,12 +1107,19 @@ class SupportChecker:
             if hint and str(hint).replace(" ", "") in _VISUAL_CONTAINER_TYPES:
                 self._visual_container_vars.add(pname)
 
+    def _visual_name_binds_user_function(self, callee: ASTNode) -> bool:
+        # Analyzer._visit_FuncCall handles SKIP_FUNCS before looking up a
+        # bare name in the definitions visited so far.
+        return (isinstance(callee, Identifier)
+                and callee.name not in SKIP_FUNCS
+                and callee.name in self._user_funcs)
+
     def _expr_is_visual_sink_call(self, expr: ASTNode | None) -> bool:
         if not isinstance(expr, FuncCall):
             return False
         ns, name = _qualified_name(expr.callee)
         if ns is None and name in SKIP_FUNC_NAMES:
-            return True
+            return not self._visual_name_binds_user_function(expr.callee)
         if ns is not None and ns in SKIP_NAMESPACES:
             return True
         if ns in _DRAWING_NOOP_BY_NS and name in _DRAWING_NOOP_BY_NS[ns]:
@@ -2021,7 +2036,8 @@ class SupportChecker:
         # Their argument subtrees legitimately carry constant-namespace
         # members (plot.style_*, text.align_*, alert.freq_*, ...), so visit
         # children with those reads allowed.
-        if ns is None and name in SKIP_FUNC_NAMES:
+        if (ns is None and name in SKIP_FUNC_NAMES
+                and not self._visual_name_binds_user_function(node.callee)):
             self._note(
                 node,
                 f"{name}(...) has no effect in PineForge backtests (visual only).",
