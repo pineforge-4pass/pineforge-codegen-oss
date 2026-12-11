@@ -20,7 +20,7 @@ from collections import Counter
 from pathlib import Path
 
 CODEGEN = Path(__file__).resolve().parents[1] / "pineforge_codegen" / "codegen"
-FILES = ("visit_expr.py", "visit_call.py")
+FILES = ("visit_expr.py", "visit_call.py", "color_constants.py")
 PLACEHOLDERS = frozenset({"false", "0", "na<double>()"})
 
 # Pine values the returned constant is: na, a direction, a chart property
@@ -115,8 +115,22 @@ OPEN_GAPS = {
 }
 
 
+def _return_conditions(value, condition):
+    """Yield the condition for each literal result or mapping default."""
+    if isinstance(value, ast.IfExp):
+        test = ast.unparse(value.test)
+        yield from _return_conditions(value.body, test)
+        yield from _return_conditions(value.orelse, f"not ({test})")
+    elif (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+          and value.func.attr == "get" and len(value.args) == 2
+          and isinstance(value.args[1], ast.Constant)):
+        yield condition
+    elif isinstance(value, ast.Constant) and value.value in PLACEHOLDERS:
+        yield condition
+
+
 def _placeholder_returns() -> Counter:
-    """The placeholder returns of both files, by (file, function, condition)."""
+    """The placeholder returns by (file, function, condition)."""
     found: Counter = Counter()
     for name in FILES:
         tree = ast.parse((CODEGEN / name).read_text(encoding="utf-8"))
@@ -124,15 +138,8 @@ def _placeholder_returns() -> Counter:
         while stack:
             node, function, condition = stack.pop()
             if isinstance(node, ast.Return):
-                value = node.value
-                if (isinstance(value, ast.Call)
-                        and isinstance(value.func, ast.Attribute)
-                        and value.func.attr == "get" and len(value.args) == 2):
-                    default = value.args[1]
-                    if isinstance(default, ast.Constant):
-                        found[(name, function, condition)] += 1
-                elif isinstance(value, ast.Constant) and value.value in PLACEHOLDERS:
-                    found[(name, function, condition)] += 1
+                found.update((name, function, arm)
+                             for arm in _return_conditions(node.value, condition))
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 stack.extend((child, node.name, "") for child in node.body)
             elif isinstance(node, ast.If):
