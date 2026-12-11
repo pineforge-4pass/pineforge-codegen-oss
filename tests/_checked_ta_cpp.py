@@ -1,24 +1,12 @@
-"""Apply known lowering changes to historical expected C++ only."""
+"""Project known lowering changes when comparing generated and historical C++."""
 
 from __future__ import annotations
 
 import re
 
 
-def with_finite_float_equality(cpp: str) -> str:
-    """Apply #607 to float == and != in historical C++, preserving ordered operators."""
-    finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
-    band = "std::fabs(_pfc_l - _pfc_r) <= 1e-10"
-    old = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
-    new = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
-    for result in ("(_pfc_eq)", "(!_pfc_eq)"):
-        tail = f"return !is_na(_pna_l) && !is_na(_pna_r) && {result}; }}())"
-        cpp = cpp.replace(old + tail, new + tail)
-    return cpp
-
-
-def without_finite_float_equality(cpp: str) -> str:
-    """Project #607's float == and != back onto historical C++ (the inverse of with_finite_float_equality)."""
+def without_nonfinite_float_forms(cpp: str) -> str:
+    """Project #607's float ==/!= and float na() back to their historical C++."""
     finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
     band = "std::fabs(_pfc_l - _pfc_r) <= 1e-10"
     old = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
@@ -26,7 +14,12 @@ def without_finite_float_equality(cpp: str) -> str:
     for result in ("(_pfc_eq)", "(!_pfc_eq)"):
         tail = f"return !is_na(_pna_l) && !is_na(_pna_r) && {result}; }}())"
         cpp = cpp.replace(new + tail, old + tail)
-    return cpp
+    return cpp.replace(
+        "([](const auto& _pf_v) { "
+        "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
+        "return !std::isfinite(_pf_v); else return is_na(_pf_v); })(",
+        "is_na(",
+    )
 
 
 _CHECKED_HEADER = "#include <pineforge/source/pine_ta_length.hpp>\n"

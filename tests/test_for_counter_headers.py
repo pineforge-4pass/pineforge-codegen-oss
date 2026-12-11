@@ -11,7 +11,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests import _compile as compile_env
-from tests._checked_ta_cpp import without_finite_float_equality
+from tests._checked_ta_cpp import without_nonfinite_float_forms
 from tests._e2e import build_strategy_library
 from tests._legacy_cpp import without_loop_watchdog
 from tests._for_counter_header_cases import (
@@ -346,8 +346,8 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
         "",
         cpp,
     )
-    # Project #607's float == and != back onto the reference's C++ (a no-op where there are none).
-    cpp = without_finite_float_equality(cpp)
+    # Project #607's float ==/!= and float na() before hashing the actual C++.
+    cpp = without_nonfinite_float_forms(cpp)
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == baseline["cpp_sha256"], (
         f"{name}: the complete C++ changed from reference {MAIN_COMMIT}"
     )
