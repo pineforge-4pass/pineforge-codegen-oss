@@ -304,20 +304,16 @@ UNSAFE_ARMS = (
     ('    pick := false\n    "60"\n', 5, 5, "outer assignment"),
     ('    candidate = "1D"\n    for idx = 0 to 1\n        candidate := "60"\n'
      '    candidate\n', 6, 5, "ForStmt"),
-    ('    candidate = str.tostring(math.random())\n    candidate\n',
-     5, 41, "math.random"),
     ('    candidate = missing_value\n    candidate\n', 5, 17, "missing_value"),
 )
 
-# A history read and bar_index make the timeframe a series string. Pine v6, the
-# only version PineForge translates, has dynamic requests on, so such a request
-# runs (tests/test_e2e_series_timeframe_dynamic_requests.py reads its values);
-# with dynamic_requests = false in the declaration the timeframe must be
-# registered before the first bar and these arms are refused, as the arms above
-# are in every case.
+# Each arm reads a new value per bar. With dynamic requests on, the request
+# can run at that timeframe. With them off, setup refuses the first bar read.
 SERIES_ARMS = (
     ('    candidate = str.tostring(close[1])\n    candidate\n', 5, 35, "history"),
     ('    candidate = str.tostring(bar_index)\n    candidate\n', 5, 30, "bar_index"),
+    ('    candidate = str.tostring(math.random())\n    candidate\n',
+     5, 41, "math.random"),
 )
 
 HEADER_V6 = '//@version=6\nstrategy("Setup selection")\n'

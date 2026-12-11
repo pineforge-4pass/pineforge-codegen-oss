@@ -375,8 +375,10 @@ class SecurityEmitter:
 
         # Persistent reads need storage owned by each requested evaluator,
         # either helper cells or the fixed path's mutable-global replay.
-        # The "another symbol" reason is reserved and currently unreachable:
-        # foreign series-timeframe requests are replaced before analysis.
+        # _expand_security_series_timeframes refuses a foreign request kept for a pinned
+        # feed if _security_series_tf_choices finds a bar read (such as a draw) in its
+        # timeframe condition. For a computed leaf, _security_tf_expr_is_per_bar keeps
+        # the request on its setup registration if draws are its only bar reads.
         message, hint = render_diagnostic("PF-E3111", {"reason": reason})
         self._codegen_error(expr_start(node), message, hint=hint)
 
@@ -440,8 +442,9 @@ class SecurityEmitter:
                         value, seen | {name})
         return [node]
 
-    def _security_series_tf_choices(self, node):
+    def _security_series_tf_choices(self, item):
         """Collect terminal arms using the shared chart-dependency predicate."""
+        node = item["tf_node"]
         leaves = []
         series = []
         has_computed_value = False
@@ -529,15 +532,13 @@ class SecurityEmitter:
                         arm(body, value)
                     arm(value.default_body, value)
             else:
-                # A call or operator can carry a choice in its operands or
-                # pure helper body. Do not mistake that value for a fixed arm.
-                # An opaque call with no explicit bar read keeps its existing
-                # registration path; conservative implicit-state classification
-                # alone must not introduce a new closed-set requirement.
+                # Follow bar reads through operands and helper bodies. Known
+                # draws count on the chart; other opaque calls stay on setup
+                # unless an argument reads a bar.
                 if ((isinstance(value, (FuncCall, BinOp, UnaryOp))
                      or self._security_tf_values.mutable(value))
                         and (local_selection or self._security_tf_expr_is_per_bar(
-                            value, implicit_calls=False))):
+                            value, implicit_calls=False, timeframe_request=item))):
                     series.append(value)
                     has_computed_value = True
                 leaves.append(value)
@@ -625,8 +626,7 @@ class SecurityEmitter:
             self._security_tf_lower = bool(item.get("is_lower_tf_array"))
             registration_reads = set(self._security_tf_mutable_reads)
             if dynamic_requests:
-                leaves, series, setup_error = self._security_series_tf_choices(
-                    item["tf_node"])
+                leaves, series, setup_error = self._security_series_tf_choices(item)
             else:
                 # dynamic_requests = false registers every timeframe before
                 # the first bar: a series timeframe is not expanded here, and
@@ -2266,6 +2266,7 @@ class SecurityEmitter:
     # other unknown identifiers retain their existing fixed classification.
     def _security_tf_expr_is_per_bar(
         self, node, *, implicit_calls: bool = True, helper_bindings=None,
+        timeframe_request: dict | None = None,
     ) -> bool:
         """Follow bar dependencies without requiring a setup replay proof.
 
@@ -2392,12 +2393,14 @@ class SecurityEmitter:
                     bound = set(info.node.params) | self._collect_binding_names(
                         info.node.body)
                     return per_bar(info.node.body, frozenset(bound), active | {key})
+                if (namespace, name) in _SECURITY_IMPURE_CALLS:
+                    return implicit_calls or (
+                        timeframe_request is not None and not timeframe_request.get("foreign"))
                 # Pure builtin calls inherit their arguments' dependencies.
                 # Other calls can read implicit chart state even with no args.
                 return implicit_calls and not (
                     (namespace is None and name in self._SECURITY_TF_REPLAY_CALLS)
-                    or (namespace in _SECURITY_PURE_CALL_NAMESPACES
-                        and (namespace, name) not in _SECURITY_IMPURE_CALLS)
+                    or namespace in _SECURITY_PURE_CALL_NAMESPACES
                     or (namespace == "timeframe"
                         and name in self._SECURITY_TF_REPLAY_TIMEFRAME_CALLS)
                 )
