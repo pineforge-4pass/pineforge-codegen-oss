@@ -1548,29 +1548,26 @@ class ExprVisitor:
 
     @staticmethod
     def _ordered_na_predicate() -> str:
-        """Emit the ordered comparison's missing-value test for either operand."""
+        """Only floating operands need a NaN test that preserves infinities."""
         return (
             "const auto is_na = [](const auto& _pf_v) { "
             "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
             "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; "
         )
 
-    def _emit_na_relational(self, op: str, left: str, right: str) -> str:
+    def _emit_na_relational(self, op: str, left: str, right: str, ordered_na: str) -> str:
         """Compare operands inferred as integers, evaluating each once.
 
         Both ``==`` and ``!=`` are false if either operand is na according
         to the engine. For ordering, an operand stored as a float is missing
         only if it is NaN; all other operands keep the engine's na test.
         """
-        ordered_na = (
-            self._ordered_na_predicate() if op in self.NONFINITE_INT_ORDERING_OPS else ""
-        )
         return (f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
                 f"{ordered_na}"
                 f"return !is_na(_pna_l) && !is_na(_pna_r) && "
                 f"(_pna_l {op} _pna_r); }}())")
 
-    def _emit_float_relational(self, op: str, left: str, right: str) -> str:
+    def _emit_float_relational(self, op: str, left: str, right: str, ordered_na: str) -> str:
         """Emit Pine's na-aware float comparator with its fixed equality band.
 
         Evaluate each operand once. An integer na or a floating NaN makes
@@ -1595,15 +1592,12 @@ class ExprVisitor:
         if op in ("==", "!="):
             equality = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
         else:
-            equality = (
-                f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
-                f"{self._ordered_na_predicate()}"
-            )
+            equality = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
         return (
             f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
             "double _pfc_l = static_cast<double>(_pna_l); "
             "double _pfc_r = static_cast<double>(_pna_r); "
-            f"{equality}"
+            f"{equality}{ordered_na}"
             f"return !is_na(_pna_l) && !is_na(_pna_r) && "
             f"({compare}); }}())"
         )
@@ -1626,7 +1620,7 @@ class ExprVisitor:
         return None
 
     def _lower_relational(self, op: str, left_node, right_node,
-                          left_cpp: str, right_cpp: str) -> str:
+                          left_cpp: str, right_cpp: str, *, operand_is_double=None) -> str:
         """Lower a Pine relational with Pine's na and float-precision rules.
 
         Shared by ``_visit_binop`` and the ``request.security`` expression
@@ -1637,11 +1631,17 @@ class ExprVisitor:
         Non-relational operators and nonnumeric operands fall through unchanged.
         """
         wrapper = self._relational_wrapper(op, left_node, right_node)
+        if wrapper is None:
+            return f"({left_cpp} {op} {right_cpp})"
+        ordered_na = ""
+        if op in self.NONFINITE_INT_ORDERING_OPS:
+            # A requested evaluator may substitute a value of a different C++ type.
+            is_double = operand_is_double or self._emitted_value_is_double
+            if is_double(left_node) or is_double(right_node):
+                ordered_na = self._ordered_na_predicate()
         if wrapper == "float":
-            return self._emit_float_relational(op, left_cpp, right_cpp)
-        if wrapper == "int":
-            return self._emit_na_relational(op, left_cpp, right_cpp)
-        return f"({left_cpp} {op} {right_cpp})"
+            return self._emit_float_relational(op, left_cpp, right_cpp, ordered_na)
+        return self._emit_na_relational(op, left_cpp, right_cpp, ordered_na)
 
     # The reference types TradingView compares with == and != (TradingView
     # probe ``udth_line_eq``: by identity, a na reference included); every other

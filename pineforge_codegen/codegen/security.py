@@ -12046,7 +12046,11 @@ class SecurityEmitter:
                 # KI-71: honour Pine's falsy-on-na relational rule inside
                 # request.security expressions too (this builder is a second
                 # relational emission site independent of _visit_binop).
-                return self._lower_relational(op, expr_node.left, expr_node.right, left, right)
+                return self._lower_relational(
+                    op, expr_node.left, expr_node.right, left, right,
+                    operand_is_double=lambda side: self._security_emits_double(
+                        side, helper_binding_stack),
+                )
 
             # The left operand first, as on the chart (``_left_operand_first``).
             if wide_na:

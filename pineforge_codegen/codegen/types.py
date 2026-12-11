@@ -5251,9 +5251,10 @@ class TypeInferer:
                     # The empty-array arm of these templates is na<double>().
                     return True
             if (namespace, func_name) in self._DOUBLE_EMITTING_INT_CALLS:
-                # The 2-arg precision overload is a float in Pine as well and
-                # falls through to the generic check.
-                return len(node.args) + len(node.kwargs or {}) == 1
+                # The one-argument forms compute doubles even for Pine ints.
+                # The precision overload already returns a Pine float.
+                arity = len(node.args) + len(node.kwargs or {})
+                return arity == 1 or sigs.get_return_type(namespace, func_name, arity) == PineType.FLOAT
             if namespace is None and func_name in ("int", "bool"):
                 # Already spelled as an explicit, na-preserving cast.
                 return False
