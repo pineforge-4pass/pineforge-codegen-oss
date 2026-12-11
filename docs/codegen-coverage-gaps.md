@@ -199,24 +199,17 @@ hashes are unchanged. There is no public TU or public trade tape to regrade
 for this change; the changed behavior is diagnostic or accepts a formerly
 over-rejected source.
 
-## Map values of a user-defined type (2026-12-10)
+## Map values of a user-defined type
 
-The fixture stores objects of a user-defined type in a `map<string, T>`
-and a `map<int, T>`. PineForge refuses these declarations: the support
-checker reports PF-E1059, "map values must be primitive in PineForge's
-supported map subset.", at each `map.new<K, T>()` call
-(`pineforge_codegen/support_checker.py:1960-1961`), and a declared
-`map<K, T>` type is refused the same way (PF-E1002). This is a known gap,
-not intended behavior. Tests in `tests/test_pinemap_semantics.py`,
-`tests/test_pinemap_boundaries_and_order.py` and
-`tests/test_map_param_methods.py` still expect the refusal message for
-such maps; the fix updates them.
+`map.new<K, T>()` and the type hint `map<K, T>` accept a declared record
+type `T`, including with string and integer keys. The value stored in the
+map is the record's nullable handle. A `get` and a `put` therefore do not
+copy the fields. On rollback the map restores its entries, including keys
+that shared a handle. The owning arena restores fields on the same objects
+and discards objects created since the checkpoint. This requires
+[engine support for reference values](https://github.com/pineforge-4pass/pineforge-engine/pull/1573).
 
-The fix needs both sides, engine first. The engine's map Snapshot
-(`include/pineforge/map.hpp:602` at engine `c80646dd4cf48b9076d35257213e41bd4b268076`) static_asserts
-primitive values; its comment asks for a recursive, alias-aware checkpoint
-for user-defined types. Whether the engine's map holds handle values as it
-stands has not been checked. The codegen follows: admit the shape and emit
-`PineMap<K, T>` over the type's handle. Both are separate changes. The
-synthetic script `tests/fixtures/udt_shapes_tv/ushape_map_values.pine` holds
-the shape for a TradingView capture and for that fix. Refs #622.
+`tests/fixtures/udt_shapes_tv/ushape_map_values.pine` exercises both key
+types. `tests/test_e2e_udt_shapes.py` also compares fill recalculations
+with a strategy that keeps the key bindings and fields in primitive maps.
+That comparison uses synthetic bars; it is not a TradingView recording.

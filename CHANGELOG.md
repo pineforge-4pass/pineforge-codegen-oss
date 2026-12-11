@@ -24,6 +24,11 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- Maps can hold objects of a user-defined type, including in declarations
+  and function parameters. A fill recalculation restores which object each
+  key referred to, and the object's arena restores its fields. This needs
+  the [engine's map reference support](https://github.com/pineforge-4pass/pineforge-engine/pull/1573)
+  ([#622](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/622)).
 - `array.new_color` builds a packed color array with the same fill as
   `array.new<color>`. Array functions such as `array.size` and `array.includes`
   now read an array supplied by name just as they read a positional array
