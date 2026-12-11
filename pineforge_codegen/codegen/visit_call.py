@@ -2646,6 +2646,8 @@ class CallVisitor:
         if namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES:
             return "0"
         if func_name in SKIP_FUNC_NAMES and namespace is None:
+            if "bound_user_function" in (node.annotations or {}):
+                return self._emit_function_call(node, func_name, namespace)
             return "0"
         # max_bars_back(var, num): a history-depth DIRECTIVE, not a value.
         # Its effect is captured in CodeGen._compute_max_bars_back_cap (which
@@ -3506,7 +3508,10 @@ class CallVisitor:
                 f"{full}(...) is not implemented in PineForge runtime.",
             )
 
-        # Generic function call (user-defined or unknown)
+        return self._emit_function_call(node, func_name, namespace)
+
+    def _emit_function_call(self, node: FuncCall, func_name, namespace) -> str:
+        """Emit a function call after resolving its callee."""
         # Determine which params are series (need Series<double> arg, not scalar)
         _func_series_param_indices: set[int] = set()
         fi_lookup = self._func_info_map.get(func_name)

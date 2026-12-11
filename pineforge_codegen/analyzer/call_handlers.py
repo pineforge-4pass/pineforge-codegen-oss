@@ -2041,6 +2041,7 @@ class CallHandlers:
     def _handle_user_func_call(self, func_name: str, node: FuncCall) -> PineType:
         """Handle calls to user-defined functions."""
         func_def = self._func_defs[func_name]
+        node.annotations = {**(node.annotations or {}), "bound_user_function": True}
 
         # Visit every supplied argument in Pine source order, then bind both
         # positional and keyword forms into declaration order.  The old
