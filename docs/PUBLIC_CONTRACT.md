@@ -16,6 +16,14 @@ Consumed `if`/`switch` selections with both a value arm and a void arm report `P
 
 ## Identifiers in generated C++
 
+Each Pine user-defined type has a handle struct named `pf_safe_<name>` in the
+global `pfudt` namespace. Type references use the fully qualified name
+`::pfudt::pf_safe_<name>`, so user types avoid engine names without a reserved
+name list. For example, the Pine type `report` is referenced as
+`::pfudt::pf_safe_report`.
+
+The following escape rules still apply to other Pine names, including class
+members.
 Legal Pine identifiers that collide with C++ keywords, engine names or emitter
 temporaries are escaped in generated C++; they remain valid Pine names. The
 existing `pineforge_codegen.codegen.CPP_RESERVED` export contains the explicit
@@ -32,11 +40,10 @@ under "Input manifest and override keys".
 The imported engine names `report`, `report_sink`, `report_sequence`, `source`,
 `native_calendar`, `pine_color`, `RunFailureCode`, `RunFailureInfo`, `QtyType`,
 `CommissionType`, `XLoc`, `YLoc` and `normalize_timezone_for_posix` are reserved
-because `using namespace pineforge;` brings them into unqualified lookup. A Pine
-`type report`, for example, becomes `struct pf_safe_report` and its references
-use that name. These names live in `codegen/helpers.py`'s
+because `using namespace pineforge;` brings them into unqualified lookup.
+These names live in `codegen/helpers.py`'s
 `CPP_EMITTER_NAMES`, which also reserves the generated C export
-`strategy_reads_trade_history`. A Pine type or function of that name uses
+`strategy_reads_trade_history`. A Pine function of that name uses
 `pf_safe_strategy_reads_trade_history`; the export keeps its public spelling.
 The same set explicitly reserves the exports `strategy_create`,
 `strategy_create_checked`, `run_backtest`, `run_backtest_full`, `strategy_free`,
