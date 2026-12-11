@@ -499,15 +499,6 @@ var matrix<Holder> holders = matrix.new<Holder>(1, 1, Holder.new(map.new<string,
 ''',
             "matrix<Holder> is not supported when the UDT contains a map field",
         ),
-        (
-            '''//@version=6
-strategy("UDT map value")
-type Holder
-    int value
-var map<string, Holder> values = map.new<string, Holder>()
-''',
-            "map values must be primitive",
-        ),
     ],
 )
 def test_unsupported_shallow_checkpoint_shapes_fail_closed(
@@ -515,6 +506,29 @@ def test_unsupported_shallow_checkpoint_shapes_fail_closed(
 ) -> None:
     with pytest.raises(CompileError, match=message):
         transpile(source)
+
+
+def test_null_record_can_be_stored_distinct_from_an_absent_key():
+    cpp = transpile('''//@version=6
+strategy("Nullable map value")
+type Holder
+    int value
+var map<string, Holder> values = map.new<string, Holder>()
+values.put("slot", na)
+present = values.contains("slot")
+emptyHandle = na(values.get("slot"))
+missing = na(values.get("missing"))
+''')
+    assert compile_env.run_emitted_tu(cpp, r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{13, 15, 11, 14, 1, 0};
+    strategy.run(&bar, 1);
+    if (!strategy.last_error().empty()) return 1;
+    std::cout << strategy.present << ' ' << strategy.emptyHandle << ' ' << strategy.missing;
+}
+''', opt="-O0", label="nullable map value") == "1 1 1"
 
 
 def test_scalar_parameter_lexically_shadows_same_named_global_map() -> None:
