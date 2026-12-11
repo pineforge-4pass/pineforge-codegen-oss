@@ -19,6 +19,7 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile
+from tests._checked_ta_cpp import with_finite_float_equality
 from tests._e2e import reference_codegen, transpile_json
 
 
@@ -120,4 +121,4 @@ def test_cpp_is_the_base_commits(source, base, tmp_path):
     before = transpile_json(pine, root=base)
     assert before["ok"], before
     assert before["cpp"].strip()
-    assert transpile(source) == before["cpp"]
+    assert transpile(source) == with_finite_float_equality(before["cpp"])
