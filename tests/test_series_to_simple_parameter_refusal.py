@@ -9,6 +9,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError, Level, Phase
+from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import without_udt_namespace
 
@@ -364,7 +365,7 @@ def _assert_unchanged(source, reference, tmp_path):
     pine.write_text(source, encoding="utf-8")
     before = transpile_json(pine, root=reference)
     assert before["ok"], before
-    assert without_udt_namespace(transpile(source)) == before["cpp"]
+    assert without_udt_namespace(without_ordered_na_predicate(transpile(source))) == before["cpp"]
 
 
 @pytest.mark.parametrize("source,control,code,position", _CASES)
