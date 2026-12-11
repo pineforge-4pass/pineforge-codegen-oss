@@ -24,6 +24,10 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- `array.new_color` builds a packed color array with the same fill as
+  `array.new<color>`. Array functions such as `array.size` and `array.includes`
+  now read an array supplied by name just as they read a positional array
+  ([#620](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/620)).
 - History reads of numeric `strategy.*` variables now sample the same value
   as a direct read. This also covers trade counts and average prices
   ([#625](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/625), [#630]).
