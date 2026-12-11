@@ -153,7 +153,7 @@ from ..ast_nodes import (
     VarDecl,
 )
 from ..collection_history import history_annotation, literal_offset
-from ..array_binding import array_namespace_arguments, bind_array_constructor_arguments
+from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..diagnostic_codes import render_diagnostic
 from ..pine_spelling import expr_start
 from ..external_requests import RECORDED_KEY_ANNOTATION, request_stop_marker
@@ -881,7 +881,11 @@ class CallVisitor:
         ]
 
     def _array_method_arg_nodes(self, method: str, node: FuncCall) -> list:
-        """Merge checked-array method kwargs into Pine signature order."""
+        """Bind method keywords with the receiver in its namespace slot."""
+        if node.kwargs:
+            bound = array_arguments(method, [node.callee.object, *node.args], node.kwargs)
+            if bound is not None:
+                return bound[1:]
         return self._collection_arg_nodes("array", method, node, False)
 
     def _collection_arg_nodes(self, namespace, method, node, functional):
@@ -997,7 +1001,7 @@ class CallVisitor:
 
     def _array_function_arg_nodes(self, method: str, node: FuncCall) -> list:
         """Merge ``array.method(id=..., ...)`` arguments in signature order."""
-        bound = array_namespace_arguments(node, method)
+        bound = array_arguments(method, node.args, node.kwargs)
         if bound is not None:
             return bound
         if method == "copy":
