@@ -49,13 +49,13 @@ def test_to_cpp_matrix_color_lowers_to_int64():
 def test_to_cpp_matrix_udt():
     cg = _make_codegen()
     spec = TypeSpec.matrix(TypeSpec.udt("Pivot"))
-    assert cg._type_spec_to_cpp(spec) == "PineGenericMatrix<Pivot>"
+    assert cg._type_spec_to_cpp(spec) == "PineGenericMatrix<::pfudt::pf_safe_Pivot>"
 
 
 def test_default_for_udt_spec():
     cg = _make_codegen()
     spec = TypeSpec.udt("Pivot")
-    assert cg._default_for_spec(spec) == "Pivot{}"
+    assert cg._default_for_spec(spec) == "::pfudt::pf_safe_Pivot{}"
 
 
 # ---------------------------------------------------------------------------
@@ -146,7 +146,7 @@ type Pt
 var m = matrix.new<Pt>(1, 1)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<Pt>::new_(1, 1, Pt{})" in cpp
+    assert "PineGenericMatrix<::pfudt::pf_safe_Pt>::new_(1, 1, ::pfudt::pf_safe_Pt{})" in cpp
 
 
 def test_udt_constructor_wrapping_matrix_new_keeps_udt_member_type():
@@ -159,7 +159,7 @@ observed = holder.nested.get(0, 0)
 '''
     cpp = _emit(src)
 
-    assert "    Holder holder;" in cpp
+    assert "    ::pfudt::pf_safe_Holder holder;" in cpp
     assert "    PineMatrix holder;" not in cpp
     assert (
         "_pf_udt_Holder.create(_PFUdtRecord_Holder{"
@@ -264,7 +264,7 @@ var m = matrix.new<Pt>(2, 2)
 var m2 = m.transpose()
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<Pt>" in cpp
+    assert "PineGenericMatrix<::pfudt::pf_safe_Pt>" in cpp
 
 
 def test_lhs_typing_var_m_eq_matrix_new_int_local():
@@ -367,7 +367,7 @@ var m = matrix.new<Pt>(2, 2)
 v = (m[1]).get(0, 0)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<Pt>" in cpp
+    assert "PineGenericMatrix<::pfudt::pf_safe_Pt>" in cpp
 
 
 def test_chained_receiver_preserves_matrix_spec():
@@ -410,7 +410,7 @@ type Pt
 var m = matrix.new<Pt>(2, 2)
 '''
     cpp = _emit(src)
-    assert "PineGenericMatrix<Pt>::new_(2, 2, Pt{})" in cpp
+    assert "PineGenericMatrix<::pfudt::pf_safe_Pt>::new_(2, 2, ::pfudt::pf_safe_Pt{})" in cpp
 
 
 def test_matrix_concat_emits_assignment_method_form():

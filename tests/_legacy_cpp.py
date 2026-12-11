@@ -7,6 +7,33 @@ from pineforge_codegen.codegen.run_stops import (
 from tests._cpp_tokens import code_only, regions
 
 
+def without_udt_namespace(cpp: str, source: str) -> str:
+    """Keep the historical spelling of handles in frozen C++ comparisons."""
+    names = re.findall(r"^type (\w+)$", source, re.MULTILINE)
+    if not names:
+        return cpp
+
+    def declaration(name):
+        return (f"struct {name} {{\n    int32_t __pf_id = -1;\n}};\n"
+                f"inline bool is_na(const {name}& _z) {{ return _z.__pf_id < 0; }}\n")
+
+    block = ("namespace pfudt {\n"
+             + "".join(declaration("pf_safe_" + name) for name in names) + "}\n\n")
+    assert cpp.count(block) == 1, "expected the complete handle declarations"
+    before, after = cpp.split(block)
+    choices = "|".join(map(re.escape, names))
+    assert not re.search(rf"(?<![\w:])(?:pf_safe_)?(?:{choices})\b", code_only(after)), (
+        "unqualified handle outside its declaration")
+    qualified = re.compile(rf"::pfudt::pf_safe_({choices})\b")
+    pieces = [before, "".join(declaration(name) + "\n" for name in names)]
+    last = 0
+    for _kind, start, end, _value in regions(after):
+        pieces.extend((qualified.sub(r"\1", after[last:start]), after[start:end]))
+        last = end
+    pieces.append(qualified.sub(r"\1", after[last:]))
+    return "".join(pieces)
+
+
 def loop_watchdog_tick(count: str, timer: str, pad: str) -> str:
     """The exact guarded decrement accepted by historical lowering comparisons."""
     return (

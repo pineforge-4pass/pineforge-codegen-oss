@@ -42,7 +42,7 @@ choose(bool enabled) =>
 chosen = choose(close > open)
 plot(chosen.value)
 """,
-        "choose", "Reading", "bool enabled", 1,
+        "choose", "::pfudt::pf_safe_Reading", "bool enabled", 1,
         id="object-block-return",
     ),
     pytest.param(

@@ -37,8 +37,8 @@ RUNS = (MATRIX_ELEMENTS, NESTED_FIELD)
 
 def test_record_map_fixture_transpiles():
     cpp = transpile(source("ushape_map_values", FIXTURES))
-    assert "PineMap<std::string, Slot> byName;" in cpp
-    assert "PineMap<std::string, Slot> byId;" in cpp
+    assert "PineMap<std::string, ::pfudt::pf_safe_Slot> byName;" in cpp
+    assert "PineMap<std::string, ::pfudt::pf_safe_Slot> byId;" in cpp
     compile_cpp(cpp, label="record map fixture")
 
 
@@ -124,7 +124,7 @@ def test_fill_recalculation_restores_map_bindings_and_record_fields(tmp_path):
 def test_udt_matrix_elements_lower_to_arena_handles():
     cpp = transpile(source(MATRIX_ELEMENTS, FIXTURES))
     # new: a matrix of handles, each element starting as the type's na.
-    assert "PineGenericMatrix<Cell>::new_(2, 2, Cell{})" in cpp
+    assert "PineGenericMatrix<::pfudt::pf_safe_Cell>::new_(2, 2, ::pfudt::pf_safe_Cell{})" in cpp
     # set: the element is the handle a new record returns.
     assert ("grid.set((int)(0), (int)(0), _pf_udt_Cell.create("
             "_PFUdtRecord_Cell{.hits = 0.0, .level = 0.0}))") in cpp
@@ -141,7 +141,7 @@ def test_udt_matrix_elements_lower_to_arena_handles():
 def test_udt_nested_field_lowers_through_both_arenas():
     cpp = transpile(source(NESTED_FIELD, FIXTURES))
     # The outer record holds the inner object's handle.
-    assert "Inner inner = Inner{};" in cpp
+    assert "::pfudt::pf_safe_Inner inner = ::pfudt::pf_safe_Inner{};" in cpp
     # A nested new builds the inner record first and stores its handle.
     assert ("_pf_udt_Outer.create(_PFUdtRecord_Outer{.inner = "
             "_pf_udt_Inner.create(_PFUdtRecord_Inner{.hits = 0.0, "

@@ -214,7 +214,7 @@ def test_enum_array_default_is_na_not_the_first_member() -> None:
 def test_declared_udt_array_element_type_still_works() -> None:
     source = HEAD + "type Cell\n    float v\na = array.new<Cell>(0)\n"
     cpp = transpile(source)
-    assert "Cell{}" in cpp
+    assert "::pfudt::pf_safe_Cell{}" in cpp
 
 
 def test_chart_point_field_read_still_works() -> None:
