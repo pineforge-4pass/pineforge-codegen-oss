@@ -71,7 +71,7 @@ plot(x)
     code = cpp_code_only(cpp)
     assert f"struct pf_safe_{name} {{" in code
     assert not re.search(rf"(?<!\w){name}\s+s_cs\d+\b", code), code
-    assert re.search(rf"\bpf_safe_{name}\s+s_cs\d+\b", code), code
+    assert re.search(rf"::pfudt::pf_safe_{name}\s+s_cs\d+\b", code), code
     compile_cpp(cpp + _REQUIRE_REPORT_HEADERS, label=f"cloned constructor type {name}")
 
 
@@ -280,7 +280,7 @@ def test_reserved_names_remain_exported() -> None:
     assert {*_ENGINE_SCOPE_NAMES, "set_trade_history_streamable"} <= CPP_RESERVED
 
 
-def test_noncolliding_type_keeps_its_name() -> None:
+def test_noncolliding_type_also_gets_a_handle_name() -> None:
     cpp = transpile(_PRELUDE + "type TradeSummary\n    float value\n")
-    assert "struct TradeSummary {" in cpp
-    assert "struct pf_safe_TradeSummary {" not in cpp
+    assert "namespace pfudt {\nstruct pf_safe_TradeSummary {" in cpp
+    assert "struct TradeSummary {" not in cpp

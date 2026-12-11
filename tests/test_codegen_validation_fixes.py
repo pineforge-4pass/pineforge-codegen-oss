@@ -1292,8 +1292,8 @@ def test_udt_param_emits_object_handle_value():
         "_z = f(p)\n"
         "plot(close)"
     )
-    assert "f(pivot lo)" in cpp
-    assert "f(pivot& lo)" not in cpp
+    assert "f(::pfudt::pf_safe_pivot lo)" in cpp
+    assert "f(::pfudt::pf_safe_pivot& lo)" not in cpp
     assert "f(double lo)" not in cpp
 
 

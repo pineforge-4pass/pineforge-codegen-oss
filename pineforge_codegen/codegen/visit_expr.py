@@ -597,11 +597,11 @@ class ExprVisitor:
         if spec is None and target_node is not None:
             spec = self._type_spec_from_expr(target_node)
         if spec is not None and spec.kind == "udt" and spec.name in self._udt_defs:
-            return self._safe_name(spec.name)
+            return self._udt_handle_cpp_type(spec.name)
         if not target_name:
             return None
         udt_name = self._identifier_udt_type(target_name)
-        return self._safe_name(udt_name) if udt_name in self._udt_defs else None
+        return self._udt_handle_cpp_type(udt_name) if udt_name in self._udt_defs else None
 
     def _tuple_literal_element(self, element) -> str:
         """One element of a tuple literal, as ``std::make_tuple`` takes it: a
@@ -705,16 +705,9 @@ class ExprVisitor:
                 return self._coerce_double_slot(
                     self._visit_expr(value_node), value_node
                 )
-        udt_target = None
-        if (target_cpp_type in self._udt_defs
-                and target_cpp_type not in DRAWING_TYPE_TO_CPP.values()):
-            udt_target = self._safe_name(target_cpp_type)
-        elif target_cpp_type is not None:
-            udt_target = next(
-                (target_cpp_type for name in self._udt_defs
-                 if self._safe_name(name) == target_cpp_type),
-                None,
-            )
+        udt_target = (
+            target_cpp_type if target_cpp_type in self._udt_names_by_cpp_type else None
+        )
         drawing_target = (
             None if udt_target is not None
             else self._drawing_target_cpp_type(target_name, target_cpp_type)
