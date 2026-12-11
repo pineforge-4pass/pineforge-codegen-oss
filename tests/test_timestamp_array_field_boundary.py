@@ -3,7 +3,6 @@
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
 from tests.test_timestamp_callable_width import HEADER, _run
 
@@ -34,15 +33,14 @@ def test_epoch_field_storage_preserves_value(write, read):
     assert _run(cpp) == "1"
 
 
-def test_array_method_named_argument_is_a_known_gap():
-    # Named arguments on array method calls retain their existing arity error.
-    # Namespace calls bind their receiver and value by keyword separately.
-    # Unchanged pin: push has no keyword slots, so args=[] raises the arity error.
-    with pytest.raises(CompileError, match=r"array\.push: wrong number of arguments$"):
-        transpile(HEADER + '''var arr = array.new<float>()
+def test_array_push_method_binds_its_named_value():
+    # Pine v6 Reference Manual: arr binds id in array.push(id, value).
+    cpp = transpile(HEADER + '''var arr = array.new<float>()
 arr.push(value = 1.0)
-plot(close)
+ok = arr.size() == 1 and arr.get(0) == 1.0 ? 1 : 0
 ''')
+    compile_cpp(cpp)
+    assert _run(cpp) == "1"
 
 
 @pytest.mark.parametrize("constructor", [
