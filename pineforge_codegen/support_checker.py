@@ -59,6 +59,7 @@ from .builtin_keywords import positional_builtin
 from .intrinsic_binding import intrinsic_keyword_diagnostics
 from .limits import iter_ast_nodes
 from .builtin_constants import builtin_constant
+from .diagnostic_codes import render_diagnostic
 from .pine_spelling import expr_start
 from .external_requests import (
     ABSENT_LOWERING, CHART_FALLBACK_ANNOTATION, FEED_LOWERING, FEED_WARNING_ANNOTATION,
@@ -385,6 +386,14 @@ ALERT_FREQ_MEMBERS = frozenset({
     "freq_all", "freq_once_per_bar", "freq_once_per_bar_close",
 })
 
+# Named values only. Calls have their own signatures. Namespaces with a
+# free-expression restriction keep their specific diagnostic below.
+_CONST_NAMESPACE_MEMBERS = {
+    "alert": ALERT_FREQ_MEMBERS,
+    "barmerge": BARMERGE_MEMBERS,
+    "color": SUPPORTED_COLOR_CONST,
+}
+
 # Namespaces whose variable members have no batch-mode data source.
 # These reads currently emit `std::string("<member>")` via the
 # unknown-identifier fallthrough — which the analyzer-typed `double`
@@ -591,7 +600,7 @@ class SupportChecker:
         # Names defined locally (UDTs, enums, user functions, methods) so we
         # don't flag user-defined identifiers as unknown built-ins.
         self._user_types: set[str] = set()
-        self._user_enums: set[str] = set()
+        self._user_enums: dict[str, frozenset[str]] = {}
         self._user_funcs: set[str] = set()
         self._user_methods: set[str] = set()
         # Drawing lifecycle gap guard (spec L.3/U.7): only bare identifiers are
@@ -720,6 +729,14 @@ class SupportChecker:
         from .codegen.strategy_declaration import declaration_only_constants
         self._strategy_constant_decls = declaration_only_constants(self._ast)
         for stmt in self._ast.body:
+            # The ordinary child walk skips defaults in annotations and
+            # TypeField records. Check just their namespace reads here.
+            if isinstance(stmt, (FuncDef, MethodDef)):
+                for default in (stmt.annotations or {}).get("param_defaults") or ():
+                    self._check_default_members(default)
+            elif isinstance(stmt, TypeDecl):
+                for field in stmt.fields:
+                    self._check_default_members(field.default)
             self._visit(stmt)
         return self._diagnostics
 
@@ -934,7 +951,7 @@ class SupportChecker:
                 if drawing_fields:
                     self._udt_drawing_fields[stmt.name] = drawing_fields
             elif isinstance(stmt, EnumDecl):
-                self._user_enums.add(stmt.name)
+                self._user_enums[stmt.name] = frozenset(stmt.members)
             elif isinstance(stmt, FuncDef):
                 self._user_funcs.add(stmt.name)
                 tuple_returns = self._single_expr_tuple_drawing_mask(stmt)
@@ -2119,6 +2136,37 @@ class SupportChecker:
         self._visit(node.true_val)
         self._visit(node.false_val)
 
+    def _check_default_members(self, default: ASTNode | None) -> None:
+        if default is None:
+            return
+        for node, _ in iter_ast_nodes(default):
+            if isinstance(node, FuncCall):
+                self._callee_node_ids.add(id(node.callee))
+            elif isinstance(node, MemberAccess):
+                self._check_constant_member(node)
+
+    def _check_constant_member(self, node: MemberAccess) -> bool:
+        """Handle a named constant or its miss, leaving scoped rules to the caller."""
+        if not isinstance(node.object, Identifier):
+            return False
+        namespace = node.object.name
+        members = _CONST_NAMESPACE_MEMBERS.get(namespace)
+        if members is None:
+            return False
+        if node.member in members:
+            return True
+        if (namespace in UNSUPPORTED_CONST_NAMESPACES
+                or id(node) in self._callee_node_ids
+                or id(node.object) in self._security_symbol_refs
+                or node.member in self._user_enums.get(namespace, ())):
+            return False
+        self._err(
+            expr_start(node),
+            *render_diagnostic("PF-E5036", {"name": _resolve_member_chain(node)}),
+            allow_switch_warning=False,
+        )
+        return True
+
     def _visit_MemberAccess(self, node: MemberAccess) -> None:
         from .drawing_all import drawing_all_kind, drawing_all_refusal
         kind = drawing_all_kind(node)
@@ -2185,18 +2233,15 @@ class SupportChecker:
                     lambda k, v: f"{k}.{node.member}: {v}",
                 )):
             return
-        # Constant-only namespace members (plot.style_*, text.align_*,
-        # barmerge.*, alert.freq_*, ...) used as FREE EXPRESSIONS. Inside
-        # parse-and-skip visual call arguments / strategy() / request.security
-        # the read is legitimate and ``_const_arg_ctx_depth`` suppresses this.
+        if self._check_constant_member(node):
+            self._visit_children(node)
+            return
+        # Visual and call-scoped constants have a separate restriction on
+        # free expressions. Their argument contexts allow these reads.
         if (
             self._const_arg_ctx_depth == 0
             and isinstance(node.object, Identifier)
             and builtin_constant(node.object.name, node.member) is None
-            and not (node.object.name == "alert"
-                     and node.member in ALERT_FREQ_MEMBERS)
-            and not (node.object.name == "barmerge"
-                     and node.member in BARMERGE_MEMBERS)
             and self._reject_if_in(
                 UNSUPPORTED_CONST_NAMESPACES,
                 node.object.name,
@@ -3083,7 +3128,6 @@ def check_selection_value_arms(
     A variable declaration or ``:=`` reassignment refuses a selection whose
     present arms are all void.
     """
-    from .diagnostic_codes import render_diagnostic
 
     checked_functions = set()
 

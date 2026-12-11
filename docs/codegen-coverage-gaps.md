@@ -59,9 +59,11 @@ tables (`HARD_REJECT_FUNC`, `HARD_REJECT_NAMESPACE`, `NOT_YET_FUNC`,
 
 The locations are those of the 2026-05-28 tree; the status column was
 updated on 2026-12-10. `tests/test_emitter_refusals.py` pins each refusal
-named below except four: `tests/test_codegen_fallthrough_guards.py` pins
+named below except five: `tests/test_codegen_fallthrough_guards.py` pins
 the refusals of an unknown `timeframe.*` or `syminfo.*` member, a bare
-`barssince(...)` and a generic `strategy.<unknown>(...)`.
+`barssince(...)` and a generic `strategy.<unknown>(...)`, and
+`tests/test_emitter_unknown_member_refusals.py` pins the refusal of an
+unknown named color in analysis and in emission.
 `tests/test_emitter_placeholder_returns.py` inventories literal returns and
 mapping defaults in the two visitors and the color literal helper. It counts
 both arms of returned conditional expressions, including values followed
@@ -79,7 +81,7 @@ by a C++ comment.
 | `visit_expr.py:396,405,412,417,423` | `backadjustment.*`, `settlement_as_close.*`, `adjustment.*`, `dayofweek.*` catch-alls | Known constants have defined values; unknown-member defaults are placeholder defects. An engine accepting an int does not establish Pine semantics. |
 | `visit_expr.py:443` | `session.<unknown>` → `"false"` | Known members being enumerated does not justify a value for an unknown member. The catch-all is a placeholder defect. |
 | `visit_expr.py:448` | `syminfo.<unknown>` → `"0"` | Refused with PF-E1081, the support checker's code, at the read, including in a switch arm, where the checker only warns. |
-| `visit_expr.py:459` | `color.<unknown>` → `"0"` | The historical whitelist covered known constants; an unknown-member placeholder is still a defect. |
+| `visit_expr.py:459` | `color.<unknown>` → `"0"` | A read outside the Pine v6 named color palette is refused at the start of the read with PF-E5036, in analysis and, when the support pass is bypassed, in emission. `tests/test_input_color_manifest.py` pins the palette equal to an independent reference. |
 | `visit_expr.py:461` (historical audit) | Legacy visual namespace fallbacks → `"0"` | Inventoried size, position, line/label style and shape constants now use typed string values from `builtin_constants.py` before these fallbacks. Remaining missing value lowerings are defects; rendering omissions do not justify substituting zero for a value. |
 | `visit_expr.py:484-507` | `strategy.oca.<unknown>`, `strategy.direction.<unknown>`, `strategy.commission.<unknown>`, `strategy.closedtrades.<unknown>`, `strategy.opentrades.<unknown>` catch-alls | Known enum values do not define unknown members. The catch-all defaults are placeholder defects. |
 | `visit_call.py:357` | `map.<unknown>(...)` → `"0"` | Refused with PF-E1057 at the call, including in a switch arm, where the support checker only warns. |
@@ -133,7 +135,7 @@ TradingView example before a missing receiver can be diagnosed.
 | A declared record named `syminfo` | The support checker reads `syminfo.factor` as a namespace member. The analyzer also checks declarations of objects named like builtin namespaces. A TradingView compile result for the declaration and an observed field read are needed. |
 | A record named `xloc`, `yloc` or `extend` in a drawing call | The coordinate and extension helpers select literal modes from the spelling. A TradingView example must establish which declarations are legal and the mode chosen from the record's field. |
 | A declared function named `barssince` | The checker and emitter refuse the bare call. The declaration of `ta.barssince` does not establish whether a script can declare and call its own `barssince`. A corpus example or capture of that call is needed. |
-| Unlisted `barstate`, `session`, `color`, `adjustment`, `backadjustment`, `settlement_as_close`, `dayofweek` and `order` members | Keep the existing defaults. A lowering needs a reference declaration and value; a refusal needs evidence that the member is invalid. The runtime tables and captures for known members do not establish either for an unlisted member. |
+| Unlisted `barstate`, `session`, `adjustment`, `backadjustment`, `settlement_as_close`, `dayofweek` and `order` members | Keep the existing defaults. A lowering needs a reference declaration and value; a refusal needs evidence that the member is invalid. The runtime tables and captures for known members do not establish either for an unlisted member. |
 | Unlisted nested `strategy` members | The same requirement applies to `strategy.oca`, `strategy.direction`, `strategy.commission`, `strategy.opentrades` and `strategy.closedtrades`. The inventory of callable accessors does not give values to member reads. |
 | Unlisted `line`, `box`, `label`, `table`, `polyline`, `size` and `position` members | The known style values do not define missing ones. A reference value or a capture of the read is needed. |
 | Visual calls used in an expression | The expression needs a value for the visual object or plot reference. Skipping a drawing does not supply its handle. |
