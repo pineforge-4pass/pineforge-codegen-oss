@@ -5671,13 +5671,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # then its value record.
         # The two-phase order also permits self/nested UDT fields without
         # embedding a C++ type recursively by value.
-        handle_end: dict[str, int] = {}
+        handle_ends: dict[str, str] = {}
         for type_name in self._udt_defs:
             safe_type_name = self._safe_name(type_name)
             lines.append(f"struct {safe_type_name} {{")
             lines.append("    int32_t __pf_id = -1;")
-            handle_end[type_name] = len(lines)
-            lines.append("};")
+            marker = f"}}; /* end of record handle {len(handle_ends)} */"
+            handle_ends[marker] = type_name
+            lines.append(marker)
             lines.append(
                 f"inline bool is_na(const {safe_type_name}& _z) "
                 "{ return _z.__pf_id < 0; }"
@@ -6783,8 +6784,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # All map types have now been rendered, including those used only by
         # a callable. A map snapshots the handle ID; mutable field access goes
         # through the arena's first-write checkpoint.
-        for name in self._map_record_values:
-            lines[handle_end[name]] = "    using map_reference_value = void;\n};"
+        if handle_ends:
+            endings = {
+                marker: ("    using map_reference_value = void;\n};"
+                         if name in self._map_record_values else "};")
+                for marker, name in handle_ends.items()
+            }
+            lines[:] = [endings.get(line, line) for line in lines]
 
         if self._uses_session_market:
             lines.insert(_session_market_member_at, SESSION_MARKET_MEMBER)
