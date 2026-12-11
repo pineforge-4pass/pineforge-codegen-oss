@@ -49,7 +49,8 @@ static void _pf_tv_increment_digits(std::string& digits) {
 static std::string _pf_tv_decimal(double value, int min_fraction,
                                   int max_fraction, bool grouping,
                                   int decimal_shift = 0) {
-    if (!std::isfinite(value)) return "NaN";
+    if (std::isnan(value)) return "NaN";
+    if (std::isinf(value)) return value < 0 ? "-Infinity" : "Infinity";
     max_fraction = std::max(0, max_fraction);
     min_fraction = std::max(0, std::min(min_fraction, max_fraction));
 
@@ -176,7 +177,8 @@ static std::string _pf_tv_pattern(double value, const std::string& pattern) {
 static std::string pine_str_tostring_tv(double value,
                                         const std::string& format_mode = "",
                                         double mintick = 0.0) {
-    if (!std::isfinite(value)) return "NaN";
+    if (std::isnan(value)) return "NaN";
+    if (std::isinf(value)) return value < 0 ? "-Infinity" : "Infinity";
     if (format_mode == "mintick")
         return pine_str_tostring(value, format_mode, mintick);
     if (format_mode == "percent")

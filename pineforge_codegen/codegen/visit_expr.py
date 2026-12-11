@@ -1546,41 +1546,33 @@ class ExprVisitor:
             return None
         return "int" if cpp_type in ("int", "int64_t") else "float"
 
-    @staticmethod
-    def _ordered_na_predicate() -> str:
-        """Emit the ordered comparison's missing-value test for either operand."""
-        return (
-            "const auto is_na = [](const auto& _pf_v) { "
-            "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
-            "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; "
-        )
-
     def _emit_na_relational(self, op: str, left: str, right: str) -> str:
-        """Compare operands inferred as integers, evaluating each once.
+        """Emit an na-aware relational: ``false`` when either operand is ``na``.
 
-        Both ``==`` and ``!=`` are false if either operand is na according
-        to the engine. For ordering, an operand stored as a float is missing
-        only if it is NaN; all other operands keep the engine's na test.
+        Mirrors the ``nz()`` lambda idiom (``visit_call``): each operand is
+        hoisted to a temporary so a stateful operand expression is evaluated
+        exactly once (no double-step), then compared only when neither side is
+        na. ``is_na`` resolves via the emitted ``using namespace pineforge;``
+        (``double`` -> ``isnan``; integral -> ``== numeric_limits<T>::min()``).
         """
-        ordered_na = (
-            self._ordered_na_predicate() if op in self.NONFINITE_INT_ORDERING_OPS else ""
-        )
         return (f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
-                f"{ordered_na}"
                 f"return !is_na(_pna_l) && !is_na(_pna_r) && "
                 f"(_pna_l {op} _pna_r); }}())")
 
     def _emit_float_relational(self, op: str, left: str, right: str) -> str:
         """Emit Pine's na-aware float comparator with its fixed equality band.
 
-        Evaluate each operand once. An integer na or a floating NaN makes
-        every comparison false. For finite values, compare as doubles: a
-        difference of at most ``1e-10`` counts as equal and suppresses strict
-        ordering. A difference that overflows is outside the band.
+        Pine evaluates each operand once, rejects ``na``, and converts an int
+        to float when paired with a float. TradingView oracle probes pin a
+        magnitude-independent comparison band: finite operands with
+        ``abs(left - right) <= 1e-10`` compare equal. Every ordered operator is
+        derived from that same predicate, so strict ``<``/``>`` are suppressed
+        inside the band while ``<=``/``>=`` accept it.
 
-        Both ``==`` and ``!=`` require finite operands. Ordered comparisons
-        test floats for NaN directly, so infinities keep their sign and like
-        infinities tie even when the engine treats infinity as na.
+        Both ``==`` and ``!=`` are false if either operand is not finite.
+        The ordered operators still order infinities by sign, including ties
+        for ``<=`` and ``>=``. NaN and missing integers satisfy no relation.
+        A difference that overflows lies outside the finite equality band.
         """
         compare = {
             "==": "_pfc_eq",
@@ -1595,10 +1587,7 @@ class ExprVisitor:
         if op in ("==", "!="):
             equality = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
         else:
-            equality = (
-                f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
-                f"{self._ordered_na_predicate()}"
-            )
+            equality = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
         return (
             f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
             "double _pfc_l = static_cast<double>(_pna_l); "

@@ -31,10 +31,6 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - When the analyzer binds `plotbar` or `plotarrow` to a script function,
   the emitter now uses its return value in assignments and expressions
   ([#620](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/620)).
-- Number formatting prints `NaN` for either sign of infinity. Ordered
-  comparisons keep the sign of an infinite `float` or `int` even when
-  the engine treats infinity as `na`
-  ([#643](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/643)).
 - Maps can hold objects of a user-defined type, including in declarations
   and function parameters. A fill recalculation restores which object each
   key referred to, and the object's arena restores its fields. This needs
