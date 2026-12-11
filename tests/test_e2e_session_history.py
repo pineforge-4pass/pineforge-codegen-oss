@@ -56,6 +56,7 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen.ast_nodes import Identifier, MemberAccess, NumberLiteral, Subscript
+from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._compile import compile_cpp
 from tests._e2e import (
     REPO_ROOT, build_strategy_library, reference_codegen, reference_engine, run_strategy,
@@ -882,7 +883,7 @@ def test_scripts_without_a_read_keep_their_cpp(place: str, tmp_path: Path) -> No
                     + 'if x\n    strategy.entry("L", strategy.long)\n', encoding="utf-8")
     now, before = transpile_json(pine), transpile_json(pine, reference)
     assert now["ok"] and before["ok"], (now["diagnostics"], before["diagnostics"])
-    cpp = now["cpp"]
+    cpp = without_ordered_na_predicate(now["cpp"])
     generator = _codegen_for(KEPT[place])
     for name in ("_series_arg_1", "_hist_call_1"):
         cpp = cpp.replace(generator._safe_name(name), name)

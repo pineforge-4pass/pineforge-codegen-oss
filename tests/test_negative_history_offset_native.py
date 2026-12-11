@@ -7,7 +7,7 @@ from textwrap import dedent
 import pytest
 
 from pineforge_codegen import transpile
-from tests._checked_ta_cpp import with_pine_source_ta
+from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import without_loop_watchdog
 from tests.test_bool_string_inference import _messages, _run_native, native_env
@@ -375,4 +375,4 @@ def test_other_scripts_keep_complete_reference_cpp(tmp_path, shape):
     # ``no_history`` and ``ta_constants`` build their ta.sma and ta.highest
     # from the checked fixed-length types today; the other references are
     # compared as they are.
-    assert cpp == with_pine_source_ta(before["cpp"])
+    assert without_ordered_na_predicate(cpp) == with_pine_source_ta(before["cpp"])

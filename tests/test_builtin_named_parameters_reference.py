@@ -6,7 +6,7 @@ import pytest
 
 from pineforge_codegen.ast_nodes import FuncDef
 from pineforge_codegen.library_modules import parse_library_module
-from tests._checked_ta_cpp import without_nonfinite_float_forms
+from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import without_loop_watchdog, without_udt_namespace
 from tests._pine_libraries import Layout, library_text
@@ -98,7 +98,7 @@ def test_scripts_without_builtin_named_parameters_keep_complete_cpp(
     before, after = _cpp_pair(source, paths, reference, tmp_path)
     if source == _ARGUMENT_HISTORY:
         after = without_loop_watchdog(after)
-    after = without_udt_namespace(after)
+    after = without_udt_namespace(without_ordered_na_predicate(after))
     assert without_nonfinite_float_forms(after) == before
 
 

@@ -22,6 +22,16 @@ def without_nonfinite_float_forms(cpp: str) -> str:
     )
 
 
+def without_ordered_na_predicate(cpp: str) -> str:
+    """Remove the ordered NaN predicate when comparing with older C++."""
+    return cpp.replace(
+        "const auto is_na = [](const auto& _pf_v) { "
+        "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
+        "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; ",
+        "",
+    )
+
+
 _CHECKED_HEADER = "#include <pineforge/source/pine_ta_length.hpp>\n"
 _FAILURE_HEADERS = "#include <pineforge/run_failure.hpp>\n#include <exception>\n"
 _MATH_HEADER = "#include <pineforge/math.hpp>\n"

@@ -15,7 +15,7 @@ import pytest
 from pineforge_codegen import signatures, transpile
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.symbols import PineType
-from tests._checked_ta_cpp import with_pine_source_ta
+from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
 from tests._e2e import (
     build_strategy_library, reference_codegen, run_strategy,
     skip_unless_e2e_env, transpile_json,
@@ -483,7 +483,7 @@ def test_numeric_tostring_keeps_complete_reference_cpp(tmp_path, body, expressio
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
     expected = with_pine_source_ta(previous["cpp"])
-    assert current["cpp"] == with_number_formatter(expected, reference)
+    assert without_ordered_na_predicate(current["cpp"]) == with_number_formatter(expected, reference)
 
 
 @pytest.mark.parametrize("initializer", (
@@ -646,7 +646,7 @@ def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False):
     expected = previous["cpp"]
     if uses_number_formatter:
         expected = with_number_formatter(expected, reference)
-    assert current["cpp"] == expected
+    assert without_ordered_na_predicate(current["cpp"]) == expected
 
 
 @pytest.mark.parametrize("initializer", (
