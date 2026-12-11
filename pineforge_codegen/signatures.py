@@ -503,6 +503,44 @@ ARRAY_FUNCTIONS: dict[str, IntrinsicFunc] = {
     ], return_type=F)),
 }
 
+# Argument slots after the receiver for the methods with checked keywords.
+CHECKED_ARRAY_METHOD_KWARGS: dict[str, list[str]] = {
+    "concat": ["id2"],
+    "get": ["index"],
+    "set": ["index", "value"],
+    "remove": ["index"],
+    "percentrank": ["index"],
+    "insert": ["index", "value"],
+    "fill": ["value", "index_from", "index_to"],
+    "slice": ["index_from", "index_to"],
+    "first": [],
+    "last": [],
+    "pop": [],
+    "shift": [],
+    "sort": ["order"],
+    "sort_indices": ["order"],
+    "indexof": ["value"],
+    "unshift": ["value"],
+}
+ARRAY_OPTIONAL_PARAMS: dict[str, dict[str, int | None]] = {
+    "fill": {"index_from": 0, "index_to": None},
+    "sort": {"order": None},
+}
+
+# Positional parameter names that a keyword call can bind. Keep these apart
+# from return types: only some array functions have a scalar result record.
+# A receiver by itself is a complete positional call for the methods below.
+ARRAY_METHOD_PARAMETERS = {
+    **dict.fromkeys(("abs", "avg", "clear", "copy", "join", "max", "median",
+                     "min", "mode", "range", "reverse", "size", "standardize",
+                     "stdev", "sum", "variance"), ("id",)),
+    **{name: ("id", *slots) for name, slots in CHECKED_ARRAY_METHOD_KWARGS.items()},
+    **{name: tuple(func.param_names) for name, func in ARRAY_FUNCTIONS.items()},
+    "push": ("id", "value"),
+    "concat": ("id1", "id2"),
+    "covariance": ("id1", "id2"),
+}
+
 MATRIX_FUNCTIONS: dict[str, IntrinsicFunc] = {
     name: _func(f"matrix.{name}", _sig([("id", F)], ret=B))
     for name in (

@@ -10,6 +10,7 @@ from .analyzer.callable_history_names import (
     separate_builtin_script_declarations as _separate_builtin_script_declarations,
 )
 from .analyzer.value_bindings import ValueBindings
+from .array_binding import bind_array_namespace_calls
 from .codegen import CodeGen
 from .codegen.capacities import validate_codegen_options as _validate_codegen_options
 from .cpp_allowlist import REASONS, check_generated_cpp
@@ -110,6 +111,7 @@ def _generate(pine_source: str, check_support: bool, filename: str,
         authored_ast = ast
         _separate_builtin_script_declarations(ast, bindings, pragmas)
         del bindings
+        bind_array_namespace_calls(ast)
         try:
             ast = lower_no_data_requests(ast)
             ast = specialize_security_contexts(ast, filename=filename)

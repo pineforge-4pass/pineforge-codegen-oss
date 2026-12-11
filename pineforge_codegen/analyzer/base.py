@@ -697,6 +697,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 self._error(drawing_all_refusal(kind), node.loc)
         self._value_bindings = ValueBindings(self._ast, self._filename, self._budget)
         self._value_bindings.resolve()
+        from ..array_binding import bind_array_namespace_calls
+        bind_array_namespace_calls(self._ast)
         from .callable_history_names import (
             separate_builtin_callable_locals, separate_builtin_script_declarations,
         )

@@ -20,7 +20,7 @@ import json
 import re
 
 from ..intrinsic_binding import validate_intrinsic_keywords
-from ..signatures import IntrinsicFunc
+from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, IntrinsicFunc
 from ..symbols import PineType
 from ..builtin_constants import ENUM_CONSTANT_VALUES
 from ..color_constants import COLOR_CONSTANT_VALUES
@@ -1210,28 +1210,6 @@ ARRAY_ARGS_READ_REPEATEDLY = {
     "concat": (0,),
 }
 
-# Pine parameter order for the checked-index subset. Keeping the receiver
-# (``id``) separate lets method syntax merge ``a.get(index = i)`` while the
-# namespace-functional path merges ``array.get(id = a, index = i)``.
-CHECKED_ARRAY_METHOD_KWARGS: dict[str, list[str]] = {
-    "concat": ["id2"],
-    "get": ["index"],
-    "set": ["index", "value"],
-    "remove": ["index"],
-    "percentrank": ["index"],
-    "insert": ["index", "value"],
-    "fill": ["value", "index_from", "index_to"],
-    "slice": ["index_from", "index_to"],
-    "first": [],
-    "last": [],
-    "pop": [],
-    "shift": [],
-    "sort": ["order"],
-    "sort_indices": ["order"],
-    "indexof": ["value"],
-    "unshift": ["value"],
-}
-
 MAP_METHODS = {
     "put":      lambda m, args: f"{m}.put({args[0]}, {args[1]})",
     "get":      lambda m, args: f"{m}.get({args[0]})",
@@ -1383,11 +1361,6 @@ MATRIX_OPTIONAL_PARAMS: dict[str, dict[str, int | None]] = {
     "sum": {"id2": None},
     "concat": {"vertical": None},
 }
-ARRAY_OPTIONAL_PARAMS: dict[str, dict[str, int | None]] = {
-    "fill": {"index_from": 0, "index_to": None},
-    "sort": {"order": None},
-}
-
 # Matrix mutators whose established C++ lowering returns ``void``.  A Pine
 # callable may use one as its terminal expression, but its generated numeric
 # fallback wrapper must emit the mutation as a statement and then return the

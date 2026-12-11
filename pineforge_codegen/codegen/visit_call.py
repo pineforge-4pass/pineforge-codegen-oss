@@ -153,7 +153,7 @@ from ..ast_nodes import (
     VarDecl,
 )
 from ..collection_history import history_annotation, literal_offset
-from ..array_binding import bind_array_constructor_arguments
+from ..array_binding import array_namespace_arguments, bind_array_constructor_arguments
 from ..diagnostic_codes import render_diagnostic
 from ..pine_spelling import expr_start
 from ..external_requests import RECORDED_KEY_ANNOTATION, request_stop_marker
@@ -998,11 +998,10 @@ class CallVisitor:
 
     def _array_function_arg_nodes(self, method: str, node: FuncCall) -> list:
         """Merge ``array.method(id=..., ...)`` arguments in signature order."""
+        bound = array_namespace_arguments(node, method)
+        if bound is not None:
+            return bound
         if method == "copy":
-            if len(node.args) == 1 and not node.kwargs:
-                return list(node.args)
-            if not node.args and set(node.kwargs) == {"id"}:
-                return [node.kwargs["id"]]
             self._codegen_error(
                 node,
                 "array.copy: expected exactly one receiver 'id'",

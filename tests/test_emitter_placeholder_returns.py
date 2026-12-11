@@ -91,7 +91,7 @@ OPEN_GAPS = {
     "unlisted nested strategy member, including open and closed trades": (
         "visit_expr.py", "_visit_member_access",
         "outer_ns == 'strategy'"),
-    "array.<function>(...) whose arguments bind no array": (
+    "array call with no positional receiver and no matching keyword binding": (
         "visit_call.py", "_visit_func_call", "not all_nodes"),
     "array.new_color, array.new_table": (
         "visit_call.py", "_visit_func_call",
