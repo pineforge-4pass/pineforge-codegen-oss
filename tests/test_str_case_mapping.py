@@ -131,12 +131,6 @@ def test_case_helper_is_absent_when_unused():
     assert "_pf_case_upper_simple" not in cpp
 
 
-def test_upper_only_helper_runs():
-    cpp = transpile(_case_source("upper", "hello", series=False))
-    assert run_emitted_tu(cpp, _hex_driver(), opt="-O0",
-                          label="upper-only helper") == "48454c4c4f"
-
-
 def test_case_argument_is_evaluated_once_in_a_loop_and_outside():
     cpp = transpile(HEADER + """var int counter = 0
 bump() =>

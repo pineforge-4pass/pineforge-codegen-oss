@@ -173,15 +173,12 @@ def _assert_value_output(cpp: str) -> None:
 
 
 @pytest.mark.parametrize("name", ACCEPTED)
-def test_accepted_block_values_translate(name):
+def test_accepted_block_values_compile(name):
     # The block parser leaves bare selections; typed assignment recursion
     # emits the terminal value without a scalar placeholder.
-    _assert_value_output(transpile(_source(name)))
-
-
-@pytest.mark.parametrize("name", ACCEPTED)
-def test_accepted_block_values_compile(name):
-    compile_cpp(transpile(_source(name)), label=name)
+    cpp = transpile(_source(name))
+    _assert_value_output(cpp)
+    compile_cpp(cpp, label=name)
 
 
 def test_unmeasured_typed_blocks_remain_accepted():

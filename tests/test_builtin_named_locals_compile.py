@@ -1,9 +1,8 @@
 """Compile the same callable-local sources used by the scope comparisons.
 
 The string-with-history rows require successful compilation for neutral and
-built-in spellings, and no row here checks a value. The exception is a
-price-field name (here close) in the shapes typed, nested and two-sites:
-those rows pin the base's refusal instead of a compile outcome.
+built-in spellings, and no row here checks a value. The price refusal
+tests cover the typed, nested and two-site exceptions.
 """
 
 import re
@@ -12,9 +11,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests import _compile as compile_env
-from tests.test_builtin_named_locals_price_refusal import (
-    PRICE_FIELD_NAMES, assert_price_refusal,
-)
+from tests.test_builtin_named_locals_price_refusal import PRICE_FIELD_NAMES
 from tests.test_builtin_named_locals_scope import (
     _ADDITIONAL_LOCAL_SHAPES,
     _LOCAL_NAMES,
@@ -116,16 +113,6 @@ def _keeps_the_base_refusal(shape, name):
     return shape in ("typed", "nested", "two-sites") and name in PRICE_FIELD_NAMES
 
 
-# These pairs run the transpiler only, so they need no compiler.
-@pytest.mark.parametrize("shape,name", [
-    pytest.param(shape, name, id=f"{shape}-{name}")
-    for shape in _STRING_HISTORY_SHAPES for name in _STRING_HISTORY_NAMES
-    if _keeps_the_base_refusal(shape, name)
-])
-def test_string_history_of_price_named_local_keeps_the_base_refusal(shape, name):
-    assert_price_refusal(_string_history_source(name, shape))
-
-
 @pytest.mark.parametrize("shape", _STRING_HISTORY_SHAPES)
 def test_string_history_compile_outcome_matches_neutral_control(shape):
     compile_env.skip_if_no_compile_env()
@@ -135,7 +122,7 @@ def test_string_history_compile_outcome_matches_neutral_control(shape):
     assert control_ok, (shape, control_error)
     for name in _STRING_HISTORY_NAMES:
         if _keeps_the_base_refusal(shape, name):
-            continue  # Pinned without a compiler by the refusal test above.
+            continue  # Pinned in test_builtin_named_locals_price_refusal.py.
         subject_ok, subject_error = _compile_outcome(
             transpile(_string_history_source(name, shape)), f"string-{shape}-{name}",
         )
