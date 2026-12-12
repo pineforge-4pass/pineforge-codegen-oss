@@ -118,7 +118,7 @@ def prior_float_loop_header(cpp: str) -> str:
     )
 
 
-def prior_array_index_checks(cpp: str) -> str:
+def prior_array_index_checks(cpp: str, *, require_all: bool = False) -> str:
     """Compare literal index sites to historical C++ outside the exact changed checks."""
     # Derived, not measured: the bounds and address calculation keep their byte pins.
     sites = re.findall(
@@ -156,4 +156,9 @@ def prior_array_index_checks(cpp: str) -> str:
                 f"NOT COMPARED: array.{method} {name} expected {expected} fragments, found {actual}"
             )
             cpp = cpp.replace(new, old)
+    if require_all:
+        # A typed return before a stop hides that check from the site pattern.
+        assert sites, "NOT COMPARED: no array index check found"
+        left = re.findall(r"return std::isnan\(__pf_raw_\w+_value\); ", cpp)
+        assert not left, f"NOT COMPARED: {len(left)} array index checks were not replaced"
     return cpp
