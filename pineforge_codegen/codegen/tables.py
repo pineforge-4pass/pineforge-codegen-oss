@@ -260,9 +260,12 @@ TIME_TRADINGDAY_HELPER_CPP = "\n".join((
 
 ROUND_STEPS_MARKER = "/* __PINEFORGE_ROUND_STEPS__ */"
 ROUND_STEPS_CPP = """inline double _pf_whole_steps(double value, double step) {
-    constexpr double half_step_margin = 1e-10;  // in steps, measured on TradingView
-    // Divide only the remainder by the step. Whole blocks keep a large
-    // price from losing the last bit at a half, even for steps above one.
+    // Recorded on TradingView 2026-12-13: whole steps use the exact half.
+    if (step == std::floor(step)) return std::round(value / step);
+
+    // Recorded on TradingView 2026-12-13: distance below half in decimal steps.
+    constexpr double half_step_margin = 1e-10;
+    // Divide only the remainder by the step to keep precision at large prices.
     const double magnitude = std::abs(value);
     const double steps_per_block = std::max(1.0, std::floor(1.0 / step + 0.5));
     const double block = steps_per_block * step;
@@ -276,7 +279,6 @@ ROUND_STEPS_CPP = """inline double _pf_whole_steps(double value, double step) {
 inline double _pf_round_digits(double value, double digits) {
     if (std::isnan(digits)) return digits;
     if (!std::isfinite(value)) return value;
-    if (digits == 0.0) return std::round(value);
     const double scale = std::pow(10.0, digits);
     return _pf_whole_steps(value, 1.0 / scale) / scale;
 }"""
