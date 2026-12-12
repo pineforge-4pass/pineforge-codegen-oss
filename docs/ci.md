@@ -73,13 +73,17 @@ publication failure also fails the job.
 | Pyodide Gate / gate and the `gate` commit status | GKE PR / gate and the same `gate` commit status, hosted |
 | Native tests absent from the matrix | GKE PR / engine-main calls shared changes/native jobs; consumed by the same `gate` writer |
 
-The shared pytest matrix runs the same command as both former PR matrices.
-Each Python version runs the suite as four jobs, one per part. Each job sets
-`PF_TEST_SHARD` to its part, for example `2/4`, and `tests/conftest.py` keeps
-the tests whose id hashes to that part, so the four jobs of a Python version
-together run every test exactly once. The pytest job of the push and dispatch
-workflow, `test.yml`, is cut the same way, and a test holds the matrix,
-environment and commands of the two jobs equal.
+The PR and Test workflows run ten pytest jobs per Python version. Each sets
+`PF_TEST_SHARD` to its part, for example `2/10`. `tests/conftest.py` assigns
+tests from `.test_durations` longest first to the lightest part, breaking
+duration ties by node id. Missing entries (or a missing file) use SHA-256 of
+the node id modulo the part count. Each selected test belongs to one part.
+`test-check` compares the ten JUnit counts with an unsharded collection for
+each version. Missing reports fail the comparison. On main, `refresh-durations`
+publishes a replacement timing file from Python 3.12 JUnit reports as an
+artifact for a later update; it neither pushes nor gates. Test also balances
+the separate native checks by module test count across three jobs, then checks
+their combined JUnit against both reference lists.
 The differential leg retains Python 3.14, Node 22, the Pyodide selftest,
 dependency audit and full gate. Package metadata and entity checks run on every
 admitted diff, as does the workflow/App-environment guard.

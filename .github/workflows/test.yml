@@ -292,11 +292,11 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     env:
       PF_CI_LABELS: '["ubuntu-24.04"]'
       PYTHONHASHSEED: "0"
-      PF_TEST_SHARD: "${{ matrix.shard }}/4"
+      PF_TEST_SHARD: "${{ matrix.shard }}/10"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -318,62 +318,134 @@ jobs:
           path: pytest-results.xml
           if-no-files-found: error
 
-  reference-engine:
-    name: reference-engine
-    # The end-to-end modules that compare today's generator with pinned
-    # historical generators. Today's leg runs against engine main, built the
-    # way the native job builds it; every historical leg runs against the
-    # reference engine, the exact release commit below, which the tests read
-    # from PINEFORGE_REFERENCE_ENGINE.
-    # Engine main also runs the clang host-member check and both measured
-    # daily request rows. The public cases run here:
-    # scripts/check_reference_engine_junit.py requires exactly the ids of
-    # tests/reference_engine/public_ids.txt to run and pass, and allows a skip
-    # only for "private fixtures not present". The private-fixture cases run
-    # where those fixtures exist: a private runner, with the same reference
-    # engine and the same no-skip rule (with the fixtures present, nothing may
-    # skip).
-    # The reference engine is built on every run: the admission rules refuse
-    # an Actions cache in every workflow, so a cache needs a base rule change
-    # first (docs/ci.md). No timeout-minutes, like every other job here.
+  pytest-collect:
     needs: [authz, changes]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     env:
+      PF_CI_LABELS: '["ubuntu-24.04"]'
       PYTHONHASHSEED: "0"
-      CXX: /usr/bin/g++
-      REFERENCE_ENGINE_SHA: "5718c5dc05086fc5b66b4cb565617efe837131e3"
+      PF_RECORD_COLLECTION: "1"
     steps:
-      - name: "Check out the exact head with full history"
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: "${{ github.event.pull_request.head.sha || github.sha }}"
           fetch-depth: 0
-          path: candidate
           persist-credentials: false
-      - name: "Resolve public engine MAIN at job runtime"
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest --collect-only -q > collection.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pytest-${{ matrix.python-version }}-collection-${{ github.run_attempt }}
+          path: collected.txt
+          if-no-files-found: error
+
+  refresh-durations:
+    needs: [pytest]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: pytest-3.12-shard-*-${{ github.run_attempt }}
+          path: reports
+      - run: python3 -I scripts/ci_pytest.py refresh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-durations-${{ github.run_attempt }}
+          path: .test_durations
+          include-hidden-files: true
+          if-no-files-found: error
+
+  build-engine-main:
+    needs: [authz, changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.engine.outputs.commit }}
+    env:
+      CXX: /usr/bin/g++
+    steps:
+      - id: engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: pineforge-4pass/pineforge-engine
           ref: main
+          fetch-depth: 1
           path: engine
           persist-credentials: false
-      - name: "Check out the reference engine at its exact release commit"
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: restore
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: engine.tar.zst
+          key: linux-x64-release-engine-v1-${{ steps.engine.outputs.commit }}
+      - name: Build engine main and fetch its public corpus feed
+        if: steps.restore.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release \
+            -DPINEFORGE_BUILD_TESTS=OFF -DPINEFORGE_BUILD_SOURCE_LAYER=ON \
+            "-DCMAKE_CXX_COMPILER=$CXX"
+          cmake --build engine/build --parallel "$(nproc)"
+          git -C engine submodule update --init corpus
+          git -C engine/corpus lfs pull
+          # The native battery reads every Pine source plus the public replay feed.
+          git -C engine rev-parse HEAD > engine/build/commit
+          git -C engine/corpus ls-files -z -- '*.pine' | sed -z 's|^|engine/corpus/|' > pine-files
+          test -s pine-files
+          tar --zstd -cf engine.tar.zst --exclude=.git --exclude=CMakeFiles \
+            engine/build engine/corpus/data/ohlcv_ETH-USDT-USDT_1m.csv --null -T pine-files
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        if: steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        with:
+          path: engine.tar.zst
+          key: linux-x64-release-engine-v1-${{ steps.engine.outputs.commit }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-build-main-${{ github.run_attempt }}
+          path: engine.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+
+  build-reference-engine:
+    needs: [authz, changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.engine.outputs.commit }}
+    env:
+      CXX: /usr/bin/g++
+      REFERENCE_ENGINE_SHA: "5718c5dc05086fc5b66b4cb565617efe837131e3"
+    steps:
+      - id: engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: pineforge-4pass/pineforge-engine
-          ref: "5718c5dc05086fc5b66b4cb565617efe837131e3"
+          ref: 5718c5dc05086fc5b66b4cb565617efe837131e3
           fetch-depth: 0
           path: reference-engine
           persist-credentials: false
+      - id: restore
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: reference-engine.tar.zst
+          key: linux-x64-release-reference-engine-v1-${{ steps.engine.outputs.commit }}
       - name: "Require the reference engine to be exactly that commit"
         shell: "bash"
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/reference-engine"
-          mkdir -p "$out"
           head=$(git -C reference-engine rev-parse --verify 'HEAD^{commit}')
           release=$(git -C reference-engine rev-parse --verify 'refs/tags/v1.0.0^{commit}')
           if [[ "$release" != "$head" ]]; then
@@ -384,9 +456,89 @@ jobs:
             echo "::error::reference engine HEAD is $head, not $REFERENCE_ENGINE_SHA"
             exit 1
           fi
+      - name: Build the reference engine once
+        if: steps.restore.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S reference-engine -B reference-engine/build -DCMAKE_BUILD_TYPE=Release \
+            -DPINEFORGE_BUILD_TESTS=OFF -DPINEFORGE_BUILD_SOURCE_LAYER=ON \
+            "-DCMAKE_CXX_COMPILER=$CXX"
+          cmake --build reference-engine/build --parallel "$(nproc)"
+          git -C reference-engine rev-parse HEAD > reference-engine/build/commit
+          tar --zstd -cf reference-engine.tar.zst --exclude=.git --exclude=CMakeFiles reference-engine/build
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        if: steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        with:
+          path: reference-engine.tar.zst
+          key: linux-x64-release-reference-engine-v1-${{ steps.engine.outputs.commit }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-build-reference-${{ github.run_attempt }}
+          path: reference-engine.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+
+  native-check:
+    needs: [build-engine-main, build-reference-engine]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      PYTHONHASHSEED: "0"
+      CXX: /usr/bin/g++
+      PF_TEST_SHARD: "${{ matrix.shard }}/3"
+      ENGINE_SHA: ${{ needs.build-engine-main.outputs.commit }}
+      REFERENCE_ENGINE_SHA: ${{ needs.build-reference-engine.outputs.commit }}
+    steps:
+      - name: "Check out the exact head with full history"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          fetch-depth: 0
+          path: candidate
+          persist-credentials: false
+      - name: Check out the same engine main sources as the build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: pineforge-4pass/pineforge-engine
+          ref: ${{ needs.build-engine-main.outputs.commit }}
+          path: engine
+          persist-credentials: false
+      - name: Check out the resolved reference with its release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: pineforge-4pass/pineforge-engine
+          ref: ${{ needs.build-reference-engine.outputs.commit }}
+          fetch-depth: 0
+          path: reference-engine
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: native-build-*-${{ github.run_attempt }}
+          merge-multiple: true
+      - name: Unpack the resolved builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar --zstd -xf engine.tar.zst
+          tar --zstd -xf reference-engine.tar.zst
+          out="$RUNNER_TEMP/reference-engine"
+          mkdir -p "$out"
+          for dir in engine reference-engine; do
+            expected="$ENGINE_SHA"
+            if [[ "$dir" == reference-engine ]]; then expected="$REFERENCE_ENGINE_SHA"; fi
+            actual=$(cat "$dir/build/commit")
+            if [[ ! "$expected" =~ ^[0-9a-f]{40}$ || "$actual" != "$expected" ]]; then
+              echo "::error::NOT COMPARED: $dir archive $actual, checkout $expected"
+              exit 1
+            fi
+          done
           {
-            echo "reference engine: $head tree $(git -C reference-engine rev-parse --verify 'HEAD^{tree}')"
-            echo "engine main: $(git -C engine rev-parse --verify 'HEAD^{commit}') tree $(git -C engine rev-parse --verify 'HEAD^{tree}')"
+            echo "reference engine: $REFERENCE_ENGINE_SHA tree $(git -C reference-engine rev-parse --verify 'HEAD^{tree}')"
+            echo "engine main: $ENGINE_SHA tree $(git -C engine rev-parse --verify 'HEAD^{tree}')"
             echo "codegen: $(git -C candidate rev-parse --verify 'HEAD^{commit}')"
           } | tee "$out/identity.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: "Set up Python"
@@ -401,24 +553,6 @@ jobs:
           sudo apt-get install -y clang
           cd candidate
           python -m pip install -e ".[dev]"
-      - name: "Build engine main and fetch its public corpus feed"
-        shell: "bash"
-        run: |
-          set -euo pipefail
-          cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release \
-            -DPINEFORGE_BUILD_TESTS=OFF -DPINEFORGE_BUILD_SOURCE_LAYER=ON \
-            "-DCMAKE_CXX_COMPILER=$CXX"
-          cmake --build engine/build --parallel "$(nproc)"
-          git -C engine submodule update --init corpus
-          git -C engine/corpus lfs pull
-      - name: "Build the reference engine once"
-        shell: "bash"
-        run: |
-          set -euo pipefail
-          cmake -S reference-engine -B reference-engine/build -DCMAKE_BUILD_TYPE=Release \
-            -DPINEFORGE_BUILD_TESTS=OFF -DPINEFORGE_BUILD_SOURCE_LAYER=ON \
-            "-DCMAKE_CXX_COMPILER=$CXX"
-          cmake --build reference-engine/build --parallel "$(nproc)"
       - name: "Run native host, daily request and historical generator checks"
         shell: "bash"
         run: |
@@ -461,7 +595,7 @@ jobs:
           export PINEFORGE_REFERENCE_ENGINE="$work/reference-engine"
           export PINEFORGE_REQUIRE_NATIVE=1
           cd "$work/candidate"
-          python -m pytest -q -n auto -ra --junitxml="$out/junit.xml" \
+          python -m pytest -q -n auto -ra --dist=loadfile --junitxml="$out/junit.xml" \
             tests/test_host_member_names.py::test_committed_host_members_are_the_derived_set \
             tests/test_host_member_names.py::test_generated_code_reads_no_unreserved_host_member \
             tests/test_e2e_daily_close_on_hourly.py \
@@ -472,20 +606,55 @@ jobs:
             tests/test_e2e_bar_magnifier_flag.py \
             tests/test_e2e_function_global_history.py \
             tests/test_e2e_strategy_defaults.py 2>&1 | tee "$out/pytest.log"
-          python3 -I scripts/check_reference_engine_junit.py \
-            --junit "$out/junit.xml" \
-            --public tests/reference_engine/public_ids.txt \
-            --reference tests/reference_engine/needs_reference_ids.txt
       - name: "Retain identities, the pytest log and JUnit"
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: reference-engine-${{ github.run_attempt }}
+          name: native-part-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/reference-engine
           if-no-files-found: error
 
+  reference-engine:
+    name: reference-engine
+    needs: [native-check]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every native part to succeed
+        env:
+          RESULT: ${{ needs.native-check.result }}
+        run: |
+          if [[ "$RESULT" != success ]]; then
+            echo "::error::NOT COMPARED: native parts result $RESULT, expected success"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: native-part-*-${{ github.run_attempt }}
+          path: reports
+      - name: Check the union against both pinned lists
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci_pytest.py merge
+          python3 -I scripts/check_reference_engine_junit.py \
+            --junit reports/junit.xml \
+            --public tests/reference_engine/public_ids.txt \
+            --reference tests/reference_engine/needs_reference_ids.txt
+      - name: Retain the combined JUnit
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: reference-engine-${{ github.run_attempt }}
+          path: reports/junit.xml
+          if-no-files-found: error
+
   test-check:
-    needs: [authz, changes, workflow-lint, package-files, pytest]
+    needs: [authz, changes, workflow-lint, package-files, pytest, pytest-collect]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     permissions:
@@ -598,12 +767,20 @@ jobs:
             fi
           fi
           printf 'docs_only=%s\nworkflows_only=%s\ncode=%s\n' "$docs_only" "$workflows_only" "$code" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.authz.result == 'success' && needs.changes.outputs.code == 'true'
+        with:
+          pattern: pytest-*-${{ github.run_attempt }}
+          path: reports
+      - name: Compare collected tests per Python version
+        if: needs.authz.result == 'success' && needs.changes.outputs.code == 'true'
+        run: python3 -I scripts/ci_pytest.py count
       - name: "Require success or independently proven cheap skips"
         if: "${{ needs.authz.result == 'success' }}"
         shell: "bash"
         env:
           NEEDS: "${{ toJSON(needs) }}"
-          HEAVY_JOBS: "[\"pytest\"]"
+          HEAVY_JOBS: "[\"pytest\",\"pytest-collect\"]"
           DOCS_ONLY: "${{ steps.classify.outputs.docs_only }}"
           WORKFLOWS_ONLY: "${{ steps.classify.outputs.workflows_only }}"
         run: |
