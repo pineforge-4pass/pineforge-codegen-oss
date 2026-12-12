@@ -19,7 +19,8 @@ POD_JOBS = {"workflow-lint", "package-files", "pytest", "differential"}
 TEST_POD_JOBS = {"workflow-lint", "package-files", "pytest"}
 POD_RUNNER = "ubuntu-24.04"
 PYTEST_SHARDS = 4
-BALANCED_SHARDS = 10
+WORKFLOW_SHARDS = 10  # The checked-in workflows stay at ten during adoption.
+BALANCED_SHARDS = {10, 15}
 ENGINE_BUILDS = {"build-engine-main": "engine", "build-reference-engine": "reference-engine"}
 MAIN_EVENT = ("github.ref == 'refs/heads/main' && "
               "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')")
@@ -670,6 +671,11 @@ def count_steps(*, pr):
             + guard + "        run: python3 -I scripts/ci_pytest.py count\n")
 
 
+def pytest_shard_values(parts):
+    """Exact matrix axis and quoted environment value for the same split."""
+    return str(list(range(1, parts + 1))), '"${{ matrix.shard }}/' + str(parts) + '"'
+
+
 def check_workflows(sources):
     driver = sources.get(NATIVE_DRIVER)
     require(isinstance(driver, str),
@@ -858,16 +864,16 @@ def check_workflows(sources):
                 "PYTHONHASHSEED": '"0"',
             } if name in {"pytest", "differential"} else {})
             if name == "pytest":
-                # Only the graph with the collection check may use ten parts.
-                parts = BALANCED_SHARDS if balanced else PYTEST_SHARDS
-                shard_axis = str(list(range(1, parts + 1)))
-                shard_env = '"${{ matrix.shard }}/' + str(parts) + '"'
+                counts = BALANCED_SHARDS if balanced else {PYTEST_SHARDS}
+                allowed = dict(pytest_shard_values(parts) for parts in counts)
+                # Keep the existing refusal's example tied to the checked-in split.
+                shard_axis, shard_env = pytest_shard_values(WORKFLOW_SHARDS if balanced else PYTEST_SHARDS)
                 matrix = mapping_at(body, "matrix", 6)
                 pod_env = mapping_at(body, "env", 4)
                 require((not balanced and set(matrix) == {"python-version"} and pod_env == expected_env)
                         or (set(matrix) == {"python-version", "shard"}
-                            and matrix["shard"] == shard_axis
-                            and pod_env == {**expected_env, "PF_TEST_SHARD": shard_env}),
+                            and matrix["shard"] in allowed
+                            and pod_env == {**expected_env, "PF_TEST_SHARD": allowed[matrix["shard"]]}),
                         f"{name}: pod environment differs: the matrix keys must be exactly "
                         f"python-version, or exactly python-version and shard; matrix shard axis "
                         f"and PF_TEST_SHARD must be absent together or be shard: {shard_axis} and "
@@ -1765,7 +1771,7 @@ def balanced_fixture():
     if "pytest-collect" in jobs(sources[pr]):
         return sources
     for path in (pr, push):
-        text = ten_part_workflow(sources[path])
+        text = balanced_part_workflow(sources[path], WORKFLOW_SHARDS)
         count = collection_job(pr=path == pr, docs=False)
         text = replace_once(text, "  test-check:\n",
                             "  pytest-collect:\n" + count + "\n  test-check:\n")
@@ -1851,7 +1857,7 @@ def test_balanced_pytest_and_native_jobs_are_admitted():
     # Isolate the matrix refusal from the independent cache refusal below.
     old = legacy_fixture(candidate)
     paths = (".github/workflows/gke-pr.yml", ".github/workflows/test.yml")
-    new_axes = {path: ten_part_workflow(old[path]) for path in paths}
+    new_axes = {path: balanced_part_workflow(old[path], WORKFLOW_SHARDS) for path in paths}
     with pytest.raises(ValueError, match="matrix shard axis and PF_TEST_SHARD"):
         base_admission()({**old, **new_axes})
     check_workflows(candidate)
@@ -1859,6 +1865,34 @@ def test_balanced_pytest_and_native_jobs_are_admitted():
         check_workflows({**candidate, paths[0]: four_part_workflow(candidate[paths[0]])})
     with pytest.raises(ValueError, match="test.yml pytest: the matrix differs"):
         check_workflows({**candidate, paths[1]: four_part_workflow(candidate[paths[1]])})
+
+
+def test_balanced_pytest_requires_matching_allowed_part_counts():
+    import pytest
+
+    sources = balanced_fixture()
+    pr, push = ".github/workflows/gke-pr.yml", ".github/workflows/test.yml"
+
+    # Build the candidate independently of the counts admitted by the checker.
+    def candidate(parts, divisor):
+        result = dict(sources)
+        for path in (pr, push):
+            text = four_part_workflow(sources[path])
+            axis = f"        shard: {list(range(1, parts + 1))}\n"
+            variable = '      PF_TEST_SHARD: "${{ matrix.shard }}/' + str(divisor) + '"\n'
+            text = replace_once(text, SHARD_AXIS_LINE, axis)
+            result[path] = replace_once(text, SHARD_VARIABLE_LINE, variable)
+        return result
+
+    ten = candidate(10, 10)
+    fifteen = candidate(15, 15)
+    check_workflows(ten)
+    check_workflows(fifteen)
+    for parts, divisor in ((12, 12), (10, 15), (15, 10)):
+        with pytest.raises(ValueError, match="matrix shard axis and PF_TEST_SHARD"):
+            check_workflows(candidate(parts, divisor))
+    with pytest.raises(ValueError, match="test.yml pytest: the matrix differs"):
+        check_workflows({**ten, push: fifteen[push]})
 
 
 def test_engine_cache_uses_the_checkout_commit_and_saves_only_on_main():
@@ -1894,8 +1928,11 @@ def test_engine_cache_uses_the_checkout_commit_and_saves_only_on_main():
 # reads them: it compares the written text of the list and of the value.
 SHARD_AXIS_LINE = "        shard: [1, 2, 3, 4]\n"
 SHARD_VARIABLE_LINE = '      PF_TEST_SHARD: "${{ matrix.shard }}/4"\n'
-TEN_AXIS_LINE = "        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n"
-TEN_VARIABLE_LINE = '      PF_TEST_SHARD: "${{ matrix.shard }}/10"\n'
+
+
+def balanced_shard_lines(parts):
+    axis, variable = pytest_shard_values(parts)
+    return f"        shard: {axis}\n", f"      PF_TEST_SHARD: {variable}\n"
 
 
 def legacy_fixture(sources):
@@ -1917,7 +1954,9 @@ def one_part_workflow(original):
     body = jobs(original)["pytest"]
     pair = tuple(line for line in body.splitlines(keepends=True)
                  if line.startswith(("        shard:", "      PF_TEST_SHARD:")))
-    assert pair in ((), (SHARD_AXIS_LINE, SHARD_VARIABLE_LINE), (TEN_AXIS_LINE, TEN_VARIABLE_LINE)), (
+    assert pair in ((), (SHARD_AXIS_LINE, SHARD_VARIABLE_LINE)) or any(
+        pair == balanced_shard_lines(parts) for parts in BALANCED_SHARDS
+    ), (
         "the shard axis and divisor must be both absent or both present exactly once"
     )
     if not pair:
@@ -1946,12 +1985,14 @@ def four_part_workflow(original):
     return replace_once(plain, body, cut)
 
 
-def ten_part_workflow(original):
+def balanced_part_workflow(original, parts):
+    assert parts in BALANCED_SHARDS
+    axis, variable = balanced_shard_lines(parts)
     four = four_part_workflow(original)
     body = jobs(four)["pytest"]
-    ten = replace_once(body, SHARD_AXIS_LINE, TEN_AXIS_LINE)
-    ten = replace_once(ten, SHARD_VARIABLE_LINE, TEN_VARIABLE_LINE)
-    return replace_once(four, body, ten)
+    cut = replace_once(body, SHARD_AXIS_LINE, axis)
+    cut = replace_once(cut, SHARD_VARIABLE_LINE, variable)
+    return replace_once(four, body, cut)
 
 
 def test_four_part_pytest_job_is_accepted():
@@ -1976,9 +2017,11 @@ def test_real_pr_workflow_has_exactly_one_admitted_pytest_shape():
     check_workflows(sources)
     for filename in (path, push_path):
         current = sources[filename]
-        shapes = ((ten_part_workflow,) if "pytest-collect" in jobs(current)
-                  else (one_part_workflow, four_part_workflow))
-        assert sum(current == shape(current) for shape in shapes) == 1
+        if "pytest-collect" in jobs(current):
+            shapes = [balanced_part_workflow(current, parts) for parts in BALANCED_SHARDS]
+        else:
+            shapes = [one_part_workflow(current), four_part_workflow(current)]
+        assert shapes.count(current) == 1
     sources = legacy_fixture(sources)
     real = sources[path]
     one_part, four_part = one_part_workflow(real), four_part_workflow(real)
@@ -2348,7 +2391,7 @@ def test_test_workflow_pytest_job_is_held_to_the_admitted_shape():
     if_line = "    if: needs.changes.outputs.code == 'true'\n"
     fail_fast_line = "      fail-fast: false\n"
     versions_line = '        python-version: ["3.11", "3.12", "3.13", "3.14"]\n'
-    axis, variable = ((TEN_AXIS_LINE, TEN_VARIABLE_LINE) if "pytest-collect" in jobs(real)
+    axis, variable = (balanced_shard_lines(WORKFLOW_SHARDS) if "pytest-collect" in jobs(real)
                       else (SHARD_AXIS_LINE, SHARD_VARIABLE_LINE))
     env_lines = (
         "      PF_CI_LABELS: '[\"ubuntu-24.04\"]'\n"
