@@ -210,6 +210,28 @@ def test_unknown_color_function_rejected():
     _expect_error(src, "color.not_real")
 
 
+@pytest.mark.parametrize("declaration", [
+    "tint(color c = color.missing_tint) => c\n",
+    "method tint(bool self, color c = color.missing_tint) => self ? c : color.blue\n",
+    "type Palette\n    color tint = color.missing_tint\n",
+])
+def test_unknown_constant_in_default_is_refused(declaration):
+    diagnostic, = _check(PRELUDE + declaration)
+    assert diagnostic.level is Level.ERROR
+    assert diagnostic.code == "PF-E5036"
+    assert diagnostic.args == {"name": "color.missing_tint"}
+
+
+@pytest.mark.parametrize("declaration", [
+    "tint(color c = color.red) => c\n",
+    "method tint(bool self, color c = color.red) => self ? c : color.blue\n",
+    "type Palette\n    color tint = color.red\n",
+    "tint(color c = color.new(color.red, 50)) => c\n",
+])
+def test_known_constant_or_call_in_default_is_accepted(declaration):
+    assert _check(PRELUDE + declaration) == []
+
+
 def test_unknown_timeframe_function_rejected():
     src = PRELUDE + 'x = timeframe.not_real("60")\n'
     _expect_error(src, "timeframe.not_real")
@@ -520,7 +542,37 @@ def test_request_security_previously_accepted_unsafe_local_shadow_warns():
         + 'data = local_fn()\n'
     )
     assert _errors(src) == []
-    assert len([d for d in _warnings(src) if "can select an alternate symbol" in d.message]) == 1
+    warning, = [d for d in _warnings(src) if "can select an alternate symbol" in d.message]
+    assert warning.message.startswith("request.security(")
+    assert warning.code == "PF-W1523"
+
+
+def test_request_security_lower_tf_alternate_symbol_warning_names_call():
+    src = (
+        PRELUDE
+        + 'sym = close > open ? syminfo.tickerid : "AAA:YYY"\n'
+        + 'data = request.security_lower_tf(sym, "1", close)\n'
+    )
+    assert _errors(src) == []
+    warning, = [d for d in _warnings(src) if "can select an alternate symbol" in d.message]
+    assert warning.message.startswith("request.security_lower_tf(")
+    assert warning.code == "PF-W1523"
+
+
+def test_request_security_lower_tf_helper_fallback_warning_names_call():
+    src = (
+        PRELUDE
+        + 'useChart = input.bool(true, "Use chart")\n'
+        + 'var string chartSymbol = syminfo.tickerid\n'
+        + 'readBars(sym) => request.security_lower_tf(sym, "1", close)\n'
+        + 'bars = readBars(useChart ? chartSymbol : "AAA:YYY")\n'
+        + 'if array.size(bars) > 0\n    strategy.entry("L", strategy.long)\n'
+    )
+    result = transpile_full(src)
+    warning, = [d for d in result["diagnostics"] if "can select an alternate symbol" in d.message]
+    assert warning.message.startswith("request.security_lower_tf(")
+    assert "request.security symbol" not in warning.message
+    assert warning.code == "PF-W1500"
 
 
 def test_request_security_nested_rebind_of_global_is_deferred():
@@ -538,7 +590,7 @@ def test_request_security_nested_rebind_of_global_is_deferred():
 def test_request_security_mixed_ternary_warns_without_refusal():
     src = PRELUDE + 'data = request.security(true ? "EXCH:OTHER" : syminfo.tickerid, "D", close)\n'
     result = transpile_full(src)
-    warnings = [d for d in result["diagnostics"] if "can select an alternate symbol" in d.message]
+    warnings = [d for d in result["diagnostics"] if d.code == "PF-W1523"]
     assert len(warnings) == 1
     assert warnings[0].location.line == 3
 
@@ -550,7 +602,7 @@ def test_request_security_mixed_ternary_through_alias_warns():
         + 'data = request.security(sym, "D", close)\n'
     )
     assert _errors(src) == []
-    assert len([d for d in _warnings(src) if "can select an alternate symbol" in d.message]) == 1
+    assert len([d for d in _warnings(src) if d.code == "PF-W1523"]) == 1
 
 
 def test_request_security_all_chart_safe_ternary_does_not_warn():
