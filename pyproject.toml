@@ -62,6 +62,7 @@ only-include = [
     "README.md",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
+    "AGENTS.md",
     "LEGAL.md",
     "LICENSE",
     "VERSION",
