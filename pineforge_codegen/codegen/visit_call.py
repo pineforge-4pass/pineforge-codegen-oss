@@ -849,9 +849,38 @@ class CallVisitor:
             return self._coerce_int_slot(rendered, value_node, "int64_t")
         return rendered
 
+    def _array_get_index_expr(self, node: ASTNode) -> str:
+        """Keep infinity distinct from a missing index until the checked read."""
+        if not isinstance(node, FuncCall) or len(node.args) != 1 or node.kwargs:
+            return self._visit_expr(node)
+        name, namespace = self._resolve_callee(node.callee)
+        source = node.args[0]
+        if namespace is None and name == "int" and self._emitted_value_is_double(source):
+            # The getter truncates doubles itself. Preserve the cast's missing
+            # result for finite overflow and the reserved minimum integer.
+            owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
+            wide = self._expr_returns_wide_int(
+                node, owner, set(), getattr(self, "_active_call_site_idx", None))
+            width = "int64_t" if wide else "int"
+            return (
+                "([](double _pf_index) { "
+                f"constexpr double _pf_min = std::numeric_limits<{width}>::min(); "
+                "if (std::isfinite(_pf_index) && (_pf_index <= _pf_min || _pf_index >= -_pf_min)) "
+                f"return na<double>(); return _pf_index; }})({self._visit_expr(source)})"
+            )
+        if namespace == "math" and name == "round" and self._emitted_value_is_double(source):
+            return (
+                "([](double _pf_index) { return std::isfinite(_pf_index) "
+                f"? _pf_index : na<double>(); }})({self._visit_expr(node)})"
+            )
+        # floor and ceil already pass their double results to the getter.
+        return self._visit_expr(node)
+
     def _array_method_args(
         self, method: str, arg_nodes: list, spec: TypeSpec | None,
     ) -> list[str]:
+        if method == "get" and len(arg_nodes) == 1:
+            return [self._array_get_index_expr(arg_nodes[0])]
         elem_spec = (
             spec.element
             if spec is not None and spec.kind == "array" and spec.element is not None

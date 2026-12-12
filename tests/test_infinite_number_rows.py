@@ -101,6 +101,9 @@ int main() {
 @pytest.mark.parametrize("element, declaration, access, expected", [
     pytest.param("float", "", f"array.get(values, math.floor({INF}))", INDEX_ERROR, id="floor"),
     pytest.param("float", "", f"array.get(values, math.ceil({INF}))", INDEX_ERROR, id="ceil"),
+    # Recorded on TradingView (2026-12-13): int passes infinity to get and round gives na.
+    pytest.param("float", "", f"array.get(values, int({INF}))", INDEX_ERROR, id="int-cast"),
+    pytest.param("float", "", f"array.get(values, math.round({INF}))", None, id="round"),
     pytest.param("float", "", "array.get(values, na)", None, id="missing"),
     pytest.param("int", "int idx = int(na)", "values.get(idx)", None, id="int-int"),
     pytest.param("float", "int idx = int(na)", "values.get(idx)", None, id="float-int"),
@@ -132,3 +135,21 @@ plot(observed)
     else:
         assert error == expected
         assert finished == "0"
+
+
+# Derived, not measured: finite indices still truncate or round before the read.
+@pytest.mark.parametrize("index", ["int(2.7)", "math.round(1.6)"])
+def test_array_get_finite_index(index):
+    pine = f"""//@version=6
+strategy("Finite index")
+values = array.from(10.0, 20.0, 30.0)
+float observed = array.get(values, {index})
+finished = true
+plot(observed)
+"""
+    error, finished, value = run_emitted_tu(
+        transpile(pine), LOOP_DRIVER, opt="-O2", label=index,
+    ).splitlines()
+    assert error == ""
+    assert finished == "1"
+    assert float(value) == 30.0
