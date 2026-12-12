@@ -133,6 +133,7 @@ def assert_test_workflow_runner_routing(workflow):
         "package-files": ["    runs-on: ubuntu-24.04"],
         "pytest": ["    runs-on: ubuntu-24.04"],
         "pytest-collect": ["    runs-on: ubuntu-24.04"],
+        "pytest-engine": ["    runs-on: ubuntu-24.04"],
         "refresh-durations": ["    runs-on: ubuntu-24.04"],
         "build-engine-main": ["    runs-on: ubuntu-24.04"],
         "build-reference-engine": ["    runs-on: ubuntu-24.04"],
@@ -282,7 +283,8 @@ def assert_package_file_checks(workflow):
     assert re.search(
         r"^        run: python -m pytest -q tests/test_license_entity\.py$", package, re.M,
     ), "package-files must execute the entity test"
-    assert "needs: [authz, changes, workflow-lint, package-files, pytest, pytest-collect]" in jobs["test-check"]
+    assert ("needs: [authz, changes, workflow-lint, package-files, pytest, pytest-collect, "
+            "pytest-engine, native-check]") in jobs["test-check"]
 
 
 def test_test_workflow_runs_package_file_and_entity_checks_on_every_diff():
@@ -534,18 +536,20 @@ PYTEST_CUT_MESSAGES = {
 
 
 def assert_pytest_jobs_are_cut_the_same_way(pr_workflow, push_workflow):
-    """The pytest job of the pull request workflow and that of the push and dispatch workflow.
-
-    The admission rules read the pull request workflow only. This is the check that the
-    push and dispatch workflow runs the same parts, with the same environment and the
-    same commands, so that neither of them can silently run less than the whole suite.
-    """
-    from tests.test_gke_pr_admission import WORKFLOW_SHARDS as PYTEST_SHARDS, mapping_at, runs
+    """The ordinary push matrix and its engine job together cover the PR split."""
+    from tests.test_gke_pr_admission import (
+        WORKFLOW_SHARDS as PYTEST_SHARDS, mapping_at, runs, value_at,
+    )
 
     pr_job = job_blocks(pr_workflow)["pytest"]
-    push_job = job_blocks(push_workflow)["pytest"]
+    push_jobs = job_blocks(push_workflow)
+    push_job = push_jobs["pytest"]
     matrix = mapping_at(pr_job, "matrix", 6)
-    assert matrix == mapping_at(push_job, "matrix", 6), PYTEST_CUT_MESSAGES["matrix"]
+    versions = json.loads(matrix["python-version"])
+    assert versions.count("3.12") == 1, PYTEST_CUT_MESSAGES["matrix"]
+    versions.remove("3.12")
+    ordinary = {**matrix, "python-version": json.dumps(versions)}
+    assert ordinary == mapping_at(push_job, "matrix", 6), PYTEST_CUT_MESSAGES["matrix"]
     env = mapping_at(pr_job, "env", 4)
     assert env == mapping_at(push_job, "env", 4), PYTEST_CUT_MESSAGES["env"]
     commands = runs(pr_job)
@@ -559,6 +563,12 @@ def assert_pytest_jobs_are_cut_the_same_way(pr_workflow, push_workflow):
     assert matrix.get("shard") == axis, PYTEST_CUT_MESSAGES["axis"]
     variable = '"${{ matrix.shard }}/' + str(PYTEST_SHARDS) + '"'
     assert env.get("PF_TEST_SHARD") == variable, PYTEST_CUT_MESSAGES["variable"]
+    engine = push_jobs["pytest-engine"]
+    assert value_at(engine, 10, "python-version") == '"3.12"', PYTEST_CUT_MESSAGES["matrix"]
+    engine_axis = ["collection", *map(str, range(1, PYTEST_SHARDS + 1))]
+    assert mapping_at(engine, "matrix", 6) == {"shard": json.dumps(engine_axis)}, PYTEST_CUT_MESSAGES["axis"]
+    assert value_at(engine, 10, "PF_TEST_SHARD") == variable, PYTEST_CUT_MESSAGES["variable"]
+    assert runs(engine)[-1] == commands[-1], PYTEST_CUT_MESSAGES["commands"]
 
 
 def assert_cut_refused(pr_workflow, push_workflow, reason, label):
@@ -594,7 +604,7 @@ def shard_variable_line(divisor):
     return '      PF_TEST_SHARD: "${{ matrix.shard }}/' + str(divisor) + '"\n'
 
 
-def test_both_real_workflows_are_cut_into_ten_parts():
+def test_both_real_workflows_use_the_installed_part_count():
     assert_pytest_jobs_are_cut_the_same_way(
         (WORKFLOWS / "gke-pr.yml").read_text(encoding="utf-8"),
         (WORKFLOWS / "test.yml").read_text(encoding="utf-8"),
@@ -624,14 +634,13 @@ def test_cut_check_holds_for_the_installed_split_and_refuses_a_change_to_one_wor
         ("the PF_TEST_SHARD line removed", shard_variable_line(PYTEST_SHARDS), "", "env"),
         ("the shard line removed", shard_axis_line(PYTEST_SHARDS), "", "matrix"),
         ("pytest workers changed to 2", "pytest -q -n auto -rs", "pytest -q -n 2 -rs", "runs"),
-        ("one Python version removed", '["3.11", "3.12", "3.13", "3.14"]',
-         '["3.11", "3.12", "3.13"]', "matrix"),
+        ("one Python version removed", ', "3.14"]', ']', "matrix"),
         ("one more env entry", shard_variable_line(PYTEST_SHARDS),
          shard_variable_line(PYTEST_SHARDS) + '      PF_EXTRA_ENTRY: "1"\n', "env"),
     ]:
         for position, name in enumerate(("gke-pr.yml", "test.yml")):
             changed = list(texts)
-            # The collection matrix also names the four Python versions.
+            # Change just the ordinary job, not collection or the engine job.
             body = job_blocks(changed[position])["pytest"]
             changed[position] = replace_once(changed[position], body, replace_once(body, before, after))
             assert_cut_refused(*changed, reason, f"{label} in {name}")
@@ -659,7 +668,10 @@ def test_cut_check_refuses_two_equal_texts_that_are_not_cut_as_expected():
         ("the PF_TEST_SHARD line removed", shard_variable_line(PYTEST_SHARDS), "", "variable"),
         ("pytest workers changed to 2", "pytest -q -n auto -rs", "pytest -q -n 2 -rs", "commands"),
     ]:
-        changed = [replace_once(text, before, after) for text in balanced]
+        changed = []
+        for text in balanced:
+            body = job_blocks(text)["pytest"]
+            changed.append(replace_once(text, body, replace_once(body, before, after)))
         assert_cut_refused(*changed, reason, f"{label} in both workflows")
     # The install line stands in more than one job, so it is changed inside the pytest
     # job alone. Changed in both workflows alike, the two jobs stay equal, and only the
@@ -928,8 +940,9 @@ def test_test_check_rejects_unsuccessful_package_files_on_docs_only_diff(package
     assert_aggregate_rejects(
         workflow, "skipped", tmp_path, package_result=package_result, docs_only="true",
     )
-    original = "    needs: [authz, changes, workflow-lint, package-files, pytest, pytest-collect]\n"
-    replacement = "    needs: [authz, changes, workflow-lint, pytest, pytest-collect]\n"
+    original = ("    needs: [authz, changes, workflow-lint, package-files, pytest, pytest-collect, "
+                "pytest-engine, native-check]\n")
+    replacement = original.replace("package-files, ", "")
     assert workflow.count(original) == 1, "mutation must find the aggregate dependency list exactly once"
     mutant = workflow.replace(original, replacement, 1)
     assert mutant != workflow
@@ -944,8 +957,8 @@ def test_test_check_rejects_unsuccessful_package_files_on_docs_only_diff(package
 
 def test_test_check_rejects_package_files_added_to_heavy_jobs(tmp_path):
     workflow = (WORKFLOWS / "test.yml").read_text(encoding="utf-8")
-    original = '          HEAVY_JOBS: "[\\"pytest\\",\\"pytest-collect\\"]"\n'
-    replacement = '          HEAVY_JOBS: "[\\"package-files\\",\\"pytest\\",\\"pytest-collect\\"]"\n'
+    original = r'          HEAVY_JOBS: "[\"pytest\",\"pytest-collect\",\"pytest-engine\",\"native-check\"]"' + "\n"
+    replacement = original.replace("[", r'[\"package-files\",')
     assert workflow.count(original) == 1, "mutation must find the aggregate heavy-job list exactly once"
     mutant = workflow.replace(original, replacement, 1)
     assert mutant != workflow

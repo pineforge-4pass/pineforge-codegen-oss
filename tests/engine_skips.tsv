@@ -1,0 +1,5 @@
+tests.test_compile_corpus::test_corpus_strategy_transpiles_and_compiles[no-corpus-strategies]	Only collected without corpus sources. Supply the corpus on every Python version to replace this placeholder with strategy cases.
+tests.test_foreign_requests::test_currency_forms_compile_through_the_checked_path[keyword]	The checked path rejects the named currency argument until the engine supports conversion.
+tests.test_foreign_requests::test_currency_forms_compile_through_the_checked_path[seventh]	The checked path rejects the positional currency argument until the engine supports conversion.
+tests.test_foreign_requests::test_currency_target_reaches_emitted_registration	The engine registration needs a target parameter before the generated call can pass the currency.
+tests.test_parser::test_parse_basic_strategy[no-engine-checkout]	Only collected without an engine checkout. Supply the checkout and corpus on every Python version to collect the real parser cases instead.
