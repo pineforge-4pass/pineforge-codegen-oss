@@ -263,12 +263,7 @@ def test_requested_counter_survives_open_margin_fill_restore(tmp_path):
     feeds = _feeds(tmp_path, first_open=first, first_close=first)
     chart = feeds[2]
     assert chart[MARGIN_BAR][1:5] == (ENTRY_PRICE + TICK,) * 4
-    margin_rows = expected(
-        # Derived, not measured: the exact balance covers the
-        # open, leaving the rounded shortage for the close.
-        old=[(3, 0, 0), (2, 1, 1)],
-        # Recorded on TradingView (2026-12-13): a margin call at
-        # the bar's open is seen by two runs, both after it.
-        new=[(2, 1, 1), (2, 1, 1)],
-    )
+    # Recorded on TradingView (2026-12-13): a margin call at
+    # the bar's open is seen by two runs, both after it.
+    margin_rows = [(2, 1, 1), (2, 1, 1)]
     _check_requested_counter(engine, tmp_path, feeds, margin_rows)
