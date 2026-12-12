@@ -97,6 +97,28 @@ def test_symbol_literal_expressions_return_the_expected_parts(function, opt, tmp
     assert run.stdout.splitlines() == expected
 
 
+# In prefix:symbol, strip digits plus '!' only after a nonempty stem; keep every other form unchanged.
+def test_main_tickerid_requires_a_numbered_suffix(tmp_path):
+    if _COMPILER is None:
+        pytest.skip("C++ compiler unavailable")
+    cpp = transpile(PRELUDE + "mainId = syminfo.main_tickerid\n")
+    helper = re.search(r"static inline std::string _pf_derive_main_tickerid\(.*?\n\}", cpp, re.DOTALL)
+    assert helper is not None
+    source = tmp_path / "main_id.cpp"
+    executable = tmp_path / "main_id"
+    source.write_text(
+        "#include <cctype>\n#include <iostream>\n#include <string>\n" + helper.group()
+        + r'''
+int main() {
+    for (auto id : {"XEX:4321", "ABC9", "XEX:ABC12!", "ABC!", "XEX:12!"})
+        std::cout << _pf_derive_main_tickerid(id) << '\n';
+}
+''', encoding="utf-8")
+    subprocess.run([_COMPILER, "-std=c++17", str(source), "-o", str(executable)], check=True)
+    run = subprocess.run([str(executable)], capture_output=True, text=True, check=True)
+    assert run.stdout.splitlines() == ["XEX:4321", "ABC9", "XEX:ABC", "ABC!", "XEX:12!"]
+
+
 @pytest.mark.parametrize("function", ["prefix", "ticker"])
 @pytest.mark.parametrize("declaration, argument", [
     ("", "na"),

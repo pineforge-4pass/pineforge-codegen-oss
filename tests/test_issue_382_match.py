@@ -13,15 +13,25 @@ from tests._compile import run_emitted_tu
 
 
 ROWS = (
+    # The dot takes the single unit between the literals a and b.
     ("aéb", "a.b", "aéb"),
+    # The middle unit is not x.
     ("aéb", "a[^x]b", "aéb"),
+    # The class contains the middle unit itself.
     ("aéb", "a[é]b", "aéb"),
+    # The repeated literal takes both accents before b.
     ("aééb", "aé+b", "aééb"),
+    # Exactly two units separate a and b.
     ("aééb", "a.{2}b", "aééb"),
+    # The accented letter is outside the ASCII word class.
     ("aéb", r"a\Wb", "aéb"),
+    # The accented letter is not whitespace.
     ("aéb", r"a\Sb", "aéb"),
+    # The dot consumes one ASCII letter.
     ("aeb", "a.b", "aeb"),
+    # The only class member is e.
     ("aeb", "a[e]b", "aeb"),
+    # The lowercase range includes e.
     ("aeb", "a[a-z]b", "aeb"),
 )
 
@@ -44,6 +54,24 @@ int main() {
     // OBSERVE
 }
 """
+
+
+LARGE_ALPHABET = "".join(chr(0x400 + i) for i in range(129))
+
+
+def test_match_repeats_units_after_a_large_alphabet():
+    # The prefix supplies 129 distinct units; + consumes both whole accents.
+    text = LARGE_ALPHABET + "aééb"
+    source = (
+        '//@version=6\nstrategy("repeated units")\n'
+        f'matched = str.match({pine_string_literal(text)}, "aé+b")\n'
+        "plot(str.length(matched))\n"
+    )
+    output = run_emitted_tu(
+        transpile(source), DRIVER.replace("// OBSERVE", "std::cout << strategy.matched;"),
+        opt="-O0", label="large alphabet",
+    )
+    assert output == "aééb"
 
 
 def test_issue_382_match_examples_and_ascii_controls():
@@ -72,18 +100,34 @@ def test_issue_382_match_examples_and_ascii_controls():
 # (a proper substring, a capture group, no match), so an answer that ignores
 # the pattern, or returns the whole source, cannot satisfy them.
 SINGLE_ROWS = [
+    # One letter fits the dot.
     pytest.param("aeb", "a.b", "aeb", id="ascii-dot"),
+    # The single-member class takes e.
     pytest.param("aeb", "a[e]b", "aeb", id="ascii-class"),
+    # The range includes e.
     pytest.param("aeb", "a[a-z]b", "aeb", id="ascii-range"),
+    # Neither the leading x nor trailing z belongs to the match.
     pytest.param("xaebz", "a.b", "aeb", id="ascii-proper-substring"),
+    # Only the middle letter is inside the group.
     pytest.param("xaebz", "a(.)b", "e", id="ascii-capture-group"),
+    # The middle letter is not a digit.
     pytest.param("xaebz", r"a\db", "", id="ascii-no-match"),
+    # The accent fills the dot and the outer letters stay outside.
     pytest.param("xaébz", "a.b", "aéb", id="unicode-proper-substring"),
+    # The group spans one accent, excluding a and b.
     pytest.param("xaébz", "a(.)b", "é", id="unicode-capture-group"),
+    # One accent cannot fill two dots.
     pytest.param("xaébz", "a.{2}b", "", id="unicode-no-match"),
+    # The accent lies between the two range endpoints.
     pytest.param("aéb", "a[à-ÿ]b", "aéb", id="unicode-range"),
+    # The class names the accent literally.
     pytest.param("aéb", "a[é]b", "aéb", id="unicode-class"),
+    # The supplementary character occupies two units, one per dot.
     pytest.param("a\U0001f600b", "a..b", "a\U0001f600b", id="two-units-per-astral-character"),
+    # Only the two units between a and b belong to the capture.
+    pytest.param(LARGE_ALPHABET + "aéøbz", "a(.{2})b", "éø", id="large-capture"),
+    # One accent is still only one unit even after a long distinct prefix.
+    pytest.param(LARGE_ALPHABET + "aébz", "a..b", "", id="large-no-match"),
 ]
 
 
