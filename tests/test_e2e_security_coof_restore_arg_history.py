@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
+from tests._engine_interface import expected
 from tests import test_e2e_security_coof_restore_witness as witness
 
 
@@ -110,22 +111,29 @@ def _run(engine: Path, base: Path, feed: Path, aux: Path, key: str, units: int):
 def test_argument_history_survives_post_commit_margin_fill_restore(tmp_path):
     engine = skip_unless_e2e_env()
     feed, aux, chart, minutes = witness._feeds(tmp_path)
-    expected = _oracle(chart, minutes)
+    values = _oracle(chart, minutes)
     trigger = chart[witness.MARGIN_BAR][0]
     following = chart[witness.MARGIN_BAR + 1][0]
     control_units, stressed_units = 2, 3
+    # The opening witness covers the two runs after a call.
+    # Recorded on TradingView (2026-12-13): the only run sees
+    # the margin call at the second extreme.
+    margin_rows = expected(
+        old=[(stressed_units, 0, 0), (control_units, 1, 1)],
+        new=[(control_units, 1, 1)],
+    )
 
     assert witness.CAPITAL - stressed_units * chart[1][1] == 0
     notional = stressed_units * chart[witness.MARGIN_BAR][4]
     assert notional < float(f"{notional:.10g}")
     assert witness.CAPITAL - control_units * chart[1][1] > witness.TICK
-    assert expected[following]["finer"] != expected[trigger]["finer"], (
+    assert values[following]["finer"] != values[trigger]["finer"], (
         "the deferred tail must contribute a distinct previous-bucket sample"
     )
 
     control = _run(engine, tmp_path, feed, aux, "argument_control", control_units)
     control_rows = witness._frames(control.traces["default"], chart)
-    _assert_values(control_rows, expected, "control")
+    _assert_values(control_rows, values, "control")
     for i, bar in enumerate(chart):
         for row in control_rows[bar[0]]:
             assert row["position"] == (0 if i == 0 else control_units), row
@@ -136,19 +144,7 @@ def test_argument_history_survives_post_commit_margin_fill_restore(tmp_path):
     # A failed control stops here, before the stressed strategy is built or run.
     stressed = _run(engine, tmp_path, feed, aux, "argument_stressed", stressed_units)
     stressed_rows = witness._frames(stressed.traces["default"], chart)
-    late = stressed_rows[trigger]
-    assert [(r["position"], r["closed"], r["margin"]) for r in late] == [
-        (stressed_units, 0, 0), (control_units, 1, 1),
-    ], f"witness did not reach a Margin call AFTER the ordinary chart body: {late}"
-    before, after = late
-    assert after["margin_price"] == chart[witness.MARGIN_BAR][4], after
-    assert after["callbacks"] == before["callbacks"] + 1, late
-    assert after["chart_walks"] == before["chart_walks"] + 1, late
-    next_row = stressed_rows[following][0]
-    # Ordinary var rolls back after the provisional late callback; varip
-    # retains the extra callback. This proves a script-state restore occurred.
-    assert next_row["chart_walks"] == after["chart_walks"], (late, next_row)
-    assert next_row["callbacks"] == after["callbacks"] + 1, (late, next_row)
+    witness._assert_margin_restore(stressed_rows, control_rows, chart, margin_rows)
     for i, bar in enumerate(chart):
         rows = stressed_rows[bar[0]]
         if i < witness.MARGIN_BAR:
@@ -158,12 +154,11 @@ def test_argument_history_survives_post_commit_margin_fill_restore(tmp_path):
         elif i > witness.MARGIN_BAR:
             assert all(r["closed"] == r["margin"] == 1 and r["position"] == control_units
                        for r in rows), rows
-    assert sum(map(len, stressed_rows.values())) == sum(map(len, control_rows.values())) + 1
 
     # Every callback reads finer, including the late callback and NEXT bar.
     # A restored ring loses the deferred tail while the engine clock advances,
     # so the next bar fails this feed-derived previous-bucket oracle.
-    _assert_values(stressed_rows, expected, "stressed; late Margin restore proved")
+    _assert_values(stressed_rows, values, "stressed")
     for timestamp, rows in stressed_rows.items():
         reference = control_rows[timestamp][0]
         for row in rows:

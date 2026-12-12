@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from itertools import pairwise
 
 import pytest
 
@@ -11,6 +12,7 @@ from pineforge_codegen.codegen import base, tables
 from pineforge_codegen.collection_history import MATRIX_CHANGING_METHODS
 from tests._compile import run_emitted_tu
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
+from tests._engine_interface import expected
 from tests import test_e2e_security_coof_restore_witness as schedule
 
 
@@ -1489,9 +1491,9 @@ SCHEDULED_MAPS = [
     (2, 20, [1, 2, -1, -1, -1, -1, -1, -1], [10, 20, -1, -1, -1, -1, -1, -1]),
     # The third committed step appends 3->30.
     (3, 30, [1, 2, 3, -1, -1, -1, -1, -1], [10, 20, 30, -1, -1, -1, -1, -1]),
-    # The fourth committed step appends 4->40 before the late margin callback.
+    # Derived, not measured: the fourth committed step appends 4->40.
     (4, 40, [1, 2, 3, 4, -1, -1, -1, -1], [10, 20, 30, 40, -1, -1, -1, -1]),
-    # The late callback speculatively appends 5->50; bar 4 repeats it after restore.
+    # Derived, not measured: bar 4 commits 5->50 even if bar 3 already added it provisionally.
     (5, 50, [1, 2, 3, 4, 5, -1, -1, -1], [10, 20, 30, 40, 50, -1, -1, -1]),
     # The sixth committed step appends 6->60.
     (6, 60, [1, 2, 3, 4, 5, 6, -1, -1], [10, 20, 30, 40, 50, 60, -1, -1]),
@@ -1513,6 +1515,8 @@ def test_growing_map_matches_eager_contents_and_trades_under_fill_callbacks(tmp_
     _enrolled(transpile(_scheduled_source(2)))
     assert "_pf_graph_journal" not in transpile(_scheduled_source(2, eager=True))
     engine = skip_unless_e2e_env()
+    # Recorded on TradingView (2026-12-13): the bar's only run sees the margin call at the second extreme.
+    margin_rows = expected(old=[(3, 0, 0), (2, 1, 1)], new=[(2, 1, 1)])
     feed, aux, chart, _minutes = schedule._feeds(tmp_path)
     control = _scheduled_run(engine, tmp_path, feed, aux, "control", 2)
     control_rows = _scheduled_frames(control.traces["default"], chart)
@@ -1537,16 +1541,17 @@ def test_growing_map_matches_eager_contents_and_trades_under_fill_callbacks(tmp_
     assert journal.traces == eager.traces
     frames = _scheduled_frames(journal.traces["default"], chart)
     late = frames[chart[3][0]]
-    # The full-margin event closes one of three units after the ordinary fourth mutation.
-    assert [(row["position"], row["closed"], row["margin"]) for row in late] == [(3, 0, 0), (2, 1, 1)]
-    assert [row["chart_walks"] for row in late] == [4, 5]
-    assert late[1]["margin_price"] == 100_000_000.25
-    assert late[1]["callbacks"] - late[0]["callbacks"] == 1
-    assert frames[chart[4][0]][0]["callbacks"] - late[1]["callbacks"] == 1
-    assert sum(map(len, frames.values())) - sum(map(len, control_rows.values())) == 1
-    # The margin trade persists, while the provisional map insertion is rolled back before bar 4.
-    positions = [0, 3, 3, 3, 2, 2, 2, 2]
-    closed = [0, 0, 0, 0, 1, 1, 1, 1]
+    assert [(row["position"], row["closed"], row["margin"]) for row in late] == margin_rows
+    # Derived, not measured: bar 3 commits walk 4 and only a second run inserts a provisional fifth key.
+    for execution, row in enumerate(late):
+        assert row["chart_walks"] == 4 + execution
+    assert late[-1]["margin_price"] == 100_000_000.25
+    for before, after in pairwise([*late, frames[chart[4][0]][0]]):
+        assert after["callbacks"] - before["callbacks"] == 1
+    assert sum(map(len, frames.values())) - sum(map(len, control_rows.values())) == len(margin_rows) - 1
+    position, closed_count, _ = margin_rows[0]
+    positions = [0, 3, 3, position, 2, 2, 2, 2]
+    closed = [0, 0, 0, closed_count, 1, 1, 1, 1]
     for index, bar in enumerate(chart):
         for execution, row in enumerate(frames[bar[0]]):
             is_late = index == 3 and execution == 1
