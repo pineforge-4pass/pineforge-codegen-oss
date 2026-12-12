@@ -113,3 +113,61 @@ int main() {
     output = run_emitted_tu(transpile(FORWARDED_SESSION_SCRIPT), driver,
                             opt="-O0", label="forwarded session arguments")
     assert output.split() == ["1", "1.5", "2"]
+
+
+FORWARDED_HISTORY_SCRIPT = """//@version=6
+strategy("Untyped parameter", overlay=true)
+var float base = 0.0
+base := 1.0
+size(x) => x + base[1]
+wrap(y) => size(y)
+a = wrap(1)
+b = wrap(1.5)
+d = size(close)
+if bar_index > 1 and close > open
+    strategy.entry("L", strategy.long, qty=b)
+"""
+
+
+def _run_forwarded_history(source, first="a", second="b"):
+    driver = rf"""
+#include <iomanip>
+#include <iostream>
+int main() {{
+    std::vector<Bar> bars(2);
+    for (int i = 0; i < 2; ++i)
+        bars[i] = Bar{{100, 101, 99, 100, 1, 1704067200000LL + 900000LL * i}};
+    GeneratedStrategy strategy;
+    strategy.run(bars.data(), bars.size(), "15", "15");
+    if (!strategy.last_error().empty()) {{
+        std::cerr << strategy.last_error();
+        return 1;
+    }}
+    std::cout << std::setprecision(17)
+              << strategy.{first} << ' ' << strategy.{second} << '\n';
+}}
+"""
+    output = run_emitted_tu(transpile(source), driver,
+                            opt="-O0", label="forwarded arguments with global history")
+    return output.split()
+
+
+# Derived, not measured: on the second bar base[1] is 1.0, so size adds
+# 1.0 to both forwarded arguments, regardless of call order or context.
+def test_forwarded_global_history_integer_first():
+    assert _run_forwarded_history(FORWARDED_HISTORY_SCRIPT) == ["2", "2.5"]
+
+
+def test_forwarded_global_history_float_first():
+    source = FORWARDED_HISTORY_SCRIPT.replace(
+        "a = wrap(1)\nb = wrap(1.5)", "b = wrap(1.5)\na = wrap(1)",
+    )
+    assert _run_forwarded_history(source) == ["2", "2.5"]
+
+
+def test_forwarded_global_history_in_request_security():
+    source = FORWARDED_HISTORY_SCRIPT.replace(
+        "a = wrap(1)\nb = wrap(1.5)",
+        "[ra, rb] = request.security(syminfo.tickerid, timeframe.period, [wrap(1), wrap(1.5)])",
+    ).replace("qty=b", "qty=rb")
+    assert _run_forwarded_history(source, "ra", "rb") == ["2", "2.5"]

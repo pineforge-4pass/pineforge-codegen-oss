@@ -15,6 +15,50 @@ tests/test_e2e_function_global_history.py::test_every_trade_is_tradingviews[w9-f
 tests/test_e2e_function_global_history.py::test_the_pre_lane_build_read_the_charts_history[w8e-r4-fn-global-history]
 tests/test_e2e_function_global_history.py::test_the_pre_lane_build_read_the_charts_history[w9-fn-history-conditional]
 tests/test_e2e_function_global_history.py::test_the_pre_lane_build_read_the_charts_history[w9-fn-history-model]
+tests/test_e2e_session_history.py::test_a_payload_read_in_a_function_needs_no_call_history
+tests/test_e2e_session_history.py::test_a_read_reached_through_a_callers_clone_gets_clones_too
+tests/test_e2e_session_history.py::test_a_refused_read_keeps_its_node
+tests/test_e2e_session_history.py::test_a_refused_read_never_takes_a_script_name
+tests/test_e2e_session_history.py::test_a_trace_can_read_a_flag_at_an_offset
+tests/test_e2e_session_history.py::test_every_flag_and_place_compiles
+tests/test_e2e_session_history.py::test_function_reads_its_call_sites_calls
+tests/test_e2e_session_history.py::test_generated_member_names_stay_distinct
+tests/test_e2e_session_history.py::test_only_functions_whose_reads_the_cpp_holds_are_cloned
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in a drawing's color in a function a trace calls]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in a drawing's color in a function a wrapper calls with an int and a float]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in a drawing's color in a method called on typed and untyped receivers]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in a drawing's color in a method]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in a drawing's xloc or yloc in a method]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in a strategy.entry alert_message in a function]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in alert() of a method a request.security expression calls]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in array.covariance's biased and str.tostring's format in a method]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a function a UDT field default calls]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a function a default argument calls]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a function a global calls, the global's name shadowed]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a function a method calls]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a function a request.security expression calls]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a function a trace calls, a string spelled like its Series]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a function a trace calls]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a function a wrapper calls with an int and a float]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a function with a request.security a wrapper calls]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a method]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in a request.security expression]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient in each function of a chain calling the next twice]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in color.from_gradient's colors in a method]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in plot() at the top level]
+tests/test_e2e_session_history.py::test_reads_the_codegen_drops_refuse_nothing[a read in str.tostring's format and array.covariance's biased in a function a wrapper calls]
+tests/test_e2e_session_history.py::test_scripts_without_a_read_keep_their_cpp[a script name spelled like a generated history member]
+tests/test_e2e_session_history.py::test_top_level_reads_share_one_series_per_flag
+tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function a UDT field default calls]
+tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function a mutable global's statements call, the global's name shadowed]
+tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function a request.security expression calls]
+tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function an unresolved method calls]
+tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function called inside nz() in the expression]
+tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a method a wrapper calls on the chart too]
+tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a method called on a receiver PineForge cannot type]
+tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a method called through an untyped loop wrapper]
+tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a method of a float]
+tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a variable a request.security expression reads]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[cgim-flags-eth-60-24x7@0000-0000]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[cgim-flags-eth-60-24x7@0000-2400]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[cgim-flags-eth-60-24x7@24x7]
@@ -52,6 +96,9 @@ tests/test_e2e_strategy_defaults.py::test_the_pre_lane_build_missed_every_omitte
 tests/test_e2e_strategy_defaults.py::test_the_tapes_are_the_recorded_exports
 tests/test_host_member_names.py::test_committed_host_members_are_the_derived_set
 tests/test_host_member_names.py::test_generated_code_reads_no_unreserved_host_member
+tests/test_sparse_parameter_history.py::test_forwarded_global_history_float_first
+tests/test_sparse_parameter_history.py::test_forwarded_global_history_in_request_security
+tests/test_sparse_parameter_history.py::test_forwarded_global_history_integer_first
 tests/test_sparse_parameter_history.py::test_forwarded_session_calls_preserve_the_fraction
 tests/test_sparse_parameter_history.py::test_history_counts_bars_across_skipped_calls[chart]
 tests/test_sparse_parameter_history.py::test_history_counts_bars_across_skipped_calls[requested-hour]
