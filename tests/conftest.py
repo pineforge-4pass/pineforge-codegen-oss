@@ -151,8 +151,9 @@ def pytest_collection_modifyitems(config, items):
 
 def pytest_collection_finish(session):
     if session.config.option.collectonly and os.environ.get("PF_RECORD_COLLECTION") == "1":
-        # Count the final selected items, after the same CI-only deselections.
-        Path("collected.txt").write_text(f"{len(session.items)}\n", encoding="ascii")
+        # Record the final selected items, after the same CI-only deselections.
+        with Path("collected.txt").open("w", encoding="utf-8") as output:
+            output.writelines(f"{item.nodeid}\n" for item in session.items)
 
 
 @pytest.hookimpl(optionalhook=True)
