@@ -348,7 +348,7 @@ jobs:
           if-no-files-found: error
 
   refresh-durations:
-    needs: [pytest]
+    needs: [pytest, pytest-collect]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     continue-on-error: true
@@ -359,6 +359,10 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: pytest-3.12-shard-*-${{ github.run_attempt }}
+          path: reports
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: pytest-3.12-collection-${{ github.run_attempt }}
           path: reports
       - run: python3 -I scripts/ci_pytest.py refresh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

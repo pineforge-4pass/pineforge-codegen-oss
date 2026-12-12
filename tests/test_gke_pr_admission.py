@@ -1097,7 +1097,7 @@ def check_balanced_jobs(push_jobs):
             and value_at(check, 10, "HEAVY_JOBS") == r'"[\"pytest\",\"pytest-collect\"]"',
             "test.yml test-check count dependencies differ")
     refresh = push_jobs["refresh-durations"]
-    require(value_at(refresh, 4, "needs") in ("[pytest]", "[pytest, pytest-collect]")
+    require(value_at(refresh, 4, "needs") == "[pytest, pytest-collect]"
             and value_at(refresh, 4, "if") == MAIN_EVENT,
             "duration refresh must run only on main")
     for name in ENGINE_BUILDS:
@@ -1804,10 +1804,14 @@ def balanced_fixture():
             "        run: cmake --build engine/build\n" + save + "\n"
         )
     additions = builds + """  refresh-durations:
-    needs: [pytest]
+    needs: [pytest, pytest-collect]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: pytest-3.12-collection-${{ github.run_attempt }}
+          path: reports
       - run: python3 -I scripts/ci_pytest.py refresh
 
   native-check:
@@ -1868,17 +1872,17 @@ def test_balanced_pytest_and_native_jobs_are_admitted():
         check_workflows({**candidate, paths[1]: four_part_workflow(candidate[paths[1]])})
 
 
-def test_duration_refresh_may_wait_for_the_collection():
+def test_duration_refresh_waits_for_the_collection():
     import pytest
 
     candidate = balanced_fixture()
     push = ".github/workflows/test.yml"
-    before = "  refresh-durations:\n    needs: [pytest]\n"
-    after = "  refresh-durations:\n    needs: [pytest, pytest-collect]\n"
-    check_workflows({**candidate, push: replace_once(candidate[push], before, after)})
-    collection_only = "  refresh-durations:\n    needs: [pytest-collect]\n"
-    with pytest.raises(ValueError, match="duration refresh must run only on main"):
-        check_workflows({**candidate, push: replace_once(candidate[push], before, collection_only)})
+    current = "  refresh-durations:\n    needs: [pytest, pytest-collect]\n"
+    check_workflows(candidate)
+    for needs in ("[pytest]", "[pytest-collect]"):
+        other = "  refresh-durations:\n    needs: " + needs + "\n"
+        with pytest.raises(ValueError, match="duration refresh must run only on main"):
+            check_workflows({**candidate, push: replace_once(candidate[push], current, other)})
 
 
 def test_balanced_pytest_requires_matching_allowed_part_counts():

@@ -81,9 +81,10 @@ the node id modulo the part count. Each selected test belongs to one part.
 `test-check` compares the JUnit id sets of every part with an unsharded
 collection for each version; it reads ten or fifteen parts, whichever set the
 run uploaded, and refuses any other set. Missing reports fail the comparison.
-On main, `refresh-durations`
-publishes a replacement timing file from Python 3.12 JUnit reports as an
-artifact for a later update; it neither pushes nor gates. Test also balances
+On main, `refresh-durations` runs the same collection comparison as `test-check`
+for Python 3.12. If a part or a test is missing, it writes nothing. On a match,
+it publishes `.test_durations` from those JUnit reports as an artifact for a
+later update; it neither pushes nor gates. Test also balances
 the separate native checks by module test count across three jobs, then checks
 their combined JUnit against both reference lists.
 The differential leg retains Python 3.14, Node 22, the Pyodide selftest,
