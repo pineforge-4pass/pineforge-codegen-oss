@@ -4676,12 +4676,12 @@ class CallVisitor:
         ]
         # Handle special cases first
         if func_name == "round" and len(args) == 2:
+            # Preserve a missing integer precision in the helper's double slot.
+            args[1] = self._coerce_int_slot(args[1], arg_nodes[1], "double")
             return _math_round_digits_expr(args)
         if func_name == "round_to_mintick":
-            # Engine method (engine.hpp): NaN- and mintick<=0-guarded,
-            # unlike the previous inlined unguarded std::round.
             x = args[0] if args else "0.0"
-            return f"round_to_mintick({x})"
+            return f"this->_pf_round_to_mintick_({x})"
         if func_name == "todegrees":
             x = args[0] if args else "0.0"
             return f"({x} * 180.0 / M_PI)"
