@@ -70,6 +70,20 @@ def test_a_selection_of_arrays_takes_the_array_lowering(declaration):
     compile_cpp(cpp, label="selection-array")
 
 
+def test_switch_array_history_dispatches_size():
+    cpp = transpile(
+        HEADER
+        + 'choice = input.int(0, "Choice")\n'
+        + "var a = switch choice\n"
+        "    0 => array.from(1, 2)\n"
+        "    => array.from(3)\n"
+        "older = na(a[3]) ? -1 : (a[3]).size()\n"
+    )
+    assert "None()" not in cpp
+    assert "_pf_collection_hist_a" in cpp
+    compile_cpp(cpp, label="selection-array-history")
+
+
 def test_the_same_array_with_one_constructor_is_unchanged():
     cpp = transpile(
         HEADER

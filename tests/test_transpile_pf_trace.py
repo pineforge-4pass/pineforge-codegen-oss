@@ -204,6 +204,34 @@ val = close
     assert "abs_val" in body
 
 
+def test_trace_only_change_binds_its_source_and_length():
+    cpp = transpile("""//@version=6
+strategy("Trace change")
+// @pf-trace delta=ta.change(source=close[1], length=2)
+""")
+    body = _on_bar_body(cpp)
+    before, trace = body.split("if (trace_enabled_)", 1)
+    assert "unsupported: ta.change" not in trace
+    (member,) = re.findall(r"ta::Change (_ta_change_\d+);", cpp)
+    assert f"{member}." not in before
+    assert f"{member}.compute(_s_close[1], 2)" in trace
+    assert f"{member}.recompute(_s_close[1], 2)" in trace
+    assert "Series<double> _s_close;" in cpp
+
+
+def test_trace_change_uses_each_helper_argument_type():
+    cpp = transpile("""//@version=6
+strategy("Trace arguments")
+twice(x) => x * 2
+// @pf-trace whole=ta.change(twice(2))
+// @pf-trace fraction=ta.change(twice(0.75))
+""")
+    trace = _on_bar_body(cpp).split("if (trace_enabled_)", 1)[1]
+    assert "twice_cs0(2)" in trace and "twice_cs1(0.75)" in trace
+    assert "twice_cs0(int64_t x)" in cpp
+    assert "twice_cs1(double x)" in cpp
+
+
 def test_transpile_pragma_time_call_defines_its_session_day_shim():
     """A ``time(tf)`` / ``time_close(tf)`` read only inside a pragma lowers
     to ``pine_time`` / ``pine_time_close`` with the
