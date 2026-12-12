@@ -207,18 +207,35 @@ def test_no_security_epoch_is_narrowed_to_int():
     ) == ["htf"]
 
 
-def test_no_public_source_narrows_a_security_epoch_to_int():
-    sources = sorted((REPO / "tests" / "gate-corpus").rglob("*.pine"))
-    fixtures = REPO / "tests" / "fixtures"
-    sources += [path for path in sorted(fixtures.rglob("*.pine"))
-                if path.relative_to(fixtures).as_posix() not in PRIVATE_STRATEGIES]
-    engine = None
-    try:
-        engine = skip_unless_e2e_env()
-    except pytest.skip.Exception:
-        pass
-    if engine is not None:
-        sources += sorted((engine / "corpus").rglob("strategy.pine"))
+def _public_sources() -> list[tuple[str, Path]]:
+    # Keep the directory name in the id to distinguish identical relative names.
+    tests = REPO / "tests"
+    fixtures = tests / "fixtures"
+    sources = [(path.relative_to(tests).as_posix(), path)
+               for path in (tests / "gate-corpus").rglob("*.pine")]
+    sources.extend((path.relative_to(tests).as_posix(), path)
+                   for path in fixtures.rglob("*.pine")
+                   if path.relative_to(fixtures).as_posix() not in PRIVATE_STRATEGIES)
+    return sorted(sources)
+
+
+_PUBLIC_SOURCES = _public_sources()
+
+
+def test_public_epoch_source_inventory():
+    assert _PUBLIC_SOURCES
+    assert _PUBLIC_SOURCES == _public_sources()
+
+
+@pytest.mark.parametrize("source_case", _PUBLIC_SOURCES, ids=lambda case: case[0])
+def test_no_public_source_narrows_a_security_epoch_to_int(source_case):
+    _, path = source_case
+    _assert_no_source_narrows_a_security_epoch([path])
+
+
+def test_no_engine_corpus_source_narrows_a_security_epoch_to_int():
+    engine = skip_unless_e2e_env()
+    sources = sorted((engine / "corpus").rglob("strategy.pine"))
     _assert_no_source_narrows_a_security_epoch(sources)
 
 
