@@ -3,13 +3,15 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import xml.etree.ElementTree as ET
 
 
 REPORTS = Path("reports")
 VERSIONS = ("3.11", "3.12", "3.13", "3.14")
-PARTS = 10
+# The part counts a workflow may run, as tests/test_gke_pr_admission.py admits them.
+PARTS = (10, 15)
 
 
 def inputs(names, filename):
@@ -38,8 +40,14 @@ def suites(path):
 
 
 def parts(version):
-    return inputs((f"pytest-{version}-shard-{i}" for i in range(1, PARTS + 1)),
-                  "pytest-results.xml")
+    # Take every part the run uploaded; they must be exactly 1 to N for an admitted N.
+    attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+    shape = re.compile(rf"pytest-{re.escape(version)}-shard-([1-9][0-9]*)-{re.escape(attempt)}")
+    found = sorted(int(match[1]) for match in map(shape.fullmatch, os.listdir(REPORTS)) if match)
+    if len(found) not in PARTS or found != list(range(1, len(found) + 1)):
+        raise ValueError(f"pytest parts for Python {version}: found {found}, "
+                         f"expected 1 to N for N in {PARTS}")
+    return inputs((f"pytest-{version}-shard-{i}" for i in found), "pytest-results.xml")
 
 
 def _inventory(ids):
@@ -85,7 +93,8 @@ def count():
         except (OSError, ValueError, KeyError) as error:
             problems.append(str(error))
         try:
-            cases = [case for path in parts(version) for row in suites(path)
+            paths = parts(version)
+            cases = [case for path in paths for row in suites(path)
                      for case in row.findall("testcase")]
             after = len(cases)
             if collected is not None:
@@ -112,7 +121,8 @@ def count():
                   f"before={before}, parts={after}")
             failed = True
         else:
-            print(f"Collected tests for Python {version}: {before} = {after} over {PARTS} parts")
+            print(f"Collected tests for Python {version}: {before} = {after} "
+                  f"over {len(paths)} parts")
     return int(failed)
 
 

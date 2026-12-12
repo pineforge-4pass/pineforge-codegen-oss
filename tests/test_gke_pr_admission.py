@@ -865,9 +865,10 @@ def check_workflows(sources):
             } if name in {"pytest", "differential"} else {})
             if name == "pytest":
                 counts = BALANCED_SHARDS if balanced else {PYTEST_SHARDS}
-                allowed = dict(pytest_shard_values(parts) for parts in counts)
-                # Keep the existing refusal's example tied to the checked-in split.
-                shard_axis, shard_env = pytest_shard_values(WORKFLOW_SHARDS if balanced else PYTEST_SHARDS)
+                allowed = dict(pytest_shard_values(parts) for parts in sorted(counts))
+                # The refusal names every admitted split, so it holds for ten and fifteen.
+                shapes = " or ".join(f"shard: {axis} and PF_TEST_SHARD: {variable}"
+                                     for axis, variable in allowed.items())
                 matrix = mapping_at(body, "matrix", 6)
                 pod_env = mapping_at(body, "env", 4)
                 require((not balanced and set(matrix) == {"python-version"} and pod_env == expected_env)
@@ -876,8 +877,7 @@ def check_workflows(sources):
                             and pod_env == {**expected_env, "PF_TEST_SHARD": allowed[matrix["shard"]]}),
                         f"{name}: pod environment differs: the matrix keys must be exactly "
                         f"python-version, or exactly python-version and shard; matrix shard axis "
-                        f"and PF_TEST_SHARD must be absent together or be shard: {shard_axis} and "
-                        f"PF_TEST_SHARD: {shard_env}")
+                        f"and PF_TEST_SHARD must be absent together or be {shapes}")
             else:
                 require(mapping_at(body, "env", 4) == expected_env, f"{name}: pod environment differs")
             for step in step_blocks(body):
