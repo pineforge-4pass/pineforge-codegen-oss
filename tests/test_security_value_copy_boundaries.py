@@ -113,6 +113,30 @@ def test_copy_capture_adds_only_its_sources_to_requests_that_read_it():
     assert context.security_calls[1].pre_call_globals == ("level",)
 
 
+def test_copy_retention_follows_a_global_missing_from_the_expression_map():
+    # The method's local history occupies the series spelling before the
+    # global is declared. The global still depends on the pre-store copy.
+    source = """//@version=6
+strategy("Copy dependencies")
+method prior(float value) =>
+    derived = value
+    derived[1]
+previous = close.prior()
+var float total = 0.0
+saved = total
+total += close
+derived = saved + open
+first = request.security(syminfo.tickerid, "60", derived)
+secondValue = request.security(syminfo.tickerid, "30", total)
+"""
+    program = Parser(Lexer(source).tokenize(), source=source).parse()
+    context = Analyzer(program).analyze()
+    assert "derived" not in context.global_expr_map
+    first, second = context.security_calls
+    assert first.mutable_globals == ("saved", "total")
+    assert second.mutable_globals == ("total",)
+
+
 def test_copy_capture_preserves_the_call_time_boundary_of_source_updates():
     """#530: copy read in the request whose source reads a global with a writer in a loop after the call.
 

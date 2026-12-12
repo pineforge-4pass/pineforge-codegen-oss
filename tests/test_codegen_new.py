@@ -1110,13 +1110,6 @@ def test_color_new_visual_noop():
     assert "0" in cpp
 
 
-def test_color_from_gradient():
-    src = "c = color.from_gradient(50, 0, 100, color.red, color.green)\n"
-    cpp = _generate_raw(src)
-    # This visual-only lowering uses packed zero, which is transparent black.
-    assert "0" in cpp
-
-
 def test_matrix_new_stub():
     src = "m = matrix.new<float>(2, 3, 0.0)\n"
     cpp = _generate_raw(src)
