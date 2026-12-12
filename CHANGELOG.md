@@ -24,6 +24,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- Alternate symbol warnings now name the call that made the request,
+  including `request.security_lower_tf`
+  ([#646](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/646)).
 - Array functions and methods honor named arguments, including the bias
   for variance, standard deviation and covariance, the rank for min and
   max, and the separator for join

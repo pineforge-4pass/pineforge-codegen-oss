@@ -65,6 +65,10 @@
     "PF-E6074": {
       "message": "{label}: history for an {kind} script variable read in a function is not supported in PineForge."
     },
+    "PF-W1500": {
+      "message": "{call}: this request can select an alternate symbol, but PineForge always loads the current chart symbol.",
+      "explanation": "The request uses the chart's symbol because PineForge cannot register a feed for the other symbol."
+    },
     "PF-W1505": {
       "message": "ta.ema seeds from the first value of the data PineForge runs, so it can differ from TradingView at the start of a run whose reference started where your range starts.",
       "hint": "The first-value seed matches TradingView when its chart had history before your range, and the difference has decayed by then. If your TradingView reference starts at your range start, declare it: set series_origin_ms to the open time of its first bar (a run option, passed through syminfo). The indicator is then na for the first length-1 bars and starts from the SMA of the first length bars, as TradingView does. The same holds for ta.macd and ta.tsi; ta.kc and ta.kcw already start that way in every run. Declaring it also starts request.security series at the first whole higher-timeframe bucket at or after that time, and a plain security expression stays na until the first higher-timeframe bar completes.",
@@ -81,6 +85,11 @@
     "PF-W1522": {
       "message": "In this condition, PineForge returns na for syminfo.{member}.",
       "explanation": "PineForge always returns na for this field. A condition that checks for a missing value can still be true."
+    },
+    "PF-W1523": {
+      "message": "{call}: this request can select an alternate symbol, but PineForge always loads the current chart symbol.",
+      "explanation": "The request can select another symbol, but PineForge always loads the chart's symbol; resolve every value to syminfo.tickerid or syminfo.ticker for exact results.",
+      "args": {"call": {"kind": "identifier"}}
     },
     "PF-W5010": {
       "message": "{object_name}[...] reads the current {kind} in PineForge because the parameter has no stored history.",
