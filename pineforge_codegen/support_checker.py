@@ -3058,7 +3058,7 @@ class SupportChecker:
             if not self._lower_alternate_symbol(node, symbol_node):
                 self._warn(
                     symbol_node,
-                    "request.security symbol can select an alternate symbol, but "
+                    f"{spell_call(node)}: this request can select an alternate symbol, but "
                     "PineForge always loads the current chart symbol.",
                     hint="Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.",
                 )
