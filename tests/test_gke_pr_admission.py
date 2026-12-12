@@ -19,6 +19,10 @@ POD_JOBS = {"workflow-lint", "package-files", "pytest", "differential"}
 TEST_POD_JOBS = {"workflow-lint", "package-files", "pytest"}
 POD_RUNNER = "ubuntu-24.04"
 PYTEST_SHARDS = 4
+BALANCED_SHARDS = 10
+ENGINE_BUILDS = {"build-engine-main": "engine", "build-reference-engine": "reference-engine"}
+MAIN_EVENT = ("github.ref == 'refs/heads/main' && "
+              "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')")
 BOTS = {"dependabot[bot]", "pineforge-app[bot]"}
 CHECKER = "python3 -I tests/test_gke_pr_admission.py"
 PYTEST_COMMAND = "python -m pytest -q -n auto -rs --junitxml=pytest-results.xml"
@@ -559,6 +563,113 @@ def is_pytest_junit_upload(step):
     ]
 
 
+def engine_cache_steps(directory):
+    """The cache identity is the checkout action's full resolved commit, never a ref."""
+    main = directory == "engine"
+    ref = "main" if main else "5718c5dc05086fc5b66b4cb565617efe837131e3"
+    checkout = f"""      - id: engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: pineforge-4pass/pineforge-engine
+          ref: {ref}
+          fetch-depth: {1 if main else 0}
+          path: {directory}
+          persist-credentials: false
+"""
+    inputs = (
+        "        with:\n"
+        f"          path: {directory}.tar.zst\n"
+        f"          key: linux-x64-release-{directory}-v1-" + "${{ steps.engine.outputs.commit }}\n"
+    )
+    restore = (
+        "      - id: restore\n"
+        "        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684\n"
+    ) + inputs
+    save = (
+        "      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684\n"
+        f"        if: steps.restore.outputs.cache-hit != 'true' && {MAIN_EVENT}\n"
+    ) + inputs
+    return checkout, restore, save
+
+
+def check_engine_caches(path, text, records):
+    uses = [v for _, k, v in records if k == "uses" and v.startswith("actions/cache")]
+    if not uses:
+        return
+    require(path == ".github/workflows/test.yml" and len(uses) == 4,
+            f"{path}: Actions cache outside the two engine builds")
+    bodies = jobs(text)
+    for name, directory in ENGINE_BUILDS.items():
+        body = bodies.get(name, "")
+        steps = step_blocks(body)
+        checkout, restore, save = engine_cache_steps(directory)
+        # Pin the producer too: an arbitrary step id is not a commit.
+        ids = [v for _, k, v in yaml_records(body) if k.lower() == "id"]
+        require(ids == ["engine", "restore"] and len(steps) >= 4
+                and steps[0] == checkout and steps[1] == restore
+                and any(step.rstrip() == save.rstrip() for step in steps[3:]),
+                f"{name}: engine cache checkout, key or main-only save differs")
+
+
+def collection_job(*, pr, docs):
+    """One unsharded collection on each interpreter, with the pytest job's inputs."""
+    if pr:
+        header = (
+            "    needs: [admit]\n"
+            f"    if: {DOCS_POD_GUARD if docs else POD_GUARD}\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    permissions: {contents: read}\n"
+        )
+        source = ("          repository: ${{ github.repository }}\n"
+                  "          ref: ${{ needs.admit.outputs.head_sha }}\n")
+    else:
+        header = ("    needs: [authz, changes]\n"
+                  "    if: needs.changes.outputs.code == 'true'\n"
+                  "    runs-on: ubuntu-24.04\n")
+        source = '          ref: "${{ github.event.pull_request.head.sha || github.sha }}"\n'
+    return header + """    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    env:
+      PF_CI_LABELS: '["ubuntu-24.04"]'
+      PYTHONHASHSEED: "0"
+      PF_RECORD_COLLECTION: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+""" + source + """          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest --collect-only -q > collection.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pytest-${{ matrix.python-version }}-collection-${{ github.run_attempt }}
+          path: collected.txt
+          if-no-files-found: error
+"""
+
+
+def count_steps(*, pr):
+    checkout = """      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+""" if pr else ""
+    guard = "" if pr else "        if: needs.authz.result == 'success' && needs.changes.outputs.code == 'true'\n"
+    return (checkout
+            + "      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093\n"
+            + guard + "        with:\n"
+            "          pattern: pytest-*-${{ github.run_attempt }}\n"
+            "          path: reports\n"
+            "      - name: Compare collected tests per Python version\n"
+            + guard + "        run: python3 -I scripts/ci_pytest.py count\n")
+
+
 def check_workflows(sources):
     driver = sources.get(NATIVE_DRIVER)
     require(isinstance(driver, str),
@@ -575,6 +686,7 @@ def check_workflows(sources):
         if not path.endswith((".yml", ".yaml")):
             continue
         records = yaml_records(text)
+        check_engine_caches(path, text, records)
         if path == ".github/workflows/test.yml":
             require({key for depth, key, _ in records if depth == 0}
                     == {"name", "on", "permissions", "concurrency", "jobs"},
@@ -614,7 +726,7 @@ def check_workflows(sources):
                             or step_mapping(step, "with").get("package-manager-cache") == "false",
                             f"{path}: automatic package-manager cache must be disabled")
         for depth, key, value in records:
-            require(key != "cache" and not (key == "uses" and value.startswith("actions/cache")),
+            require(key != "cache",
                     f"{path}: Actions cache restore/save/input refused")
             test_runner = (path == ".github/workflows/test.yml" and depth == 4
                            and key == "runs-on" and value == POD_RUNNER)
@@ -662,7 +774,10 @@ def check_workflows(sources):
     installed = read_sources(root, [NATIVE_WORKFLOW, NATIVE_DRIVER])
     workflow = sources[".github/workflows/gke-pr.yml"]
     bootstrap_jobs = set(jobs(workflow))
+    balanced = "pytest-collect" in bootstrap_jobs
     bootstrap_old = POD_JOBS | {"admit", "test-check", "result"}
+    if balanced:
+        bootstrap_old.add("pytest-collect")
     bootstrap_new = bootstrap_old | {"engine-main"}
     require(bootstrap_jobs in (bootstrap_old, bootstrap_new),
             "admission job inventory differs")
@@ -713,6 +828,10 @@ def check_workflows(sources):
             "admission job inventory differs")
     has_docs = "docs_only" in mapping_at(bodies["admit"], "outputs", 4)
     for name, body in bodies.items():
+        if name == "pytest-collect":
+            require(body.strip() == collection_job(pr=True, docs=has_docs).strip(),
+                    "pytest-collect: unsharded collection differs")
+            continue
         if name == "engine-main":
             require(body.strip() == NATIVE_CALL.strip(),
                     "native workflow call must bind the exact admitted route and identities")
@@ -722,7 +841,7 @@ def check_workflows(sources):
                 f"{name}: runner differs")
         expected_permissions = (
             "{contents: read, statuses: write}" if name == "result"
-            else "{}" if name == "test-check" else "{contents: read}"
+            else "{}" if name == "test-check" and not balanced else "{contents: read}"
         )
         require(value_at(body, 4, "permissions") == expected_permissions, f"{name}: permissions differ")
         require(not any(depth == 4 and key == "name" for depth, key, _ in yaml_records(body))
@@ -739,20 +858,13 @@ def check_workflows(sources):
                 "PYTHONHASHSEED": '"0"',
             } if name in {"pytest", "differential"} else {})
             if name == "pytest":
-                # Exactly two shapes. Today's: the matrix keys are python-version
-                # only and the environment has no PF_TEST_SHARD. The four-part one:
-                # the matrix keys are python-version and shard, the shard axis is
-                # [1, ..., PYTEST_SHARDS] and PF_TEST_SHARD is the matrix value over
-                # PYTEST_SHARDS. One constant gives both the list and the divisor, so
-                # they cannot drift apart. Matrix keys are compared exactly as they
-                # are written, so a key in another letter case (Exclude, or Shard
-                # beside shard) or another axis (os) makes a third shape, which is
-                # refused.
-                shard_axis = "[" + ", ".join(str(part) for part in range(1, PYTEST_SHARDS + 1)) + "]"
-                shard_env = '"${{ matrix.shard }}/' + str(PYTEST_SHARDS) + '"'
+                # Only the graph with the collection check may use ten parts.
+                parts = BALANCED_SHARDS if balanced else PYTEST_SHARDS
+                shard_axis = str(list(range(1, parts + 1)))
+                shard_env = '"${{ matrix.shard }}/' + str(parts) + '"'
                 matrix = mapping_at(body, "matrix", 6)
                 pod_env = mapping_at(body, "env", 4)
-                require((set(matrix) == {"python-version"} and pod_env == expected_env)
+                require((not balanced and set(matrix) == {"python-version"} and pod_env == expected_env)
                         or (set(matrix) == {"python-version", "shard"}
                             and matrix["shard"] == shard_axis
                             and pod_env == {**expected_env, "PF_TEST_SHARD": shard_env}),
@@ -837,7 +949,9 @@ def check_workflows(sources):
                 **({"DEFINITION_SHA": "${{ github.sha }}"} if has_native else {}),
             },
             "result environment binding differs")
-    require("    needs: [admit, workflow-lint, package-files, pytest]" in bodies["test-check"],
+    check_needs = ("[admit, workflow-lint, package-files, pytest, pytest-collect]" if balanced
+                   else "[admit, workflow-lint, package-files, pytest]")
+    require(value_at(bodies["test-check"], 4, "needs") == check_needs,
             "test-check dependencies differ")
     require(value_at(bodies["result"], 4, "needs")
             == ("[admit, workflow-lint, package-files, pytest, differential, test-check, engine-main]"
@@ -846,6 +960,11 @@ def check_workflows(sources):
             "result dependencies differ")
     require(value_at(bodies["result"], 4, "name") == "gate", "gate check name differs")
     test_check_steps = step_blocks(bodies["test-check"])
+    if balanced:
+        require("".join(test_check_steps[:3]) == count_steps(pr=True)
+                and 'expected = {"admit", "workflow-lint", "package-files", "pytest", "pytest-collect"}'
+                in bodies["test-check"], "test-check count steps differ")
+        test_check_steps = test_check_steps[3:]
     require(len(test_check_steps) == 1
             and step_env(test_check_steps[0]) == {"NEEDS": "${{ toJSON(needs) }}"}
             and value_at(test_check_steps[0], 8, "shell") == "python3 {0}",
@@ -949,6 +1068,47 @@ def check_workflows(sources):
     require(not any(key.lower() == "if" and depth >= 6
                     for step in push_steps[:4] for depth, key, _ in yaml_records(step)),
             "test.yml pytest: executable steps must not have an if")
+    require(("pytest-collect" in push_jobs) == balanced, "collection jobs must match")
+    if balanced:
+        check_balanced_jobs(push_jobs)
+    else:
+        require(not any(k == "uses" and v.startswith("actions/cache")
+                        for _, k, v in yaml_records(sources[".github/workflows/test.yml"])),
+                "engine cache requires the balanced jobs")
+
+
+def check_balanced_jobs(push_jobs):
+    require(set(push_jobs) == {
+        "authz", "changes", "workflow-lint", "package-files", "pytest", "pytest-collect",
+        "refresh-durations", *ENGINE_BUILDS, "native-check", "reference-engine", "test-check",
+    }, "test.yml balanced job inventory differs")
+    require(push_jobs["pytest-collect"].strip() == collection_job(pr=False, docs=False).strip(),
+            "test.yml pytest-collect differs")
+    check = push_jobs["test-check"]
+    require(value_at(check, 4, "needs") ==
+            "[authz, changes, workflow-lint, package-files, pytest, pytest-collect]"
+            and count_steps(pr=False) in check
+            and value_at(check, 10, "HEAVY_JOBS") == r'"[\"pytest\",\"pytest-collect\"]"',
+            "test.yml test-check count dependencies differ")
+    refresh = push_jobs["refresh-durations"]
+    require(value_at(refresh, 4, "needs") == "[pytest]"
+            and value_at(refresh, 4, "if") == MAIN_EVENT,
+            "duration refresh must run only on main")
+    for name in ENGINE_BUILDS:
+        require(value_at(push_jobs[name], 4, "needs") == "[authz, changes]"
+                and value_at(push_jobs[name], 4, "if") == "needs.changes.outputs.code == 'true'"
+                and "actions/cache/restore@" in push_jobs[name], f"{name}: engine cache missing")
+    native = push_jobs["native-check"]
+    require(value_at(native, 4, "needs") == "[build-engine-main, build-reference-engine]"
+            and mapping_at(native, "strategy", 4) == {"fail-fast": "false", "matrix": ""}
+            and mapping_at(native, "matrix", 6) == {"shard": "[1, 2, 3]"}
+            and mapping_at(native, "env", 4).get("PF_TEST_SHARD") == '"${{ matrix.shard }}/3"',
+            "native-check parts differ")
+    aggregate = push_jobs["reference-engine"]
+    require(value_at(aggregate, 4, "name") == "reference-engine"
+            and value_at(aggregate, 4, "needs") == "[native-check]"
+            and value_at(aggregate, 4, "if") == "always()",
+            "reference-engine aggregate differs")
 
 
 def step_blocks(body):
@@ -1067,6 +1227,12 @@ def report_result(env, api=gh_json):
         installed = read_sources(root, [".github/workflows/gke-pr.yml"])
         installed_jobs = jobs(installed[".github/workflows/gke-pr.yml"])
         expected = set(installed_jobs)
+        # Collection is a direct prerequisite of test-check, not of result.
+        if "pytest-collect" in expected:
+            require(value_at(installed_jobs["test-check"], 4, "needs") ==
+                    "[admit, workflow-lint, package-files, pytest, pytest-collect]",
+                    "installed collection dependency differs")
+            expected.remove("pytest-collect")
         old = POD_JOBS | {"admit", "test-check", "result"}
         require(expected in (old, old | {"engine-main"}), "installed caller inventory differs")
         has_native = "engine-main" in expected
@@ -1591,39 +1757,173 @@ def replace_once(text, before, after):
     return text.replace(before, after, 1)
 
 
+def balanced_fixture():
+    """Candidate workflow data for the base checker, before the YAML is installed."""
+    root = Path(__file__).resolve().parents[1]
+    sources = read_sources(root, workflow_paths(root))
+    pr, push = ".github/workflows/gke-pr.yml", ".github/workflows/test.yml"
+    if "pytest-collect" in jobs(sources[pr]):
+        return sources
+    for path in (pr, push):
+        text = ten_part_workflow(sources[path])
+        count = collection_job(pr=path == pr, docs=False)
+        text = replace_once(text, "  test-check:\n",
+                            "  pytest-collect:\n" + count + "\n  test-check:\n")
+        body = jobs(text)["test-check"]
+        updated = replace_once(body, "package-files, pytest]", "package-files, pytest, pytest-collect]")
+        if path == pr:
+            updated = replace_once(updated, "    permissions: {}", "    permissions: {contents: read}")
+            updated = replace_once(updated, '", "pytest"}', '", "pytest", "pytest-collect"}')
+            start = "      - name: Require actual successful test legs"
+        else:
+            updated = replace_once(updated, r'[\"pytest\"]', r'[\"pytest\",\"pytest-collect\"]')
+            start = '      - name: "Require success or independently proven cheap skips"'
+        updated = replace_once(updated, start, count_steps(pr=path == pr) + start)
+        sources[path] = replace_once(text, body, updated)
+
+    # Keep the real native selection in the part job. Only its scheduling,
+    # build and cache records are relevant to admission.
+    text = sources[push]
+    native = jobs(text)["reference-engine"]
+    checks = native[native.index('      - name: "Run native host'):]
+    builds = ""
+    for job, directory in ENGINE_BUILDS.items():
+        checkout, restore, save = engine_cache_steps(directory)
+        builds += (
+            f"  {job}:\n    needs: [authz, changes]\n"
+            "    if: needs.changes.outputs.code == 'true'\n"
+            "    runs-on: ubuntu-24.04\n    steps:\n" + checkout + restore
+            + "      - name: Build archive\n"
+            "        if: steps.restore.outputs.cache-hit != 'true'\n"
+            "        run: cmake --build engine/build\n" + save + "\n"
+        )
+    additions = builds + """  refresh-durations:
+    needs: [pytest]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    steps:
+      - run: python3 -I scripts/ci_pytest.py refresh
+
+  native-check:
+    needs: [build-engine-main, build-reference-engine]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      PF_TEST_SHARD: "${{ matrix.shard }}/3"
+    steps:
+""" + checks + """  reference-engine:
+    name: reference-engine
+    needs: [native-check]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: python3 -I scripts/ci_pytest.py merge
+
+"""
+    sources[push] = replace_once(text, "  reference-engine:" + native, additions)
+    return sources
+
+
+def base_admission():
+    """Exercise the actual predecessor policy with the same candidate data."""
+    path = "tests/test_gke_pr_admission.py"
+    previous = subprocess.run(
+        ["git", "show", "a89a1fd2b2fdf1e49473f6f8a2e1090407ac2310:" + path],
+        cwd=Path(__file__).resolve().parents[1], check=True, capture_output=True,
+    )
+    policy = {"__name__": "pre_split_admission", "__file__": __file__}
+    exec(compile(workflow_text(previous.stdout), path, "exec"), policy)
+    return policy["check_workflows"]
+
+
+def test_balanced_pytest_and_native_jobs_are_admitted():
+    import pytest
+
+    candidate = balanced_fixture()
+    for name in ("gke-pr.yml", "test.yml"):
+        bodies = jobs(candidate[".github/workflows/" + name])
+        assert mapping_at(bodies["pytest"], "matrix", 6)["shard"] == "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]"
+        assert mapping_at(bodies["pytest"], "env", 4)["PF_TEST_SHARD"] == '"${{ matrix.shard }}/10"'
+        assert "pytest-collect" in bodies["test-check"]
+    # Isolate the matrix refusal from the independent cache refusal below.
+    old = legacy_fixture(candidate)
+    paths = (".github/workflows/gke-pr.yml", ".github/workflows/test.yml")
+    new_axes = {path: ten_part_workflow(old[path]) for path in paths}
+    with pytest.raises(ValueError, match="matrix shard axis and PF_TEST_SHARD"):
+        base_admission()({**old, **new_axes})
+    check_workflows(candidate)
+    with pytest.raises(ValueError, match="matrix shard axis and PF_TEST_SHARD"):
+        check_workflows({**candidate, paths[0]: four_part_workflow(candidate[paths[0]])})
+    with pytest.raises(ValueError, match="test.yml pytest: the matrix differs"):
+        check_workflows({**candidate, paths[1]: four_part_workflow(candidate[paths[1]])})
+
+
+def test_engine_cache_uses_the_checkout_commit_and_saves_only_on_main():
+    import pytest
+
+    candidate = balanced_fixture()
+    path = ".github/workflows/test.yml"
+    text = candidate[path]
+    with pytest.raises(ValueError, match="Actions cache restore/save/input refused"):
+        base_admission()(candidate)
+    check_workflows(candidate)
+    for name in ("build-engine-main", "build-reference-engine"):
+        body = jobs(text)[name]
+        assert body.count("key: ") == 2
+        key_end = "-v1-${{ steps.engine.outputs.commit }}"
+        assert body.count(key_end) == 2
+        for before, after in (
+            ("          key: ", "          restore-keys: engine-\n          key: "),
+            (key_end, "-v1-${{ github.sha }}"),
+            (key_end, "-v1-abcd"),
+            ("github.event_name == 'push'", "github.event_name == 'pull_request'"),
+            ("github.ref == 'refs/heads/main'", "true"),
+            ("actions/cache/restore@", "actions/cache@"),
+            ("actions/cache/save@", "actions/cache/restore@"),
+        ):
+            changed = body.replace(before, after, 1)
+            assert changed != body
+            with pytest.raises(ValueError, match="cache"):
+                check_workflows({**candidate, path: replace_once(text, body, changed)})
+
+
 # The two lines that cut the pytest job into four parts, spelled as the rule above
 # reads them: it compares the written text of the list and of the value.
 SHARD_AXIS_LINE = "        shard: [1, 2, 3, 4]\n"
 SHARD_VARIABLE_LINE = '      PF_TEST_SHARD: "${{ matrix.shard }}/4"\n'
+TEN_AXIS_LINE = "        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n"
+TEN_VARIABLE_LINE = '      PF_TEST_SHARD: "${{ matrix.shard }}/10"\n'
 
 
-def pytest_job_is_four_part(workflow):
-    """Which shape the pytest job of a real workflow has, from its two exact lines.
-
-    Both lines absent is the one-part shape and both present exactly once is the
-    four-part shape. Any other count is neither, and is refused here, so that
-    no helper below starts from a text that is half cut.
-    """
-    body = jobs(workflow)["pytest"]
-    axis, variable = body.count(SHARD_AXIS_LINE), body.count(SHARD_VARIABLE_LINE)
-    assert (axis, variable) in {(0, 0), (1, 1)}, (
-        "the pytest job must have its shard matrix line and its PF_TEST_SHARD line "
-        f"both absent or both present exactly once, not {axis} and {variable} times"
-    )
-    return axis == 1
+def legacy_fixture(sources):
+    """Use the actual pre-count pair for historical one/four-part controls."""
+    if "pytest-collect" not in jobs(sources[".github/workflows/gke-pr.yml"]):
+        return sources
+    root = Path(__file__).resolve().parents[1]
+    result = dict(sources)
+    for path in (".github/workflows/gke-pr.yml", ".github/workflows/test.yml"):
+        result[path] = subprocess.run(
+            ["git", "show", "a89a1fd2b2fdf1e49473f6f8a2e1090407ac2310:" + path],
+            cwd=root, check=True, capture_output=True, text=True,
+        ).stdout
+    return result
 
 
 def one_part_workflow(original):
-    """The real workflow with its pytest job in one part per Python version.
-
-    It takes the real text in either shape: a text that has the two lines loses
-    them by exact replacements, and one that has not is returned as it is.
-    """
-    if not pytest_job_is_four_part(original):
-        return original
+    """Remove exactly one matching pair of shard lines, or leave a plain job."""
     body = jobs(original)["pytest"]
-    plain = replace_once(body, SHARD_AXIS_LINE, "")
-    plain = replace_once(plain, SHARD_VARIABLE_LINE, "")
+    pair = tuple(line for line in body.splitlines(keepends=True)
+                 if line.startswith(("        shard:", "      PF_TEST_SHARD:")))
+    assert pair in ((), (SHARD_AXIS_LINE, SHARD_VARIABLE_LINE), (TEN_AXIS_LINE, TEN_VARIABLE_LINE)), (
+        "the shard axis and divisor must be both absent or both present exactly once"
+    )
+    if not pair:
+        return original
+    plain = replace_once(body, pair[0], "")
+    plain = replace_once(plain, pair[1], "")
     return replace_once(original, body, plain)
 
 
@@ -1646,9 +1946,17 @@ def four_part_workflow(original):
     return replace_once(plain, body, cut)
 
 
+def ten_part_workflow(original):
+    four = four_part_workflow(original)
+    body = jobs(four)["pytest"]
+    ten = replace_once(body, SHARD_AXIS_LINE, TEN_AXIS_LINE)
+    ten = replace_once(ten, SHARD_VARIABLE_LINE, TEN_VARIABLE_LINE)
+    return replace_once(four, body, ten)
+
+
 def test_four_part_pytest_job_is_accepted():
     root = Path(__file__).resolve().parents[1]
-    sources = read_sources(root, workflow_paths(root))
+    sources = legacy_fixture(read_sources(root, workflow_paths(root)))
     path = ".github/workflows/gke-pr.yml"
     push_path = ".github/workflows/test.yml"
     four_part = four_part_workflow(sources[path])
@@ -1658,13 +1966,20 @@ def test_four_part_pytest_job_is_accepted():
     check_workflows({**sources, path: four_part, push_path: four_part_workflow(sources[push_path])})
 
 
-def test_real_pr_workflow_has_exactly_one_of_the_two_pytest_shapes():
+def test_real_pr_workflow_has_exactly_one_admitted_pytest_shape():
     import pytest
 
     root = Path(__file__).resolve().parents[1]
     sources = read_sources(root, workflow_paths(root))
     path = ".github/workflows/gke-pr.yml"
     push_path = ".github/workflows/test.yml"
+    check_workflows(sources)
+    for filename in (path, push_path):
+        current = sources[filename]
+        shapes = ((ten_part_workflow,) if "pytest-collect" in jobs(current)
+                  else (one_part_workflow, four_part_workflow))
+        assert sum(current == shape(current) for shape in shapes) == 1
+    sources = legacy_fixture(sources)
     real = sources[path]
     one_part, four_part = one_part_workflow(real), four_part_workflow(real)
     assert one_part != four_part
@@ -1699,7 +2014,7 @@ def test_every_other_pytest_shard_shape_is_refused_with_one_message():
     import pytest
 
     root = Path(__file__).resolve().parents[1]
-    sources = read_sources(root, workflow_paths(root))
+    sources = legacy_fixture(read_sources(root, workflow_paths(root)))
     path = ".github/workflows/gke-pr.yml"
     four_part = four_part_workflow(sources[path])
     axis, variable = "        shard: [1, 2, 3, 4]\n", '"${{ matrix.shard }}/4"'
@@ -1730,7 +2045,9 @@ def test_differential_job_never_accepts_the_shard_variable():
     sources = read_sources(root, workflow_paths(root))
     path = ".github/workflows/gke-pr.yml"
     original = sources[path]
-    for workflow in (one_part_workflow(original), four_part_workflow(original)):
+    variants = ((original,) if "pytest-collect" in jobs(original)
+                else (one_part_workflow(original), four_part_workflow(original)))
+    for workflow in variants:
         body = jobs(workflow)["differential"]
         changed = replace_once(
             body, '      PYTHONHASHSEED: "0"\n',
@@ -1744,7 +2061,7 @@ def test_pytest_matrix_has_exactly_its_known_keys():
     import pytest
 
     root = Path(__file__).resolve().parents[1]
-    sources = read_sources(root, workflow_paths(root))
+    sources = legacy_fixture(read_sources(root, workflow_paths(root)))
     path = ".github/workflows/gke-pr.yml"
     one_part = one_part_workflow(sources[path])
     four_part = four_part_workflow(sources[path])
@@ -1941,7 +2258,7 @@ def test_test_workflow_hosted_runner_admission_and_mutations():
         return workflow.replace(body, changed, 1)
 
     candidate = sources[path]
-    assert {name: value_at(body, 4, "runs-on") for name, body in jobs(candidate).items()} == {
+    expected = {
         "authz": "ubuntu-24.04",
         "changes": "ubuntu-24.04",
         "workflow-lint": "ubuntu-24.04",
@@ -1950,6 +2267,15 @@ def test_test_workflow_hosted_runner_admission_and_mutations():
         "reference-engine": "ubuntu-24.04",
         "test-check": "ubuntu-24.04",
     }
+    if "pytest-collect" in jobs(candidate):
+        expected.update({
+            "pytest-collect": "ubuntu-24.04",
+            "refresh-durations": "ubuntu-24.04",
+            "build-engine-main": "ubuntu-24.04",
+            "build-reference-engine": "ubuntu-24.04",
+            "native-check": "ubuntu-24.04",
+        })
+    assert {name: value_at(body, 4, "runs-on") for name, body in jobs(candidate).items()} == expected
     check_workflows({**sources, path: candidate})
 
     for name, runner in (
@@ -2022,9 +2348,11 @@ def test_test_workflow_pytest_job_is_held_to_the_admitted_shape():
     if_line = "    if: needs.changes.outputs.code == 'true'\n"
     fail_fast_line = "      fail-fast: false\n"
     versions_line = '        python-version: ["3.11", "3.12", "3.13", "3.14"]\n'
+    axis, variable = ((TEN_AXIS_LINE, TEN_VARIABLE_LINE) if "pytest-collect" in jobs(real)
+                      else (SHARD_AXIS_LINE, SHARD_VARIABLE_LINE))
     env_lines = (
         "      PF_CI_LABELS: '[\"ubuntu-24.04\"]'\n"
-        '      PYTHONHASHSEED: "0"\n' + SHARD_VARIABLE_LINE
+        '      PYTHONHASHSEED: "0"\n' + variable
     )
     ref_line = '          ref: "${{ github.event.pull_request.head.sha || github.sha }}"\n'
     depth_line = "          fetch-depth: 0\n"
@@ -2076,31 +2404,31 @@ def test_test_workflow_pytest_job_is_held_to_the_admitted_shape():
          in_job(fail_fast_line, fail_fast_line + "      max-parallel: 1\n"), refusal["strategy"]),
         # The matrix against the matrix of the pull request job
         ("the shard list 1 to 3",
-         in_job(SHARD_AXIS_LINE, "        shard: [1, 2, 3]\n"), refusal["matrix"]),
+         in_job(axis, "        shard: [1, 2, 3]\n"), refusal["matrix"]),
         ("the shard list 1 to 5",
-         in_job(SHARD_AXIS_LINE, "        shard: [1, 2, 3, 4, 5]\n"), refusal["matrix"]),
-        ("the shard line removed", in_job(SHARD_AXIS_LINE, ""), refusal["matrix"]),
+         in_job(axis, "        shard: [1, 2, 3, 4, 5]\n"), refusal["matrix"]),
+        ("the shard line removed", in_job(axis, ""), refusal["matrix"]),
         ("an exclude entry under matrix",
-         in_job(SHARD_AXIS_LINE, SHARD_AXIS_LINE + "        exclude:\n          - shard: 4\n"),
+         in_job(axis, axis + "        exclude:\n          - shard: 4\n"),
          refusal["matrix"]),
         ("another matrix axis",
-         in_job(SHARD_AXIS_LINE, SHARD_AXIS_LINE + "        os: [ubuntu-24.04]\n"), refusal["matrix"]),
+         in_job(axis, axis + "        os: [ubuntu-24.04]\n"), refusal["matrix"]),
         ("one Python version removed",
          in_job(versions_line, '        python-version: ["3.11", "3.12", "3.13"]\n'),
          refusal["matrix"]),
         # An empty matrix must not equal the matrix of the pull request job either.
-        ("a matrix without entries", in_job(versions_line + SHARD_AXIS_LINE, ""), refusal["matrix"]),
+        ("a matrix without entries", in_job(versions_line + axis, ""), refusal["matrix"]),
         # The env against the env of the pull request job
         ("the divisor 5",
-         in_job(SHARD_VARIABLE_LINE, '      PF_TEST_SHARD: "${{ matrix.shard }}/5"\n'), refusal["env"]),
+         in_job(variable, '      PF_TEST_SHARD: "${{ matrix.shard }}/5"\n'), refusal["env"]),
         ("PF_TEST_SHARD fixed to one part",
-         in_job(SHARD_VARIABLE_LINE, '      PF_TEST_SHARD: "1/4"\n'), refusal["env"]),
-        ("the PF_TEST_SHARD line removed", in_job(SHARD_VARIABLE_LINE, ""), refusal["env"]),
+         in_job(variable, '      PF_TEST_SHARD: "1/4"\n'), refusal["env"]),
+        ("the PF_TEST_SHARD line removed", in_job(variable, ""), refusal["env"]),
         ("an extra env entry",
-         in_job(SHARD_VARIABLE_LINE, SHARD_VARIABLE_LINE + '      PF_EXTRA_ENTRY: "1"\n'),
+         in_job(variable, variable + '      PF_EXTRA_ENTRY: "1"\n'),
          refusal["env"]),
         ("pytest options in the env",
-         in_job(SHARD_VARIABLE_LINE, SHARD_VARIABLE_LINE + '      PYTEST_ADDOPTS: "-k never_matches"\n'),
+         in_job(variable, variable + '      PYTEST_ADDOPTS: "-k never_matches"\n'),
          refusal["env"]),
         ("PYTHONHASHSEED changed",
          in_job('      PYTHONHASHSEED: "0"\n', '      PYTHONHASHSEED: "1"\n'), refusal["env"]),
@@ -2206,7 +2534,7 @@ def test_test_workflow_pytest_job_must_be_cut_like_the_pull_request_job():
     import pytest
 
     root = Path(__file__).resolve().parents[1]
-    sources = read_sources(root, workflow_paths(root))
+    sources = legacy_fixture(read_sources(root, workflow_paths(root)))
     pr_path, push_path = ".github/workflows/gke-pr.yml", ".github/workflows/test.yml"
     # The other direction of the comparison: the pull request workflow is the one that
     # changes, so the push workflow has to differ from it, and not from a fixed text.
@@ -2591,8 +2919,11 @@ def test_test_check_executes_real_workflow_script(tmp_path):
     root = Path(__file__).resolve().parents[1]
     workflow = read_sources(root, [".github/workflows/gke-pr.yml"])[".github/workflows/gke-pr.yml"]
     scripts = runs(jobs(workflow)["test-check"])
-    assert len(scripts) == 1
     expected = {"admit", "workflow-lint", "package-files", "pytest"}
+    if "pytest-collect" in jobs(workflow):
+        assert scripts.pop(0) == "python3 -I scripts/ci_pytest.py count"
+        expected.add("pytest-collect")
+    assert len(scripts) == 1
     needs = {name: {"result": "success"} for name in expected}
     needs["admit"]["outputs"] = {"allowed": "true"}
 
@@ -2682,7 +3013,7 @@ def test_native_driver_pin_uses_complete_bytes_against_the_real_base_policy():
     import pytest
 
     root = Path(__file__).resolve().parents[1]
-    sources = read_sources(root, workflow_paths(root))
+    sources = legacy_fixture(read_sources(root, workflow_paths(root)))
     # Both policies accept one-part pytest graphs. The pinned policy also predates
     # JUnit retention, so each policy needs its own canonical pytest metadata. Only
     # that unrelated context differs: both still judge identical native graphs,
@@ -2848,8 +3179,9 @@ def docs_route_workflow(original):
         "        env:\n"
         "          BASE_SHA: ${{ steps.identity.outputs.base_sha }}\n"
         "          HEAD_SHA: ${{ steps.identity.outputs.head_sha }}\n") + DOCS_RUN_BLOCK + last)
+    payloads = POD_JOBS | ({"pytest-collect"} if "pytest-collect" in jobs(text) else set())
     for name, before, after in [
-        *[(pod, POD_GUARD, DOCS_POD_GUARD) for pod in sorted(POD_JOBS)],
+        *[(pod, POD_GUARD, DOCS_POD_GUARD) for pod in sorted(payloads)],
         ("test-check", "always()", DOCS_TEST_CHECK_GUARD),
     ]:
         body = jobs(text)[name]
