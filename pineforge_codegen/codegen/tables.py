@@ -25,10 +25,7 @@ from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, Int
 from ..symbols import PineType
 from ..builtin_constants import ENUM_CONSTANT_VALUES
 from ..color_constants import COLOR_CONSTANT_VALUES
-from .helpers import (
-    evaluate_args_once, na_preserving_int_cast, pine_index_int_cast,
-    pine_truth_cast,
-)
+from .helpers import na_preserving_int_cast, pine_index_int_cast, pine_truth_cast
 from .tv_string_trim import TV_STRING_TRIM_NAME
 
 
@@ -260,6 +257,38 @@ TIME_TRADINGDAY_HELPER_CPP = "\n".join((
     "#endif",
     "    }",
 ))
+
+ROUND_STEPS_MARKER = "/* __PINEFORGE_ROUND_STEPS__ */"
+ROUND_STEPS_CPP = """inline double _pf_whole_steps(double value, double step) {
+    // Recorded on TradingView 2026-12-13: whole steps use the exact half.
+    if (step == std::floor(step)) return std::round(value / step);
+
+    // Recorded on TradingView 2026-12-13: distance below half in decimal steps.
+    constexpr double half_step_margin = 1e-10;
+    // Divide only the remainder by the step to keep precision at large prices.
+    const double magnitude = std::abs(value);
+    const double steps_per_block = std::max(1.0, std::floor(1.0 / step + 0.5));
+    const double block = steps_per_block * step;
+    const double blocks = std::floor(magnitude / block);
+    const double remainder = magnitude - blocks * block;
+    const double steps = blocks * steps_per_block
+        + std::ceil(remainder / step - 0.5 + half_step_margin);
+    return std::copysign(steps, value);
+}
+
+inline double _pf_round_digits(double value, double digits) {
+    if (std::isnan(digits)) return digits;
+    if (!std::isfinite(value)) return value;
+    const double scale = std::pow(10.0, digits);
+    return _pf_whole_steps(value, 1.0 / scale) / scale;
+}"""
+
+ROUND_TO_MINTICK_HELPER_CPP = """    double _pf_round_to_mintick_(double price) const {
+        if (!std::isfinite(price)) return price;
+        const double tick = price_tick_at(price);
+        if (tick <= 0.0) return price;
+        return ::_pf_whole_steps(price, tick) * tick + 0.0;  // keep zero positive
+    }"""
 
 BAR_SERIES_PUSH = {
     "close": "current_bar_.close", "open": "current_bar_.open", "high": "current_bar_.high",
@@ -1528,14 +1557,7 @@ def _math_minmax_na_expr(func_name: str, args: list[str]) -> str:
 
 
 def _math_round_digits_expr(args: list[str]) -> str:
-    """``math.round(number, precision)``: the template reads the precision
-    twice, so one that is more than a plain read is evaluated once."""
-    return evaluate_args_once(
-        args, (1,),
-        lambda a: (f"(std::round({a[0]} * std::pow(10.0, {a[1]})) / "
-                   f"std::pow(10.0, {a[1]}))"),
-        "_pf_round_a",
-    )
+    return f"::_pf_round_digits({args[0]}, {args[1]})"
 
 
 # Pine ``math.sign`` returns a float, propagates numeric ``na``, and must not

@@ -6137,10 +6137,11 @@ class SecurityEmitter:
             for index, arg in enumerate(arg_nodes)
         ]
         if func_name == "round" and len(args) == 2:
+            args[1] = self._security_float_cpp(args[1], arg_nodes[1], helper_binding_stack)
             return _math_round_digits_expr(args)
         if func_name == "round_to_mintick":
             x = args[0] if args else "0.0"
-            return f"round_to_mintick({x})"
+            return f"this->_pf_round_to_mintick_({x})"
         if func_name == "todegrees":
             x = args[0] if args else "0.0"
             return f"({x} * 180.0 / M_PI)"

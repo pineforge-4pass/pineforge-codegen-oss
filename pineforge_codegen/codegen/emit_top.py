@@ -104,6 +104,8 @@ from .tables import (
     DRAWING_TYPE_TO_CPP,
     PINE_TYPE_TO_CPP,
     PINE_V6_STRATEGY_DEFAULTS,
+    ROUND_STEPS_CPP,
+    ROUND_STEPS_MARKER,
     RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN,
     RUNTIME_REGISTER_SECURITY_EVAL_FN,
     RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN,
@@ -688,6 +690,7 @@ class TopLevelEmitter:
         lines.extend((TV_STRING_TRIM_MARKER, ""))
         lines.append(CASE_MAPPING_MARKER)
         lines.append("")
+        lines.extend((ROUND_STEPS_MARKER, ""))
         lines.extend((TIMEFRAME_FROM_SECONDS_MARKER, ""))
         # Syminfo derivation helpers (_pf_derive_main_tickerid, _pf_derive_country)
         from .helpers_syminfo import emit_syminfo_helpers
@@ -2797,6 +2800,16 @@ private:
             code = cpp_code_only("\n".join(lines))
             if "_pf_case_upper(" in code or "_pf_case_lower(" in code:
                 lines[marker] = CASE_MAPPING_CPP
+                return
+        del lines[marker:marker + 2]
+
+    def _settle_round_steps(self, lines: list[str]) -> None:
+        """A precision call or the tick member can be the only user."""
+        marker = lines.index(ROUND_STEPS_MARKER)
+        if any("::_pf_round_digits(" in line or "::_pf_whole_steps(" in line for line in lines):
+            code = cpp_code_only("\n".join(lines))
+            if "::_pf_round_digits(" in code or "::_pf_whole_steps(" in code:
+                lines[marker] = ROUND_STEPS_CPP
                 return
         del lines[marker:marker + 2]
 

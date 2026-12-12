@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 
 from ..ast_nodes import (
-    Identifier, MemberAccess, TypeDecl, EnumDecl, FuncDef, MethodDef,
+    Identifier, MemberAccess, TypeDecl, EnumDecl, FuncCall, FuncDef, MethodDef,
     VarDecl, Assignment, TupleAssign, ForStmt, ForInStmt,
 )
 from ..limits import iter_ast_nodes
@@ -502,6 +502,7 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_case_range_contains _pf_case_full_map _pf_case_simple_map
     _pf_case_decode _pf_case_encode _pf_case_before_cased _pf_case_after_cased
     _pf_case_map _pf_case_upper _pf_case_lower _pf_case_char
+    _pf_whole_steps _pf_round_digits _pf_round_to_mintick_
     _pf_u8_decode_points _pf_u8_match _pf_u8_trim
     _security_helper_series_ _security_helper_series_str_
     _use_precalc _var_initialized _ta_initialized_ _inputs_initialized_
@@ -560,6 +561,9 @@ CPP_RESERVED = set(
 # Qualify this optional engine call if Pine declares its name. A script
 # that never calls the engine member then keeps its original C++ spelling.
 SECURITY_SERIES_MARK = "mark_security_series_selected"
+_ROUNDING_NAMES = frozenset({
+    "_pf_whole_steps", "_pf_round_digits", "_pf_round_to_mintick_", "price_tick_at",
+})
 
 # Temporaries the emitter declares in the C++ it generates around a user's
 # expression: nz's ``[&]{ auto _nz_v = (x); ... }()``, a comparison's
@@ -781,8 +785,21 @@ class NamingHelper:
         self._safe_name_occupied = authored
         self._safe_name_bound = bound
         self._qualified_engine_calls = bound & {SECURITY_SERIES_MARK}
+        # Only a script that needs the rounding helpers can hide them.
+        # Keep existing spellings for unrelated scripts, including functions.
+        unused_rounding_names = bound & _ROUNDING_NAMES
+        if unused_rounding_names:
+            traces = getattr(ctx, "pf_trace_pragmas", None) or ()
+            if any(
+                namespace == "math" and (func == "round_to_mintick" or
+                    (func == "round" and len(node.args) + len(node.kwargs) == 2))
+                for root in (ast, *(p.expr_node for p in traces))
+                for node, _ in iter_ast_nodes(root) if isinstance(node, FuncCall)
+                for func, namespace in [self._resolve_callee(node.callee)]
+            ):
+                unused_rounding_names.clear()
         for name in sorted(bound):
-            if name in self._qualified_engine_calls:
+            if name in self._qualified_engine_calls or name in unused_rounding_names:
                 self._safe_name_map[name] = name
             elif (name in CPP_RESERVED or name in BUILTIN_ACCESSOR_NAMES
                     or is_emitter_temporary(name)):

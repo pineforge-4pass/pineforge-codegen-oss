@@ -249,12 +249,13 @@ def test_country_lookup_is_iso():
 
 
 # ---------------------------------------------------------------------------
-# B14 — math.round_to_mintick uses the engine method
+# B14 — math.round_to_mintick uses the script's rounding, not fill rounding
 # ---------------------------------------------------------------------------
 
-def test_round_to_mintick_uses_engine_method():
+def test_round_to_mintick_uses_script_rounding():
     cpp = _gen("y = math.round_to_mintick(close)\nplot(y)\n")
-    assert "round_to_mintick(current_bar_.close)" in cpp
+    assert "_pf_round_to_mintick_(current_bar_.close)" in cpp
+    assert "round_to_mintick(current_bar_.close)" not in cpp
     assert "std::round(current_bar_.close / syminfo_mintick_)" not in cpp
 
 
