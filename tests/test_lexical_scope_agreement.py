@@ -18,8 +18,9 @@ from pineforge_codegen.ast_nodes import Identifier
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
+from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp
-from tests._legacy_cpp import without_loop_watchdog
+from tests._legacy_cpp import without_loop_watchdog, without_udt_namespace
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "lexical_scope"
@@ -212,7 +213,10 @@ def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
     expected = accepted_cpp_baseline[probe]
     assert hashlib.sha256(source.encode()).hexdigest() == expected["source_sha256"]
     cpp = transpile(source, filename=probe + ".pine")
-    assert hashlib.sha256(without_loop_watchdog(cpp).encode()).hexdigest() == expected["cpp_sha256"], probe
+    cpp = without_udt_namespace(cpp, source)
+    cpp = without_ordered_na_predicate(cpp)
+    projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
+    assert hashlib.sha256(projected.encode()).hexdigest() == expected["cpp_sha256"], probe
 
 
 @pytest.mark.parametrize("probe", sorted(CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING))
@@ -223,9 +227,9 @@ def test_acceptance_changed_on_purpose_keeps_its_own_pinned_cpp(probe, accepted_
     source = (FIXTURES / (probe + ".pine")).read_text()
     main = accepted_cpp_baseline[probe]
     assert hashlib.sha256(source.encode()).hexdigest() == main["source_sha256"]
-    actual = hashlib.sha256(
-        without_loop_watchdog(transpile(source, filename=probe + ".pine")).encode()
-    ).hexdigest()
+    cpp = transpile(source, filename=probe + ".pine")
+    projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
+    actual = hashlib.sha256(projected.encode()).hexdigest()
     # Were the C++ main's again, the script would belong in the pin above.
     assert actual != main["cpp_sha256"], probe
     pins = (json.loads(CHANGED_CPP_PINS.read_text())["probes"]

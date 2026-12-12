@@ -153,7 +153,7 @@ from ..ast_nodes import (
     VarDecl,
 )
 from ..collection_history import history_annotation, literal_offset
-from ..array_binding import array_namespace_arguments, bind_array_constructor_arguments
+from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..diagnostic_codes import render_diagnostic
 from ..pine_spelling import expr_start
 from ..external_requests import RECORDED_KEY_ANNOTATION, request_stop_marker
@@ -881,7 +881,11 @@ class CallVisitor:
         ]
 
     def _array_method_arg_nodes(self, method: str, node: FuncCall) -> list:
-        """Merge checked-array method kwargs into Pine signature order."""
+        """Bind method keywords with the receiver in its namespace slot."""
+        if node.kwargs:
+            bound = array_arguments(method, [node.callee.object, *node.args], node.kwargs)
+            if bound is not None:
+                return bound[1:]
         return self._collection_arg_nodes("array", method, node, False)
 
     def _collection_arg_nodes(self, namespace, method, node, functional):
@@ -997,7 +1001,7 @@ class CallVisitor:
 
     def _array_function_arg_nodes(self, method: str, node: FuncCall) -> list:
         """Merge ``array.method(id=..., ...)`` arguments in signature order."""
-        bound = array_namespace_arguments(node, method)
+        bound = array_arguments(method, node.args, node.kwargs)
         if bound is not None:
             return bound
         if method == "copy":
@@ -2231,30 +2235,42 @@ class CallVisitor:
                 and self._pine_v5_body and node.args):
             self._refuse_v5_bool_na_observer(node, f"{func_name}()", node.args[:1])
 
-        # na(x) -> is_na(x); a drawing asks its arena (codegen/drawing.py).
+        # A float is missing when it is not finite; a drawing asks its arena.
         if func_name == "na" and namespace is None:
-            if (len(node.args) == 1 and not node.kwargs
-                    and self._infer_type(node.args[0]) == "std::string"):
-                # A string na is stored as the empty string (the engine's
-                # ``na<std::string>()``), which has no ``is_na`` overload.
-                # na("") is true, the same as na of a string set to na
-                # (measured on TradingView with owned scripts (2026-12-05)),
-                # so reading the empty string as na is the rule, not a
-                # difference: PF-W5006 is no longer emitted (its catalog
-                # entry stays, as codes are never removed).
-                return f"({self._visit_expr(node.args[0])}).empty()"
-            if len(node.args) == 1:
-                if self._udt_array_field_target(node.args[0]) is not None:
+            sources = _merge_kwargs(
+                node.args, node.kwargs, sigs.get_param_names(None, func_name),
+                lambda arg: arg, intrinsic=sigs.get_intrinsic(None, func_name),
+            )
+            if len(sources) == 1:
+                arg, = sources
+                cpp_type = self._infer_type(arg)
+                if cpp_type == "std::string":
+                    # A string na is stored as the empty string (the engine's
+                    # ``na<std::string>()``), which has no ``is_na`` overload.
+                    # na("") is true, the same as na of a string set to na
+                    # (measured on TradingView with owned scripts (2026-12-05)),
+                    # so reading the empty string as na is the rule, not a
+                    # difference: PF-W5006 is no longer emitted (its catalog
+                    # entry stays, as codes are never removed).
+                    return f"({self._visit_expr(arg)}).empty()"
+                if self._udt_array_field_target(arg) is not None:
                     # Observe the field's ID without dereferencing its array.
-                    field = self._visit_mutable_expr(node.args[0])
+                    field = self._visit_mutable_expr(arg)
                     return f"({field}).is_na()"
-                drawing = self._drawing_na_expr(node.args[0])
+                drawing = self._drawing_na_expr(arg)
                 if drawing is not None:
                     return drawing
-                history = self._collection_history_na(node.args[0])
+                history = self._collection_history_na(arg)
                 if history is not None:
                     return history
-            args = ", ".join(self._visit_expr(a) for a in node.args)
+                if cpp_type == "double":
+                    # Inference also returns double for unresolved reads. An
+                    # actual integer or reference keeps its own na predicate.
+                    return ("([](const auto& _pf_v) { "
+                            "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
+                            "return !std::isfinite(_pf_v); else return is_na(_pf_v); "
+                            f"}})({self._visit_expr(arg)})")
+            args = ", ".join(self._visit_expr(a) for a in sources)
             return f"is_na({args})"
 
         # nz(x) / nz(x, y)
@@ -2630,6 +2646,8 @@ class CallVisitor:
         if namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES:
             return "0"
         if func_name in SKIP_FUNC_NAMES and namespace is None:
+            if "bound_user_function" in (node.annotations or {}):
+                return self._emit_function_call(node, func_name, namespace)
             return "0"
         # max_bars_back(var, num): a history-depth DIRECTIVE, not a value.
         # Its effect is captured in CodeGen._compute_max_bars_back_cap (which
@@ -3490,7 +3508,10 @@ class CallVisitor:
                 f"{full}(...) is not implemented in PineForge runtime.",
             )
 
-        # Generic function call (user-defined or unknown)
+        return self._emit_function_call(node, func_name, namespace)
+
+    def _emit_function_call(self, node: FuncCall, func_name, namespace) -> str:
+        """Emit a function call after resolving its callee."""
         # Determine which params are series (need Series<double> arg, not scalar)
         _func_series_param_indices: set[int] = set()
         fi_lookup = self._func_info_map.get(func_name)

@@ -411,8 +411,8 @@ def test_a_history_read_object_is_a_series_of_handles():
         "    r := (c[1]).v + (acc[1]).total + box.get_top(b[1])\n"
         "if r > 0\n"
         '    strategy.entry("L", strategy.long)\n')
-    assert "Series<Cell> c;" in cpp
-    assert "Series<Acc> acc;" in cpp
+    assert "Series<::pfudt::pf_safe_Cell> c;" in cpp
+    assert "Series<::pfudt::pf_safe_Acc> acc;" in cpp
     assert "Series<Box> b;" in cpp
     # A field read through the history reads the arena record it names now.
     assert "_pf_udt_Cell.read(c[1]).v" in cpp
@@ -431,7 +431,7 @@ def test_a_na_object_series_starts_na():
         "if bar_index == 5\n    s := Cell.new(v = close)\n"
         "if not na(s) and s.v > 0\n"
         '    strategy.entry("L", strategy.long)\n')
-    assert "s.push(Cell{})" in cpp
+    assert "s.push(::pfudt::pf_safe_Cell{})" in cpp
     assert "s.update(s[1]);" in cpp
     compile_cpp(cpp, label="na object series")
 
@@ -555,7 +555,7 @@ def test_a_receivers_call_site_copies_hold_its_handles():
         "r = a.prevv() + b.prevv()\n"
         "if r > 0\n"
         '    strategy.entry("L", strategy.long)\n')
-    assert "Series<Cell> pf_safe_this;" in cpp
-    assert "Series<Cell> pf_safe_this_cs1;" in cpp
+    assert "Series<::pfudt::pf_safe_Cell> pf_safe_this;" in cpp
+    assert "Series<::pfudt::pf_safe_Cell> pf_safe_this_cs1;" in cpp
     assert "Series<double> pf_safe_this" not in cpp
     compile_cpp(cpp, label="receiver copies")

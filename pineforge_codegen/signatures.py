@@ -522,23 +522,34 @@ CHECKED_ARRAY_METHOD_KWARGS: dict[str, list[str]] = {
     "indexof": ["value"],
     "unshift": ["value"],
 }
-ARRAY_OPTIONAL_PARAMS: dict[str, dict[str, int | None]] = {
+ARRAY_OPTIONAL_PARAMS: dict[str, dict[str, int | str | None]] = {
     "fill": {"index_from": 0, "index_to": None},
     "sort": {"order": None},
+    "stdev": {"biased": True},
+    "variance": {"biased": True},
+    "covariance": {"biased": True},
+    "max": {"nth": 0},
+    "min": {"nth": 0},
+    "join": {"separator": ","},
 }
 
-# Positional parameter names that a keyword call can bind. Keep these apart
-# from return types: only some array functions have a scalar result record.
-# A receiver by itself is a complete positional call for the methods below.
+# Parameter order from the Pine Script v6 Reference Manual's array functions.
+# Keep these apart from return types: only some methods have a result record.
 ARRAY_METHOD_PARAMETERS = {
-    **dict.fromkeys(("abs", "avg", "clear", "copy", "join", "max", "median",
-                     "min", "mode", "range", "reverse", "size", "standardize",
-                     "stdev", "sum", "variance"), ("id",)),
+    **dict.fromkeys(("abs", "avg", "clear", "copy", "median", "mode", "range",
+                     "reverse", "size", "standardize", "sum"), ("id",)),
     **{name: ("id", *slots) for name, slots in CHECKED_ARRAY_METHOD_KWARGS.items()},
     **{name: tuple(func.param_names) for name, func in ARRAY_FUNCTIONS.items()},
-    "push": ("id", "value"),
+    **dict.fromkeys(("push", "lastindexof"), ("id", "value")),
+    **dict.fromkeys(("binary_search", "binary_search_leftmost", "binary_search_rightmost"),
+                    ("id", "val")),
+    **dict.fromkeys(("percentile_linear_interpolation", "percentile_nearest_rank"),
+                    ("id", "percentage")),
+    **dict.fromkeys(("stdev", "variance"), ("id", "biased")),
+    **dict.fromkeys(("max", "min"), ("id", "nth")),
+    "join": ("id", "separator"),
     "concat": ("id1", "id2"),
-    "covariance": ("id1", "id2"),
+    "covariance": ("id1", "id2", "biased"),
 }
 
 MATRIX_FUNCTIONS: dict[str, IntrinsicFunc] = {

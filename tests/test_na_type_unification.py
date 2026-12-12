@@ -143,8 +143,8 @@ _SELECTION_ROWS = [
             True,
             prefix="type Box\n    float value\n",
         ),
-        "pf_safe_Box choose_box_na_first(",
-        # Hand-derived: Box and na retain the user handle, escaped past the drawing's Box.
+        "::pfudt::pf_safe_Box choose_box_na_first(",
+        # Box and na retain the user handle, distinct from the drawing's Box.
     ),
     (
         "udt-na-second",
@@ -155,7 +155,7 @@ _SELECTION_ROWS = [
             False,
             prefix="type Box\n    float value\n",
         ),
-        "pf_safe_Box choose_box_na_second(",
+        "::pfudt::pf_safe_Box choose_box_na_second(",
         # Hand-derived: Box and na retain the user handle, escaped past the drawing's Box.
     ),
     (

@@ -253,7 +253,7 @@ def test_generated_type_clock_and_history_names_avoid_pine_collisions():
         "gate = close > open\n"
         "signal = gate and ta.roc(close, 3) > 0"
     )
-    assert cpp.count("struct _PFLazySourceClock {") == 1
+    assert cpp.count("struct pf_safe__PFLazySourceClock {") == 1
     assert "struct _PFLazySourceClock_2 {" in cpp
     assert "_PFLazySourceClock_2 _pf_lazy_src_clock_1_2;" in cpp
     assert "Series<double> _pf_lazy_src_hist_1_2{4};" in cpp

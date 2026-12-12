@@ -263,7 +263,7 @@ CPP_KEYWORDS = frozenset("""
 CPP_CONTEXTUAL = frozenset({"final", "override", "import", "module"})
 
 # Non-keyword native type names emitted without a namespace qualifier.
-# A Pine value, parameter, callable or UDT with one of these spellings can
+# A Pine value, parameter or callable with one of these spellings can
 # hide a declaration type, cast, template argument or lambda return type
 # throughout the generated class, including its nested request scopes.
 # Engine type names and the namespace roots are in CPP_EMITTER_NAMES below.
@@ -417,7 +417,8 @@ CPP_STANDARD_MACROS |= frozenset(
 # these names can duplicate state, hide a type/callee, or (GeneratedStrategy)
 # conflict with the constructor.
 # Engine namespaces, types and callees are imported by ``using namespace
-# pineforge``; an authored UDT can make its unqualified type reads ambiguous.
+# pineforge``. Class members still need these escapes; user type handles use
+# their own qualified names.
 CPP_EMITTER_NAMES = frozenset("""
     GeneratedStrategy BacktestEngine Bar Series PineArray PineMap PineMatrix map_reference_value
     PineGenericMatrix PineStrategyConfig PineStrategyHost PineSecurityChartPublisher StrategyOverrides
@@ -745,7 +746,6 @@ class NamingHelper:
                                     if isinstance(value, str) and value)
             if isinstance(node, TypeDecl):
                 authored.update(field.name for field in node.fields)
-                bound.add(node.name)
                 bound.update(field.name for field in node.fields)
             elif isinstance(node, EnumDecl):
                 bound.add(node.name)

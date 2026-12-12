@@ -29,6 +29,7 @@ from pineforge_codegen.analyzer.contracts import FuncInfo
 from pineforge_codegen import transpile
 from pineforge_codegen.ast_nodes import FuncCall, Identifier, NumberLiteral, Subscript
 from pineforge_codegen.errors import CompileError
+from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._compile import (
     compile_cpp,
     historical_security_lookahead_projection_setup,
@@ -388,6 +389,8 @@ def _same_outcome_as_base(source, tmp_path, base=_BASE, *, kind=None, uses_numbe
             "NOT COMPARED: expected the marked _RuntimeSec0 constructor in head, found none"
         )
         after = {**after, "cpp": after["cpp"].replace(marked, empty[0], 1)}
+    if "cpp" in after:
+        after["cpp"] = without_ordered_na_predicate(after["cpp"])
     assert after == before, (
         f"head ok={after['ok']}, base ok={before['ok']}; "
         f"head diagnostics {after['diagnostics']}, base diagnostics {before['diagnostics']}"

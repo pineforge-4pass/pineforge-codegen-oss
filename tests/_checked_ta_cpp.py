@@ -1,8 +1,35 @@
-"""Apply the #291 lowering to historical expected C++ only."""
+"""Project known lowering changes when comparing generated and historical C++."""
 
 from __future__ import annotations
 
 import re
+
+
+def without_nonfinite_float_forms(cpp: str) -> str:
+    """Project #607's float ==/!= and float na() back to their historical C++."""
+    finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
+    band = "std::fabs(_pfc_l - _pfc_r) <= 1e-10"
+    old = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
+    new = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
+    for result in ("(_pfc_eq)", "(!_pfc_eq)"):
+        tail = f"return !is_na(_pna_l) && !is_na(_pna_r) && {result}; }}())"
+        cpp = cpp.replace(new + tail, old + tail)
+    return cpp.replace(
+        "([](const auto& _pf_v) { "
+        "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
+        "return !std::isfinite(_pf_v); else return is_na(_pf_v); })(",
+        "is_na(",
+    )
+
+
+def without_ordered_na_predicate(cpp: str) -> str:
+    """Remove the ordered NaN predicate when comparing with older C++."""
+    return cpp.replace(
+        "const auto is_na = [](const auto& _pf_v) { "
+        "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
+        "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; ",
+        "",
+    )
 
 
 _CHECKED_HEADER = "#include <pineforge/source/pine_ta_length.hpp>\n"

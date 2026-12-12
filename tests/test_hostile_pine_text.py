@@ -15,6 +15,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
+from pineforge_codegen.codegen import types
 from pineforge_codegen.codegen.helpers import NamingHelper
 from pineforge_codegen.codegen.input import InputHelper
 from pineforge_codegen.cpp_allowlist import check_generated_cpp
@@ -526,16 +527,33 @@ NAME_CHANNELS = {
 def _name_case(channel: str, row: Name) -> None:
     name = f"{channel}-{row.name}"
     cpp = transpile(PRELUDE + NAME_CHANNELS[channel].replace("{name}", row.authored) + TRADE)
-    expected = row.enum_type if channel == "enum_type" else (
-        row.enum_member if channel == "enum_member" else row.expected)
-    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", code_only(cpp))
-    assert expected in tokens, f"{name}: emitted authored binding is missing or merged"
+    code = code_only(cpp)
+    if channel == "record_type":
+        handle = f"pf_safe_{row.authored}"
+        assert f"namespace pfudt {{\nstruct {handle} {{" in code, (
+            f"{name}: emitted handle is missing from its namespace"
+        )
+        assert re.search(rf"(?<![\w:])::pfudt::{re.escape(handle)}\b", code), (
+            f"{name}: emitted handle use is missing or merged"
+        )
+    else:
+        expected = row.enum_type if channel == "enum_type" else (
+            row.enum_member if channel == "enum_member" else row.expected)
+        tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", code)
+        assert expected in tokens, f"{name}: emitted authored binding is missing or merged"
     _assert_clean(cpp, name)
 
 
 @pytest.mark.parametrize("channel", NAME_CHANNELS)
 @pytest.mark.parametrize("row", NAMES, ids=lambda row: row.name)
 def test_identifier_channel_inertness(monkeypatch, channel, row):
+    if channel == "record_type":
+        _paired_control(
+            monkeypatch, types.TypeInferer, "_udt_handle_cpp_type",
+            lambda self, value: f"::{self._UDT_NAMESPACE}::{value}",
+            lambda: _name_case(channel, row), f"{channel}-{row.name}",
+        )
+        return
     _paired_control(
         monkeypatch, NamingHelper, "_safe_name", lambda self, value: value,
         lambda: _name_case(channel, row), f"{channel}-{row.name}",

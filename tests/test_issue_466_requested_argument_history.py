@@ -3,6 +3,7 @@
 import pytest
 
 from pineforge_codegen import transpile
+from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._compile import (
     historical_security_lookahead_projection_setup,
     run_emitted_tu,
@@ -207,4 +208,4 @@ plot(request.security(syminfo.tickerid, "15", sample()))
     path.write_text(source, encoding="utf-8")
     before = transpile_json(path, root=reference)
     assert before["ok"] and before["cpp"], f"NOT COMPARED: base produced no C++: {before}"
-    assert transpile(source).encode() == before["cpp"].encode()
+    assert without_ordered_na_predicate(transpile(source)).encode() == before["cpp"].encode()

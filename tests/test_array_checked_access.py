@@ -287,8 +287,8 @@ def test_checked_udt_lvalue_access_preserves_alias(access: str):
         "    array.push(pivots, Pivot.new(na))\n"
         "update(0)"
     )
-    assert re.search(r"Pivot p = .*_PF_ARRAY_STOP", cpp)
-    assert "Pivot& p =" not in cpp
+    assert re.search(r"::pfudt::pf_safe_Pivot p = .*_PF_ARRAY_STOP", cpp)
+    assert "::pfudt::pf_safe_Pivot& p =" not in cpp
     assert "_pf_udt_Pivot.get(p).level = current_bar_.close;" in cpp
 
 
@@ -891,8 +891,8 @@ probe() =>
 observed = probe()
 '''
     cpp = transpile(source)
-    assert "Pivot& p =" not in cpp
-    assert re.search(r"Pivot p = .*_PF_ARRAY_STOP", cpp)
+    assert "::pfudt::pf_safe_Pivot& p =" not in cpp
+    assert re.search(r"::pfudt::pf_safe_Pivot p = .*_PF_ARRAY_STOP", cpp)
     driver = r"""
 #include <iostream>
 int main() {
@@ -924,8 +924,8 @@ mutate()
 observed = array.get(array.get(outer, 0), 0).level
 '''
     cpp = transpile(source)
-    assert re.search(r"Pivot p = .*_PF_ARRAY_STOP", cpp)
-    assert "Pivot& p =" not in cpp
+    assert re.search(r"::pfudt::pf_safe_Pivot p = .*_PF_ARRAY_STOP", cpp)
+    assert "::pfudt::pf_safe_Pivot& p =" not in cpp
     driver = r"""
 #include <iostream>
 int main() {
@@ -1094,7 +1094,7 @@ def test_array_typed_udf_parameter_methods_route_by_typespec():
     assert "double rank_kw(std::vector<double>& source, int index)" in cpp
     assert "int mutate_int(std::vector<int>& source)" in cpp
     assert "bool probe_bool(std::vector<bool>& source)" in cpp
-    assert "double mutate_pivot(std::vector<Pivot>& source)" in cpp
+    assert "double mutate_pivot(std::vector<::pfudt::pf_safe_Pivot>& source)" in cpp
     assert (
         "double shadow_array_probe(std::vector<std::string>& shadow_array)"
         in cpp
@@ -1136,8 +1136,8 @@ def test_array_typed_udf_parameter_methods_route_by_typespec():
         assert raw_call not in cpp
     assert "source.push_back(10);" in cpp
     assert "source.push_back(true);" in cpp
-    assert re.search(r"Pivot p = .*_PF_ARRAY_STOP", cpp)
-    assert "Pivot& p =" not in cpp
+    assert re.search(r"::pfudt::pf_safe_Pivot p = .*_PF_ARRAY_STOP", cpp)
+    assert "::pfudt::pf_safe_Pivot& p =" not in cpp
 
     # The checked set wrapper evaluates index then value exactly once.  Its
     # nested-call spelling closes in reverse textual order, locking execution

@@ -33,7 +33,7 @@ def test_matrix_only_scripts_emit_recursive_identity_checkpoints() -> None:
     assert "struct _PFCheckpointTraits<_PFUdtRecord_Holder>" in cpp
     assert (
         "struct _PFCheckpointTraits<"
-        "_PFUdtArena<Holder, _PFUdtRecord_Holder>>" in cpp
+        "_PFUdtArena<::pfudt::pf_safe_Holder, _PFUdtRecord_Holder>>" in cpp
     )
     assert "_PFCheckpointTraits<decltype(GeneratedStrategy::root)>::take(root)" in cpp
     assert "this->root, _pf_script_state_checkpoint_" in cpp
@@ -67,7 +67,7 @@ int main() {
     strategy.ints = PineGenericMatrix<int>::new_(1, 1, 6);
     strategy._pf_udt_Holder.get(strategy.holder).grid =
         PineGenericMatrix<int>::new_(1, 1, 5);
-    Holder nested = strategy.holders.get(0, 0);
+    ::pfudt::pf_safe_Holder nested = strategy.holders.get(0, 0);
     strategy._pf_udt_Holder.get(nested).grid.set(0, 0, 4);
 
     strategy.restore_script_state();

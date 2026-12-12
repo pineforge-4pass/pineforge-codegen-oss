@@ -10,7 +10,7 @@ from pineforge_codegen import (
     transpile, transpile_full, transpile_with_request_inventory,
 )
 from pineforge_codegen.errors import CompileError
-from tests._checked_ta_cpp import with_pine_source_ta
+from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import without_loop_watchdog
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
@@ -432,5 +432,5 @@ def test_under_capacity_scripts_keep_the_entire_reference_cpp(tmp_path, body, he
     # The ta.sma row builds its object from the checked fixed-length type
     # today; a reference without such a call is returned as it is.
     expected = with_pine_source_ta(expected)
-    assert without_loop_watchdog(cpp) == expected
+    assert without_loop_watchdog(without_ordered_na_predicate(cpp)) == expected
     assert transpile(source, history_capacity=None, drawing_capacity=None) == cpp

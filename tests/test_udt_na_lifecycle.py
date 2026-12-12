@@ -82,7 +82,7 @@ def test_callable_udt_na_reset_keeps_written_callsites_independent() -> None:
     cpp = transpile(_MULTICALL_SOURCE)
     assert not re.search(r"state(?:_cs\d+)? = na<double>\(\);", cpp)
     for target in ("state", "state_cs1", "state_cs2"):
-        assert re.search(rf"^\s+(?:this->)?{target} = State\{{\}};$", cpp, re.M)
+        assert re.search(rf"^\s+(?:this->)?{target} = ::pfudt::pf_safe_State\{{\}};$", cpp, re.M)
     compile_cpp(cpp, label="udt-na-multicall")
     assert _compile_and_run(cpp + _DRIVER) == "-1.0 1011.0 1101.0\n"
 
@@ -91,7 +91,7 @@ def test_method_udt_na_reset_keeps_written_callsites_independent() -> None:
     cpp = transpile(_METHOD_SOURCE)
     assert not re.search(r"state(?:_cs\d+)? = na<double>\(\);", cpp)
     for target in ("state", "state_cs1", "state_cs2"):
-        assert re.search(rf"^\s+(?:this->)?{target} = State\{{\}};$", cpp, re.M)
+        assert re.search(rf"^\s+(?:this->)?{target} = ::pfudt::pf_safe_State\{{\}};$", cpp, re.M)
     compile_cpp(cpp, label="udt-na-method")
     assert _compile_and_run(cpp + _DRIVER) == "-1.0 1011.0 1002.0\n"
 
@@ -117,8 +117,8 @@ leftNull = left(true)
 rightNull = right(true)
     '''
     cpp = transpile(source)
-    assert "state = Left{};" in cpp
-    assert "state = Right{};" in cpp
+    assert "state = ::pfudt::pf_safe_Left{};" in cpp
+    assert "state = ::pfudt::pf_safe_Right{};" in cpp
     compile_cpp(cpp, label="udt-na-owner-collision")
 
 
@@ -142,8 +142,8 @@ leftNull = probe(true)
 rightNull = probe(false)
 '''
     cpp = transpile(source)
-    assert "state = Left{};" in cpp
-    assert "state__blk1 = Right{};" in cpp
+    assert "state = ::pfudt::pf_safe_Left{};" in cpp
+    assert "state__blk1 = ::pfudt::pf_safe_Right{};" in cpp
     compile_cpp(cpp, label="udt-na-sibling-branches")
 
 
@@ -166,10 +166,10 @@ else
     state := na
 '''
     cpp = transpile(source)
-    assert re.search(r"^\s+Left state;$", cpp, re.M)
-    assert re.search(r"^\s+Right state__blk1;$", cpp, re.M)
-    assert "state = Left{};" in cpp
-    assert "state__blk1 = Right{};" in cpp
+    assert re.search(r"^\s+::pfudt::pf_safe_Left state;$", cpp, re.M)
+    assert re.search(r"^\s+::pfudt::pf_safe_Right state__blk1;$", cpp, re.M)
+    assert "state = ::pfudt::pf_safe_Left{};" in cpp
+    assert "state__blk1 = ::pfudt::pf_safe_Right{};" in cpp
     compile_cpp(cpp, label="udt-na-chart-sibling-members")
 
 
@@ -197,11 +197,11 @@ holder.inner := na
 ok = na(holder.inner) and not na(holder.other)
 '''
     cpp = transpile(source)
-    assert "Inner inner = Inner{};" in cpp
-    assert "Inner local = Inner{};" in cpp
-    assert cpp.count("local = Inner{};") >= 3
-    assert "_pf_udt_Outer.get(holder).inner = Inner{};" in cpp
-    assert "_PFUdtRecord_Outer{.inner = Inner{}" in cpp
+    assert "::pfudt::pf_safe_Inner inner = ::pfudt::pf_safe_Inner{};" in cpp
+    assert "::pfudt::pf_safe_Inner local = ::pfudt::pf_safe_Inner{};" in cpp
+    assert cpp.count("local = ::pfudt::pf_safe_Inner{};") >= 3
+    assert "_pf_udt_Outer.get(holder).inner = ::pfudt::pf_safe_Inner{};" in cpp
+    assert "_PFUdtRecord_Outer{.inner = ::pfudt::pf_safe_Inner{}" in cpp
     compile_cpp(cpp, label="udt-na-contexts")
 
 
@@ -214,7 +214,7 @@ State state = na
 int observed = na(state) ? 1 : 0
 '''
     cpp = transpile(source)
-    assert "state = State{};" in cpp
+    assert "state = ::pfudt::pf_safe_State{};" in cpp
     assert "state = na<double>();" not in cpp
     compile_cpp(cpp, label="udt-na-chart-scope")
 
@@ -238,10 +238,10 @@ float retained = state + tracker
     cpp = transpile(source)
     assert re.search(r"^\s+double state(?: = [^;]+)?;$", cpp, re.M)
     assert re.search(r"^\s+double tracker(?: = [^;]+)?;$", cpp, re.M)
-    assert "State state = _pf_udt_State.create(_PFUdtRecord_State{.value = 9.0" in cpp
-    assert "State tracker = _pf_udt_State.create(_PFUdtRecord_State{.value = 10.0" in cpp
-    assert "state = State{};" in cpp
-    assert "tracker = State{};" in cpp
+    assert "::pfudt::pf_safe_State state = _pf_udt_State.create(_PFUdtRecord_State{.value = 9.0" in cpp
+    assert "::pfudt::pf_safe_State tracker = _pf_udt_State.create(_PFUdtRecord_State{.value = 10.0" in cpp
+    assert "state = ::pfudt::pf_safe_State{};" in cpp
+    assert "tracker = ::pfudt::pf_safe_State{};" in cpp
     compile_cpp(cpp, label="udt-na-raw-name-global-isolation")
 
 
@@ -271,7 +271,7 @@ float tagValue = state.tag
 '''
     cpp = transpile(source)
     assert "_udt_Left_read(state)" in cpp
-    assert "Left alias = state;" in cpp
+    assert "::pfudt::pf_safe_Left alias = state;" in cpp
     assert "tagValue = _pf_udt_Left.read(state).tag;" in cpp
     assert "tagValue = /* drawing field omitted */ 0;" not in cpp
     compile_cpp(cpp, label="udt-exact-global-identity")
@@ -296,9 +296,9 @@ shadow() =>
 bool ignored = shadow()
 '''
     cpp = transpile(source)
-    assert "Left state =" in cpp
-    assert "Left& state" not in cpp
-    assert "Right& state" not in cpp
+    assert "::pfudt::pf_safe_Left state =" in cpp
+    assert "::pfudt::pf_safe_Left& state" not in cpp
+    assert "::pfudt::pf_safe_Right& state" not in cpp
     assert "_pf_udt_Left.get(state).value = 3.0;" in cpp
     compile_cpp(cpp, label="udt-exact-global-array-alias")
 
@@ -350,7 +350,7 @@ bool ignored = shadow()
     cpp = transpile(source)
     assert re.search(r"^\s+int state(?: = [^;]+)?;$", cpp, re.M)
     assert re.search(r"^\s+int state_cs1(?: = [^;]+)?;$", cpp, re.M)
-    assert "State state_cs1" not in cpp
+    assert "::pfudt::pf_safe_State state_cs1" not in cpp
     compile_cpp(cpp, label="udt-na-callable-primitive-clone-isolation")
 
 
@@ -473,9 +473,9 @@ float observed = (na(missing) ? 100.0 : 0.0) +
       (na(present) ? 0.0 : present.value)
 '''
     cpp = transpile(source)
-    assert re.search(r"State choose\(bool enabled, double seed\)", cpp)
+    assert re.search(r"::pfudt::pf_safe_State choose\(bool enabled, double seed\)", cpp)
     assert (
-        "_pf_udt_State.create(_PFUdtRecord_State{.value = seed})) : (State{})"
+        "_pf_udt_State.create(_PFUdtRecord_State{.value = seed})) : (::pfudt::pf_safe_State{})"
         in cpp
     )
     compile_cpp(cpp, label="udt-na-selection-return")
@@ -513,8 +513,8 @@ type State
 State observed = choose(false)
 '''
         cpp = transpile(source)
-        assert re.search(r"State choose\(bool enabled\)", cpp)
-        assert "_func_ret = State{};" in cpp
+        assert re.search(r"::pfudt::pf_safe_State choose\(bool enabled\)", cpp)
+        assert "_func_ret = ::pfudt::pf_safe_State{};" in cpp
         compile_cpp(cpp, label=f"udt-na-{label}-return")
 
 
@@ -534,7 +534,8 @@ float observed = (na(missing) ? 100.0 : 0.0) + present.value
 '''
     cpp = transpile(source)
     assert re.search(
-        r"State _udt_Factory_choose(?:_cs\d+)?\(Factory self, bool enabled\)",
+        r"::pfudt::pf_safe_State _udt_Factory_choose(?:_cs\d+)?"
+        r"\(::pfudt::pf_safe_Factory self, bool enabled\)",
         cpp,
     )
     compile_cpp(cpp, label="udt-method-na-return")

@@ -10,7 +10,9 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.codegen.helpers import is_emitter_temporary
-from tests._checked_ta_cpp import with_checked_ta
+from tests._checked_ta_cpp import (
+    with_checked_ta, without_nonfinite_float_forms, without_ordered_na_predicate,
+)
 from tests._compile import compile_cpp
 from tests._e2e import reference_codegen, transpile_json
 
@@ -636,4 +638,5 @@ def test_noncolliding_controls_keep_complete_reference_cpp(
     expected = reference["cpp"]
     if original in ("acc_cs1", "f_cs1"):
         expected = with_checked_ta(expected, precalc=False)
-    assert transpile(source, check_support=True, libraries={}) == expected
+    actual = transpile(source, check_support=True, libraries={})
+    assert without_nonfinite_float_forms(without_ordered_na_predicate(actual)) == expected

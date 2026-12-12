@@ -13,8 +13,12 @@ from pineforge_codegen import transpile
 from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.symbols import PineType
-from tests._checked_ta_cpp import with_checked_ta, with_pine_source_ta
+from tests._checked_ta_cpp import (
+    with_checked_ta, with_pine_source_ta, without_nonfinite_float_forms,
+    without_ordered_na_predicate,
+)
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import without_udt_namespace
 from tests.test_runtime_var_initialization import _compile_and_run
 
 
@@ -1025,7 +1029,8 @@ def _assert_reference_cpp(source, reference, tmp_path, *, checked=None):
     # reference predates (the sar-plain-inputs and literal-float-settings
     # cases). Every other byte stays the reference's.
     expected = with_pine_source_ta(expected)
-    assert after["cpp"] == expected
+    projected = without_udt_namespace(without_ordered_na_predicate(after["cpp"]), source)
+    assert without_nonfinite_float_forms(projected) == expected
 
 
 @pytest.mark.parametrize("source", _IDENTITY_CASES)

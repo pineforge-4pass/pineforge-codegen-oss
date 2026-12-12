@@ -597,11 +597,11 @@ class ExprVisitor:
         if spec is None and target_node is not None:
             spec = self._type_spec_from_expr(target_node)
         if spec is not None and spec.kind == "udt" and spec.name in self._udt_defs:
-            return self._safe_name(spec.name)
+            return self._udt_handle_cpp_type(spec.name)
         if not target_name:
             return None
         udt_name = self._identifier_udt_type(target_name)
-        return self._safe_name(udt_name) if udt_name in self._udt_defs else None
+        return self._udt_handle_cpp_type(udt_name) if udt_name in self._udt_defs else None
 
     def _tuple_literal_element(self, element) -> str:
         """One element of a tuple literal, as ``std::make_tuple`` takes it: a
@@ -705,16 +705,9 @@ class ExprVisitor:
                 return self._coerce_double_slot(
                     self._visit_expr(value_node), value_node
                 )
-        udt_target = None
-        if (target_cpp_type in self._udt_defs
-                and target_cpp_type not in DRAWING_TYPE_TO_CPP.values()):
-            udt_target = self._safe_name(target_cpp_type)
-        elif target_cpp_type is not None:
-            udt_target = next(
-                (target_cpp_type for name in self._udt_defs
-                 if self._safe_name(name) == target_cpp_type),
-                None,
-            )
+        udt_target = (
+            target_cpp_type if target_cpp_type in self._udt_names_by_cpp_type else None
+        )
         drawing_target = (
             None if udt_target is not None
             else self._drawing_target_cpp_type(target_name, target_cpp_type)
@@ -1408,7 +1401,9 @@ class ExprVisitor:
             if ns == "color":
                 if node.member in COLOR_CONST_MAP:
                     return COLOR_CONST_MAP[node.member]
-                return "0"
+                # A declared enum member has its own lowering below.
+                if node.member not in self._enum_defs.get(ns, ()):
+                    self._refuse_unknown_member(node)
             # Inventoried constants were lowered above, independently of the
             # renderer. Uninventoried members retain the legacy fallback here;
             # namespace functions arrive as FuncCalls in visit_call.
@@ -1531,10 +1526,8 @@ class ExprVisitor:
           integer (not NaN), naive C++ diverges from Pine's falsy-on-na rule for
           EVERY relational — ordered (``<`` ``>`` ``<=`` ``>=``) and equality
           (``==`` ``!=``) alike.
-        * ``"float"`` — a ``double`` expression that can hold NaN. IEEE already
-          yields ``false`` for ``==`` ``<`` ``>`` ``<=`` ``>=`` against NaN
-          (matching Pine's falsy), so the ONLY diverging float cell is ``!=``
-          (IEEE ``NaN != x`` is true; Pine is falsy).
+        * ``"float"`` — a ``double`` expression that can hold NaN. The float
+          comparator handles both its missingness and its equality band.
         * ``None``     — provably not na (numeric/bool literal, inlined
           compile-time constant) or a non-scalar type with no ``is_na`` overload;
           the naive emission is already correct.
@@ -1555,34 +1548,38 @@ class ExprVisitor:
             return None
         return "int" if cpp_type in ("int", "int64_t") else "float"
 
-    def _emit_na_relational(self, op: str, left: str, right: str) -> str:
-        """Emit an na-aware relational: ``false`` when either operand is ``na``.
+    @staticmethod
+    def _ordered_na_predicate() -> str:
+        """Only floating operands need a NaN test that preserves infinities."""
+        return (
+            "const auto is_na = [](const auto& _pf_v) { "
+            "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
+            "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; "
+        )
 
-        Mirrors the ``nz()`` lambda idiom (``visit_call``): each operand is
-        hoisted to a temporary so a stateful operand expression is evaluated
-        exactly once (no double-step), then compared only when neither side is
-        na. ``is_na`` resolves via the emitted ``using namespace pineforge;``
-        (``double`` -> ``isnan``; integral -> ``== numeric_limits<T>::min()``).
+    def _emit_na_relational(self, op: str, left: str, right: str, ordered_na: str) -> str:
+        """Compare operands inferred as integers, evaluating each once.
+
+        Both ``==`` and ``!=`` are false if either operand is na according
+        to the engine. For ordering, an operand stored as a float is missing
+        only if it is NaN; all other operands keep the engine's na test.
         """
         return (f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
+                f"{ordered_na}"
                 f"return !is_na(_pna_l) && !is_na(_pna_r) && "
                 f"(_pna_l {op} _pna_r); }}())")
 
-    def _emit_float_relational(self, op: str, left: str, right: str) -> str:
+    def _emit_float_relational(self, op: str, left: str, right: str, ordered_na: str) -> str:
         """Emit Pine's na-aware float comparator with its fixed equality band.
 
-        Pine evaluates each operand once, rejects ``na``, and converts an int
-        to float when paired with a float. TradingView oracle probes pin a
-        magnitude-independent comparison band: finite operands with
-        ``abs(left - right) <= 1e-10`` compare equal. Every ordered operator is
-        derived from that same predicate, so strict ``<``/``>`` are suppressed
-        inside the band while ``<=``/``>=`` accept it.
+        Evaluate each operand once. An integer na or a floating NaN makes
+        every comparison false. For finite values, compare as doubles: a
+        difference of at most ``1e-10`` counts as equal and suppresses strict
+        ordering. A difference that overflows is outside the band.
 
-        Exact equality is checked first so equal infinities remain equal;
-        opposite infinities and finite/infinite pairs remain normally ordered.
-        The subtraction can overflow only to infinity, which is safely outside
-        the equality band. The preceding ``is_na`` guard keeps every NaN
-        comparison falsy, including ``!=``.
+        Both ``==`` and ``!=`` require finite operands. Ordered comparisons
+        test floats for NaN directly, so infinities keep their sign and like
+        infinities tie even when the engine treats infinity as na.
         """
         compare = {
             "==": "_pfc_eq",
@@ -1592,13 +1589,17 @@ class ExprVisitor:
             "<=": "(_pfc_l < _pfc_r) || _pfc_eq",
             ">=": "(_pfc_l > _pfc_r) || _pfc_eq",
         }[op]
+        finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
+        band = f"std::fabs(_pfc_l - _pfc_r) <= {constant_fold.PINE_FLOAT_COMPARISON_BAND!r}"
+        if op in ("==", "!="):
+            equality = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
+        else:
+            equality = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
         return (
             f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
             "double _pfc_l = static_cast<double>(_pna_l); "
             "double _pfc_r = static_cast<double>(_pna_r); "
-            "bool _pfc_eq = (_pfc_l == _pfc_r) || "
-            "(std::isfinite(_pfc_l) && std::isfinite(_pfc_r) && "
-            f"std::fabs(_pfc_l - _pfc_r) <= {constant_fold.PINE_FLOAT_COMPARISON_BAND!r}); "
+            f"{equality}{ordered_na}"
             f"return !is_na(_pna_l) && !is_na(_pna_r) && "
             f"({compare}); }}())"
         )
@@ -1621,7 +1622,7 @@ class ExprVisitor:
         return None
 
     def _lower_relational(self, op: str, left_node, right_node,
-                          left_cpp: str, right_cpp: str) -> str:
+                          left_cpp: str, right_cpp: str, *, operand_is_double=None) -> str:
         """Lower a Pine relational with Pine's na and float-precision rules.
 
         Shared by ``_visit_binop`` and the ``request.security`` expression
@@ -1632,11 +1633,17 @@ class ExprVisitor:
         Non-relational operators and nonnumeric operands fall through unchanged.
         """
         wrapper = self._relational_wrapper(op, left_node, right_node)
+        if wrapper is None:
+            return f"({left_cpp} {op} {right_cpp})"
+        ordered_na = ""
+        if op in self.NONFINITE_INT_ORDERING_OPS:
+            # A requested evaluator may substitute a value of a different C++ type.
+            is_double = operand_is_double or self._emitted_value_is_double
+            if is_double(left_node) or is_double(right_node):
+                ordered_na = self._ordered_na_predicate()
         if wrapper == "float":
-            return self._emit_float_relational(op, left_cpp, right_cpp)
-        if wrapper == "int":
-            return self._emit_na_relational(op, left_cpp, right_cpp)
-        return f"({left_cpp} {op} {right_cpp})"
+            return self._emit_float_relational(op, left_cpp, right_cpp, ordered_na)
+        return self._emit_na_relational(op, left_cpp, right_cpp, ordered_na)
 
     # The reference types TradingView compares with == and != (TradingView
     # probe ``udth_line_eq``: by identity, a na reference included); every other

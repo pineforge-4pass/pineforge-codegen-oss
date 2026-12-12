@@ -38,7 +38,7 @@ Buckets:
 from __future__ import annotations
 
 import re
-from typing import Callable
+from typing import Callable, Iterator
 
 from .ast_nodes import (
     HISTORY_MEMBER_ANNOTATION,
@@ -59,9 +59,10 @@ from .builtin_keywords import positional_builtin
 from .intrinsic_binding import intrinsic_keyword_diagnostics
 from .limits import iter_ast_nodes
 from .builtin_constants import builtin_constant
+from .diagnostic_codes import render_diagnostic
 from .pine_spelling import expr_start
 from .external_requests import (
-    ABSENT_LOWERING, CHART_FALLBACK_ANNOTATION, FEED_LOWERING, FEED_WARNING_ANNOTATION,
+    CHART_FALLBACK_ANNOTATION, FEED_LOWERING, FEED_WARNING_ANNOTATION,
     FOOTPRINT_COLUMN_ANNOTATION, LOWERING_ANNOTATION, NO_DATA_REQUEST_FUNCS,
     RECORDED_LOWERING, FootprintValues, TradeSlice, footprint_column, recorded_key,
     spell_call,
@@ -70,7 +71,7 @@ from .external_requests import _nodes as _walk_nodes
 from .security_contexts import ticker_symbol_arg
 from . import signatures as sigs
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
-from .analyzer import TA_CLASS_MAP
+from .analyzer import SKIP_FUNCS, TA_CLASS_MAP
 from .codegen import (
     MATH_FUNC_MAP, STR_FUNC_MAP,
     ARRAY_METHODS, ARRAY_NEW_CTORS, MAP_METHODS, MATRIX_METHODS,
@@ -385,6 +386,14 @@ ALERT_FREQ_MEMBERS = frozenset({
     "freq_all", "freq_once_per_bar", "freq_once_per_bar_close",
 })
 
+# Named values only. Calls have their own signatures. Namespaces with a
+# free-expression restriction keep their specific diagnostic below.
+_CONST_NAMESPACE_MEMBERS = {
+    "alert": ALERT_FREQ_MEMBERS,
+    "barmerge": BARMERGE_MEMBERS,
+    "color": SUPPORTED_COLOR_CONST,
+}
+
 # Namespaces whose variable members have no batch-mode data source.
 # These reads currently emit `std::string("<member>")` via the
 # unknown-identifier fallthrough — which the analyzer-typed `double`
@@ -588,12 +597,12 @@ class SupportChecker:
         self._ast = ast
         self._filename = filename
         self._diagnostics: list[Diagnostic] = []
-        # Names defined locally (UDTs, enums, user functions, methods) so we
-        # don't flag user-defined identifiers as unknown built-ins.
+        # Names defined locally so we don't flag them as unknown built-ins.
         self._user_types: set[str] = set()
-        self._user_enums: set[str] = set()
-        self._user_funcs: set[str] = set()
+        self._user_enums: dict[str, frozenset[str]] = {}
         self._user_methods: set[str] = set()
+        # Bare functions visible at the current top-level statement.
+        self._user_funcs: set[str] = set()
         # Drawing lifecycle gap guard (spec L.3/U.7): only bare identifiers are
         # promoted to Series<T> by analyzer/base.py::_visit_Subscript. A history
         # read on a drawing handle nested in a UDT field (``p.a[1]``) or on a
@@ -719,7 +728,15 @@ class SupportChecker:
         self._count_bindings(self._ast)
         from .codegen.strategy_declaration import declaration_only_constants
         self._strategy_constant_decls = declaration_only_constants(self._ast)
-        for stmt in self._ast.body:
+        for stmt in self._statements_with_visible_functions(self._ast):
+            # The ordinary child walk skips defaults in annotations and
+            # TypeField records. Check just their namespace reads here.
+            if isinstance(stmt, (FuncDef, MethodDef)):
+                for default in (stmt.annotations or {}).get("param_defaults") or ():
+                    self._check_default_members(default)
+            elif isinstance(stmt, TypeDecl):
+                for field in stmt.fields:
+                    self._check_default_members(field.default)
             self._visit(stmt)
         return self._diagnostics
 
@@ -918,8 +935,17 @@ class SupportChecker:
             if isinstance(value, (ASTNode, list)):
                 self._count_bindings(value)
 
-    def _collect_user_definitions(self, ast: Program) -> None:
+    def _statements_with_visible_functions(self, ast: Program) -> Iterator[ASTNode]:
+        # Analyzer._visit_Program visits in source order, and _visit_FuncDef
+        # registers each function before visiting its body.
+        self._user_funcs.clear()
         for stmt in ast.body:
+            if isinstance(stmt, FuncDef):
+                self._user_funcs.add(stmt.name)
+            yield stmt
+
+    def _collect_user_definitions(self, ast: Program) -> None:
+        for stmt in self._statements_with_visible_functions(ast):
             if isinstance(stmt, TypeDecl):
                 self._user_types.add(stmt.name)
                 self._udt_field_type_names[stmt.name] = {
@@ -934,9 +960,8 @@ class SupportChecker:
                 if drawing_fields:
                     self._udt_drawing_fields[stmt.name] = drawing_fields
             elif isinstance(stmt, EnumDecl):
-                self._user_enums.add(stmt.name)
+                self._user_enums[stmt.name] = frozenset(stmt.members)
             elif isinstance(stmt, FuncDef):
-                self._user_funcs.add(stmt.name)
                 tuple_returns = self._single_expr_tuple_drawing_mask(stmt)
                 if tuple_returns:
                     self._func_tuple_drawing_returns[stmt.name] = tuple_returns
@@ -1099,12 +1124,19 @@ class SupportChecker:
             if hint and str(hint).replace(" ", "") in _VISUAL_CONTAINER_TYPES:
                 self._visual_container_vars.add(pname)
 
+    def _visual_name_binds_user_function(self, callee: ASTNode) -> bool:
+        # Analyzer._visit_FuncCall handles SKIP_FUNCS before looking up a
+        # bare name in the definitions visited so far.
+        return (isinstance(callee, Identifier)
+                and callee.name not in SKIP_FUNCS
+                and callee.name in self._user_funcs)
+
     def _expr_is_visual_sink_call(self, expr: ASTNode | None) -> bool:
         if not isinstance(expr, FuncCall):
             return False
         ns, name = _qualified_name(expr.callee)
         if ns is None and name in SKIP_FUNC_NAMES:
-            return True
+            return not self._visual_name_binds_user_function(expr.callee)
         if ns is not None and ns in SKIP_NAMESPACES:
             return True
         if ns in _DRAWING_NOOP_BY_NS and name in _DRAWING_NOOP_BY_NS[ns]:
@@ -1820,7 +1852,7 @@ class SupportChecker:
         # timeframe literal here so codegen catches malformed TF strings early.
         if full == "request.security_lower_tf":
             self._check_request_security_lower_tf_tf(node)
-            self._check_request_security_lower_tf_symbol(node)
+            self._check_request_symbol(node)
             self._visit_children_const_ok(node)
             return
         if ns == "request" and name in sigs.REQUEST_FUNCTIONS:
@@ -2021,7 +2053,8 @@ class SupportChecker:
         # Their argument subtrees legitimately carry constant-namespace
         # members (plot.style_*, text.align_*, alert.freq_*, ...), so visit
         # children with those reads allowed.
-        if ns is None and name in SKIP_FUNC_NAMES:
+        if (ns is None and name in SKIP_FUNC_NAMES
+                and not self._visual_name_binds_user_function(node.callee)):
             self._note(
                 node,
                 f"{name}(...) has no effect in PineForge backtests (visual only).",
@@ -2119,6 +2152,37 @@ class SupportChecker:
         self._visit(node.true_val)
         self._visit(node.false_val)
 
+    def _check_default_members(self, default: ASTNode | None) -> None:
+        if default is None:
+            return
+        for node, _ in iter_ast_nodes(default):
+            if isinstance(node, FuncCall):
+                self._callee_node_ids.add(id(node.callee))
+            elif isinstance(node, MemberAccess):
+                self._check_constant_member(node)
+
+    def _check_constant_member(self, node: MemberAccess) -> bool:
+        """Handle a named constant or its miss, leaving scoped rules to the caller."""
+        if not isinstance(node.object, Identifier):
+            return False
+        namespace = node.object.name
+        members = _CONST_NAMESPACE_MEMBERS.get(namespace)
+        if members is None:
+            return False
+        if node.member in members:
+            return True
+        if (namespace in UNSUPPORTED_CONST_NAMESPACES
+                or id(node) in self._callee_node_ids
+                or id(node.object) in self._security_symbol_refs
+                or node.member in self._user_enums.get(namespace, ())):
+            return False
+        self._err(
+            expr_start(node),
+            *render_diagnostic("PF-E5036", {"name": _resolve_member_chain(node)}),
+            allow_switch_warning=False,
+        )
+        return True
+
     def _visit_MemberAccess(self, node: MemberAccess) -> None:
         from .drawing_all import drawing_all_kind, drawing_all_refusal
         kind = drawing_all_kind(node)
@@ -2185,18 +2249,15 @@ class SupportChecker:
                     lambda k, v: f"{k}.{node.member}: {v}",
                 )):
             return
-        # Constant-only namespace members (plot.style_*, text.align_*,
-        # barmerge.*, alert.freq_*, ...) used as FREE EXPRESSIONS. Inside
-        # parse-and-skip visual call arguments / strategy() / request.security
-        # the read is legitimate and ``_const_arg_ctx_depth`` suppresses this.
+        if self._check_constant_member(node):
+            self._visit_children(node)
+            return
+        # Visual and call-scoped constants have a separate restriction on
+        # free expressions. Their argument contexts allow these reads.
         if (
             self._const_arg_ctx_depth == 0
             and isinstance(node.object, Identifier)
             and builtin_constant(node.object.name, node.member) is None
-            and not (node.object.name == "alert"
-                     and node.member in ALERT_FREQ_MEMBERS)
-            and not (node.object.name == "barmerge"
-                     and node.member in BARMERGE_MEMBERS)
             and self._reject_if_in(
                 UNSUPPORTED_CONST_NAMESPACES,
                 node.object.name,
@@ -2261,29 +2322,7 @@ class SupportChecker:
                     hint=allowed_hint,
                 )
 
-        # Symbol-must-be-current check.
-        symbol_node = None
-        if node.args:
-            symbol_node = node.args[0]
-        elif "symbol" in node.kwargs:
-            symbol_node = node.kwargs["symbol"]
-
-        if symbol_node is not None:
-            scoped_safe = self._is_current_symbol_expr(symbol_node)
-            legacy_safe = self._is_current_symbol_expr(symbol_node, legacy_names=True)
-            if not scoped_safe and not legacy_safe:
-                # Another symbol: its pinned feed, when one can be read.
-                self._lower_foreign_request(node, symbol_node)
-            elif not scoped_safe or not self._is_current_symbol_expr(
-                symbol_node, require_all_paths=True
-            ):
-                if not self._lower_alternate_symbol(node, symbol_node):
-                    self._warn(
-                        symbol_node,
-                        "request.security symbol can select an alternate symbol, but "
-                        "PineForge always loads the current chart symbol.",
-                        hint="Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.",
-                    )
+        self._check_request_symbol(node)
 
         # timeframe literal-format check (positional [1] or kwarg).
         tf_node = node.kwargs.get("timeframe")
@@ -2506,14 +2545,8 @@ class SupportChecker:
         return read[0] if read is not None else None
 
     def _foreign_feed_blocker(self, node: FuncCall, symbol_node: ASTNode) -> str | None:
-        """Why ``node`` cannot read another symbol's feed, or None: the
-        engine registers a feed site for ``request.security`` alone, keyed by
-        the symbol string and ``ignore_invalid_symbol`` as registration
-        computes them before the first bar (a symbol reaching the request
-        through a helper's parameters is resolved per call path, and falls
-        back there), with no other request in its expression."""
-        if _qualified_name(node.callee) != ("request", "security"):
-            return "it is request.security"
+        """Why registration cannot key this symbol and timeframe before the
+        first bar, or the payload cannot run on the requested bars."""
         if self._in_request_expression(node):
             return "it is outside another request's expression"
         index = self._trade_slice.index
@@ -2529,10 +2562,12 @@ class SupportChecker:
         if (tf is not None and not index.depends_on_scope(tf)
                 and not index.registers_timeframe(tf)):
             return "registration computes its timeframe before the first bar"
-        ignore = node.kwargs.get("ignore_invalid_symbol")
+        lower = node.callee.member == "security_lower_tf"
+        ignore = node.kwargs.get("ignore_invalid_symbol",
+                                 node.args[3] if lower and len(node.args) > 3 else None)
         if ignore is not None and not index.registration_value(ignore):
             return "registration computes its ignore_invalid_symbol before the first bar"
-        gaps, lookahead = _security_gaps_lookahead(node)
+        gaps, lookahead = (None, None) if lower else _security_gaps_lookahead(node)
         if not (gaps is None or self._is_barmerge_member(gaps, "gaps_on", "gaps_off")) or not (
                 lookahead is None
                 or self._is_lookahead_value(lookahead)):
@@ -3011,38 +3046,22 @@ class SupportChecker:
         message, hint = refusal
         self._err(tf_node, message, hint=hint)
 
-    def _check_request_security_lower_tf_symbol(self, node: FuncCall) -> None:
-        """``request.security_lower_tf`` reads the chart's intrabars: the
-        engine loads no other symbol's. For another symbol whose value can
-        reach a trade, evaluating the request stops the run with it named
-        (``ABSENT_LOWERING``), never reading the chart's bars in its place;
-        one reaching display and alert sinks only, or that can select the
-        chart's symbol, keeps its lowering and warns."""
+    def _check_request_symbol(self, node: FuncCall) -> None:
+        """Scalar and array requests use the same decision about whose bars to read."""
         symbol_node = node.args[0] if node.args else node.kwargs.get("symbol")
-        if symbol_node is None or self._is_current_symbol_expr(
-                symbol_node, require_all_paths=True):
+        if symbol_node is None:
             return
-        if self._trade_slice is None:
-            self._trade_slice = TradeSlice(self._ast)
-        reason = self._trade_slice.reason(node)
-        hint = "PineForge loads no other symbol's lower-timeframe bars."
-        if (reason is not None and not self._is_current_symbol_expr(symbol_node)
-                and not self._is_current_symbol_expr(symbol_node, legacy_names=True)):
-            node.annotations = {**(node.annotations or {}), LOWERING_ANNOTATION: ABSENT_LOWERING}
-            self._warn(
-                symbol_node,
-                f"{spell_call(node)}: no data is pinned for this request; the run stops with "
-                "an error where it is evaluated.",
-                hint=f"{hint} Its value can reach a trade: {reason}.")
-            return
-        self._warn(
-            symbol_node,
-            f"{spell_call(node)}: its symbol can be another symbol's, whose lower-timeframe "
-            "bars PineForge reads from the chart"
-            + ("; its value reaches only display/alert sinks, so trades are unaffected."
-               if reason is None else "."),
-            hint=hint + " Every reachable symbol value must resolve to syminfo.tickerid or "
-                        "syminfo.ticker for exact results.")
+        scoped_safe = self._is_current_symbol_expr(symbol_node)
+        if not scoped_safe and not self._is_current_symbol_expr(symbol_node, legacy_names=True):
+            self._lower_foreign_request(node, symbol_node)
+        elif not scoped_safe or not self._is_current_symbol_expr(symbol_node, require_all_paths=True):
+            if not self._lower_alternate_symbol(node, symbol_node):
+                self._warn(
+                    symbol_node,
+                    "request.security symbol can select an alternate symbol, but "
+                    "PineForge always loads the current chart symbol.",
+                    hint="Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.",
+                )
 
     def _check_request_security_lower_tf_tf(self, node: FuncCall) -> None:
         """Validate the ``timeframe`` argument literal for
@@ -3083,7 +3102,6 @@ def check_selection_value_arms(
     A variable declaration or ``:=`` reassignment refuses a selection whose
     present arms are all void.
     """
-    from .diagnostic_codes import render_diagnostic
 
     checked_functions = set()
 

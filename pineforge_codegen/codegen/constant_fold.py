@@ -206,10 +206,10 @@ def _compare(op, left, right):
     if (type(left) in (int, float) and type(right) in (int, float)
             and (type(left) is float or type(right) is float)):
         left, right = float(left), float(right)
-        if math.isnan(left) or math.isnan(right):
-            return False
-        if left == right or (math.isfinite(left) and math.isfinite(right)
-                             and abs(left - right) <= PINE_FLOAT_COMPARISON_BAND):
+        if not (math.isfinite(left) and math.isfinite(right)):
+            # IEEE orders infinities by sign and makes every NaN order false.
+            return op not in ("==", "!=") and _COMPARISONS[op](left, right)
+        if abs(left - right) <= PINE_FLOAT_COMPARISON_BAND:
             return op in ("==", "<=", ">=")
     return _COMPARISONS[op](left, right)
 

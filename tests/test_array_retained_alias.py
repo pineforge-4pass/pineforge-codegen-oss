@@ -19,8 +19,10 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
+from tests._checked_ta_cpp import without_nonfinite_float_forms
 from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen
+from tests._legacy_cpp import without_udt_namespace
 from tests._slice_identity import assert_slice_cpp
 
 
@@ -391,7 +393,8 @@ def _reference_cpp(source):
 @pytest.mark.parametrize("source", [PER_BAR_RECORD, LITERAL])
 def test_unselected_neighbours_keep_base_emission(source):
     cpp = transpile(source)
-    assert cpp == _reference_cpp(source)
+    projected = without_udt_namespace(cpp, source)
+    assert without_nonfinite_float_forms(projected) == _reference_cpp(source)
     assert "_PFRetainedArray" not in cpp
 
 
@@ -417,7 +420,7 @@ observed = chained.size()
 def test_unmeasured_lifetimes_keep_base_emission(source):
     cpp = transpile(source)
     assert "_PFRetainedArray" not in cpp
-    assert cpp == _reference_cpp(source)
+    assert without_udt_namespace(cpp, source) == _reference_cpp(source)
 
 
 def test_history_tick_recalculation_keeps_the_plain_binding():
@@ -465,6 +468,7 @@ observed = b.stamps.size() + copied.size()
 def test_unresolved_callable_types_keep_base_emission(source):
     cpp = transpile(source)
     assert "_PFRetainedArray" not in cpp
+    cpp = without_udt_namespace(cpp, source)
     if source == _PARAMETER_ARRAY_SLICE:
         assert_slice_cpp(_reference_cpp(source), cpp, book=True)
         return

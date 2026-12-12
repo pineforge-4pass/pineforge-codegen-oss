@@ -149,6 +149,7 @@ def test_symbol_field_that_the_run_can_supply_warns_about_missing_metadata():
 
 
 def test_strategy_without_symbol_field_reads_matches_base_cpp(tmp_path):
+    from tests._checked_ta_cpp import without_ordered_na_predicate
     from tests._e2e import reference_codegen, transpile_json
 
     pine = tmp_path / "unrelated.pine"
@@ -173,7 +174,8 @@ def test_strategy_without_symbol_field_reads_matches_base_cpp(tmp_path):
         f"(base: ok={base['ok']}, bytes={len(base_cpp)}; "
         f"candidate: ok={head['ok']}, bytes={len(head_cpp)})"
     )
-    assert head_cpp == base_cpp, f"generated C++ differs from base {base_sha}"
+    actual = without_ordered_na_predicate(head["cpp"]).encode("utf-8")
+    assert actual == base_cpp, f"generated C++ differs from base {base_sha}"
 
 
 @pytest.mark.parametrize("field", ["mintick", "tickerid", "currency", "timezone"])

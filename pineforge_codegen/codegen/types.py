@@ -195,7 +195,7 @@ class TypeInferer:
             # of the old collapse to double / unknown-type-name.
             if spec.name in DRAWING_TYPE_TO_CPP:
                 return DRAWING_TYPE_TO_CPP[spec.name]
-            return (self._safe_name(spec.name)
+            return (self._udt_handle_cpp_type(spec.name)
                     if spec.name in self._udt_defs else "double")
         if spec.kind == "array":
             return f"std::vector<{self._type_spec_to_cpp(spec.element)}>"
@@ -212,6 +212,12 @@ class TypeInferer:
             return f"PineGenericMatrix<{elem}>"
         return "double"
 
+    _UDT_NAMESPACE = "pfudt"
+
+    def _udt_handle_cpp_type(self, type_name: str) -> str:
+        """Give each Pine object its own type outside the engine namespace."""
+        return f"::{self._UDT_NAMESPACE}::pf_safe_{type_name}"
+
     def _udt_record_cpp_type(self, type_name: str) -> str:
         """Generated backing-record type for one user-defined object type."""
         allocated = getattr(self, "_udt_record_cpp_names", {}).get(type_name)
@@ -221,15 +227,24 @@ class TypeInferer:
 
     def _udt_arena_member_name(self, type_name: str) -> str:
         """Per-strategy arena member owning one user-defined object's records."""
-        return getattr(self, "_udt_arena_member_names", {}).get(
-            type_name, f"_pf_udt_{self._safe_name(type_name)}"
-        )
+        names = getattr(self, "_udt_arena_member_names", {})
+        if type_name in names:
+            return names[type_name]
+        # Only the arena spelling needs the shared class member escape.
+        bound = getattr(self, "_safe_name_bound", set())
+        already_bound = type_name in bound
+        bound.add(type_name)
+        try:
+            return f"_pf_udt_{self._safe_name(type_name)}"
+        finally:
+            if not already_bound:
+                bound.remove(type_name)
 
     def _udt_arena_cpp_type(self, type_name: str) -> str:
         """Generated arena specialization for one user-defined object type."""
         return (
             f"{getattr(self, '_udt_arena_template_cpp_name', '_PFUdtArena')}<"
-            f"{self._safe_name(type_name)}, "
+            f"{self._udt_handle_cpp_type(type_name)}, "
             f"{self._udt_record_cpp_type(type_name)}>"
         )
 
@@ -565,7 +580,7 @@ class TypeInferer:
                 # not the integer sentinel, which a double does not carry.
                 return "na<double>()"
             if spec.name in getattr(self, "_udt_defs", ()):
-                return f"{self._safe_name(spec.name)}{{}}"
+                return f"{self._udt_handle_cpp_type(spec.name)}{{}}"
             return self._default_for_type(self._type_spec_to_cpp(spec))
         cpp_type = self._type_spec_to_cpp(spec)
         if cpp_type.startswith("std::vector") or cpp_type.startswith("PineMap"):
@@ -3394,7 +3409,7 @@ class TypeInferer:
         if name in local_types:
             local_cpp = local_types[name]
             candidate = local_cpp.removesuffix("&").removesuffix("*")
-            return True, candidate if candidate in known_udts else None
+            return True, self._udt_names_by_cpp_type.get(candidate)
 
         param_udts = getattr(self, "_udt_param_udt", {})
         candidate = param_udts.get(name) or param_udts.get(
@@ -3960,8 +3975,6 @@ class TypeInferer:
             spec = self._type_spec_from_hint_name(node.type_hint)
             if spec is not None:
                 return promote_wide_int(self._type_spec_to_cpp(spec))
-            if node.type_hint in self._udt_defs:
-                return node.type_hint
             return promote_wide_int(
                 PINE_TYPE_TO_CPP.get(node.type_hint, "double")
             )
@@ -4095,15 +4108,7 @@ class TypeInferer:
         udt = self._series_handle_type_name(name)
         if udt is None:
             return None
-        return DRAWING_TYPE_TO_CPP.get(udt) or self._safe_name(udt)
-
-    def _series_handle_target(self, name: str) -> str | None:
-        """``_visit_rhs_value``'s target for a value stored in such a
-        variable's history: the drawing handle, or the user type's name."""
-        udt = self._series_handle_type_name(name)
-        if udt is None:
-            return None
-        return DRAWING_TYPE_TO_CPP.get(udt, udt)
+        return self._type_spec_to_cpp(TypeSpec.udt(udt))
 
     def _builtin_local_symbol(self, node):
         """Recover a builtin-shadowing declaration from its own callable scope."""
@@ -4228,8 +4233,7 @@ class TypeInferer:
             if (candidate is not None and candidate.kind == "udt"
                     and (candidate.name in DRAWING_TYPE_TO_CPP
                          or candidate.name in self._udt_defs)):
-                return (DRAWING_TYPE_TO_CPP.get(candidate.name)
-                        or self._safe_name(candidate.name))
+                return self._type_spec_to_cpp(candidate)
         # A declared type is authoritative across every written call. Only a
         # truly untyped slot may consult the per-callsite specialization map.
         spec = declared_spec
@@ -5247,9 +5251,10 @@ class TypeInferer:
                     # The empty-array arm of these templates is na<double>().
                     return True
             if (namespace, func_name) in self._DOUBLE_EMITTING_INT_CALLS:
-                # The 2-arg precision overload is a float in Pine as well and
-                # falls through to the generic check.
-                return len(node.args) + len(node.kwargs or {}) == 1
+                # The one-argument forms compute doubles even for Pine ints.
+                # The precision overload already returns a Pine float.
+                arity = len(node.args) + len(node.kwargs or {})
+                return arity == 1 or sigs.get_return_type(namespace, func_name, arity) == PineType.FLOAT
             if namespace is None and func_name in ("int", "bool"):
                 # Already spelled as an explicit, na-preserving cast.
                 return False
@@ -6594,7 +6599,7 @@ class TypeInferer:
             if spec is not None:
                 return self._type_spec_to_cpp(spec)
             if namespace in self._udt_defs and func_name == "new":
-                return namespace
+                return self._udt_handle_cpp_type(namespace)
             if namespace is None and func_name in self._func_info_map:
                 fi_u = self._func_info_map[func_name]
                 return PINE_TYPE_TO_CPP.get(

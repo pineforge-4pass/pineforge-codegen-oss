@@ -201,8 +201,7 @@ def test_mixed_float_int_comparison_uses_fixed_band():
 def test_float_band_is_overflow_safe_and_preserves_infinities():
     cpp = _gen("float f = close\nx = f == 1e300 ? 1 : 0\nplot(x)")
     assert _float_cmp(cpp, "=="), cpp
-    assert "(_pfc_l == _pfc_r) ||" in cpp, cpp
-    assert "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)" in cpp, cpp
+    assert "if (!(std::isfinite(_pfc_l) && std::isfinite(_pfc_r))) return false;" in cpp, cpp
     assert "_pfc_l *" not in cpp, cpp
 
 

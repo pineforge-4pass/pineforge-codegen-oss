@@ -228,7 +228,7 @@ pick() =>
 observed = pick()
 '''
     cpp = transpile(source)
-    assert "Item pick(" in cpp
+    assert "::pfudt::pf_safe_Item pick(" in cpp
     assert "double pick(" not in cpp
     compile_cpp(cpp)
 
@@ -450,7 +450,7 @@ blocked() =>
 observed = blocked()
 '''
     cpp = transpile(source)
-    assert "Item blocked(" in cpp
+    assert "::pfudt::pf_safe_Item blocked(" in cpp
     assert "double blocked(" not in cpp
     compile_cpp(cpp)
 

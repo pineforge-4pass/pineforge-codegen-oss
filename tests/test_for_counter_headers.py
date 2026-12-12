@@ -11,6 +11,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests import _compile as compile_env
+from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import build_strategy_library
 from tests._legacy_cpp import without_loop_watchdog
 from tests._for_counter_header_cases import (
@@ -96,7 +97,11 @@ def _assert_counter_type_follows_start_type(
         assert loop is not None, cpp
         assert re.search(r"\bdouble \w+(?:_end_\d+|_end) = ", loop.group())
         assert re.search(r"\bdouble \w+(?:_step_\d+|_step) = \(0\.25\);", loop.group())
-        assert "_pf_v" not in loop.group()
+        # Float slots must not wrap their initializer in an integer cast.
+        assert not re.search(
+            r"\bdouble \w+_(?:start|end|step)(?:_\d+)? = \[&\]\(\)\{ auto _pf_v = ",
+            loop.group(),
+        )
         end_var = re.search(r"\bdouble (\w+(?:_end_\d+|_end)) = ", loop.group())[1]
         assert re.search(rf", {end_var} = .*?\) \{{", loop.group())
 
@@ -345,6 +350,9 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
         "",
         cpp,
     )
+    cpp = without_ordered_na_predicate(cpp)
+    # Project #607's float ==/!= and float na() before hashing the actual C++.
+    cpp = without_nonfinite_float_forms(cpp)
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == baseline["cpp_sha256"], (
         f"{name}: the complete C++ changed from reference {MAIN_COMMIT}"
     )

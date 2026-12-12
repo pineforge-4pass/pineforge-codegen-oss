@@ -5149,12 +5149,11 @@ class SecurityEmitter:
         )
 
     def _security_call_for_request(self, node) -> dict | None:
-        """The ``request.security`` site ``node`` registered, as the value
-        read (``visit_call``) finds it: by its expression, and among the
-        analyzer's call-site clones by the call site being emitted."""
+        """Resolve the read by request kind, payload and active call site."""
+        lower = self._resolve_callee(node.callee) == ("security_lower_tf", "request")
         payload = node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")
         candidates = [item for item in self._security_calls
-                      if not item.get("is_lower_tf_array") and payload is not None
+                      if bool(item.get("is_lower_tf_array")) == lower and payload is not None
                       and item["expr_node"] is payload]
         if len(candidates) > 1:
             return next((c for c in candidates
@@ -9881,9 +9880,14 @@ class SecurityEmitter:
             and reaches[0]
         }
 
+    def _security_history_complete(self, sec_id: int) -> str:
+        if self._security_foreign(sec_id) and self._security_eval_info[sec_id].get("is_lower_tf_array"):
+            # The host also delivers complete bars from before the chart interval.
+            return f"pineforge::source::PineStrategyHost::current_request_delivery({sec_id}).actual_complete"
+        return "is_complete"
+
     def _emit_security_ohlc_hist_pushes(self, sec_id: int, lines: list[str]) -> None:
-        """Emit the OHLC history-offset Series pushes for ``sec_id``, gated on
-        ``is_complete``.
+        """Emit the OHLC history pushes when the requested bar completes.
 
         ``request.security(..., [high[1], low[1], ...], ...)`` reads HTF OHLC at
         past-bar offsets. Each offset is backed by a per-field Series whose
@@ -9896,7 +9900,7 @@ class SecurityEmitter:
         fields = sorted(self._security_ohlc_hist_fields_by_sec.get(sec_id, ()))
         if not fields:
             return
-        lines.append("        if (is_complete) {")
+        lines.append(f"        if ({self._security_history_complete(sec_id)}) {{")
         for field in fields:
             lines.append(
                 f"            {self._security_ohlc_hist_series_cpp(sec_id, field)}.push({self._security_bar_field_expr(field, sec_id)});"
@@ -9906,8 +9910,7 @@ class SecurityEmitter:
     def _emit_security_ta_hist_pushes(
         self, sec_id: int, info: dict, ta_results: dict, lines: list[str]
     ) -> None:
-        """Emit the TA history-offset Series pushes for ``sec_id``, gated on
-        ``is_complete`` (mirrors ``_emit_security_ohlc_hist_pushes``).
+        """Emit the TA history pushes on the same clock as the OHLC history.
 
         ``request.security(..., ta.ema(close, 55)[1], ...)`` reads a confirmed
         HTF TA value at a past-bar offset. The committed value (``_secval_*``,
@@ -9934,7 +9937,7 @@ class SecurityEmitter:
                 pushes.append(f"            {hist}.push({result_name});")
         if not pushes:
             return
-        lines.append("        if (is_complete) {")
+        lines.append(f"        if ({self._security_history_complete(sec_id)}) {{")
         lines.extend(pushes)
         lines.append("        }")
 
@@ -10390,15 +10393,16 @@ class SecurityEmitter:
                 for ran, dup in clocks.values()] + definitions
         # A nested TA can be skipped even when the enclosing call ran.
         # Close only the slots actually reached in the final evaluation.
-        commits = [f"        if ({ran}) {open_} = !is_complete;"
+        complete = self._security_history_complete(item["sec_id"])
+        commits = [f"        if ({ran}) {open_} = !{complete};"
                    for open_, (ran, _dup) in clocks.items()]
         for variant in owned_ta.values():
             member = variant["member_name"]
-            commits.append(f"        if ({member}_sample) {member}_open = !is_complete;")
+            commits.append(f"        if ({member}_sample) {member}_open = !{complete};")
         if pushes:
             # Commit after all reads have seen the previous requested bar.
             commits.extend(
-                ["        if (is_complete) {"]
+                [f"        if ({complete}) {{"]
                 + [(f"            if ({hist}_set) {hist}.push({hist}_next);"
                     if fallback is None else
                     f"            {hist}.push({hist}_set ? {hist}_next : ({fallback}));")
@@ -10576,7 +10580,8 @@ class SecurityEmitter:
             hist, cpp_t = meta["name"], meta["type"]
             self._security_global_hist_pushes.setdefault((hist, cpp_t), None)
             lines.append(
-                f"        if (is_complete) {{ {hist}_next = {value}; {hist}_set = true; }}"
+                f"        if ({self._security_history_complete(sec_id)}) "
+                f"{{ {hist}_next = {value}; {hist}_set = true; }}"
             )
         # A global is an unconditional statement of the requested context,
         # even when the payload reads it only in an untaken selection arm.
@@ -10642,13 +10647,17 @@ class SecurityEmitter:
             emitted_lines=lines,
         )
         if item.get("is_lower_tf_array"):
+            # Evaluate on every delivered bar. Only publish elements whose
+            # opens belong to this chart interval.
+            foreign = self._security_foreign(sec_id)
+            publish = []
             if returns_tuple:
                 # Evaluate the tuple once per intrabar, then distribute its
                 # elements to arrays of their own types. A stateful helper
                 # must not run once for every destructured element.
                 temp = f"_pf_lower_tuple_{sec_id}"
                 lines.append(f"        const auto {temp} = {expr_cpp};")
-                lines.append(
+                publish.append(
                     f"        if (security_lower_tf_sub_bar_index({sec_id}) == 0) "
                     f"{{ {self._lower_tf_clear_cpp(item)} }}"
                 )
@@ -10669,39 +10678,37 @@ class SecurityEmitter:
                             "[](auto _pf_v) { return is_na(_pf_v) ? na<double>() "
                             f": static_cast<double>(_pf_v); }}({value})"
                         )
-                    lines.append(
+                    publish.append(
                         f"        std::get<{index}>(_req_sec_lower_tf_{sec_id})"
                         f".push_back({value});"
                     )
-                self._emit_security_ohlc_hist_pushes(sec_id, lines)
-                self._emit_security_ta_hist_pushes(sec_id, info, ta_results, lines)
-                lines.extend(("    }", ""))
-                return
-            # Match the accumulator's element type before adapting its value.
-            # An integer sentinel must not pass through a floating NaN.
-            ctype = self._infer_cpp_type_for_security_elem(expr_node)
-            if ctype not in ("double", "int", "bool"):
-                ctype = "double"
-            if ctype == "double":
-                expr_cpp = self._security_float_cpp(expr_cpp, expr_node)
-            elif ctype == "int":
-                expr_cpp = self._coerce_int_slot(
-                    expr_cpp, expr_node, ctype,
-                    value_is_double=self._security_emits_double(expr_node, ()),
+            else:
+                # Match the accumulator's element type before adapting its value.
+                # An integer sentinel must not pass through a floating NaN.
+                ctype = self._infer_cpp_type_for_security_elem(expr_node)
+                if ctype not in ("double", "int", "bool"):
+                    ctype = "double"
+                if ctype == "double":
+                    expr_cpp = self._security_float_cpp(expr_cpp, expr_node)
+                elif ctype == "int":
+                    expr_cpp = self._coerce_int_slot(
+                        expr_cpp, expr_node, ctype,
+                        value_is_double=self._security_emits_double(expr_node, ()),
+                    )
+                if foreign:
+                    lines.append(f"        const auto _pf_lower_value_{sec_id} = {expr_cpp};")
+                    expr_cpp = f"_pf_lower_value_{sec_id}"
+                publish.append(
+                    f"        if (security_lower_tf_sub_bar_index({sec_id}) == 0)"
+                    f" _req_sec_lower_tf_{sec_id}.clear();"
                 )
-            # ``request.security_lower_tf`` accumulates one element per
-            # synthesised sub-bar of the current chart bar. The runtime's
-            # ``feed_security_eval_state`` resets ``lower_tf_sub_bar_index``
-            # to 0 at the start of every chart bar's synthesis loop, so
-            # we clear the vector on index 0 and push for every sub-bar
-            # (including index 0).
-            lines.append(
-                f"        if (security_lower_tf_sub_bar_index({sec_id}) == 0)"
-                f" _req_sec_lower_tf_{sec_id}.clear();"
-            )
-            lines.append(
-                f"        _req_sec_lower_tf_{sec_id}.push_back({expr_cpp});"
-            )
+                publish.append(f"        _req_sec_lower_tf_{sec_id}.push_back({expr_cpp});")
+            if foreign:
+                lines.append("        if (is_complete) {")
+                lines.extend("    " + statement for statement in publish)
+                lines.append("        }")
+            else:
+                lines.extend(publish)
         else:
             expr_cpp = self._security_float_cpp(expr_cpp, expr_node)
             lines.append(f"        _req_sec_{sec_id} = {expr_cpp};")
@@ -10941,7 +10948,9 @@ class SecurityEmitter:
         returns_tuple = item.get("returns_tuple", False)
         tuple_size = item.get("tuple_size", 0)
         lines.append(f"            case {sec_id}:")
-        if returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
+        if item.get("is_lower_tf_array"):
+            lines.append(f"                {self._lower_tf_clear_cpp(item)}")
+        elif returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
             for i, el in enumerate(expr_node.elements):
                 if self._security_tuple_epoch_element(item, i):
                     lines.append(f"                _req_sec_{sec_id}_{i} = na<int64_t>();")
@@ -11831,7 +11840,8 @@ class SecurityEmitter:
                     return (
                         f"([&]() -> {cpp_t} {{ "
                         f"{cpp_t} _hv = ({inner}); "
-                        f"if (is_complete) {{ {hist}_next = _hv; {hist}_set = true; }} "
+                        f"if ({self._security_history_complete(sec_id)}) "
+                        f"{{ {hist}_next = _hv; {hist}_set = true; }} "
                         f"int _hidx = {index_cpp}; "
                         f"{offset_check}"
                         f"if (is_na(_hidx)) return na<{cpp_t}>(); "
@@ -11844,7 +11854,7 @@ class SecurityEmitter:
                     f"{offset_check}"
                     f"if (is_na(_hidx)) return na<{cpp_t}>(); "
                     f"{cpp_t} _out = (_hidx <= 0) ? _hv : {hist}[_hidx - 1]; "
-                    f"if (is_complete) {hist}.push(_hv); "
+                    f"if ({self._security_history_complete(sec_id)}) {hist}.push(_hv); "
                     f"return _out; }}())"
                 )
             ta_site = self._get_ta_site(expr_node.object)
@@ -12036,7 +12046,11 @@ class SecurityEmitter:
                 # KI-71: honour Pine's falsy-on-na relational rule inside
                 # request.security expressions too (this builder is a second
                 # relational emission site independent of _visit_binop).
-                return self._lower_relational(op, expr_node.left, expr_node.right, left, right)
+                return self._lower_relational(
+                    op, expr_node.left, expr_node.right, left, right,
+                    operand_is_double=lambda side: self._security_emits_double(
+                        side, helper_binding_stack),
+                )
 
             # The left operand first, as on the chart (``_left_operand_first``).
             if wide_na:

@@ -958,7 +958,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for stmt in ctx.ast.body:
             if isinstance(stmt, TypeDecl):
                 self._udt_defs[stmt.name] = stmt.fields
-                self._udt_names_by_cpp_type[self._safe_name(stmt.name)] = stmt.name
+                self._udt_names_by_cpp_type[self._udt_handle_cpp_type(stmt.name)] = stmt.name
             if isinstance(stmt, EnumDecl):
                 self._enum_defs[stmt.name] = stmt.members
         self._enum_member_strings: dict[str, list[str]] = getattr(
@@ -2655,8 +2655,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     # A history-read var object keeps its references, as
                     # its base member does.
                     udt_t = udt_spec.name if udt_spec is not None else member_udt_type
-                    element = (self._safe_name(udt_t) if udt_t in self._udt_defs
-                               else cpp_type)
+                    element = (
+                        self._udt_handle_cpp_type(udt_t)
+                        if udt_t in self._udt_defs else cpp_type
+                    )
                     lines.append(f"    Series<{element}> {cloned_safe}{series_suffix};")
                 elif collection_spec is not None:
                     lines.append(
@@ -2682,7 +2684,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         if udt_spec is not None
                         else member_udt_type
                     )
-                    handle_cpp = DRAWING_TYPE_TO_CPP.get(udt_t, self._safe_name(udt_t))
+                    handle_cpp = (
+                        DRAWING_TYPE_TO_CPP.get(udt_t) or self._udt_handle_cpp_type(udt_t)
+                    )
                     lines.append(f"    {handle_cpp} {cloned_safe} = {handle_cpp}{{}};")
                 elif vname in self._runtime_scalar_var_init_members:
                     # Declaration-site state may remain unreached while COOF
@@ -4470,7 +4474,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # the references its calls passed (``_series_param_element_cpp_type``).
         handle_cpp_types = {
             *DRAWING_TYPE_TO_CPP.values(),
-            *(self._safe_name(name) for name in self._udt_defs),
+            *self._udt_names_by_cpp_type,
         }
 
         def register_one(
@@ -4913,7 +4917,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 or not (spec.name in DRAWING_TYPE_TO_CPP
                         or spec.name in self._udt_defs)):
             return None
-        return DRAWING_TYPE_TO_CPP.get(spec.name) or self._safe_name(spec.name)
+        return self._type_spec_to_cpp(spec)
 
     def _registered_history_handle(self, node: Subscript) -> str | None:
         """The handle type of the synthetic history Series the prepass
@@ -4923,8 +4927,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             ("hist_call", id(node), self._current_instance_name))
         if member is None:
             return None
-        handles = {*DRAWING_TYPE_TO_CPP.values(),
-                   *(self._safe_name(name) for name in self._udt_defs)}
+        handles = {*DRAWING_TYPE_TO_CPP.values(), *self._udt_names_by_cpp_type}
         for info in self._inline_history_members:
             if info["member_name"] == member:
                 return info["cpp_type"] if info["cpp_type"] in handles else None
@@ -5211,7 +5214,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._all_member_names.add(self._udt_undo_coordinator_member_name)
         self._udt_arena_member_names: dict[str, str] = {}
         for type_name in self._udt_defs:
-            preferred = f"_pf_udt_{self._safe_name(type_name)}"
+            preferred = self._udt_arena_member_name(type_name)
             allocated = self._allocate_generated_cpp_name(
                 preferred, member_used
             )
@@ -5671,20 +5674,19 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # then its value record.
         # The two-phase order also permits self/nested UDT fields without
         # embedding a C++ type recursively by value.
-        handle_end: dict[str, int] = {}
-        for type_name in self._udt_defs:
-            safe_type_name = self._safe_name(type_name)
-            lines.append(f"struct {safe_type_name} {{")
-            lines.append("    int32_t __pf_id = -1;")
-            handle_end[type_name] = len(lines)
-            lines.append("};")
-            lines.append(
-                f"inline bool is_na(const {safe_type_name}& _z) "
-                "{ return _z.__pf_id < 0; }"
-            )
-            lines.append("")
-
+        handle_ends: dict[str, str] = {}
         if self._udt_defs:
+            lines.append(f"namespace {self._UDT_NAMESPACE} {{")
+            for handle, type_name in self._udt_names_by_cpp_type.items():
+                local = handle.rsplit("::", 1)[1]
+                lines.append(f"struct {local} {{")
+                lines.append("    int32_t __pf_id = -1;")
+                marker = f"}}; /* end of record handle {len(handle_ends)} */"
+                handle_ends[marker] = type_name
+                lines.append(marker)
+                lines.append(f"inline bool is_na(const {local}& _z) "
+                             "{ return _z.__pf_id < 0; }")
+            lines.extend(["}", ""])
             lines.extend([
                 "template <typename _PFValue>",
                 f"struct {self._checkpoint_traits_cpp_name};",
@@ -6013,21 +6015,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 lines.append(
                     f"    {result_type} _req_sec_lower_tf_{sec_id}{{}};"
                 )
-                for field in sorted(
-                    self._security_ohlc_hist_fields_by_sec.get(sec_id, ())
-                ):
-                    ctype = self._security_bar_hist_type(field)
-                    lines.append(
-                        f"    Series<{ctype}> {self._security_ohlc_hist_series_cpp(sec_id, field)}{_mbb};"
-                    )
-                self._security_ta_hist_idx_by_sec[sec_id] = (
-                    self._collect_security_ta_hist_indices(state_expr)
-                )
-                for name in self._security_ta_hist_series_names(sec_id):
-                    lines.append(f"    Series<double> {name}{_mbb};")
-                self._emit_security_expr_hist_members(sec_id, state_expr, lines, _mbb)
-                continue
-            if returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
+            elif returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
                 hist_fields: set[str] = set()
                 if state_expr is not None:
                     for el in expr_node.elements:
@@ -6100,8 +6088,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._emit_security_expr_hist_members(sec_id, state_expr, lines, _mbb)
             # Inside the declaration-derived snapshot/reset inventory. A new
             # run reuses the explicit constructor capacity, never Series' 500.
-            for cell in self._security_arg_histories.get(sec_id, {}).values():
-                lines.append(f"    Series<double> {cell.member}{{{cell.capacity}}};")
+            if not item.get("is_lower_tf_array"):
+                for cell in self._security_arg_histories.get(sec_id, {}).values():
+                    lines.append(f"    Series<double> {cell.member}{{{cell.capacity}}};")
             self._security_arg_history_discovering = False
             if item.get("foreign"):
                 # configure_security_evaluators() clears it when the site is
@@ -6331,9 +6320,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     # A history-read var object: its history holds the
                     # references it held (``_series_handle_cpp_type``).
                     lines.append(
-                        f"    Series<{self._safe_name(udt_type)}> {safe}{_mbb};")
+                        f"    Series<{self._udt_handle_cpp_type(udt_type)}> {safe}{_mbb};")
                 else:
-                    lines.append(f"    {self._safe_name(udt_type)} {safe};")
+                    lines.append(f"    {self._udt_handle_cpp_type(udt_type)} {safe};")
                 continue
             cpp_type = PINE_TYPE_TO_CPP.get(ptype, "double")
             if cpp_type == "int" and self._numeric_na_member(name):
@@ -6459,7 +6448,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if _draw_cpp is not None:
                     lines.append(f"    {_draw_cpp} {safe} = {_draw_cpp}{{}};")
                 else:
-                    udt_cpp = self._safe_name(udt_t)
+                    udt_cpp = self._udt_handle_cpp_type(udt_t)
                     lines.append(f"    {udt_cpp} {safe} = {udt_cpp}{{}};")
             else:
                 expr = self.ctx.global_expr_map.get(name) if hasattr(self.ctx, "global_expr_map") else None
@@ -6796,8 +6785,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # All map types have now been rendered, including those used only by
         # a callable. A map snapshots the handle ID; mutable field access goes
         # through the arena's first-write checkpoint.
-        for name in self._map_record_values:
-            lines[handle_end[name]] = "    using map_reference_value = void;\n};"
+        if handle_ends:
+            endings = {
+                marker: ("    using map_reference_value = void;\n};"
+                         if name in self._map_record_values else "};")
+                for marker, name in handle_ends.items()
+            }
+            lines[:] = [endings.get(line, line) for line in lines]
 
         if self._uses_session_market:
             lines.insert(_session_market_member_at, SESSION_MARKET_MEMBER)
@@ -7033,7 +7027,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # evaluations must still flow through declarations and calls.
                 return False
             if namespace is None and func_name in SKIP_FUNC_NAMES:
-                return True
+                return "bound_user_function" not in (node.annotations or {})
             if namespace in SKIP_NAMESPACES:
                 return True
             if namespace in SKIP_VAR_TYPES:
