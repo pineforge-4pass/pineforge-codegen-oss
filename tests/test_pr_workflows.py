@@ -132,6 +132,11 @@ def assert_test_workflow_runner_routing(workflow):
         "workflow-lint": ["    runs-on: ubuntu-24.04"],
         "package-files": ["    runs-on: ubuntu-24.04"],
         "pytest": ["    runs-on: ubuntu-24.04"],
+        "pytest-collect": ["    runs-on: ubuntu-24.04"],
+        "refresh-durations": ["    runs-on: ubuntu-24.04"],
+        "build-engine-main": ["    runs-on: ubuntu-24.04"],
+        "build-reference-engine": ["    runs-on: ubuntu-24.04"],
+        "native-check": ["    runs-on: ubuntu-24.04"],
         "reference-engine": ["    runs-on: ubuntu-24.04"],
         "test-check": ["    runs-on: ubuntu-24.04"],
     }, "test.yml runner routing differs"
@@ -277,7 +282,7 @@ def assert_package_file_checks(workflow):
     assert re.search(
         r"^        run: python -m pytest -q tests/test_license_entity\.py$", package, re.M,
     ), "package-files must execute the entity test"
-    assert "needs: [authz, changes, workflow-lint, package-files, pytest]" in jobs["test-check"]
+    assert "needs: [authz, changes, workflow-lint, package-files, pytest, pytest-collect]" in jobs["test-check"]
 
 
 def test_test_workflow_runs_package_file_and_entity_checks_on_every_diff():
@@ -535,7 +540,7 @@ def assert_pytest_jobs_are_cut_the_same_way(pr_workflow, push_workflow):
     push and dispatch workflow runs the same parts, with the same environment and the
     same commands, so that neither of them can silently run less than the whole suite.
     """
-    from tests.test_gke_pr_admission import PYTEST_SHARDS, mapping_at, runs
+    from tests.test_gke_pr_admission import BALANCED_SHARDS as PYTEST_SHARDS, mapping_at, runs
 
     pr_job = job_blocks(pr_workflow)["pytest"]
     push_job = job_blocks(push_workflow)["pytest"]
@@ -590,20 +595,20 @@ def shard_variable_line(divisor):
     return '      PF_TEST_SHARD: "${{ matrix.shard }}/' + str(divisor) + '"\n'
 
 
-def test_both_real_workflows_are_cut_into_four_parts():
+def test_both_real_workflows_are_cut_into_ten_parts():
     assert_pytest_jobs_are_cut_the_same_way(
         (WORKFLOWS / "gke-pr.yml").read_text(encoding="utf-8"),
         (WORKFLOWS / "test.yml").read_text(encoding="utf-8"),
     )
 
 
-def test_cut_check_holds_for_the_four_part_texts_and_refuses_a_change_to_one_of_them():
-    from tests.test_gke_pr_admission import PYTEST_SHARDS, four_part_workflow, replace_once
+def test_cut_check_holds_for_the_ten_part_texts_and_refuses_a_change_to_one_of_them():
+    from tests.test_gke_pr_admission import BALANCED_SHARDS as PYTEST_SHARDS, ten_part_workflow, replace_once
 
-    texts = real_workflows_in_shape(four_part_workflow)
+    texts = real_workflows_in_shape(ten_part_workflow)
     assert_pytest_jobs_are_cut_the_same_way(*texts)
     pr_workflow, push_workflow = texts
-    reference_job = job_blocks(push_workflow)["reference-engine"]
+    reference_job = job_blocks(push_workflow)["native-check"]
     changed_reference = replace_once(reference_job, "pytest -q -n auto -ra", "pytest -q -n 2 -ra")
     assert_pytest_jobs_are_cut_the_same_way(
         pr_workflow, replace_once(push_workflow, reference_job, changed_reference)
@@ -625,19 +630,21 @@ def test_cut_check_holds_for_the_four_part_texts_and_refuses_a_change_to_one_of_
     ]:
         for position, name in enumerate(("gke-pr.yml", "test.yml")):
             changed = list(texts)
-            changed[position] = replace_once(changed[position], before, after)
+            # The collection matrix also names the four Python versions.
+            body = job_blocks(changed[position])["pytest"]
+            changed[position] = replace_once(changed[position], body, replace_once(body, before, after))
             assert_cut_refused(*changed, reason, f"{label} in {name}")
 
 
 def test_cut_check_refuses_two_equal_texts_that_are_not_cut_as_expected():
     from tests.test_gke_pr_admission import (
-        PYTEST_SHARDS, four_part_workflow, one_part_workflow, replace_once,
+        BALANCED_SHARDS as PYTEST_SHARDS, ten_part_workflow, one_part_workflow, replace_once,
     )
 
-    # Both workflows as they are today, in one part: no shard entry and no variable.
+    # Both workflows projected to one part: no shard entry and no variable.
     assert_cut_refused(*real_workflows_in_shape(one_part_workflow), "axis",
                        "both workflows in one part")
-    four_part = real_workflows_in_shape(four_part_workflow)
+    ten_part = real_workflows_in_shape(ten_part_workflow)
     # The same change in both texts keeps them equal, so only the assertions on the
     # expected content can refuse them.
     for label, before, after, reason in [
@@ -651,14 +658,14 @@ def test_cut_check_refuses_two_equal_texts_that_are_not_cut_as_expected():
         ("the PF_TEST_SHARD line removed", shard_variable_line(PYTEST_SHARDS), "", "variable"),
         ("pytest workers changed to 2", "pytest -q -n auto -rs", "pytest -q -n 2 -rs", "commands"),
     ]:
-        changed = [replace_once(text, before, after) for text in four_part]
+        changed = [replace_once(text, before, after) for text in ten_part]
         assert_cut_refused(*changed, reason, f"{label} in both workflows")
     # The install line stands in more than one job, so it is changed inside the pytest
     # job alone. Changed in both workflows alike, the two jobs stay equal, and only the
     # assertion on the commands themselves can refuse them.
     install = 'python -m pip install -e ".[dev]"'
     changed = []
-    for text in four_part:
+    for text in ten_part:
         body = job_blocks(text)["pytest"]
         without_extras = replace_once(body, install, "python -m pip install -e .")
         changed.append(replace_once(text, body, without_extras))
@@ -920,8 +927,8 @@ def test_test_check_rejects_unsuccessful_package_files_on_docs_only_diff(package
     assert_aggregate_rejects(
         workflow, "skipped", tmp_path, package_result=package_result, docs_only="true",
     )
-    original = "    needs: [authz, changes, workflow-lint, package-files, pytest]\n"
-    replacement = "    needs: [authz, changes, workflow-lint, pytest]\n"
+    original = "    needs: [authz, changes, workflow-lint, package-files, pytest, pytest-collect]\n"
+    replacement = "    needs: [authz, changes, workflow-lint, pytest, pytest-collect]\n"
     assert workflow.count(original) == 1, "mutation must find the aggregate dependency list exactly once"
     mutant = workflow.replace(original, replacement, 1)
     assert mutant != workflow
@@ -936,8 +943,8 @@ def test_test_check_rejects_unsuccessful_package_files_on_docs_only_diff(package
 
 def test_test_check_rejects_package_files_added_to_heavy_jobs(tmp_path):
     workflow = (WORKFLOWS / "test.yml").read_text(encoding="utf-8")
-    original = '          HEAVY_JOBS: "[\\"pytest\\"]"\n'
-    replacement = '          HEAVY_JOBS: "[\\"package-files\\",\\"pytest\\"]"\n'
+    original = '          HEAVY_JOBS: "[\\"pytest\\",\\"pytest-collect\\"]"\n'
+    replacement = '          HEAVY_JOBS: "[\\"package-files\\",\\"pytest\\",\\"pytest-collect\\"]"\n'
     assert workflow.count(original) == 1, "mutation must find the aggregate heavy-job list exactly once"
     mutant = workflow.replace(original, replacement, 1)
     assert mutant != workflow
@@ -2297,7 +2304,7 @@ def test_pr_payloads_use_only_admitted_bare_scalar_hosted_runners():
     path = WORKFLOWS / "gke-pr.yml"
     workflow = (path if path.exists() else WORKFLOWS / "gate.yml").read_text(encoding="utf-8")
     jobs = job_blocks(workflow)
-    for name in ("differential", "pytest", "workflow-lint", "package-files"):
+    for name in ("differential", "pytest", "pytest-collect", "workflow-lint", "package-files"):
         assert_hosted_head_checkout(jobs[name])
 
 
@@ -2313,7 +2320,7 @@ def test_native_pr_route_is_required_and_dispatch_shares_the_same_jobs():
     blocks = job_blocks(workflow)
     assert set(blocks) == {
         "admit", "workflow-lint", "package-files", "pytest", "differential",
-        "engine-main", "test-check", "result",
+        "engine-main", "pytest-collect", "test-check", "result",
     }
     call = blocks["engine-main"]
     assert "    needs: [admit]\n" in call

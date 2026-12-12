@@ -1,0 +1,118 @@
+"""Compare pytest counts, refresh timing data, or join the native reports."""
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+
+REPORTS = Path("reports")
+VERSIONS = ("3.11", "3.12", "3.13", "3.14")
+PARTS = 10
+
+
+def inputs(names, filename):
+    attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+    if not attempt.isdecimal():
+        raise ValueError("invalid run attempt")
+    paths = [REPORTS / f"{name}-{attempt}" / filename for name in names]
+    print("Files to read:", *(str(path) for path in paths), flush=True)
+    for path in paths:
+        if any(parent.is_symlink() for parent in (*path.parents, path)):
+            raise ValueError(f"unexpected link: {path}")
+    return paths
+
+
+def suites(path):
+    root = ET.parse(path).getroot()
+    rows = list(root.iter("testsuite"))
+    if not rows:
+        raise ValueError(f"{path}: no test suites")
+    for row in rows:
+        total = int(row.attrib["tests"])
+        cases = len(row.findall("testcase"))
+        if total <= 0 or total != cases:
+            raise ValueError(f"{path}: reported tests={total}, testcase elements={cases}")
+    return rows
+
+
+def parts(version):
+    return inputs((f"pytest-{version}-shard-{i}" for i in range(1, PARTS + 1)),
+                  "pytest-results.xml")
+
+
+def count():
+    failed = False
+    for version in VERSIONS:
+        before = after = "unavailable"
+        problems = []
+        try:
+            baseline, = inputs([f"pytest-{version}-collection"], "collected.txt")
+            before = int(baseline.read_text(encoding="ascii"))
+        except (OSError, ValueError, KeyError) as error:
+            problems.append(str(error))
+        try:
+            after = sum(int(row.attrib["tests"]) for path in parts(version) for row in suites(path))
+        except (OSError, ValueError, KeyError, ET.ParseError) as error:
+            problems.append(str(error))
+        if not problems and (before <= 0 or before != after):
+            problems.append("collection and part totals differ or are empty")
+        if problems:
+            print(f"::error::Python {version} NOT COMPARED: {'; '.join(problems)}; "
+                  f"before={before}, parts={after}")
+            failed = True
+        else:
+            print(f"Collected tests for Python {version}: {before} = {after} over {PARTS} parts")
+    return int(failed)
+
+
+def nodeid(case):
+    # Pytest joins the module path and any class scopes with dots in JUnit.
+    # Resolve the module against the checked-out tests, preserving any scopes
+    # and the full test name (including parameter ids) after it.
+    fields = case.attrib["classname"].split(".")
+    if fields[0] != "tests" or not all(field.isidentifier() for field in fields):
+        raise ValueError(f"unexpected test class: {fields}")
+    for end in range(2, len(fields) + 1):
+        module = Path(*fields[:end]).with_suffix(".py")
+        if module.is_file():
+            return "::".join((module.as_posix(), *fields[end:], case.attrib["name"]))
+    raise ValueError(f"missing test module: {fields}")
+
+
+def refresh():
+    durations = {}
+    for path in parts("3.12"):
+        for row in suites(path):
+            for case in row.findall("testcase"):
+                key = nodeid(case)
+                seconds = float(case.attrib["time"])
+                if key in durations or not math.isfinite(seconds) or seconds < 0:
+                    raise ValueError(f"duplicate node or invalid duration: {key}")
+                durations[key] = seconds
+    Path(".test_durations").write_text(
+        json.dumps(durations, sort_keys=True, indent=1) + "\n", encoding="utf-8",
+    )
+    print(f"Recorded {len(durations)} Python 3.12 durations")
+
+
+def merge():
+    combined = ET.Element("testsuites")
+    seen = set()
+    for path in inputs(("native-part-1", "native-part-2", "native-part-3"), "junit.xml"):
+        for row in suites(path):
+            for case in row.findall("testcase"):
+                key = nodeid(case)
+                if key in seen:
+                    raise ValueError(f"duplicate native test: {key}")
+                seen.add(key)
+            combined.append(row)
+    ET.ElementTree(combined).write(REPORTS / "junit.xml", encoding="utf-8", xml_declaration=True)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit({"count": count, "refresh": refresh, "merge": merge}[sys.argv[1]]())
+    except (OSError, ValueError, KeyError, ET.ParseError) as error:
+        sys.exit(f"NOT COMPARED: expected complete pytest reports, received {error}")

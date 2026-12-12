@@ -4,10 +4,10 @@ PF_TEST_SHARD unset or empty: nothing happens and the whole suite is collected.
 
 PF_TEST_SHARD=I/N, where I and N are two decimal numbers without sign, spaces or
 leading zeros and 1 <= I <= N <= 64: only the tests of part I are kept, in their
-original order, and the others are deselected. The part of a test is the SHA-256
-of its node id encoded as UTF-8, with the whole digest read as one big-endian
-integer, modulo N, plus 1. Every test is therefore in exactly one of the N parts,
-whatever the collection order or the number of xdist workers.
+original order, and the others are deselected. Recorded tests are assigned
+longest first to the lightest part. An unrecorded id uses its UTF-8 SHA-256
+as a big-endian integer modulo N, plus 1. The separate native run has no
+native timing history; it balances module fixtures by their test counts.
 
 Any other value is a pytest usage error, raised before collection.
 
@@ -17,8 +17,13 @@ pytest run, for example) can see it, and such a run collects the whole suite. Un
 pytest-xdist the controller passes the value on to each worker through the worker
 input that xdist provides, and a worker never reads the environment variable.
 """
+from collections import Counter
+from decimal import Decimal
 import hashlib
+import heapq
+import json
 import os
+from pathlib import Path
 import re
 
 import pytest
@@ -54,6 +59,39 @@ def part_of(nodeid, parts):
     """The part, from 1 to parts, that holds the test with this node id."""
     digest = hashlib.sha256(nodeid.encode("utf-8")).digest()
     return int.from_bytes(digest, "big") % parts + 1
+
+
+def balanced_parts(weights, parts):
+    """Greedy assignment with stable ties, including tests timed at zero."""
+    loads = [(0, 0, part) for part in range(1, parts + 1)]
+    assigned = {}
+    for key in sorted(weights, key=lambda key: (-weights[key], key)):
+        load, count, part = loads[0]
+        assigned[key] = part
+        heapq.heapreplace(loads, (load + weights[key], count + 1, part))
+    return assigned
+
+
+def suite_parts(items, parts, root):
+    if os.environ.get("PINEFORGE_REFERENCE_ENGINE") and os.environ.get("PINEFORGE_REQUIRE_NATIVE"):
+        # The ordinary matrix excludes reference cases and skips other native
+        # work. Its timings cannot estimate the native module fixture builds.
+        modules = {item.nodeid: item.nodeid.partition("::")[0] for item in items}
+        assigned = balanced_parts(Counter(modules.values()), parts)
+        return {nodeid: assigned[module] for nodeid, module in modules.items()}
+
+    path = root / ".test_durations"
+    if not path.is_file():
+        return {}
+    # Preserve JUnit's decimal precision so equal totals tie even after many additions.
+    durations = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+    if not isinstance(durations, dict) or any(
+        type(value) not in (int, Decimal) or value < 0
+        for value in durations.values()
+    ):
+        raise pytest.UsageError(".test_durations must map node ids to nonnegative seconds")
+    weights = {item.nodeid: durations[item.nodeid] for item in items if item.nodeid in durations}
+    return balanced_parts(weights, parts)
 
 
 def pytest_configure(config):
@@ -101,12 +139,20 @@ def pytest_collection_modifyitems(config, items):
     if shard is None:
         return
     index, parts = shard
+    assigned = suite_parts(items, parts, config.rootpath)
     kept, dropped = [], []
     for item in items:
-        (kept if part_of(item.nodeid, parts) == index else dropped).append(item)
+        part = assigned.get(item.nodeid) or part_of(item.nodeid, parts)
+        (kept if part == index else dropped).append(item)
     if dropped:
         config.hook.pytest_deselected(items=dropped)
     items[:] = kept
+
+
+def pytest_collection_finish(session):
+    if session.config.option.collectonly and os.environ.get("PF_RECORD_COLLECTION") == "1":
+        # Count the final selected items, after the same CI-only deselections.
+        Path("collected.txt").write_text(f"{len(session.items)}\n", encoding="ascii")
 
 
 @pytest.hookimpl(optionalhook=True)
