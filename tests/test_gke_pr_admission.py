@@ -612,7 +612,7 @@ def check_engine_caches(path, text, records):
                 f"{name}: engine cache checkout, key or main-only save differs")
 
 
-def collection_job(*, pr, docs):
+def collection_job(*, pr, docs, versions='["3.11", "3.12", "3.13", "3.14"]'):
     """One unsharded collection on each interpreter, with the pytest job's inputs."""
     if pr:
         header = (
@@ -631,7 +631,7 @@ def collection_job(*, pr, docs):
     return header + """    strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: """ + versions + """
     env:
       PF_CI_LABELS: '["ubuntu-24.04"]'
       PYTHONHASHSEED: "0"
@@ -669,6 +669,18 @@ def count_steps(*, pr):
             "          path: reports\n"
             "      - name: Compare collected tests per Python version\n"
             + guard + "        run: python3 -I scripts/ci_pytest.py count\n")
+
+
+REFRESH_INPUTS = """      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: pytest-3.12-shard-*-${{ github.run_attempt }}
+          path: reports
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: pytest-3.12-collection-${{ github.run_attempt }}
+          path: reports
+      - run: python3 -I scripts/ci_pytest.py refresh
+"""
 
 
 def pytest_shard_values(parts):
@@ -998,8 +1010,8 @@ def check_workflows(sources):
             "pytest: exact JUnit upload must immediately follow pytest")
     # The pytest job of the push and dispatch workflow runs on every push to main with no
     # admission step in front of it, so it is judged here, after the pull request job above,
-    # whose admitted shape it must equal. Whatever could let a green job run less than the
-    # whole suite is refused: an env or an if on an executable step, a shell, a working directory,
+    # whose parts it must cover across the ordinary and engine jobs. Refuse changes
+    # to the ordinary job such as an env or an if on an executable step, a shell, a working directory,
     # continue-on-error, another cut, other commands, another step, another checkout. The
     # checkout and setup pins are compared with those of the pull request job, so that one
     # pull request can bump both files together. The new upload has its own exact pin.
@@ -1035,7 +1047,15 @@ def check_workflows(sources):
     # empty mappings can never count as equal.
     pr_body = bodies["pytest"]
     pr_matrix, pr_env = mapping_at(pr_body, "matrix", 6), mapping_at(pr_body, "env", 4)
-    require(bool(pr_matrix) and mapping_at(push_body, "matrix", 6) == pr_matrix,
+    # Until the switch, main must also admit its installed four-version job.
+    has_engine = "pytest-engine" in push_jobs
+    require(not has_engine or balanced, "test.yml pytest-engine needs the collection job")
+    expected_matrix = pr_matrix.copy()
+    if has_engine:
+        versions = json.loads(pr_matrix["python-version"])
+        versions.remove("3.12")
+        expected_matrix["python-version"] = json.dumps(versions)
+    require(bool(pr_matrix) and mapping_at(push_body, "matrix", 6) == expected_matrix,
             "test.yml pytest: the matrix differs from that of the pytest job of gke-pr.yml")
     require(bool(pr_env) and mapping_at(push_body, "env", 4) == pr_env,
             "test.yml pytest: the env differs from that of the pytest job of gke-pr.yml")
@@ -1076,30 +1096,45 @@ def check_workflows(sources):
             "test.yml pytest: executable steps must not have an if")
     require(("pytest-collect" in push_jobs) == balanced, "collection jobs must match")
     if balanced:
-        check_balanced_jobs(push_jobs)
+        check_balanced_jobs(push_jobs, expected_matrix, has_engine)
     else:
         require(not any(k == "uses" and v.startswith("actions/cache")
                         for _, k, v in yaml_records(sources[".github/workflows/test.yml"])),
                 "engine cache requires the balanced jobs")
 
 
-def check_balanced_jobs(push_jobs):
-    require(set(push_jobs) == {
+def check_balanced_jobs(push_jobs, matrix, has_engine):
+    expected_jobs = {
         "authz", "changes", "workflow-lint", "package-files", "pytest", "pytest-collect",
         "refresh-durations", *ENGINE_BUILDS, "native-check", "reference-engine", "test-check",
-    }, "test.yml balanced job inventory differs")
-    require(push_jobs["pytest-collect"].strip() == collection_job(pr=False, docs=False).strip(),
-            "test.yml pytest-collect differs")
+    }
+    heavy = ["pytest", "pytest-collect"]
+    report_steps = count_steps(pr=False)
+    refresh_needs = "[pytest, pytest-collect]"
+    if has_engine:
+        expected_jobs.add("pytest-engine")
+        parts = len(json.loads(matrix["shard"]))
+        require(push_jobs["pytest-engine"].strip() == pytest_engine_job(parts).strip(),
+                "test.yml pytest-engine: expected the complete Python 3.12 job with matching parts")
+        heavy.extend(["pytest-engine", "native-check"])
+        report_steps += ENGINE_SKIP_STEPS
+        # Both the 3.12 collection and its JUnit parts move to this matrix.
+        refresh_needs = "[pytest-engine]"
+    require(set(push_jobs) == expected_jobs, "test.yml balanced job inventory differs")
+    collection = collection_job(pr=False, docs=False, versions=matrix["python-version"])
+    require(push_jobs["pytest-collect"].strip() == collection.strip(), "test.yml pytest-collect differs")
     check = push_jobs["test-check"]
-    require(value_at(check, 4, "needs") ==
-            "[authz, changes, workflow-lint, package-files, pytest, pytest-collect]"
-            and count_steps(pr=False) in check
-            and value_at(check, 10, "HEAVY_JOBS") == r'"[\"pytest\",\"pytest-collect\"]"',
+    needs = ["authz", "changes", "workflow-lint", "package-files", *heavy]
+    # HEAVY_JOBS is a quoted YAML scalar containing a compact JSON list.
+    heavy_json = json.dumps(heavy, separators=(",", ":"))
+    require(value_at(check, 4, "needs") == "[" + ", ".join(needs) + "]"
+            and "".join(step_blocks(check)[3:-1]) == report_steps
+            and value_at(check, 10, "HEAVY_JOBS") == json.dumps(heavy_json),
             "test.yml test-check count dependencies differ")
     refresh = push_jobs["refresh-durations"]
-    require(value_at(refresh, 4, "needs") == "[pytest, pytest-collect]"
-            and value_at(refresh, 4, "if") == MAIN_EVENT,
-            "duration refresh must run only on main")
+    require(value_at(refresh, 4, "if") == MAIN_EVENT, "duration refresh must run only on main")
+    require(value_at(refresh, 4, "needs") == refresh_needs and REFRESH_INPUTS in refresh,
+            "duration refresh needs the 3.12 parts and collection from this attempt")
     for name in ENGINE_BUILDS:
         require(value_at(push_jobs[name], 4, "needs") == "[authz, changes]"
                 and value_at(push_jobs[name], 4, "if") == "needs.changes.outputs.code == 'true'"
@@ -1808,11 +1843,7 @@ def balanced_fixture():
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          pattern: pytest-3.12-collection-${{ github.run_attempt }}
-          path: reports
-      - run: python3 -I scripts/ci_pytest.py refresh
+""" + REFRESH_INPUTS + """
 
   native-check:
     needs: [build-engine-main, build-reference-engine]
@@ -1977,9 +2008,9 @@ def engine_layout_fixture():
     for name in ("pytest", "pytest-collect"):
         body = jobs(text)[name]
         text = replace_once(text, body, replace_once(body, '"3.12", ', ""))
-    text = replace_once(text, "  refresh-durations:\n    needs: [pytest]\n",
-                        "  pytest-engine:\n" + pytest_engine_job(15)
-                        + "\n  refresh-durations:\n    needs: [pytest, pytest-engine]\n")
+    text = replace_once(text, "  refresh-durations:\n    needs: [pytest, pytest-collect]\n",
+                        "  pytest-engine:\n" + pytest_engine_job(WORKFLOW_SHARDS)
+                        + "\n  refresh-durations:\n    needs: [pytest-engine]\n")
     text = replace_once(text, "package-files, pytest, pytest-collect]",
                         "package-files, pytest, pytest-collect, pytest-engine, native-check]")
     text = replace_once(text, r'[\"pytest\",\"pytest-collect\"]',
@@ -2002,7 +2033,7 @@ def test_guard_python_312_cannot_disappear_from_both_jobs():
     body = jobs(sources[path])["pytest-engine"]
     changed = replace_once(body, 'python-version: "3.12"', 'python-version: "3.11"')
     sources[path] = replace_once(sources[path], body, changed)
-    with pytest.raises(ValueError, match="test.yml pytest: the matrix differs|test.yml pytest-engine"):
+    with pytest.raises(ValueError, match="test.yml pytest-engine:"):
         check_workflows(sources)
 
 
@@ -2013,7 +2044,7 @@ def test_guard_engine_pytest_must_match_the_other_part_counts():
     sources = engine_layout_fixture()
     path = ".github/workflows/test.yml"
     sources[path] = replace_once(sources[path], pytest_engine_job(15), pytest_engine_job(10))
-    with pytest.raises(ValueError, match="test.yml pytest: the matrix differs|test.yml pytest-engine"):
+    with pytest.raises(ValueError, match="test.yml pytest-engine:"):
         check_workflows(sources)
 
 
@@ -2024,7 +2055,7 @@ def test_guard_test_check_must_wait_for_engine_pytest():
     sources = engine_layout_fixture()
     path = ".github/workflows/test.yml"
     sources[path] = replace_once(sources[path], ", pytest-engine, native-check]", ", native-check]")
-    with pytest.raises(ValueError, match="test.yml pytest: the matrix differs|test.yml test-check"):
+    with pytest.raises(ValueError, match="test.yml test-check count dependencies differ"):
         check_workflows(sources)
 
 
@@ -2066,14 +2097,23 @@ def test_balanced_pytest_and_native_jobs_are_admitted():
 def test_duration_refresh_waits_for_the_collection():
     import pytest
 
-    candidate = balanced_fixture()
     push = ".github/workflows/test.yml"
-    current = "  refresh-durations:\n    needs: [pytest, pytest-collect]\n"
-    check_workflows(candidate)
-    for needs in ("[pytest]", "[pytest-collect]"):
-        other = "  refresh-durations:\n    needs: " + needs + "\n"
-        with pytest.raises(ValueError, match="duration refresh must run only on main"):
-            check_workflows({**candidate, push: replace_once(candidate[push], current, other)})
+    for candidate, producers in (
+        (balanced_fixture(), "[pytest, pytest-collect]"),
+        (engine_layout_fixture(), "[pytest-engine]"),
+    ):
+        text = candidate[push]
+        refresh = jobs(text)["refresh-durations"]
+        check_workflows(candidate)
+        for needs in ("[pytest]", "[pytest-collect]", "[pytest, pytest-engine]"):
+            changed = replace_once(refresh, "needs: " + producers, "needs: " + needs)
+            with pytest.raises(ValueError, match="duration refresh needs the 3.12 parts and collection"):
+                check_workflows({**candidate, push: replace_once(text, refresh, changed)})
+        for artifact in ("shard-*", "collection"):
+            pattern = f"pytest-3.12-{artifact}-" + "${{ github.run_attempt }}"
+            changed = replace_once(refresh, pattern, "pytest-3.12-other-attempt")
+            with pytest.raises(ValueError, match="duration refresh needs the 3.12 parts and collection"):
+                check_workflows({**candidate, push: replace_once(text, refresh, changed)})
 
 
 def test_balanced_pytest_requires_matching_allowed_part_counts():
