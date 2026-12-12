@@ -1837,6 +1837,197 @@ def balanced_fixture():
     return sources
 
 
+def pytest_engine_job(parts):
+    """Proposed push job. Collection sees the same corpus and reference as every part."""
+    axis = json.dumps(["collection", *map(str, range(1, parts + 1))])
+    return r"""    name: pytest (3.12, ${{ matrix.shard }})
+    needs: [build-engine-main, build-reference-engine]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: @axis@
+    env:
+      PF_CI_LABELS: '["ubuntu-24.04"]'
+      PYTHONHASHSEED: "0"
+      CXX: /usr/bin/g++
+      ENGINE_SHA: ${{ needs.build-engine-main.outputs.commit }}
+      REFERENCE_ENGINE_SHA: ${{ needs.build-reference-engine.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          fetch-depth: 0
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: pineforge-4pass/pineforge-engine
+          ref: ${{ needs.build-engine-main.outputs.commit }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: pineforge-4pass/pineforge-engine
+          ref: ${{ needs.build-reference-engine.outputs.commit }}
+          fetch-depth: 0
+          path: reference-engine
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: native-build-*-${{ github.run_attempt }}
+          merge-multiple: true
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Unpack the resolved builds and set the test inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in engine reference-engine; do
+            tar --zstd -xf "$dir.tar.zst"
+            expected="$ENGINE_SHA"
+            if [[ "$dir" == reference-engine ]]; then expected="$REFERENCE_ENGINE_SHA"; fi
+            actual=$(cat "$dir/build/commit")
+            if [[ ! "$expected" =~ ^[0-9a-f]{40}$ || "$actual" != "$expected" ]]; then
+              echo "::error::NOT COMPARED: $dir archive $actual, checkout $expected"
+              exit 1
+            fi
+          done
+          work="$GITHUB_WORKSPACE"
+          eigen="$work/engine/build/_deps/eigen-src"
+          if [[ ! -f "$eigen/Eigen/Dense" ]]; then eigen=/usr/include/eigen3; fi
+          feed="$work/engine/corpus/data/ohlcv_ETH-USDT-USDT_1m.csv"
+          hourly="$work/candidate/tests/fixtures/binance_btcusdt_1h_2024_jan_feb.csv"
+          for path in "$CXX" "$eigen/Eigen/Dense" "$feed" "$hourly" \
+                      "$work/engine/include/pineforge/engine.hpp" \
+                      "$work/engine/build/include/pineforge/version.h" \
+                      "$work/engine/build/lib/libpineforge.a" \
+                      "$work/engine/scripts/run_strategy.py" \
+                      "$work/reference-engine/build/lib/libpineforge.a" \
+                      "$work/reference-engine/scripts/run_strategy.py"; do
+            if [[ ! -s "$path" ]]; then
+              echo "::error::NOT COMPARED: expected nonempty native input, missing or empty: $path"
+              exit 1
+            fi
+          done
+          size=$(stat -c %s "$feed")
+          if [[ "$size" -lt 1000000 ]]; then
+            echo "::error::NOT COMPARED: expected corpus feed of at least 1000000 bytes, got $size"
+            exit 1
+          fi
+          # Leave PINEFORGE_REQUIRE_NATIVE unset to keep duration-based sharding.
+          {
+            echo "PINEFORGE_ENGINE_INCLUDE=$work/engine/include"
+            echo "PINEFORGE_GENERATED_INCLUDE=$work/engine/build/include"
+            echo "PINEFORGE_ENGINE_LIB=$work/engine/build/lib/libpineforge.a"
+            echo "PINEFORGE_EIGEN_INCLUDE=$eigen"
+            echo "PINEFORGE_ENGINE_CORPUS=$work/engine/corpus"
+            echo "PINEFORGE_REFERENCE_ENGINE=$work/reference-engine"
+            echo "PINEFORGE_416_BTCUSDT_1H_FEED=$hourly"
+            echo "PINEFORGE_BTCUSDT_1H_FEED=$hourly"
+          } >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y clang
+          cd candidate
+          python -m pip install -e ".[dev]"
+      - name: Collect the engine suite
+        if: matrix.shard == 'collection'
+        working-directory: candidate
+        env:
+          PF_RECORD_COLLECTION: "1"
+        run: python -m pytest --collect-only -q > collection.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.shard == 'collection'
+        with:
+          name: pytest-3.12-collection-${{ github.run_attempt }}
+          path: candidate/collected.txt
+          if-no-files-found: error
+      - name: Run the engine suite
+        if: matrix.shard != 'collection'
+        working-directory: candidate
+        env:
+          PF_TEST_SHARD: "${{ matrix.shard }}/@parts@"
+        run: python -m pytest -q -n auto -rs --junitxml=pytest-results.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && matrix.shard != 'collection'
+        with:
+          name: pytest-3.12-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: candidate/pytest-results.xml
+          if-no-files-found: error
+""".replace("@axis@", axis).replace("@parts@", str(parts))
+
+
+ENGINE_SKIP_STEPS = """      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.authz.result == 'success' && needs.changes.outputs.code == 'true'
+        with:
+          pattern: native-part-*-${{ github.run_attempt }}
+          path: reports
+      - name: Check for engine inputs missing in every collecting job
+        if: needs.authz.result == 'success' && needs.changes.outputs.code == 'true'
+        run: python3 -I scripts/ci_pytest.py engine-skips
+"""
+
+
+def engine_layout_fixture():
+    """Build the proposed layout in memory, before the push workflow changes."""
+    sources = balanced_fixture()
+    path = ".github/workflows/test.yml"
+    text = sources[path]
+    for name in ("pytest", "pytest-collect"):
+        body = jobs(text)[name]
+        text = replace_once(text, body, replace_once(body, '"3.12", ', ""))
+    text = replace_once(text, "  refresh-durations:\n    needs: [pytest]\n",
+                        "  pytest-engine:\n" + pytest_engine_job(15)
+                        + "\n  refresh-durations:\n    needs: [pytest, pytest-engine]\n")
+    text = replace_once(text, "package-files, pytest, pytest-collect]",
+                        "package-files, pytest, pytest-collect, pytest-engine, native-check]")
+    text = replace_once(text, r'[\"pytest\",\"pytest-collect\"]',
+                        r'[\"pytest\",\"pytest-collect\",\"pytest-engine\",\"native-check\"]')
+    counts = count_steps(pr=False)
+    sources[path] = replace_once(text, counts, counts + ENGINE_SKIP_STEPS)
+    return sources
+
+
+def test_admit_engine_pytest_layout():
+    check_workflows(engine_layout_fixture())
+
+
+def test_guard_python_312_cannot_disappear_from_both_jobs():
+    """Guard: the ordinary matrix has lost 3.12, so the engine job must run it."""
+    import pytest
+
+    sources = engine_layout_fixture()
+    path = ".github/workflows/test.yml"
+    body = jobs(sources[path])["pytest-engine"]
+    changed = replace_once(body, 'python-version: "3.12"', 'python-version: "3.11"')
+    sources[path] = replace_once(sources[path], body, changed)
+    with pytest.raises(ValueError, match="test.yml pytest: the matrix differs|test.yml pytest-engine"):
+        check_workflows(sources)
+
+
+def test_guard_engine_pytest_must_match_the_other_part_counts():
+    """Guard: ten is a valid split by itself, but not beside fifteen."""
+    import pytest
+
+    sources = engine_layout_fixture()
+    path = ".github/workflows/test.yml"
+    sources[path] = replace_once(sources[path], pytest_engine_job(15), pytest_engine_job(10))
+    with pytest.raises(ValueError, match="test.yml pytest: the matrix differs|test.yml pytest-engine"):
+        check_workflows(sources)
+
+
+def test_guard_test_check_must_wait_for_engine_pytest():
+    """Guard: downloading the reports must wait for their producer."""
+    import pytest
+
+    sources = engine_layout_fixture()
+    path = ".github/workflows/test.yml"
+    sources[path] = replace_once(sources[path], ", pytest-engine, native-check]", ", native-check]")
+    with pytest.raises(ValueError, match="test.yml pytest: the matrix differs|test.yml test-check"):
+        check_workflows(sources)
+
+
 def base_admission():
     """Exercise the actual predecessor policy with the same candidate data."""
     path = "tests/test_gke_pr_admission.py"
