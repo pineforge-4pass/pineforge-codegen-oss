@@ -5044,10 +5044,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
         An untyped parameter takes the type of each written call's argument:
         ``s(x) => str.tostring(x)`` spells ``s(5)`` "5" and ``s(2.5)`` "2.5"
-        (TradingView probe ``cgs2_untyped_params``). One shared body is typed from the
-        first call, so a function whose untyped scalar parameter receives
-        another family -- anything but an int where the body holds a float,
-        which holds it exactly -- narrowed it (a float into an ``int``).
+        (TradingView probe ``cgs2_untyped_params``). The first call gives the
+        shared body its initial types. A different family needs its own copy
+        unless an int argument already goes into a float parameter.
         Only an argument whose type is known at its call counts: one reading
         an untyped parameter of the calling function is typed by that
         function's variant. The set holds each such function and, to a fixed
@@ -5098,12 +5097,24 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 collection_actuals.setdefault(call_id, []).append(actuals)
 
         conflicted: set[str] = set()
-        # The first conflicting call of each directly conflicted function:
-        # (parameter index, shared family, call family, call).
+        # Keep one warning per function, but collect conflicts for every
+        # parameter: a later call can introduce a float in a different slot.
         self._family_conflict_calls = {}
+        self._family_int_conflicts: dict[str, dict[int, set[PineType | None]]] = {}
+
+        def record_conflict(callee, index, shared, family, call):
+            # A structured mismatch (no primitive family) still needs copies
+            # and rules out a numeric conversion, but has no scalar warning.
+            if callee not in conflicted and family is not None:
+                self._family_conflict_calls[callee] = (index, shared, family, call)
+            conflicted.add(callee)
+            if shared == PineType.INT:
+                slots = self._family_int_conflicts.setdefault(callee, {})
+                slots.setdefault(index, set()).add(family)
+
         for owner, callee, call in call_edges:
             params = scalar_untyped_params(callee)
-            if not params or callee in conflicted:
+            if not params:
                 continue
             owner_params = set(untyped_params(owner).values())
             actuals = bound_args(callee, call)
@@ -5124,13 +5135,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                             profile[index] if index < len(profile) else None
                         )
                         if family == PineType.FLOAT and shared == PineType.INT:
-                            conflicted.add(callee)
-                            self._family_conflict_calls[callee] = (
-                                index, shared, family, call,
-                            )
+                            record_conflict(callee, index, shared, family, call)
                             break
-                    if callee in conflicted:
-                        break
                     continue
                 family = recorded[index]
                 info_specs = func_info_by_name[callee].param_type_specs
@@ -5144,17 +5150,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                              or shared_spec.kind != "primitive")):
                     # Structured types are argument families too. In particular
                     # vector<int>& cannot receive a vector<double> argument.
-                    conflicted.add(callee)
-                    break
+                    record_conflict(callee, index, shared, None, call)
+                    continue
                 if (family in self._ARGUMENT_FAMILIES
                         and shared in self._ARGUMENT_FAMILIES
                         and family != shared
                         and not (family == PineType.INT
                                  and shared == PineType.FLOAT)):
-                    conflicted.add(callee)
-                    self._family_conflict_calls[callee] = (
-                        index, shared, family, call)
-                    break
+                    record_conflict(callee, index, shared, family, call)
 
         changed = True
         while changed:
@@ -5192,9 +5195,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         is its depth times its calls. Seventy flat calls are seventy copies,
         one per written call, and stay, as do those of a helper forwarding
         the parameter once. Past the bound, the function gaining the most
-        copies and the family functions it is reached from keep the one body
-        every earlier build emitted, typed from the first call, and a
-        conflicting parameter warns; the rest keep their variants."""
+        copies and the family functions it is reached from keep one body
+        each. A shared parameter receiving int and float takes float.
+        A conflicting parameter warns; the rest keep their variants."""
         if not family:
             return family
         callers: dict[str, list[str | None]] = {}
@@ -5243,6 +5246,30 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 break
             kept -= implicated
             dropped |= implicated
+
+        # Wait for the copy decision: widening the first call earlier would
+        # hide the conflict and prevent ordinary calls from getting variants.
+        for callee, slots in self._family_int_conflicts.items():
+            if callee not in dropped:
+                continue
+            info = func_info_by_name[callee]
+            widened = False
+            for index, other_types in slots.items():
+                if other_types != {PineType.FLOAT}:
+                    continue
+                info.param_types[index] = PineType.FLOAT
+                info.param_type_specs[index] = TypeSpec.primitive("float")
+                widened = True
+            # A return inferred from the first call (e.g. f(x) => x) must
+            # not narrow the value again at the other end of the body.
+            if (widened and info.return_type == PineType.INT
+                    and self._callsite_callable_return_inferred(
+                        info.node, info.param_types) == PineType.FLOAT):
+                info.return_type = PineType.FLOAT
+                if info.return_type_spec == TypeSpec.primitive("int"):
+                    info.return_type_spec = TypeSpec.primitive("float")
+                    self._func_return_type_specs[callee] = info.return_type_spec
+
         for callee, (index, shared, incoming, call) in sorted(
                 getattr(self, "_family_conflict_calls", {}).items()):
             info = func_info_by_name.get(callee)
@@ -5254,8 +5281,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 + shared.value + " and " + incoming.value
                 + " at its written calls; a copy per call path would exceed "
                 + f"{self._MAX_FAMILY_VARIANTS} copies and four per written "
-                + "call, so PineForge types it " + shared.value
-                + ", as its first call, and converts the other argument. "
+                + "call, so the calls share one body. When calls mix only int "
+                + "and float, PineForge converts int arguments to float. "
+                + "Other mixtures keep the type of the first call. "
                 + "Declare the parameter type to choose it.",
                 call.loc,
             )

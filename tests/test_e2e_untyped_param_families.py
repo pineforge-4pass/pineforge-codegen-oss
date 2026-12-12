@@ -113,7 +113,7 @@ def test_a_diamond_of_forwarding_helpers_keeps_one_body_each():
     # Each function is emitted once per call path through the functions the
     # family makes stateful: 2**depth copies of f0 (depth 8: 512, 4339 lines;
     # depth 16: 42 MB in 42 s). Past 64 copies the script keeps its shared
-    # bodies, typed from the first call, and warns.
+    # bodies, widens the mixed numeric parameter to float, and warns.
     depth = 8
     helpers = "f0(x) => x * 2\n" + "".join(
         f"f{k}(x) => f{k - 1}(x) + f{k - 1}(x)\n" for k in range(1, depth + 1))
@@ -121,9 +121,13 @@ def test_a_diamond_of_forwarding_helpers_keeps_one_body_each():
         helpers + f"a = f{depth}(1)\nb = f{depth}(1.5)\nplot(a + b)\n"))
     cpp = full["cpp"]
     assert "__ni" not in cpp and "_cs1" not in cpp
-    assert any(f"Untyped parameter 'x' of callable 'f{depth}' receives int and "
-               "float at its written calls; a copy per call path would exceed 64"
-               in d.message for d in full["diagnostics"])
+    assert any(
+        d.code == "PF-W2001"
+        and f"Untyped parameter 'x' of callable 'f{depth}' receives int and "
+            "float at its written calls; a copy per call path would exceed 64" in d.message
+        and "converts int arguments to float" in d.message
+        for d in full["diagnostics"]
+    )
     compile_cpp(cpp)
 
 
