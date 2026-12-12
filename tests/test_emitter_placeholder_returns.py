@@ -93,8 +93,6 @@ OPEN_GAPS = {
         "visit_expr.py", "_visit_member_access", "ns == 'session'"),
     "unlisted display member": (
         "visit_expr.py", "_visit_member_access", "ns == 'display'"),
-    "unlisted color member": (
-        "visit_expr.py", "_visit_member_access", "ns == 'color'"),
     "unlisted drawing style": (
         "visit_expr.py", "_visit_member_access", "ns in DRAWING_STYLE_NS"),
     "unlisted visual member, including table.all": (

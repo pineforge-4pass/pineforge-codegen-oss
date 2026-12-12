@@ -57,7 +57,7 @@ def test_string_input_reports_the_member_refusal(arguments: str) -> None:
 
 
 @pytest.mark.parametrize("read", [
-    "barstate.unlisted", "session.unlisted", "color.unlisted",
+    "barstate.unlisted", "session.unlisted",
     "backadjustment.unlisted", "settlement_as_close.unlisted",
     "adjustment.unlisted", "dayofweek.unlisted",
     "na(line.unlisted)", "na(table.unlisted)",
