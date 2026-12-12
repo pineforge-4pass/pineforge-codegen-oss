@@ -42,6 +42,18 @@ def parts(version):
                   "pytest-results.xml")
 
 
+def _inventory(ids):
+    seen = set()
+    repeated = set()
+    total = 0
+    for key in ids:
+        total += 1
+        if key in seen:
+            repeated.add(key)
+        seen.add(key)
+    return total, seen, repeated
+
+
 def count():
     failed = False
     for version in VERSIONS:
@@ -49,15 +61,32 @@ def count():
         problems = []
         try:
             baseline, = inputs([f"pytest-{version}-collection"], "collected.txt")
-            before = int(baseline.read_text(encoding="ascii"))
+            with baseline.open(encoding="utf-8") as source:
+                before, collected, collection_repeats = _inventory(
+                    line.removesuffix("\n") for line in source
+                )
         except (OSError, ValueError, KeyError) as error:
             problems.append(str(error))
         try:
-            after = sum(int(row.attrib["tests"]) for path in parts(version) for row in suites(path))
+            after, reported, part_repeats = _inventory(
+                nodeid(case) for path in parts(version)
+                for row in suites(path) for case in row.findall("testcase")
+            )
         except (OSError, ValueError, KeyError, ET.ParseError) as error:
             problems.append(str(error))
-        if not problems and (before <= 0 or before != after):
-            problems.append("collection and part totals differ or are empty")
+        if not problems:
+            missing = collected - reported
+            extra = reported - collected
+            repeated = collection_repeats | part_repeats
+            if not collected:
+                problems.append("empty collection")
+            if not collected or missing or extra or repeated:
+                problems.extend((
+                    f"missing={len(missing)} {sorted(missing)[:5]}",
+                    f"extra={len(extra)} {sorted(extra)[:5]}",
+                    f"repeated={len(repeated)} {sorted(repeated)[:5]} "
+                    f"(in collection={len(collection_repeats)}, in parts={len(part_repeats)})",
+                ))
         if problems:
             print(f"::error::Python {version} NOT COMPARED: {'; '.join(problems)}; "
                   f"before={before}, parts={after}")
