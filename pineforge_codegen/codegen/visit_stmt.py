@@ -2121,7 +2121,7 @@ class StmtVisitor:
                     '+ std::to_string(::kLoopTimeLimitMs) + " ms)");'
                 )
             return
-        if self._for_header_reads_new_counter(node):
+        if self._for_header_mentions_counter(node):
             self._visit_counter_bound_for(node, lines, indent, value_target)
             return
         pad = "    " * indent
@@ -2152,39 +2152,26 @@ class StmtVisitor:
             start_cpp = self._coerce_double_slot(f"({start})", node.start)
             end_cpp = self._coerce_double_slot(f"({end})", node.end)
             step_cpp = self._coerce_double_slot(f"({step})", node.step)
+            na_capable = False
         else:
             start_cpp = self._coerce_int_slot(f"({start})", node.start, "int")
             end_cpp = self._coerce_int_slot(f"({end})", node.end, "int")
             step_cpp = self._coerce_int_slot(f"({step})", node.step, "int")
-        na_capable = (
-            counter_cpp_type == "double"
-            or start_cpp != f"({start})"
-            or end_cpp != f"({end})"
-            or step_cpp != f"({step})"
-            # A bound the slot coercion leaves as written can still hold the integer na
-            # sentinel at run time; without the guard the loop counts from its start to INT_MIN.
-            or any(self._for_bound_may_be_missing(operand)
-                   for operand in (node.start, node.end, node.step))
-        )
+            # Even an uncoerced bound can hold the integer na sentinel.
+            na_capable = (
+                start_cpp != f"({start})"
+                or end_cpp != f"({end})"
+                or step_cpp != f"({step})"
+                or any(self._for_bound_may_be_missing(operand)
+                       for operand in (node.start, node.end, node.step))
+            )
         timer = self._start_loop_watchdog(node, lines, indent)
         lines.append(f"{pad}{counter_cpp_type} {s_var} = {start_cpp};")
         lines.append(f"{pad}{counter_cpp_type} {e_var} = {end_cpp};")
         lines.append(f"{pad}{counter_cpp_type} {step_var} = {step_cpp};")
-        self._emit_for_step_stop(node, step_var, lines, indent)
-        if na_capable:
-            # ``-na<int>()`` would overflow; leave an na step alone and let the
-            # loop condition reject it.
-            lines.append(
-                f"{pad}if (!is_na({step_var}) && {step_var} < 0)"
-                f" {step_var} = -{step_var};"
-            )
-        else:
-            lines.append(f"{pad}if ({step_var} < 0) {step_var} = -{step_var};")
-        lines.append(f"{pad}if ({step_var} == 0) {step_var} = 1;")
-        lines.append(f"{pad}const bool {down_var} = ({s_var} > {e_var});")
-        na_guard = (
-            f"!is_na({s_var}) && !is_na({e_var}) && !is_na({step_var}) && "
-            if na_capable else ""
+        na_guard = self._emit_for_direction(
+            node, lines, indent, counter_cpp_type, (s_var, e_var, step_var, down_var),
+            na_capable, self._pine_v5_body,
         )
         # Pine v6 evaluates ``to`` before every iteration; v5 (a v5 library's
         # body) fixes it before the first one.
@@ -2228,6 +2215,15 @@ class StmtVisitor:
         return for_continuation(counter_cpp_type, var, end, step, down)
 
     def _for_header_reads_new_counter(self, node: ForStmt) -> bool:
+        """Use the shared counter binding for requested floating loops.
+
+        Their continuation always reads the live counter in the distance
+        to the end, even when neither source expression names it.
+        """
+        return (self._for_counter_cpp_type(node.start, step=node.step) == "double"
+                or self._for_header_mentions_counter(node))
+
+    def _for_header_mentions_counter(self, node: ForStmt) -> bool:
         """The loop's own counter wins in end/step, including over outer names."""
         return any(
             self._for_expr_reads_new_counter(node, expression)
@@ -2245,17 +2241,38 @@ class StmtVisitor:
 
     def _emit_for_step_stop(
         self, node: ForStmt, step_var: str, lines: list[str], indent: int,
-        *, pine_v5: bool | None = None,
+        *, pine_v5: bool, counter_cpp_type: str = "int",
     ) -> None:
         """Use the runtime.error stop path for v6's RE10021."""
-        if pine_v5 is None:
-            pine_v5 = self._pine_v5_body
         if node.step is not None and not pine_v5:
             pad = "    " * indent
+            # NaN already fails the comparison, but negative infinity passes it.
+            present = f"!is_na({step_var}) && " if counter_cpp_type == "int" else ""
             lines.append(
-                f"{pad}if (!is_na({step_var}) && {step_var} <= 0) "
+                f"{pad}if ({present}{step_var} <= 0) "
                 """pine_runtime_error("'step' in loop must be greater than zero");"""
             )
+
+    def _emit_for_direction(
+        self, node, lines, indent, counter_cpp_type, names, na_capable, pine_v5,
+    ) -> str:
+        """Emit the once-read step policy and return the integer sentinel guard."""
+        start, end, step, down = names
+        pad = "    " * indent
+        self._emit_for_step_stop(
+            node, step, lines, indent, pine_v5=pine_v5, counter_cpp_type=counter_cpp_type,
+        )
+        if counter_cpp_type == "int":
+            # Negating the integer na sentinel would overflow. A v5 library
+            # uses the step magnitude and substitutes one for zero.
+            present = f"!is_na({step}) && " if na_capable else ""
+            lines.append(f"{pad}if ({present}{step} < 0) {step} = -{step};")
+            lines.append(f"{pad}if ({step} == 0) {step} = 1;")
+        lines.append(f"{pad}const bool {down} = ({start} > {end});")
+        # The signed distance comparison rejects NaN, including inf - inf.
+        # A NaN step only reaches the counter after the first pass.
+        return (f"!is_na({start}) && !is_na({end}) && !is_na({step}) && "
+                if na_capable else "")
 
     def _visit_counter_bound_for(
         self, node: ForStmt, lines: list[str], indent: int,
@@ -2311,36 +2328,23 @@ class StmtVisitor:
         if counter_cpp_type == "double":
             end_cpp = self._coerce_double_slot(f"({end})", node.end)
             step_cpp = self._coerce_double_slot(f"({step})", node.step)
+            na_capable = False
         else:
             end_cpp = self._coerce_int_slot(f"({end})", node.end, "int")
             step_cpp = self._coerce_int_slot(f"({step})", node.step, "int")
-        na_capable = (
-            guard_na
-            or counter_cpp_type == "double"
-            or start_cpp != f"({start})"
-            or end_cpp != f"({end})"
-            or step_cpp != f"({step})"
-        )
+            na_capable = (
+                guard_na or start_cpp != f"({start})"
+                or end_cpp != f"({end})" or step_cpp != f"({step})"
+            )
         lines.append(f"{inner}{counter_cpp_type} {e_var} = {end_cpp};")
         lines.append(f"{inner}{counter_cpp_type} {step_var} = {step_cpp};")
-        self._emit_for_step_stop(node, step_var, lines, indent + 1, pine_v5=pine_v5)
-        if na_capable:
-            lines.append(
-                f"{inner}if (!is_na({step_var}) && {step_var} < 0)"
-                f" {step_var} = -{step_var};"
-            )
-        else:
-            lines.append(f"{inner}if ({step_var} < 0) {step_var} = -{step_var};")
-        lines.append(f"{inner}if ({step_var} == 0) {step_var} = 1;")
-        lines.append(f"{inner}const bool {down_var} = ({s_var} > {e_var});")
+        na_guard = self._emit_for_direction(
+            node, lines, indent + 1, counter_cpp_type, names, na_capable, pine_v5,
+        )
         if not pine_v5:
             lines.append(f"{inner}{var} = {s_var};")
             if self._for_expr_reads_new_counter(node, node.end):
                 lines.append(f"{inner}{e_var} = {end_cpp};")
-        na_guard = (
-            f"!is_na({s_var}) && !is_na({e_var}) && !is_na({step_var}) && "
-            if na_capable else ""
-        )
         # A continue advances the counter and refreshes the end; break does
         # neither. Initial direction and the once-read step stay fixed.
         refresh = "" if pine_v5 else f", {e_var} = {end_cpp}"
