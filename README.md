@@ -672,10 +672,10 @@ and engine pair; their `engine_info` tool reports the image's version.
 
 The full release check needs matching engine headers, a generated
 `pineforge/version.h`, Eigen, the built runtime, and the public engine corpus.
-Run `python -m pytest -ra` and then
-`python -m pytest -ra tests/test_compile_corpus.py` with those paths set; check
-the skip reasons so compiler and runtime coverage actually ran. The full
-Pyodide parity gate and npm audit are also required. The exact setup and
+With those paths set, run `python -m pytest -ra` once. The totals include the
+corpus sweep. Check the `-ra` summary for failures and skip reasons in
+`tests/test_compile_corpus.py` and the other compiler and runtime tests.
+The full Pyodide parity gate and npm audit are also required. The exact setup and
 commands are in [CONTRIBUTING.md](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/CONTRIBUTING.md#required-checks);
 use `python -m pytest --collect-only -q` for the current collection count.
 
