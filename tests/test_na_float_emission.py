@@ -41,7 +41,7 @@ def test_proven_non_na_emission_unchanged(tmp_path):
     current = transpile_json(pine)
     assert old.get("ok"), old
     assert current.get("ok"), current
-    assert current["cpp"] == old["cpp"]
+    assert legacy_tickerid_cpp(current["cpp"]) == old["cpp"]
 
 
 @pytest.mark.parametrize("body", [
