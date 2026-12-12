@@ -73,8 +73,8 @@ publication failure also fails the job.
 | Pyodide Gate / gate and the `gate` commit status | GKE PR / gate and the same `gate` commit status, hosted |
 | Native tests absent from the matrix | GKE PR / engine-main calls shared changes/native jobs; consumed by the same `gate` writer |
 
-The PR and Test workflows run ten pytest jobs per Python version. Each sets
-`PF_TEST_SHARD` to its part, for example `2/10`. `tests/conftest.py` assigns
+The PR and Test workflows run fifteen pytest jobs per Python version. Each sets
+`PF_TEST_SHARD` to its part, for example `2/15`. `tests/conftest.py` assigns
 tests from `.test_durations` longest first to the lightest part, breaking
 duration ties by node id. Missing entries (or a missing file) use SHA-256 of
 the node id modulo the part count. Each selected test belongs to one part.
