@@ -22,7 +22,24 @@ CASES = json.loads((FIXTURES / "interfaces.json").read_text())["cases"]
 MATH_CASES = json.loads((FIXTURES / "interfaces.json").read_text())["math_keyword_cases"]
 DELTA = json.loads((FIXTURES / "delta.json").read_text())
 NOTE_CODES = set(DELTA["severity_changes"])
-TEXT_DELTAS = DELTA["text_changes"]
+TEXT_DELTAS = {
+    **DELTA["text_changes"],
+    "PF-W2001": {
+        "message": (
+            "Untyped parameter ''{param}'' of callable ''{callee}'' receives {shared} "
+            "and {incoming} at its written calls; a copy per call path would exceed "
+            "{max_family_variants} copies and four per written call, so the calls share "
+            "one body. When calls mix only int and float, PineForge converts int arguments "
+            "to float. Other mixtures keep the type of the first call. Declare the "
+            "parameter type to choose it."
+        ),
+        "explanation": (
+            "The copy limit makes calls share one parameter type. If the arguments are "
+            "all int or float and any is float, the parameter takes float. Other "
+            "combinations keep the first argument type."
+        ),
+    },
+}
 EMA_SEED_TEXT_DELTA = TEXT_DELTAS["PF-W1505"]
 BEFORE = json.loads((FIXTURES / "catalog.before.json").read_text())["codes"]
 PRODUCT_BEFORE = json.loads((FIXTURES / "product.before.json").read_text())
@@ -345,6 +362,7 @@ def test_exact_catalog_delta_and_legacy_pin():
         "PF-W1521": {"message", "explanation"},
         "PF-W1522": {"message", "explanation"},
         "PF-W1523": {"message", "explanation", "args"},
+        "PF-W2001": {"message", "explanation"},
         "PF-W5010": {"message", "explanation"},
     }
     assert {code for code in legacy if legacy[code] != current[code]} == (
