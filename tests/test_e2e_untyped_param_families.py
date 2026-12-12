@@ -22,6 +22,7 @@ every value on each close.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -89,20 +90,23 @@ def test_calls_of_one_family_keep_one_body(body):
     compile_cpp(cpp)
 
 
-def test_a_call_path_that_cannot_split_keeps_its_first_type_and_warns():
-    # Two textual calls of ``s`` inside ``g`` are shared by both of g's
-    # variants: the int path and the float path meet in one variant of s.
-    # The script compiled before (with the float narrowed); it still does,
-    # with a warning naming the conversion.
+def test_shared_call_splits_by_family_beside_an_integer_call():
+    """The second call stays integral in both variants of the wrapper."""
     full = transpile_full(_script(
         "s(x) => str.tostring(x)\n"
         "g(y) => s(y) + s(1)\n"
         "a = g(1)\n"
         "b = g(2.5)\n"))
-    assert "std::string g_cs1(double y)" in full["cpp"]
-    assert any("Untyped parameter 'x' of callable 's' receives int and float"
-               in d.message for d in full["diagnostics"])
-    compile_cpp(full["cpp"])
+    cpp = full["cpp"]
+    assert not [d for d in full["diagnostics"] if d.code == "PF-W2002"]
+    helpers = dict(re.findall(r"std::string (s_\w+)\((\w+) x\)", cpp))
+    for index, family in enumerate(("int64_t", "double")):
+        signature = f"std::string g_cs{index}({family} y)"
+        assert signature in cpp
+        body = cpp.split(signature, 1)[1].split("\n    }", 1)[0]
+        calls = re.findall(r"\b(s_\w+)\((y|1)\)", body)
+        assert {arg: helpers[name] for name, arg in calls} == {"y": family, "1": "int64_t"}
+    compile_cpp(cpp)
 
 
 def test_a_diamond_of_forwarding_helpers_keeps_one_body_each():

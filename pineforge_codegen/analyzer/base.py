@@ -432,6 +432,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         ] = {}
         self._func_call_site_count: dict[str, int] = {}  # func_name -> count
         self._func_call_cs_map: dict[int, tuple[str, int]] = {}  # call_node_id -> (func_name, cs_idx)
+        self._func_call_type_indices: dict[tuple[str, int, int], int] = {}
+        self._family_state_indices: dict[tuple[str, int], int] = {}
         # Primitive type facts retained per written call AST and reconciled to
         # the emitted cs0/cs1/... identities after the stateful call graph is
         # closed. Pine explicitly permits an untyped parameter to inherit a
@@ -905,6 +907,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 self._func_inherited_call_names
             ),
             func_call_site_counts=self._func_call_site_count,
+            func_call_type_indices=self._func_call_type_indices,
             func_callsite_param_types={
                 key: tuple(types)
                 for key, types in self._func_callsite_param_types.items()
@@ -5290,6 +5293,21 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             id(call): (owner, callee, call)
             for owner, callee, call in call_edges
         }
+        # The clone pass has already reserved every written state slot.
+        # Intern further signatures per slot, without growing the state
+        # inventory or walking a diamond once per path.
+        type_counts = dict(self._func_call_site_count)
+        family_indices: dict[tuple[str, int, tuple[PineType, ...]], int] = {}
+        written_indices = self._family_state_indices
+        call_types = self._func_call_type_indices
+        # A later request specialization can extend the written indices.
+        # Rebuild the extra signatures above that new range.
+        for key in written_indices:
+            self._func_callsite_param_types.pop(key, None)
+            self._func_callsite_return_types.pop(key, None)
+            self._func_callsite_return_proof.pop(key, None)
+        written_indices.clear()
+        call_types.clear()
 
         def declared_types(name: str, size: int) -> list[PineType]:
             specs = list(self._func_param_type_specs.get(name, ()))
@@ -5305,6 +5323,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             cs_idx: int,
             incoming: list[PineType],
             call,
+            owner_cs: int | None = None,
         ) -> bool:
             info = func_info_by_name.get(callee)
             if info is None or info.node is None:
@@ -5319,11 +5338,34 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             )
             while len(current) < size:
                 current.append(PineType.UNKNOWN)
+            candidates = tuple(
+                incoming[index]
+                if hint == PineType.UNKNOWN and index < len(incoming)
+                else hint
+                for index, hint in enumerate(declared)
+            )
             changed = False
-            for index in range(size):
-                candidate = declared[index]
-                if candidate == PineType.UNKNOWN and index < len(incoming):
-                    candidate = incoming[index]
+            if owner_cs is not None and any(
+                old != new and old in self._ARGUMENT_FAMILIES
+                and new in self._ARGUMENT_FAMILIES
+                for old, new in zip(current, candidates)
+            ):
+                owner = edge_by_call_id[id(call)][0]
+                written = written_indices.get(key, cs_idx)
+                family = (callee, written, candidates)
+                if family not in family_indices:
+                    extra = type_counts[callee]
+                    type_counts[callee] += 1
+                    family_indices[family] = extra
+                    written_indices[callee, extra] = written
+                cs_idx = family_indices[family]
+                call_types[owner, owner_cs, id(call)] = cs_idx
+                key = (callee, cs_idx)
+                current = list(self._func_callsite_param_types.get(
+                    key, [PineType.UNKNOWN] * size,
+                ))
+                changed = True
+            for index, candidate in enumerate(candidates):
                 if candidate == PineType.UNKNOWN:
                     continue
                 if current[index] == PineType.UNKNOWN:
@@ -5423,19 +5465,17 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 if cs_info is not None and cs_info[0] == callee:
                     return cs_info[1]
                 return None
+            selected = call_types.get((owner, owner_cs, id(call)))
+            if selected is not None:
+                return selected
             if cs_info is not None and cs_info[0] == callee:
-                # A surviving lexical mapping is authoritative. Codegen's
-                # context-sensitive instance dispatcher pins every clone of
-                # this owner to that same written callee variant. If two owner
-                # profiles disagree, merge_profile must reject the collapse;
-                # pretending the owner index selects another callee clone
-                # would type a function different from the one actually
-                # emitted at the call edge.
+                # The first family uses the written call's own signature.
                 return cs_info[1]
             if owner_cs is not None and callee_count > 1:
-                # A removed lexical map marks an inherited single-call path;
-                # those variants deliberately follow the enclosing clone.
-                return owner_cs if owner_cs < callee_count else None
+                # An inherited call follows its parent's original state slot.
+                written = written_indices.get((owner, owner_cs), owner_cs)
+                if written < callee_count:
+                    return written
             return None
 
         # Retain declaration identities, including unsafe locals as UNKNOWN.
@@ -5580,7 +5620,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 info = func_info_by_name.get(name)
                 if info is None or info.node is None:
                     continue
-                count = self._func_call_site_count.get(name, 0)
+                count = type_counts.get(name, 0)
                 declared = declared_types(name, len(info.node.params))
                 for cs_idx in range(count):
                     profile = self._func_callsite_param_types.get(
@@ -5677,7 +5717,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             for owner, callee, call in call_edges:
                 if owner is None:
                     continue
-                owner_count = self._func_call_site_count.get(owner, 0)
+                owner_count = type_counts.get(owner, 0)
                 owner_variants = (
                     range(owner_count) if owner_count > 0 else (None,)
                 )
@@ -5742,8 +5782,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                                 call_return_types=returns,
                             )
                         incoming.append(inferred)
-                    if merge_profile(callee, callee_cs, incoming, call):
+                    if merge_profile(callee, callee_cs, incoming, call, owner_cs):
                         changed = True
+                    if id(call) in self._func_inherited_call_nodes:
+                        # A fresh parent has no active state index at emission.
+                        # Retain the inherited signature for its nested call.
+                        call_types.setdefault((owner, owner_cs, id(call)), callee_cs)
 
             # Recompute each variant's primitive return and its body proof.
             # A nested call contributes its result only when the callee's body

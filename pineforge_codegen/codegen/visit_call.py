@@ -749,6 +749,9 @@ class CallVisitor:
 
     def _callable_target_callsite_idx(self, fi, node: FuncCall) -> int | None:
         """Return the primitive profile selected by this emitted call path."""
+        dispatch = self._instance_dispatch.get((self._current_instance_name, id(node)))
+        if dispatch is not None:
+            return self._func_variant_callsite[fi.name, dispatch]
         cs_info = self.ctx.func_call_cs_map.get(id(node))
         count = self.ctx.func_call_site_counts.get(fi.name, 0)
         if self._active_call_site_idx is not None and (
@@ -2642,6 +2645,13 @@ class CallVisitor:
         if namespace == "polyline" and func_name in {"new", "delete"}:
             return self._emit_polyline_call(func_name, node)
 
+        # A bound variant must reach its selected signature even when a
+        # builtin has the same spelling.
+        if (namespace is None and "bound_user_function" in (node.annotations or {})
+                and (id(node) in self.ctx.func_call_cs_map
+                     or id(node) in self.ctx.func_inherited_call_names)):
+            return self._emit_function_call(node, func_name, namespace)
+
         # Skip visual/unsupported namespace calls
         if namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES:
             return "0"
@@ -3680,23 +3690,17 @@ class CallVisitor:
         # arg that is exactly such a drawing-style constant read.
         if namespace is None and func_name in self._func_names:
             self._coerce_drawing_style_string_args(func_name, node.args, all_args)
+            fi = self._func_info_map[func_name]
+            call_site_idx = self._callable_target_callsite_idx(fi, node)
             # A double-valued argument bound to an integer parameter narrows at
             # the call boundary, which is undefined for na.
             self._coerce_int_param_args(
-                func_name, ordered_arg_nodes, all_args,
-                self.ctx.func_call_cs_map.get(id(node), (None, None))[1],
+                func_name, ordered_arg_nodes, all_args, call_site_idx,
             )
             self._coerce_bool_param_args(
-                func_name, ordered_arg_nodes, all_args,
-                self.ctx.func_call_cs_map.get(id(node), (None, None))[1],
+                func_name, ordered_arg_nodes, all_args, call_site_idx,
             )
-            fi = self._func_info_map[func_name]
             declared = self.ctx.func_declared_param_type_specs.get(func_name, ())
-            call_site_idx = self._callable_target_callsite_idx(fi, node)
-            if (self._current_instance_name, id(node)) in self._instance_dispatch:
-                # Instance dispatch uses the written callee's type profile,
-                # including inherited calls composed from its natural cs0.
-                call_site_idx = self.ctx.func_call_cs_map.get(id(node), (None, 0))[1]
             variant_param_types = self.ctx.func_callsite_param_types.get(
                 (fi.name, call_site_idx), (),
             ) if call_site_idx is not None else ()

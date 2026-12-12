@@ -316,6 +316,10 @@ class AnalyzerContext:
     # codegen uses this exact node -> callee identity to compose dispatch.
     func_inherited_call_names: dict = field(default_factory=dict)
     func_call_site_counts: dict = field(default_factory=dict)  # func_name -> int
+    # (caller, caller type index, call node id) -> callee type index.
+    # A shared written call can have more signatures than state slots.
+    # Only its state index belongs in func_call_cs_map.
+    func_call_type_indices: dict[tuple[str, int, int], int] = field(default_factory=dict)
     # Exact primitive parameter/return types for each emitted written-callsite
     # variant.  Untyped Pine parameters are independently specialized at every
     # written call; collapsing these onto FuncInfo's first observed type makes

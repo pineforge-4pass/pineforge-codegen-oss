@@ -10,6 +10,8 @@ compile-only probe look green.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from pineforge_codegen import transpile
@@ -446,7 +448,7 @@ out = outer(close)
         transpile(source)
 
 
-def test_multi_wrapper_untyped_history_profile_collision_fails_closed() -> None:
+def test_multi_wrapper_history_keeps_the_float_and_timestamp_separate() -> None:
     source = '''//@version=6
 strategy("multi-wrapper profile collision")
 history(src) => src[1]
@@ -456,14 +458,17 @@ int intOut = first(bar_index)
 float floatOut = first(close)
 int timeOut = second(time)
 '''
-    with pytest.raises(
-        CompileError,
-        match=(
-            "distinct primitive types collapse onto the same written-call "
-            "variant"
-        ),
-    ):
-        transpile(source)
+    cpp = transpile(source)
+    assert "int64_t first_cs0(const Series<int64_t>& value)" in cpp
+    assert "double first_cs1(const Series<double>& value)" in cpp
+    assert "int64_t second_cs0(const Series<int64_t>& value)" in cpp
+    assert "timeOut = second_cs0(" in cpp
+    assert "int64_t history_cs1(const Series<int64_t>& src)" in cpp
+    decimal = cpp.split("double first_cs1(", 1)[1].split("\n    }", 1)[0]
+    timestamp = cpp.split("int64_t second_cs0(", 1)[1].split("\n    }", 1)[0]
+    call = re.search(r"\b(history_\w+)\(", decimal)
+    assert call and f"double {call[1]}(const Series<double>& src)" in cpp
+    assert "history_cs1(" in timestamp
 
 
 def test_history_return_alias_and_terminal_if_keep_variant_family_natively() -> None:

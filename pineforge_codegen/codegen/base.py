@@ -2208,6 +2208,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             active_ta = inst["ta_remap"]
             active_var = inst.get("var_remap", {})
             active_fixnan = inst.get("fixnan_remap", {})
+            owner_type = inst.get("type_call_site_idx", inst["call_site_idx"])
             for callnode in self._iter_func_calls(body):
                 cs_info = ctx.func_call_cs_map.get(id(callnode))
                 if cs_info is None:
@@ -2226,6 +2227,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     g_name, j = cs_info
                 if g_name not in stateful:
                     continue
+                # State follows the written call. Its signature follows the
+                # argument family supplied by this particular caller.
+                type_idx = ctx.func_call_type_indices.get(
+                    (inst["fname"], owner_type, id(callnode)), j
+                )
                 natural_ta = self._func_cs_ta_remap.get((g_name, j), {})
                 composed_ta = {}
                 for m in ta_originals(g_name):
@@ -2257,8 +2263,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     owner_profile = getattr(
                         ctx, "func_callsite_param_specs", {}
                     ).get(
-                        (inst["fname"], inst.get("type_call_site_idx",
-                                                inst.get("call_site_idx"))),
+                        (inst["fname"], owner_type),
                         tuple(owner_info.param_type_specs),
                     )
                 incoming = getattr(ctx, "func_value_call_edges", {}).get(
@@ -2281,6 +2286,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 )
                 if (
                     not path_requires_fresh_state
+                    and type_idx == j
                     and not different_value_type
                     and composed_ta == natural_ta
                     and composed_var == natural_var
@@ -2302,6 +2308,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     frozenset(composed_fixnan.items()),
                     path_identity,
                     incoming,
+                    type_idx,
                 )
                 ginst = interned.get(key)
                 if ginst is None:
@@ -2344,11 +2351,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         "name": inst_name,
                         "fresh": True,
                         "call_site_idx": None,
-                        # The written call this instance runs, for its
-                        # parameter and return types: an untyped parameter
-                        # takes the argument that call passes, as the
-                        # call's own cs{j} clone does.
-                        "type_call_site_idx": j,
+                        "type_call_site_idx": type_idx,
                         "param_specs": incoming,
                         "return_spec": getattr(
                             ctx, "func_value_return_specs", {}
@@ -2357,6 +2360,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         "var_remap": fvar_remap,
                         "fixnan_remap": ffixnan_remap,
                     }
+                    self._func_variant_callsite[g_name, inst_name] = type_idx
                     interned[key] = ginst
                     self._fresh_instances.append(ginst)
                     worklist.append(ginst)
@@ -4527,6 +4531,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             owner: str | None,
             context: str | None,
         ) -> int | None:
+            dispatch = self._instance_dispatch.get((context, id(call)))
+            if dispatch is not None:
+                return self._func_variant_callsite[fi.name, dispatch]
             owner_cs = owner_cs_for_context(owner, context)
             cs_info = self.ctx.func_call_cs_map.get(id(call))
             count = self.ctx.func_call_site_counts.get(fi.name, 0)
@@ -6712,7 +6719,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 fi = fi_by_name.get(inst["fname"])
                 if fi is None:
                     continue
-                self._emit_func_def(fi, lines, instance=inst)
+                self._emit_func_def(
+                    fi, lines, call_site_idx=inst["type_call_site_idx"], instance=inst,
+                )
                 lines.append("")
 
         # 11. on_bar()
