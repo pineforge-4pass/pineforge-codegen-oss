@@ -33,7 +33,7 @@ from tests._security_tapes import mismatches, replay, source, tape_exits
 XSYM_TV = Path(__file__).parent / "fixtures" / "xsym_tv"
 PRELUDE = '//@version=6\nstrategy("T")\n'
 DEFERRED = "no data is pinned for this request; the run stops with an error where its value is read."
-ALTERNATE = "request.security symbol can select an alternate symbol"
+ALTERNATE = ": this request can select an alternate symbol"
 
 
 def _diagnostics(src: str):

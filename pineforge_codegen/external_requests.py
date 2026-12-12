@@ -918,7 +918,7 @@ def unpin_requests(program: Program, reasons: dict[int, str]) -> None:
                              CHART_FALLBACK_ANNOTATION, FEED_WARNING_ANNOTATION)}
             warnings.append(pass_warning(
                 request,
-                f"{spell_call(request)}: request.security symbol can select an alternate "
+                f"{spell_call(request)}: this request can select an alternate "
                 "symbol, but PineForge always loads the current chart symbol.",
                 f"It reads no feed of another symbol: {reasons[request_id]}. Every reachable "
                 "symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact "
