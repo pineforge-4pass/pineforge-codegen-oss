@@ -1,4 +1,4 @@
-"""Exercise the collection artifact and the ten-part CI check together."""
+"""Exercise the collection artifact and the fifteen-part CI check together."""
 import os
 from pathlib import Path
 import shutil
@@ -10,7 +10,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VALUES = ["é[0]::x", *range(1, 9)]
+VALUES = ["é[0]::x", *range(1, 14)]
 FIRST = ("tests.test_sample", "test_first")
 CASES = [FIRST] + [("tests.test_sample.TestGroup", f"test_value[{v}]") for v in VALUES]
 LAST = CASES[-1]
@@ -59,7 +59,7 @@ def test_count(tmp_path, last_part, expected):
         shutil.copyfile(tmp_path / "collected.txt", collection / "collected.txt")
         # Vary only the first version so later good versions cannot hide a failure.
         for part, case in enumerate(CASES, 1):
-            rows = last_part if version == "3.11" and part == 10 else [case]
+            rows = last_part if version == "3.11" and part == 15 else [case]
             suite = ET.Element("testsuite", tests=str(len(rows)))
             for classname, name in rows:
                 ET.SubElement(suite, "testcase", classname=classname, name=name)
@@ -75,4 +75,4 @@ def test_count(tmp_path, last_part, expected):
     assert result.returncode == expected, result.stdout + result.stderr
     if expected:
         assert "::error::Python 3.11 NOT COMPARED:" in result.stdout
-        assert f"before=10, parts={9 + len(last_part)}" in result.stdout
+        assert f"before=15, parts={14 + len(last_part)}" in result.stdout
