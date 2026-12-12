@@ -13,7 +13,7 @@ from tests._checked_ta_cpp import (
     without_ordered_na_predicate,
 )
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import without_loop_watchdog
+from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests.test_e2e_series_var_init import _SHAPES as _SERIES_INITIALIZERS
 from tests.test_runtime_var_initialization import _RUNTIME_PINE, _compile_and_run
 from tests.test_timestamp_zone_switch import OLD_BRANCH_HEADER, STOP_BRANCH_HEADER
@@ -422,6 +422,7 @@ def test_unaffected_scripts_keep_complete_cpp(source, reference, tmp_path, reque
     # built from the checked fixed-length type today; a reference without
     # such a call is returned as it is.
     expected = with_pine_source_ta(expected)
+    actual = legacy_tickerid_cpp(actual)
     assert without_nonfinite_float_forms(without_ordered_na_predicate(actual)) == expected
 
 
@@ -453,7 +454,7 @@ def test_timestamp_scripts_keep_compatible_cpp(source, reference, tmp_path):
     assert TIMEZONE_STOP_SHIM_CPP not in before["cpp"]
     assert STOP_BRANCH_HEADER not in before["cpp"]
     cpp = transpile(source)
-    assert without_nonfinite_float_forms(_undo_timestamp_stop(cpp)) == before["cpp"]
+    assert legacy_tickerid_cpp(without_nonfinite_float_forms(_undo_timestamp_stop(cpp))) == before["cpp"]
 
     # Exercise both missing-input refusals on the real complete output.
     # The successful inverse above establishes each replacement's count.
@@ -473,7 +474,7 @@ def test_direct_declarations_keep_reference_outcome(source, reference, tmp_path)
     actual = transpile_json(pine)
     assert actual["ok"] == before["ok"], (actual, before)
     if before["ok"]:
-        assert actual["cpp"] == before["cpp"]
+        assert legacy_tickerid_cpp(actual["cpp"]) == before["cpp"]
     else:
         assert actual["error"] == before["error"]
         assert actual["diagnostics"] == before["diagnostics"]

@@ -9,6 +9,7 @@ from tests._compile import (
     run_emitted_tu,
 )
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import legacy_tickerid_cpp
 
 
 _BASE = "9b17c40e074a1bcab7ec581b5e71f13b171deb42"
@@ -208,4 +209,5 @@ plot(request.security(syminfo.tickerid, "15", sample()))
     path.write_text(source, encoding="utf-8")
     before = transpile_json(path, root=reference)
     assert before["ok"] and before["cpp"], f"NOT COMPARED: base produced no C++: {before}"
-    assert without_ordered_na_predicate(transpile(source)).encode() == before["cpp"].encode()
+    cpp = legacy_tickerid_cpp(transpile(source))
+    assert without_ordered_na_predicate(cpp).encode() == before["cpp"].encode()

@@ -20,6 +20,7 @@ from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import KEYWORDS
 from pineforge_codegen.signatures import BUILTIN_VARIABLES
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import legacy_tickerid_cpp
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
 from tests.test_helper_series_words import _REFERENCE
 
@@ -330,7 +331,7 @@ def _reference_cpp(source, reference, tmp_path):
 def test_outer_bindings_and_builtin_reads_keep_complete_cpp(source, reference, tmp_path):
     before = _reference_cpp(source, reference, tmp_path)
     cpp = transpile(source)
-    assert cpp == before
+    assert legacy_tickerid_cpp(cpp) == before
     expected_reads = _HISTORY_READ.findall(before)
     assert cpp.strip() and expected_reads and _HISTORY_READ.findall(cpp) == expected_reads
 
@@ -753,7 +754,7 @@ def _additional_callable_local_source(name, shape):
 def test_builtin_derived_price_history_keeps_complete_cpp(source, reference, tmp_path):
     before = _reference_cpp(source, reference, tmp_path)
     cpp = transpile(source)
-    assert cpp == before
+    assert legacy_tickerid_cpp(cpp) == before
     expected_reads = _HISTORY_READ.findall(before)
     assert cpp.strip() and expected_reads and _HISTORY_READ.findall(cpp) == expected_reads
 

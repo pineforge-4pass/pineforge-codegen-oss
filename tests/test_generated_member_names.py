@@ -18,6 +18,7 @@ from pineforge_codegen.lexer import KEYWORDS, Lexer
 from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import with_checked_ta
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._number_format_cpp import with_number_formatter
 from tests._older_codegen import with_utf16_units
 from tests.test_helper_series_words import helper_source
@@ -316,4 +317,4 @@ def test_ordinary_names_keep_reference_cpp(position, string, reference, tmp_path
         # It also counted str.length in bytes, through no unit helper.
         expected = with_utf16_units(expected)
     expected = with_checked_ta(expected, precalc=True)
-    assert transpile(source) == expected
+    assert legacy_tickerid_cpp(transpile(source)) == expected

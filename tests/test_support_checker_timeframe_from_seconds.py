@@ -171,6 +171,7 @@ def test_invalid_seconds_call_names_the_signature_problem(arguments, message):
 def test_script_without_from_seconds_keeps_base_cpp_bytes(tmp_path):
     from tests._checked_ta_cpp import without_ordered_na_predicate
     from tests._e2e import reference_codegen, transpile_json
+    from tests._legacy_cpp import legacy_tickerid_cpp
 
     pine = tmp_path / "strategy.pine"
     pine.write_text(
@@ -189,4 +190,5 @@ def test_script_without_from_seconds_keeps_base_cpp_bytes(tmp_path):
     assert before.get("ok") and after.get("ok") and before.get("cpp") and after.get("cpp"), (
         f"NOT COMPARED: missing successful C++ output; base={before!r}; candidate={after!r}"
     )
-    assert without_ordered_na_predicate(after["cpp"]).encode("utf-8") == before["cpp"].encode("utf-8")
+    cpp = legacy_tickerid_cpp(after["cpp"])
+    assert without_ordered_na_predicate(cpp).encode("utf-8") == before["cpp"].encode("utf-8")

@@ -7,7 +7,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import without_udt_namespace
+from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
 from tests._pine_libraries import Layout
 from tests.test_field_default_refusal import CPP_REFERENCE, _CASES
 
@@ -80,7 +80,7 @@ def _assert_unchanged(source, reference, tmp_path, *, libraries=None):
     before = transpile_json(pine, root=reference, extra_env=extra_env)
     if before["ok"]:
         cpp = transpile(source, libraries=libraries)
-        assert without_udt_namespace(cpp) == before["cpp"]
+        assert without_udt_namespace(legacy_tickerid_cpp(cpp)) == before["cpp"]
     else:
         with pytest.raises(CompileError) as caught:
             transpile(source, libraries=libraries)

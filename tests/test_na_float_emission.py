@@ -7,7 +7,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests._checked_ta_cpp import with_pine_source_ta
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import without_loop_watchdog
+from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests._numeric_expected import (
     integer_arithmetic, integer_store, integer_to_double, require_numeric_hunk,
 )
@@ -30,7 +30,7 @@ def test_proven_non_na_emission_unchanged(tmp_path):
     assert old.get("ok"), old
     assert current.get("ok"), current
     # The fixture's ta.sma is built from the checked fixed-length type today.
-    assert current["cpp"] == with_pine_source_ta(old["cpp"])
+    assert legacy_tickerid_cpp(current["cpp"]) == with_pine_source_ta(old["cpp"])
     pine = tmp_path / "finite.pine"
     pine.write_text(
         '//@version=6\nstrategy("Finite numeric writes")\n'
@@ -41,7 +41,7 @@ def test_proven_non_na_emission_unchanged(tmp_path):
     current = transpile_json(pine)
     assert old.get("ok"), old
     assert current.get("ok"), current
-    assert current["cpp"] == old["cpp"]
+    assert legacy_tickerid_cpp(current["cpp"]) == old["cpp"]
 
 
 @pytest.mark.parametrize("body", [
@@ -87,7 +87,7 @@ def test_integer_source_controls_keep_their_existing_emission(tmp_path, body):
         )
     elif "for step = 0 to 1" in body:
         cpp = without_loop_watchdog(cpp)
-    assert cpp == previous["cpp"]
+    assert legacy_tickerid_cpp(cpp) == previous["cpp"]
 
 
 @pytest.mark.parametrize("tail", ["", "observed := 0.375\n"])
@@ -147,7 +147,7 @@ def test_declared_float_preserves_storage_after_an_integer_function_result(tmp_p
         cpp, "observed = choose();",
         f"observed = {integer_to_double('choose()')};",
     )
-    assert cpp == previous["cpp"]
+    assert legacy_tickerid_cpp(cpp) == previous["cpp"]
 
 
 @pytest.mark.parametrize("payload,element_type,value", [

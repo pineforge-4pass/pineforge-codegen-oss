@@ -38,6 +38,7 @@ from pineforge_codegen.errors import CompileError, Level
 from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._compile import compile_cpp
 from tests._e2e import chart_feed_head, reference_codegen, skip_unless_e2e_env, transpile_json
+from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._requests import FACTS, build, hourly, run, same, write_root
 
 
@@ -180,7 +181,8 @@ def test_omitted_currency_keeps_base_key_descriptor_and_cpp(tmp_path):
         {"kind": "literal", "value": "SYNTH:OTHER"}, {"kind": "chart"},
     )
     assert json.dumps(result["requests"]) == json.dumps(base["requests"])
-    assert without_ordered_na_predicate(result["cpp"]).encode("utf-8") == base["cpp"].encode("utf-8")
+    cpp = legacy_tickerid_cpp(result["cpp"])
+    assert without_ordered_na_predicate(cpp).encode("utf-8") == base["cpp"].encode("utf-8")
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError,

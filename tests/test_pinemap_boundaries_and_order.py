@@ -229,7 +229,7 @@ observed = combine(left, right)
     value = integer_store(integer_arithmetic(integer_arithmetic("a", "*", "10"), "+", "b"))
     cpp = require_numeric_hunk(cpp, "return ((a * 10) + b);", f"return {value};")
     assert sha256(legacy_cpp(cpp).encode()).hexdigest() == (
-        "3c67b8679b04e6b38515841884119fb50fe21569aa080d964b225d047dfd7987"
+        "0c5d5f28a5a1d21ae295c3141f1b7edb396c6ef3111dcbd14b1852857a3de5b1"
     )
 
 

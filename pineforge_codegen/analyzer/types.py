@@ -341,14 +341,14 @@ class TypeHelper:
                 spec = TypeSpec.primitive("color")
             if spec is None:
                 return None
-            if (not nullable and spec.kind not in {"map", "matrix"}
+            # Arrays and matrices carry their element type through the same
+            # exact join. A mismatched arm still fails unification below.
+            if (not nullable and spec.element is None and spec.kind != "map"
                     and spec != TypeSpec.primitive("string")
                     and not is_builtin_enum(spec)
                     and not isinstance(
                         self._current_top_level_stmt, (FuncDef, MethodDef),
                     )):
-                # Callable value inference must not promote unresolved script
-                # selections into collection-history bindings.
                 return None
             result = (
                 spec

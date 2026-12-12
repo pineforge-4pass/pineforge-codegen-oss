@@ -287,6 +287,21 @@ def test_lone_surrogate_in_a_string_literal_is_a_located_compile_error(
     assert diagnostic.location.end_col == end_col
 
 
+@pytest.mark.parametrize("literal, width", [
+    ('"""first\n\ud800"""', 3),
+    ("'first\n \ud800'", 1),
+])
+def test_invalid_unicode_across_lines_marks_the_opening_delimiter(literal, width):
+    prefix = "message = "
+    with pytest.raises(CompileError) as error:
+        transpile(HEADER + prefix + literal + "\n", filename="wrapped.pine")
+
+    [diagnostic] = error.value.diagnostics
+    assert diagnostic.code == "PF-E0046"
+    start = len(prefix) + 1
+    assert diagnostic.location == SourceLocation("wrapped.pine", 3, start, start + width)
+
+
 @pytest.mark.parametrize("text,spelling,expected_bytes,array_size", STRINGS)
 def test_unicode_literal_compiler_decodes_the_authored_bytes(
         text, spelling, expected_bytes, array_size):

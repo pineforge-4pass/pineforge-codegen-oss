@@ -10,6 +10,7 @@ from pineforge_codegen import transpile, transpile_full, transpile_with_request_
 from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu, skip_if_no_engine_lib
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import legacy_tickerid_cpp
 
 
 BASE = "9b17c40e074a1bcab7ec581b5e71f13b171deb42"
@@ -98,8 +99,8 @@ def test_no_loop_cpp_is_byte_identical_to_base(tmp_path):
     # Even a timer-looking *authored* identifier must retain its spelling.
     source = HEADER + "_pf_loop_watchdog_0 = close\nplot(_pf_loop_watchdog_0)\n"
     before = _base_cpp(source, tmp_path).encode()
-    assert transpile(source).encode() == before
-    assert transpile(source, loop_timeout_ms=5).encode() == before
+    assert legacy_tickerid_cpp(transpile(source)).encode() == before
+    assert legacy_tickerid_cpp(transpile(source, loop_timeout_ms=5)).encode() == before
 
 
 def test_requested_helper_loop_has_a_watchdog_in_its_evaluator():

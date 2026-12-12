@@ -35,6 +35,16 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Alternate symbol warnings now name the call that made the request,
   including `request.security_lower_tf`
   ([#646](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/646)).
+- `syminfo.main_tickerid` preserves digits outside a numbered `!` suffix.
+  Array selections keep their type through history reads, and `str.match`
+  counts UTF-16 units even with more than 128 distinct non-ASCII units.
+  Invalid Unicode in a string spanning lines highlights its opening
+  delimiter. Trace pragmas bind stateful `ta.*` calls and their arguments.
+  `request.security` follows scalar copy dependencies through declarations
+  missing from the expression map
+  ([#393](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/393),
+  [#435](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/435),
+  [#492](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/492)).
 - Array functions and methods honor named arguments, including the bias
   for variance, standard deviation and covariance, the rank for min and
   max, and the separator for join

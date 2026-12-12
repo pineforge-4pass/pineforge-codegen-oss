@@ -15,6 +15,7 @@ from pineforge_codegen.limits import iter_ast_nodes
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.support_checker import SupportChecker
 from tests._e2e import reference_codegen, skip_unless_e2e_env, transpile_json
+from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._requests import build, hourly, run, write_root
 
 
@@ -236,4 +237,4 @@ def test_chart_keeps_its_diagnostics_and_generated_code(symbol, tmp_path):
         "        if (security_lower_tf_sub_bar_index(0) == 0) _req_sec_lower_tf_0.clear();\n"
         "        _req_sec_lower_tf_0.push_back(bar.close);\n"
     ) in cpp
-    assert cpp.encode("utf-8") == base["cpp"].encode("utf-8")
+    assert legacy_tickerid_cpp(cpp).encode("utf-8") == base["cpp"].encode("utf-8")

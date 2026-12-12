@@ -729,14 +729,24 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         )
         self._check_direct_terminal_array_element_callee_shadows()
         self._visit(self._ast)
-        # Trace expressions run after the script body, at global scope. Bind
-        # indexed builtins just like body reads, without visiting unrelated
-        # trace calls (which would register executable TA/UDF call sites). A
-        # script variable named like a builtin is bound the same way under
-        # its private spelling.
+        # Bind the outer calls in trace order. The ordinary visitor owns
+        # their whole argument subtrees, including nested calls and history.
+        trace_calls: list[ExprStmt] = []
+        self._trace_statements: list[ExprStmt] = []
         script_names = (self._ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES, {})
         for pragma in trace_pragmas or ():
-            for node, _ in iter_ast_nodes(pragma.expr_node):
+            start = len(trace_calls)
+            pending = [pragma.expr_node]
+            while pending:
+                node = pending.pop()
+                if isinstance(node, FuncCall):
+                    callee = node.callee
+                    if ((isinstance(callee, Identifier) and callee.name in self._func_defs)
+                            or (isinstance(callee, MemberAccess)
+                                and ValueBindings.namespace_name(callee.object) == "ta"
+                                and callee.member in TA_CLASS_MAP)):
+                        trace_calls.append(ExprStmt(expr=node, loc=node.loc))
+                        continue
                 if (isinstance(node, Subscript) and isinstance(node.object, Identifier)
                         and (node.object.name in BUILTIN_VARS
                              or node.object.name in script_names)):
@@ -744,6 +754,19 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     self._register_history_receiver(
                         node, self._history_receiver_type_spec(node.object),
                     )
+                pending.extend(syntax_children(node))
+            if len(trace_calls) > start:
+                self._trace_statements.append(ExprStmt(
+                    expr=pragma.expr_node, loc=pragma.expr_node.loc,
+                ))
+        if trace_calls:
+            traces = replace(self._ast, body=trace_calls)
+            bind_builtin_keywords(traces, filename=self._filename)
+            first_site = len(self._ta_call_sites)
+            self._visit(traces)
+            # A guarded call cannot be evaluated by batch precalculation.
+            for site in self._ta_call_sites[first_site:]:
+                site.is_static = False
         if self._operator_condition_errors:
             condition_type, location = self._operator_condition_errors[0]
             self._error(
@@ -838,8 +861,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     self._global_binding_infos[name], is_series=True, source_stmts=[decl]
                 )
 
+        # The generator also walks the program to find live helper variants
+        # and allocate history. Include the bound traces in that walk without
+        # changing the caller's tree or emitting them as ordinary statements.
+        program = self._ast
+        if self._trace_statements:
+            program = replace(program, body=[*program.body, *self._trace_statements])
         return AnalyzerContext(
-            ast=self._ast,
+            ast=program,
             pf_trace_pragmas=trace_pragmas or [],
             symbols=self._symbols,
             ta_call_sites=self._ta_call_sites,
@@ -2601,6 +2630,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 return info.decl_node
         return None
 
+    def _security_global_initializer(self, name: str) -> ASTNode | None:
+        """A same-named local history can keep a global out of the expression
+        map. Its declaration still records the initializer for replay."""
+        value = self._global_expr_map.get(name)
+        if value is None:
+            info = self._global_binding_infos.get(name)
+            if info is not None and isinstance(info.decl_node, VarDecl):
+                return info.decl_node.value
+        return value
+
     def _collect_security_mutable_globals(
         self,
         node: ASTNode | None,
@@ -2659,12 +2698,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     out |= self._collect_security_mutable_globals(stmt, resolving)
                 resolving.remove(name)
                 return out
-            value = self._global_expr_map.get(name)
-            if value is None and info is not None and isinstance(info.decl_node, VarDecl):
-                # The legacy series-name set can omit this global from the
-                # expression map after a helper parameter reads its history.
-                # Its declaration still records the call-time dependency.
-                value = info.decl_node.value
+            value = self._security_global_initializer(name)
             if value is not None and name not in resolving:
                 resolving.add(name)
                 out |= self._collect_security_mutable_globals(value, resolving)
@@ -3818,8 +3852,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     if name in aliases or name in mutable_infos:
                         names.add(name)
                         pending.extend(self._global_binding_infos[name].source_stmts)
-                    elif name in self._global_expr_map:
-                        pending.append(self._global_expr_map[name])
+                    elif (value := self._security_global_initializer(name)) is not None:
+                        pending.append(value)
                 if isinstance(node, FuncCall):
                     if self._is_input_func_call(node):
                         # Cosmetic input arguments are not data dependencies.
@@ -4005,11 +4039,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                             if isinstance(decl, VarDecl) and decl.value is not None:
                                 pending.append(decl.value)
                     elif name not in visited_globals and name not in mutable_infos:
-                        value = self._global_expr_map.get(name)
-                        if value is None:
-                            ginfo = self._global_binding_infos.get(name)
-                            if ginfo is not None and isinstance(ginfo.decl_node, VarDecl):
-                                value = ginfo.decl_node.value
+                        value = self._security_global_initializer(name)
                         if value is not None:
                             visited_globals.add(name)
                             pending.append(value)
@@ -4347,7 +4377,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         # Preserve source order across definitions and top-level statements.
         # Method bodies use their ``Type.method`` owner so ``self.sibling()``
         # resolves without relying on a now-exited symbol-table scope.
-        for stmt in self._ast.body:
+        # Trace calls participate in the same per-argument family inference.
+        for stmt in (*self._ast.body, *self._trace_statements):
             if isinstance(stmt, FuncDef):
                 owner = stmt.name
             elif isinstance(stmt, MethodDef):

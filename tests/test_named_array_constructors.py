@@ -10,6 +10,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
+from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._slice_identity import assert_slice_cpp
 
@@ -478,6 +479,7 @@ def _assert_matches_reference(body, previous, current):
         assert_slice_cpp(previous["cpp"], current["cpp"], book=False)
         assert current == dict(previous, cpp=current["cpp"])
         return
+    current = dict(current, cpp=legacy_tickerid_cpp(current["cpp"]))
     if body != _CONVERSION_BODY:
         assert current == previous
         return

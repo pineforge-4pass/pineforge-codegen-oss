@@ -24,7 +24,7 @@ same C++ on both builds.
 from __future__ import annotations
 
 from tests._checked_ta_cpp import with_pine_source_ta
-from tests._legacy_cpp import legacy_cpp
+from tests._legacy_cpp import legacy_cpp, legacy_tickerid_cpp
 import concurrent.futures
 import csv
 import datetime as dt
@@ -217,7 +217,7 @@ def test_a_script_that_declares_every_default_is_unchanged(outcomes, case):
     legacy = _outcome(outcomes, case.tape, "legacy")
     # The probes' two ta.sma calls are built from the checked fixed-length
     # type today; every other byte is the legacy build's.
-    assert legacy_cpp(lane.cpp) == legacy_cpp(with_pine_source_ta(legacy.cpp))
+    assert legacy_cpp(legacy_tickerid_cpp(lane.cpp)) == legacy_cpp(with_pine_source_ta(legacy.cpp))
     assert lane.engine == legacy.engine == _tape(case)
 
 
@@ -235,7 +235,8 @@ def test_a_script_that_declares_every_default_transpiles_to_the_legacy_cpp(case)
     assert legacy.get("ok"), json.dumps(legacy.get("diagnostics"), indent=1)
     # The probes' two ta.sma calls are built from the checked fixed-length
     # type today; every other byte is the legacy build's.
-    assert legacy_cpp(lane["cpp"]) == legacy_cpp(with_pine_source_ta(legacy["cpp"]))
+    actual = legacy_tickerid_cpp(lane["cpp"])
+    assert legacy_cpp(actual) == legacy_cpp(with_pine_source_ta(legacy["cpp"]))
 
 
 def test_the_tapes_are_the_recorded_exports():
