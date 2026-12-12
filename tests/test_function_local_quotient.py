@@ -6,7 +6,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import without_loop_watchdog
+from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests._numeric_expected import (
     int64_store, integer_arithmetic, integer_store, require_numeric_hunk,
 )
@@ -165,4 +165,4 @@ def test_integer_callable_controls_keep_complete_reference_cpp(tmp_path, body):
             cpp, "observed += measure(counter);",
             f"observed = {integer_arithmetic('observed', '+', argument)};",
         )
-    assert cpp == before["cpp"]
+    assert legacy_tickerid_cpp(cpp) == before["cpp"]

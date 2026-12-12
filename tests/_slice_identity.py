@@ -2,6 +2,8 @@
 
 import re
 
+from tests._legacy_cpp import legacy_tickerid_cpp
+
 
 def assert_slice_cpp(previous: str, current: str, *, book: bool) -> None:
     storage_start = "// --- end syminfo derivation helpers ---"
@@ -41,7 +43,7 @@ def assert_slice_cpp(previous: str, current: str, *, book: bool) -> None:
         return cpp[:a], cpp[a:b], cpp[b:c], cpp[c:d], cpp[d:]
 
     old = parts(previous, "reference")
-    new = parts(current, "current")
+    new = parts(legacy_tickerid_cpp(current), "current")
     for label, pieces in (("reference", old), ("current", new)):
         for name, block in zip(("storage", "checkpoint"), pieces[1::2]):
             assert block.strip(), f"NOT COMPARED: {label} {name} is {block!r}, expected C++"

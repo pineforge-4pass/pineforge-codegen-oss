@@ -18,7 +18,7 @@ from tests._checked_ta_cpp import (
     without_ordered_na_predicate,
 )
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import without_udt_namespace
+from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
 from tests.test_runtime_var_initialization import _compile_and_run
 
 
@@ -1030,7 +1030,7 @@ def _assert_reference_cpp(source, reference, tmp_path, *, checked=None):
     # cases). Every other byte stays the reference's.
     expected = with_pine_source_ta(expected)
     projected = without_udt_namespace(without_ordered_na_predicate(after["cpp"]), source)
-    assert without_nonfinite_float_forms(projected) == expected
+    assert legacy_tickerid_cpp(without_nonfinite_float_forms(projected)) == expected
 
 
 @pytest.mark.parametrize("source", _IDENTITY_CASES)

@@ -15,6 +15,7 @@ from tests._checked_ta_cpp import (
 )
 from tests._compile import compile_cpp
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import legacy_tickerid_cpp
 
 
 _VAR_CLONE = """//@version=6
@@ -639,4 +640,5 @@ def test_noncolliding_controls_keep_complete_reference_cpp(
     if original in ("acc_cs1", "f_cs1"):
         expected = with_checked_ta(expected, precalc=False)
     actual = transpile(source, check_support=True, libraries={})
+    actual = legacy_tickerid_cpp(actual)
     assert without_nonfinite_float_forms(without_ordered_na_predicate(actual)) == expected

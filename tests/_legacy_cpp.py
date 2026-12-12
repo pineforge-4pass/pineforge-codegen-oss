@@ -1,10 +1,29 @@
 """Compare frozen lowering bytes without additive settings/capabilities/stop ABIs."""
+import json
 import re
+from pathlib import Path
 
+from pineforge_codegen.codegen.helpers_syminfo import _MAIN_TICKERID_CPP
 from pineforge_codegen.codegen.run_stops import (
     RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP,
 )
+from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
 from tests._cpp_tokens import code_only, regions
+
+
+# Literal from a89a1fd2:pineforge_codegen/codegen/helpers_syminfo.py, preserved in the wire fixture.
+_WIRE_FIXTURE = Path(__file__).parent / "fixtures/diagnostic_notes/product.before.json"
+_FROZEN_CPP = json.loads(json.loads(_WIRE_FIXTURE.read_text())["wire"]["chart_ema"])["cpp"]
+_TICKERID_START = _FROZEN_CPP.index("static inline std::string _pf_derive_main_tickerid(")
+_OLD_TICKERID = _FROZEN_CPP[_TICKERID_START:_FROZEN_CPP.index("\n}", _TICKERID_START) + 2]
+_CURRENT_TICKERID = _MAIN_TICKERID_CPP.split("\n\n", 1)[1]
+_UNITS_START = "\n".join(TV_STRING_UNITS_CPP.splitlines()[:2])
+
+
+def legacy_tickerid_cpp(cpp: str) -> str:
+    """Restore just the ticker helper and the include before the string units."""
+    cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKERID, cpp, flags=re.M)
+    return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 
 
 def without_udt_namespace(cpp: str, source: str | None = None) -> str:

@@ -19,7 +19,7 @@ from pineforge_codegen.symbols import PineType, TypeSpec
 from tests import _compile as compile_env
 from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import without_loop_watchdog
+from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests._number_format_cpp import with_number_formatter
 from tests._for_counter_header_cases import INT_START_SOURCES
 from tests._for_float_step import (
@@ -125,7 +125,7 @@ def test_source_inventory_and_unchanged_cpp(name, uses_number_formatter, main_cp
         assert old_digest == baseline["cpp_sha256"], (
             f"NOT COMPARED: {name} C++ at {revision}: {old_digest}, fixture: {baseline['cpp_sha256']}"
         )
-        assert cpp == with_number_formatter(old, reference)
+        assert legacy_tickerid_cpp(cpp) == with_number_formatter(old, reference)
         return
     digest = hashlib.sha256(cpp.encode("utf-8")).hexdigest()
     if name in FLOAT_COUNTER_SOURCES:
