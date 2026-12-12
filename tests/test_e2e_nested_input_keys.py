@@ -34,6 +34,7 @@ from tests._e2e import (
     Build, Outcome, derive_chart_feed, digest, execute_all, ok,
     reference_codegen, skip_unless_e2e_env, summary,
 )
+from tests._legacy_cpp import legacy_tickerid_cpp
 
 
 # The sizing is declared so that the comparison with the PRE_C5 build below is
@@ -219,8 +220,8 @@ def test_inputs_sharing_a_key_are_flagged(case_name: str, outcomes) -> None:
     a, b = subject.trades["default"], pre_c5.trades["default"]
     assert digest(a) == digest(b), (
         f"[{case_name}] trades {summary(a)} vs the pre-C5 build's {summary(b)}")
-    same_cpp = subject.transpiled["cpp"] == pre_c5.transpiled["cpp"]
+    same_cpp = legacy_tickerid_cpp(subject.transpiled["cpp"]) == pre_c5.transpiled["cpp"]
     print(f"E2E nested-key {case_name}: warned at "
           f"{', '.join(f'{w[0]}:{w[1]}' for w in warnings)} "
           f"(keys {[k for k, _ in case.keys]!r}), trades == pre-C5 ({PRE_C5[:7]}) build  "
-          f"{summary(a)}  C++ identical to pre-C5: {same_cpp}")
+          f"{summary(a)}  C++ identical to pre-C5 after ticker mapping: {same_cpp}")

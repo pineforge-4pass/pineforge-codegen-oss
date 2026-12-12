@@ -474,7 +474,7 @@ def test_direct_declarations_keep_reference_outcome(source, reference, tmp_path)
     actual = transpile_json(pine)
     assert actual["ok"] == before["ok"], (actual, before)
     if before["ok"]:
-        assert actual["cpp"] == before["cpp"]
+        assert legacy_tickerid_cpp(actual["cpp"]) == before["cpp"]
     else:
         assert actual["error"] == before["error"]
         assert actual["diagnostics"] == before["diagnostics"]

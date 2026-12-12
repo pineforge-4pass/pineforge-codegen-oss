@@ -24,7 +24,7 @@ transpiles to the same C++ on both builds.
 from __future__ import annotations
 
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
-from tests._legacy_cpp import legacy_cpp
+from tests._legacy_cpp import legacy_cpp, legacy_tickerid_cpp
 from tests._numeric_expected import (
     integer_arithmetic, integer_to_double, require_numeric_hunk,
 )
@@ -185,7 +185,7 @@ def test_the_pre_lane_build_read_the_charts_history(outcomes, tape):
 
 @pytest.mark.needs_reference_engine
 def test_chart_builtins_keep_the_pre_lane_lowering(outcomes):
-    current = legacy_cpp(_outcome(outcomes, BUILTINS, BUILDS[0]).cpp)
+    current = legacy_cpp(legacy_tickerid_cpp(_outcome(outcomes, BUILTINS, BUILDS[0]).cpp))
     previous = legacy_cpp(_outcome(outcomes, BUILTINS, "legacy").cpp)
     # The calendar wrapper returns its integer timestamp into a double. Its
     # parameters are nullable integers, so require that one complete adapter.
