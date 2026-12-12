@@ -42,22 +42,71 @@ def parts(version):
                   "pytest-results.xml")
 
 
+def _inventory(ids):
+    seen = set()
+    repeated = set()
+    total = 0
+    for key in ids:
+        total += 1
+        if key in seen:
+            repeated.add(key)
+        seen.add(key)
+    return total, seen, repeated
+
+
+def junit_id(case, collected):
+    # Pytest joins the module path and any class scopes with dots in JUnit. Take the split
+    # whose node id the collection holds. The collection is the tested head's own; the
+    # checkout may be main (pull_request_target), which lacks the head's new test modules.
+    fields = case.attrib["classname"].split(".")
+    name = case.attrib["name"]
+    for end in range(2, len(fields) + 1):
+        key = "::".join((Path(*fields[:end]).with_suffix(".py").as_posix(), *fields[end:], name))
+        if key in collected:
+            return key
+    return "::".join((case.attrib["classname"], name))
+
+
 def count():
     failed = False
     for version in VERSIONS:
         before = after = "unavailable"
         problems = []
+        collected = None
         try:
             baseline, = inputs([f"pytest-{version}-collection"], "collected.txt")
-            before = int(baseline.read_text(encoding="ascii"))
+            with baseline.open(encoding="utf-8") as source:
+                lines = [line.removesuffix("\n") for line in source]
+            if len(lines) == 1 and lines[0].isdecimal():
+                # A bare count, as the collection writer records it before the id list.
+                before = int(lines[0])
+            else:
+                before, collected, collection_repeats = _inventory(lines)
         except (OSError, ValueError, KeyError) as error:
             problems.append(str(error))
         try:
-            after = sum(int(row.attrib["tests"]) for path in parts(version) for row in suites(path))
+            cases = [case for path in parts(version) for row in suites(path)
+                     for case in row.findall("testcase")]
+            after = len(cases)
+            if collected is not None:
+                _, reported, part_repeats = _inventory(junit_id(case, collected) for case in cases)
         except (OSError, ValueError, KeyError, ET.ParseError) as error:
             problems.append(str(error))
-        if not problems and (before <= 0 or before != after):
+        if not problems and collected is None and (before <= 0 or before != after):
             problems.append("collection and part totals differ or are empty")
+        if not problems and collected is not None:
+            missing = collected - reported
+            extra = reported - collected
+            repeated = collection_repeats | part_repeats
+            if not collected:
+                problems.append("empty collection")
+            if not collected or missing or extra or repeated:
+                problems.extend((
+                    f"missing={len(missing)} {sorted(missing)[:5]}",
+                    f"extra={len(extra)} {sorted(extra)[:5]}",
+                    f"repeated={len(repeated)} {sorted(repeated)[:5]} "
+                    f"(in collection={len(collection_repeats)}, in parts={len(part_repeats)})",
+                ))
         if problems:
             print(f"::error::Python {version} NOT COMPARED: {'; '.join(problems)}; "
                   f"before={before}, parts={after}")
