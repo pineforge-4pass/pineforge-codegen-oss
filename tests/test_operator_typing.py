@@ -99,15 +99,10 @@ def test_accepted_operator_tape_compiles(row):
     # These are existing acceptance pins: the applicable overload preserves
     # the emitter's numeric wrappers, strings, handles and selected IDs.
     cpp = transpile(row["source"])
-    compile_cpp(cpp, label=row["probe"])
-
-
-@pytest.mark.parametrize("row", EMITTABLE, ids=lambda row: row["probe"])
-def test_accepted_operators_emit_values_without_placeholders(row):
     # ExprVisitor's fallbacks spell missing expressions as these comments.
-    cpp = transpile(row["source"])
     assert "/* unknown */" not in cpp
     assert "/* null */" not in cpp
+    compile_cpp(cpp, label=row["probe"])
 
 
 @pytest.mark.parametrize(

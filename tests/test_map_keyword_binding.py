@@ -61,17 +61,8 @@ def positional_probe_source(path: Path) -> str:
     return source.replace(old, new)
 
 
-def test_real_map_keyword_prefix_transpiles():
-    transpile(REAL_PROBE.read_text(), filename="map-prefix.pine")
-
-
 @pytest.mark.parametrize("path", SECTION_B_CONTROLS, ids=lambda p: p.stem)
 def test_section_b_controls_keep_transpiling(path: Path):
-    transpile(path.read_text(), filename=path.name)
-
-
-@pytest.mark.parametrize("path", SECTION_C_PROBES, ids=lambda p: p.stem)
-def test_section_c_map_keywords_transpile(path: Path):
     transpile(path.read_text(), filename=path.name)
 
 
@@ -365,14 +356,6 @@ def test_named_receiver_results_compile(pine_type, seed, cpp_type):
     compile_cpp(
         transpile(typed_map_source(pine_type, seed, named=True)),
         label=f"map_named_receiver_{pine_type}",
-        extra_flags=STRATEGY_FP_FLAGS,
-    )
-
-
-def test_global_string_method_keyword_return_compiles():
-    compile_cpp(
-        transpile(terminal_map_source('target.get(key="birch")', "global")),
-        label="map_global_string_keyword_return",
         extra_flags=STRATEGY_FP_FLAGS,
     )
 

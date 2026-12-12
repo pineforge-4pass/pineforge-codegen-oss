@@ -781,13 +781,10 @@ if bar_index % 20 == 15
 
 
 @pytest.mark.parametrize("source", _ACCEPTED)
-def test_wrapped_sources_translate(source: str) -> None:
-    assert transpile(source)
-
-
-@pytest.mark.parametrize("source", _ACCEPTED)
 def test_wrapped_sources_compile(source: str) -> None:
-    compile_cpp(transpile(source), label="continuation_indent")
+    cpp = transpile(source)
+    assert cpp
+    compile_cpp(cpp, label="continuation_indent")
 
 
 @pytest.mark.parametrize("source, position", _REFUSED)

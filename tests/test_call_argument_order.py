@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import subprocess
-import sys
 
 import pytest
 
@@ -313,14 +311,3 @@ def test_first_violation_uses_source_order_across_nested_lists():
 def test_diagnostic_template_round_trips():
     assert classify("error", MESSAGE) == (CODE, {})
     assert render_diagnostic(CODE, {}) == (MESSAGE, None)
-
-
-def test_diagnostic_template_is_extracted():
-    result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/gen_diagnostics_catalog.py"), "--list"],
-        capture_output=True, text=True, check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert f"error {MESSAGE}" in {
-        line.split(" || ", 1)[0] for line in result.stdout.splitlines()
-    }

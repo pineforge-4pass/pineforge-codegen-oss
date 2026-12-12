@@ -83,11 +83,6 @@ def _transpiled(name: str, value: str, shape: str) -> str:
 
 
 @pytest.mark.parametrize("name, value, shape", SCRIPTS)
-def test_requested_history_of_a_price_named_variable_is_not_refused(name, value, shape):
-    _transpiled(name, value, shape)
-
-
-@pytest.mark.parametrize("name, value, shape", SCRIPTS)
 def test_requested_history_of_a_price_named_variable_compiles(name, value, shape):
     compile_cpp(_transpiled(name, value, shape), label=f"requested-history-{name}-{shape}")
 
