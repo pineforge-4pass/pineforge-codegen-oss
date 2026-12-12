@@ -367,3 +367,50 @@ def test_policy_mutations_cannot_pass_the_refusal_control(tmp_path, mutation):
     else:
         with pytest.raises(AssertionError, match="expected CR304 refusal"):
             assert_refused(result)
+
+
+@pytest.mark.parametrize("entry", [
+    "pattern: a-*-b",
+    "pattern: pytest-3.12-shard-*-${{ github.run_attempt }}",
+    "pattern: native-build-*-${{ github.run_attempt }}",
+    "path: a-&-b",
+    "value: a- *x",
+    pytest.param(None, id="repository-download-patterns"),
+])
+def test_indicators_inside_plain_scalars_are_accepted(tmp_path, entry):
+    if entry is None:
+        entries = [
+            line.strip()
+            for path in (CI, CI.with_name("gke-pr.yml"))
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip().startswith("pattern: ") and "-*-" in line
+        ]
+        assert len(entries) == 5
+    else:
+        entries = [entry]
+    mint = mint_workflow("    environment: release\n")
+    files = {
+        f"literal-{index}.yml": mint + f"        with:\n          {value}\n"
+        for index, value in enumerate(entries)
+    }
+    assert_accepted(run_policy(tmp_path, files))
+
+
+@pytest.mark.parametrize("entry", [
+    "k: *x",
+    "k: &a v",
+    "<<: *x",
+    "k:\n            - - *x",
+    "k: [a, *x]",
+    "k:\n            - *x",
+])
+def test_node_references_are_refused_for_review(tmp_path, entry):
+    assert_refused(run_policy(tmp_path / "baseline", {"unsafe.yml": mint_workflow()}))
+    text = mint_workflow("    environment: release\n") + f"        with:\n          {entry}\n"
+    result = run_policy(tmp_path / "ambiguous", {"unsafe.yml": text})
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert re.search(
+        r"^unsafe\.yml:\d+: CR304: cannot resolve workflow metadata; human review required:",
+        result.stderr, re.M,
+    ), result.stderr
+    assert "Traceback" not in result.stderr, result.stderr
