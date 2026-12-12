@@ -152,19 +152,22 @@ def check_structure(text):
             continue
         scalar_indent = None
         content = uncomment(raw.lstrip(" "))
+        unquoted = re.sub(QUOTED, '""', content)
+        # A sequence dash needs separation on both sides. Check before
+        # skipping plain items so a nested sequence can still start an alias.
+        reference = re.search(
+            r"(?:^|:\s*|(?:^|[\s\[,{])-\s+|[\[,{]\s*)[&*][\w.-]+", unquoted,
+        )
         if content.startswith("- "):
             content = content[2:]
             # Plain block-sequence items (e.g. workflow_dispatch choices).
-            if ":" not in content and not content.startswith(("&", "*", "!")):
+            if not reference and ":" not in content and not content.startswith(("&", "*", "!")):
                 continue
         pair = PAIR.fullmatch(content)
         if pair is None:
             raise MetadataError(line, "unchecked YAML structure or scalar continuation")
         value = pair[2]
-        unquoted = re.sub(QUOTED, '""', content)
-        if pair[1] == "<<" or re.search(
-            r"(?:^|:\s*|-\s*|[\[,{]\s*)[&*][\w.-]+|:\s*![\w!]", unquoted,
-        ):
+        if pair[1] == "<<" or reference or re.search(r":\s*![\w!]", unquoted):
             raise MetadataError(line, "YAML anchors, aliases, merges and tags need review")
         # Reject unhandled escapes/continuations even in uses/with/steps keys.
         for quoted in re.finditer(QUOTED, content):
