@@ -19,7 +19,7 @@ POD_JOBS = {"workflow-lint", "package-files", "pytest", "differential"}
 TEST_POD_JOBS = {"workflow-lint", "package-files", "pytest"}
 POD_RUNNER = "ubuntu-24.04"
 PYTEST_SHARDS = 4
-WORKFLOW_SHARDS = 10  # The checked-in workflows stay at ten during adoption.
+WORKFLOW_SHARDS = 15  # The checked-in workflows run fifteen parts; ten stays admitted.
 BALANCED_SHARDS = {10, 15}
 ENGINE_BUILDS = {"build-engine-main": "engine", "build-reference-engine": "reference-engine"}
 MAIN_EVENT = ("github.ref == 'refs/heads/main' && "
@@ -1851,8 +1851,9 @@ def test_balanced_pytest_and_native_jobs_are_admitted():
     candidate = balanced_fixture()
     for name in ("gke-pr.yml", "test.yml"):
         bodies = jobs(candidate[".github/workflows/" + name])
-        assert mapping_at(bodies["pytest"], "matrix", 6)["shard"] == "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]"
-        assert mapping_at(bodies["pytest"], "env", 4)["PF_TEST_SHARD"] == '"${{ matrix.shard }}/10"'
+        assert mapping_at(bodies["pytest"], "matrix", 6)["shard"] == (
+            "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]")
+        assert mapping_at(bodies["pytest"], "env", 4)["PF_TEST_SHARD"] == '"${{ matrix.shard }}/15"'
         assert "pytest-collect" in bodies["test-check"]
     # Isolate the matrix refusal from the independent cache refusal below.
     old = legacy_fixture(candidate)
