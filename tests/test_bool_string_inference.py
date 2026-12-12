@@ -201,17 +201,12 @@ BOOL_SOURCE_EXCEPTIONS: dict[str, str] = {}
 @pytest.mark.parametrize("table_name", (
     "ARRAY_FUNCTIONS", "MATRIX_FUNCTIONS", "REQUEST_VALUE_FUNCTIONS",
 ))
-def test_value_registry_declares_collection_and_request_predicates(
-        tmp_path, native_env, table_name):
+def test_value_registry_declares_collection_and_request_predicates(table_name):
+    # A missing table would disappear from the generated native cases below.
     table = getattr(signatures, table_name, None)
     assert isinstance(table, dict) and table, f"missing predicate registry: {table_name}"
     assert any(signature.return_type == PineType.BOOL
                for function in table.values() for signature in function.signatures)
-    name = next(function.name for function in table.values()
-                if any(signature.return_type == PineType.BOOL
-                       for signature in function.signatures))
-    preamble, value = _builtin_source(name)
-    _assert_native_text(tmp_path, native_env, preamble, f"str.tostring({value})", value)
 
 
 def _builtin_source(name):

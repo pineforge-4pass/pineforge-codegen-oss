@@ -143,18 +143,8 @@ def _transpiled(shape_id: str, name: str) -> str:
 
 
 @pytest.mark.parametrize("shape_id, name", ROWS)
-def test_requested_history_shape_is_not_refused(shape_id, name):
-    _transpiled(shape_id, name)
-
-
-@pytest.mark.parametrize("shape_id, name", ROWS)
 def test_requested_history_shape_compiles(shape_id, name):
     compile_cpp(_transpiled(shape_id, name), label=f"issue-423-{shape_id}-{name}")
-
-
-@pytest.mark.parametrize("shape_id, name", EXTRA_ROWS)
-def test_extra_requested_history_shape_is_not_refused(shape_id, name):
-    _transpiled(shape_id, name)
 
 
 @pytest.mark.parametrize("shape_id, name", EXTRA_ROWS)

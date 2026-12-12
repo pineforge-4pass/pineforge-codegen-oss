@@ -325,7 +325,7 @@ def _reference_cpp(source, reference, tmp_path):
     ),
     # A numeric tuple element spelled like a built-in is not a preservation row:
     # on main its history is stored in the built-in's series type. It is pinned
-    # against the renamed control by test_requested_numeric_tuple_matches_renamed_control.
+    # against the renamed control by test_callable_local_diagnostics_match_renamed_control.
 ])
 def test_outer_bindings_and_builtin_reads_keep_complete_cpp(source, reference, tmp_path):
     before = _reference_cpp(source, reference, tmp_path)
@@ -333,17 +333,6 @@ def test_outer_bindings_and_builtin_reads_keep_complete_cpp(source, reference, t
     assert cpp == before
     expected_reads = _HISTORY_READ.findall(before)
     assert cpp.strip() and expected_reads and _HISTORY_READ.findall(cpp) == expected_reads
-
-
-@pytest.mark.parametrize("name,string", [
-    pytest.param("second", True, id="chart-string-second"),
-    pytest.param("high", False, id="chart-numeric-high"),
-])
-def test_chart_local_history_matches_renamed_control(name, string):
-    cpp = transpile(_chart_local_source(name, string=string))
-    control = transpile(_chart_local_source("aa", string=string))
-    assert _normalize_local(cpp, name, control) == control
-    assert control.strip() and _HISTORY_READ.findall(control)
 
 
 def test_sibling_declaration_preserves_builtin_reader(reference, tmp_path):
@@ -362,48 +351,6 @@ def test_sibling_declaration_preserves_builtin_reader(reference, tmp_path):
         expected = definition.findall(before)
         assert expected, before
         assert definition.findall(cpp) == expected
-
-
-_VARIANTS = [
-    pytest.param(variant, string, id=f"{variant}-{'string' if string else 'numeric'}")
-    for variant in ("history-free", "typed", "reassigned", "nested", "two-sites")
-    for string in (False, True)
-] + [
-    pytest.param("loop", False, id="loop-numeric"),
-    pytest.param("tuple", True, id="tuple-string"),
-]
-
-
-@pytest.mark.parametrize("name", _LOCAL_NAMES)
-@pytest.mark.parametrize("variant,string", _VARIANTS)
-def test_requested_local_variants_match_renamed_control(name, variant, string):
-    source = _variant_source(name, variant, string=string)
-    control_source = _variant_source("aa", variant, string=string)
-    # A string price-field local read with history keeps the base's refusal.
-    from tests.test_builtin_named_locals_price_refusal import (
-        PRICE_FIELD_NAMES, assert_price_refusal,
-    )
-    if string and variant in ("typed", "nested", "two-sites") and name in PRICE_FIELD_NAMES:
-        assert_price_refusal(source)
-        return
-    if variant == "tuple":
-        with pytest.raises(CompileError) as control:
-            transpile(control_source)
-        with pytest.raises(CompileError) as subject:
-            transpile(source)
-        assert str(subject.value) == str(control.value)
-    else:
-        control = transpile(control_source)
-        cpp = transpile(source)
-        assert _normalize_local(cpp, name, control) == control
-
-
-@pytest.mark.parametrize("name", _LOCAL_NAMES)
-def test_requested_numeric_tuple_matches_renamed_control(name):
-    # A numeric tuple element read with history, for every name of the census.
-    control = transpile(_variant_source("aa", "tuple", string=False))
-    cpp = transpile(_variant_source(name, "tuple", string=False))
-    assert _normalize_local(cpp, name, control) == control
 
 
 def _extended_callable_local_source(name, shape):
@@ -431,16 +378,6 @@ def _extended_callable_local_source(name, shape):
             f"        r += {value}\n    r\n"
         )
     return _program("h() =>\n" + body, "plot(h())\n")
-
-
-@pytest.mark.parametrize("name", _LOCAL_NAMES)
-@pytest.mark.parametrize(
-    "shape", ["method", "varip", "for-in", "for-in-index", "for-in-value"],
-)
-def test_method_persistent_and_iteration_locals_match_renamed_control(name, shape):
-    control = transpile(_extended_callable_local_source("aa", shape))
-    cpp = transpile(_extended_callable_local_source(name, shape))
-    assert _normalize_local(cpp, name, control) == control
 
 
 @pytest.mark.parametrize("name", _LOCAL_NAMES)
@@ -730,15 +667,11 @@ def _capabilities_manifest_literal(cpp):
     return literals[0]
 
 
-@pytest.mark.parametrize("name", _LOCAL_NAMES)
-def test_captured_local_request_preserves_cpp_diagnostics_and_manifest(name):
+def _assert_captured_local_request(name, control, subject):
     import json
 
-    from pineforge_codegen import transpile_full
     from pineforge_codegen.support_checker import DIVERGENT_VARS, DIVERGENT_VARS_ERROR
 
-    control = transpile_full(_captured_local_request_source("aa"))
-    subject = transpile_full(_captured_local_request_source(name))
     assert _normalize_local(subject["cpp"], name, control["cpp"]) == control["cpp"]
     expected_messages = [diagnostic.message for diagnostic in control["diagnostics"]]
     messages = [diagnostic.message for diagnostic in subject["diagnostics"]]
@@ -806,14 +739,6 @@ def _additional_callable_local_source(name, shape):
             "v = close\nplot(v.m())\n",
         )
     return _program("h() =>\n" + bodies[shape], "plot(h())\n")
-
-
-@pytest.mark.parametrize("name", _LOCAL_NAMES)
-@pytest.mark.parametrize("shape", _ADDITIONAL_LOCAL_SHAPES)
-def test_additional_local_types_and_blocks_match_renamed_control(name, shape):
-    control = transpile(_additional_callable_local_source("aa", shape))
-    cpp = transpile(_additional_callable_local_source(name, shape))
-    assert _normalize_local(cpp, name, control) == control
 
 
 @pytest.mark.parametrize("source", [
@@ -908,16 +833,14 @@ def _callable_local_diagnostic_cases():
     ]
 
 
-def _callable_local_diagnostic_outcome(source):
-    from pineforge_codegen import transpile_full
-
-    try:
-        diagnostics = transpile_full(source)["diagnostics"]
-        status = "accepted"
-    except CompileError as error:
-        diagnostics = error.diagnostics
+def _callable_local_diagnostics(result):
+    if isinstance(result, CompileError):
+        diagnostics = result.diagnostics
         status = "refused"
-    return status, [(diagnostic.message, diagnostic.hint) for diagnostic in diagnostics]
+    else:
+        diagnostics = result["diagnostics"]
+        status = "accepted"
+    return status, [(d.message, d.hint) for d in diagnostics]
 
 
 # The support check's warning for a divergent built-in, with the name left out.
@@ -965,18 +888,52 @@ def _drop_divergence_warnings(name, source, status, diagnostics):
 @pytest.mark.parametrize("name", _LOCAL_NAMES)
 @pytest.mark.parametrize("build_source", _callable_local_diagnostic_cases())
 def test_callable_local_diagnostics_match_renamed_control(name, build_source):
-    # A string price-field local read with history keeps the base's refusal.
+    from pineforge_codegen import transpile_full
     from tests.test_builtin_named_locals_price_refusal import (
-        PRICE_FIELD_NAMES, assert_price_refusal,
+        PRICE_FIELD_NAMES, _HISTORY_SHAPES, assert_price_refusal,
     )
     case = getattr(build_source, "keywords", {})
-    if (case.get("string") and case.get("variant") in ("typed", "nested", "two-sites")
-            and name in PRICE_FIELD_NAMES):
-        assert_price_refusal(build_source(name))
-        return
-    control_status, control = _callable_local_diagnostic_outcome(build_source("aa"))
+    variant = case.get("variant")
+    string = case.get("string")
+    price = name in PRICE_FIELD_NAMES
     source = build_source(name)
-    subject_status, subject = _callable_local_diagnostic_outcome(source)
+    if string and variant in _HISTORY_SHAPES and price:
+        assert_price_refusal(source)
+        return
+    control_source = build_source("aa")
+    chart = getattr(build_source, "func", None) is _chart_local_source
+    if variant == "tuple" and string:
+        with pytest.raises(CompileError) as control:
+            transpile_full(control_source)
+        with pytest.raises(CompileError) as subject:
+            transpile_full(source)
+        assert str(subject.value) == str(control.value)
+        original, renamed = control.value, subject.value
+    elif chart and (name, string) not in (("second", True), ("high", False)):
+        # Only the two original chart controls require successful translation.
+        def outcome(text):
+            try:
+                return transpile_full(text)
+            except CompileError as error:
+                return error
+
+        original, renamed = outcome(control_source), outcome(source)
+    else:
+        original = transpile_full(control_source)
+        renamed = transpile_full(source)
+        if build_source is _captured_local_request_source:
+            _assert_captured_local_request(name, original, renamed)
+        else:
+            control, cpp = original["cpp"], renamed["cpp"]
+            assert _normalize_local(cpp, name, control) == control
+            if chart:
+                assert control.strip() and _HISTORY_READ.findall(control)
+            elif ((variant in _HISTORY_SHAPES and (string or price))
+                  or (variant == "history-free" and string and price)):
+                assert control.strip()
+
+    control_status, control = _callable_local_diagnostics(original)
+    subject_status, subject = _callable_local_diagnostics(renamed)
     assert subject_status == control_status
     assert control
     # The neutral name is no divergent built-in: its script has no such warning.

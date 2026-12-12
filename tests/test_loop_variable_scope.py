@@ -270,13 +270,10 @@ ACCEPTED = [
 
 
 @pytest.mark.parametrize("source", ACCEPTED)
-def test_legal_loop_bindings_still_transpile(source):
-    assert "class GeneratedStrategy" in transpile(source)
-
-
-@pytest.mark.parametrize("source", ACCEPTED)
 def test_legal_loop_bindings_still_compile(source):
-    compile_cpp(transpile(source), label="lexical loop binding")
+    cpp = transpile(source)
+    assert "class GeneratedStrategy" in cpp
+    compile_cpp(cpp, label="lexical loop binding")
 
 
 @pytest.mark.parametrize("version", [5, 6])

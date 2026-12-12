@@ -29,8 +29,7 @@ from tests._number_format_cpp import with_number_formatter
 from tests._older_codegen import with_utf16_units
 from tests._pine_libraries import Layout
 from tests.test_builtin_named_locals_scope import (
-    _LOCAL_NAMES, _chart_local_source, _normalize_local, _program,
-    _requested_source, _variant_source,
+    _chart_local_source, _program, _requested_source, _variant_source,
 )
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
 
@@ -271,29 +270,6 @@ def test_price_named_string_local_history_in_requested_helper_is_refused(name, s
     assert diagnostic.location.line == number
     # The refusal is located at the history operator of that read.
     assert diagnostic.location.col == line.index(read) + len(name) + 1
-
-
-# Every other name with history, the nine as numeric locals, and the nine as
-# string locals without a history read.
-_UNREFUSED_ROWS = [
-    pytest.param(name, shape, True, id=f"string-{shape}-{name}")
-    for shape in _HISTORY_SHAPES
-    for name in _LOCAL_NAMES if name not in PRICE_FIELD_NAMES
-] + [
-    pytest.param(name, shape, False, id=f"numeric-{shape}-{name}")
-    for shape in _HISTORY_SHAPES for name in PRICE_FIELD_NAMES
-] + [
-    pytest.param(name, "history-free", True, id=f"string-history-free-{name}")
-    for name in PRICE_FIELD_NAMES
-]
-
-
-@pytest.mark.parametrize("name,shape,string", _UNREFUSED_ROWS)
-def test_refusal_is_not_widened_beyond_price_named_string_history(name, shape, string):
-    control = transpile(_variant_source("aa", shape, string=string))
-    cpp = transpile(_variant_source(name, shape, string=string))
-    assert control.strip()
-    assert _normalize_local(cpp, name, control) == control
 
 
 def _string_source(name, shape):

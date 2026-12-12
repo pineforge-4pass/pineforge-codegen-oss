@@ -347,17 +347,12 @@ def _transpile_checked(
 
 
 @pytest.mark.parametrize("source, function_shapes", _ACCEPTED_SCRIPTS)
-def test_function_bodies_transpile(
-    source: str, function_shapes: tuple[tuple[bool, int], ...]
-) -> None:
-    assert _transpile_checked(source, function_shapes)
-
-
-@pytest.mark.parametrize("source, function_shapes", _ACCEPTED_SCRIPTS)
 def test_function_bodies_compile(
     source: str, function_shapes: tuple[tuple[bool, int], ...]
 ) -> None:
-    compile_cpp(_transpile_checked(source, function_shapes), label="function_body_indent")
+    cpp = _transpile_checked(source, function_shapes)
+    assert cpp
+    compile_cpp(cpp, label="function_body_indent")
 
 
 @pytest.mark.parametrize(

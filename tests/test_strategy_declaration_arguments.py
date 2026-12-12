@@ -471,6 +471,8 @@ def test_declaration_binding_rejects_duplicate_and_excess_arguments(declaration,
 
 
 def test_strategy_declaration_diagnostics_are_extracted():
+    from tests.test_call_argument_order import MESSAGE
+
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(
         [sys.executable, str(root / "scripts" / "gen_diagnostics_catalog.py"), "--list"],
@@ -479,6 +481,7 @@ def test_strategy_declaration_diagnostics_are_extracted():
     assert result.returncode == 0, result.stdout + result.stderr
     extracted = {line.split(" || ", 1)[0] for line in result.stdout.splitlines()}
     expected = {
+        f"error {MESSAGE}",
         "error strategy(): too many positional arguments (expected {expected_count}, got {actual_count})",  # Counts stay named.
         "error strategy(): argument ''{name}'' passed both positionally and by keyword",  # ICU escapes both quotes.
         "error strategy(): setting ''{name}'' must be a compile-time constant",  # Only the setting name varies.
