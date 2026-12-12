@@ -87,15 +87,14 @@ export PINEFORGE_EIGEN_INCLUDE=/tmp/pineforge-engine-build/_deps/eigen-src
 export PINEFORGE_ENGINE_CORPUS=../pineforge-engine/corpus
 export CXX=/usr/bin/c++
 python -m pytest -ra
-python -m pytest -ra tests/test_compile_corpus.py
 ```
 
-The full suite includes the corpus sweep; run the corpus command separately so
-its coverage and result are visible. A green suite with compile or E2E skips
-does not verify generated C++ against the engine. If you change engine C++
-headers or sources, rebuild the engine before rerunning these checks. The
-current item count is determined by `python -m pytest --collect-only -q`, not
-by a fixed number in this guide.
+Run the full suite once. Its totals include the corpus sweep. Check the `-ra`
+summary for failures and skip reasons in `tests/test_compile_corpus.py` and
+the other native tests. A green suite with compile or E2E skips does not
+verify generated C++ against the engine. If you change engine C++ headers or
+sources, rebuild the engine before testing. Use `python -m pytest --collect-only -q`
+for the current collection count.
 
 Check the Pyodide package and native/Pyodide parity as well:
 
@@ -136,11 +135,7 @@ release jobs use `release`, with the owner as required reviewer; automatic
 baseline promotion (including its manual re-fire) uses `release-bot`, without
 a reviewer. The `workflow-lint` preflight checks every workflow and requires a
 literal, non-empty job environment for App-token actions or private-key secret
-use, and flags recognizable scripted minting for human review. Keep this change
-in draft until the owner confirms both environments and their same-name secret
-copies exist. For rollback, remove the added `environment:` lines and revert
-their policy pins together; repository-level secret copies remain available
-until the owner deletes them after the dry runs.
+use, and flags recognizable scripted minting for human review.
 
 ## npm publication (operators)
 
