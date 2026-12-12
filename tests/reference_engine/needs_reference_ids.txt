@@ -17,3 +17,4 @@ tests/test_e2e_strategy_defaults.py::test_the_pre_lane_build_missed_every_omitte
 tests/test_e2e_strategy_defaults.py::test_the_pre_lane_build_missed_every_omitted_default[tvd-qty-typecash-v6-eth15]
 tests/test_e2e_strategy_defaults.py::test_the_pre_lane_build_missed_every_omitted_default[tvd-qty-typefixed-v6-eth15]
 tests/test_e2e_strategy_defaults.py::test_the_pre_lane_build_missed_every_omitted_default[tvd-qty-value1-v6-eth15]
+tests/test_sparse_parameter_history.py::test_forwarded_session_calls_preserve_the_fraction

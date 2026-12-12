@@ -1,9 +1,11 @@
 """History arguments keep the primitive family of their enclosing call."""
 
+import json
 import re
 
 import pytest
 
+from gate.glue import transpile_json
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._e2e import (
@@ -544,6 +546,42 @@ def test_profiles_cannot_collapse_distinct_primitive_families(body, line, column
         "variant cs0. Inline the calls or declare an explicit parameter type.",
         line, column,
     )
+
+
+FORWARDED_SESSION_SCRIPT = """//@version=6
+strategy("session history", overlay=true)
+f(v) =>
+    s = str.tostring(close > open, session.ispremarket[1] ? "a" : "b")
+    aa = array.new<float>(3, 1.0)
+    cv = aa.covariance(aa, session.ismarket[1])
+    v
+g(y) => f(y)
+a = g(1)
+b = g(1.5)
+c = f(2)
+x = a + b + c > 0
+if x
+    strategy.entry("L", strategy.long)
+"""
+
+
+def test_forwarded_session_calls_keep_both_primitive_families():
+    """Follow the float call through its wrapper to the actual helper body."""
+    result = json.loads(transpile_json(FORWARDED_SESSION_SCRIPT))
+    assert result["ok"], result["diagnostics"]
+    assert not [d for d in result["diagnostics"]
+                if d["code"] in {"PF-E2015", "PF-W2001", "PF-W2002"}]
+    cpp = result["cpp"]
+    variants = dict(re.findall(r"\b(f_\w+)\((\w+) v\) \{", cpp))
+    assert set(variants.values()) == {"int64_t", "double"}, variants
+    wrapper = re.search(r"\bb = (g_\w+)\(1\.5\);", cpp)
+    assert wrapper
+    forwarded = re.search(
+        rf"double {wrapper[1]}\(double y\) \{{\s*return (f_\w+)\(y\);", cpp,
+    )
+    assert forwarded
+    assert variants[forwarded[1]] == "double"
+    assert f"double {forwarded[1]}(double v)" in cpp
 
 
 @pytest.mark.parametrize(

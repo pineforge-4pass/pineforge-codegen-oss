@@ -4,6 +4,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
+from tests.test_i372_form_1 import FORWARDED_SESSION_SCRIPT
 
 
 HELPER = """//@version=6
@@ -89,3 +90,26 @@ def test_history_counts_bars_across_skipped_calls(context):
         lags = [str(max((j for j in calls if j <= i - offset), default="na"))
                 for offset in (1, 2)]
         assert values == lags + lags, (context, i, values, lags)
+
+
+@pytest.mark.needs_reference_engine
+def test_forwarded_session_calls_preserve_the_fraction():
+    """Read the three results after the strategy processes a synthetic bar."""
+    driver = r"""
+#include <iomanip>
+#include <iostream>
+int main() {
+    Bar bar{100, 101, 99, 100, 1, 1704067200000LL};
+    GeneratedStrategy strategy;
+    strategy.run(&bar, 1, "15", "15");
+    if (!strategy.last_error().empty()) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
+    std::cout << std::setprecision(17)
+              << strategy.a << ' ' << strategy.b << ' ' << strategy.c << '\n';
+}
+"""
+    output = run_emitted_tu(transpile(FORWARDED_SESSION_SCRIPT), driver,
+                            opt="-O0", label="forwarded session arguments")
+    assert output.split() == ["1", "1.5", "2"]
