@@ -748,8 +748,8 @@ var array<int> a = ''' + initializer + HISTORY)
     0,  # The explicit arm selects [2,5], but supplies no collection TypeSpec.
     1,  # The default arm selects [7,9], with the same unresolved declaration.
 ])
-def test_untyped_selection_keeps_the_eager_history_output(choice, monkeypatch):
-    # A resolved seed must share while the unresolved selection keeps every byte.
+def test_untyped_selection_reads_eager_array_history(choice, monkeypatch):
+    # The direct seed shares history; the input-selected array initializes in the preamble.
     _shared(transpile(COOF_HEADER + SEED + HISTORY))
     source = COOF_HEADER + f'''choice = input.int({choice}, "Choice")
 var a = switch choice
@@ -757,14 +757,10 @@ var a = switch choice
     => array.from(7, 9)
 ''' + HISTORY
     cpp = transpile(source)
-    # 3ec62ae5 declares the member as the vector the arms build (a selection
-    # of arrays is an array variable); the history read is still the scalar
-    # one, with no collection history, and equal to the eager output below.
-    # That read of `(a[3]).size()` emits `None()` on main and on the release
-    # too (an invalid statement this pin has always held and does not judge).
+    # Both arms resolve to an integer array. Read its size from the snapshot three bars back.
     assert "    std::vector<int> a;" in cpp
-    assert "_pf_collection_hist_a" not in cpp
-    assert "class _PFCachedCollectionHistory" not in cpp
+    assert OLD_MEMBER in cpp
+    assert "_pf_collection_hist_a.at(3).size()" in cpp
     assert cpp == _eager_cpp(source, monkeypatch)
 
 
