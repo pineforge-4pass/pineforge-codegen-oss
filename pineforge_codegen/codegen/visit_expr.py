@@ -1401,7 +1401,9 @@ class ExprVisitor:
             if ns == "color":
                 if node.member in COLOR_CONST_MAP:
                     return COLOR_CONST_MAP[node.member]
-                return "0"
+                # A declared enum member has its own lowering below.
+                if node.member not in self._enum_defs.get(ns, ()):
+                    self._refuse_unknown_member(node)
             # Inventoried constants were lowered above, independently of the
             # renderer. Uninventoried members retain the legacy fallback here;
             # namespace functions arrive as FuncCalls in visit_call.
