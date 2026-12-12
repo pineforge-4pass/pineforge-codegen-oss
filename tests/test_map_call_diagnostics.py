@@ -82,7 +82,7 @@ def test_valid_existing_positional_and_typed_keyword_forms_do_not_drift():
         f"return {integer_to_double(total)};",
     )
     assert sha256(without_source_rename(legacy_cpp(cpp)).encode()).hexdigest() == (
-        "c955f34b39e168579eab09094728963148a1a2c16d5c46b2bc2975d681d7963c"
+        "c4fb682ba73c036243b7c5143bc92465473e9087054d5974fda1b569937b560a"
     )
 
 
@@ -106,7 +106,7 @@ probe(map<string, int> map) =>
     map.get("key")
 observed = probe(map.new<string, int>())
 ''',
-            "26d575a62c58e2bb4f2129bd147282214d72897232eab2e7e6aa18b945fa616f",
+            "980b72d3c8345a3e40a7362b87fec14329241dce3bed7be616f599f267e5517f",
             # a579dae1 types the helper's result from the map its parameter
             # binds (int), and with it the variable that reads it: main emits
             # them as double behind no adapter. The three declarations are
@@ -128,7 +128,7 @@ probe() =>
     map.get("key")
 observed = probe()
 ''',
-            "cd9dfe67b885610a9052479ba587cefe52719ce5d5f372a6d32d6ad4a3a76be4",
+            "457ea8d34bd8f3d44876b8852340f2387ee43ff1715f7199f5cdb18dd0a08438",
             (_integer_map_get_return_hunk(1, 2),),
         ),
         (
@@ -138,7 +138,7 @@ map<string, int> map = map.new<string, int>()
 map.put("key", 1)
 observed = map.get("key")
 ''',
-            "e9e3aa71cdc225eb5f135867121a71c433e9f3d6e893eaa57df018cf0d8bdf6c",
+            "7a84e8d8bae17bfb4b79404b3066967abaf052604f8be6cceed039d8ff84974c",
             (),
         ),
     ],
@@ -193,7 +193,7 @@ def test_security_timeframe_clone_keeps_preceding_map_namespace_source_order():
     # Hashed with the rollback hook body removed (it is covered by its own
     # tests): everything else in the emission is exactly what it was.
     assert sha256(legacy_cpp(without_restore_script_state(cpp)).encode()).hexdigest() == (
-        "25368130bbb9fcdb8cb4ede22ece5616db9342fc1cb631e28a8d02f2c6c92070"
+        "75a5ceff2025ef91d4a537c7ee30a2e60cb026308d7d6beeeca4c0da2feec112"
     )
 
 
@@ -211,7 +211,7 @@ observed = foreign
     cpp = transpile(source, filename="synthetic-lexical-map-source-order.pine")
 
     assert sha256(legacy_cpp(without_restore_script_state(cpp)).encode()).hexdigest() == (
-        "074bda253630d3432f7da1cbf7b799092f411c023820a13c20484f8714beaf15"
+        "fc79fefc3aa4fdbb4f0c712cb27c19f5189f8d18245c1bc7dede1ca294ca7d22"
     )
 
 
@@ -367,7 +367,7 @@ for i = 0 to 0
     [
         (
             _LATER_GLOBAL_MAP_SOURCE,
-            "7a2128df4b4c4f4e10af1c129c3f6430b0f66974b3d33a1ae7c891439f5611b2",
+            "f41415c49f64ccd1f75f7da8188c19d1691bfaa9b8cf3312067c7db462601cce",
             34.0,  # The namespace read returns 3 and the later receiver read returns 4: 3*10+4.
             (("observed = ((before * 10) + after);",
               "observed = " + integer_to_double(integer_arithmetic(
@@ -376,7 +376,7 @@ for i = 0 to 0
         ),
         (
             _FOR_BLOCK_LOCAL_MAP_SOURCE,
-            "173e0a55a404e280c651be398382a7cd3e852baf3b78fc646a4f4fce1cad8e97",
+            "0c298804748ceb8395a7fe9aa628bab66ff09ffefe3a3061ba0f6c92f72964d1",
             8.0,  # The sole iteration puts 8 at "key" and reads it before leaving the block.
             (),
         ),

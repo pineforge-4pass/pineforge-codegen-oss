@@ -1,8 +1,30 @@
 """Keep rename reversal from masking literal or identifier drift."""
 
+import json
+from pathlib import Path
+
 import pytest
 
+from pineforge_codegen.codegen.helpers_syminfo import _MAIN_TICKERID_CPP
+from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
 from tests._legacy_cpp import without_source_rename
+
+
+def test_legacy_tickerid_preserves_other_bytes() -> None:
+    from tests._legacy_cpp import legacy_tickerid_cpp
+
+    fixture = Path(__file__).parent / "fixtures/diagnostic_notes/product.before.json"
+    frozen = json.loads(json.loads(fixture.read_text())["wire"]["chart_ema"])["cpp"]
+    start = frozen.index("static inline std::string _pf_derive_prefix(")
+    stop = frozen.index("\n\nstatic inline std::string _pf_derive_country(", start)
+    other = "#include <regex>\nint n = 1;\n"
+    current = other + _MAIN_TICKERID_CPP + "\n#include <regex>\n" + TV_STRING_UNITS_CPP
+    expected = other + frozen[start:stop] + "\n" + TV_STRING_UNITS_CPP
+    assert legacy_tickerid_cpp(current) == expected
+    assert legacy_tickerid_cpp(current.replace("n = 1", "n = 2")) != expected
+    partial = other + _MAIN_TICKERID_CPP[:-1] + "\n#include <regex>\n"
+    assert legacy_tickerid_cpp(partial) == partial
+    assert legacy_tickerid_cpp(expected) == expected
 
 
 @pytest.mark.parametrize(

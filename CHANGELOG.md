@@ -569,12 +569,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
   ascending order and first in descending order; string arrays use lexical
   ordering. The source array is unchanged. (#392)
 
-- `request.security` replays top-level scalar copies of persistent or
-  reassigned globals when the request reads the copy's history or the
-  source is written again after the copy. This includes copy chains
-  within the request's replay boundary. A source first reassigned after
-  the request has separate limits described above under [#530](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/530).
-  A declared float copy preserves an integer source's
+- `request.security` keeps the requested-bar history and declaration-time
+  value of top-level scalar copies of persistent or reassigned globals,
+  including copy chains. A declared float copy preserves an integer source's
   missing value, and replayed updates use the requested `bar_index`.
   Compound assignments in requested selections retain the lexical binding
   of their target and its request-owned `var` or `varip` storage.

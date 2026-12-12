@@ -11,6 +11,7 @@ from pineforge_codegen.codegen.visit_expr import _REALTIME_ONLY_VARS
 from pineforge_codegen.lexer import KEYWORDS
 from pineforge_codegen.signatures import BUILTIN_VARIABLES
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._number_format_cpp import with_number_formatter
 from tests.test_helper_series_words import (
     _REFERENCE, _STORE_CALL, _references, helper_source,
@@ -97,4 +98,4 @@ def test_unshadowed_calendar_read_keeps_complete_cpp(
         expected = with_number_formatter(expected, reference)
         # The reference joined the two strings through std::to_string.
         expected = with_string_join_fixed(expected)
-    assert transpile(source) == expected
+    assert legacy_tickerid_cpp(transpile(source)) == expected

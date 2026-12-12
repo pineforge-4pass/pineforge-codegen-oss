@@ -20,6 +20,7 @@ from tests._e2e import (
     build_strategy_library, reference_codegen, run_strategy,
     skip_unless_e2e_env, transpile_json,
 )
+from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._pine_libraries import Layout
 
@@ -478,7 +479,8 @@ def test_numeric_tostring_keeps_complete_reference_cpp(tmp_path, body, expressio
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
     expected = with_pine_source_ta(previous["cpp"])
-    assert without_ordered_na_predicate(current["cpp"]) == with_number_formatter(expected, reference)
+    actual = legacy_tickerid_cpp(current["cpp"])
+    assert without_ordered_na_predicate(actual) == with_number_formatter(expected, reference)
 
 
 @pytest.mark.parametrize("initializer", (
@@ -641,7 +643,7 @@ def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False):
     expected = previous["cpp"]
     if uses_number_formatter:
         expected = with_number_formatter(expected, reference)
-    assert without_ordered_na_predicate(current["cpp"]) == expected
+    assert without_ordered_na_predicate(legacy_tickerid_cpp(current["cpp"])) == expected
 
 
 @pytest.mark.parametrize("initializer", (
@@ -731,7 +733,7 @@ def test_v5_observers_keep_their_accepted_reference_cpp(tmp_path, value):
     previous = transpile_json(pine, reference, extra_env=layout.env)
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
-    assert current["cpp"] == with_number_formatter(previous["cpp"], reference)
+    assert legacy_tickerid_cpp(current["cpp"]) == with_number_formatter(previous["cpp"], reference)
 
 
 def test_native_session_bool_text_matches_the_numeric_flags(tmp_path):

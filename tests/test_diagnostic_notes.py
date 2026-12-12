@@ -14,7 +14,7 @@ from pineforge_codegen.errors import CompileError, Level
 from pineforge_codegen.errors import Diagnostic, Phase, SourceLocation
 from pineforge_codegen.diagnostic_codes import classify, parse_template, render, render_diagnostic
 from tests._checked_ta_cpp import with_checked_ta
-from tests._legacy_cpp import without_trade_history_policy
+from tests._legacy_cpp import legacy_tickerid_cpp, without_trade_history_policy
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "diagnostic_notes"
@@ -632,7 +632,7 @@ def test_real_interfaces_keep_notes_and_short_sentences(case):
         normalized["error"] = _restore_ema_seed_text(normalized["error"])
     expected_wire = json.loads(PRODUCT_BEFORE["wire"][case["name"]])
     if "cpp" in normalized and "cpp" in expected_wire:
-        normalized["cpp"] = without_trade_history_policy(normalized["cpp"])
+        normalized["cpp"] = without_trade_history_policy(legacy_tickerid_cpp(normalized["cpp"]))
         expected_wire["cpp"] = without_trade_history_policy(expected_wire["cpp"])
         # The frozen chart EMA fixture includes precalculation. Expect the
         # checked EMA type and guarded replay together on the frozen side.

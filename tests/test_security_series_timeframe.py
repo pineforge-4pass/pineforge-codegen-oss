@@ -224,6 +224,7 @@ def test_series_timeframe_registration_marks_each_arm(name, first, second):
 
 def test_fixed_timeframe_keeps_its_cpp_bytes_and_has_no_series_mark():
     from tests._e2e import reference_codegen, transpile_json
+    from tests._legacy_cpp import legacy_tickerid_cpp
 
     base = reference_codegen("1936fd649445612e4f6993b6309aade38c1c17c1")
     assert base is not None, "NOT COMPARED: expected codegen 1936fd64, got no checkout"
@@ -235,7 +236,7 @@ def test_fixed_timeframe_keeps_its_cpp_bytes_and_has_no_series_mark():
     assert registrations(cpp) == ['0, "240", input_tf_, false, false']
     setup = member_body(cpp, "void configure_security_evaluators() override")
     assert "mark_security_series_selected(" not in setup
-    assert cpp.encode() == before["cpp"].encode()
+    assert legacy_tickerid_cpp(cpp).encode() == before["cpp"].encode()
 
 
 def test_lower_timeframe_arrays_have_no_series_mark_or_cursor_flag():

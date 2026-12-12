@@ -4,6 +4,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import legacy_tickerid_cpp
 from tests.test_security_helper_arg_history import _run_requested
 
 
@@ -78,4 +79,4 @@ def test_numeric_history_helper_keeps_base_cpp(tmp_path):
         assert use in base["cpp"], f"NOT COMPARED: expected base numeric history {use!r}, found none"
     current = transpile(source)
     assert current, f"NOT COMPARED: head C++ is empty; base produced {len(base['cpp'])} chars"
-    assert current.encode("utf-8") == base["cpp"].encode("utf-8")
+    assert legacy_tickerid_cpp(current).encode("utf-8") == base["cpp"].encode("utf-8")
