@@ -1082,7 +1082,7 @@ def _array_extreme(a: str, args: list[str], extreme: str, order: str) -> str:
     if not args:
         return f"({a}.empty()?na<double>():*std::{extreme}_element({a}.begin(),{a}.end()))"
     # Read rank before taking iterators: its expression can change the array.
-    # Keep every element in the private copy. Order NaNs last in either
+    # Keep every element in the private copy. Order missing values last in either
     # direction so nth_element has a strict weak ordering.
     return (
         f"[&](){{ auto _pf_idx_v=({args[0]}); "
@@ -1090,8 +1090,9 @@ def _array_extreme(a: str, args: list[str], extreme: str, order: str) -> str:
         "if(!(_pf_idx_v>=0 && _pf_idx_v<(long double)_pf_out.size())) return na<double>(); "
         "auto _pf_read=_pf_out.begin()+(size_t)_pf_idx_v; "
         "std::nth_element(_pf_out.begin(),_pf_read,_pf_out.end(),"
-        "[](auto _pf_sort_left,auto _pf_sort_right){ return !std::isnan(_pf_sort_left) && "
-        f"(std::isnan(_pf_sort_right) || std::{order}<>()(_pf_sort_left,_pf_sort_right)); }}); "
+        "[](auto _pf_sort_left,auto _pf_sort_right){ return !is_na(_pf_sort_left) && "
+        f"(is_na(_pf_sort_right) || std::{order}<>()(_pf_sort_left,_pf_sort_right)); }}); "
+        "if(is_na(*_pf_read)) return na<double>(); "
         "return (double)*_pf_read; }()"
     )
 
