@@ -105,18 +105,10 @@ int main() {
     pytest.param("float", "", f"array.get(values, int({INF}))", INDEX_ERROR, id="int-cast"),
     pytest.param("float", "", f"array.get(values, math.round({INF}))", None, id="round"),
     pytest.param("float", "", "array.get(values, na)", None, id="missing"),
+    # Recorded on TradingView (2026-12-13): an int index declared na compiles and reads na on both arrays.
+    # An index declared as float does not compile there ("series int" expected), so it has no row.
     pytest.param("int", "int idx = int(na)", "values.get(idx)", None, id="int-int"),
     pytest.param("float", "int idx = int(na)", "values.get(idx)", None, id="float-int"),
-    # Derived, not measured: a declared float NaN has the same representation as a missing double.
-    pytest.param("int", "float idx = na", "values.get(idx)", None, id="int-float"),
-    pytest.param("float", "float idx = na", "values.get(idx)", None, id="float-float"),
-    # Derived, not measured: an infinite float index stops like the recorded infinite get index.
-    pytest.param(
-        "int", f"float idx = {INF}", "values.get(idx)", INDEX_ERROR, id="int-float-infinite",
-    ),
-    pytest.param(
-        "float", f"float idx = {INF}", "values.get(idx)", INDEX_ERROR, id="float-float-infinite",
-    ),
 ])
 def test_array_get_index(element, declaration, access, expected):
     pine = f"""//@version=6
