@@ -805,8 +805,8 @@ int main() {
     strategy.flags[0] = false;
     strategy.flags.push_back(true);
     strategy._pf_udt_Holder.get(strategy.holder).active = false;
-    strategy.holder = Holder{};
-    strategy.nested = Nested{};
+    strategy.holder = ::pfudt::pf_safe_Holder{};
+    strategy.nested = ::pfudt::pf_safe_Nested{};
     strategy.independent.put("copy_after", 3);
     strategy.nullable = PineMap<std::string, int>::new_();
     strategy.nullable.put("not_null", 4);

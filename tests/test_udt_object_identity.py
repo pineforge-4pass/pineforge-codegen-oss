@@ -303,7 +303,7 @@ int main() {
     if (strategy._pf_udt_Holder.get(strategy.second).data.contains("value")) return 5;
 
     strategy.snapshot_script_state();
-    const Holder speculative = strategy._pf_udt_Holder.copy(strategy.first);
+    const ::pfudt::pf_safe_Holder speculative = strategy._pf_udt_Holder.copy(strategy.first);
     strategy._pf_udt_Holder.get(speculative).data.put("new-record", 7);
     if (!strategy._pf_udt_Holder.get(strategy.first).data.contains("new-record")) return 6;
     strategy.restore_script_state();
