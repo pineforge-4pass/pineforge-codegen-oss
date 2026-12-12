@@ -1097,7 +1097,7 @@ def check_balanced_jobs(push_jobs):
             and value_at(check, 10, "HEAVY_JOBS") == r'"[\"pytest\",\"pytest-collect\"]"',
             "test.yml test-check count dependencies differ")
     refresh = push_jobs["refresh-durations"]
-    require(value_at(refresh, 4, "needs") == "[pytest]"
+    require(value_at(refresh, 4, "needs") in ("[pytest]", "[pytest, pytest-collect]")
             and value_at(refresh, 4, "if") == MAIN_EVENT,
             "duration refresh must run only on main")
     for name in ENGINE_BUILDS:
@@ -1866,6 +1866,19 @@ def test_balanced_pytest_and_native_jobs_are_admitted():
         check_workflows({**candidate, paths[0]: four_part_workflow(candidate[paths[0]])})
     with pytest.raises(ValueError, match="test.yml pytest: the matrix differs"):
         check_workflows({**candidate, paths[1]: four_part_workflow(candidate[paths[1]])})
+
+
+def test_duration_refresh_may_wait_for_the_collection():
+    import pytest
+
+    candidate = balanced_fixture()
+    push = ".github/workflows/test.yml"
+    before = "  refresh-durations:\n    needs: [pytest]\n"
+    after = "  refresh-durations:\n    needs: [pytest, pytest-collect]\n"
+    check_workflows({**candidate, push: replace_once(candidate[push], before, after)})
+    collection_only = "  refresh-durations:\n    needs: [pytest-collect]\n"
+    with pytest.raises(ValueError, match="duration refresh must run only on main"):
+        check_workflows({**candidate, push: replace_once(candidate[push], before, collection_only)})
 
 
 def test_balanced_pytest_requires_matching_allowed_part_counts():
