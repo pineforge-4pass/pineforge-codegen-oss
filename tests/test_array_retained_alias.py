@@ -23,6 +23,7 @@ from tests._checked_ta_cpp import without_nonfinite_float_forms
 from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen
 from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
+from tests._numeric_expected import prior_array_index_checks
 from tests._slice_identity import assert_slice_cpp
 
 
@@ -393,7 +394,8 @@ def _reference_cpp(source):
 @pytest.mark.parametrize("source", [PER_BAR_RECORD, LITERAL])
 def test_unselected_neighbours_keep_base_emission(source):
     cpp = transpile(source)
-    projected = without_udt_namespace(cpp, source)
+    # Derived, not measured: compare the retained field outside the index checks.
+    projected = prior_array_index_checks(without_udt_namespace(cpp, source))
     assert legacy_tickerid_cpp(without_nonfinite_float_forms(projected)) == _reference_cpp(source)
     assert "_PFRetainedArray" not in cpp
 

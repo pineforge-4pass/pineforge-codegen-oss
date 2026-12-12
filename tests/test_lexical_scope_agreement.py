@@ -21,6 +21,7 @@ from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp
 from tests._legacy_cpp import without_loop_watchdog, without_udt_namespace
+from tests._numeric_expected import prior_array_index_checks
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "lexical_scope"
@@ -216,6 +217,8 @@ def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
     cpp = without_udt_namespace(cpp, source)
     cpp = without_ordered_na_predicate(cpp)
     projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
+    # Derived, not measured: the captured array uses the same checked index as a local.
+    projected = prior_array_index_checks(projected)
     assert hashlib.sha256(projected.encode()).hexdigest() == expected["cpp_sha256"], probe
 
 

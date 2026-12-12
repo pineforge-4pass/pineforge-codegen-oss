@@ -127,8 +127,11 @@ def test_checked_index_rejects_na_nonfinite_and_range_before_integer_cast():
     integer_cast = assignment.index(
         "int64_t __pf_raw_index=(int64_t)__pf_raw_index_value"
     )
-    assert assignment.index("is_na(__pf_raw_index_value)") < integer_cast
-    assert assignment.index("std::isfinite(__pf_raw_index_value)") < integer_cast
+    # Derived, not measured: classify the original operand before narrowing.
+    float_test = assignment.index("if constexpr(std::is_floating_point_v<__pf_raw_index_type>)")
+    int_test = assignment.index("else return is_na(__pf_raw_index_value)")
+    assert float_test < assignment.index("std::isnan(__pf_raw_index_value)") < int_test
+    assert int_test < assignment.index("std::isinf(__pf_raw_index_value)") < integer_cast
     assert assignment.index("std::numeric_limits<int64_t>::min()") < integer_cast
     assert assignment.index("std::numeric_limits<int64_t>::max()") < integer_cast
 
@@ -185,17 +188,16 @@ def test_array_index_finite_selection_keeps_checked_get_set(
     assert tables._array_index_is_proven_finite(index) is proven_finite
     getter = tables.ARRAY_METHODS["get"]("values", [index])
     setter = tables.ARRAY_METHODS["set"]("values", [index, "next_value()"])
-    assert (
-        "if(is_na(__pf_raw_index_value)) return na<__pf_array_value_type>();"
-        in getter
-    ) is (not proven_finite)
+    # Recorded on TradingView (2026-12-13): a missing get index returns na.
+    assert ("return na<__pf_array_value_type>();" in getter) is (not proven_finite)
     assert (
         "if(is_na(__pf_raw_index_value)) return;" in setter
     ) is (not proven_finite)
     for emitted in (getter, setter):
-        # A proof removes only the missing-integral-index value/no-write path.
-        assert "if(is_na(__pf_raw_index_value)) _PF_ARRAY_STOP" in emitted
-        assert "std::isfinite(__pf_raw_index_value)" in emitted
+        # Derived, not measured: a finite proof keeps classification and bounds checks.
+        assert "else return is_na(__pf_raw_index_value)" in emitted
+        assert "return std::isnan(__pf_raw_index_value)" in emitted
+        assert "if(std::isinf(__pf_raw_index_value)) _PF_ARRAY_STOP" in emitted
         assert "std::numeric_limits<int64_t>::min()" in emitted
         assert "std::numeric_limits<int64_t>::max()" in emitted
         assert (
@@ -706,14 +708,15 @@ int main() {
         const auto check_error = [&](auto fetch, auto store,
                                      const std::string& message,
                                      const std::vector<int>& get_order,
-                                     const std::vector<int>& set_order) {
+                                     const std::vector<int>& set_order,
+                                     const std::string& set_message = "") {
             values = original;
             order.clear();
             expect_error(fetch, message);
             assert(order == get_order);
             assert(values == original);
             order.clear();
-            expect_error(store, message);
+            expect_error(store, set_message.empty() ? message : set_message);
             assert(order == set_order);
             assert(values == original);
         };
@@ -739,10 +742,15 @@ int main() {
         check_error(@LARGE_DOUBLE@,
                     "Index 100000000000000000000.000000 is out of bounds. Array size is 3",
                     {1}, {1, 3});
-        check_error(@POSITIVE_NONFINITE@,
-                    "Index inf is out of bounds. Array size is 3", {1}, {1, 3});
-        check_error(@NEGATIVE_NONFINITE@,
-                    "Index -inf is out of bounds. Array size is 3", {1}, {1, 3});
+        // Recorded on TradingView (2026-12-13): an infinite get index reports division by zero.
+        const std::string get_error =
+            "Division by zero encountered in the 'index' parameter of the 'array.get' function.";
+        // Derived, not measured: the same index error names the setter on a write.
+        const std::string set_error =
+            "Division by zero encountered in the 'index' parameter of the 'array.set' function.";
+        check_error(@POSITIVE_NONFINITE@, get_error, {1}, {1, 3}, set_error);
+        // Derived, not measured: the sign of infinity does not change the error.
+        check_error(@NEGATIVE_NONFINITE@, get_error, {1}, {1, 3}, set_error);
     }
 }
 """
@@ -848,8 +856,10 @@ int main() {
     assert output.splitlines() == [
         "1\tIndex -1 is out of bounds. Array size is 3",
         "2\tIndex 3 is out of bounds. Array size is 3",
+        # Derived, not measured: percentrank retains its missing-index error.
         "3\tIndex na is out of bounds. Array size is 3",
-        "4\tIndex inf is out of bounds. Array size is 3",
+        # Derived, not measured: an infinite index names percentrank in the same error.
+        "4\tDivision by zero encountered in the 'index' parameter of the 'array.percentrank' function.",
     ]
 
 
@@ -1047,6 +1057,7 @@ int main() {
 
 def test_oob_and_empty_methods_surface_deterministic_last_error():
     driver = r"""
+#include <cassert>
 #include <iostream>
 int main() {
     for (int selector = 1; selector <= 13; ++selector) {
@@ -1054,6 +1065,8 @@ int main() {
         double value = static_cast<double>(selector);
         Bar bar{value, value, value, value, 1.0, selector};
         strategy.run(&bar, 1);
+        // Recorded on TradingView (2026-12-13): a missing get index reads na.
+        if (strategy.last_error().empty()) assert(is_na(strategy.sink));
         std::cout << selector << "\t" << strategy.last_error() << "\n";
     }
 }
@@ -1078,9 +1091,11 @@ int main() {
         8: "Cannot use last() if array is empty.",
         9: "Cannot use pop() if array is empty.",
         10: "Cannot use shift() if array is empty.",
-        11: "Index na is out of bounds. Array size is 3",
-        12: "Index na is out of bounds. Array size is 3",
-        13: "Index inf is out of bounds. Array size is 3",
+        # Recorded on TradingView (2026-12-13): array.get continues on a missing index.
+        11: "",
+        12: "",
+        # Recorded on TradingView (2026-12-13): an infinite index stops array.get.
+        13: "Division by zero encountered in the 'index' parameter of the 'array.get' function.",
     }
 
 

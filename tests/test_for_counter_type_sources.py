@@ -20,6 +20,7 @@ from tests import _compile as compile_env
 from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
+from tests._numeric_expected import prior_array_index_checks
 from tests._number_format_cpp import with_number_formatter
 from tests._for_counter_header_cases import INT_START_SOURCES
 from tests._for_float_step import (
@@ -127,7 +128,8 @@ def test_source_inventory_and_unchanged_cpp(name, uses_number_formatter, main_cp
         )
         assert legacy_tickerid_cpp(cpp) == with_number_formatter(old, reference)
         return
-    digest = hashlib.sha256(cpp.encode("utf-8")).hexdigest()
+    # Derived, not measured: isolate the checked index in the boolean array control.
+    digest = hashlib.sha256(prior_array_index_checks(cpp).encode("utf-8")).hexdigest()
     if name in FLOAT_COUNTER_SOURCES:
         assert digest != baseline["cpp_sha256"], name
     else:
@@ -277,8 +279,13 @@ plot(request.security(syminfo.tickerid, timeframe.period, measure()))
     cpp = transpile(pine)
     begin = cpp.index("void _eval_security_0(")
     evaluator = cpp[begin:cpp.index("void evaluate_security(", begin)]
-    assert re.search(r"\bfor \(double _sec0_measure_\d+_i = ", evaluator), evaluator
-    assert not re.search(r"\bfor \(int _sec0_measure_\d+_i = ", evaluator), evaluator
+    # Derived, not measured: the shared header binds its counter before the loop.
+    counter = re.search(r"\bdouble (_sec0_measure_\d+_i) = 0;", evaluator)
+    assert counter and re.search(
+        rf"{counter[1]} = _sec0_measure_\d+_for_start;\s+for \(; .*?; {counter[1]} \+=",
+        evaluator,
+    ), evaluator
+    assert not re.search(r"\bint _sec0_measure_\d+_i = ", evaluator), evaluator
     for slot in ("start", "end", "step"):
         assert re.search(
             rf"\bdouble _sec0_measure_\d+_for_{slot} = ", evaluator,

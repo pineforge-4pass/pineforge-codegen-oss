@@ -99,7 +99,7 @@ def test_requests_have_separate_array_values():
     "samples.get(-1)",
     # Two equals the size, so the existing bounds check must stop the run.
     "samples.get(2)",
-    # An na integer index must reach the existing na-index check.
+    # An na integer index reaches the typed missing value path.
     "samples.get(int(na))",
 ])
 def test_checked_access_and_element_na_are_preserved(payload):
@@ -110,7 +110,9 @@ def test_checked_access_and_element_na_are_preserved(payload):
     # The normal checked getter still handles negative, invalid and na indices.
     assert ("int64_t __pf_array_index="
             "__pf_raw_index<0?__pf_raw_index+__pf_array_size:__pf_raw_index;") in body
-    assert 'if(is_na(__pf_raw_index_value)) _PF_ARRAY_STOP("index_out_of_bounds", "get",' in body
+    # Derived, not measured: requested reads use the same missing value as chart reads.
+    assert ("return na<__pf_array_value_type>();" in body) == ("int(na)" in payload)
+    assert 'if(std::isinf(__pf_raw_index_value)) _PF_ARRAY_STOP("index_out_of_bounds", "get",' in body
     assert 'if(__pf_array_index<0||__pf_array_index>=__pf_array_size)' in body
 
 

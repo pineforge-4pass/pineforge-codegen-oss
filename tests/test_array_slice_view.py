@@ -78,9 +78,10 @@ def test_slice_no_longer_warns_that_it_is_a_detached_copy():
 
 @pytest.mark.parametrize("authored_slice", [False, True])
 def test_slice_free_array_cpp_is_byte_identical_to_base(authored_slice):
-    # Compare the whole unit apart from the ticker helper and its include.
+    # Derived, not measured: compare outside the ticker helper and index checks.
     from tests._e2e import reference_codegen, transpile_json
     from tests._legacy_cpp import legacy_tickerid_cpp
+    from tests._numeric_expected import prior_array_index_checks
 
     reference = reference_codegen(BASE)
     assert reference is not None, f"required byte oracle commit {BASE} is missing"
@@ -108,6 +109,6 @@ def test_slice_free_array_cpp_is_byte_identical_to_base(authored_slice):
         path.write_text(pine)
         original = transpile_json(path, root=reference)
     assert original["ok"], original
-    assert legacy_tickerid_cpp(transpile(pine)) == original["cpp"]
+    assert prior_array_index_checks(legacy_tickerid_cpp(transpile(pine))) == original["cpp"]
 
 

@@ -12,7 +12,7 @@ perturbed inputs, evaluation order and journaling below are design-model
 checks, not additional TV observations.
 
 The observed top-level int(na) operand pattern is retained, with a native
-integral-type assertion. Floating NaN indices intentionally retain their error.
+integral-type assertion. The floating NaN controls below are derived.
 These are input-derived native reproducers, not a measured parity sweep of the
 original strategy.
 """
@@ -317,16 +317,21 @@ int main() {
             assert(strategy.values == original);
             assert(strategy._pf_array_journal.empty());
         }
+        // Derived, not measured: a floating NaN reads na like a missing rounded value.
+        assert(std::isnan(strategy.float_fetch(na<double>())));
+        // Derived, not measured: a floating NaN still stops a write.
         const std::string missing = "Index na is out of bounds. Array size is 2";
-        expect_error([&] { strategy.float_fetch(na<double>()); }, missing);
         expect_error([&] { strategy.float_store(na<double>(), price + 3.0); }, missing);
+        // Recorded on TradingView (2026-12-13): an infinite get index reports division by zero.
+        const std::string get_error =
+            "Division by zero encountered in the 'index' parameter of the 'array.get' function.";
+        // Derived, not measured: the write names array.set and both signs give the same error.
+        const std::string set_error =
+            "Division by zero encountered in the 'index' parameter of the 'array.set' function.";
         for (double index : {std::numeric_limits<double>::infinity(),
                              -std::numeric_limits<double>::infinity()}) {
-            const std::string message = std::string("Index ")
-                + (index > 0 ? "inf" : "-inf")
-                + " is out of bounds. Array size is 2";
-            expect_error([&] { strategy.float_fetch(index); }, message);
-            expect_error([&] { strategy.float_store(index, price + 3.0); }, message);
+            expect_error([&] { strategy.float_fetch(index); }, get_error);
+            expect_error([&] { strategy.float_store(index, price + 3.0); }, set_error);
         }
         assert(strategy.values == original);
         assert(strategy._pf_array_journal.empty());
