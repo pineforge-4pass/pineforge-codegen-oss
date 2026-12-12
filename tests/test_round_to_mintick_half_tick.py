@@ -1,4 +1,4 @@
-"""Decimal half steps in chart and requested expressions."""
+"""Whole and decimal steps in chart and requested expressions."""
 
 import math
 
@@ -86,7 +86,7 @@ def observations():
 
 
 @pytest.mark.parametrize("long_col, short_col", [(0, 1), (2, 3)], ids=["chart", "requested"])
-def test_decimal_half_ticks_round_up(observations, long_col, short_col):
+def test_decimal_half_ticks_round_away_from_zero(observations, long_col, short_col):
     split = len(_WANTED)
     actual = [row[long_col] for row in observations[:split]]
     actual.extend(row[short_col] for row in observations[split:])
@@ -161,16 +161,72 @@ pf_neg_zero = math.round(-close, 0)
 pf_neg_input = math.round(-close, places)
 plot(pf_hundreds + pf_tick + pf_plain + pf_zero + pf_input)
 """
-    prices = (1250.0, 1249.0, 12.4, 12.5, 0.5, 0.49999999999999994)
+    # Recorded on TradingView 2026-12-13
+    unit_steps = (
+        (0.5, 1),
+        (0.49999999999999994, 0),
+        (1876.4999999999998, 1876),
+        (1876.5, 1877),
+    )
+    prices = (1250.0, 1249.0, 12.4, 12.5, *(x for x, _ in unit_steps))
     rows = _native_values(source, [(x, x, x) for x in prices], (
         "pf_hundreds", "pf_tick", "pf_neg_tick", "pf_plain", "pf_zero",
         "pf_input", "pf_neg_plain", "pf_neg_zero", "pf_neg_input",
     ), tick=5.0)
     assert [rows[0][0], rows[1][0]] == [1300, 1200]
     assert [rows[2][1], rows[3][1]] == [10, 15]
-    assert rows[4][3:] == (1, 1, 1, -1, -1, -1)
-    assert rows[5][3:] == (0, 0, 0, 0, 0, 0)
+    for row, (price, wanted) in zip(rows[4:], unit_steps, strict=True):
+        assert row[3:] == (wanted,) * 3 + (-wanted,) * 3, price
     assert rows[5][2] == 0 and math.copysign(1, rows[5][2]) == 1
+
+
+# Recorded on TradingView 2026-12-13
+@pytest.mark.parametrize("tick, samples", [
+    (1.0, (
+        (1876.5, 1877),
+        (1876.4999999999998, 1876),
+    )),
+    (5.0, (
+        (12.5, 15),
+        (12.499999999999998, 10),
+    )),
+    (0.25, (
+        (250.125, 250.25),
+        (250.125 - 100 * math.ulp(250.125), 250.25),
+        (250.125 - 1000 * math.ulp(250.125), 250),
+        (6724.124999999999, 6724.25),
+    )),
+    (0.01, (
+        (3809.2949999999996, 3809.3),
+    )),
+])
+def test_recorded_half_ticks(tick, samples):
+    source = _HEADER + """pf_tick = math.round_to_mintick(close)
+pf_neg_tick = math.round_to_mintick(-close)
+plot(pf_tick + pf_neg_tick)
+"""
+    rows = _native_values(source, [(x, x, x) for x, _ in samples],
+                          ("pf_tick", "pf_neg_tick"), tick=tick)
+    for row, (price, wanted) in zip(rows, samples, strict=True):
+        assert row == pytest.approx((wanted, -wanted), abs=1e-9), price
+
+
+# Derived, not measured
+def test_decimal_tick_above_one_and_negative_precision():
+    source = _HEADER + """pf_tick = math.round_to_mintick(close)
+pf_neg_tick = math.round_to_mintick(-close)
+pf_hundreds = math.round(close, -2)
+pf_neg_hundreds = math.round(-close, -2)
+plot(pf_tick + pf_neg_tick + pf_hundreds + pf_neg_hundreds)
+"""
+    prices = (3.75, 3.7499999999999996, 1250.0, 1249.9999999999998)
+    rows = _native_values(source, [(x, x, x) for x in prices], (
+        "pf_tick", "pf_neg_tick", "pf_hundreds", "pf_neg_hundreds",
+    ), tick=2.5)
+    assert rows[0][:2] == (5, -5)
+    assert rows[1][:2] == (5, -5)
+    assert rows[2][2:] == (1300, -1300)
+    assert rows[3][2:] == (1200, -1200)
 
 
 @pytest.mark.parametrize("expression, uses_tick", [
