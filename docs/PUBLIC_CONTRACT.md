@@ -1073,10 +1073,15 @@ compile or does not match Pine behavior. Those are defects under the emission
 invariant, which applies with either value of `check_support`; see the
 [open defects](codegen-coverage-gaps.md).
 
-There is no installed command-line interface. This package makes no
-process-exit-code promises for a CLI, shell wrapper, or gate script. Consumers
-should use the Python exception and return-value contract or the JSON
-`ok`/`diagnostics` contract.
+The package installs one command, `pf-cpp-allowlist [FILE ...]`, which checks
+generated C++ against the allowlist. It reads UTF-8 files or standard input
+(`-` or no files) and prints each finding with its file, line, column, rule
+and reason. A completed check exits with `0` for no findings or `1` for one
+or more findings.
+
+The package makes no exit-code promises for shell wrappers or gate scripts.
+For transpilation, use the Python exception and return-value contract or the
+JSON `ok`/`diagnostics` contract.
 
 Generated C++ has a separate runtime pairing requirement: from 1.0.0 on,
 codegen `X.Y.Z` supports only engine `vX.Y.Z` with that release's generated
