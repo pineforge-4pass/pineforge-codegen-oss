@@ -575,46 +575,64 @@ def test_unicode_input_metadata_retains_the_authored_default_title_and_choices()
     assert _literal(result["cpp"], r"x\342\200\256y")[1] == "x\u202ey"
 
 
-def test_every_already_ascii_fixture_output_keeps_its_bytes(monkeypatch):
-    """Compare the unchanged lowering with its final serialized output."""
-    from pineforge_codegen.codegen import base
+_FIXTURE_ROOT = Path(__file__).parent / "fixtures"
+# This accepted fixture reaches numeric, collection and string emission.
+_REQUIRED_COMPARISON = "tail_f_tv/int_product.pine"
 
-    fixture_root = Path(__file__).parent / "fixtures"
-    library_root = fixture_root / "pine_libraries"
-    libraries = {
+
+def _fixture_sources() -> list[str]:
+    return [path.relative_to(_FIXTURE_ROOT).as_posix()
+            for path in sorted(_FIXTURE_ROOT.rglob("*.pine"))]
+
+
+_FIXTURE_SOURCES = _fixture_sources()
+
+
+def test_ascii_fixture_inventory():
+    assert _FIXTURE_SOURCES
+    assert _FIXTURE_SOURCES == _fixture_sources()
+    assert _REQUIRED_COMPARISON in _FIXTURE_SOURCES
+
+
+@pytest.fixture(scope="module")
+def fixture_libraries():
+    library_root = _FIXTURE_ROOT / "pine_libraries"
+    return {
         path.relative_to(library_root).with_suffix("").as_posix(): path.read_text(encoding="utf-8")
         for path in library_root.rglob("*.pine")
     }
-    compared = []
-    encoded = []
-    refused = []
-    for path in sorted(fixture_root.rglob("*.pine")):
-        source = path.read_text(encoding="utf-8")
-        expected_error = None
-        with monkeypatch.context() as original:
-            original.setattr(base, "ascii_cpp", lambda cpp, **_kwargs: cpp, raising=False)
-            try:
-                expected = transpile(source, filename=str(path), libraries=libraries)
-            except CompileError as error:
-                expected_error = str(error)
-        if expected_error is not None:
-            with pytest.raises(CompileError) as actual:
-                transpile(source, filename=str(path), libraries=libraries)
-            assert str(actual.value) == expected_error, path
-            refused.append(path.relative_to(fixture_root).as_posix())
+
+
+@pytest.mark.parametrize("rel", _FIXTURE_SOURCES)
+def test_every_already_ascii_fixture_output_keeps_its_bytes(rel, fixture_libraries, monkeypatch):
+    """Compare the unchanged lowering with its final serialized output."""
+    from pineforge_codegen.codegen import base
+
+    path = _FIXTURE_ROOT / rel
+    source = path.read_text(encoding="utf-8")
+    expected_error = None
+    with monkeypatch.context() as original:
+        original.setattr(base, "ascii_cpp", lambda cpp, **_kwargs: cpp, raising=False)
+        try:
+            expected = transpile(source, filename=str(path), libraries=fixture_libraries)
+        except CompileError as error:
+            expected_error = str(error)
+    if expected_error is not None:
+        with pytest.raises(CompileError) as actual:
+            transpile(source, filename=str(path), libraries=fixture_libraries)
+        assert str(actual.value) == expected_error, path
+        outcome = "refused"
+    else:
+        cpp = transpile(source, filename=str(path), libraries=fixture_libraries)
+        assert cpp.isascii(), path
+        if source.isascii() or expected.isascii():
+            assert cpp.encode("utf-8") == expected.encode("utf-8"), path
+            outcome = "compared"
         else:
-            cpp = transpile(source, filename=str(path), libraries=libraries)
-            assert cpp.isascii(), path
-            if source.isascii() or expected.isascii():
-                assert cpp.encode("utf-8") == expected.encode("utf-8"), path
-                compared.append(path.relative_to(fixture_root).as_posix())
-            else:
-                encoded.append(path.relative_to(fixture_root).as_posix())
-    # This existing accepted fixture reaches numeric, collection and string emission.
-    assert "tail_f_tv/int_product.pine" in compared
-    print(f"ASCII fixture outputs compared: {len(compared)}; "
-          f"Unicode outputs encoded: {len(encoded)}; "
-          f"unchanged refusals: {len(refused)}")
+            outcome = "encoded"
+    if rel == _REQUIRED_COMPARISON:
+        assert outcome == "compared"
+    print(f"ASCII fixture {outcome}: {rel}")
 
 
 def test_population_counter_uses_literal_and_comment_boundaries():

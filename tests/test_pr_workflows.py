@@ -540,7 +540,7 @@ def assert_pytest_jobs_are_cut_the_same_way(pr_workflow, push_workflow):
     push and dispatch workflow runs the same parts, with the same environment and the
     same commands, so that neither of them can silently run less than the whole suite.
     """
-    from tests.test_gke_pr_admission import BALANCED_SHARDS as PYTEST_SHARDS, mapping_at, runs
+    from tests.test_gke_pr_admission import WORKFLOW_SHARDS as PYTEST_SHARDS, mapping_at, runs
 
     pr_job = job_blocks(pr_workflow)["pytest"]
     push_job = job_blocks(push_workflow)["pytest"]
@@ -554,8 +554,7 @@ def assert_pytest_jobs_are_cut_the_same_way(pr_workflow, push_workflow):
         'python -m pip install -e ".[dev]"',
         "python -m pytest -q -n auto -rs --junitxml=pytest-results.xml",
     ], PYTEST_CUT_MESSAGES["commands"]
-    # Both expected texts come from the constant that the admission rule uses, written
-    # the way that rule reads them.
+    # Pin the installed split even while admission allows the next split too.
     axis = "[" + ", ".join(str(part) for part in range(1, PYTEST_SHARDS + 1)) + "]"
     assert matrix.get("shard") == axis, PYTEST_CUT_MESSAGES["axis"]
     variable = '"${{ matrix.shard }}/' + str(PYTEST_SHARDS) + '"'
@@ -602,10 +601,12 @@ def test_both_real_workflows_are_cut_into_ten_parts():
     )
 
 
-def test_cut_check_holds_for_the_ten_part_texts_and_refuses_a_change_to_one_of_them():
-    from tests.test_gke_pr_admission import BALANCED_SHARDS as PYTEST_SHARDS, ten_part_workflow, replace_once
+def test_cut_check_holds_for_the_installed_split_and_refuses_a_change_to_one_workflow():
+    from tests.test_gke_pr_admission import (
+        WORKFLOW_SHARDS as PYTEST_SHARDS, balanced_part_workflow, replace_once,
+    )
 
-    texts = real_workflows_in_shape(ten_part_workflow)
+    texts = real_workflows_in_shape(lambda text: balanced_part_workflow(text, PYTEST_SHARDS))
     assert_pytest_jobs_are_cut_the_same_way(*texts)
     pr_workflow, push_workflow = texts
     reference_job = job_blocks(push_workflow)["native-check"]
@@ -638,13 +639,13 @@ def test_cut_check_holds_for_the_ten_part_texts_and_refuses_a_change_to_one_of_t
 
 def test_cut_check_refuses_two_equal_texts_that_are_not_cut_as_expected():
     from tests.test_gke_pr_admission import (
-        BALANCED_SHARDS as PYTEST_SHARDS, ten_part_workflow, one_part_workflow, replace_once,
+        WORKFLOW_SHARDS as PYTEST_SHARDS, balanced_part_workflow, one_part_workflow, replace_once,
     )
 
     # Both workflows projected to one part: no shard entry and no variable.
     assert_cut_refused(*real_workflows_in_shape(one_part_workflow), "axis",
                        "both workflows in one part")
-    ten_part = real_workflows_in_shape(ten_part_workflow)
+    balanced = real_workflows_in_shape(lambda text: balanced_part_workflow(text, PYTEST_SHARDS))
     # The same change in both texts keeps them equal, so only the assertions on the
     # expected content can refuse them.
     for label, before, after, reason in [
@@ -658,14 +659,14 @@ def test_cut_check_refuses_two_equal_texts_that_are_not_cut_as_expected():
         ("the PF_TEST_SHARD line removed", shard_variable_line(PYTEST_SHARDS), "", "variable"),
         ("pytest workers changed to 2", "pytest -q -n auto -rs", "pytest -q -n 2 -rs", "commands"),
     ]:
-        changed = [replace_once(text, before, after) for text in ten_part]
+        changed = [replace_once(text, before, after) for text in balanced]
         assert_cut_refused(*changed, reason, f"{label} in both workflows")
     # The install line stands in more than one job, so it is changed inside the pytest
     # job alone. Changed in both workflows alike, the two jobs stay equal, and only the
     # assertion on the commands themselves can refuse them.
     install = 'python -m pip install -e ".[dev]"'
     changed = []
-    for text in ten_part:
+    for text in balanced:
         body = job_blocks(text)["pytest"]
         without_extras = replace_once(body, install, "python -m pip install -e .")
         changed.append(replace_once(text, body, without_extras))
