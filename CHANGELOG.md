@@ -49,6 +49,10 @@ supported as exact pairs; on the 0.x line they are independent. See the
   for variance, standard deviation and covariance, the rank for min and
   max, and the separator for join
   ([#634](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/634)).
+- With a rank, `array.min` and `array.max` now put missing values last
+  and return `na` when the rank selects one in an `int` array, as they
+  already did for `float` arrays
+  ([#646](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/646)).
 - When the analyzer binds `plotbar` or `plotarrow` to a script function,
   the emitter now uses its return value in assignments and expressions
   ([#620](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/620)).
