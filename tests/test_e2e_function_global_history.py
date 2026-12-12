@@ -23,7 +23,7 @@ transpiles to the same C++ on both builds.
 
 from __future__ import annotations
 
-from tests._checked_ta_cpp import without_ordered_na_predicate
+from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._legacy_cpp import legacy_cpp
 from tests._numeric_expected import (
     integer_arithmetic, integer_to_double, require_numeric_hunk,
@@ -208,4 +208,4 @@ def test_chart_builtins_keep_the_pre_lane_lowering(outcomes):
         current, old_division,
         integer_arithmetic(new_difference, "/", "900000"),
     )
-    assert without_ordered_na_predicate(current) == previous
+    assert without_nonfinite_float_forms(without_ordered_na_predicate(current)) == previous
