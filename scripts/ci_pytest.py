@@ -1,4 +1,4 @@
-"""Compare pytest counts, refresh timing data, or join the native reports."""
+"""Compare pytest inventories and engine skips, refresh timings or join native reports."""
 import json
 import math
 import os
@@ -48,6 +48,10 @@ def parts(version):
         raise ValueError(f"pytest parts for Python {version}: found {found}, "
                          f"expected 1 to N for N in {PARTS}")
     return inputs((f"pytest-{version}-shard-{i}" for i in found), "pytest-results.xml")
+
+
+def native_parts():
+    return inputs(("native-part-1", "native-part-2", "native-part-3"), "junit.xml")
 
 
 def _inventory(ids):
@@ -163,10 +167,75 @@ def refresh():
     print(f"Recorded {len(durations)} Python 3.12 durations")
 
 
+# Module marks, fixtures and runtime guards can each stop a test first. Match
+# the prerequisite they name, including capabilities reported as strict xfails.
+ENGINE_INPUT = re.compile(
+    r"\b(?:PINEFORGE_(?:ENGINE_\w+|REFERENCE_ENGINE|EIGEN_INCLUDE|GENERATED_INCLUDE|\w+_FEED)"
+    r"|engine|libpineforge|Eigen3?|CXX|compiler|clang|paired (?:native|runtime) inputs"
+    r"|corpus 1m feed|scripts/run_strategy\.py)\b",
+    re.IGNORECASE,
+)
+
+
+def engine_skip_reason(case):
+    skip = case.find("skipped")
+    if skip is None:
+        return None
+    message = skip.get("message", "")
+    detail = skip.text or ""
+    if "private fixtures not present:" in message or "private fixtures not present:" in detail:
+        return None
+    for reason in (message, detail):
+        if ENGINE_INPUT.search(reason):
+            return reason
+    return None
+
+
+def engine_skips():
+    reports = [path for version in VERSIONS for path in parts(version)]
+    reports.extend(native_parts())
+    exceptions = Path("tests/engine_skips.tsv")
+    print("Files to read:", exceptions, flush=True)
+    listed = {}
+    for number, line in enumerate(exceptions.read_text(encoding="utf-8").splitlines(), 1):
+        key, _, reason = line.partition("\t")
+        if not key.strip() or not reason.strip() or key in listed:
+            raise ValueError(f"{exceptions}:{number}: expected a unique id and reason, got {line!r}")
+        listed[key] = reason
+
+    blocked = {}
+    other = set()
+    for path in reports:
+        for row in suites(path):
+            for case in row.findall("testcase"):
+                if not case.get("classname") or not case.get("name"):
+                    raise ValueError(f"{path}: expected testcase classname and name, got {case.attrib}")
+                key = f"{case.attrib['classname']}::{case.attrib['name']}"
+                reason = engine_skip_reason(case)
+                if reason is None:
+                    # A run or a different prerequisite disproves "engine skip everywhere".
+                    other.add(key)
+                else:
+                    blocked.setdefault(key, set()).add(reason)
+
+    missing = blocked.keys() - other
+    for key in sorted(missing):
+        if key in listed:
+            print(f"SKIP: {key}: {listed[key]}")
+        else:
+            print(f"::error::Engine input missing in every collecting job: {key}: "
+                  + "; ".join(sorted(blocked[key])))
+    for key in sorted(listed.keys() - missing):
+        print(f"::error::Remove stale engine skip: {key}")
+    print(f"Skipped everywhere for engine inputs: {len(missing)}; listed: {len(listed)}; "
+          f"unlisted: {len(missing - listed.keys())}")
+    return int(missing != listed.keys())
+
+
 def merge():
     combined = ET.Element("testsuites")
     seen = set()
-    for path in inputs(("native-part-1", "native-part-2", "native-part-3"), "junit.xml"):
+    for path in native_parts():
         for row in suites(path):
             for case in row.findall("testcase"):
                 key = nodeid(case)
@@ -179,6 +248,7 @@ def merge():
 
 if __name__ == "__main__":
     try:
-        sys.exit({"count": count, "refresh": refresh, "merge": merge}[sys.argv[1]]())
+        commands = {"count": count, "refresh": refresh, "merge": merge, "engine-skips": engine_skips}
+        sys.exit(commands[sys.argv[1]]())
     except (OSError, ValueError, KeyError, ET.ParseError) as error:
         sys.exit(f"NOT COMPARED: expected complete pytest reports, received {error}")
