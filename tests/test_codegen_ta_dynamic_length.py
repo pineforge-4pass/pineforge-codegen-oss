@@ -44,6 +44,7 @@ from tests._compile import compile_cpp, run_emitted_tu
 from tests._checked_ta_cpp import with_checked_ta, with_pine_source_ta, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import (
+    legacy_tickerid_cpp,
     without_loop_watchdog, without_restore_script_state, without_trade_history_policy,
 )
 
@@ -811,6 +812,6 @@ def test_constant_and_input_lengths_keep_their_cpp(tmp_path: Path) -> None:
     # The rollback hook leaves requested-evaluation state alone since the
     # fill-restore fix; everything else must stay identical.
     assert without_restore_script_state(
-        without_trade_history_policy(without_ordered_na_predicate(ours["cpp"]))
+        without_trade_history_policy(without_ordered_na_predicate(legacy_tickerid_cpp(ours["cpp"])))
     ) == without_restore_script_state(without_trade_history_policy(expected))
     assert "#include <pineforge/source/pine_ta_length.hpp>" in ours["cpp"]

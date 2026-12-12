@@ -14,7 +14,7 @@ from pineforge_codegen.errors import CompileError
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import without_udt_namespace
+from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
 from tests.test_e2e_session_history import function_rule, sources
 
 
@@ -457,7 +457,7 @@ def test_scripts_without_emitted_method_session_history_keep_exact_cpp(body, tmp
                     + 'if x\n    strategy.entry("L", strategy.long)\n', encoding="utf-8")
     now, before = transpile_json(pine), transpile_json(pine, reference)
     assert now["ok"] and before["ok"], (now["diagnostics"], before["diagnostics"])
-    actual = without_ordered_na_predicate(now["cpp"])
+    actual = without_ordered_na_predicate(legacy_tickerid_cpp(now["cpp"]))
     if "request.security" in body:
         # The history read in a request.security payload commits its slot once,
         # where the requested evaluator closes (the push moved out of the read

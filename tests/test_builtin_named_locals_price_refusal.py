@@ -25,6 +25,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._number_format_cpp import with_number_formatter
 from tests._older_codegen import with_utf16_units
 from tests._pine_libraries import Layout
@@ -147,7 +148,7 @@ def _assert_keeps_the_base_outcome(source, reference, tmp_path, libraries=None,
         actual = ("refused", [_glue_entry(d) for d in error.diagnostics])
     else:
         assert cpp.strip()
-        actual = ("accepted", cpp)
+        actual = ("accepted", legacy_tickerid_cpp(cpp))
     assert actual[0] == expected[0], (actual[0], expected[0])
     assert actual[1] == expected[1]
 

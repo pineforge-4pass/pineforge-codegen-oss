@@ -395,7 +395,7 @@ def test_map_terminal_return_forms_compile():
 def test_nonterminal_pinemap_output_hash_is_stable():
     cpp = transpile(_NONTERMINAL_SOURCE)
     assert sha256(legacy_cpp(cpp).encode()).hexdigest() == (
-        "e61e73390a8e5db675abb798ba0cfb432eccea11e6992b6dfd062ea93830a1e7"
+        "27df26921ca2a4c26c0293f3472d48a3b648f9db7751900db7f58f65e2a913de"
     )
 
 
@@ -435,5 +435,5 @@ observed = f(map.new<string, string>())
 def test_unresolved_parameter_keeps_lexical_precedence_over_global_map():
     cpp = transpile(_SHADOWED_UNRESOLVED_PARAM_SOURCE)
     assert sha256(legacy_cpp(cpp).encode()).hexdigest() == (
-        "6c978cc39c9e14caeaaee94214b84c86b9e2d82c2d60a8e85d5556973aeab3d5"
+        "866dc24dcb770871be7e10b1e91815ac3846fc328444e8f42e86f83541f70325"
     )

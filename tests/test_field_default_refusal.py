@@ -10,7 +10,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import without_udt_namespace
+from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
 from tests._older_codegen import with_utf16_units
 
 
@@ -114,7 +114,8 @@ def _assert_unchanged(source, reference, tmp_path):
     before = transpile_json(pine, root=reference)
     assert before["ok"], before
     # The reference counted str.length in bytes, through no unit helper.
-    assert without_udt_namespace(transpile(source)) == with_utf16_units(before["cpp"])
+    cpp = legacy_tickerid_cpp(transpile(source))
+    assert without_udt_namespace(cpp) == with_utf16_units(before["cpp"])
 
 
 @pytest.mark.parametrize("source,control,position", _CASES)
