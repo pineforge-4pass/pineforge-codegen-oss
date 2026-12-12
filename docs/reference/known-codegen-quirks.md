@@ -340,19 +340,30 @@ you delete or weaken the special case, the test will tell you.
     `cum`/`barssince`/`valuewhen`/`cross*`/`rising`/`falling`/`math.sum`
     (`LAZY_PER_EXECUTION_TA`) keep the reached-only inline compute, which is
     TradingView's per-execution clock, and never precalc.
-    For #458 the chart site must be `x := ta.func(src, length)` directly in
-    the then body of a top-level `if` statement. `lowest` and `highest` take
-    their window from the last `length` executions (literal, input, simple and
-    series lengths). `highestbars` uses that window only with a simple or
-    series length; its result is the winning sample's chart bar index minus
-    the current bar index, including gaps. Both November probes held the
-    length at five (`tests/test_issue_458_last_five_executions.py`,
+
+    **Conditional extrema (#458).** When a chart `if` / `else` block decides
+    when `ta.lowest(src, length)` or `ta.highest(src, length)` runs, the
+    window counts the call's last `length` executions for literal, input,
+    simple and series lengths. A skipped block or an unchosen `?:` arm
+    inside it takes no slot. The rule covers the bodies of `if`, `else if`
+    and `else`, including nested and value-form `if`. It applies to ordinary
+    and tuple declarations, assignments and compound assignments, operands,
+    arguments and history reads (`tests/test_conditional_extreme_execution_window.py`).
+
+    The block rule skips `if` conditions at every depth (including `else if`)
+    and arms of `?:` outside such blocks. It also leaves the right operand of
+    `and` / `or`, `var` / `varip` initializers, loops, switches, function and
+    method bodies, and `request.security` / `request.security_lower_tf`
+    expressions to their own rules (`tests/test_issue_458_narrow_reach.py`).
+
+    `ta.highestbars` uses the execution window only for a simple or series
+    length in a direct `x := ta.highestbars(src, length)` in the then body
+    of a top-level chart `if`. The offset is the winning sample's chart bar
+    index minus the current bar index, including gaps. Literal and input
+    lengths for `ta.highestbars`, implicit-source overloads and `ta.lowestbars`
+    keep their previous lowering (`tests/test_issue_458_last_five_executions.py`,
     `tests/test_issue_458_bar_distance_offsets.py`).
-    The implicit-source overloads, `lowestbars`, and literal or input
-    `highestbars` keep their previous lowering. So do declarations (including
-    `var`, `varip` and tuple bindings), compound stores, conditions, `else`
-    and `else if`, nested or value-form `if`, operands, arguments, history
-    reads, loops, switches, functions, methods and `request.security` copies.
+
     A `change`/`mom`/`roc` in a top-level
     if block -- an else-if's or a nested if's condition and statements, and
     a value-form if's -- runs only on the bars its block runs and reads

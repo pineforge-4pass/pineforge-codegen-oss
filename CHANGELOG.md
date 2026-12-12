@@ -24,6 +24,14 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- The Python source archive now includes `AGENTS.md`, so the links to the
+  emission invariant in the README and contributor guide work offline.
+- The reference now explains which calls use an execution window as of
+  1.16.0. When a chart `if` or `else` block runs `ta.lowest(src, length)`
+  or `ta.highest(src, length)`, the window counts the call's own executions,
+  including in nested blocks, local declarations and `?:` arms inside a
+  block. `ta.highestbars` keeps the direct reassignment rule
+  ([#579](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/579)).
 - Array functions and methods honor named arguments, including the bias
   for variance, standard deviation and covariance, the rank for min and
   max, and the separator for join
@@ -1404,15 +1412,18 @@ pairing documentation updates landed before `1.6.0`.
 
 ## 1.5.0 — 2026-10-12
 
-A minor release of the exact engine/codegen pair, paired with engine `v1.5.0`
-and dated 2026-10-12. This entry records the diagnostic additions below and the
-report-contract documentation for the paired engine fix, and nothing else: the
-codegen change is diagnostics only; the report documentation adds no Python,
-JSON, diagnostic or emitted-C++ change of its own, and no analyzer or
-code-generation file differs.
+This release adds `transpile_with_request_inventory()`, which returns the five
+keys of `transpile_full()` plus a request-feed inventory bound to the generated
+C++. The release pairs with engine `v1.5.0`, adds diagnostic notes and user
+messages, and documents which run owns a report.
 
 ### Compatibility and migration
 
+- **`transpile_with_request_inventory()` runs the pipeline once.** Its new
+  `request_feed_inventory` field lists every bar request the compiled strategy
+  can make, including requests for the chart symbol. The `requests` field
+  still lists only requests for other symbols
+  ([#195](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/195)).
 - **`note` is a third diagnostic severity, and it is nonfatal.** A diagnostic
   is now an `error`, a `warning` or a `note`: `Level.NOTE` in Python and `"note"`
   as the `severity` of a catalog entry and of a JSON diagnostic. A note is
