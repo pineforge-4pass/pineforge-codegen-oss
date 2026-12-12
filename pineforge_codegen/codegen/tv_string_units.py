@@ -12,9 +12,8 @@ A cut between the two units of an emoji leaves a lone surrogate. UTF-8 has no
 form for it, so each half is kept as its own three-byte sequence, the form
 ``str.split`` gives its parts: the length of such a half is one unit.
 
-The emitted C++ uses only ordinary byte types: the units are ``uint16_t`` in a
-``std::vector``, because the emitter contract bars the wide character types
-(``tests/test_codegen_ascii.py``).
+The units are ``uint16_t`` in a ``std::vector``. Regex search can widen
+each decoded unit to one regex element, without emitting wide literals.
 
 The block is emitted only when the body emits a call of one of the helpers
 (a call that is only a plot argument emits nothing). The emitter holds the
@@ -180,7 +179,21 @@ inline std::string _pf_u8_match(const std::string& source, const std::string& pa
     for (const auto unit : pattern_units) if (unit >= 0x80u) wide.push_back(unit);
     std::sort(wide.begin(), wide.end());
     wide.erase(std::unique(wide.begin(), wide.end()), wide.end());
-    if (wide.size() > 0x80u) return pine_str_match(source, pattern);
+    if (wide.size() > 0x80u) {
+        // The alphabet no longer fits in the free bytes. Give each decoded
+        // unit one regex element, including each half of a surrogate pair.
+        const std::wstring text(source_units.begin(), source_units.end());
+        try {
+            const std::wregex expression(pattern_units.begin(), pattern_units.end());
+            std::wsmatch match;
+            if (!std::regex_search(text, match, expression)) return {};
+            const auto& part = match[match.size() > 1 ? 1 : 0];
+            return _pf_u16_encode(source_units, part.first - text.cbegin(),
+                                  part.second - text.cbegin());
+        } catch (const std::regex_error&) {
+            return {};
+        }
+    }
     const auto narrow = [&](const std::vector<uint16_t>& units) {
         std::string mapped;
         mapped.reserve(units.size());

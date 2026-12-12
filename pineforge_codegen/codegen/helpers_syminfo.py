@@ -63,11 +63,6 @@ PREFIX_TO_COUNTRY: dict[str, str] = {
 # C++ code generation
 # ---------------------------------------------------------------------------
 
-# The futures-suffix regex: strips one or more digits at the end, optionally
-# followed by a ``!``.  Examples:
-#   CME_MINI:ES1!  → CME_MINI:ES
-#   NYMEX:CL2!     → NYMEX:CL
-#   NASDAQ:AAPL    → NASDAQ:AAPL  (no suffix, unchanged)
 _MAIN_TICKERID_CPP = r"""
 static inline std::string _pf_derive_prefix(const std::string& tickerid) {
     std::size_t colon = tickerid.find(':');
@@ -75,20 +70,13 @@ static inline std::string _pf_derive_prefix(const std::string& tickerid) {
 }
 
 static inline std::string _pf_derive_main_tickerid(const std::string& tickerid) {
-    // Strip trailing digits (optionally followed by '!') from the symbol part.
-    // e.g. "CME_MINI:ES1!" -> "CME_MINI:ES", "NYMEX:CL2!" -> "NYMEX:CL"
-    std::string result = tickerid;
-    std::size_t colon = result.find(':');
-    std::size_t start = (colon == std::string::npos) ? 0 : colon + 1;
-    // Find end of base symbol (strip trailing digits + optional '!')
-    std::size_t end = result.size();
-    if (end > start && result[end - 1] == '!') {
-        --end;
-    }
-    while (end > start && std::isdigit((unsigned char)result[end - 1])) {
-        --end;
-    }
-    return result.substr(0, end);
+    // A numbered suffix needs both the final '!' and a nonempty base symbol.
+    if (tickerid.empty() || tickerid.back() != '!') return tickerid;
+    const auto bang = tickerid.size() - 1;
+    auto end = bang;
+    while (end && std::isdigit(static_cast<unsigned char>(tickerid[end - 1]))) --end;
+    if (end == bang || end == 0 || tickerid[end - 1] == ':') return tickerid;
+    return tickerid.substr(0, end);
 }
 """.strip()
 

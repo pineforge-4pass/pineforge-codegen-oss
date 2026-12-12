@@ -468,13 +468,10 @@ cpp = transpile(pine)   # emitted on_bar tail records `r` each bar
 
 Trace a script variable or an expression over script variables and bar
 fields, such as `// @pf-trace gap=close - e` or
-`// @pf-trace body=math.abs(close - open)`. A `ta.*` call written in the
-pragma itself has no registered call site: `// @pf-trace rsi=ta.rsi(close, 14)` records
-`na` on every bar, and its C++ carries an `/* unsupported: ta.rsi */` marker.
-0.10.4, 1.0.0, 1.0.1, 1.1.0, 1.2.0 and 1.3.0 all behave this way.
-This placeholder is an implementation gap under the
-[emission invariant](AGENTS.md#emission-invariant); see the
-[open defects](docs/codegen-coverage-gaps.md).
+`// @pf-trace body=math.abs(close - open)`. A stateful call written in
+the pragma, such as `// @pf-trace delta=ta.change(close)`, has its own
+call site and runs when tracing is enabled. To observe the exact value
+already computed by the script, trace its variable as in the example above.
 
 ### Advanced: run the pipeline stages directly
 

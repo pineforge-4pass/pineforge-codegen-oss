@@ -2632,7 +2632,10 @@ private:
         #    ``and``/``or`` RHS or ternary arm of a top-level statement is
         #    evaluated every bar BEFORE the statement, and so is an eligible user
         #    call read at an offset there (TV rules, see ``ta.py``).
+        trace_expressions = {id(p.expr_node) for p in self.ctx.pf_trace_pragmas or ()}
         for stmt in self.ctx.ast.body:
+            if isinstance(stmt, ExprStmt) and id(stmt.expr) in trace_expressions:
+                continue  # Evaluated once inside the trace guard below.
             self._emit_lazy_edge_ta_hoists(stmt, lines, indent=2)
             self._emit_lazy_call_history_hoists(stmt, lines, indent=2)
             try:
@@ -2764,7 +2767,7 @@ private:
             r"\b_pf_(?:u16_(?:length|pos|substr_checked|contains|affix|rejoin)|u8_match)\(",
             cpp_code_only("\n".join(lines)),
         ):
-            lines[marker] = TV_STRING_UNITS_CPP
+            lines[marker] = "#include <regex>\n" + TV_STRING_UNITS_CPP
         else:
             del lines[marker:marker + 2]
 
