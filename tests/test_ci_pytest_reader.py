@@ -1,4 +1,5 @@
-"""The CI count reader accepts a bare count or an id list in collected.txt."""
+"""Exercise the CI collection comparison for counting tests and refreshing durations."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -108,3 +109,50 @@ def test_reader_part_count(tmp_path, dropped, expected, words):
     if expected:
         assert "::error::Python 3.11 NOT COMPARED:" in result.stdout
         assert "::error::Python 3.12" not in result.stdout
+
+
+@pytest.mark.parametrize("collected, uploaded, expected", [
+    pytest.param(15, 10, 1, id="parts-11-15-missing"),
+    pytest.param(16, 15, 1, id="one-report-missing"),
+    pytest.param(15, 15, 0, id="complete"),
+])
+def test_refresh_requires_complete_collection(tmp_path, collected, uploaded, expected):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(ROOT / "scripts/ci_pytest.py", scripts / "ci_pytest.py")
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    names = [f"test_case_{i}" for i in range(1, collected + 1)]
+    (tests / "test_sample.py").write_text(
+        "".join(f"def {name}(): pass\n" for name in names), encoding="utf-8",
+    )
+    reports = tmp_path / "reports"
+    collection = reports / "pytest-3.12-collection-1"
+    collection.mkdir(parents=True)
+    ids = [f"tests/test_sample.py::{name}" for name in names]
+    (collection / "collected.txt").write_text("\n".join(ids) + "\n", encoding="utf-8")
+    for part, name in enumerate(names[:uploaded], 1):
+        suite = ET.Element("testsuite", tests="1")
+        ET.SubElement(suite, "testcase", classname="tests.test_sample", name=name, time=str(part))
+        directory = reports / f"pytest-3.12-shard-{part}-1"
+        directory.mkdir()
+        ET.ElementTree(suite).write(directory / "pytest-results.xml", encoding="utf-8")
+
+    result = subprocess.run(
+        ["python3", "-I", "scripts/ci_pytest.py", "refresh"],
+        cwd=tmp_path, env={**os.environ, "GITHUB_RUN_ATTEMPT": "1"},
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    durations = tmp_path / ".test_durations"
+    if expected:
+        assert "NOT COMPARED:" in result.stderr
+        assert f"missing={collected - uploaded} " in result.stderr
+        for missing in ids[uploaded:]:
+            assert missing in result.stderr
+        assert f"before={collected}, parts={uploaded}" in result.stderr
+        assert not durations.exists()
+    else:
+        assert json.loads(durations.read_text(encoding="utf-8")) == {
+            key: float(part) for part, key in enumerate(ids, 1)
+        }

@@ -75,54 +75,62 @@ def junit_id(case, collected):
     return "::".join((case.attrib["classname"], name))
 
 
+def _compare_collection(version):
+    """Return the collection size, part count and parsed cases only on a match."""
+    before = after = "unavailable"
+    problems = []
+    collected = None
+    try:
+        baseline, = inputs([f"pytest-{version}-collection"], "collected.txt")
+        with baseline.open(encoding="utf-8") as source:
+            lines = [line.removesuffix("\n") for line in source]
+        if len(lines) == 1 and lines[0].isdecimal():
+            # A bare count, as the collection writer records it before the id list.
+            before = int(lines[0])
+        else:
+            before, collected, collection_repeats = _inventory(lines)
+    except (OSError, ValueError, KeyError) as error:
+        problems.append(str(error))
+    try:
+        paths = parts(version)
+        cases = [case for path in paths for row in suites(path)
+                 for case in row.findall("testcase")]
+        after = len(cases)
+        if collected is not None:
+            _, reported, part_repeats = _inventory(junit_id(case, collected) for case in cases)
+    except (OSError, ValueError, KeyError, ET.ParseError) as error:
+        problems.append(str(error))
+    if not problems and collected is None and (before <= 0 or before != after):
+        problems.append("collection and part totals differ or are empty")
+    if not problems and collected is not None:
+        missing = collected - reported
+        extra = reported - collected
+        repeated = collection_repeats | part_repeats
+        if not collected:
+            problems.append("empty collection")
+        if not collected or missing or extra or repeated:
+            problems.extend((
+                f"missing={len(missing)} {sorted(missing)[:5]}",
+                f"extra={len(extra)} {sorted(extra)[:5]}",
+                f"repeated={len(repeated)} {sorted(repeated)[:5]} "
+                f"(in collection={len(collection_repeats)}, in parts={len(part_repeats)})",
+            ))
+    if problems:
+        raise ValueError(f"{'; '.join(problems)}; before={before}, parts={after}")
+    return before, len(paths), cases
+
+
 def count():
     failed = False
     for version in VERSIONS:
-        before = after = "unavailable"
-        problems = []
-        collected = None
         try:
-            baseline, = inputs([f"pytest-{version}-collection"], "collected.txt")
-            with baseline.open(encoding="utf-8") as source:
-                lines = [line.removesuffix("\n") for line in source]
-            if len(lines) == 1 and lines[0].isdecimal():
-                # A bare count, as the collection writer records it before the id list.
-                before = int(lines[0])
-            else:
-                before, collected, collection_repeats = _inventory(lines)
-        except (OSError, ValueError, KeyError) as error:
-            problems.append(str(error))
-        try:
-            paths = parts(version)
-            cases = [case for path in paths for row in suites(path)
-                     for case in row.findall("testcase")]
-            after = len(cases)
-            if collected is not None:
-                _, reported, part_repeats = _inventory(junit_id(case, collected) for case in cases)
-        except (OSError, ValueError, KeyError, ET.ParseError) as error:
-            problems.append(str(error))
-        if not problems and collected is None and (before <= 0 or before != after):
-            problems.append("collection and part totals differ or are empty")
-        if not problems and collected is not None:
-            missing = collected - reported
-            extra = reported - collected
-            repeated = collection_repeats | part_repeats
-            if not collected:
-                problems.append("empty collection")
-            if not collected or missing or extra or repeated:
-                problems.extend((
-                    f"missing={len(missing)} {sorted(missing)[:5]}",
-                    f"extra={len(extra)} {sorted(extra)[:5]}",
-                    f"repeated={len(repeated)} {sorted(repeated)[:5]} "
-                    f"(in collection={len(collection_repeats)}, in parts={len(part_repeats)})",
-                ))
-        if problems:
-            print(f"::error::Python {version} NOT COMPARED: {'; '.join(problems)}; "
-                  f"before={before}, parts={after}")
+            before, part_count, cases = _compare_collection(version)
+        except ValueError as error:
+            print(f"::error::Python {version} NOT COMPARED: {error}")
             failed = True
         else:
-            print(f"Collected tests for Python {version}: {before} = {after} "
-                  f"over {len(paths)} parts")
+            print(f"Collected tests for Python {version}: {before} = {len(cases)} "
+                  f"over {part_count} parts")
     return int(failed)
 
 
@@ -141,15 +149,14 @@ def nodeid(case):
 
 
 def refresh():
+    _, _, cases = _compare_collection("3.12")
     durations = {}
-    for path in parts("3.12"):
-        for row in suites(path):
-            for case in row.findall("testcase"):
-                key = nodeid(case)
-                seconds = float(case.attrib["time"])
-                if key in durations or not math.isfinite(seconds) or seconds < 0:
-                    raise ValueError(f"duplicate node or invalid duration: {key}")
-                durations[key] = seconds
+    for case in cases:
+        key = nodeid(case)
+        seconds = float(case.attrib["time"])
+        if key in durations or not math.isfinite(seconds) or seconds < 0:
+            raise ValueError(f"duplicate node or invalid duration: {key}")
+        durations[key] = seconds
     Path(".test_durations").write_text(
         json.dumps(durations, sort_keys=True, indent=1) + "\n", encoding="utf-8",
     )
