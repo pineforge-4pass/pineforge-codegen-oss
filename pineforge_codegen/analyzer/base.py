@@ -5123,10 +5123,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 id(call), ()
             )
             for index in params:
-                if (index >= len(actuals) or index >= len(recorded)
-                        or actuals[index] is None):
+                if index >= len(actuals) or index >= len(recorded):
                     continue
                 shared = shared_family(callee, index)
+                if actuals[index] is None:
+                    # The visitor bound the default. Include its type if this
+                    # body ends up shared, without requesting extra copies.
+                    family = recorded[index]
+                    if (shared == PineType.INT and family != shared
+                            and family in self._ARGUMENT_FAMILIES):
+                        slots = self._family_int_conflicts.setdefault(callee, {})
+                        slots.setdefault(index, set()).add(family)
+                    continue
                 if reads(actuals[index], owner_params):
                     # The definition was visited without a concrete collection
                     # type. Its element can now prove a numeric family.
@@ -5249,6 +5257,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
         # Wait for the copy decision: widening the first call earlier would
         # hide the conflict and prevent ordinary calls from getting variants.
+        if dropped:
+            self._record_shared_forwards(dropped, close_over_callers(dropped), func_info_by_name)
         for callee, slots in self._family_int_conflicts.items():
             if callee not in dropped:
                 continue
@@ -5288,6 +5298,54 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 call.loc,
             )
         return kept
+
+    def _record_shared_forwards(
+        self, dropped: set[str], callers: set[str], infos: dict[str, FuncInfo],
+    ) -> None:
+        """Include arguments that were untyped when their caller was visited."""
+        # A plain function binds calls to earlier definitions. In reverse
+        # order we see all callers before their callee, even in a diamond.
+        forwarded: dict[tuple[str, int], set[PineType]] = {}
+        for name in reversed(self._func_defs):
+            if name not in callers or name not in infos:
+                continue
+            info = infos[name]
+            declared = self._func_param_type_specs.get(name, ())
+            series = self._func_series_vars.get(name, set())
+            params = dict(zip(info.node.params, info.param_type_specs))
+            for index, param in enumerate(info.node.params):
+                if param in series or (index < len(declared) and declared[index] is not None):
+                    continue
+                incoming = forwarded.get((name, index), set())
+                if params[param] is None:
+                    # An intermediate may have only forwarded calls. Carry
+                    # their type without treating an unknown as a float.
+                    family = info.param_types[index]
+                    if family == PineType.UNKNOWN:
+                        family = self._join_callsite_primitive_types(list(incoming))
+                    if family in self._ARGUMENT_FAMILIES:
+                        params[param] = TypeSpec.primitive(family.value)
+                if name not in dropped or params[param] != TypeSpec.primitive("int"):
+                    continue
+                slots = self._family_int_conflicts.setdefault(name, {})
+                conflicts = slots.setdefault(index, set())
+                conflicts.update(incoming - {PineType.INT})
+                if conflicts == {PineType.FLOAT}:
+                    params[param] = TypeSpec.primitive("float")
+
+            # Use the lexical bindings and the type of the whole argument:
+            # passing int(x) is different from passing x to an untyped slot.
+            edges = self._deferred_param_call_edges.get(name, ())
+            for _, callee, _, actuals, reads in edges:
+                if callee not in callers:
+                    continue
+                for index, bindings in enumerate(reads):
+                    if not bindings:
+                        continue
+                    spec = self._operator_operand_type(actuals[index], params)
+                    family = self._primitive_pine_type_from_spec(spec)
+                    if family in self._ARGUMENT_FAMILIES:
+                        forwarded.setdefault((callee, index), set()).add(family)
 
     @staticmethod
     def _primitive_pine_type_from_spec(spec) -> PineType:
