@@ -5345,11 +5345,20 @@ class TypeInferer:
                 and self._resolve_callee(node.value.callee)
                 == ("security", "request")):
             payload = self._security_payload_node(node.value)
-            if isinstance(payload, TupleLiteral) and index < len(payload.elements):
-                cpp_type = self._infer_cpp_type_for_security_elem(payload.elements[index])
-                if cpp_type.startswith("std::vector<"):
-                    return cpp_type
-            return None
+            if payload is None:
+                return None
+            element = self._tuple_element_value(payload, index, None)
+            # Resolve helper-local bindings in the callee's scope, never
+            # against a global collection with the local's spelling.
+            if (element is not None and self.ctx.identifier_binding_scopes.get(
+                    id(element[0]), "global") == "global"):
+                cpp_type = self._infer_cpp_type_for_security_elem(element[0])
+            else:
+                types = self._tuple_binding_cpp_types(
+                    TupleAssign(names=node.names, value=payload)
+                )
+                cpp_type = types[index] if index < len(types) else None
+            return cpp_type if cpp_type and cpp_type.startswith("std::vector<") else None
         active = self.__dict__.setdefault("_global_tuple_type_queries", set())
         if id(node) in active:
             return None
