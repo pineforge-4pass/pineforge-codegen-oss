@@ -217,6 +217,13 @@ Other records keep their existing binding policy. `math.pow`
 declares `base, exponent`; both named forms emit the positional expression.
 Argument ordering remains the separate PF-E2074 validation.
 
+`strategy()` requires constant `slippage` from 0 through 1000000 ticks
+inclusive; a value outside that range reports PF-E5103, as TradingView
+refuses it with CE10041. `strategy.exit()` reports PF-E2094 at the argument
+when exactly one of `trail_points`, `trail_price` or `trail_offset` is
+supplied without `profit`, `loss`, `limit` or `stop`, as TradingView refuses
+it with CE10042.
+
 An aggregate `var` initializer that reads a statement-computed value (directly,
 through a user helper, or through another declaration-site `var`) runs at its
 declaration under the existing once flag. An earlier reassignment or collection
