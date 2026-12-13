@@ -5332,7 +5332,8 @@ class TypeInferer:
         Infer the element, rather than the whole tuple-returning call. This
         shares the helper/selection tuple contract, including wide-int
         provenance, with both member layout and later scalar writes.
-        Requested and TA tuples retain their existing storage contracts.
+        Requested arrays use the payload element's storage. Requested
+        scalars and TA tuples retain their existing storage contracts.
         """
         binding = self._direct_program_tuple_bindings.get(name)
         if binding is None:
@@ -5343,6 +5344,11 @@ class TypeInferer:
         if (isinstance(node.value, FuncCall)
                 and self._resolve_callee(node.value.callee)
                 == ("security", "request")):
+            payload = self._security_payload_node(node.value)
+            if isinstance(payload, TupleLiteral) and index < len(payload.elements):
+                cpp_type = self._infer_cpp_type_for_security_elem(payload.elements[index])
+                if cpp_type.startswith("std::vector<"):
+                    return cpp_type
             return None
         active = self.__dict__.setdefault("_global_tuple_type_queries", set())
         if id(node) in active:
@@ -6213,9 +6219,8 @@ class TypeInferer:
     def _infer_cpp_type_for_security_elem(self, node) -> str:
         """C++ type for one element of the ``request.security(..., expr, ...)`` payload.
 
-        Special-cases the few payload shapes that resolve to vectors
-        (e.g. ``ta.pivot_point_levels``, the historical pivot-point
-        local arrays) before falling back to generic spec inference.
+        An array binding carries its element type in its collection spec,
+        even when the coarse symbol type describes a scalar.
 
         The trailing ``_infer_type`` call lets boolean-producing
         expressions (``close > open``, ``a and b``) and arithmetic
@@ -6231,10 +6236,9 @@ class TypeInferer:
             if spec is not None:
                 return self._type_spec_to_cpp(spec)
         if isinstance(node, Identifier):
-            if node.name in (
-                "localPivots", "securityPivotPointsArray", "pivotPointsArray",
-            ):
-                return "std::vector<double>"
+            spec = self._type_spec_from_expr(node)
+            if spec is not None and spec.kind == "array":
+                return self._type_spec_to_cpp(spec)
             sym = self.ctx.symbols.resolve(node.name)
             if sym is not None and sym.pine_type != PineType.UNKNOWN:
                 return PINE_TYPE_TO_CPP.get(sym.pine_type, "double")

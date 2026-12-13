@@ -560,29 +560,29 @@ plot(v)
     ("[a, b, c] = ta.macd(close, 12, 26, 9)", "a"),
     ('[a, b] = request.security(syminfo.tickerid, "D", [close, open])', "a"),
 ])
-def test_tuple_element_history_is_refused_where_it_is_read(declaration, element):
-    # Its value is the whole tuple: every earlier build emitted the tuple's
-    # history, which did not compile.
+def test_bare_tuple_element_history_samples_the_slot(declaration, element):
     src = f"""//@version=6
 strategy("tuple element history")
 {declaration}
 x = request.security(syminfo.tickerid, "60", {element}[1])
 plot(x)
 """
-    with pytest.raises(CompileError, match=rf"<input>:\d+:\d+: .*history of '{element}', "
-                                           r"an element of a tuple declaration") as caught:
-        transpile(src)
-    assert "<input>:1:1" not in str(caught.value)
+    cpp = transpile(src)
+    body = _eval_bodies(cpp)
+    slot, = re.findall(r"^    Series<double> (_sec\d+_expr_hist_\d+)\b", cpp, re.M)
+    assert f"{slot}[_hidx - 1]" in body
+    assert body.count(f"{slot}.push(") == 1
+    compile_env.compile_cpp(cpp, label="requested-tuple-element-history")
 
 
 @pytest.mark.parametrize("declaration", [
     "[a, b, c] = ta.macd(close, 12, 26, 9)",
     "[a, b, c] = ta.bb(close, 20, 2)",
 ])
-def test_ta_tuple_element_history_under_a_builtin_is_refused_too(declaration):
+def test_ta_tuple_element_history_under_a_builtin_is_refused(declaration):
     # The expression visitor would read the chart's series (every earlier
     # build pushed the whole TA result into a double history, which did not
-    # compile): refused where it is read, like the bare form.
+    # compile): refused where it is read.
     src = f"""//@version=6
 strategy("tuple element history under a builtin")
 {declaration}

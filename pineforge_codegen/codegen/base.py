@@ -6440,10 +6440,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 lines.append(f"    {self._type_spec_to_cpp(self._array_spec_for_name(name))} {safe};")
             elif name in self._map_vars:
                 lines.append(f"    {self._type_spec_to_cpp(self._map_spec_for_name(name))} {safe};")
-            elif name in (
-                "localPivots", "securityPivotPointsArray", "pivotPointsArray",
-            ):
-                lines.append(f"    std::vector<double> {safe} = std::vector<double>();")
             elif self._member_udt_type(name) is not None:
                 # Non-var global of UDT type — declare as the struct so
                 # downstream method dispatch works. Probes:

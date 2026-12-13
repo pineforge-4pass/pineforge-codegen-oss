@@ -890,17 +890,10 @@ def _drop_divergence_warnings(name, source, status, diagnostics):
 @pytest.mark.parametrize("build_source", _callable_local_diagnostic_cases())
 def test_callable_local_diagnostics_match_renamed_control(name, build_source):
     from pineforge_codegen import transpile_full
-    from tests.test_builtin_named_locals_price_refusal import (
-        PRICE_FIELD_NAMES, _HISTORY_SHAPES, assert_price_refusal,
-    )
     case = getattr(build_source, "keywords", {})
     variant = case.get("variant")
     string = case.get("string")
-    price = name in PRICE_FIELD_NAMES
     source = build_source(name)
-    if string and variant in _HISTORY_SHAPES and price:
-        assert_price_refusal(source)
-        return
     control_source = build_source("aa")
     chart = getattr(build_source, "func", None) is _chart_local_source
     if variant == "tuple" and string:
@@ -929,8 +922,7 @@ def test_callable_local_diagnostics_match_renamed_control(name, build_source):
             assert _normalize_local(cpp, name, control) == control
             if chart:
                 assert control.strip() and _HISTORY_READ.findall(control)
-            elif ((variant in _HISTORY_SHAPES and (string or price))
-                  or (variant == "history-free" and string and price)):
+            elif variant:
                 assert control.strip()
 
     control_status, control = _callable_local_diagnostics(original)

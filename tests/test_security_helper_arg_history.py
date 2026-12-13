@@ -4,10 +4,8 @@ The hourly inputs and arithmetic below are independent of generated output.
 Every helper call in these Pine scripts runs on every requested bar; sparse
 calls and branches around calls are deliberately outside this contract.
 
-_assert_sampled_sites is a SHAPE PIN of design A: a sampled target has
-exactly one push and one update in the evaluator body. Equally correct
-emission that wraps the pair in a helper would fail this pin despite
-identical behaviour. Compatibility/control rows do not call this pin.
+Derived arguments have one push and one update per written call.
+A global binding has one completed-bar push across all its reads.
 
 Runtime probes reuse the native synthetic-bar harness, including its engine
 skip guard, from test_security_helper_local_var. A skip is not a runtime
@@ -222,18 +220,8 @@ def _assert_completed(rows: list[_Evaluation], expected: list[float]) -> None:
     _assert_values([row.value for row in completed], expected)
 
 
-def _assert_sampled_sites(cpp: str, count: int) -> None:
-    """SHAPE PIN of design A, without prescribing sampling cells' names.
-
-    A sampled target has exactly one push and one update in the evaluator
-    body. Equally correct emission that wraps the pair in a helper would
-    fail this pin despite identical behaviour.
-
-    These helpers have no locals or persistent state. TA uses compute /
-    recompute; the old completed-field histories only push. A target with
-    both push and update in this evaluator is therefore an argument sample.
-    Re-reading a bound result must not emit another sampling operation.
-    """
+def _assert_sampled_sites(cpp: str, count: int, *, bound: int = 0) -> None:
+    """Count per-call samples and completed global histories separately."""
     body = _eval_body(cpp, 0, None)
     operations = re.findall(r'(\b\w+(?:\["[^"]+"\])?)\.(push|update)\s*\(', body)
     pushes = Counter(target for target, operation in operations if operation == "push")
@@ -242,6 +230,11 @@ def _assert_sampled_sites(cpp: str, count: int) -> None:
     assert len(sampled) == count, body
     for target in sampled:
         assert pushes[target] == updates[target] == 1, body
+    globals_ = re.findall(r"^    Series<double> (_sec0_expr_hist_\d+)\b", cpp, re.M)
+    assert len(globals_) == bound, (globals_, body)
+    for target in globals_:
+        assert pushes[target] == 1 and updates[target] == 0, body
+        assert f"{target}[" in body, body
 
 
 def test_exact_reporter_transpiles():
@@ -252,7 +245,7 @@ def test_exact_reporter_transpiles():
 
 def test_reporter_uses_requested_sma_and_preserves_na_argument_samples():
     cpp = transpile(_REPORTER)
-    _assert_sampled_sites(cpp, 1)
+    _assert_sampled_sites(cpp, 0, bound=1)
     # Hourly SMA samples are na,na,6,9,12. Their two-call differences are
     # na,na,na,na,6-12. In contrast the last chart SMA is (14+15+15)/3.
     samples = _sma(_hourly_closes(), 3)
@@ -270,15 +263,15 @@ def test_reporter_lookahead_on_uses_completed_requested_bars_only():
 
 
 @pytest.mark.parametrize(
-    "definitions,payload",
+    "definitions,payload,bound",
     [
-        pytest.param("f(x) => x[2] - x\n", "f(close - open)", id="inline-arithmetic"),
-        pytest.param("f(x) => x[2] - x\nd = close - open\n", "f(d)", id="bound-arithmetic"),
+        pytest.param("f(x) => x[2] - x\n", "f(close - open)", 0, id="inline-arithmetic"),
+        pytest.param("f(x) => x[2] - x\nd = close - open\n", "f(d)", 1, id="bound-arithmetic"),
     ],
 )
-def test_arithmetic_argument_history_uses_requested_values(definitions, payload):
+def test_arithmetic_argument_history_uses_requested_values(definitions, payload, bound):
     cpp = transpile(_source(definitions, payload))
-    _assert_sampled_sites(cpp, 1)
+    _assert_sampled_sites(cpp, 1 - bound, bound=bound)
     # Samples 2,3,4,5,6 yield na,na,2-4,3-5,4-6.
     _assert_completed(_run_requested(cpp)["chart15"], _difference(_body_samples()))
 
@@ -294,17 +287,16 @@ def test_nested_helper_result_is_sampled_on_requested_bars():
 
 
 @pytest.mark.parametrize(
-    "payload,scale",
+    "payload,scale,derived,bound",
     [
-        pytest.param("f(d) + f(2*d)", 2, id="different-arguments"),
-        pytest.param("f(d) + f(d)", 1, id="equal-arguments-separate-sites"),
+        pytest.param("f(d) + f(2*d)", 2, 1, 1, id="different-arguments"),
+        pytest.param("f(d) + f(d)", 1, 0, 1, id="shared-global"),
+        pytest.param("f(1*d) + f(1*d)", 1, 2, 0, id="independent-expressions"),
     ],
 )
-def test_two_written_calls_keep_independent_argument_histories(payload, scale):
+def test_two_written_calls_use_the_argument_history_owner(payload, scale, derived, bound):
     cpp = transpile(_source("f(x) => x[2] - x\nd = close - open\n", payload))
-    # Equal arguments must still allocate two cells. Their numeric sum
-    # alone cannot distinguish two sites from an incorrectly shared cache.
-    _assert_sampled_sites(cpp, 2)
+    _assert_sampled_sites(cpp, derived, bound=bound)
     first = _difference(_body_samples())
     second = _difference([scale * sample for sample in _body_samples()])
     expected = [left + right for left, right in zip(first, second)]
@@ -316,7 +308,7 @@ def test_two_reads_of_one_bound_call_sample_its_argument_once():
     cpp = transpile(
         _source("f(x) => x[2] - x\nd = close - open\nb = f(d)\n", "b + b")
     )
-    _assert_sampled_sites(cpp, 1)
+    _assert_sampled_sites(cpp, 0, bound=1)
     # b has samples na,na,-2,-2,-2; reading b twice adds no executions.
     expected = [2 * value for value in _difference(_body_samples())]
     _assert_completed(_run_requested(cpp)["chart15"], expected)
@@ -335,7 +327,7 @@ def test_two_offsets_of_one_parameter_share_one_sample_per_call():
     cpp = transpile(
         _source("f(x) => x[1] + x[2] - 2*x\nd = close - open\n", "f(d)")
     )
-    _assert_sampled_sites(cpp, 1)
+    _assert_sampled_sites(cpp, 0, bound=1)
     samples = _body_samples()
     expected = [
         previous + older - 2 * current
@@ -377,7 +369,7 @@ def test_same_requested_slot_uses_completed_argument_without_extra_history():
         "'60', b)", "'60', b, lookahead=barmerge.lookahead_on)"
     )
     cpp = transpile(pine)
-    _assert_sampled_sites(cpp, 1)
+    _assert_sampled_sites(cpp, 0, bound=1)
     evaluations = _run_requested(cpp, feeds)
     expected = _difference(_sma(_hourly_closes(), 3))
     h4_counts = []
@@ -414,7 +406,7 @@ def test_same_requested_slot_replaces_provisional_argument_without_extra_history
         "'60', b)", "'60', b, lookahead=barmerge.lookahead_on)"
     )
     cpp = transpile(pine)
-    _assert_sampled_sites(cpp, 1)
+    _assert_sampled_sites(cpp, 0, bound=1)
     evaluations = _run_requested(
         cpp, feeds, historical_security_lookahead_projection=False
     )

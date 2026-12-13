@@ -1,22 +1,4 @@
-"""History of a string helper local spelled like a price series stays refused.
-
-A requested helper's non-``var`` string local named ``open``, ``high``,
-``low``, ``close``, ``hl2``, ``hlc3``, ``hlcc4``, ``ohlc4`` or ``volume``
-whose history it reads keeps the base commit's PF-E3011 refusal at that read.
-Every other built-in-named local, the numeric locals of those names and their
-string locals without a history read keep the neutral control's C++. A string
-parameter and a library local of those names, read with history in a requested
-helper, are not such locals and keep what the base commit gives. A string
-global of those names is the script's own variable: its history in a requested
-helper lowers to its own requested string series (issues #423 and #495), as a
-string global of any other name does. Sources come from the scope comparison's
-builders. The base rows read the base commit's outcome (its refusal, or its
-C++ where it accepts the script) through the glue run on that commit's tree;
-every other row runs this checkout's transpiler only, and no row compiles C++.
-
-The scope and helper test files, which this module imports on load, import
-``PRICE_FIELD_NAMES`` and ``assert_price_refusal`` inside their test bodies.
-"""
+"""Requested string locals formerly refused by spelling use the string store."""
 
 import re
 
@@ -30,37 +12,16 @@ from tests._number_format_cpp import with_number_formatter
 from tests._older_codegen import with_utf16_units
 from tests._pine_libraries import Layout
 from tests.test_builtin_named_locals_scope import (
-    _chart_local_source, _program, _requested_source, _variant_source,
+    _chart_local_source, _normalize_local, _program, _requested_source, _variant_source,
 )
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
 
 
-# Written out by hand, apart from the product's own table of these names.
 PRICE_FIELD_NAMES = ("open", "high", "low", "close", "hl2", "hlc3", "hlcc4", "ohlc4", "volume")
 REFUSAL_MESSAGE = (
     "request.security helper-parameter history currently requires "
     "a direct OHLC/time bar-series binding"
 )
-# The shapes that read the local's history inside a requested helper.
-_HISTORY_SHAPES = ("typed", "nested", "two-sites")
-
-
-def assert_price_refusal(source, **options):
-    """Assert that ``transpile(source, **options)`` is refused exactly as the
-    history of a price-named string helper local is; return the diagnostic."""
-    with pytest.raises(CompileError) as caught:
-        transpile(source, **options)
-    error = caught.value
-    assert len(error.diagnostics) == 1, error.diagnostics
-    diagnostic = error.diagnostics[0]
-    assert diagnostic.level == Level.ERROR
-    assert diagnostic.phase == Phase.CODEGEN
-    assert diagnostic.code == "PF-E3011"
-    assert diagnostic.hint is None
-    assert diagnostic.message == REFUSAL_MESSAGE
-    assert "__pfhist" not in str(error)
-    assert "__pfhist" not in diagnostic.message
-    return diagnostic
 
 
 @pytest.fixture(scope="module")
@@ -70,17 +31,20 @@ def reference():
     return tree
 
 
-def _reference_refusal(source, reference, tmp_path):
-    """The reference commit's refusal of ``source``, read through its glue,
-    as (severity, code, message, line, column) per diagnostic."""
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(source, encoding="utf-8")
-    result = transpile_json(pine, root=reference)
-    assert not result["ok"], result
-    return [
-        (entry["severity"], entry["code"], entry["message"], entry["line"], entry["col"])
-        for entry in result["diagnostics"]
-    ]
+def _assert_string_history(name, source, neutral):
+    control = transpile(neutral)
+    cpp = transpile(source)
+    assert "_security_helper_series_str_.try_emplace(" in control
+    assert _normalize_local(cpp, name, control) == control
+
+
+def _assert_former_refusal(name, source, reference, tmp_path):
+    read = f"{name}[1]"
+    number, line = next((i, line) for i, line in enumerate(source.splitlines(), 1)
+                        if read in line)
+    assert _reference_outcome(source, reference, tmp_path) == ("refused", [(
+        Level.ERROR.value, "PF-E3011", REFUSAL_MESSAGE, number, line.index(read) + len(name) + 1,
+    )])
 
 
 def _reference_outcome(source, reference, tmp_path, libraries=None):
@@ -154,40 +118,29 @@ def _assert_keeps_the_base_outcome(source, reference, tmp_path, libraries=None,
 
 
 @pytest.mark.parametrize("name", PRICE_FIELD_NAMES)
-def test_price_named_string_local_history_keeps_the_base_refusal(name, reference, tmp_path):
+def test_price_named_string_local_history_replaces_base_refusal(name, reference, tmp_path):
     source = _variant_source(name, "typed", string=True)
-    diagnostic = assert_price_refusal(source)
-    location = diagnostic.location
-    # The glue reports no phase; assert_price_refusal pins this one's.
-    assert _reference_refusal(source, reference, tmp_path) == [(
-        diagnostic.level.value, diagnostic.code, diagnostic.message,
-        location.line, location.col,
-    )]
+    _assert_former_refusal(name, source, reference, tmp_path)
+    _assert_string_history(name, source, _variant_source("aa", "typed", string=True))
 
 
 @pytest.mark.parametrize("name", PRICE_FIELD_NAMES)
-def test_price_named_string_local_positional_history_keeps_the_base_refusal(
+def test_price_named_string_local_positional_history_replaces_base_refusal(
     name, reference, tmp_path,
 ):
     # The history is read as the argument of a call, directly in the helper.
-    source = _requested_source(
-        f"    string {name} = str.tostring(close)\n"
-        f"    bb = str.length({name}[1])\n    bb + 1\n",
-        string=False,
-    )
-    diagnostic = assert_price_refusal(source)
-    location = diagnostic.location
-    assert _reference_refusal(source, reference, tmp_path) == [(
-        diagnostic.level.value, diagnostic.code, diagnostic.message,
-        location.line, location.col,
-    )]
+    def script(local):
+        return _requested_source(
+            f"    string {local} = str.tostring(close)\n"
+            f"    bb = str.length({local}[1])\n    bb + 1\n",
+            string=False,
+        )
+
+    source = script(name)
+    _assert_former_refusal(name, source, reference, tmp_path)
+    _assert_string_history(name, source, script("aa"))
 
 
-# The refusal is keyed on a non-``var`` string local declared in the helper
-# whose authored spelling is a price name. A string parameter and a library
-# local of those spellings are other bindings: whatever the base commit gives
-# them, they keep. A string global of those spellings is the script's own
-# variable and lowers to a requested string series (issues #423 and #495).
 def _string_global_source(name):
     return _requested_source(
         f"    bb = {name}[1]\n    str.length(bb)\n", string=False,
@@ -224,8 +177,7 @@ def _library_text(name):
 def test_price_named_string_global_history_uses_its_own_requested_series(name):
     # ``string close = str.tostring(close)`` declares a script variable, and
     # ``close[1]`` in the helper below it reads that variable's requested
-    # string history (#423, #495), not the requested bar's numeric field and
-    # not the helper-local PF-E3011 refusal.
+    # string history (#423, #495).
     cpp = transpile(_string_global_source(name))
     assert cpp.strip()
     assert f"_sec0_hist_{name}" not in cpp
@@ -239,8 +191,16 @@ def test_price_named_string_global_history_uses_its_own_requested_series(name):
 
 
 @pytest.mark.parametrize("name", PRICE_FIELD_NAMES)
-def test_price_named_string_parameter_history_keeps_the_base_outcome(name, reference, tmp_path):
-    _assert_keeps_the_base_outcome(_string_parameter_source(name), reference, tmp_path)
+def test_price_named_string_parameter_history_checks_body_dependencies(name):
+    for parameter in (name, "aa"):
+        with pytest.raises(CompileError) as caught:
+            transpile(_string_parameter_source(parameter))
+        diagnostic, = caught.value.diagnostics
+        assert diagnostic.phase == Phase.CODEGEN
+        assert diagnostic.code == "PF-E3097"
+        assert diagnostic.location.line == 6
+        assert diagnostic.location.col == len("    bb = ") + len(parameter) + 1
+        assert "__pfhist" not in str(caught.value)
 
 
 @pytest.mark.parametrize("name", PRICE_FIELD_NAMES)
@@ -258,19 +218,9 @@ def test_price_named_string_library_local_history_keeps_the_base_outcome(
     pytest.param(name, shape, id=f"{name}-{shape}")
     for name in PRICE_FIELD_NAMES for shape in ("nested", "two-sites")
 ])
-def test_price_named_string_local_history_in_requested_helper_is_refused(name, shape):
+def test_price_named_string_local_history_in_requested_helper_uses_string_store(name, shape):
     source = _variant_source(name, shape, string=True)
-    diagnostic = assert_price_refusal(source)
-    read = f"{name}[1]"
-    reads = [
-        (number, line) for number, line in enumerate(source.splitlines(), start=1)
-        if read in line
-    ]
-    assert reads, source
-    number, line = reads[0]
-    assert diagnostic.location.line == number
-    # The refusal is located at the history operator of that read.
-    assert diagnostic.location.col == line.index(read) + len(name) + 1
+    _assert_string_history(name, source, _variant_source("aa", shape, string=True))
 
 
 def _string_source(name, shape):
