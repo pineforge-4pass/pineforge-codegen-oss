@@ -132,6 +132,8 @@ all tables it needs come from ``codegen/tables.py``, AST classes from
 
 from __future__ import annotations
 
+from functools import cached_property
+
 from . import graph_journal
 from .map_keys import KEY_ARGUMENT, encoded_key_type
 
@@ -3903,22 +3905,25 @@ class CallVisitor:
         )
 
     @staticmethod
-    def _strategy_close_callsite_token(node: FuncCall) -> str:
-        """Return the stable runtime token for an authored close statement.
-
-        A generated strategy is compiled from one Pine source unit, so the
-        parser's 1-based line and column identify the syntactic callsite.  The
-        same inner UDF/loop node retains that location across every emitted or
-        runtime execution.  Zero is reserved for source-less synthetic calls
-        so existing compatibility behavior remains available.
-        """
+    def _strategy_call_position(node: FuncCall) -> tuple[int, int, str] | None:
         loc = node.loc
         if loc is None or loc.line <= 0 or loc.col <= 0:
-            return "0ULL"
-        token = ((int(loc.line) & 0xFFFFFFFF) << 32) | (
-            int(loc.col) & 0xFFFFFFFF
-        )
-        return f"{token}ULL"
+            return None
+        return loc.line, loc.col, loc.file
+
+    @cached_property
+    def _strategy_close_sites(self) -> dict[tuple[int, int, str] | None, str]:
+        """Number written closes once, including skipped sites and merging copies."""
+        positions = {
+            self._strategy_call_position(call) for call in self._strategy_calls(("close",))
+        }
+        positions.discard(None)
+        sites = {position: f"{k}ULL" for k, position in enumerate(sorted(positions))}
+        sites[None] = "0ULL"  # A synthetic call has no position and consumes no number.
+        return sites
+
+    def _strategy_close_callsite_token(self, node: FuncCall) -> str:
+        return self._strategy_close_sites[self._strategy_call_position(node)]
 
     def _strategy_string_arg(self, node) -> str:
         """A missing Pine string uses the host's empty-string sentinel."""
@@ -3952,6 +3957,17 @@ class CallVisitor:
             'throw std::invalid_argument("Unknown strategy sizing value"); }())'
         )
 
+    def _strategy_calls(self, members: tuple[str, ...]):
+        """Walk the written calls, independent of reachability and C++ emission order."""
+        for candidate, _depth in iter_ast_nodes(self.ctx.ast):
+            callee = getattr(candidate, "callee", None)
+            if (isinstance(candidate, FuncCall)
+                    and isinstance(callee, MemberAccess)
+                    and isinstance(callee.object, Identifier)
+                    and callee.object.name == "strategy"
+                    and callee.member in members):
+                yield candidate
+
     @staticmethod
     def _currency_conversion_identity(call: FuncCall):
         """A conversion call by its source position, not its node object: the
@@ -3965,16 +3981,11 @@ class CallVisitor:
         sites = getattr(self, "_currency_conversion_sites", None)
         if sites is None:
             calls = []
-            for walk_index, (candidate, _depth) in enumerate(iter_ast_nodes(self.ctx.ast)):
-                callee = getattr(candidate, "callee", None)
-                if (isinstance(candidate, FuncCall)
-                        and isinstance(callee, MemberAccess)
-                        and isinstance(callee.object, Identifier)
-                        and callee.object.name == "strategy"
-                        and callee.member in ("convert_to_account", "convert_to_symbol")):
-                    loc = candidate.loc
-                    key = (loc.line, loc.col) if loc is not None else (1 << 62, walk_index)
-                    calls.append((key, walk_index, candidate))
+            conversions = self._strategy_calls(("convert_to_account", "convert_to_symbol"))
+            for walk_index, candidate in enumerate(conversions):
+                loc = candidate.loc
+                key = (loc.line, loc.col) if loc is not None else (1 << 62, walk_index)
+                calls.append((key, walk_index, candidate))
             calls.sort(key=lambda item: (item[0], item[1]))
             sites = {}
             for _k, _w, call in calls:
