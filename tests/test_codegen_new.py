@@ -493,9 +493,10 @@ def test_strategy_close():
 def test_strategy_close_forwards_comment():
     src = '//@version=6\nstrategy("T")\nstrategy.close("Long", comment="manual exit")\n'
     cpp = _generate(src)
+    # derived from the rule; the old value had no TradingView reading
     assert re.search(
         r'strategy_close\(std::string\("Long"\), std::string\("manual exit"\), '
-        r'na<double>\(\), na<double>\(\), false, [1-9][0-9]*ULL\)',
+        r'na<double>\(\), na<double>\(\), false, 0ULL\)',
         cpp,
     )
 
@@ -503,9 +504,9 @@ def test_strategy_close_forwards_comment():
 def test_strategy_close_forwards_qty_percent_and_immediately():
     src = '//@version=6\nstrategy("T")\nstrategy.close("Long", qty_percent=50, immediately=true)\n'
     cpp = _generate(src)
+    # derived from the rule; the old value had no TradingView reading
     assert re.search(
-        r'strategy_close\(std::string\("Long"\), "", na<double>\(\), 50, true, '
-        r'[1-9][0-9]*ULL\)',
+        r'strategy_close\(std::string\("Long"\), "", na<double>\(\), 50, true, 0ULL\)',
         cpp,
     )
 
@@ -514,9 +515,10 @@ def test_strategy_close_positional_immediately_uses_official_order():
     src = ('//@version=6\nstrategy("T")\n'
            'strategy.close("Long", "manual", 2, 50, "", true)\n')
     cpp = transpile(src)
+    # derived from the rule; the old value had no TradingView reading
     assert re.search(
         r'strategy_close\(std::string\("Long"\), std::string\("manual"\), '
-        r'2, 50, true, [1-9][0-9]*ULL\)',
+        r'2, 50, true, 0ULL\)',
         cpp,
     )
 

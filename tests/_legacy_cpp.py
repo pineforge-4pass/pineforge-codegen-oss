@@ -26,6 +26,22 @@ def legacy_tickerid_cpp(cpp: str) -> str:
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 
 
+def legacy_close_sites(cpp: str, source: str) -> str:
+    """Restore packed locations for the standalone closes in frozen C++ tests."""
+    # These fixtures emit each written close once, in source order.
+    locations = [
+        (number << 32) | call.end()
+        for number, line in enumerate(source.splitlines(), 1)
+        for call in re.finditer(r"^[ \t]*strategy\.close\(", line)
+    ]
+    sites = re.compile(r"^( *strategy_close\([^;\n]*, )(\d+)ULL\);$", re.M)
+    actual = [match[2] for match in sites.finditer(cpp)]
+    # derived from the rule; the old value had no TradingView reading
+    expected = [str(k) for k in range(len(locations))]
+    assert actual == expected, f"NOT COMPARED: close sites {actual}, expected {expected}"
+    return sites.sub(lambda m: f"{m[1]}{locations[int(m[2])]}ULL);", cpp)
+
+
 def without_udt_namespace(cpp: str, source: str | None = None) -> str:
     """Project emitted handles, including types inlined from libraries.
 
