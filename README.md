@@ -41,14 +41,14 @@ for the changes in each release from 1.0.0 on and the release-note policy.
 
 ## Releases and this README
 
-<!-- Release lane: before a release is tagged, add it to the Engine pairing
-table and update every line that names `1.16.0` or `v1.16.0` as the current
-release or pair (this section's version and date, the baseline paragraph at
-the top, the engine `src/source/` link, the `@pf-trace` note, the clone
-command and its example output, "This section describes …", the timing note)
-and every "on `main`" marker; lines saying what changed in a release stay.
-PyPI shows the README as it is at the tag. The Install note and the
-hosted-server line name no version. -->
+<!-- Before tagging a release, add it to the Engine pairing table.
+Update references to the outgoing release and its engine tag where they
+describe the current pair: this section's version and date, the engine
+`src/source/` link and label, and "This section describes …". Check the
+baseline, the `@pf-trace` note and every "on `main`" marker. Keep historical
+versions with their changes, measured output and timing notes. The clone
+example reads the installed version.
+PyPI shows the README as it is at the tag. -->
 
 This README ships with each release as its package description on PyPI
 (`pineforge-codegen`); releases from 0.7.0 on are also on npm as
@@ -600,8 +600,17 @@ Pine as `strategy.pine`, write `strategy.generated.cpp` with the
 [file example](#transpile-a-file-to-a-cpp) above, then from the same directory:
 
 ```bash
-# 1.16.0 pairs with engine v1.16.0. For 0.10.4 use v0.13.1.
-git clone --branch v1.16.0 https://github.com/pineforge-4pass/pineforge-engine.git
+# Use the Python environment that generated the C++.
+codegen=$(python -c 'from importlib.metadata import version; print(version("pineforge-codegen"))')
+# Git tags spell PyPI prereleases like 1.0.0rc1 as v1.0.0-rc.1.
+case "$codegen" in
+  0.10.4) engine_tag=v0.13.1 ;;
+  *a*)    engine_tag="v${codegen/a/-alpha.}" ;;
+  *b*)    engine_tag="v${codegen/b/-beta.}" ;;
+  *rc*)   engine_tag="v${codegen/rc/-rc.}" ;;
+  *)      engine_tag="v$codegen" ;;
+esac
+git clone --branch "$engine_tag" https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
 cp ../strategy.generated.cpp tutorial/macd/generated.cpp   # the tutorial's strategy slot
 bash tutorial/run.sh    # needs cmake, a C++17 compiler and python3

@@ -63,13 +63,14 @@ writeFileSync(join(NPM, "glue.py"), glueSrc);
 const workerTemplate = readFileSync(join(ROOT, "scripts", "worker-template.mjs"), "utf8");
 writeFileSync(join(NPM, "transpile.worker.mjs"), workerTemplate.replace("__GLUE__", glueSrc));
 
-// 5. Sync npm/package.json version from VERSION.
+// 5. A reused npm/ can contain archives from earlier releases. Ship only the
+//    one that index.mjs resolves, even when rebuilding the same version.
 const pkgPath = join(NPM, "package.json");
 const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
-if (pkg.version !== VERSION) {
-  pkg.version = VERSION;
-  writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-}
+pkg.version = VERSION;
+pkg.files = pkg.files.filter((file) => !/^pineforge_codegen-.*\.tar\.gz$/.test(file));
+pkg.files.push(versionedArchive);
+writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
 
 console.log(
   `build-npm-package: npm/ ready — ${versionedArchive}, pineforge_codegen/, tables.json, release.json @ v${VERSION}`,
