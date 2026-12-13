@@ -30,6 +30,81 @@ def emitted_confirmed_receipt(source):
     return json.loads(json.loads(documents[1]))
 
 
+@pytest.mark.parametrize(('quantity', 'commission'), [(2, 0), (1, 0.1)])
+def test_bracket_support_is_independent_of_size_and_commission(quantity, commission):
+    def orders(size, fee):
+        return emitted_confirmed_receipt(
+            '//@version=6\nstrategy("bracket", process_orders_on_close=true, '
+            f'default_qty_type=strategy.fixed, default_qty_value={size}, '
+            f'commission_type=strategy.commission.percent, commission_value={fee})\n'
+            'strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", stop=high, limit=low)'
+        )['orders']
+
+    assert orders(quantity, commission) == orders(1, 0) == ['entry:market', 'exit:bracket']
+
+
+@pytest.mark.parametrize(('percent', 'ticks'), [(50, 15), (100, 3)])
+def test_entry_support_is_independent_of_equity_share_and_slippage(percent, ticks):
+    def orders(share, slippage):
+        return emitted_confirmed_receipt(
+            '//@version=6\nstrategy("equity", process_orders_on_close=true, '
+            f'default_qty_type=strategy.percent_of_equity, default_qty_value={share}, '
+            f'slippage={slippage})\nstrategy.entry("S", strategy.short)'
+        )['orders']
+
+    assert orders(percent, ticks) == orders(100, 15) == ['entry:market']
+
+
+def test_bracket_shape_is_independent_of_entry_direction():
+    def orders(direction):
+        return emitted_confirmed_receipt(
+            '//@version=6\nstrategy("bracket")\n'
+            f'strategy.entry("position", strategy.{direction})\n'
+            'strategy.exit("X", "position", limit=high, stop=low)'
+        )['orders']
+
+    assert orders('long') == orders('short') == ['entry:market', 'exit:bracket']
+
+
+@pytest.mark.parametrize('expression', ['ta.wma(close, 5)', 'high + close[2]'])
+def test_request_checks_user_bound_close_inside_expressions(expression):
+    def unresolved(payload):
+        return emitted_receipt(
+            '//@version=6\nstrategy("binding")\nclose = hl2 * volume\n'
+            f'h = request.security(syminfo.tickerid, "5", {payload})\n'
+            'strategy.entry("L", strategy.long)'
+        )['unresolved']
+
+    assert unresolved(expression) == unresolved('close[1]') == ['request.security.expression (user-bound close)']
+
+
+def test_request_before_close_declaration_reads_the_chart():
+    receipt = emitted_receipt(
+        '//@version=6\nstrategy("binding")\nh = request.security(syminfo.tickerid, "5", close)\n'
+        'close = hl2 * volume\nstrategy.entry("L", strategy.long)'
+    )
+    assert 'request.security.expression (user-bound close)' not in receipt['unresolved']
+
+
+def test_on_close_settings_compose_across_order_shapes():
+    receipt = emitted_confirmed_receipt(
+        '//@version=6\nstrategy("mixed", process_orders_on_close=true, slippage=3, '
+        'default_qty_type=strategy.cash, default_qty_value=500, pyramiding=2)\n'
+        'strategy.entry("A", strategy.long, limit=low)\n'
+        'strategy.entry("B", strategy.long, stop=high)\nstrategy.close_all()'
+    )
+    assert receipt['orders'] == ['close:market', 'entry:limit', 'entry:stop']
+
+
+@pytest.mark.parametrize('rate', [0, 3])
+def test_unmodeled_account_key_stays_unproven_at_any_rate(rate):
+    receipt = emitted_confirmed_receipt(
+        f'//@version=6\nstrategy("account", process_orders_on_close=true, risk_free_rate={rate})\n'
+        'strategy.entry("L", strategy.long)'
+    )
+    assert receipt['orders'] == ['entry:market', 'strategy() (unproven POOC sizing, slippage or account settings)']
+
+
 @pytest.mark.parametrize(('body', 'clock', 'heikinashi', 'feed'), [
     ('h = request.security(syminfo.tickerid, "5", close)', '5', False, 'chart'),
     ('htf = "D"\nh = request.security(syminfo.tickerid, htf, close)', 'D', False, 'chart'),
