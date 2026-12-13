@@ -3918,11 +3918,11 @@ class CallVisitor:
             self._strategy_call_position(call) for call in self._strategy_calls(("close",))
         }
         positions.discard(None)
-        sites = {position: f"{k}ULL" for k, position in enumerate(sorted(positions))}
-        sites[None] = "0ULL"  # A synthetic call has no position and consumes no number.
+        sites = {position: f", {k}ULL" for k, position in enumerate(sorted(positions), start=1)}
+        sites[None] = ""  # Omit the site; released engines treat zero as no site.
         return sites
 
-    def _strategy_close_callsite_token(self, node: FuncCall) -> str:
+    def _strategy_close_site_suffix(self, node: FuncCall) -> str:
         return self._strategy_close_sites[self._strategy_call_position(node)]
 
     def _strategy_string_arg(self, node) -> str:
@@ -4101,14 +4101,14 @@ class CallVisitor:
                 )
                 if immediately_node is not None else "false"
             )
-            callsite = self._strategy_close_callsite_token(node)
+            site_suffix = self._strategy_close_site_suffix(node)
             record_order_call(self, node, "close", {
                 "id": (close_id, p.get("id")), "comment": (comment, p.get("comment"), '""'),
                 "qty": (qty, p.get("qty"), "na<double>()"),
                 "qty_percent": (qty_pct, p.get("qty_percent"), "na<double>()"),
                 "immediately": (immediately, immediately_node, "false"),
             })
-            return f"strategy_close({close_id}, {comment}, {qty}, {qty_pct}, {immediately}, {callsite})"
+            return f"strategy_close({close_id}, {comment}, {qty}, {qty_pct}, {immediately}{site_suffix})"
 
         if func_name == "close_all":
             p = self._resolve_func_args(node, "strategy.close_all")
