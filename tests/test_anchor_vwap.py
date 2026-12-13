@@ -21,7 +21,8 @@ def _pine(body: str) -> str:
     return f'//@version=6\nstrategy("T")\n{body}\nplot(close)\n'
 
 
-SYM_TAIL = "PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session))"
+# Derived from the rule; not measured
+SYM_TAIL = "PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session_hours()))"
 
 
 def _calls(cpp: str, symbol: str) -> list[str]:
@@ -79,6 +80,7 @@ def test_ta_vwap_bands_form_threads_symbol_clock():
 def test_vwap_prelude_shim_gated_on_usage():
     cpp = transpile(_pine("v = ta.vwap(close)"))
     assert "#ifdef PF_VWAP_HAS_SESSION_ANCHOR" in cpp
+    # Derived from the rule; not measured
     assert "#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess) , tz, sess" in cpp
     cpp = transpile(_pine("v = ta.sma(close, 5)"))
     assert "PF_VWAP" not in cpp

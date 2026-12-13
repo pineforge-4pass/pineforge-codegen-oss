@@ -1025,10 +1025,14 @@ def _assert_reference_cpp(source, reference, tmp_path, *, checked=None):
     expected = before["cpp"]
     if checked is not None:
         expected = with_checked_ta(expected, **checked)
-    # ta.sar is built from the engine's Pine source-layer type, which the
-    # reference predates (the sar-plain-inputs and literal-float-settings
-    # cases). Every other byte stays the reference's.
+    # The reference predates the Pine source-layer ta.sar and the split
+    # between the active symbol's session kind and its VWAP clock.
     expected = with_pine_source_ta(expected)
+    expected = expected.replace(
+        "PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)",
+        # Derived from the rule; not measured
+        "PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session_hours())",
+    )
     projected = without_udt_namespace(without_ordered_na_predicate(after["cpp"]), source)
     assert legacy_tickerid_cpp(without_nonfinite_float_forms(projected)) == expected
 

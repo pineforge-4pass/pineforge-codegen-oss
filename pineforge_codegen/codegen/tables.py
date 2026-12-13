@@ -477,23 +477,21 @@ TA_IMPLICIT_COMPUTE_FULL = {
     "iii": "current_bar_.high, current_bar_.low, current_bar_.close, current_bar_.volume",
 }
 
+# Default VWAP restarts on the active symbol's day. The host swaps in the
+# requested symbol's syminfo_ while its evaluator runs.
+_VWAP_BAR_ARGS = (
+    "current_bar_.volume, current_bar_.timestamp "
+    "PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session_hours())"
+)
+
 # TA functions that receive implicit bar args APPENDED after the explicit ones.
 TA_IMPLICIT_APPEND = {
     "vwma": "current_bar_.volume",
     "kc": "current_bar_.high, current_bar_.low, current_bar_.close",
     "mfi": "current_bar_.volume",
     "kcw": "current_bar_.high, current_bar_.low, current_bar_.close",
-    # ta.vwap needs the bar timestamp plus the symbol clock (syminfo.timezone
-    # + syminfo.session) so the runtime can detect Daily anchor boundaries:
-    # Pine v6's default `anchor = timeframe.change("1D")` is the SYMBOL's
-    # daily bar (17:00 ET on OANDA forex, 09:30 ET RTH on NASDAQ equities,
-    # 00:00 UTC on a 24x7 UTC symbol). The engine's tz/session overload
-    # reduces to the UTC-day integer math for the default UTC/24x7 syminfo.
-    # The tail is wrapped in PF_VWAP_SESSION_ANCHOR_ARGS (prelude, emit_top.py)
-    # so it compiles out against engines without the overload.
-    "vwap": "current_bar_.volume, current_bar_.timestamp PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)",
-    # 3-arg bands form uses the same implicit append as the scalar form.
-    "vwap_bands": "current_bar_.volume, current_bar_.timestamp PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)",
+    "vwap": _VWAP_BAR_ARGS,
+    "vwap_bands": _VWAP_BAR_ARGS,
 }
 
 # Tuple field names for TA functions returning tuples.
@@ -610,7 +608,7 @@ SYMINFO_MEMBER_MAP = {
     # the engine calls taking the symbol's zone keep reading syminfo_.timezone.
     "timezone": ('(syminfo_.timezone.empty() || syminfo_.timezone == "UTC"'
                  ' ? std::string("Etc/UTC") : syminfo_.timezone)'),
-    "session": "syminfo_.session",
+    "session": "syminfo_.session_kind",
     "volumetype": "syminfo_.volumetype",
     "description": "syminfo_.description",
     # --- Critical fix: these 4 are NOT in the SymInfo struct; emit na<T>() ---

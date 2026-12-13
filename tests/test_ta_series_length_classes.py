@@ -123,8 +123,8 @@ BAR_ARGUMENTS = {
     # symbol's clock, which one macro of the translation unit appends.
     "vwap_bands": {
         1: "current_bar_.volume",
-        2: ("current_bar_.timestamp PF_VWAP_SESSION_ANCHOR_ARGS("
-            "syminfo_.timezone, syminfo_.session)"),
+        # Derived from the rule; not measured
+        2: "current_bar_.timestamp PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session_hours())",
     },
     # The anchor form keeps the fixed shim's clock arguments, which the
     # engine class does not read, before Pine's anchor.

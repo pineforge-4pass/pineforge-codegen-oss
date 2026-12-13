@@ -3169,7 +3169,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for _, _, init_str in self.ctx.var_members:
             if init_str and "ta.vwap" in str(init_str):
                 return True
-        for node in self._walk_ast(self.ctx.ast):
+        # A request tuple can be the only place the script reads ta.vwap.
+        for node, _ in iter_ast_nodes(self.ctx.ast):
             if isinstance(node, FuncCall):
                 fn, ns = self._resolve_callee(node.callee)
                 if ns == "ta" and fn == "vwap":
