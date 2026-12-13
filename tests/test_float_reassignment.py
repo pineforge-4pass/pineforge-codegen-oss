@@ -23,7 +23,7 @@ from tests._e2e import reference_codegen, transpile_json
 from tests._for_float_step import assert_float_step_refused
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests._numeric_expected import (
-    integer_arithmetic, integer_store, require_numeric_hunk,
+    integer_arithmetic, integer_store, prior_float_loop_header, require_numeric_hunk,
 )
 
 
@@ -596,4 +596,5 @@ def test_parameter_loop_start_is_unchanged_by_the_storage_fix(
     else:
         cpp = transpile(pine)
         assert re.search(r"\bfor \(double i = ", cpp), cpp
-        assert legacy_tickerid_cpp(without_loop_watchdog(cpp)) == before["cpp"]
+        # Derived, not measured: only the floating header changes outside the watchdog.
+        assert legacy_tickerid_cpp(prior_float_loop_header(without_loop_watchdog(cpp))) == before["cpp"]

@@ -8,7 +8,7 @@ from pineforge_codegen import transpile
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests._numeric_expected import (
-    int64_store, integer_arithmetic, integer_store, require_numeric_hunk,
+    int64_store, integer_arithmetic, integer_store, prior_float_loop_header, require_numeric_hunk,
 )
 from tests.test_bool_string_inference import _messages, _run_native, native_env
 
@@ -159,7 +159,8 @@ def test_integer_callable_controls_keep_complete_reference_cpp(tmp_path, body):
         cpp = require_numeric_hunk(
             cpp, "int observed = 0;", "int64_t observed = 0;")
     elif "for counter =" in body:
-        cpp = without_loop_watchdog(cpp)
+        # Derived, not measured: pin the float header separately from argument conversion.
+        cpp = prior_float_loop_header(without_loop_watchdog(cpp))
         argument = f"measure({integer_store('counter')})"
         cpp = require_numeric_hunk(
             cpp, "observed += measure(counter);",

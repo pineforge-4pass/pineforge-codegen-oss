@@ -24,6 +24,10 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- `math.round_to_mintick` and `math.round` with a precision now round a
+  value halfway between two steps away from zero, as TradingView does.
+  Order fill prices keep their own rounding
+  ([#676](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/676)).
 - The Python source archive now includes `AGENTS.md`, so the links to the
   emission invariant in the README and contributor guide work offline.
 - The reference now explains which calls use an execution window as of

@@ -12,6 +12,7 @@ from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
+from tests._numeric_expected import prior_array_index_checks
 
 
 # Codegen main from before these refusals: it accepted every refused source.
@@ -366,7 +367,9 @@ def _assert_unchanged(source, reference, tmp_path):
     before = transpile_json(pine, root=reference)
     assert before["ok"], before
     cpp = legacy_tickerid_cpp(transpile(source))
-    assert without_udt_namespace(without_ordered_na_predicate(cpp)) == before["cpp"]
+    # Derived, not measured: keep the complete qualifier control outside index checks.
+    projected = without_udt_namespace(without_ordered_na_predicate(cpp))
+    assert prior_array_index_checks(projected) == before["cpp"]
 
 
 @pytest.mark.parametrize("source,control,code,position", _CASES)

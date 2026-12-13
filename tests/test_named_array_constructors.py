@@ -12,6 +12,7 @@ from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
 from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
+from tests._numeric_expected import prior_array_index_checks
 from tests._slice_identity import assert_slice_cpp
 
 
@@ -479,7 +480,8 @@ def _assert_matches_reference(body, previous, current):
         assert_slice_cpp(previous["cpp"], current["cpp"], book=False)
         assert current == dict(previous, cpp=current["cpp"])
         return
-    current = dict(current, cpp=legacy_tickerid_cpp(current["cpp"]))
+    # Derived, not measured: isolate the index checks on set and bounded fill.
+    current = dict(current, cpp=prior_array_index_checks(legacy_tickerid_cpp(current["cpp"])))
     if body != _CONVERSION_BODY:
         assert current == previous
         return

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from itertools import pairwise
 
 import pytest
 
@@ -12,6 +13,7 @@ from pineforge_codegen.codegen.base import CodeGen
 from pineforge_codegen.collection_history import ARRAY_CHANGING_METHODS
 from tests._compile import run_emitted_tu
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
+from tests._engine_interface import expected
 from tests import test_e2e_security_coof_restore_witness as schedule
 
 
@@ -1160,6 +1162,8 @@ def _assert_scheduled_values(row, expected):
 
 def test_growing_arrays_match_eager_execution_under_real_fill_callbacks(tmp_path):
     engine = skip_unless_e2e_env()
+    # Recorded on TradingView (2026-12-13): the bar's only run sees the margin call at the second extreme.
+    margin_rows = expected(old=[(3, 0, 0), (2, 1, 1)], new=[(2, 1, 1)])
     feed, aux, chart, _minutes = schedule._feeds(tmp_path)
     cpp = transpile(_scheduled_source(3))
     for name in ("a", "increments", "removals"):
@@ -1190,25 +1194,22 @@ def test_growing_arrays_match_eager_execution_under_real_fill_callbacks(tmp_path
     assert journal.traces == eager.traces
     rows = _scheduled_frames(journal.traces["default"], chart)
     late = rows[chart[3][0]]
-    # Three full-margin units lose one unit only on the late bar-3 callback.
-    assert [(row["position"], row["closed"], row["margin"]) for row in late] == [(3, 0, 0), (2, 1, 1)]
-    _assert_scheduled_values(late[0], SCHEDULED_VALUES[3])
-    _assert_scheduled_values(late[1], SCHEDULED_VALUES[4])
-    # The extra body sees walk 5; the following bar repeats that fifth mutation after restoring.
-    assert [row["chart_walks"] for row in late] == [4, 5]
-    assert late[1]["callbacks"] - late[0]["callbacks"] == 1
-    assert rows[chart[4][0]][0]["callbacks"] - late[1]["callbacks"] == 1
-    assert late[1]["margin_price"] == 100_000_000.25
-    # Only the margin fill adds a callback; none are collapsed by the trace decoder.
-    assert sum(map(len, rows.values())) - sum(map(len, control_rows.values())) == 1
-    # The late fill closes one unit; two units and one closed trade persist afterward.
-    positions = [0, 3, 3, 3, 2, 2, 2, 2]
-    closed = [0, 0, 0, 0, 1, 1, 1, 1]
+    assert [(row["position"], row["closed"], row["margin"]) for row in late] == margin_rows
+    # Derived, not measured: bar 3 commits walk 4 and only a second run makes a provisional fifth mutation.
+    for execution, row in enumerate(late):
+        _assert_scheduled_values(row, SCHEDULED_VALUES[3 + execution])
+        assert row["chart_walks"] == 4 + execution
+    for before, after in pairwise([*late, rows[chart[4][0]][0]]):
+        assert after["callbacks"] - before["callbacks"] == 1
+    assert late[-1]["margin_price"] == 100_000_000.25
+    assert sum(map(len, rows.values())) - sum(map(len, control_rows.values())) == len(margin_rows) - 1
+    position, closed_count, _ = margin_rows[0]
+    positions = [0, 3, 3, position, 2, 2, 2, 2]
+    closed = [0, 0, 0, closed_count, 1, 1, 1, 1]
     for index, bar in enumerate(chart):
         for execution, row in enumerate(rows[bar[0]]):
             is_late = index == 3 and execution == 1
-            expected = SCHEDULED_VALUES[4] if is_late else SCHEDULED_VALUES[index]
-            _assert_scheduled_values(row, expected)
+            _assert_scheduled_values(row, SCHEDULED_VALUES[4] if is_late else SCHEDULED_VALUES[index])
             assert (row["higher"], row["finer"]) == (higher[index], finer[index])
             assert row["position"] == (2 if is_late else positions[index])
             assert row["closed"] == row["margin"] == (1 if is_late else closed[index])

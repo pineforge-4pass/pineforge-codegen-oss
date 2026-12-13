@@ -1,10 +1,9 @@
-"""RED-FIRST witness: deferred requested samples must survive a late COOF restore.
+"""Requested samples must survive a restore after a fill.
 
-The 5m/lookahead_on auxiliary site publishes its first bucket before the
-15m chart body and evaluates the other two after the chart checkpoint.
-A full-margin long's rounded-money call then executes AFTER that tail.
-The following bar must retain all three requested samples, not just the
-first. A separate 30m/lookahead_off site exercises the ordinary HTF route.
+The finer request publishes its first bucket before the chart
+body and evaluates the other two after the chart checkpoint.
+The next bar must retain all three samples whether the margin
+call comes at the open, at the high or after the closing run.
 
 Engine main 2561cfb4, paths relative to its root:
 * src/source/pine_security_eval.cpp:337-373: finer auxiliary first-bucket latch.
@@ -22,9 +21,11 @@ from __future__ import annotations
 
 import csv
 import json
+from itertools import pairwise
 from pathlib import Path
 
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
+from tests._engine_interface import expected
 
 
 MINUTE_MS = 60_000
@@ -33,6 +34,7 @@ CHART_MS = CHART_MINUTES * MINUTE_MS
 CHART_BARS = 8
 START_MS = 1_743_465_600_000  # 2025-04-01 00:00 UTC; aligned to both requests.
 MARGIN_BAR = 3
+LAST_MINUTE = (MARGIN_BAR + 1) * CHART_MINUTES - 1
 ENTRY_PRICE = 100_000_000.0
 TICK = 0.25
 CAPITAL = 3 * ENTRY_PRICE
@@ -84,14 +86,13 @@ def _write_feed(path: Path, rows: list[Bar]) -> None:
         writer.writerows(rows)
 
 
-def _feeds(base: Path) -> tuple[Path, Path, list[Bar], list[Bar]]:
-    # Binary-exact prices avoid an accidental earlier floating-point deficit.
-    # Only the last minute of bar 3 moves; every chart OHLC is derived below.
-    change_minute = (MARGIN_BAR + 1) * CHART_MINUTES - 1
+def _feeds(base: Path, *, first_open: int = LAST_MINUTE + 1,
+           first_close: int = LAST_MINUTE) -> tuple[Path, Path, list[Bar], list[Bar]]:
+    # By default only the last minute of bar 3 moves up a tick.
     minutes = []
     for i in range(CHART_BARS * CHART_MINUTES):
-        opening = ENTRY_PRICE + (TICK if i > change_minute else 0.0)
-        closing = ENTRY_PRICE + (TICK if i >= change_minute else 0.0)
+        opening = ENTRY_PRICE + (TICK if i >= first_open else 0.0)
+        closing = ENTRY_PRICE + (TICK if i >= first_close else 0.0)
         minutes.append((START_MS + i * MINUTE_MS, opening, closing,
                         opening, closing, 1.0))
     chart = []
@@ -182,24 +183,41 @@ def _run(engine: Path, base: Path, feed: Path, aux: Path, key: str, units: int):
     return ok(execute_all(engine, feed, base, {key: Build(_source(units), trace=True)}), key)
 
 
-def test_requested_counter_survives_post_commit_margin_fill_restore(tmp_path):
-    engine = skip_unless_e2e_env()
-    feed, aux, chart, minutes = _feeds(tmp_path)
-    expected = _oracle(chart, minutes)
-    trigger = chart[MARGIN_BAR][0]
-    following = chart[MARGIN_BAR + 1][0]
+def _assert_margin_restore(stressed_rows, control_rows, chart, margin_rows):
+    runs = stressed_rows[chart[MARGIN_BAR][0]]
+    assert [(r["position"], r["closed"], r["margin"]) for r in runs] == margin_rows, runs
+    next_row = stressed_rows[chart[MARGIN_BAR + 1][0]][0]
+    for before, after in pairwise([*runs, next_row]):
+        assert after["callbacks"] == before["callbacks"] + 1, (before, after)
 
-    # Full margin: Q*entry == capital, so free cash is zero. At bar 3's
-    # close, sig10(300000000.75) == 300000000.8 > the exact value. The
-    # open/low remain exactly funded, and the high is excluded by the
-    # exact-residual branch (pine_adapter.cpp:19201-19205).
+    # Derived, not measured: only a run before the call commits
+    # a walk that the next run on this bar can build on.
+    walk = MARGIN_BAR + 1
+    for row, (_, _, called) in zip(runs, margin_rows, strict=True):
+        assert row["margin_price"] == called * chart[MARGIN_BAR][4], row
+        assert row["chart_walks"] == walk, row
+        walk += int(not called)
+    assert next_row["chart_walks"] == runs[0]["chart_walks"] + 1, (runs, next_row)
+    extra = sum(map(len, stressed_rows.values())) - sum(map(len, control_rows.values()))
+    assert extra == len(margin_rows) - 1
+
+
+def _check_requested_counter(engine, tmp_path, feeds, margin_rows):
+    feed, aux, chart, minutes = feeds
+    counts = _oracle(chart, minutes)
+    trigger = chart[MARGIN_BAR][0]
+
+    # Derived, not measured: the position uses all the capital.
+    # After one tick up, rounding to ten digits puts the required
+    # margin just above equity. The older engine uses the exact
+    # balance at the high and the rounded amount at the close.
     assert CAPITAL - 3 * chart[1][1] == 0
     assert 3 * chart[MARGIN_BAR][4] < 300_000_000.8
     assert CAPITAL - 2 * chart[1][1] > TICK
 
     control = _run(engine, tmp_path, feed, aux, "control", 2)
     control_rows = _frames(control.traces["default"], chart)
-    _assert_counts(control_rows, expected, "control")
+    _assert_counts(control_rows, counts, "control")
     for i, bar in enumerate(chart):
         for row in control_rows[bar[0]]:
             assert row["position"] == (0 if i == 0 else 2), row
@@ -210,20 +228,7 @@ def test_requested_counter_survives_post_commit_margin_fill_restore(tmp_path):
     # A failed control never starts the stressed build/run.
     stressed = _run(engine, tmp_path, feed, aux, "stressed", 3)
     stressed_rows = _frames(stressed.traces["default"], chart)
-    late = stressed_rows[trigger]
-    assert [(r["position"], r["closed"], r["margin"]) for r in late] == [
-        (3, 0, 0), (2, 1, 1),
-    ], f"witness did not reach a Margin call AFTER the ordinary chart body: {late}"
-    before, after = late
-    assert after["margin_price"] == chart[MARGIN_BAR][4], after
-    assert after["callbacks"] == before["callbacks"] + 1, late
-    assert after["chart_walks"] == before["chart_walks"] + 1, late
-    next_row = stressed_rows[following][0]
-    # The late callback's ordinary var increment is provisional; its varip
-    # increment survives. Together these prove an actual script-state restore,
-    # not merely a booked trade or a disabled/filtered fill recalculation.
-    assert next_row["chart_walks"] == after["chart_walks"], (late, next_row)
-    assert next_row["callbacks"] == after["callbacks"] + 1, (late, next_row)
+    _assert_margin_restore(stressed_rows, control_rows, chart, margin_rows)
     for i, bar in enumerate(chart):
         rows = stressed_rows[bar[0]]
         if i < MARGIN_BAR:
@@ -232,16 +237,33 @@ def test_requested_counter_survives_post_commit_margin_fill_restore(tmp_path):
         elif i > MARGIN_BAR:
             assert all(r["closed"] == r["margin"] == 1 and r["position"] == 2
                        for r in rows), rows
-    assert sum(map(len, stressed_rows.values())) == sum(map(len, control_rows.values())) + 1
 
     # RED-FIRST: no xfail, no expected deficit, no comparison only to output.
     # A stale checkpoint loses two deferred buckets; the first following bar
     # must fail this oracle even if the engine's evaluator counter advanced.
-    _assert_counts(stressed_rows, expected, "stressed; late Margin call and restore proved")
+    _assert_counts(stressed_rows, counts, "stressed")
     for timestamp, rows in stressed_rows.items():
         reference = control_rows[timestamp][0]
         for row in rows:
             for name in ("higher", "finer", "chart_time", "chart_price"):
                 assert row[name] == reference[name], (timestamp, name, row, reference)
-    # Position, equity, closed-trade metadata, the extra callback and its
-    # provisional chart var increment legitimately differ between the runs.
+
+
+def test_requested_counter_survives_post_commit_margin_fill_restore(tmp_path):
+    engine = skip_unless_e2e_env()
+    # Recorded on TradingView (2026-12-13): the only run sees
+    # the margin call at the second extreme.
+    margin_rows = expected(old=[(3, 0, 0), (2, 1, 1)], new=[(2, 1, 1)])
+    _check_requested_counter(engine, tmp_path, _feeds(tmp_path), margin_rows)
+
+
+def test_requested_counter_survives_open_margin_fill_restore(tmp_path):
+    engine = skip_unless_e2e_env()
+    first = MARGIN_BAR * CHART_MINUTES
+    feeds = _feeds(tmp_path, first_open=first, first_close=first)
+    chart = feeds[2]
+    assert chart[MARGIN_BAR][1:5] == (ENTRY_PRICE + TICK,) * 4
+    # Recorded on TradingView (2026-12-13): a margin call at
+    # the bar's open is seen by two runs, both after it.
+    margin_rows = [(2, 1, 1), (2, 1, 1)]
+    _check_requested_counter(engine, tmp_path, feeds, margin_rows)

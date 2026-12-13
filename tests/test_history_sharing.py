@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from itertools import pairwise
 
 import pytest
 
@@ -13,6 +14,7 @@ from pineforge_codegen.codegen.base import CodeGen
 from pineforge_codegen.collection_history import ARRAY_CHANGING_METHODS
 from tests._compile import run_emitted_tu
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
+from tests._engine_interface import expected
 from tests import test_e2e_security_coof_restore_witness as schedule
 
 
@@ -1129,7 +1131,7 @@ SCHEDULED_VALUES = [
     (3, 5, -1),
     # Bar 3 writes walk 4, with bar 2's 3 and bar 0's 5 in the past slots.
     (4, 3, 5),
-    # Bar 4 writes walk 5 and sees committed 4 from bar 3, not the callback's abandoned 5.
+    # Derived, not measured: bar 4 writes walk 5 and sees the committed 4 from bar 3.
     (5, 4, 5),
     # Bar 5 sees 5 from bar 4 and 3 from bar 2.
     (5, 5, 3),
@@ -1141,10 +1143,11 @@ SCHEDULED_VALUES = [
 
 
 def test_shared_history_matches_eager_execution_during_real_fill_callbacks(tmp_path):
-    # Use the established funded control and the real late margin callback.
     _shared(transpile(_scheduled_source(3)))
     assert "class _PFCachedCollectionHistory" not in transpile(_scheduled_source(3, eager=True))
     engine = skip_unless_e2e_env()
+    # Recorded on TradingView (2026-12-13): the bar's only run sees the margin call at the second extreme.
+    margin_rows = expected(old=[(3, 0, 0), (2, 1, 1)], new=[(2, 1, 1)])
     feed, aux, chart, _minutes = schedule._feeds(tmp_path)
     control = _scheduled_run(engine, tmp_path, feed, aux, "control", 2)
     control_rows = _scheduled_frames(control.traces["default"], chart)
@@ -1169,18 +1172,18 @@ def test_shared_history_matches_eager_execution_during_real_fill_callbacks(tmp_p
     assert shared.traces == eager.traces
     rows = _scheduled_frames(shared.traces["default"], chart)
     late = rows[chart[3][0]]
-    # One late margin fill reduces three units to two and adds exactly one callback.
-    assert [(row["position"], row["closed"], row["margin"]) for row in late] == [(3, 0, 0), (2, 1, 1)]
-    assert [row["chart_walks"] for row in late] == [4, 5]
-    # The ordinary close writes 4; the late callback writes provisional 5 into the same bar's slot.
-    assert [tuple(row[name] for name in HISTORY_TRACE_NAMES) for row in late] == [(4, 3, 5), (5, 3, 5)]
-    assert late[1]["margin_price"] == 100_000_000.25
-    assert late[1]["callbacks"] - late[0]["callbacks"] == 1
-    assert rows[chart[4][0]][0]["callbacks"] - late[1]["callbacks"] == 1
-    assert sum(map(len, rows.values())) - sum(map(len, control_rows.values())) == 1
-    # The closed trade remains after bar 3 while every historical slot follows its chart bar.
-    positions = [0, 3, 3, 3, 2, 2, 2, 2]
-    closed = [0, 0, 0, 0, 1, 1, 1, 1]
+    assert [(row["position"], row["closed"], row["margin"]) for row in late] == margin_rows
+    # Derived, not measured: a second run writes a provisional 5 without advancing either past slot.
+    for execution, row in enumerate(late):
+        assert row["chart_walks"] == 4 + execution
+        assert tuple(row[name] for name in HISTORY_TRACE_NAMES) == (4 + execution, 3, 5)
+    assert late[-1]["margin_price"] == 100_000_000.25
+    for before, after in pairwise([*late, rows[chart[4][0]][0]]):
+        assert after["callbacks"] - before["callbacks"] == 1
+    assert sum(map(len, rows.values())) - sum(map(len, control_rows.values())) == len(margin_rows) - 1
+    position, closed_count, _ = margin_rows[0]
+    positions = [0, 3, 3, position, 2, 2, 2, 2]
+    closed = [0, 0, 0, closed_count, 1, 1, 1, 1]
     for index, bar in enumerate(chart):
         for execution, row in enumerate(rows[bar[0]]):
             is_late = index == 3 and execution == 1

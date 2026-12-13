@@ -3,6 +3,7 @@
 import re
 
 from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._numeric_expected import prior_array_index_checks
 
 
 def assert_slice_cpp(previous: str, current: str, *, book: bool) -> None:
@@ -43,7 +44,8 @@ def assert_slice_cpp(previous: str, current: str, *, book: bool) -> None:
         return cpp[:a], cpp[a:b], cpp[b:c], cpp[c:d], cpp[d:]
 
     old = parts(previous, "reference")
-    new = parts(legacy_tickerid_cpp(current), "current")
+    # Derived, not measured: both range endpoints use the new index checks.
+    new = parts(prior_array_index_checks(legacy_tickerid_cpp(current)), "current")
     for label, pieces in (("reference", old), ("current", new)):
         for name, block in zip(("storage", "checkpoint"), pieces[1::2]):
             assert block.strip(), f"NOT COMPARED: {label} {name} is {block!r}, expected C++"

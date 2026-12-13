@@ -3,7 +3,8 @@
 from typing import NamedTuple
 
 from pineforge_codegen import transpile
-from tests._compile import run_emitted_tu
+from tests._compile import run_emitted_tu, skip_if_no_engine_lib
+from tests._engine_interface import expected
 
 
 START = 1743466500000
@@ -176,7 +177,7 @@ class Frame(NamedTuple):
     result: float
 
 
-def _fill_frames(body):
+def _fill_frames(body, closed_by_bar):
     fields = ["bar_index_", "bar.timestamp", "history_advances_new_bar()", "calls", "walks",
               "held", "closedCount", "exitBar", "exitPrice", "marginExit", "reached",
               "bar.volume", "sampled", "r"]
@@ -192,16 +193,15 @@ def _fill_frames(body):
     # both executions start from the preceding committed bar in that case.
     groups = [[r for r in frames if r.bar == i] for i in range(len(FILL_BARS))]
     assert [r for group in groups for r in group] == frames, (why, frames)
-    assert [r.calls for r in frames] == list(range(1, len(frames) + 1)), (why, frames)
-    closed, exit_bar, exit_price = 0, -1, 0
-    for i, (bar, group) in enumerate(zip(FILL_BARS, groups)):
-        is_exit = i in (2, 6)
-        assert len(group) == (2 if is_exit or i in (1, 5) else 1), (why, i, group)
-        for j, r in enumerate(group):
-            late = is_exit and j == 1
-            if late:
-                closed += 1
-                exit_bar, exit_price = i, bar[3]
+    calls = sum(map(len, closed_by_bar))
+    assert [r.calls for r in frames] == list(range(1, calls + 1)), (why, frames)
+    exits = [(-1, 0), (2, FILL_BARS[2][3]), (6, FILL_BARS[6][3])]
+    for i, (group, counts) in enumerate(zip(groups, closed_by_bar, strict=True)):
+        bar = FILL_BARS[i]
+        assert len(group) == len(counts), (why, i, counts, group)
+        for r, closed in zip(group, counts, strict=True):
+            late = closed != counts[0]
+            exit_bar, exit_price = exits[closed]
             assert (r.time, r.payload) == (START + MINUTE * i, bar[4]), (why, r)
             assert (r.walks, r.advance) == (i + 1 + int(late), not late), (why, r)
             assert r.held == (1 if i in (1, 2, 5, 6) and not late else 0), (why, r)
@@ -213,25 +213,35 @@ def _fill_frames(body):
 
 
 def test_sparse_first_reach_after_close_fill():
+    skip_if_no_engine_lib()
+    # Each tuple lists the visible closed trades on one bar.
+    closed_by_bar = expected(
+        old=[(0,), (0, 0), (0, 1), (1,), (1,), (1, 1), (1, 2), (2,)],
+        # Derived, not measured: a margin call found at the close
+        # is recorded, but not one that comes from a rounding
+        # difference alone.
+        new=[(0,), (0, 0), (0,), (1,), (1,), (1, 1), (1,), (2,)],
+    )
+
     # Exercise the actual scheduler independently of the #433 lowering,
     # including on the base where the history-bearing body cannot translate.
-    control = _fill_frames("    [y, y]")
+    control = _fill_frames("    [y, y]", closed_by_bar)
     assert [r.result for r in control] == [
         r.payload if r.reached else -9 for r in control
     ], "NOT COMPARED: scalar call payload or branch did not match"
 
     frames = _fill_frames("""    a = array.from(y)
     prior = na(a[1]) ? -1.0 : (a[1]).get(0)
-    [prior, a.get(0)]""")
+    [prior, a.get(0)]""", closed_by_bar)
     assert [r[:-1] for r in frames] == [r[:-1] for r in control], (
         "NOT COMPARED: callback sentinels changed between bodies", frames, control)
     # Only ordinary reached closes commit a new payload. A first reach on
     # the post-close callback sees that committed seed; the next seed must
     # not see the provisional fill-bar write.
-    expected = []
+    results = []
     committed = -1
     for r in control:
-        expected.append(committed if r.reached else -9)
+        results.append(committed if r.reached else -9)
         if r.reached and r.advance:
             committed = r.payload
-    assert [r.result for r in frames] == expected
+    assert [r.result for r in frames] == results

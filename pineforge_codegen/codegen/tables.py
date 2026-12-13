@@ -25,10 +25,7 @@ from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, Int
 from ..symbols import PineType
 from ..builtin_constants import ENUM_CONSTANT_VALUES
 from ..color_constants import COLOR_CONSTANT_VALUES
-from .helpers import (
-    evaluate_args_once, na_preserving_int_cast, pine_index_int_cast,
-    pine_truth_cast,
-)
+from .helpers import na_preserving_int_cast, pine_index_int_cast, pine_truth_cast
 from .tv_string_trim import TV_STRING_TRIM_NAME
 
 
@@ -260,6 +257,38 @@ TIME_TRADINGDAY_HELPER_CPP = "\n".join((
     "#endif",
     "    }",
 ))
+
+ROUND_STEPS_MARKER = "/* __PINEFORGE_ROUND_STEPS__ */"
+ROUND_STEPS_CPP = """inline double _pf_whole_steps(double value, double step) {
+    // Recorded on TradingView 2026-12-13: whole steps use the exact half.
+    if (step == std::floor(step)) return std::round(value / step);
+
+    // Recorded on TradingView 2026-12-13: distance below half in decimal steps.
+    constexpr double half_step_margin = 1e-10;
+    // Divide only the remainder by the step to keep precision at large prices.
+    const double magnitude = std::abs(value);
+    const double steps_per_block = std::max(1.0, std::floor(1.0 / step + 0.5));
+    const double block = steps_per_block * step;
+    const double blocks = std::floor(magnitude / block);
+    const double remainder = magnitude - blocks * block;
+    const double steps = blocks * steps_per_block
+        + std::ceil(remainder / step - 0.5 + half_step_margin);
+    return std::copysign(steps, value);
+}
+
+inline double _pf_round_digits(double value, double digits) {
+    if (std::isnan(digits)) return digits;
+    if (!std::isfinite(value)) return value;
+    const double scale = std::pow(10.0, digits);
+    return _pf_whole_steps(value, 1.0 / scale) / scale;
+}"""
+
+ROUND_TO_MINTICK_HELPER_CPP = """    double _pf_round_to_mintick_(double price) const {
+        if (!std::isfinite(price)) return price;
+        const double tick = price_tick_at(price);
+        if (tick <= 0.0) return price;
+        return ::_pf_whole_steps(price, tick) * tick + 0.0;  // keep zero positive
+    }"""
 
 BAR_SERIES_PUSH = {
     "close": "current_bar_.close", "open": "current_bar_.open", "high": "current_bar_.high",
@@ -690,6 +719,7 @@ def _checked_array_index_prelude(
     normalize_negative: bool = True,
     allow_size: bool = False,
     name: str = "index",
+    on_missing: str = "",
 ) -> str:
     """C++ body shared by checked single-index operations.
 
@@ -705,13 +735,11 @@ def _checked_array_index_prelude(
     half-open ``[index_from, index_to)`` ranges of ``array.fill`` /
     ``array.slice`` legally end at ``size``.
 
-    ``name`` renames every emitted local so two endpoints can be checked in
-    one C++ scope without colliding. ``name="index"`` reproduces the original
-    identifiers byte-for-byte.
+    ``name`` identifies the parameter and its locals for range endpoints.
+    ``on_missing`` supplies the typed return for a missing scalar read.
     """
     raw_value = f"__pf_raw_{name}_value"
     raw_type = f"__pf_raw_{name}_type"
-    raw_text = f"__pf_raw_{name}_text"
     raw_wide = f"__pf_raw_{name}_wide"
     raw = f"__pf_raw_{name}"
     checked = f"__pf_array_{name}"
@@ -722,16 +750,17 @@ def _checked_array_index_prelude(
     upper = ">" if allow_size else ">="
     return (
         f"using {raw_type}=std::decay_t<decltype({raw_value})>; "
-        f"if constexpr(!std::is_same_v<{raw_type},bool>) {{ "
-        f"if(is_na({raw_value})) "
+        f"if([&](){{ if constexpr(std::is_floating_point_v<{raw_type}>) "
+        f"return std::isnan({raw_value}); "
+        f"else if constexpr(std::is_same_v<{raw_type},bool>) return false; "
+        f"else return is_na({raw_value}); }}()) {{ "
+        f"{on_missing}"
         f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", std::string("Index na is out of bounds. Array size is ")+ '
         "std::to_string((int64_t)__pf_array.size())); } "
         f"if constexpr(std::is_floating_point_v<{raw_type}>) {{ "
-        f"if(!std::isfinite({raw_value})) {{ "
-        f"std::string {raw_text}={raw_value}>0?\"inf\":\"-inf\"; "
-        f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", std::string("Index ")+{raw_text}+'
-        "\" is out of bounds. Array size is \"+"
-        "std::to_string((int64_t)__pf_array.size())); } "
+        f"if(std::isinf({raw_value})) "
+        f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", '
+        f"\"Division by zero encountered in the '{name}' parameter of the 'array.{method}' function.\"); "
         f"long double {raw_wide}=(long double){raw_value}; "
         f"if({raw_wide}<(long double)std::numeric_limits<int64_t>::min()||"
         f"{raw_wide}>(long double)std::numeric_limits<int64_t>::max()) "
@@ -899,10 +928,10 @@ def _array_index_is_proven_finite(index: str) -> bool:
 
 
 def _checked_array_get(a: str, args: list[str], normalize_negative: bool = True) -> str:
-    check = _checked_array_index_prelude(method="get", normalize_negative=normalize_negative)
     if _array_index_is_proven_finite(args[0]):
         # Keep the original checked getter, including its reference/value
         # lifetime split, when no missing-index value return is needed.
+        check = _checked_array_index_prelude(method="get", normalize_negative=normalize_negative)
         return (
             "[&](auto&& __pf_array)->decltype(auto){ "
             "return [&](auto&& __pf_raw_index_value)->decltype(auto){ "
@@ -914,23 +943,23 @@ def _checked_array_get(a: str, args: list[str], normalize_negative: bool = True)
             "return __pf_array_value_type(__pf_array[(size_t)__pf_array_index]); } "
             f"}}(({args[0]})); }}(({a}))"
         )
+    # Both numeric returns must be values. A packed color uses a wider
+    # integer than an ordinary int and keeps its missing-index stop.
+    numeric = (
+        "std::is_floating_point_v<__pf_array_value_type> || "
+        "std::is_same_v<__pf_array_value_type,int>"
+    )
+    check = _checked_array_index_prelude(
+        method="get", normalize_negative=normalize_negative,
+        on_missing=f"if constexpr({numeric}) return na<__pf_array_value_type>(); else ",
+    )
     return (
         "[&](auto&& __pf_array)->decltype(auto){ "
         "return [&](auto&& __pf_raw_index_value)->decltype(auto){ "
         "using __pf_array_value_type=typename "
         "std::decay_t<decltype(__pf_array)>::value_type; "
-        "using _pf_array_index_type=std::decay_t<decltype(__pf_raw_index_value)>; "
-        "if constexpr(std::is_floating_point_v<__pf_array_value_type> && "
-        "std::is_integral_v<_pf_array_index_type> && "
-        "!std::is_same_v<_pf_array_index_type,bool>) { "
-        "if(is_na(__pf_raw_index_value)) return na<__pf_array_value_type>(); } "
         f"{check}"
-        # Both floating returns are values; decltype(auto) must never mix a
-        # temporary NA with an element reference. Other element families keep
-        # the existing lvalue/temporary lifetime rules.
-        "if constexpr(std::is_floating_point_v<__pf_array_value_type>) "
-        "return __pf_array_value_type(__pf_array[(size_t)__pf_array_index]); "
-        "else if constexpr(std::is_lvalue_reference_v<decltype(__pf_array)>) "
+        f"if constexpr(!({numeric}) && std::is_lvalue_reference_v<decltype(__pf_array)>) "
         "return (__pf_array[(size_t)__pf_array_index]); "
         "else return __pf_array_value_type(__pf_array[(size_t)__pf_array_index]); "
         f"}}(({args[0]})); }}(({a}))"
@@ -1528,14 +1557,7 @@ def _math_minmax_na_expr(func_name: str, args: list[str]) -> str:
 
 
 def _math_round_digits_expr(args: list[str]) -> str:
-    """``math.round(number, precision)``: the template reads the precision
-    twice, so one that is more than a plain read is evaluated once."""
-    return evaluate_args_once(
-        args, (1,),
-        lambda a: (f"(std::round({a[0]} * std::pow(10.0, {a[1]})) / "
-                   f"std::pow(10.0, {a[1]}))"),
-        "_pf_round_a",
-    )
+    return f"::_pf_round_digits({args[0]}, {args[1]})"
 
 
 # Pine ``math.sign`` returns a float, propagates numeric ``na``, and must not

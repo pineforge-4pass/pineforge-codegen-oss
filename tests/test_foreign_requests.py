@@ -36,7 +36,7 @@ import pytest
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError, Level
 from tests._checked_ta_cpp import without_ordered_na_predicate
-from tests._compile import compile_cpp
+from tests._compile import _ENGINE_INC, compile_cpp
 from tests._e2e import chart_feed_head, reference_codegen, skip_unless_e2e_env, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._requests import FACTS, build, hourly, run, same, write_root
@@ -625,6 +625,17 @@ def test_reassigned_tuple_request_stops_where_it_is_evaluated(tmp_path_factory):
     assert fed.ok, fed.error
 
 
+def _lower_tf_registration_lacks_symbol() -> bool:
+    if _ENGINE_INC is None:
+        return False
+    header = _ENGINE_INC / "pineforge/source/pine_strategy_host.hpp"
+    if not header.is_file():
+        return False
+    source = re.sub(r"//[^\n]*|/\*.*?\*/", " ", header.read_text(encoding="utf-8"), flags=re.S)
+    declarations = re.findall(r"\bvoid\s+register_security_lower_tf_eval\s*\(([^()]*)\)", source)
+    return {params.count(",") + 1 for params in declarations} == {3}
+
+
 def test_lower_tf_request_of_another_symbol_never_reads_the_chart(tmp_path_factory):
     """The selected symbol supplies the array; a missing feed stops its first read."""
     body = ('arr = request.security_lower_tf("AAA:YYY", "5", close)\n'
@@ -648,7 +659,14 @@ def test_lower_tf_request_of_another_symbol_never_reads_the_chart(tmp_path_facto
         f"{at},12,12,12,12,10\n" for at, _, _ in chart.bars))
     other = hourly("AAA:YYY", chart.bars[0][0], 9, minutes=5, skip=frozenset({3, 4, 5}))
     work = base / "xe-lower-tf"
-    build(_traced("c,count", choice + "count = array.size(arr)\n"), work)
+    source = _traced("c,count", choice + "count = array.size(arr)\n")
+    if _lower_tf_registration_lacks_symbol():
+        with pytest.raises(RuntimeError) as failure:
+            build(source, work)
+        text = str(failure.value)
+        assert "no matching function for call to" in text and "register_security_lower_tf_eval" in text, text
+        pytest.xfail("the paired engine's lower-timeframe registration takes no symbol yet")
+    build(source, work)
     timeframes = {"input_tf": chart.timeframe, "script_tf": chart.timeframe}
     missing = run(engine, work, feed_path, None, tickerid=chart.symbol,
                   inputs={**timeframes, "Other": "true"})

@@ -1,5 +1,7 @@
 """Exact numeric emission fragments for preservation assertions."""
 
+import re
+
 
 INT64_STORE_BRANCHES = (
     "if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
@@ -90,3 +92,73 @@ def require_numeric_hunk(cpp: str, previous: str, expected: str) -> str:
             f"EXPECTED: {expected}\nACTUAL: {actual}"
         )
     return cpp.replace(expected, previous, 1)
+
+
+def prior_float_loop_header(cpp: str) -> str:
+    """Require the new header of a single explicit float loop before comparing."""
+    # Derived, not measured: only the step stop and the continuation guards move.
+    steps = re.findall(r"(?m)^( *)double _for_step_(\d+) = ", cpp)
+    assert len(steps) == 1, f"NOT COMPARED: expected one float step, found {len(steps)}"
+    pad, ident = steps[0]
+    start, end, step, down = (
+        f"_for_{slot}_{ident}" for slot in ("start", "end", "step", "down")
+    )
+    stop = """pine_runtime_error("'step' in loop must be greater than zero");"""
+    cpp = require_numeric_hunk(
+        cpp,
+        f"{pad}if (!is_na({step}) && {step} <= 0) {stop}\n"
+        f"{pad}if (!is_na({step}) && {step} < 0) {step} = -{step};\n"
+        f"{pad}if ({step} == 0) {step} = 1;\n",
+        f"{pad}if ({step} <= 0) {stop}\n",
+    )
+    return require_numeric_hunk(
+        cpp,
+        f" = {start}; !is_na({start}) && !is_na({end}) && !is_na({step}) && ({down} ? ",
+        f" = {start}; ({down} ? ",
+    )
+
+
+def prior_array_index_checks(cpp: str, *, require_all: bool = False) -> str:
+    """Compare literal index sites to historical C++ outside the exact changed checks."""
+    # Derived, not measured: the bounds and address calculation keep their byte pins.
+    sites = re.findall(
+        r"using __pf_raw_(\w+)_type=std::decay_t<decltype\(__pf_raw_\1_value\)>; "
+        r'[^{}\n]*\{[^{}\n]*\}\(\)\) \{ _PF_ARRAY_STOP\("index_out_of_bounds", "(\w+)", ',
+        cpp,
+    )
+    for name, method in dict.fromkeys(sites):
+        raw = f"__pf_raw_{name}"
+        stop = f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", '
+        present = (
+            f"if([&](){{ if constexpr(std::is_floating_point_v<{raw}_type>) "
+            f"return std::isnan({raw}_value); "
+            f"else if constexpr(std::is_same_v<{raw}_type,bool>) return false; "
+            f"else return is_na({raw}_value); }}()) {{ "
+        )
+        previous = (
+            f"if constexpr(!std::is_same_v<{raw}_type,bool>) {{ "
+            f"if(is_na({raw}_value)) "
+        )
+        current_error = (
+            f"if(std::isinf({raw}_value)) {stop}"
+            f"\"Division by zero encountered in the '{name}' parameter of the 'array.{method}' function.\"); "
+        )
+        prior_error = (
+            f"if(!std::isfinite({raw}_value)) {{ "
+            f'std::string {raw}_text={raw}_value>0?"inf":"-inf"; '
+            f'{stop}std::string("Index ")+{raw}_text+" is out of bounds. Array size is "+'
+            "std::to_string((int64_t)__pf_array.size())); } "
+        )
+        for new, old in ((present + stop, previous + stop), (current_error, prior_error)):
+            expected = sites.count((name, method))
+            actual = cpp.count(new)
+            assert actual == expected, (
+                f"NOT COMPARED: array.{method} {name} expected {expected} fragments, found {actual}"
+            )
+            cpp = cpp.replace(new, old)
+    if require_all:
+        # A typed return before a stop hides that check from the site pattern.
+        assert sites, "NOT COMPARED: no array index check found"
+        left = re.findall(r"return std::isnan\(__pf_raw_\w+_value\); ", cpp)
+        assert not left, f"NOT COMPARED: {len(left)} array index checks were not replaced"
+    return cpp

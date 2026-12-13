@@ -11,9 +11,8 @@ cloning are pinned here:
   ``src_cs1`` (another callable's history parameter, never written) made the
   second body compare ``na``. Callables cloned for TA state had the same
   defect before.
-* A callable that became stateful only through such a read used to share one
-  body; when a wrapper hands it an int and a float through one variant, it
-  keeps that body's typing and warns instead of refusing the script.
+* When a wrapper forwards an int and a float through one written call,
+  the two bodies keep their argument types and their own histories.
 """
 
 from __future__ import annotations
@@ -133,7 +132,7 @@ plot(x1 + x2 + hobj(close))
     compile_env.compile_cpp(cpp, label="clone-script-udt-field")
 
 
-def test_shared_variant_typing_warns_instead_of_refusing():
+def test_global_history_keeps_forwarded_and_direct_argument_types():
     source = '''//@version=6
 strategy("shared variant typing")
 var float gv = 0.0
@@ -146,13 +145,13 @@ c = f(2)
 d = f(close)
 '''
     result = transpile_full(source)
-    warnings = [d.message for d in result["diagnostics"]
-                if "Untyped parameter 'x' of callable 'f'" in d.message]
-    assert warnings == [
-        "Untyped parameter 'x' of callable 'f' receives int and float through "
-        "calls that share one written-call variant (cs0); PineForge types it "
-        "int, so the other argument is converted. Declare the parameter type "
-        "to choose it."
-    ]
-    assert re.search(r"double f_cs2\(double x\)", result["cpp"])
-    compile_env.compile_cpp(result["cpp"], label="shared-variant-typing")
+    assert not [d for d in result["diagnostics"] if d.code == "PF-W2002"]
+    cpp = result["cpp"]
+    assert "a = g_cs0(1);" in cpp and "b = g_cs1(1.5);" in cpp
+    assert "c = f_cs1(2);" in cpp and "d = f_cs2(current_bar_.close);" in cpp
+    assert "f_cs1(int64_t x)" in cpp and "double f_cs2(double x)" in cpp
+    for index, family in enumerate(("int64_t", "double")):
+        wrapper = cpp.split(f"g_cs{index}({family} y) {{", 1)[1].split("\n    }", 1)[0]
+        call = re.search(r"\b(f_\w+)\(y\)", wrapper)
+        assert call and f"{call[1]}({family} x)" in cpp, wrapper
+    compile_env.compile_cpp(cpp, label="shared-variant-typing")

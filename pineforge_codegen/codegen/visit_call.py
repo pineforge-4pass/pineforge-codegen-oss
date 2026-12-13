@@ -749,6 +749,9 @@ class CallVisitor:
 
     def _callable_target_callsite_idx(self, fi, node: FuncCall) -> int | None:
         """Return the primitive profile selected by this emitted call path."""
+        dispatch = self._instance_dispatch.get((self._current_instance_name, id(node)))
+        if dispatch is not None:
+            return self._func_variant_callsite[fi.name, dispatch]
         cs_info = self.ctx.func_call_cs_map.get(id(node))
         count = self.ctx.func_call_site_counts.get(fi.name, 0)
         if self._active_call_site_idx is not None and (
@@ -846,9 +849,38 @@ class CallVisitor:
             return self._coerce_int_slot(rendered, value_node, "int64_t")
         return rendered
 
+    def _array_get_index_expr(self, node: ASTNode) -> str:
+        """Keep infinity distinct from a missing index until the checked read."""
+        if not isinstance(node, FuncCall) or len(node.args) != 1 or node.kwargs:
+            return self._visit_expr(node)
+        name, namespace = self._resolve_callee(node.callee)
+        source = node.args[0]
+        if namespace is None and name == "int" and self._emitted_value_is_double(source):
+            # The getter truncates doubles itself. Preserve the cast's missing
+            # result for finite overflow and the reserved minimum integer.
+            owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
+            wide = self._expr_returns_wide_int(
+                node, owner, set(), getattr(self, "_active_call_site_idx", None))
+            width = "int64_t" if wide else "int"
+            return (
+                "([](double _pf_index) { "
+                f"constexpr double _pf_min = std::numeric_limits<{width}>::min(); "
+                "if (std::isfinite(_pf_index) && (_pf_index <= _pf_min || _pf_index >= -_pf_min)) "
+                f"return na<double>(); return _pf_index; }})({self._visit_expr(source)})"
+            )
+        if namespace == "math" and name == "round" and self._emitted_value_is_double(source):
+            return (
+                "([](double _pf_index) { return std::isfinite(_pf_index) "
+                f"? _pf_index : na<double>(); }})({self._visit_expr(node)})"
+            )
+        # floor and ceil already pass their double results to the getter.
+        return self._visit_expr(node)
+
     def _array_method_args(
         self, method: str, arg_nodes: list, spec: TypeSpec | None,
     ) -> list[str]:
+        if method == "get" and len(arg_nodes) == 1:
+            return [self._array_get_index_expr(arg_nodes[0])]
         elem_spec = (
             spec.element
             if spec is not None and spec.kind == "array" and spec.element is not None
@@ -2642,6 +2674,13 @@ class CallVisitor:
         if namespace == "polyline" and func_name in {"new", "delete"}:
             return self._emit_polyline_call(func_name, node)
 
+        # A bound variant must reach its selected signature even when a
+        # builtin has the same spelling.
+        if (namespace is None and "bound_user_function" in (node.annotations or {})
+                and (id(node) in self.ctx.func_call_cs_map
+                     or id(node) in self.ctx.func_inherited_call_names)):
+            return self._emit_function_call(node, func_name, namespace)
+
         # Skip visual/unsupported namespace calls
         if namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES:
             return "0"
@@ -3680,23 +3719,17 @@ class CallVisitor:
         # arg that is exactly such a drawing-style constant read.
         if namespace is None and func_name in self._func_names:
             self._coerce_drawing_style_string_args(func_name, node.args, all_args)
+            fi = self._func_info_map[func_name]
+            call_site_idx = self._callable_target_callsite_idx(fi, node)
             # A double-valued argument bound to an integer parameter narrows at
             # the call boundary, which is undefined for na.
             self._coerce_int_param_args(
-                func_name, ordered_arg_nodes, all_args,
-                self.ctx.func_call_cs_map.get(id(node), (None, None))[1],
+                func_name, ordered_arg_nodes, all_args, call_site_idx,
             )
             self._coerce_bool_param_args(
-                func_name, ordered_arg_nodes, all_args,
-                self.ctx.func_call_cs_map.get(id(node), (None, None))[1],
+                func_name, ordered_arg_nodes, all_args, call_site_idx,
             )
-            fi = self._func_info_map[func_name]
             declared = self.ctx.func_declared_param_type_specs.get(func_name, ())
-            call_site_idx = self._callable_target_callsite_idx(fi, node)
-            if (self._current_instance_name, id(node)) in self._instance_dispatch:
-                # Instance dispatch uses the written callee's type profile,
-                # including inherited calls composed from its natural cs0.
-                call_site_idx = self.ctx.func_call_cs_map.get(id(node), (None, 0))[1]
             variant_param_types = self.ctx.func_callsite_param_types.get(
                 (fi.name, call_site_idx), (),
             ) if call_site_idx is not None else ()
@@ -4676,12 +4709,12 @@ class CallVisitor:
         ]
         # Handle special cases first
         if func_name == "round" and len(args) == 2:
+            # Preserve a missing integer precision in the helper's double slot.
+            args[1] = self._coerce_int_slot(args[1], arg_nodes[1], "double")
             return _math_round_digits_expr(args)
         if func_name == "round_to_mintick":
-            # Engine method (engine.hpp): NaN- and mintick<=0-guarded,
-            # unlike the previous inlined unguarded std::round.
             x = args[0] if args else "0.0"
-            return f"round_to_mintick({x})"
+            return f"this->_pf_round_to_mintick_({x})"
         if func_name == "todegrees":
             x = args[0] if args else "0.0"
             return f"({x} * 180.0 / M_PI)"

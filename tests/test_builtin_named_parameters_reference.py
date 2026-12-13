@@ -9,6 +9,7 @@ from pineforge_codegen.library_modules import parse_library_module
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog, without_udt_namespace
+from tests._numeric_expected import prior_array_index_checks
 from tests._pine_libraries import Layout, library_text
 from tests.test_builtin_named_locals_scope import (
     _builtin_history_source, _chart_local_source, _outer_binding_source,
@@ -99,7 +100,8 @@ def test_scripts_without_builtin_named_parameters_keep_complete_cpp(
     if source == _ARGUMENT_HISTORY:
         after = without_loop_watchdog(after)
     after = without_udt_namespace(without_ordered_na_predicate(after))
-    assert without_nonfinite_float_forms(after) == before
+    # Derived, not measured: the default argument counter uses checked reads and writes.
+    assert prior_array_index_checks(without_nonfinite_float_forms(after)) == before
 
 
 def test_library_span_keeps_its_existing_private_names(reference, tmp_path):

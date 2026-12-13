@@ -1,14 +1,16 @@
 """History arguments keep the primitive family of their enclosing call."""
 
+import json
 import re
 
 import pytest
 
+from gate.glue import transpile_json
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
 from tests._e2e import (
     Build, assert_same_runs, chart_feed_head, execute_all, ok,
-    skip_unless_e2e_env,
+    reference_codegen, skip_unless_e2e_env, transpile_json as reference_transpile_json,
 )
 
 
@@ -517,17 +519,17 @@ def test_unknown_argument_families_keep_the_located_refusal(body):
 
 
 @pytest.mark.parametrize(
-    "body,line,column",
+    "body",
     [
-        pytest.param("relay(value) => previous(value)\n", 4, 25, id="direct"),
+        pytest.param("relay(value) => previous(value)\n", id="direct"),
         pytest.param(
             "relay(value) =>\n    saved = value\n    previous(saved)\n",
-            6, 13, id="local",
+            id="local",
         ),
     ],
 )
-def test_profiles_cannot_collapse_distinct_primitive_families(body, line, column):
-    """Direct forwarding and local aliases both reject a shared int/float body."""
+def test_forwarded_history_profiles_keep_distinct_primitive_families(body):
+    """Direct forwarding and local aliases use the selected history type."""
     source = (
         '//@version=6\nstrategy("primitive profile collision")\n'
         "previous(sample) => sample[1]\n"
@@ -537,13 +539,68 @@ def test_profiles_cannot_collapse_distinct_primitive_families(body, line, column
         "decimal = relay(close)\n"
         "timestamp = other(time)\n"
     )
-    _assert_refusal(
-        source,
-        "Cannot safely specialize untyped parameter 'sample' of callable "
-        "'previous': distinct primitive types collapse onto the same written-call "
-        "variant cs0. Inline the calls or declare an explicit parameter type.",
-        line, column,
+    cpp = transpile(source)
+    for wrapper, family in (("relay_cs0", "int64_t"), ("relay_cs1", "double"),
+                            ("other_cs0", "int64_t")):
+        body_cpp = cpp.split(f" {wrapper}(", 1)[1].split("\n    }", 1)[0]
+        call = re.search(r"\b(previous_\w+)\(\(\[&\]\(\) -> const Series<(\w+)>&", body_cpp)
+        assert call and call[2] == family, body_cpp
+        assert f"{family} {call[1]}(const Series<{family}>& sample)" in cpp
+
+
+FORWARDED_SESSION_SCRIPT = """//@version=6
+strategy("session history", overlay=true)
+f(v) =>
+    s = str.tostring(close > open, session.ispremarket[1] ? "a" : "b")
+    aa = array.new<float>(3, 1.0)
+    cv = aa.covariance(aa, session.ismarket[1])
+    v
+g(y) => f(y)
+a = g(1)
+b = g(1.5)
+c = f(2)
+x = a + b + c > 0
+if x
+    strategy.entry("L", strategy.long)
+"""
+
+
+def test_forwarded_session_calls_keep_both_primitive_families():
+    """Follow the float call through its wrapper to the actual helper body."""
+    result = json.loads(transpile_json(FORWARDED_SESSION_SCRIPT))
+    assert result["ok"], result["diagnostics"]
+    assert not [d for d in result["diagnostics"]
+                if d["code"] in {"PF-E2015", "PF-W2001", "PF-W2002"}]
+    cpp = result["cpp"]
+    variants = dict(re.findall(r"\b(f_\w+)\((\w+) v\) \{", cpp))
+    assert set(variants.values()) == {"int64_t", "double"}, variants
+    wrapper = re.search(r"\bb = (g_\w+)\(1\.5\);", cpp)
+    assert wrapper
+    forwarded = re.search(
+        rf"double {wrapper[1]}\(double y\) \{{\s*return (f_\w+)\(y\);", cpp,
     )
+    assert forwarded
+    assert variants[forwarded[1]] == "double"
+    assert f"double {forwarded[1]}(double v)" in cpp
+
+
+@pytest.mark.parametrize("first,second,direct", [
+    pytest.param("1", "3", "2", id="int"),
+    pytest.param("1.25", "1.5", "2.25", id="float"),
+])
+def test_one_forwarded_family_keeps_complete_cpp(first, second, direct, tmp_path):
+    """A shared call with one argument family keeps its exact translation."""
+    source = (FORWARDED_SESSION_SCRIPT
+              .replace("g(1)", f"g({first})")
+              .replace("g(1.5)", f"g({second})")
+              .replace("f(2)", f"f({direct})"))
+    base = reference_codegen("ef9ff8924bf0bf0e8b542bbce287371653f1a508")
+    assert base is not None, "NOT COMPARED: base generator unavailable"
+    pine = tmp_path / "strategy.pine"
+    pine.write_text(source, encoding="utf-8")
+    before = reference_transpile_json(pine, root=base)
+    assert before["ok"], before["diagnostics"]
+    assert transpile(source) == before["cpp"]
 
 
 @pytest.mark.parametrize(
