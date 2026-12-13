@@ -1,4 +1,4 @@
-"""Compile-time diagnostics for strategy.entry quantity literals."""
+"""Compile-time diagnostics for strategy quantity and position size literals."""
 
 import pytest
 
@@ -53,5 +53,44 @@ def test_computed_negative_quantity_compiles():
               'q = bar_index > 0 ? -1.0 : 1.0\n'
               'strategy.entry("L", strategy.long, qty = q)\n')
     result = transpile_full(source, filename=_FILENAME)
+    assert result["cpp"]
+    assert not any(diagnostic.level == Level.ERROR for diagnostic in result["diagnostics"])
+
+
+@pytest.mark.parametrize(("argument", "literal"), [
+    pytest.param("-1", "-1", id="positional"),
+    pytest.param("contracts = -2.5", "-2.5", id="named"),
+])
+def test_negative_literal_contracts_are_refused_at_literal(argument, literal):
+    call = f"strategy.risk.max_position_size({argument})"
+    source = f'//@version=6\nstrategy("Position size")\n{call}\n'
+    with pytest.raises(CompileError) as failure:
+        transpile_full(source)
+
+    diagnostic, = failure.value.diagnostics
+    assert diagnostic.code == "PF-E2099"
+    assert diagnostic.phase == Phase.ANALYZER
+    assert diagnostic.level == Level.ERROR
+    assert diagnostic.message == (
+        'strategy.risk.max_position_size() cannot have a negative "contracts" value '
+        '(TradingView CE10039).'
+    )
+    assert diagnostic.args == {}
+    assert render_diagnostic(diagnostic.code, diagnostic.args) == (diagnostic.message, None)
+    location = diagnostic.location
+    assert location.line == 3
+    assert call[location.col - 1:location.end_col - 1] == literal
+
+
+@pytest.mark.parametrize("argument", [
+    pytest.param("1", id="positive"),
+    pytest.param("0", id="zero"),
+    pytest.param("cap", id="variable"),
+])
+def test_nonnegative_or_variable_contracts_compile(argument):
+    source = ('//@version=6\nstrategy("Position size")\n'
+              'cap = -1\n'
+              f'strategy.risk.max_position_size({argument})\n')
+    result = transpile_full(source)
     assert result["cpp"]
     assert not any(diagnostic.level == Level.ERROR for diagnostic in result["diagnostics"])
