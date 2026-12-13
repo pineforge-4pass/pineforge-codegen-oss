@@ -222,6 +222,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self._func_infos: list[FuncInfo] = []
         self._fixnan_sites: list[FixnanCallSite] = []
         self._strategy_params: dict = {}
+        self._exit_calls: dict[tuple[str, int, int], FuncCall] = {}
         # The warnings of the passes between the support checker and here,
         # held on the Program as (message, hint, location).
         self._diagnostics: list[Diagnostic] = [
@@ -731,6 +732,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         )
         self._check_direct_terminal_array_element_callee_shadows()
         self._visit(self._ast)
+        self._warn_mixed_exit_ids()
         # Bind the outer calls in trace order. The ordinary visitor owns
         # their whole argument subtrees, including nested calls and history.
         trace_calls: list[ExprStmt] = []

@@ -7,7 +7,7 @@
   "scripts": {
     "gate": "node gate/run-gate.mjs",
     "gate:full": "GATE_FULL=1 node gate/run-gate.mjs",
-    "gate:selftest": "node gate/selftest.mjs"
+    "gate:selftest": "node --test gate/selftest.mjs gate/npm-package.test.mjs"
   },
   "devDependencies": {
     "pyodide": "314.0.8",
