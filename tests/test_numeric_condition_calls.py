@@ -10,7 +10,7 @@ from tests._checked_ta_cpp import (
 )
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
 
 
@@ -272,4 +272,6 @@ def test_accepted_scripts_keep_complete_cpp(source, reference, tmp_path, request
     if case in ("unchanged_comparison", "unchanged_template"):
         expected = with_checked_ta(expected, precalc=case == "unchanged_comparison")
     actual = without_ordered_na_predicate(transpile(source))
+    # derived from the rule; the old value had no TradingView reading
+    actual = legacy_close_sites(actual, source)
     assert without_nonfinite_float_forms(legacy_tickerid_cpp(actual)) == expected

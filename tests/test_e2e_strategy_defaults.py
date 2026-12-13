@@ -24,7 +24,7 @@ same C++ on both builds.
 from __future__ import annotations
 
 from tests._checked_ta_cpp import with_pine_source_ta
-from tests._legacy_cpp import legacy_cpp, legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_close_sites, legacy_cpp, legacy_tickerid_cpp
 import concurrent.futures
 import csv
 import datetime as dt
@@ -215,9 +215,10 @@ def test_the_pre_lane_build_missed_every_omitted_default(outcomes, case):
 def test_a_script_that_declares_every_default_is_unchanged(outcomes, case):
     lane = _outcome(outcomes, case.tape, "lane")
     legacy = _outcome(outcomes, case.tape, "legacy")
-    # The probes' two ta.sma calls are built from the checked fixed-length
-    # type today; every other byte is the legacy build's.
-    assert legacy_cpp(legacy_tickerid_cpp(lane.cpp)) == legacy_cpp(with_pine_source_ta(legacy.cpp))
+    # derived from the rule; the old value had no TradingView reading
+    source = (FIXTURES / case.tape / "strategy.pine").read_text(encoding="utf-8")
+    actual = legacy_close_sites(legacy_tickerid_cpp(lane.cpp), source)
+    assert legacy_cpp(actual) == legacy_cpp(with_pine_source_ta(legacy.cpp))
     assert lane.engine == legacy.engine == _tape(case)
 
 
@@ -233,9 +234,8 @@ def test_a_script_that_declares_every_default_transpiles_to_the_legacy_cpp(case)
     legacy = transpile_json(pine, legacy_tree)
     assert lane.get("ok"), json.dumps(lane.get("diagnostics"), indent=1)
     assert legacy.get("ok"), json.dumps(legacy.get("diagnostics"), indent=1)
-    # The probes' two ta.sma calls are built from the checked fixed-length
-    # type today; every other byte is the legacy build's.
-    actual = legacy_tickerid_cpp(lane["cpp"])
+    # derived from the rule; the old value had no TradingView reading
+    actual = legacy_close_sites(legacy_tickerid_cpp(lane["cpp"]), pine.read_text(encoding="utf-8"))
     assert legacy_cpp(actual) == legacy_cpp(with_pine_source_ta(legacy["cpp"]))
 
 
