@@ -163,3 +163,17 @@ def test_requested_array_slot_by_type():
               "plot(other)\n")
     _compare_emission(source, "securityPivotPointsArray", _member_types,
                       "std::vector<double> plain", "std::vector<double> _req_sec_0_0")
+
+
+def test_requested_array_global_type_for_literal_and_helper():
+    source = (HEADER + 'a = low\nb = ta.pivot_point_levels("Traditional", true)\n'
+              "f() => [a, b]\n"
+              '[price, requestedLevels] = request.security(syminfo.tickerid, "60", {payload})\n'
+              "plot(price)\n")
+    types = {}
+    for payload in ("[a, b]", "f()"):
+        cpp = transpile(source.format(payload=payload))
+        members = re.findall(r"^    ([\w:<>]+) requestedLevels\b.*;", cpp, re.M)
+        assert len(members) == 1, f"NOT COMPARED: expected one member for {payload}, got {members}"
+        types[payload] = members[0]
+    assert types["[a, b]"] == types["f()"] == "std::vector<double>"
