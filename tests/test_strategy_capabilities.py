@@ -30,6 +30,81 @@ def emitted_confirmed_receipt(source):
     return json.loads(json.loads(documents[1]))
 
 
+@pytest.mark.parametrize(('quantity', 'commission'), [(2, 0), (1, 0.1)])
+def test_bracket_support_is_independent_of_size_and_commission(quantity, commission):
+    def orders(size, fee):
+        return emitted_confirmed_receipt(
+            '//@version=6\nstrategy("bracket", process_orders_on_close=true, '
+            f'default_qty_type=strategy.fixed, default_qty_value={size}, '
+            f'commission_type=strategy.commission.percent, commission_value={fee})\n'
+            'strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", stop=high, limit=low)'
+        )['orders']
+
+    assert orders(quantity, commission) == orders(1, 0) == ['entry:market', 'exit:bracket']
+
+
+@pytest.mark.parametrize(('percent', 'ticks'), [(50, 15), (100, 3)])
+def test_entry_support_is_independent_of_equity_share_and_slippage(percent, ticks):
+    def orders(share, slippage):
+        return emitted_confirmed_receipt(
+            '//@version=6\nstrategy("equity", process_orders_on_close=true, '
+            f'default_qty_type=strategy.percent_of_equity, default_qty_value={share}, '
+            f'slippage={slippage})\nstrategy.entry("S", strategy.short)'
+        )['orders']
+
+    assert orders(percent, ticks) == orders(100, 15) == ['entry:market']
+
+
+def test_bracket_shape_is_independent_of_entry_direction():
+    def orders(direction):
+        return emitted_confirmed_receipt(
+            '//@version=6\nstrategy("bracket")\n'
+            f'strategy.entry("position", strategy.{direction})\n'
+            'strategy.exit("X", "position", limit=high, stop=low)'
+        )['orders']
+
+    assert orders('long') == orders('short') == ['entry:market', 'exit:bracket']
+
+
+@pytest.mark.parametrize('expression', ['ta.wma(close, 5)', 'high + close[2]'])
+def test_request_checks_user_bound_close_inside_expressions(expression):
+    def unresolved(payload):
+        return emitted_receipt(
+            '//@version=6\nstrategy("binding")\nclose = hl2 * volume\n'
+            f'h = request.security(syminfo.tickerid, "5", {payload})\n'
+            'strategy.entry("L", strategy.long)'
+        )['unresolved']
+
+    assert unresolved(expression) == unresolved('close[1]') == ['request.security.expression (user-bound close)']
+
+
+def test_request_before_close_declaration_reads_the_chart():
+    receipt = emitted_receipt(
+        '//@version=6\nstrategy("binding")\nh = request.security(syminfo.tickerid, "5", close)\n'
+        'close = hl2 * volume\nstrategy.entry("L", strategy.long)'
+    )
+    assert 'request.security.expression (user-bound close)' not in receipt['unresolved']
+
+
+def test_on_close_settings_compose_across_order_shapes():
+    receipt = emitted_confirmed_receipt(
+        '//@version=6\nstrategy("mixed", process_orders_on_close=true, slippage=3, '
+        'default_qty_type=strategy.cash, default_qty_value=500, pyramiding=2)\n'
+        'strategy.entry("A", strategy.long, limit=low)\n'
+        'strategy.entry("B", strategy.long, stop=high)\nstrategy.close_all()'
+    )
+    assert receipt['orders'] == ['close:market', 'entry:limit', 'entry:stop']
+
+
+@pytest.mark.parametrize('rate', [0, 3])
+def test_unmodeled_account_key_stays_unproven_at_any_rate(rate):
+    receipt = emitted_confirmed_receipt(
+        f'//@version=6\nstrategy("account", process_orders_on_close=true, risk_free_rate={rate})\n'
+        'strategy.entry("L", strategy.long)'
+    )
+    assert receipt['orders'] == ['entry:market', 'strategy() (unproven POOC sizing, slippage or account settings)']
+
+
 @pytest.mark.parametrize(('body', 'clock', 'heikinashi', 'feed'), [
     ('h = request.security(syminfo.tickerid, "5", close)', '5', False, 'chart'),
     ('htf = "D"\nh = request.security(syminfo.tickerid, htf, close)', 'D', False, 'chart'),
@@ -49,18 +124,26 @@ def test_receipts_use_the_registration_lowering(body, clock, heikinashi, feed):
 
 @pytest.mark.parametrize(('body', 'shape'), [
     ('strategy.entry("L", strategy.long)', 'entry:market'),
+    ('strategy.entry("L", close > open)', 'entry:market'),
     ('strategy.entry("L", strategy.long, stop=high)', 'entry:stop'),
     ('strategy.entry("L", strategy.long, limit=low)', 'entry:limit'),
-    ('strategy.entry("L", strategy.long, stop=high, limit=low)', 'strategy.entry (unproven order shape)'),
+    ('strategy.entry("L", strategy.long, stop=high, limit=low)', 'entry:stop_limit'),
     ('strategy.close_all()', 'close:market'),
-    ('strategy.close("L", immediately=true)', 'strategy.close (unproven order shape)'),
-    ('strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", stop=high, limit=low)', 'exit:short_bracket'),
-    ('strategy.entry(id="S", direction=strategy.short)\nstrategy.exit(id="X", from_entry="S", stop=high, limit=low)', 'exit:short_bracket'),
-    ('strategy.entry("S", strategy.short)\nstrategy.entry(id="S", direction=strategy.long)\nstrategy.exit("X", "S", stop=high, limit=low)', 'strategy.exit (unproven order shape)'),
-    ('strategy.entry("S", strategy.short)\nstrategy.entry("L", strategy.long)\nstrategy.exit("X", "S", stop=high, limit=low)', 'strategy.exit (unproven order shape)'),
+    ('strategy.close("L", immediately=true)', 'close:market'),
+    ('strategy.close_all(immediately=close > open)', 'close:market'),
+    ('strategy.exit("X", stop=high)', 'exit:stop'),
+    ('strategy.exit("X", limit=low)', 'exit:limit'),
+    ('strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", stop=high, limit=low)', 'exit:bracket'),
+    ('strategy.entry(id="S", direction=strategy.short)\nstrategy.exit(id="X", from_entry="S", stop=high, limit=low)', 'exit:bracket'),
+    ('strategy.entry("S", strategy.short)\nstrategy.entry(id="S", direction=strategy.long)\nstrategy.exit("X", "S", stop=high, limit=low)', 'exit:bracket'),
+    ('strategy.entry("S", strategy.short)\nstrategy.entry("L", strategy.long)\nstrategy.exit("X", "S", stop=high, limit=low)', 'exit:bracket'),
     ('strategy.entry("L", strategy.long, oca_name="group", oca_type=strategy.oca.cancel)', 'strategy.entry (unproven order shape)'),
-    ('strategy.entry("L", strategy.long)\nstrategy.exit("X", "L", stop=high, limit=low)', 'strategy.exit (unproven order shape)'),
+    ('strategy.entry("L", strategy.long)\nstrategy.exit("X", "L", stop=high, limit=low)', 'exit:bracket'),
     ('strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", trail_points=2, trail_offset=1)', 'strategy.exit (unproven exit terms)'),
+    ('order_id = input.string("S")\nstrategy.entry(order_id, strategy.short)', 'entry:market'),
+    ('order_id = input.string("S")\nstrategy.close(order_id)', 'close:market'),
+    ('order_id = input.string("X")\nstrategy.exit(order_id, "S", stop=high, limit=low)', 'exit:bracket'),
+    ('target = input.string("L")\nstrategy.exit("X", target, stop=low, limit=high)', 'exit:bracket'),
 ])
 def test_confirmed_order_shapes_are_explicit(body, shape):
     receipt = emitted_confirmed_receipt(f'//@version=6\nstrategy("orders", process_orders_on_close=true)\n{body}')
@@ -84,9 +167,6 @@ def test_confirmed_order_shapes_are_explicit(body, shape):
     'strategy.close("S", comment="unmodeled")',
     'strategy.close_all(alert_message="unmodeled")',
     'strategy.cancel_all()',
-    'order_id = input.string("S")\nstrategy.entry(order_id, strategy.short)',
-    'order_id = input.string("S")\nstrategy.close(order_id)',
-    'order_id = input.string("X")\nstrategy.exit(order_id, "S", stop=high, limit=low)',
 ])
 def test_unmodeled_strategy_calls_and_arguments_are_named(body):
     receipt = emitted_confirmed_receipt('//@version=6\nstrategy("orders", process_orders_on_close=true)\n'
@@ -99,32 +179,26 @@ def test_unmodeled_strategy_calls_and_arguments_are_named(body):
     'pyramiding=2', 'margin_short=50', 'margin_long=50', 'commission_value=1',
     'initial_capital=5000', 'close_entries_rule="ANY"',
 ])
-def test_priced_pooc_settings_require_their_own_proof(setting):
+def test_priced_entry_accepts_each_modeled_account_setting(setting):
     receipt = emitted_confirmed_receipt(f'//@version=6\nstrategy("orders", process_orders_on_close=true, {setting})\n'
                                        'strategy.entry("S", strategy.short, stop=low)')
-    assert 'strategy() (unproven POOC sizing, slippage or account settings)' in receipt['orders']
+    assert receipt['orders'] == ['entry:stop']
 
 
-@pytest.mark.parametrize(('body', 'settings', 'proven'), [
-    ('strategy.entry("S", strategy.short)', '', True),
-    ('strategy.entry("S", strategy.short, stop=low)', '', True),
-    ('strategy.entry("S", strategy.short, limit=high)', '', True),
-    ('strategy.entry("S", strategy.short)', ', default_qty_type=strategy.fixed, default_qty_value=1', False),
-    ('strategy.entry("S", strategy.short, stop=low)', ', default_qty_type=strategy.fixed, default_qty_value=1', False),
-    ('strategy.entry("S", strategy.short, limit=high)', ', default_qty_type=strategy.fixed, default_qty_value=1', False),
-    ('strategy.entry("S", strategy.short)\nstrategy.close("S")', ', default_qty_type=strategy.fixed, default_qty_value=1', False),
-    ('strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", stop=high, limit=low)', '', False),
+@pytest.mark.parametrize(('body', 'orders'), [
+    ('strategy.entry("S", strategy.short)', ['entry:market']),
+    ('strategy.entry("S", strategy.short, stop=low)', ['entry:stop']),
+    ('strategy.entry("S", strategy.short, limit=high)', ['entry:limit']),
+    ('strategy.entry("S", strategy.short)\nstrategy.close("S")', ['close:market', 'entry:market']),
     ('strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", stop=high, limit=low)',
-     ', default_qty_type=strategy.fixed, default_qty_value=1', False),
-    ('strategy.entry("S", strategy.short)\nstrategy.exit("X", "S", stop=high, limit=low)',
-     ', default_qty_type=strategy.fixed, default_qty_value=1, commission_type=strategy.commission.percent, commission_value=0', True),
-    ('strategy.entry("S", strategy.short)', ', slippage=15, default_qty_type=strategy.percent_of_equity, default_qty_value=100', True),
-    ('strategy.entry("S", strategy.short)', ', slippage=15', False),
-    ('strategy.entry("S", strategy.short)', ', slippage=0', False),
+     ['entry:market', 'exit:bracket']),
 ])
-def test_pooc_settings_match_literal_proof_profiles(body, settings, proven):
-    receipt = emitted_confirmed_receipt(f'//@version=6\nstrategy("profiles", process_orders_on_close=true{settings})\n{body}')
-    assert ('strategy() (unproven POOC sizing, slippage or account settings)' not in receipt['orders']) is proven
+@pytest.mark.parametrize('settings', [
+    '', ', default_qty_type=strategy.fixed, default_qty_value=1', ', slippage=0', ', slippage=15',
+])
+def test_on_close_order_shapes_do_not_require_a_settings_bundle(body, orders, settings):
+    receipt = emitted_confirmed_receipt(f'//@version=6\nstrategy("settings", process_orders_on_close=true{settings})\n{body}')
+    assert receipt['orders'] == orders
 
 
 def test_shadowed_request_expression_is_not_a_proof():
@@ -133,12 +207,17 @@ def test_shadowed_request_expression_is_not_a_proof():
     assert 'request.security.expression (user-bound close)' in receipt['unresolved']
 
 
-def test_slipped_market_profile_does_not_compose_with_requests():
+@pytest.mark.parametrize(('context', 'requests', 'intrabar'), [
+    ('h = request.security(syminfo.tickerid, "15", ta.sma(close, 4))', 1, False),
+    ('varip int count = 0\ncount += 1', 0, True),
+])
+def test_slipped_market_entry_keeps_execution_requirements_separate(context, requests, intrabar):
     receipt = emitted_confirmed_receipt('//@version=6\nstrategy("composed", process_orders_on_close=true, '
                                        'slippage=15, default_qty_type=strategy.percent_of_equity, default_qty_value=100)\n'
-                                       'h = request.security(syminfo.tickerid, "15", ta.sma(close, 4))\n'
-                                       'strategy.entry("S", strategy.short)')
-    assert 'strategy() (unproven POOC sizing, slippage or account settings)' in receipt['orders']
+                                       f'{context}\nstrategy.entry("S", strategy.short)')
+    assert receipt['orders'] == ['entry:market']
+    assert len(receipt['requests']) == requests
+    assert receipt['intrabar_persistence'] is intrabar
 
 
 def test_confirmed_receipt_is_additive_and_metadata_only(monkeypatch):
