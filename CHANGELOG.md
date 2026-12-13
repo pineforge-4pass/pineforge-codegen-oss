@@ -24,6 +24,12 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- `strategy()` now rejects constant `slippage` outside 0 through 1000000
+  ticks with `PF-E5103`, and `strategy.exit()` rejects a single trailing
+  argument (`trail_points`, `trail_price` or `trail_offset`) without
+  `profit`, `loss`, `limit` or `stop` with `PF-E2094`. Both used to compile;
+  TradingView refuses them with `CE10041` and `CE10042`
+  ([#688](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/688)).
 - `PF-W2015` now warns when `strategy.exit` uses the same literal ID
   with and without `from_entry`. The warning lists the calls by line
   because results may differ from TradingView's.

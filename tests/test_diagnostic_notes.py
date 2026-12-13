@@ -231,6 +231,7 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E2083", "PF-E2084", "PF-E2085", "PF-E2086",  # A non-numeric strategy.default_entry_qty price.
                      "PF-E2087",  # A type field default contains a call or authored variable.
                      "PF-E2088", "PF-E2089", "PF-E2090", "PF-E2091", "PF-E2092",  # Pine v6 forms that TradingView refuses and PineForge translated.
+                     "PF-E2094",  # A single trailing level in strategy.exit (TradingView CE10042).
                      "PF-E2097",  # A global-scope-only built-in called in local scope.
                      "PF-E2098",  # A negative literal strategy.entry qty (TradingView CE10039).
                      "PF-E3102", "PF-E3103", "PF-E3104", "PF-E3105", "PF-E3110",
@@ -241,6 +242,7 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E5096",  # A string input's variable default cannot be resolved to one constant string.
                      "PF-E5097",  # history_capacity is outside the native Series constructor's range.
                      "PF-E5098",  # drawing_capacity is outside the native int64 limit argument's range.
+                     "PF-E5103",  # Constant strategy slippage outside [0, 1000000] (TradingView CE10041).
                      "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553",
                      "PF-W1554",  # strategy() calc_on_every_history_tick = true is not emulated.
                      } | set(CATALOG_ENTRY_ADDITIONS)

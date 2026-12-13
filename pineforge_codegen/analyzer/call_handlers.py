@@ -1323,6 +1323,11 @@ class CallHandlers:
         # ``_type_spec_from_expr`` for the structured ``array<T>`` spec.
         return PineType.UNKNOWN
 
+    def _supplied_strategy_args(self, func_name: str, node: FuncCall) -> dict[str, ASTNode]:
+        params = sigs.STRATEGY_FUNCTIONS[func_name].param_names
+        bound = self._bind_callable_args(node, params)
+        return {name: arg for name, arg in zip(params, bound) if arg is not None}
+
     def _handle_strategy_call(self, func_name: str, node: FuncCall) -> PineType:
         """Handle strategy.* function calls."""
         for arg in node.args:
@@ -1334,9 +1339,7 @@ class CallHandlers:
             loc = node.loc
             self._exit_calls[loc.file, loc.line, loc.col] = node
         if func_name == "entry":
-            params = sigs.STRATEGY_FUNCTIONS[func_name].param_names
-            bound = self._bind_callable_args(node, params)
-            qty = dict(zip(params, bound)).get("qty")
+            qty = self._supplied_strategy_args(func_name, node).get("qty")
             match qty:
                 case NumberLiteral() as number:
                     value = number.value
@@ -1352,6 +1355,17 @@ class CallHandlers:
                     'strategy.entry() cannot have a negative "qty" value '
                     '(TradingView CE10039).',
                     loc,
+                )
+        if func_name == "exit":
+            supplied = self._supplied_strategy_args(func_name, node)
+            trailing = sigs.STRATEGY_EXIT_TRAILING_PARAMS.intersection(supplied)
+            if len(trailing) == 1 and sigs.STRATEGY_EXIT_FIXED_PARAMS.isdisjoint(supplied):
+                name, = trailing
+                argument = supplied[name]
+                self._error(
+                    f'strategy.exit() cannot use "{name}" as its only exit level '
+                    '(TradingView CE10042).',
+                    (argument.annotations or {}).get("keyword_location") or argument.loc,
                 )
         if func_name == "default_entry_qty":
             self._check_default_entry_qty_price(node)

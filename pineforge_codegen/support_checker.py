@@ -288,9 +288,9 @@ TRADE_ACCESSOR_METHODS: frozenset[str] = (
     CLOSED_TRADE_ACCESSOR_METHODS | OPEN_TRADE_ACCESSOR_METHODS
 )
 
-STRATEGY_EXIT_PRICE_PARAMS: frozenset[str] = frozenset({
-    "profit", "loss", "limit", "stop", "trail_price", "trail_points", "trail_offset",
-})
+STRATEGY_EXIT_PRICE_PARAMS: frozenset[str] = (
+    sigs.STRATEGY_EXIT_FIXED_PARAMS | sigs.STRATEGY_EXIT_TRAILING_PARAMS
+)
 
 # Implementable but currently silent in codegen -> reject loudly.
 #
