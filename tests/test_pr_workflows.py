@@ -1325,9 +1325,9 @@ PROMOTE_GUARD = r'''  promote-guard:
           # commits the first two, and a root-level CHANGELOG* is the third.
           ENGINE_RELEASE_PATHS = re.compile(
               r"VERSION|docker/run_failure_codes_diff\.json|CHANGELOG[^/]*")
-          # The only path the code generator's release commit changes: its
-          # release.yml commits VERSION alone.
-          CODEGEN_RELEASE_PATHS = re.compile(r"VERSION")
+          # The only paths the code generator's release commit changes: its
+          # release.yml commits VERSION and the root-level CHANGELOG.md.
+          CODEGEN_RELEASE_PATHS = re.compile(r"VERSION|CHANGELOG\.md")
           # One set per repository, never the union of the two. The axis rule is
           # the "Determine repo axis" step's: a repository name containing
           # `codegen` is the codegen axis, any other is the engine axis.
