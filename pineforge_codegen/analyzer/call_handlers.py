@@ -21,6 +21,7 @@ Mixin contract -- host class must provide the following attributes
 - ``self._security_calls`` (``list[SecurityCallInfo]``): a per-analyzer
   inventory initialized empty by the host constructor. Both security
   handlers append to it; final analysis also consumes the empty inventory.
+- ``self._exit_calls``: strategy.exit calls keyed by their written location.
 - ``self._fixnan_counter`` / ``self._fixnan_sites``: ``fixnan(...)``
   member-name counter + site list.
 - ``self._symbols`` (``SymbolTable``): consulted by
@@ -80,7 +81,7 @@ from ..input_defaults import (
 from ..loop_types import (
     FLOAT_REASSIGNMENT, has_float_argument_value, has_fractional_int_value,
 )
-from ..errors import Phase
+from ..errors import Phase, SourceLocation
 from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
 from ..security_contexts import CONTEXT_ANNOTATION, DEAD_ANNOTATION, security_arguments
@@ -1333,6 +1334,10 @@ class CallHandlers:
             self._visit(arg)
         for val in node.kwargs.values():
             self._visit(val)
+        if func_name == "exit" and node.loc is not None:
+            # A helper can be analyzed more than once for the same written call.
+            loc = node.loc
+            self._exit_calls[loc.file, loc.line, loc.col] = node
         if func_name == "entry":
             qty = self._supplied_strategy_args(func_name, node).get("qty")
             match qty:
@@ -1367,6 +1372,32 @@ class CallHandlers:
         if func_name in ("convert_to_account", "convert_to_symbol", "default_entry_qty"):
             return PineType.FLOAT
         return PineType.VOID
+
+    def _warn_mixed_exit_ids(self) -> None:
+        """Report all calls for each literal ID used with both entry scopes."""
+        if not self._exit_calls:
+            return
+        from ..diagnostic_codes import render_diagnostic
+
+        params = sigs.STRATEGY_FUNCTIONS["exit"].param_names
+        by_id: dict[str, list[tuple[SourceLocation, bool]]] = {}
+        for call in self._exit_calls.values():
+            exit_id, from_entry = self._bind_callable_args(call, params)[:2]
+            if not isinstance(exit_id, StringLiteral):
+                continue
+            has_entry = from_entry is not None and not (
+                isinstance(from_entry, StringLiteral) and from_entry.value == ""
+            )
+            by_id.setdefault(exit_id.value, []).append((call.loc, has_entry))
+
+        for exit_id, calls in by_id.items():
+            if len({has_entry for _, has_entry in calls}) < 2:
+                continue
+            lines = [str(loc.line) for loc, _ in calls]
+            message, _ = render_diagnostic("PF-W2015", {
+                "id": exit_id, "lines": ", ".join(lines[:-1]) + " and " + lines[-1],
+            })
+            self._warn(message, calls[0][0])
 
     # ------------------------------------------------------------------
     # Input call handling

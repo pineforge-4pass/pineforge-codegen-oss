@@ -30,6 +30,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
   `profit`, `loss`, `limit` or `stop` with `PF-E2094`. Both used to compile;
   TradingView refuses them with `CE10041` and `CE10042`
   ([#688](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/688)).
+- `PF-W2015` now warns when `strategy.exit` uses the same literal ID
+  with and without `from_entry`. The warning lists the calls by line
+  because results may differ from TradingView's.
 - `math.round_to_mintick` and `math.round` with a precision now round a
   value halfway between two steps away from zero, as TradingView does.
   Order fill prices keep their own rounding
