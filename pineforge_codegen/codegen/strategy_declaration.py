@@ -1,10 +1,15 @@
 """Bind strategy declaration settings and prove their constant values once."""
 
 from collections import Counter
+from dataclasses import replace
 
-from ..ast_nodes import EnumDecl, FuncDef, Identifier, StrategyDecl, StringLiteral, TypeDecl, VarDecl
+from ..ast_nodes import (
+    EnumDecl, FuncDef, Identifier, NumberLiteral, StrategyDecl, StringLiteral, TypeDecl,
+    UnaryOp, VarDecl,
+)
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import iter_ast_nodes
+from ..pine_spelling import expr_start
 from ..signatures import MATH_CONSTANTS, STRATEGY_PARAMETERS, STRATEGY_SIZING_CONSTANTS
 from .constant_fold import NON_CONSTANT, NamedConstant, fold_constant_expression
 from .tables import DAYOFWEEK_MAP, NAME_ECHO_STRING_MEMBERS
@@ -43,11 +48,11 @@ _ENUM_PARAMETERS = {
 }
 
 
-def _error(node, message, *, filename):
+def _error(node, message, *, filename, location=None):
     raise CompileError([Diagnostic(
         level=Level.ERROR,
         phase=Phase.ANALYZER,
-        location=node.loc or SourceLocation(file=filename, line=1, col=1, end_col=1),
+        location=location or node.loc or SourceLocation(file=filename, line=1, col=1, end_col=1),
         message=message,
     )])
 
@@ -172,6 +177,18 @@ def resolve_strategy_declarations(program, reassigned_names, filename, budget=No
                         argument,
                         f"strategy(): setting '{name}' must be a compile-time constant",
                         filename=filename,
+                    )
+                if (name == "slippage" and type(value) in (int, float)
+                        and (value < 0 or value > 1_000_000)):
+                    loc = expr_start(argument).loc
+                    if (isinstance(argument, UnaryOp) and isinstance(argument.operand, NumberLiteral)
+                            and loc and argument.operand.loc and loc.line == argument.operand.loc.line):
+                        loc = replace(loc, end_col=argument.operand.loc.end_col)
+                    _error(
+                        argument,
+                        'strategy() requires "slippage" between 0 and 1000000 inclusive '
+                        '(TradingView CE10041).',
+                        filename=filename, location=loc,
                     )
                 if isinstance(value, str) and not isinstance(argument, StringLiteral):
                     prefix = _ENUM_PARAMETERS.get(name)

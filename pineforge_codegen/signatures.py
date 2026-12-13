@@ -354,6 +354,10 @@ _strat("order", _sig([
     ("disable_alert", B, None), ("qty_type", I, None),
 ], ret=VOID), keyword_names_verified=True)
 
+# The support checker and analyzer count only these arguments as exit levels.
+STRATEGY_EXIT_FIXED_PARAMS = frozenset({"profit", "loss", "limit", "stop"})
+STRATEGY_EXIT_TRAILING_PARAMS = frozenset({"trail_price", "trail_points", "trail_offset"})
+
 _strat("exit", _sig([
     ("id", S), ("from_entry", S, ""),
     ("qty", F, None), ("qty_percent", F, None),
