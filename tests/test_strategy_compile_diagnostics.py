@@ -1,4 +1,4 @@
-"""TradingView CE10041 (slippage bounds) and CE10042 (a lone trailing level)."""
+"""TradingView CE10041 (slippage bounds) and CE10042 (exit levels)."""
 
 import pytest
 
@@ -7,10 +7,9 @@ from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError, Level, Phase
 
 
-def _assert_refusal(source, token, code, tv_code, args):
-    # Located analyzer errors and catalog round trips: test_issue_565_negative_literal_qty.py:18.
+def _assert_refusal(source, token, code, tv_code, args, *, check_support=True):
     with pytest.raises(CompileError) as failure:
-        transpile_full(source, filename="strategy.pine")
+        transpile_full(source, filename="strategy.pine", check_support=check_support)
 
     diagnostic, = failure.value.diagnostics
     assert diagnostic.phase == Phase.ANALYZER
@@ -25,6 +24,7 @@ def _assert_refusal(source, token, code, tv_code, args):
     assert location.line == source.count("\n", 0, start) + 1
     assert location.col == start - source.rfind("\n", 0, start)
     assert location.end_col == location.col + len(token)
+    return diagnostic
 
 
 @pytest.mark.parametrize("slippage", ["-1", "1000001"])
@@ -50,20 +50,40 @@ def test_slippage_accepts_both_endpoints(slippage):
     assert transpile_full(source)["strategyParams"]["slippage"] == slippage
 
 
-_EXIT = '//@version=6\nstrategy("Exit")\nstrategy.exit("X", "L", {arguments})\n'
+def _exit_source(arguments):
+    suffix = f", {arguments}" if arguments else ""
+    return f'//@version=6\nstrategy("Exit")\nstrategy.exit("x", "L"{suffix})\n'
 
 
-@pytest.mark.parametrize("name", ["trail_points", "trail_price", "trail_offset"])
-def test_single_trailing_parameter_is_not_an_exit(name):
-    source = _EXIT.format(arguments=f"qty = 1, {name} = 10")
-    _assert_refusal(source, name, "PF-E2094", "CE10042", {"name": name})
+@pytest.mark.parametrize(("arguments", "check_support", "name"), [
+    pytest.param("", False, None, id="omitted-analyzer"),
+    pytest.param("", True, None, id="omitted-default"),
+    pytest.param("trail_points = 10", True, "trail_points", id="points-only"),
+    pytest.param("trail_offset = 5", True, "trail_offset", id="offset-only"),
+    pytest.param("qty = 1, trail_price = 10", True, "trail_price", id="price-with-qty"),
+    pytest.param("trail_price = 10, trail_points = 5", True, None, id="missing-offset"),
+])
+def test_exit_requires_fixed_level_or_trailing_pair(arguments, check_support, name):
+    diagnostic = _assert_refusal(
+        _exit_source(arguments), name or "exit", "PF-E2094" if name else "PF-E2100",
+        "CE10042", {"name": name} if name else {}, check_support=check_support,
+    )
+    assert '"profit", "limit", "loss", "stop"' in diagnostic.message
+    assert '"trail_offset" and "trail_price" / "trail_points"' in diagnostic.message
+    assert 'use "strategy.close"' in diagnostic.message
 
 
 @pytest.mark.parametrize("arguments", [
-    "trail_points = 10, loss = 5",
-    "1, 100, 5, trail_price = 10",  # Positional profit: pineforge_codegen/signatures.py:364.
-    "trail_price = 10, trail_points = 5",  # CE10042 is limited to one trailing argument.
+    pytest.param("profit = 10", id="profit"),
+    pytest.param("limit = 10", id="limit"),
+    pytest.param("loss = 5", id="loss"),
+    pytest.param("stop = 5", id="stop"),
+    pytest.param("trail_offset = 5, trail_price = 10", id="offset-price"),
+    pytest.param("trail_points = 10, trail_offset = 5", id="points-offset"),
+    pytest.param("stop = na", id="written-na"),
+    pytest.param("limit = bar_index > 0 ? close : na", id="runtime-na"),
+    pytest.param("trail_points = 10, loss = 5", id="points-with-loss"),
+    pytest.param("1, 100, 5, trail_price = 10", id="price-with-positional-profit"),
 ])
-def test_another_exit_level_allows_trailing_parameter(arguments):
-    # Accepted exits emit a host call: test_signatures.py:843.
-    assert "strategy_exit(" in transpile_full(_EXIT.format(arguments=arguments))["cpp"]
+def test_exit_accepts_supplied_levels(arguments):
+    assert "strategy_exit(" in transpile_full(_exit_source(arguments))["cpp"]
