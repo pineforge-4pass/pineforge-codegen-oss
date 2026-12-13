@@ -6243,6 +6243,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         if visitor is not None:
             result = visitor(node)
             if isinstance(node, FuncCall):
+                self._check_nonnegative_literal_argument(node)
                 self._check_builtin_enum_arguments(node)
             return result
 

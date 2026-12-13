@@ -92,7 +92,7 @@ class ParameterQualifiers(DiagnosticsHelper):
             for qualifier in _declared_qualifiers(node)
         ) or any(
             isinstance(node, FuncCall)
-            and self._builtin_name(node) in _BUILTIN_PARAMETERS
+            and self.builtin_name(node) in _BUILTIN_PARAMETERS
             for node, _ in iter_ast_nodes(program)
         ))
         if not self.active and not infer_only:
@@ -128,7 +128,8 @@ class ParameterQualifiers(DiagnosticsHelper):
         if self.active:
             self._call(definition, values, function_name, {})
 
-    def _builtin_name(self, call):
+    def builtin_name(self, call: FuncCall) -> str | None:
+        """Resolve a dotted call name only when its root is not a user value."""
         parts = []
         root = call.callee
         while isinstance(root, MemberAccess):
@@ -141,7 +142,7 @@ class ParameterQualifiers(DiagnosticsHelper):
     def check_builtin(self, call, environment=None):
         if not self.active:
             return
-        function_name = self._builtin_name(call)
+        function_name = self.builtin_name(call)
         for index, (name, qualifier) in enumerate(
             _BUILTIN_PARAMETERS.get(function_name, ())
         ):

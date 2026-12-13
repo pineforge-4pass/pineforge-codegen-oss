@@ -234,6 +234,7 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E2094",  # A single trailing level in strategy.exit (TradingView CE10042).
                      "PF-E2097",  # A global-scope-only built-in called in local scope.
                      "PF-E2098",  # A negative literal strategy.entry qty (TradingView CE10039).
+                     "PF-E2099",  # A negative literal strategy.risk.max_position_size contracts (TradingView CE10039).
                      "PF-E3102", "PF-E3103", "PF-E3104", "PF-E3105", "PF-E3110",
                      "PF-E3111",
                      "PF-E5093",  # max_bars_back(): num must resolve to a positive compile-time integer.
