@@ -37,9 +37,9 @@ def legacy_close_sites(cpp: str, source: str) -> str:
     sites = re.compile(r"^( *strategy_close\([^;\n]*, )(\d+)ULL\);$", re.M)
     actual = [match[2] for match in sites.finditer(cpp)]
     # derived from the rule; the old value had no TradingView reading
-    expected = [str(k) for k in range(len(locations))]
+    expected = [str(k) for k in range(1, len(locations) + 1)]
     assert actual == expected, f"NOT COMPARED: close sites {actual}, expected {expected}"
-    return sites.sub(lambda m: f"{m[1]}{locations[int(m[2])]}ULL);", cpp)
+    return sites.sub(lambda m: f"{m[1]}{locations[int(m[2]) - 1]}ULL);", cpp)
 
 
 def without_udt_namespace(cpp: str, source: str | None = None) -> str:
