@@ -16,7 +16,7 @@ empty answer the step reads the pushed commit's parent and file list, but only
 when the release App pushed it. It then skips green, with ok=false and one line
 naming the release_tag route, only when the push is that one commit (its first
 parent is the commit main held before the push) and every changed path is in
-this repository's release file set, which is VERSION alone. Another push
+this repository's release file set: VERSION and CHANGELOG.md. Another push
 actor, a push of more than one commit, one more changed path, or a renamed
 record that does not name the path it left, ends in DEFERRED_NOT_FOUND like
 every other exhausted lookup. So does a commit read that lists no parents or
@@ -60,7 +60,7 @@ LOOKUP = f"gh api --paginate --slurp repos/{REPO}/commits/{MERGE_SHA}/pulls?per_
 FULL_PR = f"gh api repos/{REPO}/pulls/17"
 WAIT = "sleep 20"
 # The release rows run as this repository: its name puts the step on the
-# code generator's axis, whose release file set is VERSION alone.
+# code generator's axis, which allows VERSION and root-level CHANGELOG.md.
 CODEGEN_REPO = "pineforge-4pass/pineforge-codegen-oss"
 CODEGEN_LOOKUP = (
     f"gh api --paginate --slurp repos/{CODEGEN_REPO}/commits/{MERGE_SHA}/pulls?per_page=100"
@@ -534,6 +534,28 @@ def assert_row(row, tmp_path):
 
 @pytest.mark.parametrize("row", ROWS, ids=[row.name for row in ROWS])
 def test_promote_guard_lookup_retry(row, tmp_path):
+    assert_row(row, tmp_path)
+
+
+@pytest.mark.parametrize("row", [
+    skipped_release(
+        "one commit updating VERSION and CHANGELOG.md",
+        repository=CODEGEN_REPO, changed=("VERSION", "CHANGELOG.md"),
+    ),
+    refused_release(
+        "an extra file in the release commit",
+        changed=("VERSION", "CHANGELOG.md", "README.md"),
+    ),
+    refused_release(
+        "a changelog outside the repository root",
+        changed=("VERSION", "docs/CHANGELOG.md"),
+    ),
+    refused_release(
+        "a two-commit push ending in the release commit",
+        changed=("VERSION", "CHANGELOG.md"), parents=(EARLIER_SHA,),
+    ),
+], ids=lambda row: row.name)
+def test_codegen_release_commit_paths(row, tmp_path):
     assert_row(row, tmp_path)
 
 
