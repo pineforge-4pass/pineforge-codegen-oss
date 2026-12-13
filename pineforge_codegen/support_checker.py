@@ -1831,9 +1831,9 @@ class SupportChecker:
             )
             if not has_price_param:
                 self._err(
-                    node.callee,
-                    *render_diagnostic("PF-E2100", {}),
-                    allow_switch_warning=False,
+                    node,
+                    "strategy.exit(...) requires at least one price or trailing parameter in PineForge.",
+                    hint="Use strategy.close(...) for market exits.",
                 )
 
         # request.security strictness. Children are visited with constant-

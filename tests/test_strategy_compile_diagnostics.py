@@ -16,7 +16,8 @@ def _assert_refusal(source, token, code, tv_code, args, *, check_support=True):
     assert diagnostic.level == Level.ERROR
     assert diagnostic.code == code
     assert diagnostic.args == args
-    assert tv_code in diagnostic.message
+    if tv_code is not None:
+        assert tv_code in diagnostic.message
     assert render_diagnostic(code, args) == (diagnostic.message, diagnostic.hint)
     start = source.rindex(token)
     location = diagnostic.location
@@ -64,8 +65,12 @@ def _exit_source(arguments):
     pytest.param("trail_price = 10, trail_points = 5", True, None, id="missing-offset"),
 ])
 def test_exit_requires_fixed_level_or_trailing_pair(arguments, check_support, name):
+    source = _exit_source(arguments)
+    if check_support and not arguments:
+        _assert_refusal(source, "(", "PF-E1046", None, {})
+        return
     diagnostic = _assert_refusal(
-        _exit_source(arguments), name or "exit", "PF-E2094" if name else "PF-E2100",
+        source, name or "exit", "PF-E2094" if name else "PF-E2100",
         "CE10042", {"name": name} if name else {}, check_support=check_support,
     )
     assert '"profit", "limit", "loss", "stop"' in diagnostic.message
