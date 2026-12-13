@@ -9,6 +9,7 @@ import importlib.util
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -167,3 +168,29 @@ def test_cli_fails_loud_without_outputs():
     assert proc.stderr.startswith("::error::")
     proc, out = cli("channels", "1.0.0rc1")
     assert (proc.returncode, out) == (1, {})
+
+
+@pytest.mark.parametrize("release", [
+    rv.next_version("1.0.0", "major", ""),
+    "1.0.0-alpha.2", "1.0.0-beta.3", "2.3.4-rc.12", "0.10.4",
+])
+def test_readme_clones_engine_for_installed_release(tmp_path, release):
+    root = SCRIPT.parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    channels = rv.channels(release)
+    # Expose this installation to importlib.metadata ahead of the test runner's.
+    name = project["name"]
+    info = tmp_path / f"{name.replace('-', '_')}-{channels['pypi']}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Name: {name}\nVersion: {channels['pypi']}\n", encoding="utf-8")
+
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Compile & run against the engine\n", 1)[1]
+    example = section.split("```bash\n", 1)[1].split("\n```", 1)[0]
+    # Stop at the clone, recording its arguments without contacting GitHub.
+    result = subprocess.run(
+        ["bash", "-ec", 'git() { printf "%s\\n" "$@"; exit 0; }\n' + example],
+        cwd=tmp_path, capture_output=True, text=True, check=True,
+    )
+    tag = "v0.13.1" if release == "0.10.4" else channels["git_tag"]
+    assert result.stdout.splitlines() == ["clone", "--branch", tag, project["urls"]["Engine"] + ".git"]
