@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .ast_nodes import ASTNode, FuncCall, FuncDef, Identifier, MethodDef, Program, StrategyDecl
+from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from .limits import iter_ast_nodes, syntax_children
 from .pine_spelling import expr_start
@@ -177,9 +178,9 @@ def bind_function_defaults(
     parameters with declared defaults: ``f(x, y = 2, z = 3)`` called as
     ``f(1)`` or ``f(1, z = 5)`` binds ``[1, 2, 3]`` / ``[1, 2, 5]``.
 
-    ``None`` when the call writes every parameter (callers keep their
-    established binding) or omits one that has no default (TradingView
-    rejects that call).
+    Return ``None`` for complete calls and for unknown keywords so callers
+    keep their established binding and diagnostics. Only report a missing
+    required argument once every keyword has bound to a parameter.
     """
     from .analyzer.callable_history_names import remap_callable_keywords
     remap_callable_keywords(call, param_names=param_names)
@@ -189,8 +190,9 @@ def bind_function_defaults(
         if index < len(bound):
             bound[index] = value
     for name, value in call.kwargs.items():
-        if name in names:
-            bound[names.index(name)] = value
+        if name not in names:
+            return None
+        bound[names.index(name)] = value
     if all(value is not None for value in bound):
         return None
     defaults = list(param_defaults)
@@ -198,7 +200,13 @@ def bind_function_defaults(
         if value is None:
             default = defaults[index] if index < len(defaults) else None
             if default is None:
-                return None
+                message, hint = render_diagnostic("PF-E2025", {
+                    "key": call.callee.name, "name": names[index],
+                })
+                raise CompileError([Diagnostic(
+                    level=Level.ERROR, phase=Phase.ANALYZER,
+                    location=expr_start(call).loc, message=message, hint=hint,
+                )])
             bound[index] = default
     return bound
 

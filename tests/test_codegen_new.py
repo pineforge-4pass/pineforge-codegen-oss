@@ -10,6 +10,7 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.codegen import CodeGen
+from pineforge_codegen.errors import CompileError
 
 
 def _ensure_v6_preamble(src: str) -> str:
@@ -1635,19 +1636,55 @@ type MyType
     assert "count" in cpp
 
 
-def test_isInSession_default_resolves_to_script_tf():
+@pytest.mark.parametrize("name", ["isInSession", "inWindow"])
+def test_isInSession_default_resolves_to_script_tf(name):
     cpp = _generate(
-        """
-//@version=6
-strategy("T")
-isInSession(sess, res) =>
-    true
-x = isInSession("0900-1700")
-"""
+        f'{name}(sess, res = timeframe.period) => not na(time(res, sess))\n'
+        f'active = {name}("0900-1700")\n'
+        f'hourly = {name}("0900-1700", res = "60")\n'
     )
-    assert "isInSession(" in cpp
-    assert "script_tf_" in cpp
-    assert 'std::string("15")' not in cpp
+    assert f"{name}(std::string sess, std::string res)" in cpp
+    assert f'{name}(std::string("0900-1700"), script_tf_)' in cpp
+    assert f'{name}(std::string("0900-1700"), std::string("60"))' in cpp
+
+
+@pytest.mark.parametrize("name", ["isInSession", "inWindow"])
+def test_required_parameter_has_no_implicit_timeframe(name):
+    with pytest.raises(CompileError) as caught:
+        _generate(f'{name}(sess, res) => true\nx = {name}("0900-1700")\n')
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E2025"
+    assert diagnostic.args == {"key": name, "name": "res"}
+    assert (diagnostic.location.line, diagnostic.location.col) == (4, 5)
+
+
+def test_isInSession_uses_declared_numeric_parameters_and_conversions():
+    cpp = _generate(
+        "scale(int units, float rate) => units * rate\n"
+        "isInSession(int units, float rate) => units * rate\n"
+        "ordinary = scale(math.floor(close), 1.5)\n"
+        "renamed = isInSession(math.floor(close), 1.5)\n"
+    )
+    assert "isInSession(int64_t units, double rate)" in cpp
+    ordinary, = (line for line in cpp.splitlines() if "ordinary = scale(" in line)
+    assert "na<int64_t>()" in ordinary
+    assert ordinary.replace("ordinary = scale(", "renamed = isInSession(") in cpp
+
+
+def test_requested_pivot_levels_and_number_follow_their_declarations():
+    cpp = _generate(
+        'levels = ta.pivot_point_levels("Classic", true)\n'
+        'localPivots = close + 1.0\n'
+        '[remoteLevels, remotePrice] = request.security('
+        'syminfo.tickerid, "60", [levels, localPivots])\n'
+        'plot(array.size(remoteLevels) + remotePrice)\n'
+    )
+    assert "std::vector<double> levels;" in cpp
+    assert "double localPivots =" in cpp
+    assert "std::vector<double> _req_sec_0_0{};" in cpp
+    assert "double _req_sec_0_1 = na<double>();" in cpp
+    assert "std::vector<double> remoteLevels;" in cpp
+    assert "double remotePrice =" in cpp
 
 
 def test_barstate_tick_members_use_runtime_state():
