@@ -1743,7 +1743,7 @@ plot(open_sum)
 """
     )
 
-    sums = _re.findall(r"math::Sum\s+(_ta_sum_\w+);", cpp)
+    sums = _re.findall(r"pineforge::source::PineFixedMathSum\s+(_ta_sum_\w+);", cpp)
     assert len(sums) == 2, f"expected two independent Sum members, got {sums}"
 
     outer_bodies = dict(_re.findall(

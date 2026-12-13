@@ -250,6 +250,26 @@ def test_a_constant_or_input_length_names_no_series_header(
     assert ENGINE not in cpp
 
 
+def test_fixed_math_sum_uses_the_stats_header_and_its_own_guard() -> None:
+    # The fixed and series sums share a header, but only the fixed type is
+    # needed for a length set once per run.
+    cpp = transpile(
+        HEADER + 'lengthInput = input.int(5, "Length")\n'
+        + "float out = math.sum(close, lengthInput)\nplot(out)\n"
+    )
+    fixed = "pineforge::source::PineFixedMathSum"
+    [member] = _members(cpp, fixed)
+    assert "math::Sum" not in cpp
+    assert re.search(rf"{member} = {re.escape(fixed)}\(.*get_input_int", cpp)
+    assert f"{member}.compute(current_bar_.close)" in cpp
+    assert f"{member}.recompute(current_bar_.close)" in cpp
+    include = "#include <pineforge/source/pine_ta_series_stats.hpp>\n"
+    assert cpp.count(include) == 1
+    assert include + "#ifndef PINEFORGE_HAS_PINE_FIXED_MATH_SUM\n" in cpp
+    assert "PINEFORGE_HAS_PINE_SERIES_MATHSUM" not in cpp
+    assert ENGINE + "MathSum" not in cpp
+
+
 def _window(values, bar: int, length: int):
     """The last ``length`` values at ``bar``, oldest first, or None while the
     bar has fewer."""

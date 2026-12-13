@@ -778,9 +778,9 @@ class TestMathKwargs:
             _generate(_pine('x = math.round_to_mintick(close-open)'))
 
     def test_math_sum_kwargs_redirects_to_ta(self):
-        """math.sum(source, length) should use math::Sum (rolling window)."""
+        """math.sum(source, length) uses the Pine rolling window."""
         cpp = _generate(_pine('x = math.sum(source=close, length=14)'))
-        assert "math::Sum" in cpp
+        assert "pineforge::source::PineFixedMathSum" in cpp
 
 
 class TestInputKwargs:
@@ -879,13 +879,13 @@ class TestMathSumAsTA:
 
     def test_math_sum_positional(self):
         cpp = _generate(_pine('x = math.sum(close, 14)'))
-        assert "math::Sum" in cpp
+        assert "pineforge::source::PineFixedMathSum" in cpp
         assert ".compute(" in cpp
         assert "std::accumulate" not in cpp
 
     def test_math_sum_kwargs(self):
         cpp = _generate(_pine('x = math.sum(source=close, length=14)'))
-        assert "math::Sum" in cpp
+        assert "pineforge::source::PineFixedMathSum" in cpp
 
 
 class TestUserFunctionKwargs:

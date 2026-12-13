@@ -190,6 +190,7 @@ _EMITTER_SOURCE_SPELLINGS = (
     "pineforge::source::PineFixedHighestBars",
     "pineforge::source::PineFixedLowestBars",
     "pineforge::source::PineFixedDmi",
+    "pineforge::source::PineFixedMathSum",
     "pineforge::source::SeriesWma",
     "pineforge::source::SeriesVwma",
     "pineforge::source::SeriesAlma",

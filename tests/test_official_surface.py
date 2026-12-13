@@ -332,7 +332,7 @@ def test_signatures_math_covers_official():
 NAMESPACE_SMOKES = {
     "math.abs":          ("x = math.abs(-5.0)", "std::abs"),
     "math.sqrt":         ("x = math.sqrt(4.0)", "std::sqrt"),
-    "math.sum":          ("x = math.sum(close, 5)", "math::Sum"),
+    "math.sum":          ("x = math.sum(close, 5)", "pineforge::source::PineFixedMathSum"),
     "math.random":       ("x = math.random(0.0, 1.0)", "pine_random"),
     # str.tostring's 1-arg form is short-circuited to std::to_string (still
     # valid C++); the 2-arg form goes through pine_str_tostring. We exercise
