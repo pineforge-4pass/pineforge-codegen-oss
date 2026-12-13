@@ -6042,7 +6042,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         # Other integer elements from another symbol keep
                         # their double storage and missing value.
                         ctype = "double"
-                    if ctype == "std::vector<double>":
+                    if ctype.startswith("std::vector<"):
                         lines.append(f"    {ctype} _req_sec_{sec_id}_{i}{{}};")
                     else:
                         default = "na<int64_t>()" if epoch else {
@@ -6440,10 +6440,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 lines.append(f"    {self._type_spec_to_cpp(self._array_spec_for_name(name))} {safe};")
             elif name in self._map_vars:
                 lines.append(f"    {self._type_spec_to_cpp(self._map_spec_for_name(name))} {safe};")
-            elif name in (
-                "localPivots", "securityPivotPointsArray", "pivotPointsArray",
-            ):
-                lines.append(f"    std::vector<double> {safe} = std::vector<double>();")
             elif self._member_udt_type(name) is not None:
                 # Non-var global of UDT type — declare as the struct so
                 # downstream method dispatch works. Probes:

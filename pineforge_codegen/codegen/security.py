@@ -10864,7 +10864,7 @@ class SecurityEmitter:
                         lines.append(f"                _req_sec_{sec_id}_{i} = 0;")
                     elif ctype == "std::string":
                         lines.append(f'                _req_sec_{sec_id}_{i} = std::string("");')
-                    elif ctype == "std::vector<double>":
+                    elif ctype.startswith("std::vector<"):
                         lines.append(f"                _req_sec_{sec_id}_{i}.clear();")
                     else:
                         lines.append(f"                _req_sec_{sec_id}_{i} = 0;")
@@ -10963,7 +10963,7 @@ class SecurityEmitter:
                     "int": "na<double>()",
                     "std::string": 'std::string("")',
                 }.get(ctype)
-                if ctype == "std::vector<double>":
+                if ctype.startswith("std::vector<"):
                     lines.append(f"                _req_sec_{sec_id}_{i}.clear();")
                 else:
                     lines.append(f"                _req_sec_{sec_id}_{i} = "
