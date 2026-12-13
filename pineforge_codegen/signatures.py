@@ -290,7 +290,7 @@ _math("avg",
       _sig([("x", F), ("y", F), ("z", F), ("w", F), ("u", F)]),
       _sig([("x", F), ("y", F), ("z", F), ("w", F), ("u", F), ("v", F)]),
       variadic=True)
-_math("sum",    _sig([("source", F), ("length", I)]))  # rolling sum → math::Sum in runtime
+_math("sum",    _sig([("source", F), ("length", I)]))  # rolling sum, lowered as a TA site
 _math("pow", _sig([("base", F), ("exponent", F)]), keyword_names_verified=True)
 _math("sqrt",   _sig([("number", F)]), keyword_names_verified=True)
 _math("exp",    _sig([("number", F)]), keyword_names_verified=True)

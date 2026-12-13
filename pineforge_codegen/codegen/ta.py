@@ -2898,9 +2898,9 @@ class TaSiteHelper:
     #     class identity: (emitted type, header, feature macro, checked)
     #
     # * emitted type: what every declaration, reset and factory of a site
-    #   spells (``_ta_fixed_cpp_type``). It takes the constructor arguments
-    #   and has the ``compute``, ``recompute`` and ``observe_owned_storage``
-    #   of the kernel class, so a site changes its type and nothing else.
+    #   spells (``_ta_fixed_cpp_type``). It takes the site's constructor
+    #   arguments and provides ``compute``, ``recompute`` and
+    #   ``observe_owned_storage``.
     # * header: the engine header that declares the type, named by its key in
     #   ``_TA_PINE_LAYER_INCLUDES`` (codegen/emit_top.py, which owns the
     #   include lines: the generated-C++ allowlist reads them from there).
@@ -2917,6 +2917,7 @@ class TaSiteHelper:
     _TA_LENGTH_HEADER = "pine_ta_length"
     _TA_FLAT_RANGE_HEADER = "pine_ta_flat_range"
     _TA_CCI_HEADER = "pine_ta_cci"
+    _TA_SERIES_STATS_HEADER = "pine_ta_series_stats"
     _TA_FIXED_CALL_WINDOW_TYPES = {
         "ta::Range": "pineforge::source::PineFixedRange",
         "ta::Stoch": "pineforge::source::PineFixedStoch",
@@ -3013,6 +3014,12 @@ class TaSiteHelper:
             "pineforge::source::PineCci", _TA_CCI_HEADER,
             "PINEFORGE_HAS_PINE_CCI", False,
         ),
+        # The Pine window handles gaps and warm-up. A nonpositive fixed
+        # length yields na rather than stopping the run.
+        "math::Sum": (
+            "pineforge::source::PineFixedMathSum", _TA_SERIES_STATS_HEADER,
+            "PINEFORGE_HAS_PINE_FIXED_MATH_SUM", False,
+        ),
         # Checked fixed-length types. TradingView compiles each of these
         # calls with a constant or an input length of zero or less and stops
         # the run on the bar where the call first executes ("Invalid value of
@@ -3106,7 +3113,6 @@ class TaSiteHelper:
     # and PineRoc do, SeriesMfi has PineMfi's first value and SeriesCci is 0
     # on a flat window as PineCci is.
     _TA_SERIES_MA_HEADER = "pine_ta_series_ma"
-    _TA_SERIES_STATS_HEADER = "pine_ta_series_stats"
     _TA_SERIES_OSC_HEADER = "pine_ta_series_osc"
     _TA_SERIES_LENGTH_CLASSES = {
         "ta::SMA": ("_PFSeriesSma", _TA_LENGTH_HEADER, None, 0, 0),

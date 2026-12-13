@@ -12387,7 +12387,7 @@ class SecurityEmitter:
             and isinstance(expr_node.callee.object, Identifier)
             and expr_node.callee.object.name == "math"
         ):
-            # A rolling/stateful math reducer (e.g. math.sum -> math::Sum) is
+            # A rolling/stateful math reducer (e.g. math.sum) is
             # precomputed into a committed _secval_* by the security TA
             # machinery, exactly like a ta.* call. Return that committed value
             # instead of falling through to _build_security_math_call, whose
