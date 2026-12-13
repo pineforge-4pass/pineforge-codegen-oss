@@ -386,7 +386,7 @@ _REFERENCE_SPELLING = {
 }
 
 
-# The one case whose emission changes on purpose (#376). Its script declares no
+# The currency conversion case (#376). Its script declares no
 # account currency, so exactly two lines of its C++ differ from the reference:
 # the assignment `x = (current_bar_.close);` becomes the _NEW_TO_ACCOUNT call
 # of the warning host helper, whose account currency operand is
@@ -485,7 +485,13 @@ def _assert_matches_reference(body, previous, current):
     # derived from the rule; the old value had no TradingView reading
     current = dict(current, cpp=legacy_close_sites(cpp, HEADER + body))
     if body != _CONVERSION_BODY:
-        assert current == previous
+        # The stop exit and both market closes now have two distinct shapes.
+        # Change only that orders field in the reference, keeping the full comparison.
+        expected_cpp = previous["cpp"].replace(
+            r'\"orders\":[\"close:market\",\"strategy.close (unproven order shape)\",\"strategy.exit (unproven order shape)\"]',
+            r'\"orders\":[\"close:market\",\"exit:stop\"]',
+        )
+        assert current == dict(previous, cpp=expected_cpp)
         return
     expected = dict(previous, cpp=_expected_conversion_cpp(previous["cpp"]))
     assert set(current) == set(expected)
