@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from pineforge_codegen import Analyzer, CodeGen, Lexer, Parser, transpile
+from pineforge_codegen import Analyzer, CodeGen, Lexer, Parser, transpile, transpile_full
 from pineforge_codegen.codegen import constant_fold
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
@@ -40,14 +40,42 @@ def test_declaration_round_uses_the_same_precision_as_the_constructor():
     assert _fold("math.round(number=1.25, precision=1025)") == (1.25, True)
 
 
-@pytest.mark.parametrize("expression", [
-    "1.0 % 0.0 != 0",
-    "(1.0 / 0.0 + 1) > 0",
-    "-(1.0 / 0.0) < 0",
-    "math.max(1, 0.0 / 0.0) > 0",
+_COMPARISONS = (
+    ("1.0 % 0.0 != 0", "close % zeroValue != 0", False),
+    ("(1.0 / 0.0 + 1) > 0", "(close / zeroValue + 1) > 0", True),
+    ("-(1.0 / 0.0) < 0", "-(close / zeroValue) < 0", True),
+    ("int(1e30) != 0", "int(close * 1e30) != 0", False),
+    ("bool(0.0 / 0.0) == false", "bool(zeroValue / zeroValue) == false", True),
+    ("math.max(1, 0.0 / 0.0) > 0", "math.max(1, zeroValue / zeroValue) > 0", False),
+    ("math.min(1, 0.0 / 0.0) > 0", "math.min(1, zeroValue / zeroValue) > 0", False),
+    ("math.sign(0.0 / 0.0) == 0", "math.sign(zeroValue / zeroValue) == 0", False),
+)
+
+
+@pytest.mark.parametrize("expression,expected", [
+    (constant, expected) for constant, _, expected in _COMPARISONS
 ])
-def test_invalid_numeric_subexpression_does_not_decide_a_comparison(expression):
-    assert _fold(expression) == (None, False)
+def test_constant_comparison_supplies_a_strategy_setting(expression, expected):
+    source = f'//@version=6\nstrategy("Comparison", overlay={expression})\nplot(close)\n'
+    assert transpile_full(source)["strategyParams"]["overlay"] is expected
+
+
+def test_comparison_settings_match_live_bar_expressions():
+    from tests._compile import run_emitted_tu
+    from tests._series_sma_oracle import per_bar_driver, per_bar_rows
+
+    source = '//@version=6\nstrategy("Comparison")\nzeroValue = close - close\n'
+    members = []
+    for i, (_, runtime, _) in enumerate(_COMPARISONS):
+        source += f"bool observed{i} = {runtime}\n"
+        members.append(f"observed{i}")
+    driver = per_bar_driver(members, closes=(1.0,))
+    output = run_emitted_tu(transpile(source + "plot(close)\n"), driver,
+                            opt="-O0", label="numeric comparisons")
+    observed, = per_bar_rows(output, width=len(members), bars=1)
+    for actual, (constant, _, expected) in zip(observed, _COMPARISONS, strict=True):
+        assert actual == expected, constant
+        assert _fold(constant) == (expected, True), constant
 
 
 def test_missing_arm_does_not_widen_an_integer():
@@ -74,13 +102,9 @@ def test_input_proof_uses_the_bound_keyword_argument():
     assert _fold("math.sign(number=1) > 0", for_input_default=True) == (True, True)
 
 
-@pytest.mark.parametrize("for_input_default", [False, True])
-def test_overflowing_int_cast_cannot_supply_a_comparison(for_input_default):
-    assert _fold("int(1e30) != 0", for_input_default=for_input_default) == (None, False)
-
-
-def test_nonfinite_boolean_cast_does_not_prove_a_comparison():
-    assert _fold("bool(0.0 / 0.0) == false") == (None, False)
+def test_overflowing_input_cast_preserves_the_missing_integer():
+    assert _fold("int(1e30)", for_input_default=True) == (constant_fold.MISSING_INT64, True)
+    assert _fold("int(1e30) != 0", for_input_default=True) == (False, True)
 
 
 def test_declaration_division_uses_the_same_operands_as_comparison():
@@ -141,6 +165,28 @@ def test_bare_names_must_be_stable_even_when_spelled_like_builtins(variable):
 def test_a_math_call_alone_needs_no_reset_for_an_unrelated_input():
     gen = _generator('max = input.int(7, "Other")\n')
     assert gen._runtime_ctor_arg_for_reset("math.max(2, 3)") is None
+
+
+def test_unfolded_persistent_length_runs_like_its_literal():
+    from tests._compile import run_emitted_tu
+    from tests._series_sma_oracle import per_bar_driver, per_bar_rows
+
+    cpp = transpile('''//@version=6
+strategy("Stable length")
+max = input.int(7)
+var int n = math.max(2, 3)
+z = ta.ema(close, n)
+control = ta.ema(close, 3)
+plot(z)
+''')
+    closes = (10, 13, 14, 19, 12, 15)
+    driver = per_bar_driver(("n", "z", "control"), inputs=(("max", "11"),), closes=closes)
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="persistent EMA length")
+    rows = per_bar_rows(output, width=3, bars=len(closes))
+    assert all(length == 3 for length, _, _ in rows)
+    assert len({control for _, _, control in rows[2:]}) > 1
+    for _, actual, control in rows[2:]:
+        assert actual == control
 
 
 def test_title_containing_a_comment_opener_keeps_the_input_getter():

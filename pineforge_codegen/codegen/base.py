@@ -7013,10 +7013,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         Returns the runtime expression (e.g.
         ``get_input_int("MACD Fast", 12)`` or a ternary / math expression
         over such reads and ``timeframe.*`` members) when the ctor arg
-        depends on a stable runtime scalar — an input-backed variable, a
-        ``timeframe.*`` member, or arithmetic / ternaries / casts over
-        those. Returns None for pure literals or expressions that contain
-        any unrecognised (potentially series) identifier, so the caller
+        depends on a stable runtime scalar or a persistent initializer
+        that needs evaluation. Returns None for pure literals or expressions
+        with an unrecognised (potentially series) identifier, so the caller
         (the TA ctor guard) rejects them loudly instead of silently
         emitting period 1. ``pine_type`` is the destination signature slot;
         callers without signature metadata retain the integer rendering.
@@ -7027,6 +7026,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # ``fastPeriod`` -> ``(isM5 ? ... : ...)``) to their raw RHS so input
         # leaves become get_input_*() reads below. Recursive (bounded) to
         # handle chains of derived vars; guards against cycles.
+        expanded_bindings: set[str] = set()
+
         def _expand_derived(s: str, seen: frozenset = frozenset(), depth: int = 0) -> str:
             if depth > 32:
                 return s
@@ -7038,6 +7039,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if (p.start() in positions and nm in self._derived_input_expr
                         and nm not in seen
                         and not self._known_var_is_lexically_shadowed(nm)):
+                    expanded_bindings.add(nm)
                     inner = self._derived_input_expr[nm]
                     return "(" + _expand_derived(inner, seen | {nm}, depth + 1) + ")"
                 return nm
@@ -7047,8 +7049,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         node = self._parse_ctor_expr(expanded)
         reads, namespaces = self._ctor_dependencies(node)
         has_inline_input = "input" in namespaces
+        # A persistent member may be initialized after reset. Evaluate
+        # its stable initializer here if it needs more than a literal.
         if not (has_inline_input or "timeframe" in namespaces
-                or any(read.name in self._input_backed_vars for read in reads)):
+                or any(read.name in self._input_backed_vars for read in reads)
+                or any(not self._is_compile_time_value(self._derived_input_expr[name])
+                       for name in expanded_bindings & self._var_names)):
             return None
 
         # Check only value reads for shadowing. Calls and members are

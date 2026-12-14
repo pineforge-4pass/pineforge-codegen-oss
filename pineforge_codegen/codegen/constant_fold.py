@@ -210,7 +210,11 @@ def _float_arithmetic(op, left, right):
         sign = math.copysign(1.0, left) * math.copysign(1.0, right)
         return math.copysign(math.inf, sign)
     if op == "%":
-        return math.fmod(left, right)
+        # Native fmod returns a missing number on a domain error.
+        try:
+            return math.fmod(left, right)
+        except ValueError:
+            return math.nan
     return _FLOAT_ARITHMETIC[op](left, right)
 
 
@@ -261,29 +265,22 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
 
     All dependencies must be constant, even in an unselected arm. Evaluation
     then follows Pine's lazy boolean and conditional operators. Inputs and
-    declarations share argument binding and numeric evaluation. Relations
-    can observe a nonfinite result directly, but it cannot supply another
-    numeric operation or a standalone floating constant.
+    declarations share argument binding and numeric evaluation. Keep IEEE
+    intermediates until the consuming operation decides their meaning. A
+    standalone floating result must still be finite.
     NON_CONSTANT bindings shadow builtins without becoming constant values.
 
     A bare input also needs the proof to agree with the emitted expression.
     Keep those restrictions local: other consumers use this folder for
     semantic constants and may not execute the expression at run time.
     """
-    def wide_integer(value):
-        if not _INT64_MIN < value < -_INT64_MIN:
-            raise ValueError("integer carrier is not proven")
-        return value
-
     def check_integer(value):
         # A raw minimum can be a sentinel or an ordinary integer depending
         # on its C++ width. Only the explicit float narrowing below proves
         # which width a minimum has.
-        if type(value) is not int:
-            return value
-        if value == _INT32_MIN:
+        if type(value) is int and (value == _INT32_MIN or not _INT64_MIN < value < -_INT64_MIN):
             raise ValueError("integer carrier is not proven")
-        return wide_integer(value)
+        return value
 
     def constant(expr, depth=0):
         if depth > MAX_NESTING_DEPTH:
@@ -330,7 +327,9 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
 
     def numeric(value):
         value = primitive(value)
-        if type(value) not in (int, float):
+        if type(value) is float:
+            return value
+        if type(value) is not int:
             raise ValueError("not a constant number")
         return _numeric(value)
 
@@ -384,7 +383,8 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
             operand = visit(expr.operand, comparison_operand=comparison_operand)
             if operand is None:
                 return None
-            result = fold_numeric_expression(f"{expr.op}value", {"value": numeric(operand)})
+            value = numeric(operand)
+            result = -value if expr.op == "-" else +value
         elif isinstance(expr, Ternary):
             arm = expr.true_val if boolean(expr.condition) else expr.false_val
             value = visit(arm, comparison_operand=comparison_operand)
@@ -434,19 +434,23 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
             ]
             if spelling == "int" and len(values) == 1 and type(values[0]) is float:
                 value, = values
-                # The wide cast has its own missing representation. A finite
-                # integer outside its range cannot be used as a constant.
-                if not math.isfinite(value) or value == _INT64_MIN:
+                # The native wide cast returns missing outside its range.
+                if not _INT64_MIN < value < -_INT64_MIN:
                     # Only the typed input resolver carries the missing
                     # integer across a binding. Other consumers use Pine na.
                     return MISSING_INT64 if for_input_default else None
-                return wide_integer(int(value))
+                return int(value)
             if for_input_default and spelling == "math.round" and len(values) == 1:
                 # The native unary overload returns double, including signed zero.
                 rounded = _pine_round(numeric(values[0]))
                 return float(rounded) if rounded else math.copysign(0.0, values[0])
             if spelling == "bool" and len(values) == 1:
-                return values[0] is not None and bool(_numeric(values[0]))
+                value, = values
+                if value is None or value is MISSING_INT64:
+                    return False
+                if comparison_operand and type(value) is float:
+                    return not math.isnan(value) and value != 0
+                return bool(_numeric(value))
             if any(value is None for value in values):
                 return None
             if (comparison_operand and spelling == "float" and len(values) == 1
@@ -455,6 +459,8 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
             if ((comparison_operand or for_input_default)
                     and values and spelling in ("math.min", "math.max", "math.sign")):
                 args = [float(numeric(value)) for value in values]
+                if any(math.isnan(value) for value in args):
+                    return math.nan
                 if spelling == "math.sign" and len(args) == 1:
                     return float(_DECLARATION_FUNCTIONS[spelling](args[0]))
                 if spelling != "math.sign":
