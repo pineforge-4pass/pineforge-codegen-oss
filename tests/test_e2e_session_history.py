@@ -27,10 +27,9 @@ too, not the previous time the read ran. Codegen gives each flag read at the
 top level one Series pushed on every chart bar; a function that reads a flag
 at an offset is emitted once per call site and pushes the flag at its entry,
 once per call; in a ``request.security`` expression the read runs on the
-requested clock, one value per requested bar, and so does a builtin's
-argument the payload builder lowers there; one it reaches through a variable
-(or a call's argument on the chart's terms), and one in a function or method it
-evaluates, is refused, located at the read.
+requested clock, one value per requested bar. This includes a flag bound to
+a global, read directly or through a helper parameter. A read left on the
+chart's terms or inside an unsupported function or method is refused at the read.
 
 The legacy codegen (``LEGACY``) emitted ``<flag>[k]`` on a C++ bool and did not compile.
 Each tape is replayed end to end -- ``transpile_json``, the built runtime,
@@ -51,6 +50,7 @@ import re
 import weakref
 from dataclasses import dataclass
 from functools import cache
+from math import nan
 from pathlib import Path
 
 import pytest
@@ -65,6 +65,7 @@ from tests._e2e import (
 from tests._private_fixtures import private_fixture
 from tests._legacy_cpp import legacy_tickerid_cpp, without_trade_history_policy
 from tests.test_e2e_session_ismarket import next_chart_bar
+from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 
 TAPES = ("cgs2-hist-aapl-15-reg", "cgs2-hist-aapl-15-ext")
@@ -494,13 +495,70 @@ def test_function_reads_are_tradingviews(replays) -> None:
     print(f"session history in functions: {6 * n} reads on {n} bars == TradingView")
 
 
+_MARKET = "m = session.ismarket\n"
+_MARKET_HELPER = _MARKET + "f(x) => x[1]\n"
+
+
+@pytest.mark.parametrize("definitions,payload,session,expected", [
+    # TradingView reading 6dfc474e, recorded 12-14: ga2a equals the previous hour's flag. Excludes chart history.
+    pytest.param(_MARKET, "m[1]", "0000-0500", [0, 1, 1, 1, 1], id="ga2a"),
+    # TradingView reading 6dfc474e, recorded 12-14: ga2b equals the previous hour's flag. Excludes chart history.
+    pytest.param(_MARKET_HELPER, "f(m)", "0000-0500", [0, 1, 1, 1, 1], id="ga2b"),
+    # TradingView reading 6dfc474e, recorded 12-14: ga2c equals the previous hour's flag. Excludes chart history.
+    pytest.param("", "session.ismarket[1]", "0000-0500", [0, 1, 1, 1, 1], id="ga2c"),
+    # TradingView reading 6dfc474e, recorded 12-14: ga2d equals the current hour's flag. Excludes chart history.
+    pytest.param(_MARKET, "m", "0000-0500", [1, 1, 1, 1, 1], id="ga2d"),
+    # Two out-of-session cases return with the engine fix for requested-bar closes
+    # (pineforge-engine issue #1616), in the same PR as the ENGINE_SHA bump that
+    # carries that fix.
+])
+def test_requested_session_flag(tmp_path, definitions, payload, session, expected):
+    """Four 15-minute children per hour, starting at midnight UTC.
+
+    Supply extended hours in the feed itself: with a 01:00–03:00 market,
+    the requested bars open outside, inside, inside, outside, outside.
+    The first history read is false even if the first hour is in market.
+    """
+    cpp = _transpiled(
+        tmp_path, definitions + f'v = request.security(syminfo.tickerid, "60", {payload})\n'
+        'plot(v ? 1 : 0)\n',
+    )["cpp"]
+    _assert_completed(_run_requested(cpp, session=session)["chart15"], expected)
+
+
+@pytest.mark.parametrize("definitions,expected", [
+    # TradingView reading e2d057c3, recorded 12-14: ga71s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("{name} = 7.0\n", [nan, 7, 7, 7, 7], id="ga71"),
+    # TradingView reading e2d057c3, recorded 12-14: ga72s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("{name} = syminfo.mintick\n", [nan, 0.01, 0.01, 0.01, 0.01], id="ga72"),
+    # TradingView reading e2d057c3, recorded 12-14: ga73s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("{name} = ta.sma(close, 3)\n", [nan, nan, nan, 6, 9], id="ga73"),
+    # TradingView reading e2d057c3, recorded 12-14: ga74s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("x = close + 1.0\n{name} = x\n", [nan, 4, 7, 10, 13], id="ga74"),
+    # TradingView reading e2d057c3, recorded 12-14: ga75s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("{name} = if close >= open\n    high\nelse\n    low\n",
+                 [nan, 3, 6, 9, 12], id="ga75"),
+    # TradingView reading e2d057c3, recorded 12-14: ga76s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("x = close + 1.0\n{name} = x[2]\n", [nan, nan, nan, 4, 7], id="ga76"),
+])
+def test_requested_global_history_by_name(tmp_path, definitions, expected):
+    """The five requested hours close at 3, 6, 9, 12, 15, each at its high.
+
+    Translate the two scripts separately so neither declaration can affect
+    the other's binding. Check both against the previous hourly values.
+    """
+    for name in ("volume", "gvalue"):
+        cpp = _transpiled(
+            tmp_path, definitions.format(name=name)
+            + f'v = request.security(syminfo.tickerid, "60", {name}[1])\nplot(v)\n',
+        )["cpp"]
+        _assert_completed(_run_requested(cpp)["chart15"], expected)
+
+
 REFUSED = {
     "a function a request.security expression calls": (
         "pre1() => session.ispremarket[1]\n"
         'x = request.security(syminfo.tickerid, "60", pre1())\n', (3, 30), "request.security"),
-    "a variable a request.security expression reads": (
-        "m = session.ismarket\n"
-        'x = request.security(syminfo.tickerid, "60", m[1])\n', (4, 48), "request.security"),
     "a function called inside nz() in the expression": (
         "f() => session.ispostmarket[1]\n"
         "g() => nz(f() ? 1.0 : na)\n"
@@ -562,7 +620,7 @@ REFUSED = {
 @pytest.mark.parametrize("place", REFUSED)
 def test_unsupported_places_are_refused_at_the_read(place: str, tmp_path: Path) -> None:
     """Needs no engine: a read that a request.security expression reaches
-    through a function, a method, a variable or a call's argument it keeps on
+    through a function, a method or a call's argument it keeps on
     the chart's terms has no history on the requested clock in PineForge; it
     is refused at the read,
     whichever way the evaluator would reach the function (the C++ did not

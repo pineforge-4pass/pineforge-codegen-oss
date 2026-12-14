@@ -17,8 +17,8 @@ each of those shapes on a 60-minute payload: all 265 exit Signals now match;
 the build before the lowering matched none of them.
 
 All or nothing, per evaluator: when a builtin call also reads something else
-on the chart's terms (a global, history the builder does not own,
-``bar_index``) beside a call the evaluator inlines, or the evaluator refuses
+on the chart's terms (a session-day fact or history the builder does not
+own) beside a call the evaluator inlines, or the evaluator refuses
 such a call (a helper a bare payload refuses, a method it cannot inline), the
 evaluator keeps the lowering every earlier build gave it, its calls on the
 chart, and warns -- a requested ``f()`` beside the chart's ``g``, or a
@@ -206,8 +206,7 @@ plot(w + w2)
 """),
 ])
 def test_globals_the_builder_cannot_redraw_keep_the_chart_member(name, src):
-    # Before the payload lowering each of these compiled with the chart's member; the
-    # requested context has no faithful route for them, so they keep it.
+    # All these forms compiled before the evaluator could lower global history.
     compile_env.compile_cpp(transpile(src), label=f"security-chart-global-{name.replace(' ', '-')}")
 
 
@@ -317,11 +316,17 @@ def test_calls_the_evaluator_refuses_keep_the_chart_call_and_warn(name, src, cha
     compile_env.compile_cpp(result["cpp"], label=f"security-chart-call-{name.replace(' ', '-')}")
 
 
+def _assert_previous_body(evaluator, name):
+    """The prior close minus open comes from the last completed requested bar."""
+    assert "double _hv = ((bar.close - bar.open));" in evaluator, evaluator
+    assert "int _hidx = (int)(1);" in evaluator, evaluator
+    assert "_sec0_expr_hist_0[_hidx - 1]" in evaluator, evaluator
+    assert evaluator.count("_sec0_expr_hist_0.push(") == 1, evaluator
+    assert f"{name}[1]" not in evaluator, evaluator
+
+
 def test_a_global_and_its_history_stay_on_one_clock():
-    # The builder does not re-evaluate a global under a builtin: its history
-    # would still be the chart's (``mom - mom[1]`` read the requested bar
-    # minus the chart's previous one). History the builder owns is the
-    # requested TA's, never a requested value pushed on the chart's clock.
+    # TradingView reading e2d057c3, recorded 12-14: mom - mom[1] subtracts the previous requested day's body from today's.
     src = """//@version=6
 strategy("one clock")
 mom = close - open
@@ -335,17 +340,15 @@ plot(a + b + c)
     cpp = transpile(src)
     body = _eval_bodies(cpp)
     first = body[:body.index("void _eval_security_1(")]
-    assert "mom[0] - mom[1]" in first and "bar.open" not in first
+    _assert_previous_body(first, "mom")
+    assert "(bar.close - bar.open) - " in first and "mom[0]" not in first, first
     second = body[body.index("void _eval_security_1("):body.index("void _eval_security_2(")]
     assert "_sec1__ta_sma_1_hist[0]" in second and "_hist_call" not in second
     compile_env.compile_cpp(cpp, label="security-one-clock")
 
 
-def test_a_call_beside_a_chart_read_keeps_the_chart_call():
-    # ``g[1]`` stays the chart series under a builtin, so the evaluator keeps
-    # ``f(g)`` beside it the chart call; ``g`` itself is re-evaluated on the
-    # requested bar under a builtin as in a bare payload (P6), so ``f(g) - g``
-    # and ``f(g)`` alone are inlined.
+def test_a_call_beside_global_history_reads_the_requested_bar():
+    # TradingView reading e2d057c3, recorded 12-14: f(g) - g[1] uses twice the current hourly body minus the previous hour's body.
     src = """//@version=6
 strategy("call beside a global")
 g = close - open
@@ -360,11 +363,11 @@ plot(a + b + c)
     first = body[:body.index("void _eval_security_1(")]
     second = body[body.index("void _eval_security_1("):body.index("void _eval_security_2(")]
     third = body[body.index("void _eval_security_2("):]
-    assert re.search(r"\bf\(g(\[0\])?\) - g\[1\]", first), first
+    _assert_previous_body(first, "g")
+    assert "((bar.close - bar.open) * 2) - " in first, first
     assert "((bar.close - bar.open) * 2)" in second, second
     assert "((bar.close - bar.open) * 2) - (bar.close - bar.open)" in third, third
-    assert [d.message for d in result["diagnostics"]
-            if "function 'f' on the chart's bar" in d.message], result["diagnostics"]
+    assert not any("on the chart's bar" in d.message for d in result["diagnostics"])
     compile_env.compile_cpp(result["cpp"], label="security-call-beside-global")
 
 
@@ -388,8 +391,23 @@ plot(v + w)
     compile_env.compile_cpp(cpp, label="security-refused-attempt-ids")
 
 
+def test_a_call_multiplied_by_requested_history():
+    # TradingView reading e2d057c3, recorded 12-14: g[1] multiplies f(close) by the previous requested hour's body.
+    result = _transpiled("""//@version=6
+strategy("history beside a call")
+g = close - open
+f(x) => x * 2
+v = request.security(syminfo.tickerid, "60", nz(f(close) * g[1]))
+plot(v)
+""")
+    body = _eval_body(result["cpp"])
+    _assert_previous_body(body, "g")
+    assert "(bar.close * 2) * " in body, body
+    assert not any("on the chart's bar" in d.message for d in result["diagnostics"])
+    compile_env.compile_cpp(result["cpp"], label="security-history-beside-call")
+
+
 @pytest.mark.parametrize("declaration, read", [
-    ("g = close - open", "g[1]"),
     # Per run, yet a requested context reads its own timeframe.
     ("tfm = timeframe.multiplier * 1", "tfm"),
     ("", "(session.isfirstbar ? 1 : 0)"),
@@ -413,10 +431,8 @@ plot(v)
     compile_env.compile_cpp(result["cpp"], label="security-chart-read-beside-call")
 
 
-def test_an_evaluator_mixing_bars_keeps_every_earlier_lowering():
-    # A method inlined at the payload's top level beside a builtin that reads
-    # the chart's ``g[1]`` would subtract the chart's value from a requested
-    # one: the whole evaluator keeps the lowering every earlier build emitted.
+def test_a_method_and_global_history_use_requested_bars():
+    # TradingView reading e2d057c3, recorded 12-14: g.m() uses this hour's g and nz(g[1]) uses the previous requested hour's g.
     src = """//@version=6
 strategy("mixed evaluator")
 float g = close - open
@@ -429,14 +445,16 @@ plot(v + w)
     body = _eval_bodies(result["cpp"])
     first = body[:body.index("void _eval_security_1(")]
     second = body[body.index("void _eval_security_1("):]
-    assert re.search(r"_udt_float_m(_cs\d+)?\(g(\[0\])?\)", first), first
+    _assert_previous_body(first, "g")
+    assert "((bar.close - bar.open) * 2) - " in first and "_nz_v" in first, first
     assert "((bar.close - bar.open) * 2) - (bar.close - bar.open)" in second, second
-    assert any("keeps its user calls under builtin calls and its methods on the chart's bar"
-               in d.message for d in result["diagnostics"])
+    assert not any("on the chart's bar" in d.message for d in result["diagnostics"])
     compile_env.compile_cpp(result["cpp"], label="security-mixed-evaluator")
 
 
 def _assert_chart_mode_source_local_matches_twin(chart_declaration: str) -> None:
+    # TradingView reading e2d057c3, recorded 12-14: g[1] alone reads the previous requested bar.
+    # Exercise chart fallback with a session-day fact the evaluator cannot redraw.
     def script(local: str) -> str:
         return f"""//@version=6
 strategy("chart mode reserved helper local")
@@ -444,18 +462,25 @@ strategy("chart mode reserved helper local")
 float g = close - open
 h() =>
     {local} = high - low
-    nz({local}) - nz(g[1])
+    nz({local}) - nz(g[1], session.isfirstbar ? 1.0 : 0.0)
 v = request.security(syminfo.tickerid, "60", h())
 plot(v)
 """
 
-    cpp = transpile(script("source"))
-    twin_cpp = transpile(script("src"))
+    def chart_cpp(local: str) -> str:
+        result = _transpiled(script(local))
+        messages = [d.message for d in result["diagnostics"]]
+        assert any("keeps its user calls under builtin calls" in m for m in messages), (
+            f"NOT COMPARED: expected chart fallback for {local}, got {messages}"
+        )
+        assert any("reads the history of 'g' under a builtin call" in m for m in messages), messages
+        return result["cpp"]
+
+    cpp = chart_cpp("source")
+    twin_cpp = chart_cpp("src")
     body = _eval_body(cpp)
     twin_body = _eval_body(twin_cpp)
-    # g[1] forces chart mode even though h() itself is inlined. Compare
-    # separately transpiled evaluators: this module's replay helper needs a
-    # recorded tape, so arbitrary snippets use the full evaluator text.
+    # Chart mode still inlines h(). Compare both complete evaluator bodies.
     assert "g[1]" in body and "g[1]" in twin_body
     assert re.search(r"\b_sec0_h_\d+_src\b", twin_body), twin_body
     # Reverse just this fixture's local spelling, including its generated

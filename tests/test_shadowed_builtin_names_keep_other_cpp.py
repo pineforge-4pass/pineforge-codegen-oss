@@ -85,19 +85,6 @@ BUILTINS_ONLY = HEADER + (
     "plot(monday ? 1 : 0)\n"
 )
 
-# A variable with a name no built-in has, bound to a built-in call, whose
-# history a request reads under a built-in call. The requested clock keeps
-# the history of a variable so bound only for a variable named apart from a
-# built-in (``_security_named_apart_scope``): this script declares
-# none, so it keeps the base's lowering, the chart's series of ``held``, and
-# its C++. Were that history kept for every name, this script would gain a
-# ``_sec0_expr_hist_`` member.
-REQUEST_READS_AN_ORDINARY_VARIABLE = HEADER + (
-    "held = math.max(open, low)\n"
-    'v = request.security(syminfo.tickerid, "60", nz(held[1]))\n'
-    "plot(v)\n"
-)
-
 
 @pytest.fixture(scope="module")
 def base():
@@ -113,8 +100,6 @@ def base():
     pytest.param(BLOCK_TUPLE, id="block-tuple-without-history"),
     pytest.param(CALLABLE_LOCAL, id="function-local"),
     pytest.param(BUILTINS_ONLY, id="dayofweek-size-label-as-builtins-only"),
-    pytest.param(REQUEST_READS_AN_ORDINARY_VARIABLE,
-                 id="request-reads-an-ordinary-variables-history"),
 ])
 def test_cpp_is_the_base_commits(source, base, tmp_path):
     pine = tmp_path / "strategy.pine"

@@ -314,7 +314,7 @@ def test_reporter_inventory_composes_values_and_preserves_method_boundary(monkey
     # Every value read shares the same requested sample, including across
     # builtin and selection edges. Methods keep their existing lowering.
     cpp = transpile(_source(row))
-    _assert_sampled_sites(cpp, 1)
+    _assert_sampled_sites(cpp, 0, bound=1)
     _assert_unchanged_method(row, monkeypatch)
     samples = [children[-1] for children in _CHART_CLOSES]
     values = _difference(_sma(samples, 3))
@@ -325,7 +325,7 @@ def test_reporter_inventory_composes_values_and_preserves_method_boundary(monkey
     ):
         boundary = row._replace(payload=payload)
         composed = transpile(_source(boundary))
-        _assert_sampled_sites(composed, 1)
+        _assert_sampled_sites(composed, 0, bound=1)
         _assert_completed(_run_requested(composed)["chart15"], expected)
 
 

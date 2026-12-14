@@ -252,6 +252,10 @@ class CollectionHistoryEmitter:
             self._array_history_value_specs = specs
         return specs
 
+    def _uses_nullable_array_ids(self) -> bool:
+        return bool(self._array_history_value_names() or self._nullable_local_arrays
+                    or self.ctx.nullable_array_parameters)
+
     def _array_history_value_cpp_type(self, name: str) -> str | None:
         spec = self._array_history_value_names().get(name)
         if spec is None:
@@ -291,7 +295,7 @@ class CollectionHistoryEmitter:
                        "_pf_history_array, (size_t)_pf_history_offset); ")
         elif mutable and (writer := self._history_sharing_writer(receiver)) is not None:
             capture = f"{writer}.save_set(_pf_history_array, (size_t)_pf_history_offset); "
-        if self._array_history_value_names() or self._nullable_local_arrays:
+        if self._uses_nullable_array_ids():
             receiver = f"_pf_array_id({receiver})"
         if mutable:
             return (
@@ -440,7 +444,7 @@ class CollectionHistoryEmitter:
         variables = self._collection_history_variables()
         concat_history = has_history_concat(self.ctx.ast)
         if not (variables or self._local_array_histories or concat_history
-                or self._array_history_value_names()):
+                or self._uses_nullable_array_ids()):
             return
         float_spec = TypeSpec.primitive("float")
         matrices = [v.spec for v in variables if v.kind == "matrix"]
@@ -559,8 +563,8 @@ class CollectionHistoryEmitter:
 
     def _lower_collection_history(self, node) -> str | None:
         """The C++ of an annotated array or matrix history read, by its use:
-        a ``const`` copy a built-in reads (``at``), a copy for a variable or a
-        parameter (``value``), the receiver of a built-in that changes it
+        a ``const`` copy a built-in reads (``at``), a value copy (``value``)
+        or nullable ID (``reference``), the receiver of a built-in that changes it
         (``changed``: the run stops past a zero offset), the variable itself
         for a for...in loop (TradingView iterates the current array) and at a
         zero offset. None for any other read."""

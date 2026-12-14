@@ -77,12 +77,20 @@ def _compare_emission(source, special, select, *expected):
 
 @pytest.mark.parametrize("declarations,payload,read", [
     pytest.param(
+        "{name} = math.max(open, low)\nlag(x) => x[1] - x\n",
+        "lag({name})", "[0]", id="GA2-global-argument",
+    ),
+    pytest.param(
         "pair(float x) => [x, x + 0.5]\n[{name}, other] = pair(open)\n",
         "{name}[1]", "[_hidx - 1]", id="GA5-tuple-slot",
     ),
     pytest.param(
         "bump(float x) => x + 1.0\n{name} = bump(open)\nlag() => {name}[1]\n",
         "lag() + lag()", "[_hidx - 1]", id="GA6-repeated-global",
+    ),
+    pytest.param(
+        "{name} = math.max(open, low)\n",
+        "nz({name}[1])", "[_hidx - 1]", id="GA7-global-under-nz",
     ),
 ])
 def test_requested_global_history_by_binding(declarations, payload, read):
