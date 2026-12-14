@@ -200,8 +200,6 @@ class TimeframeValues:
     def _correlated_values(self, node, env, conditions=(), seen=frozenset()):
         """Evaluate supported expressions while retaining repeated conditions."""
         self._tick()
-        if (node.annotations or {}).get("pine_version") == 5:
-            raise OpenTimeframeSet
         sources = (node.annotations or {}).get(TIMEFRAME_SOURCES_ANNOTATION)
         if sources is not None:
             return [(value, conditions) for value in self._values(node, env)]
@@ -335,8 +333,6 @@ class TimeframeValues:
         return value if proven and type(value) is bool else None
 
     def _evaluate(self, node, env):
-        if (node.annotations or {}).get("pine_version") == 5:
-            raise OpenTimeframeSet
         sources = (node.annotations or {}).get(TIMEFRAME_SOURCES_ANNOTATION)
         if sources is not None:
             return self._bounded(value for source in sources
@@ -528,8 +524,6 @@ class TimeframeValues:
             if name in self.functions or name in self.index.overloaded:
                 raise OpenTimeframeSet
             definition = self.index.funcs[name]
-            if (definition.annotations or {}).get("pine_version") == 5:
-                raise OpenTimeframeSet
             infos = [info for info in self.emitter.ctx.func_infos if info.name == name]
             if len(infos) != 1 or len(node.args) > len(definition.params):
                 raise OpenTimeframeSet
