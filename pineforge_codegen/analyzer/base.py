@@ -6243,6 +6243,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         if visitor is not None:
             result = visitor(node)
             if isinstance(node, FuncCall):
+                self._check_nonnegative_literal_argument(node)
                 self._check_builtin_enum_arguments(node)
             return result
 
@@ -7567,7 +7568,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             self._func_tuple_element_specs.get(node.value.callee.name, ())
             if isinstance(node.value, FuncCall)
             and isinstance(node.value.callee, Identifier)
-            else ()
+            else (node.value.annotations or {}).get("tuple_element_specs", ())
         )
 
         for idx, name in enumerate(node.names):

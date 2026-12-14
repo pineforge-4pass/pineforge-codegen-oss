@@ -152,16 +152,17 @@ def test_history_string_operands_compile_and_return_the_join(
 @pytest.mark.parametrize("name", [
     "open", "high", "low", "close", "hl2", "hlc3", "hlcc4", "ohlc4", "volume",
 ])
-def test_requested_price_named_string_history_keeps_its_refusal(name):
-    from tests.test_builtin_named_locals_price_refusal import assert_price_refusal
+def test_requested_price_named_string_history_joins_strings(name):
+    from tests.test_builtin_named_locals_scope import _normalize_local
 
-    source = _REPRODUCTION.replace("aa", name).replace(
+    source = _REPRODUCTION.replace(
         "v = h()", 'v = request.security(syminfo.tickerid, "60", h())',
     )
-    diagnostic = assert_price_refusal(source)
-    # The history operator is on line 5, immediately after the local's name.
-    assert diagnostic.location.line == 5
-    assert diagnostic.location.col == len("    bb = ") + len(name) + 1
+    control = transpile(source)
+    cpp = transpile(source.replace("aa", name))
+    assert "_security_helper_series_str_" in control
+    assert "std::to_string(_security_helper_series_str_" not in cpp
+    assert _normalize_local(cpp, name, control) == control
 
 
 _CONVERSION_GUARDS = [

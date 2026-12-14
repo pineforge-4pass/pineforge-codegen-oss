@@ -16,9 +16,9 @@ _MEASURED_SPANS = (
     (86_341, 86_399),          # "1440", not "1D"
     (518_401, 604_799),        # "7D", not "1W"
     (2_592_001, 2_628_000),    # "31D", not "1M"
-    (2_628_003, 2_628_003),    # "1M", not "31D"
+    (_MEASURED_MONTH, _MEASURED_MONTH),  # "1M", not "31D"
     (5_256_000, 5_256_000),    # "61D", not "2M"
-    (5_256_006, 5_256_006),    # "2M", not "61D"
+    (2 * _MEASURED_MONTH, 2 * _MEASURED_MONTH),  # "2M", not "61D"
     (31_449_601, 31_535_999),  # "365D", not "12M", which starts at 365 days
 )
 

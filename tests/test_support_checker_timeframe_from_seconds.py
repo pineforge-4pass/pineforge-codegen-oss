@@ -3,6 +3,7 @@
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.codegen import timeframe_from_seconds as conversion
 from pineforge_codegen.errors import CompileError
 
 
@@ -70,6 +71,28 @@ _FROM_SECONDS = tuple(_from_seconds_cases())
 def test_literal_seconds_emit_a_timeframe_string(seconds, expected):
     cpp = transpile(_HEADER + f"tf = timeframe.from_seconds(seconds = {seconds})\n")
     assert f'tf = std::string("{expected}");' in cpp
+
+
+def test_measured_month_spans_follow_month_duration(monkeypatch):
+    import ast
+    import inspect
+
+    # Rebuild just the import-time table with a month outside the recorded spans.
+    month = 2_630_000
+    monkeypatch.setattr(conversion, "_MEASURED_MONTH", month)
+    initializer, = (
+        node.value for node in ast.parse(inspect.getsource(conversion)).body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "_MEASURED_SPANS" for t in node.targets)
+    )
+    expr = compile(ast.Expression(initializer), conversion.__file__, "eval")
+    monkeypatch.setattr(conversion, "_MEASURED_SPANS", eval(expr, vars(conversion)))
+
+    convert = conversion.timeframe_from_seconds
+    assert (convert(month), convert(2 * month)) == ("1M", "2M")
+    cpp = transpile(_HEADER + "tf = timeframe.from_seconds(bar_index + 1)\n")
+    for seconds in (month, 2 * month):
+        assert f"(_pf_seconds >= {seconds} && _pf_seconds <= {seconds})" in cpp
 
 
 def test_series_seconds_are_lowered_to_a_string():

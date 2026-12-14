@@ -1,8 +1,7 @@
-"""Compile the same callable-local sources used by the scope comparisons.
+"""Compile the callable-local sources used by the scope comparisons.
 
 The string-with-history rows require successful compilation for neutral and
-built-in spellings, and no row here checks a value. The price refusal
-tests cover the typed, nested and two-site exceptions.
+built-in spellings, and no row here checks a value.
 """
 
 import re
@@ -11,7 +10,6 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests import _compile as compile_env
-from tests.test_builtin_named_locals_price_refusal import PRICE_FIELD_NAMES
 from tests.test_builtin_named_locals_scope import (
     _ADDITIONAL_LOCAL_SHAPES,
     _LOCAL_NAMES,
@@ -108,11 +106,6 @@ _STRING_HISTORY_SHAPES = ["typed", "reassigned", "nested", "two-sites", "chart"]
 _STRING_HISTORY_NAMES = ("second", "close", "time")
 
 
-def _keeps_the_base_refusal(shape, name):
-    """A string price-field local read with history keeps the base's refusal."""
-    return shape in ("typed", "nested", "two-sites") and name in PRICE_FIELD_NAMES
-
-
 @pytest.mark.parametrize("shape", _STRING_HISTORY_SHAPES)
 def test_string_history_compile_outcome_matches_neutral_control(shape):
     compile_env.skip_if_no_compile_env()
@@ -121,8 +114,6 @@ def test_string_history_compile_outcome_matches_neutral_control(shape):
     )
     assert control_ok, (shape, control_error)
     for name in _STRING_HISTORY_NAMES:
-        if _keeps_the_base_refusal(shape, name):
-            continue  # Pinned in test_builtin_named_locals_price_refusal.py.
         subject_ok, subject_error = _compile_outcome(
             transpile(_string_history_source(name, shape)), f"string-{shape}-{name}",
         )
