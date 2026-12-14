@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+from functools import partial
 
 from . import graph_journal
 from .map_keys import KEY_ARGUMENT, codec, encoded_key_type
@@ -76,9 +77,9 @@ from .tables import (
     ALERT_FREQ_VALUES,
     ARRAY_ARGS_READ_REPEATEDLY,
     ARRAY_DRAWING_NEW_CTORS,
+    ARRAY_INDEX_METHODS,
     ARRAY_METHODS,
     MATRIX_METHODS,
-    V5_ARRAY_INDEX_METHODS,
     BAR_BUILTINS,
     BAR_FIELDS,
     COLOR_CONST_MAP,
@@ -88,6 +89,8 @@ from .tables import (
     PINE_TYPE_TO_CPP,
     STRATEGY_DIRECTION_VALUES,
     TA_RETURNS_BOOL,
+    _absolute_index,
+    _end_relative_index,
     _matrix_functional_receiver,
     checked_array_slice,
     ARRAY_JOURNAL_DELTA_METHODS,
@@ -3546,6 +3549,22 @@ class TypeInferer:
             return f"::_pf_u16_rejoin({value})"
         return value
 
+    def _array_operation(self, method: str, node: ASTNode | None):
+        """Bind the Pine body's index rule before choosing how to record a write."""
+        indexed = ARRAY_INDEX_METHODS.get(method)
+        if indexed is not None:
+            index = _absolute_index if self._pine_v5_body else _end_relative_index
+            operation = partial(indexed, index=index)
+        else:
+            operation = ARRAY_METHODS[method]
+
+        adapter = self._array_write_adapter(node, method)
+        if adapter is None:
+            return operation
+        if indexed is not None:
+            return partial(operation, journal=adapter)
+        return lambda recv, args: journal_array_method(recv, method, args, adapter)
+
     def _array_method_expr(
         self, array_expr: str, method: str, args: list[str],
         spec: TypeSpec | None = None, node: ASTNode | None = None,
@@ -3676,18 +3695,12 @@ class TypeInferer:
                 arg_bindings.append((token, args[arg_index], binding_type))
             self._array_arg_counter = counter
 
-            table = (V5_ARRAY_INDEX_METHODS
-                     if self._pine_v5_body and method in V5_ARRAY_INDEX_METHODS
-                     else ARRAY_METHODS)
+            operation = self._array_operation(method, node)
 
             def lower_receiver(recv: str) -> str:
-                adapter = self._array_write_adapter(node, method)
                 lowered = evaluate_args_once(
                     bound_args, ARRAY_ARGS_READ_REPEATEDLY.get(method, ()),
-                    lambda a: journal_array_method(
-                        recv, method, a, adapter,
-                        normalize_negative=not self._pine_v5_body,
-                    ) if adapter is not None else table[method](recv, a), "_pf_array_a",
+                    lambda a: operation(recv, a), "_pf_array_a",
                 )
                 if (getattr(self, "_uses_array_slice_views", False)
                         and method in {
