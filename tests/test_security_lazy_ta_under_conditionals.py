@@ -17,7 +17,7 @@ advances the series on exactly the bars Pine does.
 
 The classifier is deliberately conservative, and these tests pin both halves:
 what becomes lazy, and what must stay eager (multi-reach sites, globals,
-history-offset sites, mutable-global securities) so scripts without
+history-offset sites, sites reading unproven mutable globals) so scripts without
 conditional security TA keep regenerating byte-identically.
 """
 
@@ -201,13 +201,8 @@ def test_history_offset_site_under_a_conditional_stays_eager():
     assert "_sec0__ta_ema_1_hist.push(_secval_0);" in body
 
 
-def test_mutable_global_security_stays_eager():
-    """Securities that rebind mutable globals bail out of the analysis.
-
-    Their rebind statements are lowered by a separate statement emitter that
-    consumes ``ta_results`` outside this expression, so a site moved inline
-    could advance twice.
-    """
+def test_mutable_global_beside_ta_does_not_force_it_eager():
+    """Derived from recorded relation P3-2c (machine play): ta.ema in a conditional branch is lazy."""
     body = _eval_body(transpile(_strategy(
         "var float acc = 0.0\n"
         "acc := acc + 1.0\n"
@@ -215,8 +210,8 @@ def test_mutable_global_security_stays_eager():
         " close > open ? ta.ema(close, 20) + acc : 0.0,"
         " lookahead=barmerge.lookahead_off)"
     )))
-    assert _hoisted(body) == ["_secval_0"]
-    assert _inlined(body) == []
+    assert _hoisted(body) == []
+    assert _inlined(body) == ["_sec0__ta_ema_1"]
 
 
 # ----------------------------------------------------------------------
