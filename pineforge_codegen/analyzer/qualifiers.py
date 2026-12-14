@@ -179,7 +179,7 @@ class ParameterQualifiers(DiagnosticsHelper):
 
     def _call(self, definition, values, function_name, environment):
         notes = definition.annotations or {}
-        if notes.get("pine_version") == 5 or notes.get("scalar_overload_fallback"):
+        if notes.get("scalar_overload_fallback"):
             return None
         ranks = [self.infer(value, environment) for value in values]
         qualifiers = list(_declared_qualifiers(definition))
