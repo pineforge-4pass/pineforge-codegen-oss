@@ -1160,8 +1160,8 @@ class TaSiteHelper:
     # of ``and``/``or`` reads the value k executions of its scope ago. The
     # producer runs before selection; only the indexed read stays lazy.
     #
-    # In chart statements and direct function-body statements, a positional,
-    # full-arity user call with simple written arguments can also be sampled
+    # In chart statements and direct function bodies (including inlined
+    # functions), a full-arity positional call with simple arguments can be sampled
     # before selection when the function keeps state of its own and that
     # state stays local to its call site. This includes the local series
     # recurrence in the reported ternary case. Calls without a history read
@@ -1248,7 +1248,7 @@ class TaSiteHelper:
                 and self._lazy_call_history_local_state(node) is True)
 
     def _lazy_call_history_user_body(self, call) -> FuncDef | None:
-        """Resolve a bare call to a single script function, without guessing."""
+        """Resolve a bare call to one function after library inlining."""
         name = call.callee.name
         definitions = getattr(self, "_lazy_call_history_definitions", None)
         if definitions is None:
@@ -1266,7 +1266,7 @@ class TaSiteHelper:
                 or (inherited is not None and inherited != name)):
             return None
         notes = info.node.annotations or {}
-        if notes.get("library") or notes.get("scalar_overload_fallback"):
+        if notes.get("scalar_overload_fallback"):
             return None
         return info.node
 
@@ -1527,13 +1527,11 @@ class TaSiteHelper:
         owner_name = getattr(self, "_active_func_name", None)
         owner = self._func_info_map.get(owner_name)
         chart_context = (
-            not self._pine_v5_body
-            and self._security_fallback_frame is None
+            self._security_fallback_frame is None
             and not self._security_payload_depth
             and (owner is None or (
                 not owner.is_udt_method
                 and isinstance(owner.node, FuncDef)
-                and not (owner.node.annotations or {}).get("library")
             ))
             and (owner_name, self._current_instance_name)
             not in self._requested_context_only_inline_contexts
@@ -1601,7 +1599,7 @@ class TaSiteHelper:
                         scan(value, under_lazy, local_calls and id(value) not in dropped)
             elif isinstance(expr, BinOp):
                 scan(expr.left, under_lazy, local_calls)
-                scan(expr.right, under_lazy or expr.op in ("and", "or"), local_calls)
+                scan(expr.right, under_lazy or short_circuits(expr), local_calls)
             elif isinstance(expr, Ternary):
                 scan(expr.condition, under_lazy, local_calls)
                 scan(expr.true_val, True, local_calls)
