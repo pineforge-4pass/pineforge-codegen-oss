@@ -103,7 +103,7 @@ def test_written_persistent_length_does_not_need_a_constructor_setup(prefix):
 
 @pytest.mark.parametrize("body", [
     "if close > open\n    int n = 1\n    prior = n\nvar int n = 5\n",
-    "var int n = 5\nif close > open\n    int n = 1\n    prior = n[1]\n",
+    "var int n = 5\nif close > open\n    int n = 1\n    prior = (n + close)[1]\n",
     "var int n = 5\nfor n = 1 to 2\n    prior = n\n",
 ])
 def test_literal_length_ignores_reads_of_another_declaration(body):
