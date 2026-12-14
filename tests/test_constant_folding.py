@@ -388,3 +388,25 @@ third = ta.sma(close, math.floor(length / 3))
     assert any('get_input_int("Length", 16)' in line and "std::ceil" in line for line in resets)
     assert any('get_input_int("Length", 16)' in line and "std::floor" in line for line in resets)
     compile_cpp(cpp, label="existing-unfolded-math-input-resets")
+
+
+def test_negative_round_ties_match_in_constant_and_runtime_expressions():
+    from tests._compile import run_emitted_tu
+    from tests._series_sma_oracle import per_bar_driver, per_bar_rows
+
+    # TradingView rounds both negative ties away from zero.
+    cases = [(-2.5, -3), (-0.5, -1)]
+    for value, expected in cases:
+        assert _fold(f"math.round({value})") == (expected, True)
+
+    cpp = transpile('''//@version=6
+strategy("Negative rounding ties")
+sampleValue = -close
+roundedValue = math.round(sampleValue)
+plot(roundedValue)
+''')
+    driver = per_bar_driver(
+        ("sampleValue", "roundedValue"), closes=tuple(-value for value, _ in cases),
+    )
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="negative rounding ties")
+    assert per_bar_rows(output, width=2, bars=len(cases)) == cases
