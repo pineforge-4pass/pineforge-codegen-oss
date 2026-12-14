@@ -962,6 +962,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             },
             func_series_vars=self._func_series_vars,
             collection_history=collection_history,
+            nullable_array_parameters=(
+                self._collection_history_checker.nullable_array_parameters
+                if self._collection_history_checker is not None else set()
+            ),
             func_global_history_reads={
                 owner: list(names)
                 for owner, names in self._func_global_history_reads.items()

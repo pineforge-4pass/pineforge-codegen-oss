@@ -24,6 +24,11 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- Functions and methods can now test an array passed from history with
+  `na()` before reading its elements. Missing history is distinct from an
+  empty array. Timestamps from `request.security_lower_tf()` keep their
+  full millisecond values through these reads
+  ([#699](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/699)).
 - `strategy()` now rejects constant `slippage` outside 0 through 1000000
   ticks with `PF-E5103`, and `strategy.exit()` rejects a single trailing
   argument (`trail_points`, `trail_price` or `trail_offset`) without

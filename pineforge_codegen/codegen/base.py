@@ -6002,20 +6002,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # per-sub-bar value. Element type is inferred from the
                 # expression — analyzer constrained it to int / float / bool.
                 tuple_types = item.get("tuple_element_types", ())
-                ctype = self._infer_cpp_type_for_security_elem(expr_node)
                 if tuple_types:
                     accumulators = ", ".join(
                         f"std::vector<{part}>"
                         for part in self._lower_tf_tuple_cpp_types(tuple_types)
                     )
                     result_type = f"std::tuple<{accumulators}>"
-                elif ctype not in ("double", "int", "bool"):
-                    # Defensive fallback — analyzer should already have
-                    # rejected unsupported types, but keep the codegen
-                    # well-defined if a future path slips through.
-                    ctype = "double"
-                    result_type = f"std::vector<{ctype}>"
                 else:
+                    ctype = self._lower_tf_element_cpp_type(expr_node)
                     result_type = f"std::vector<{ctype}>"
                 self._security_ohlc_hist_fields_by_sec[sec_id] = (
                     self._collect_security_ohlc_hist_fields(state_expr)
