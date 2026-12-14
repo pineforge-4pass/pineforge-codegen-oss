@@ -177,3 +177,24 @@ def test_requested_array_global_type_for_literal_and_helper():
         assert len(members) == 1, f"NOT COMPARED: expected one member for {payload}, got {members}"
         types[payload] = members[0]
     assert types["[a, b]"] == types["f()"] == "std::vector<double>"
+
+
+@pytest.mark.parametrize("payload", ["value[1]", "lag(value)"])
+def test_requested_history_follows_session_value_through_bindings(payload):
+    declarations = (
+        "flag = session.ispremarket\n"
+        "alias = flag\n"
+        "weight(bool flag) => flag ? 1.0 : 0.0\n"
+        "lag(float x) => x[1]\n"
+        "value = nz(weight({argument})) + open\n"
+    )
+    source = _requested(declarations, payload)
+    with pytest.raises(CompileError) as caught:
+        transpile(source.format(argument="alias"))
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E5047"
+    assert "request.security" in diagnostic.message
+
+    # The parameter hides the session-derived global in this call.
+    cpp = transpile(source.format(argument="high > low"))
+    assert "Series<double> _sec0_expr_hist_" in cpp
