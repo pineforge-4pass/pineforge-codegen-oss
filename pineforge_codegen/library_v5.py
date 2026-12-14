@@ -62,8 +62,9 @@ V5_RULES: dict[str, V5Rule] = {
     "lazy-and-or": V5Rule(
         "The and and or operators now evaluate conditions lazily.",
         "implemented",
-        "the codegen evaluates both operands of and/or, left then right, "
-        "every time the expression is evaluated; ?: stays lazy (v5 too)"),
+        "both operands of and/or run on every evaluation; when requests "
+        "can inline the body, count the true operands before testing the "
+        "result; ?: stays lazy (v5 too)"),
     "dynamic-requests": V5Rule(
         "All request.*() functions can now execute dynamically.",
         "refused",
@@ -234,9 +235,11 @@ class _Callable:
 
 
 class _V5Module:
-    def __init__(self, lib: LibraryModule, definitions: list, names: dict[str, str]) -> None:
+    def __init__(self, lib: LibraryModule, definitions: list, names: dict[str, str],
+                 *, has_requests: bool) -> None:
         self.lib = lib
         self.definitions = definitions
+        self.has_requests = has_requests
         self.globals: dict[str, VarDecl] = {}
         self.reassigned: set[str] = set()
         for stmt in definitions:
@@ -568,6 +571,19 @@ class _Lowering:
             node.right = self.expr(node.right)
             if node.op == "/":
                 return self._division(node)
+            if (node.op in ("and", "or") and self.fn is not None
+                    and self.module.has_requests):
+                # The request builder substitutes arguments into the body.
+                # Even a bare parameter can then contain a stateful call.
+                # Both conditions run once; only their literal arms are lazy.
+                def bit(operand):
+                    return Ternary(condition=operand, loc=operand.loc,
+                                   true_val=NumberLiteral(value=1, loc=operand.loc),
+                                   false_val=NumberLiteral(value=0, loc=operand.loc))
+
+                count = BinOp(left=bit(node.left), op="+", right=bit(node.right), loc=node.loc)
+                required = NumberLiteral(value=2 if node.op == "and" else 1, loc=node.loc)
+                return BinOp(left=count, op=">=", right=required, loc=node.loc)
             return node
         if isinstance(node, UnaryOp):
             node.operand = self.expr(node.operand)
@@ -675,7 +691,7 @@ class _Lowering:
 
 
 def lower_v5_modules(modules: list[tuple[LibraryModule, list, dict[str, str]]],
-                     filename: str) -> None:
+                     filename: str, *, has_requests: bool) -> None:
     """Lower the reachable definitions of every v5 module in ``modules``
     (library, its inlined definitions in source order, its top-level renames)
     with v5's rules, refusing by the library's name what PineForge does not
@@ -683,7 +699,7 @@ def lower_v5_modules(modules: list[tuple[LibraryModule, list, dict[str, str]]],
     for lib, definitions, names in modules:
         if lib.pine_version != 5:
             continue
-        module = _V5Module(lib, definitions, names)
+        module = _V5Module(lib, definitions, names, has_requests=has_requests)
         for node in definitions:
             try:
                 _Lowering(module, node).lower()
