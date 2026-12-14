@@ -379,7 +379,8 @@ def test_imported_v5_operator_definitions_keep_their_lowering(
     compile_cpp(cpp, label="v5 operator definition")
 
 
-def test_imported_v5_bool_numeric_equality_keeps_its_existing_codegen_refusal() -> None:
+# pinned the removed key; the behaviour is the one path's
+def test_imported_bool_numeric_equality_converts_the_numeric_operand() -> None:
     source = _script(
         "import examples/OperatorChecks/1 as legacy\n"
         "value = legacy.check(close)\n"
@@ -389,15 +390,9 @@ def test_imported_v5_bool_numeric_equality_keeps_its_existing_codegen_refusal() 
         '//@version=5\nlibrary("OperatorChecks")\n'
         "export check(float x) => true == x\n"
     )
-    with pytest.raises(CompileError) as caught:
-        transpile(source, libraries={"examples/OperatorChecks/1": library})
-    (diagnostic,) = caught.value.diagnostics
-    # A bool equality still reaches the existing v5 third-state codegen gate.
-    assert diagnostic.phase is Phase.CODEGEN
-    assert diagnostic.message == (
-        "library 'examples/OperatorChecks/1' is //@version=5: '==' of a bool reads "
-        "v5's third bool state (na), which PineForge's two-state bool does not keep"
-    )
+    cpp = transpile(source, libraries={"examples/OperatorChecks/1": library})
+    assert "_pf_bool(OperatorChecks_v1__check__x)" in cpp
+    compile_cpp(cpp, label="boolean and numeric comparison")
 
 
 @pytest.mark.parametrize(

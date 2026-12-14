@@ -53,7 +53,7 @@ def test_every_implemented_rule_is_pinned_here():
     guide's list; each implemented rule has a lowering test below."""
     implemented = {k for k, r in V5_RULES.items() if r.disposition == "implemented"}
     assert implemented == {
-        "implicit-bool-cast", "lazy-and-or", "const-int-division",
+        "implicit-bool-cast", "bool-na", "lazy-and-or", "const-int-division",
         "timeframe-period-multiplier", "negative-array-index", "default-colors",
         "dynamic-for-boundary"}
 
@@ -319,19 +319,19 @@ def test_what_v5_reads_differently_is_refused_by_name(body, call, fragment):
     assert fragment in _refusal(body, call)
 
 
-@pytest.mark.parametrize("expr, what", [
-    ("na(b) ? 1 : 0", "na()"),
-    ("nz(b, true) ? 1 : 0", "nz()"),
-    ("b == false ? 1 : 0", "'=='"),
-    ("b != true ? 1 : 0", "'!='"),
-    ("str.length(str.tostring(b))", "str.tostring()"),
+# pinned the removed key; the behaviour is the one path's
+@pytest.mark.parametrize("expr, observer", [
+    ("na(b) ? 1 : 0", "is_na("),
+    ("nz(b, true) ? 1 : 0", "is_na(_nz_v)"),
+    ("b == false ? 1 : 0", "=="),
+    ("b != true ? 1 : 0", "!="),
+    ("str.length(str.tostring(b))", ".text()"),
 ])
-def test_an_observer_of_the_v5_bool_na_is_refused(expr, what):
+def test_an_observer_reads_the_comparison_state(expr, observer):
     body = f'export f(float v) =>\n    bool b = v > 1\n    {expr}\n'
-    with pytest.raises(CompileError) as err:
-        transpile(HEAD + 'x = F.f(close)\n' + TAIL, libraries=_lib(body))
-    messages = [d.message for d in err.value.diagnostics if d.level == Level.ERROR]
-    assert any(f"{what} of a bool reads v5's third bool state" in m for m in messages), messages
+    emitted = _body(_cpp(body, "x = F.f(close)\n"), "Five_v1__f")
+    assert "_pf_bool Five_v1__f__b =" in emitted
+    assert observer in emitted.rstrip().splitlines()[-1]
 
 
 def test_a_repeated_keyword_argument_is_refused_in_the_library():

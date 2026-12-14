@@ -718,24 +718,26 @@ def test_bool_provenance_crosses_nested_helpers(tmp_path, native_env, initialize
 @pytest.mark.parametrize("value", (
     "session.isfirstbar_regular", "barstate.islast",
 ))
-def test_v5_observers_keep_their_accepted_reference_cpp(tmp_path, value):
-    """The v6 fix must not expand the existing v5 bool-observer refusals."""
-    reference = reference_codegen(NUMERIC_REFERENCE)
-    assert reference is not None, "required C++ reference is unavailable"
+def test_library_predicate_uses_boolean_text(tmp_path, value):
+    # pinned the removed key; the behaviour is the one path's
     source = _source("import pftest/BoolText/1 as B\n", "B.render()")
-    library = ('//@version=5\nlibrary("BoolText")\n'
-               f"export render() => str.tostring({value})\n")
-    layout = Layout(tmp_path / "env")
-    digest = layout.add_library("pftest/BoolText/1", library.encode("utf-8"))
-    layout.add_probe("bool-text", source.encode("utf-8"),
-                     {"pftest/BoolText/1": digest})
     pine = tmp_path / "strategy.pine"
     pine.write_text(source, encoding="utf-8")
-    current = transpile_json(pine, extra_env=layout.env)
-    previous = transpile_json(pine, reference, extra_env=layout.env)
-    assert current["ok"], current.get("diagnostics")
-    assert previous["ok"], previous.get("diagnostics")
-    assert legacy_tickerid_cpp(current["cpp"]) == with_number_formatter(previous["cpp"], reference)
+
+    def conversion(version):
+        library = (f'//@version={version}\nlibrary("BoolText")\n'
+                   f"export render() => str.tostring({value})\n")
+        layout = Layout(tmp_path / f"env-{version}")
+        digest = layout.add_library("pftest/BoolText/1", library.encode("utf-8"))
+        layout.add_probe("bool-text", source.encode("utf-8"),
+                         {"pftest/BoolText/1": digest})
+        result = transpile_json(pine, extra_env=layout.env)
+        assert result["ok"], result.get("diagnostics")
+        body = result["cpp"].split("BoolText_v1__render() {", 1)[1].split("\n    }", 1)[0]
+        assert 'std::string("true")' in body and 'std::string("false")' in body
+        return body
+
+    assert conversion(5) == conversion(6)
 
 
 def test_native_session_bool_text_matches_the_numeric_flags(tmp_path):
