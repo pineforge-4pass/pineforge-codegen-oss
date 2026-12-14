@@ -348,13 +348,15 @@ def test_host_reads_names_policy_setter_for_non_readers_only():
 
 
 @pytest.mark.parametrize(("body", "call", "extra_reads"), [
+    # Derived from the recorded rule: lookahead on shows the period's final value from its first chart
+    # bar, off holds the prior value until the period's last chart bar; the old choice had no TradingView reading.
     pytest.param(
         'daily = request.security(syminfo.tickerid, "D", close, '
         'lookahead = barmerge.lookahead_on)\nplot(daily)\n',
-        "register_security_chart_eval(",
+        "register_security_eval(",
         ["clear_security", "configure_security_evaluators", "evaluate_security",
-         "input_tf_", "register_security_chart_eval", "security_eval_states_"],
-        id="daily-chart-publication",
+         "input_tf_", "register_security_eval", "security_eval_states_"],
+        id="daily-lookahead",
     ),
     pytest.param(
         'x = timeframe.change("D")\n',
@@ -363,7 +365,7 @@ def test_host_reads_names_policy_setter_for_non_readers_only():
         id="timeframe-change",
     ),
 ])
-def test_host_reads_for_daily_chart_publication_and_timeframe_change(body, call, extra_reads):
+def test_host_reads_for_daily_lookahead_and_timeframe_change(body, call, extra_reads):
     cpp = transpile('//@version=6\nstrategy("host reads")\n' + body)
     assert call in cpp, f"NOT COMPARED: expected {call} in the emitted C++, got no such call"
     # Include the standard strategy scaffold in the exact receipt comparison.
