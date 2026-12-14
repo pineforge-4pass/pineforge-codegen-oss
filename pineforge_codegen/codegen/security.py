@@ -9472,11 +9472,15 @@ class SecurityEmitter:
         - Sites with a history offset (``ta.ema(close, 55)[1]``) need one
           computed result to commit. The evaluator owns that computation
           unless a sparse helper stages the result on its own call clock.
-        - Securities that rebind mutable globals, and multi-statement helper
-          calls, bail entirely: both lower through statement emitters that
-          consume ``ta_results`` outside this expression.
+        - A replayed scalar is evaluated at its writes, not at its reads.
+          Persistent initializers and multi-statement helpers have their
+          own execution guards, so keep their conservative handling.
         """
-        if info.get("mutable_globals"):
+        if not info.get("ta_indices"):
+            return set()
+        mutable_globals = info.get("mutable_globals") or ()
+        replayed = frozenset(mutable_globals)
+        if replayed and not replayed.issubset(self._security_active_replayed_mutables()):
             return set()
 
         occurrences: dict[tuple[int, tuple], list[bool]] = {}
@@ -9502,6 +9506,10 @@ class SecurityEmitter:
             nonlocal unsafe
             if node is None or unsafe:
                 return
+            if isinstance(node, (ForStmt, ForInStmt, WhileStmt)):
+                # A single written call in a replayed loop can run repeatedly.
+                unsafe = True
+                return
 
             if isinstance(node, Identifier):
                 if id(node) in lexical_reads:
@@ -9523,6 +9531,8 @@ class SecurityEmitter:
                     resolving.discard(bind_key)
                     return
 
+                if node.name in replayed:
+                    return  # The evaluator reads the slot written by the replay.
                 if self._global_mutable_infos.get(node.name) is not None:
                     unsafe = True
                     return
@@ -9580,6 +9590,15 @@ class SecurityEmitter:
             for child in self._security_dependency_children(node):
                 walk(child, lazy, binding_stack, resolving)
 
+        # One statement can write several replayed globals. Count it once,
+        # starting at its own guard, even if the payload reads a slot twice.
+        seen_stmts = set()
+        pre_call = frozenset(info.get("pre_call_globals") or ())
+        for name in mutable_globals:
+            for stmt in self._security_mutable_source_stmts(name, pre_call):
+                if id(stmt) not in seen_stmts:
+                    seen_stmts.add(id(stmt))
+                    walk(stmt, False, (), set())
         walk(expr_node, False, (), set())
         if unsafe:
             return set()
@@ -10246,11 +10265,8 @@ class SecurityEmitter:
                 register_owned_ta(idx, variant)
 
         def emit_security_ta(indices: list[int]) -> None:
-            # Pine only reaches a lazy site through a short-circuited operand
-            # or an untaken ternary branch. Leave it out of the eager
-            # prologue: _build_security_expr emits its compute()/recompute()
-            # inline in expression position, where C++'s &&/||/?:
-            # short-circuit advances the series exactly on the bars Pine does.
+            # Leave lazy sites inside their branch, including conditional
+            # writes emitted by _emit_security_rebinds.
             entries = [
                 (idx, variant)
                 for idx in indices
