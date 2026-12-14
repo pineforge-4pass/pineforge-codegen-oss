@@ -30,7 +30,7 @@ from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
 from .library_modules import LibraryModule
-from .symbols import PineType
+from .symbols import PineType, TypeSpec
 from . import signatures as sigs
 
 
@@ -52,13 +52,10 @@ V5_RULES: dict[str, V5Rule] = {
     "bool-na": V5Rule(
         "Boolean values can no longer be na, and the na(), nz(), and fixnan() "
         "functions no longer accept bool arguments.",
-        "refused",
-        "a v5 bool na (a comparison with na, an na literal, a bool's history "
-        "before the first bar, an if without else) reads as false wherever v5 "
-        "casts it (conditions, not, and, or, ?:) and across the library "
-        "boundary (TradingView's v6 caller reads it false); na(), nz(), "
-        "fixnan() and str.tostring/str.format of a bool, and == / != with a "
-        "bool operand, observe the third state and are refused"),
+        "implemented",
+        "nullable boolean storage preserves na through comparisons, history, "
+        "na(), nz(), fixnan() and text conversion. Conditions and a two-state "
+        "return read a missing boolean as false"),
     "lazy-and-or": V5Rule(
         "The and and or operators now evaluate conditions lazily.",
         "implemented",
@@ -150,6 +147,7 @@ V5_RULES: dict[str, V5Rule] = {
 }
 
 _V5_COLORS = {"red": "#FF5252", "teal": "#00897B", "yellow": "#FFEB3B"}
+_BOOL_STORAGE = TypeSpec(kind="nullable", element=TypeSpec.primitive("bool"))
 
 # Built-in namespaces whose members are constants: ``[]`` on one is history
 # of a constant (refused under v5).
@@ -439,6 +437,9 @@ class _Lowering:
     def lower(self) -> None:
         node = self.node
         self._record_origin(node)
+        # The bool-na rule belongs to the definition, including storage
+        # allocated outside its body for history and persistent variables.
+        node.annotations = dict(node.annotations or {}, bool_storage=_BOOL_STORAGE)
         if isinstance(node, (FuncDef, MethodDef)):
             self._block(node.body)
             notes = node.annotations or {}
@@ -484,6 +485,7 @@ class _Lowering:
     def stmt(self, stmt):
         self._record_origin(stmt)
         if isinstance(stmt, VarDecl):
+            stmt.annotations = dict(stmt.annotations or {}, bool_storage=_BOOL_STORAGE)
             stmt.value = self.expr(stmt.value)
         elif isinstance(stmt, TupleAssign):
             stmt.value = self.expr(stmt.value)

@@ -1615,6 +1615,8 @@ private:
         if cpp_val != "na<double>()":
             return cpp_val
         cpp_type = self._persistent_scalar_cpp_type(name, ptype)
+        if cpp_type == "bool" and self._bool_member_storage(name) == "_pf_bool":
+            return "_pf_bool{}"
         if cpp_type == "double":
             return cpp_val
         return f"na<{cpp_type}>()"
@@ -3285,6 +3287,8 @@ private:
                 cpp_t = (f"_PFArrayHistoryValue<{cpp_t}>"
                          if (fi.name, i) in self.ctx.nullable_array_parameters
                          else f"{cpp_t}&")
+            if cpp_t == "bool":
+                cpp_t = self._bool_storage(node)
             param_strs.append(f"{cpp_t} {self._safe_name(p)}")
             self._current_func_param_types[p] = cpp_t
             if spec is not None:

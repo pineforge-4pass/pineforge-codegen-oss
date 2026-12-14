@@ -322,7 +322,7 @@ from .for_loops import TV_FLOAT_STEP_END_CPP
 
 # TypeInferer mixin owns the ~15 type-spec / C++-type inference helpers
 # previously scattered across this module; see ``codegen/types.py``.
-from .types import TypeInferer
+from .types import BOOL_VALUE_CPP, TypeInferer
 
 # TaSiteHelper owns site lookup, .compute() arg construction, and the TA
 # call-site machinery. The runtime-reset chain (_resolve_known and friends)
@@ -2635,6 +2635,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for vname, ptype, _init_str in self.ctx.var_members:
             if self._safe_name(vname) == orig_safe:
                 cpp_type = self._persistent_scalar_cpp_type(vname, ptype)
+                if cpp_type == "bool":
+                    cpp_type = self._bool_member_storage(vname)
                 collection_spec = self._callable_var_collection_spec(
                     vname, owner_func
                 )
@@ -4479,7 +4481,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             cpp_type: str,
             context: str | None,
         ) -> None:
-            if (cpp_type not in ("double", "int", "int64_t", "bool")
+            if (cpp_type not in ("double", "int", "int64_t", "bool", "_pf_bool")
                     and cpp_type not in handle_cpp_types):
                 cpp_type = "double"
             key = (kind, *source_key, context)
@@ -4506,6 +4508,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         def register(kind: str, source_key: tuple, cpp_type: str,
                      owner: str | None) -> None:
+            if cpp_type == "bool" and owner in self._func_info_map:
+                cpp_type = self._bool_storage(self._func_info_map[owner].node)
             for context in self._inline_history_contexts_for_owner(owner):
                 register_one(kind, source_key, cpp_type, context)
 
@@ -5654,6 +5658,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         # 1. Includes
         self._emit_includes(lines)
+        if any(self._bool_storage(node) == "_pf_bool" for node in self.ctx.ast.body):
+            lines.append(BOOL_VALUE_CPP)
         if self._uses_array_slice_views:
             from .array_slice import SUPPORT_MARKER
             lines.append(SUPPORT_MARKER)
@@ -6312,6 +6318,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     lines.append(f"    {self._udt_handle_cpp_type(udt_type)} {safe};")
                 continue
             cpp_type = self._persistent_scalar_cpp_type(name, ptype)
+            if cpp_type == "bool":
+                cpp_type = self._bool_member_storage(name)
             # Persistent declarations have collision-safe exact member names
             # (for example ``x`` and ``x__blk1`` for sibling lexical blocks).
             # ``ctx.series_vars`` is only the legacy raw-name union, so using it
@@ -6351,7 +6359,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if _fi_idx in self._dead_fixnan_indices:
                 continue
             cpp_type = self._fixnan_site_cpp_type(site)
-            lines.append(f"    {cpp_type} {site.member_name} = na<{cpp_type}>();")
+            lines.append(f"    {cpp_type} {site.member_name} = {self._na_value_for_type(cpp_type)};")
 
         # 8. Strategy series (e.g., strategy.closedtrades[1])
         strategy_samples: dict[str, str] = {}
@@ -6487,6 +6495,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     elif (cpp_type in ("int", "int64_t")
                           and name in self._nonfinite_int_names()):
                         cpp_type = "double"
+                if cpp_type == "bool":
+                    cpp_type = self._bool_member_storage(name)
                 default = self._default_for_type(cpp_type)
                 lines.append(f"    {cpp_type} {safe} = {default};")
 
@@ -6527,7 +6537,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 continue
             emitted_clones.add(fresh_safe)
             cpp_type = self._fixnan_site_cpp_type(orig_site)
-            lines.append(f"    {cpp_type} {fresh_safe} = na<{cpp_type}>();")
+            lines.append(f"    {cpp_type} {fresh_safe} = {self._na_value_for_type(cpp_type)};")
 
         # 8d. Drawing-objects-as-data arenas (gated on _uses_drawing so
         #     non-drawing strategies emit byte-identical C++). Each arena is a

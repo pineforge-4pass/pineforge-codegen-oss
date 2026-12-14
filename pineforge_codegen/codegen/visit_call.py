@@ -773,6 +773,8 @@ class CallVisitor:
         history bridge must re-materialize ``na<T>`` in the destination family
         before pushing the value.
         """
+        if cpp_type == "_pf_bool":
+            return f"_pf_bool({expr_cpp})"
         return (
             "([&]() { auto _pf_series_raw = ("
             + expr_cpp
@@ -2265,10 +2267,6 @@ class CallVisitor:
 
         func_name, namespace = self._resolve_callee(callee)
 
-        if (func_name in ("na", "nz", "fixnan") and namespace is None
-                and self._pine_v5_body and node.args):
-            self._refuse_v5_bool_na_observer(node, f"{func_name}()", node.args[:1])
-
         # A float is missing when it is not finite; a drawing asks its arena.
         if func_name == "na" and namespace is None:
             sources = _merge_kwargs(
@@ -2278,6 +2276,8 @@ class CallVisitor:
             if len(sources) == 1:
                 arg, = sources
                 cpp_type = self._infer_type(arg)
+                if cpp_type in ("bool", "_pf_bool"):
+                    return f"is_na({self._bool_storage()}({self._visit_expr(arg)}))"
                 if cpp_type == "std::string":
                     # A string na is stored as the empty string (the engine's
                     # ``na<std::string>()``), which has no ``is_na`` overload.
@@ -2327,6 +2327,10 @@ class CallVisitor:
         if func_name == "nz" and namespace is None:
             x = self._visit_expr(node.args[0])
             y = self._visit_expr(node.args[1]) if len(node.args) > 1 else "0.0"
+            if self._infer_type(node.args[0]) in ("bool", "_pf_bool"):
+                storage = self._bool_storage()
+                x = f"{storage}({x})"
+                y = f"{storage}({y})" if len(node.args) > 1 else f"{storage}(false)"
             if cpp_is_plain_read(y):
                 return f"([&]{{ auto _nz_v = ({x}); return is_na(_nz_v) ? ({y}) : _nz_v; }}())"
             return (f"([&]{{ auto _nz_v = ({x}); auto _nz_y = ({y}); "
@@ -3140,9 +3144,9 @@ class CallVisitor:
             value = self._coerce_int_slot(value, node.args[0], "double")
             return f"(double)({value})"
         if func_name == "bool" and namespace is None and node.args:
-            # Pine v6 bools are two-state. Explicit bool(int/float) treats na
-            # like false, while a raw C++ cast would make NaN truthy.
             x = self._visit_expr(node.args[0])
+            if self._bool_storage() == "_pf_bool":
+                return f"_pf_bool({x})"
             return pine_truth_cast(x)
         if func_name == "string" and namespace is None and node.args:
             # Pine string(x) cast — same emission as str.tostring(x), with
@@ -3159,10 +3163,7 @@ class CallVisitor:
             if inferred == "std::string":
                 return self._visit_expr(arg)
             if inferred == "bool":
-                if self._pine_v5_body:
-                    self._refuse_v5_bool_na_observer(node, "string()", [arg])
-                visited = self._bool_text_condition(arg, self._visit_expr(arg))
-                return f'(({visited}) ? std::string("true") : std::string("false"))'
+                return self._bool_text(arg, self._visit_expr(arg))
             return self._visit_str_call("tostring", node)
 
         # ta.pivot_point_levels — free function, not a stateful indicator
@@ -3821,7 +3822,7 @@ class CallVisitor:
 
     def _coerce_bool_param_args(self, func_name, arg_nodes, all_args,
                                 call_site_idx) -> None:
-        """Apply Pine's false-for-``na`` rule at bool UDF parameters."""
+        """Keep validity when the receiving slot can hold it."""
         fi = self._func_info_map.get(func_name)
         if not fi or not getattr(fi, "node", None) or not fi.node.params:
             return
@@ -3829,7 +3830,13 @@ class CallVisitor:
             if i >= len(all_args) or arg is None:
                 continue
             if self._func_param_is_bool(fi, i, call_site_idx):
-                all_args[i] = self._coerce_bool_expr(all_args[i], arg)
+                if fi.node.params[i] in self.ctx.func_series_vars.get(fi.name, ()):
+                    continue
+                if self._bool_storage(fi.node) == "_pf_bool":
+                    all_args[i] = ("_pf_bool{}" if self._is_na_expr(arg)
+                                   else f"_pf_bool({all_args[i]})")
+                else:
+                    all_args[i] = self._coerce_bool_expr(all_args[i], arg)
 
     def _coerce_drawing_style_string_args(self, func_name, arg_nodes, all_args) -> None:
         """In-place coerce positional args bound to a ``std::string`` user-function
@@ -3892,6 +3899,8 @@ class CallVisitor:
         # to run twice per bar, once for the is_na() test and once for the
         # store, double-stepping the RMA.
         x = self._visit_expr(node.args[0])
+        if site is not None and self._fixnan_site_cpp_type(site) == "_pf_bool":
+            x = f"_pf_bool({x})"
         return (
             f"([&]{{ auto _fixnan_v = ({x}); "
             f"return is_na(_fixnan_v) ? {member} : ({member} = _fixnan_v); }}())"
@@ -4444,10 +4453,15 @@ class CallVisitor:
 
     def _str_format_expr(self, fmt_node, arg_nodes) -> str:
         """Shared TradingView MessageFormat lowering for str.format and log.*."""
-        if self._pine_v5_body:
-            self._refuse_v5_bool_na_observer(fmt_node, "str.format()", arg_nodes)
         fmt_arg = self._visit_expr(fmt_node)
-        rest = [f"_PFTvFormatValue({self._visit_expr(orig)})" for orig in arg_nodes]
+        rest = []
+        for orig in arg_nodes:
+            value = self._visit_expr(orig)
+            storage = self._bool_text_storage_type(orig)
+            if (storage == "_pf_bool" or
+                    (storage == "std::string" and self._text_type(orig) == "bool")):
+                value = self._bool_text(orig, value)
+            rest.append(f"_PFTvFormatValue({value})")
         vec = "{" + ", ".join(rest) + "}"
         return f'pine_str_format_tv({fmt_arg}, {vec})'
 
@@ -4579,11 +4593,7 @@ class CallVisitor:
             if inferred == "std::string":
                 return args[0] if args else 'std::string("")'
             if inferred == "bool":
-                if self._pine_v5_body:
-                    self._refuse_v5_bool_na_observer(node, "str.tostring()", [val_arg])
-                condition = self._bool_text_condition(val_arg, args[0])
-                return (f'({condition} ? std::string("true") : '
-                        'std::string("false"))')
+                return self._bool_text(val_arg, args[0])
             if len(args) >= 2:
                 return f"pine_str_tostring_tv({args[0]}, {args[1]}, syminfo_mintick_)"
             if len(args) >= 1:

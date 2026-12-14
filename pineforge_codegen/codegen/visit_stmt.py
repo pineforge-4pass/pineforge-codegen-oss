@@ -1072,7 +1072,7 @@ class StmtVisitor:
                 target_cpp_type=(
                     target_cpp_type
                     if (target_cpp_type in DRAWING_TYPE_TO_CPP.values()
-                        or target_cpp_type == "std::string")
+                        or target_cpp_type in ("std::string", "_pf_bool"))
                     else self._series_handle_cpp_type(node.name)
                 ),
             )
@@ -2795,7 +2795,7 @@ class StmtVisitor:
             return active[1]
         return None
 
-    _UNMATCHED_NA_SLOTS = ("double", "int", "int64_t", "std::string", "bool")
+    _UNMATCHED_NA_SLOTS = ("double", "int", "int64_t", "std::string", "bool", "_pf_bool")
 
     def _visit_selection_value(
         self,
@@ -2849,7 +2849,7 @@ class StmtVisitor:
             return f"na<{cpp_type}>()"
         return self._default_for_type(cpp_type)
 
-    _TAIL_SCALAR_CPP = ("double", "int", "int64_t", "bool")
+    _TAIL_SCALAR_CPP = ("double", "int", "int64_t", "bool", "_pf_bool")
 
     def _tail_value_cpp_type(self, stmt) -> str | None:
         """C++ type of the value a value-producing last statement leaves, or

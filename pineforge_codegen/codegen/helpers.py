@@ -512,7 +512,7 @@ CPP_EMITTER_NAMES = frozenset("""
     _PFALMA _PFKC _PFKCW _PFAnchoredVWAP _PFAnchoredVWAPBands _PFSeriesSma
     _PFExecutedExtreme
     _PFSeriesPivot _PFSeriesPivotHigh _PFSeriesPivotLow
-    _PFPivotPointLevels _PFArrayField _PFTvFormatValue
+    _PFPivotPointLevels _PFArrayField _PFTvFormatValue _pf_bool
     _PFCollectionTraits _PFArrayHistoryValue _PFCollectionHistory _PFLocalArrayHistory
     _pf_collection_history_changed kLoopTimeLimitMs kTvFloatStepEnd
     checked_settings trace is_na na nz fixnan

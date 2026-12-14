@@ -180,9 +180,7 @@ _RELATIONAL_OPS: frozenset[str] = frozenset({"==", "!=", "<", ">", "<=", ">="})
 
 # C++ scalar types carrying a detectable ``na`` sentinel via ``is_na``:
 # ``double`` -> NaN (IEEE), ``int``/``int64_t`` -> ``numeric_limits<T>::min()``.
-# Only these route through the na-aware relational lowering — ``is_na`` has no
-# overload for ``bool``/``std::string``/vector/UDT-value operands, and Pine's
-# na-bool is engine-indistinguishable from ``false`` (na<bool>() == false).
+# Boolean comparisons use the validity of the boolean operands directly.
 _NA_SCALAR_CPP: frozenset[str] = frozenset({"int", "int64_t", "double"})
 
 # What a binary operand no effect of the other operand can change is built
@@ -392,6 +390,8 @@ class ExprVisitor:
                     cpp_type = "double"
         else:
             cpp_type = types[0] if types else self._infer_type(node)
+        if cpp_type == "bool":
+            cpp_type = self._bool_storage()
         initial = (self._na_value_for_type(cpp_type)
                    if cpp_type in self._UNMATCHED_NA_SLOTS else f"{cpp_type}{{}}")
         return cpp_type, initial
@@ -417,6 +417,8 @@ class ExprVisitor:
                        for arm in (link.true_val, link.false_val)))
             else None
         )
+        if self._bool_storage() == "_pf_bool" and self._infer_type(node) == "_pf_bool":
+            ternary_cpp_type = "_pf_bool"
         array_history_type = self._array_history_value_expr_cpp_type(node)
         widen = set() if integer_target else self._ternary_wide_arm_ids(links)
         if len(links) < self._FLAT_TERNARY_CHAIN:
@@ -499,6 +501,8 @@ class ExprVisitor:
         string_na: bool,
         target_cpp_type: str | None = None,
     ) -> str:
+        if target_cpp_type == "_pf_bool":
+            return "_pf_bool{}" if self._is_na_expr(arm) else f"_pf_bool({self._visit_expr(arm)})"
         if target_cpp_type is not None and self._is_na_expr(arm):
             return self._visit_rhs_value(
                 arm,
@@ -717,6 +721,10 @@ class ExprVisitor:
             else self._drawing_target_cpp_type(target_name, target_cpp_type)
         )
         if self._is_na_expr(value_node):
+            if (target_cpp_type == "_pf_bool" or
+                    (target_name is not None and target_cpp_type is None
+                     and self._bool_member_storage(target_name) == "_pf_bool")):
+                return "_pf_bool{}"
             if udt_target is not None:
                 return f"{udt_target}{{}}"
             if drawing_target is not None:
@@ -1561,6 +1569,13 @@ class ExprVisitor:
             "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; "
         )
 
+    def _comparison_result(self, comparison: str) -> str:
+        """Bind the comparison and its validity before any truth conversion."""
+        valid = "!is_na(_pna_l) && !is_na(_pna_r)"
+        if self._bool_storage() == "_pf_bool":
+            return f"_pf_bool(({comparison}), {valid})"
+        return f"{valid} && ({comparison})"
+
     def _emit_na_relational(self, op: str, left: str, right: str, ordered_na: str) -> str:
         """Compare operands inferred as integers, evaluating each once.
 
@@ -1568,10 +1583,9 @@ class ExprVisitor:
         to the engine. For ordering, an operand stored as a float is missing
         only if it is NaN; all other operands keep the engine's na test.
         """
+        result = self._comparison_result(f"_pna_l {op} _pna_r")
         return (f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
-                f"{ordered_na}"
-                f"return !is_na(_pna_l) && !is_na(_pna_r) && "
-                f"(_pna_l {op} _pna_r); }}())")
+                f"{ordered_na}return {result}; }}())")
 
     def _emit_float_relational(self, op: str, left: str, right: str, ordered_na: str) -> str:
         """Emit Pine's na-aware float comparator with its fixed equality band.
@@ -1596,7 +1610,8 @@ class ExprVisitor:
         finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
         band = f"std::fabs(_pfc_l - _pfc_r) <= {constant_fold.PINE_FLOAT_COMPARISON_BAND!r}"
         if op in ("==", "!="):
-            equality = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
+            missing = self._default_for_type(self._bool_storage())
+            equality = f"if (!({finite})) return {missing}; bool _pfc_eq = {band}; "
         else:
             equality = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
         return (
@@ -1604,18 +1619,19 @@ class ExprVisitor:
             "double _pfc_l = static_cast<double>(_pna_l); "
             "double _pfc_r = static_cast<double>(_pna_r); "
             f"{equality}{ordered_na}"
-            f"return !is_na(_pna_l) && !is_na(_pna_r) && "
-            f"({compare}); }}())"
+            f"return {self._comparison_result(compare)}; }}())"
         )
 
     def _relational_wrapper(self, op: str, left_node, right_node) -> str | None:
         """The wrapper ``_lower_relational`` gives a relational: ``"float"``
-        (the fixed-band comparator), ``"int"`` (the KI-71 na comparator) or
-        None (the plain C++ operator). Both wrappers bind each operand once,
-        the left one first."""
+        (the fixed-band comparator), ``"int"`` (the KI-71 na comparator),
+        a boolean conversion for mixed operands or None (the C++ operator)."""
         if op in _RELATIONAL_OPS:
             lt = self._infer_type(left_node)
             rt = self._infer_type(right_node)
+            if (op in ("==", "!=") and {lt, rt} & {"bool", "_pf_bool"}
+                    and {lt, rt} & _NA_SCALAR_CPP and self._bool_storage() == "_pf_bool"):
+                return "_pf_bool"
             if lt in _NA_SCALAR_CPP and rt in _NA_SCALAR_CPP:
                 if "double" in (lt, rt):
                     return "float"
@@ -1639,6 +1655,10 @@ class ExprVisitor:
         wrapper = self._relational_wrapper(op, left_node, right_node)
         if wrapper is None:
             return f"({left_cpp} {op} {right_cpp})"
+        if wrapper == "_pf_bool":
+            return (f"([&]{{ auto _pna_l = _pf_bool({left_cpp}); "
+                    f"auto _pna_r = _pf_bool({right_cpp}); "
+                    f"return _pna_l {op} _pna_r; }}())")
         ordered_na = ""
         if op in self.NONFINITE_INT_ORDERING_OPS:
             # A requested evaluator may substitute a value of a different C++ type.
@@ -1807,6 +1827,8 @@ class ExprVisitor:
                 # A numeric peer does not prove an integer type for bare na.
                 # Arithmetic and float comparisons need the floating NaN.
                 other_cpp_type = "double"
+            if other_cpp_type == "bool":
+                other_cpp_type = self._bool_storage()
             return self._visit_rhs_value(
                 operand,
                 target_cpp_type=other_cpp_type,
@@ -1849,7 +1871,7 @@ class ExprVisitor:
             if token not in occupied:
                 break
         self._binop_lhs_counter = counter
-        decl = "bool" if self._infer_type(node.left) == "bool" else "auto"
+        decl = self._bool_storage() if self._infer_type(node.left) == "bool" else "auto"
         return f"[&]{{ {decl} {token} = ({left}); return {lower(token, right)}; }}()"
 
     def _binop_operands_need_order(self, node: BinOp) -> bool:
@@ -2058,9 +2080,6 @@ class ExprVisitor:
         # Ref: https://www.tradingview.com/pine-script-docs/concepts/operators/
         if node.op == "/":
             return f"((double)({left}) / (double)({right}))"
-        if node.op in ("==", "!=") and self._pine_v5_body:
-            self._refuse_v5_bool_na_observer(
-                node, f"'{node.op}'", (node.left, node.right))
         # Operands that render as C++ ``int`` literal arithmetic although
         # the tree above did not fold (a name spelled otherwise than
         # ``_inlined_int_constant`` reads it): a result beyond int32 is a
@@ -2114,23 +2133,6 @@ class ExprVisitor:
             return (spec is not None and spec.kind == "array" and spec.element is not None
                     and self._type_spec_to_cpp(spec.element) == "int")
         return False
-
-    def _refuse_v5_bool_na_observer(self, node, what: str, operands) -> None:
-        """A v5 bool can be na (a comparison with na, an na literal, a bool's
-        history before the first bar); PineForge's bool cannot. It reads as
-        false wherever v5 casts it to a bool (TradingView's tape of
-        ``xc_v5_lib``), but ``na()``, ``nz()``, ``fixnan()``,
-        ``str.tostring``/``str.format`` and ``==``/``!=`` of a bool tell the
-        third state apart (a v5 probe's tape outside this repository:
-        ``na(b)`` true, ``b == false`` na)."""
-        if any(self._infer_type(o) == "bool" for o in operands if o is not None):
-            library = (getattr(node.loc, "file", None) or "a v5 library")
-            self._codegen_error(
-                node,
-                f"library '{library}' is //@version=5: {what} of a bool reads "
-                "v5's third bool state (na), which PineForge's two-state bool "
-                "does not keep",
-            )
 
     def _visit_unaryop(self, node: UnaryOp) -> str:
         operand = self._visit_expr(node.operand)
@@ -2552,7 +2554,9 @@ class ExprVisitor:
                 return f"{hoisted_member}[{idx_int}]"
             inner = self._visit_expr(node.object)
             cpp_t = self._infer_type(node.object)
-            if cpp_t not in ("double", "int", "int64_t", "bool"):
+            if cpp_t == "bool":
+                cpp_t = self._bool_storage()
+            if cpp_t not in ("double", "int", "int64_t", "_pf_bool", "bool"):
                 cpp_t = "double"
             # A call's object or drawing result keeps the references it
             # returned (``_history_value_cpp_type``), in the Series the
@@ -2633,7 +2637,9 @@ class ExprVisitor:
         if compound_member is not None:
             reference_cpp = self._registered_history_handle(node)
             cpp_t = reference_cpp or self._infer_type(node.object)
-            if reference_cpp is not None or cpp_t in ("double", "int", "int64_t", "bool"):
+            if cpp_t == "bool":
+                cpp_t = self._bool_storage()
+            if reference_cpp is not None or cpp_t in ("double", "int", "int64_t", "bool", "_pf_bool"):
                 inner = self._visit_expr(node.object)
                 idx_int = self._history_offset_cpp(idx, node.index)
                 return (

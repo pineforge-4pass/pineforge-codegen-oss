@@ -116,12 +116,45 @@ COLLECTION_MUTATING_METHODS = frozenset({
 })
 
 
-# Binary operators whose emitted C++ result is a ``bool``, never a number.
-# Pine's ``and``/``or`` lower to ``&&``/``||`` and the relational operators go
-# through the na-aware comparison lambda, which returns ``bool``.
+# Binary operators with boolean results, independent of storage.
 _BOOL_RESULT_BINOPS = frozenset({
     "==", "!=", "<", ">", "<=", ">=", "and", "or", "&&", "||",
 })
+
+
+BOOL_VALUE_CPP = r"""
+struct _pf_bool {
+    bool value = false;
+    bool valid = false;
+
+    constexpr _pf_bool() = default;
+    constexpr _pf_bool(bool v, bool present = true) : value(v), valid(present) {}
+    template<class T, std::enable_if_t<std::is_arithmetic_v<T>, int> = 0>
+    _pf_bool(T v) : value(v != 0), valid(!pineforge::is_na(v)) {}
+
+    constexpr operator bool() const { return valid && value; }
+    friend constexpr bool is_na(_pf_bool v) { return !v.valid; }
+    friend constexpr _pf_bool operator==(_pf_bool a, _pf_bool b) {
+        return {a.value == b.value, a.valid && b.valid};
+    }
+    friend constexpr _pf_bool operator!=(_pf_bool a, _pf_bool b) {
+        return {a.value != b.value, a.valid && b.valid};
+    }
+    friend constexpr _pf_bool operator==(_pf_bool a, bool b) { return a == _pf_bool(b); }
+    friend constexpr _pf_bool operator==(bool a, _pf_bool b) { return _pf_bool(a) == b; }
+    friend constexpr _pf_bool operator!=(_pf_bool a, bool b) { return a != _pf_bool(b); }
+    friend constexpr _pf_bool operator!=(bool a, _pf_bool b) { return _pf_bool(a) != b; }
+    std::string text() const {
+        return !valid ? "NaN" : value ? "true" : "false";
+    }
+    std::string encoded() const {
+        return valid ? std::string(1, static_cast<char>(value)) : std::string();
+    }
+    static _pf_bool decode(const std::string& slot) {
+        return slot.empty() ? _pf_bool{} : _pf_bool(slot.front() != '\0');
+    }
+};
+"""
 
 
 class TypeInferer:
@@ -188,6 +221,8 @@ class TypeInferer:
             return "double"
         if is_builtin_enum(spec):
             return PINE_TYPE_TO_CPP[BUILTIN_ENUM_STORAGE[spec.name]]
+        if spec.kind == "nullable" and spec.element == TypeSpec.primitive("bool"):
+            return "_pf_bool"
         if spec.kind == "primitive":
             return {"float": "double", "int": "int", "int64": "int64_t",
                     "bool": "bool", "string": "std::string",
@@ -553,6 +588,8 @@ class TypeInferer:
             return 'std::string("")'
         if cpp_type == "bool":
             return "false"
+        if cpp_type == "_pf_bool":
+            return "_pf_bool{}"
         if cpp_type in ("int", "int64_t"):
             return "0"
         if cpp_type in DRAWING_TYPE_TO_CPP.values():
@@ -2745,6 +2782,8 @@ class TypeInferer:
 
     def _selection_result_cpp_type(self, node: ASTNode, spec: TypeSpec) -> str:
         """Use the ternary's NaN-capable storage for every int-or-na selection."""
+        if spec.kind == "primitive" and spec.name == "bool":
+            return self._bool_storage()
         if (spec.kind == "primitive" and spec.name in {"int", "int64"}
                 and self._selection_contains_bare_na(node)):
             return "double"
@@ -2967,6 +3006,7 @@ class TypeInferer:
                     "int64_t": "int64",
                     "double": "float",
                     "bool": "bool",
+                    "_pf_bool": "bool",
                     "std::string": "string",
                 }.get(local_cpp)
                 if local_prim is not None:
@@ -2979,6 +3019,7 @@ class TypeInferer:
                     "int64_t": "int64",
                     "double": "float",
                     "bool": "bool",
+                    "_pf_bool": "bool",
                     "std::string": "string",
                 }.get(local_cpp)
                 if local_prim is not None:
@@ -3942,7 +3983,40 @@ class TypeInferer:
             return "int64_t"
         return cpp_type
 
+    def _bool_storage(self, definition=None) -> str:
+        """A bool with constant validity needs only the native value bit."""
+        if definition is None:
+            owner = getattr(self, "_active_func_name", None)
+            info = getattr(self, "_func_info_map", {}).get(owner)
+            definition = getattr(info, "node", None)
+        spec = (getattr(definition, "annotations", None) or {}).get("bool_storage")
+        return self._type_spec_to_cpp(spec) if spec is not None else "bool"
+
+    def _bool_member_storage(self, name: str) -> str:
+        """Use the declaration, not the current emitter scope, for class slots."""
+        slots = getattr(self, "_bool_slots", None)
+        if slots is None:
+            slots = self._bool_slots = {}
+            members = getattr(self.ctx, "var_member_metadata_by_node", {})
+            for scope in self.ctx.symbols.all_scopes:
+                for symbol in scope.symbols.values():
+                    decl = getattr(symbol, "_pf_decl_node", None)
+                    if (not isinstance(decl, VarDecl)
+                            or symbol.pine_type != PineType.BOOL
+                            or self._bool_storage(decl) == "bool"):
+                        continue
+                    metadata = members.get(id(decl))
+                    if metadata is not None:
+                        slots[metadata[1]] = "_pf_bool"
+                    elif symbol.is_series or id(decl) in self._ordinary_global_var_decl_nodes:
+                        slots[decl.name] = "_pf_bool"
+        return slots.get(name, "bool")
+
     def _type_for_decl(self, node: VarDecl) -> str:
+        cpp_type = self._decl_value_type(node)
+        return self._bool_storage(node) if cpp_type == "bool" else cpp_type
+
+    def _decl_value_type(self, node: VarDecl) -> str:
         """Determine the C++ type for a ``VarDecl``: explicit hint, then symbol, then RHS inference."""
         local_type = self._nullable_local_array_type(node)
         if local_type:
@@ -4051,6 +4125,8 @@ class TypeInferer:
         from .tables import INT64_BUILTINS
         if name in getattr(self.ctx, "requested_string_history_globals", {}):
             return "std::string"
+        if self._bool_member_storage(name) == "_pf_bool":
+            return "_pf_bool"
         # A bare int64 bar builtin used as a history series (``time[1]``) needs an
         # int64_t buffer: epoch-ms overflow int32 and the na sentinel would be
         # misdetected. ``_is_int64_builtin_init`` only matches user vars whose
@@ -4224,6 +4300,10 @@ class TypeInferer:
         index: int,
         call_site_idx: int | None = None,
     ) -> str:
+        element = self._series_param_value_type(func_info, index, call_site_idx)
+        return self._bool_storage(func_info.node) if element == "bool" else element
+
+    def _series_param_value_type(self, func_info, index, call_site_idx) -> str:
         """Canonical element type for one history-referenced UDF parameter.
 
         A Pine parameter used as ``src[n]`` is a typed time series, not an
@@ -4724,6 +4804,9 @@ class TypeInferer:
         ``time[1]`` before an otherwise-int64 local receives it.
         """
         cpp_type = PINE_TYPE_TO_CPP.get(site.pine_type, "double")
+        if site.pine_type == PineType.BOOL:
+            owner = self._func_info_map.get(site.owner_func)
+            return self._bool_storage(getattr(owner, "node", None))
         if site.pine_type != PineType.INT:
             return cpp_type
         node = getattr(site, "node", None)
@@ -5421,6 +5504,8 @@ class TypeInferer:
             if vname == name:
                 if self._numeric_na_member(name):
                     return "int64_t"
+                if ptype == PineType.BOOL:
+                    return self._bool_member_storage(name)
                 return PINE_TYPE_TO_CPP.get(ptype, "double")
         for gname, gptype in self.ctx.global_var_decls:
             if gname != name:
@@ -5431,7 +5516,7 @@ class TypeInferer:
             if self._global_color_hint(name):
                 return "int64_t"
             if self._global_bool_hint(name):
-                return "bool"
+                return self._bool_member_storage(name)
             if self._global_string_hint(name):
                 return "std::string"
             if self._global_float_na_selection(name, gptype):
@@ -6126,7 +6211,9 @@ class TypeInferer:
             cpp_type = "int64_t"
         # Only the retypeable scalar types are meaningful; ``double`` already
         # lowers to ``na<double>()`` and everything else is left untouched.
-        if cpp_type in ("int", "int64_t", "bool", "std::string"):
+        if cpp_type == "bool":
+            return self._bool_storage()
+        if cpp_type in ("int", "int64_t", "_pf_bool", "std::string"):
             return cpp_type
         return None
 
@@ -6301,23 +6388,23 @@ class TypeInferer:
 
     def _text_type(self, node) -> str:
         """Pine bool provenance is consumed only by explicit text conversion."""
-        if not self._pine_v5_body:
-            from .bool_text import BoolTextTypes
-            query = getattr(self, "_bool_text_types", None)
-            if query is None:
-                query = self._bool_text_types = BoolTextTypes(
-                    self.ctx, self._type_spec_from_hint_name,
-                    getattr(self, "_budget", None),
-                )
-            if query.is_bool(
-                node, getattr(self, "_active_func_name", None),
-                getattr(self, "_active_call_site_idx", None),
-            ):
-                return "bool"
-        return self._infer_type(node)
+        from .bool_text import BoolTextTypes
+        query = getattr(self, "_bool_text_types", None)
+        if query is None:
+            query = self._bool_text_types = BoolTextTypes(
+                self.ctx, self._type_spec_from_hint_name,
+                getattr(self, "_budget", None),
+            )
+        if query.is_bool(
+            node, getattr(self, "_active_func_name", None),
+            getattr(self, "_active_call_site_idx", None),
+        ):
+            return "bool"
+        cpp_type = self._infer_type(node)
+        return "bool" if cpp_type == "_pf_bool" else cpp_type
 
     def _contains_bool_text(self, node) -> bool:
-        if node is None or self._pine_v5_body:
+        if node is None:
             return False
         self._text_type(node)
         return self._bool_text_types.contains_conversion(
@@ -6326,8 +6413,6 @@ class TypeInferer:
         )
 
     def _has_bool_text(self) -> bool:
-        if self._pine_v5_body:
-            return False
         cached = getattr(self, "_program_has_bool_text", None)
         if cached is None:
             cached = self._program_has_bool_text = self._contains_bool_text(self.ctx.ast)
@@ -6359,7 +6444,7 @@ class TypeInferer:
     def _bool_text_condition(self, node, value: str) -> str:
         """Read a legacy bool slot as a value, without changing that slot."""
         storage = self._bool_text_storage_type(node)
-        if storage == "bool":
+        if storage in ("bool", "_pf_bool"):
             return value
         if storage != "std::string":
             return self._coerce_bool_expr(value, node)
@@ -6369,10 +6454,23 @@ class TypeInferer:
             "_pf_text_bool_",
         )
 
+    def _bool_text(self, node, value: str) -> str:
+        """Render the boolean once, before any implicit conversion to bool."""
+        storage = self._bool_text_storage_type(node)
+        if storage == "_pf_bool":
+            return f"_pf_bool({value}).text()"
+        if storage == "std::string" and self._bool_storage() == "_pf_bool":
+            return f"_pf_bool::decode({value}).text()"
+        condition = self._bool_text_condition(node, value)
+        return f'({condition} ? std::string("true") : std::string("false"))'
+
     def _legacy_bool_string_value(self, node, value: str) -> str:
         """Carry a bool across a legacy string parameter or return boundary."""
-        if (self._bool_text_storage_type(node) != "std::string"
-                and self._has_bool_text() and self._text_type(node) == "bool"):
+        storage = self._bool_text_storage_type(node)
+        if (storage != "std::string" and self._has_bool_text()
+                and self._text_type(node) == "bool"):
+            if storage == "_pf_bool":
+                return f"_pf_bool({value}).encoded()"
             return f"std::string(1, static_cast<char>({self._coerce_bool_expr(value, node)}))"
         return value
 
@@ -6405,6 +6503,8 @@ class TypeInferer:
                 return self._type_spec_to_cpp(spec)
         if isinstance(node, Subscript) and isinstance(node.object, Identifier):
             name = node.object.name
+            if getattr(self, "_current_func_series_param_types", {}).get(name) == "_pf_bool":
+                return "_pf_bool"
             if name in getattr(self.ctx, "requested_string_history_globals", {}):
                 if requested_string_global(self.ctx, node.object):
                     return "std::string"
@@ -6419,6 +6519,9 @@ class TypeInferer:
                 return self._series_type_for(name)
             if name in self.ctx.series_bar_fields:
                 return "double"
+        if (isinstance(node, Subscript) and self._bool_storage() == "_pf_bool"
+                and self._infer_type(node.object) in ("bool", "_pf_bool")):
+            return "_pf_bool"
         if (isinstance(node, Subscript)
                 and isinstance(node.object, (FuncCall, Ternary, MemberAccess))):
             # The history of an expression whose value is an object or a
@@ -6450,6 +6553,13 @@ class TypeInferer:
             if local is not None:
                 return self._type_for_decl(local._pf_decl_node)
             binding = self.ctx.identifier_decl_bindings.get(id(node))
+            if binding is not None:
+                decl = self.ctx.identifier_binding_nodes.get(id(node))
+                if isinstance(decl, VarDecl) and self._bool_storage(decl) == "_pf_bool":
+                    metadata = self.ctx.var_member_metadata_by_node.get(binding[0])
+                    member = metadata[1] if metadata else decl.name
+                    if decl.type_hint == "bool" or self._bool_member_storage(member) == "_pf_bool":
+                        return "_pf_bool"
             if self._is_callable_var_string(node, binding):
                 return "std::string"
             if (binding is not None
@@ -6520,6 +6630,11 @@ class TypeInferer:
             return "double"
         if isinstance(node, FuncCall):
             func_name, namespace = self._resolve_callee(node.callee)
+            if namespace is None and func_name == "bool":
+                return self._bool_storage()
+            if (namespace is None and func_name in ("nz", "fixnan") and node.args
+                    and self._infer_type(node.args[0]) in ("bool", "_pf_bool")):
+                return self._bool_storage()
             if (func_name not in getattr(self, "_func_info_map", {})
                     and (cast_kind := na_reference_cast_kind(node))):
                 return DRAWING_TYPE_TO_CPP[cast_kind]
@@ -6658,7 +6773,9 @@ class TypeInferer:
                 ret = sigs.get_return_type(namespace, func_name, len(node.args))
                 return PINE_TYPE_TO_CPP.get(ret, "double")
         if isinstance(node, BinOp):
-            if node.op in ("==", "!=", ">", "<", ">=", "<=", "and", "or"):
+            if node.op in ("==", "!=", ">", "<", ">=", "<="):
+                return self._bool_storage()
+            if node.op in ("and", "or"):
                 return "bool"
             lt = self._infer_type(node.left)
             rt = self._infer_type(node.right)
@@ -6757,8 +6874,8 @@ class TypeInferer:
                 return "double"
             if tt == "int64_t" or ft == "int64_t":
                 return "int64_t"
-            if tt == "bool" and ft == "bool":
-                return "bool"
+            if {tt, ft} <= {"bool", "_pf_bool"}:
+                return self._bool_storage()
             return tt
         # Block-as-expression cases: read the type of the last statement of
         # the first branch / case; matches Pine semantics for ``x = if...``.
