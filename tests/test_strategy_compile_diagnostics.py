@@ -1,4 +1,4 @@
-"""TradingView CE10041 (slippage bounds) and CE10042 (exit levels)."""
+"""TradingView CE10039 (margins), CE10041 (slippage bounds) and CE10042 (exit levels)."""
 
 import pytest
 
@@ -49,6 +49,29 @@ def test_slippage_accepts_both_endpoints(slippage):
     source = f'//@version=6\nstrategy("Slippage", slippage = {slippage})\n'
     # The declared value survives in metadata: test_strategy_declaration_arguments.py:306.
     assert transpile_full(source)["strategyParams"]["slippage"] == slippage
+
+
+# Recorded on TradingView (captures mzln50 / mzsn50): CE10039 at compile
+@pytest.mark.parametrize("name", ["margin_long", "margin_short"])
+def test_negative_strategy_margin_is_refused(name):
+    source = f'//@version=6\nstrategy("m", {name} = -50)\n'
+    _assert_refusal(source, "-50", "PF-E5104", "CE10039", {"name": name})
+
+
+def test_positional_margin_checks_the_folded_constant_at_its_use():
+    source = (
+        '//@version=6\nconst float MARGIN = 1.0 - 1.5\n'
+        'strategy("m", "S", true, format.inherit, 2, scale.right, 0, false, '
+        'false, 500, 0, strategy.fixed, 1, 1000000, currency.NONE, 0, '
+        'strategy.commission.percent, 0, false, "FIFO", 100, MARGIN)\n'
+    )
+    _assert_refusal(source, "MARGIN", "PF-E5104", "CE10039", {"name": "margin_short"})
+
+
+@pytest.mark.parametrize("margin", [0, 100])
+def test_nonnegative_strategy_margin_is_accepted(margin):
+    source = f'//@version=6\nstrategy("m", margin_long = {margin})\n'
+    assert transpile_full(source)["strategyParams"]["margin_long"] == margin
 
 
 def _exit_source(arguments):
