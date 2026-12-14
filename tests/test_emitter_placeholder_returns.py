@@ -53,9 +53,6 @@ KNOWN_CONSTANTS = {
         "visit_expr.py", "_visit_member_access", "node.member == 'none'"),
     "strategy.commission.percent": (
         "visit_expr.py", "_visit_member_access", "node.member == 'percent'"),
-    "strategy.closedtrades.first_index": (
-        "visit_expr.py", "_visit_member_access",
-        "sub == 'closedtrades' and node.member == 'first_index'"),
     "time() and time_close() without bars_back": (
         "visit_call.py", "offset", "arg is None"),
     "max_bars_back()": (
@@ -74,8 +71,6 @@ OPEN_GAPS = {
     "unlisted barmerge member shares the off value": (
         "visit_expr.py", "_visit_member_access",
         "not (node.member in ('gaps_on', 'lookahead_on'))"),
-    "trade accessor with no trade number": (
-        "visit_call.py", "_trade_index_cpp", "not (node.args)"),
     "ta call with no lowering": (
         "visit_call.py", "_visit_func_call", "namespace == 'ta'"),
     "syminfo call with no lowering": (
