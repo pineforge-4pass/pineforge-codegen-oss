@@ -545,8 +545,10 @@ class _Linker:
 
     def _process(self, mod: _Module, node) -> None:
         if not isinstance(node, (FuncDef, MethodDef)):
-            # Definitions keep their module's version for later semantic checks.
-            node.annotations = dict(node.annotations or {}, pine_version=mod.lib.pine_version)
+            # Globals and field defaults share their callables' lexical
+            # environment, even when the script declares names before import.
+            node.annotations = dict(node.annotations or {}, library=mod.path,
+                                    pine_version=mod.lib.pine_version)
         if isinstance(node, FuncDef):
             callable_name, new_name = mod.overloads.get(
                 id(node), (node.name, mod.names[node.name]))
