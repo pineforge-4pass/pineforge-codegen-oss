@@ -1,0 +1,131 @@
+"""Requested-context relations from TA2 round 17, checked in the emitted evaluator."""
+
+import re
+
+from pineforge_codegen import transpile
+from tests.test_security_helper_local_var import _eval_body
+
+
+def _requested(source: str) -> str:
+    cpp = transpile('//@version=6\nstrategy("Requested relations")\n' + source)
+    return _eval_body(cpp, 0, None)
+
+
+def test_p2_2_copy_keeps_requested_close_history_and_only_earlier_writes():
+    """Relation recorded on TradingView (TA2 round 17, ta2-s19c-cx-b report.md :131-134)"""
+    body = _requested("""\
+float lateValue = close
+snapshot = lateValue
+float earlyValue = close
+earlyValue += 2.0
+[nowV, priorV, raisedV] = request.security(syminfo.tickerid, "60", [snapshot, snapshot[1], earlyValue], lookahead=barmerge.lookahead_on)
+lateValue := open
+plot(nowV + priorV + raisedV)
+""")
+    assert "_sec0_lateValue = bar.close;" in body
+    assert "bar.open" not in body
+    assert re.search(
+        r"if \(security_series_slot_is_new\(0\)\) \{\s*"
+        r"_sec0_snapshot\.push\(_sec0_lateValue\);\s*} else \{\s*"
+        r"_sec0_snapshot\.update\(_sec0_lateValue\);", body
+    )
+    assert "_req_sec_0_0 = _sec0_snapshot[0];" in body
+    assert "_req_sec_0_1 = _sec0_snapshot[1];" in body
+    assert (body.index("_sec0_earlyValue = bar.close;")
+            < body.index("_sec0_earlyValue += 2.0;")
+            < body.index("_req_sec_0_2 = _sec0_earlyValue;"))
+
+
+def test_p3_2a_skipped_update_holds_the_last_requested_index():
+    """Relation recorded on TradingView (TA2 round 17, ta2-s19c-cx-b report.md :131-134)"""
+    body = _requested("""\
+var int heldIndex = na
+if close > open
+    heldIndex := bar_index
+[currentV, heldV] = request.security(syminfo.tickerid, "60", [bar_index, heldIndex], lookahead=barmerge.lookahead_on)
+plot(currentV + heldV)
+""")
+    assert "if (security_series_slot_is_new(0)) ++_sec0_bar_index_;" in body
+    assert "pine_bar_index()" not in body
+    # Only the first evaluation can initialize the cell. A skipped update
+    # leaves the previous requested index there for the second tuple slot.
+    assert re.search(r"if \(!_sec0_heldIndex_initialized\) \{\s*_sec0_heldIndex = na<", body)
+    assert re.search(
+        r"if \([^\n]*bar\.close[^\n]*bar\.open[^\n]*\) \{\s*"
+        r"_sec0_heldIndex = _sec0_bar_index_;\s*}", body
+    )
+    assert body.count("_sec0_heldIndex = ") == 2
+    assert "_req_sec_0_0 = _sec0_bar_index_;" in body
+    assert "_req_sec_0_1 = _sec0_heldIndex;" in body
+
+
+def test_p3_2b_selected_and_later_reads_share_each_compound_write():
+    """Relation recorded on TradingView (TA2 round 17, ta2-s19c-cx-b report.md :131-134)"""
+    body = _requested("""\
+float balanceV = 100.0
+chosenV = switch bar_index % 4
+    0 =>
+        balanceV += 7.0
+        balanceV
+    1 =>
+        balanceV -= 7.0
+        balanceV
+    2 =>
+        balanceV *= 3.0
+        balanceV
+    =>
+        balanceV /= 4.0
+        balanceV
+[selectedV, laterV] = request.security(syminfo.tickerid, "60", [chosenV, balanceV], lookahead=barmerge.lookahead_on)
+plot(selectedV + laterV)
+""")
+    assert "_sec0_balanceV = 100.0;" in body
+    assert "_sec0_bar_index_" in body
+    # Each arm reads back the enclosing cell immediately after changing it.
+    # The second tuple element then reads that same cell outside the switch.
+    writes = re.findall(
+        r"(_sec0_balanceV [^;\n]+;)\s*__selection_value_\d+ = _sec0_balanceV;", body
+    )
+    assert writes == [
+        "_sec0_balanceV += 7.0;",
+        "_sec0_balanceV -= 7.0;",
+        "_sec0_balanceV *= 3.0;",
+        "_sec0_balanceV = ((double)(_sec0_balanceV) / (double)(4.0));",
+    ]
+    assert (body.index("_sec0_chosenV = ")
+            < body.index(writes[0])
+            < body.index("_req_sec_0_0 = _sec0_chosenV;")
+            < body.index("_req_sec_0_1 = _sec0_balanceV;"))
+
+
+def test_p3_2c_only_reached_branches_advance_their_requested_emas():
+    """Relation recorded on TradingView (TA2 round 17, ta2-s19c-cx-b report.md :131-134)"""
+    body = _requested("""\
+float guardedV = -1.0
+if close > open
+    guardedV := ta.ema(close, 3)
+float biasV = 0.0
+biasV := 100.0
+[plainV, updatedV, biasedV, controlV] = request.security(syminfo.tickerid, "60",
+     [close > open ? ta.ema(close, 3) : -1.0, guardedV,
+      close > open ? ta.ema(close, 3) + biasV : -1.0, ta.ema(close, 3)],
+     lookahead=barmerge.lookahead_on)
+plot(plainV + updatedV + biasedV + controlV)
+""")
+    # The unconditional control is the only site allowed to advance before
+    # the guard. Both the new-slot and recompute paths stay inside each arm.
+    assert re.search(
+        r"if \([^\n]*bar\.close[^\n]*bar\.open[^\n]*\) \{\s*"
+        r"_sec0_guardedV = [^;]*\.compute\(bar\.close\)[^;]*\.recompute\(bar\.close\)[^;]*;\s*}",
+        body,
+    )
+    assert "_req_sec_0_1 = _sec0_guardedV;" in body
+    assert "_sec0_biasV = 100.0;" in body
+    for slot in (0, 2):
+        result = body.split(f"_req_sec_0_{slot} = ", 1)[1].split("\n", 1)[0]
+        arm = result.split(" ? ", 1)[1].rsplit(" : ", 1)[0]
+        assert ".compute(bar.close)" in arm and ".recompute(bar.close)" in arm
+        assert ("_sec0_biasV" in arm) == (slot == 2)
+    eager = re.findall(r"auto (_secval_\w+) = [^;]*\.compute\(bar\.close\)", body)
+    assert len(eager) == 1, body
+    assert f"_req_sec_0_3 = {eager[0]};" in body
