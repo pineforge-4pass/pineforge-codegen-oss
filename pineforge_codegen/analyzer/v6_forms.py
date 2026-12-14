@@ -41,13 +41,13 @@ def _declared_callable_names(program: Program, budget: TimeBudget | None) -> set
         node = stack.pop()
         if budget is not None:
             budget.check(node.loc, Phase.ANALYZER)
-        notes = node.annotations or {}
-        if notes.get("pine_version") == 5:
-            continue
-        if isinstance(node, (FuncDef, MethodDef)):
+        # Only a function can shadow a bare call. The linker rewrites
+        # imported method calls to receiver calls, even for alias.m(x).
+        if isinstance(node, FuncDef):
             names.add(node.name)
+        if isinstance(node, (FuncDef, MethodDef)):
             stack.extend(
-                value for value in notes.get("param_defaults", ())
+                value for value in (node.annotations or {}).get("param_defaults", ())
                 if isinstance(value, ASTNode)
             )
         stack.extend(syntax_children(node))
