@@ -32,12 +32,26 @@ def test_constructor_remainder_uses_the_emitted_double_operands():
     assert _fold(integer) == _fold(floating) == (0.0, True)
 
 
-def test_constructor_round_uses_decimal_precision():
-    assert _generator()._resolve_known("math.round(1.25, 1025)") == "1.25"
+def test_constructor_leaves_a_nonfinite_round_unfolded():
+    expression = "math.round(1.25, 1025)"
+    # Derived from the rule; the old value had no TradingView reading.
+    assert _generator()._resolve_known(expression) == expression
 
 
 def test_declaration_round_uses_the_same_precision_as_the_constructor():
-    assert _fold("math.round(number=1.25, precision=1025)") == (1.25, True)
+    # Derived from the rule; the old value had no TradingView reading.
+    assert _fold("math.round(number=1.25, precision=1025)") == (None, False)
+
+
+def test_round_comparison_uses_the_generated_scale():
+    # The fold proves only what the generated code computes.
+    assert _fold("math.round(1.25, 1025) == 1.25") == (False, True)
+    assert _fold("math.round(1.25, 1)") == (1.3, True)
+
+
+def test_round_without_precision_converts_the_number_to_double():
+    assert _fold("math.round(9007199254740993)") == (9007199254740992, True)
+    assert _fold("math.round(0.49999999999999994)") == (0, True)
 
 
 _COMPARISONS = (
@@ -49,6 +63,10 @@ _COMPARISONS = (
     ("math.max(1, 0.0 / 0.0) > 0", "math.max(1, zeroValue / zeroValue) > 0", False),
     ("math.min(1, 0.0 / 0.0) > 0", "math.min(1, zeroValue / zeroValue) > 0", False),
     ("math.sign(0.0 / 0.0) == 0", "math.sign(zeroValue / zeroValue) == 0", False),
+    ("math.round(1.25, 1025) == 1.25", "math.round(close + 0.25, 1025) == 1.25", False),
+    ("math.round(1.25, 1) == 1.3", "math.round(close + 0.25, 1) == 1.3", True),
+    ("math.round(1.0 / 0.0, 2) > 0", "math.round(close / zeroValue, 2) > 0", True),
+    ("1.0 / math.round(-0.25) < 0", "close / math.round(-close / 4) < 0", True),
 )
 
 
@@ -342,32 +360,22 @@ value = ta.sma(close, math.round(math.sqrt(6.25)))
 
 
 @pytest.mark.parametrize("name", ["round", "math.round"])
-@pytest.mark.parametrize("precision", [-1000000000, 1000000000])
-def test_round_precision_is_bounded_before_callable_dispatch(monkeypatch, name, precision) -> None:
-    calls = []
-
-    def sentinel(*args):
-        calls.append(args)
-        return 0
-
-    # A harmless sentinel proves that rejection happens before the integer
-    # round implementation could allocate a power of ten for huge ndigits.
-    monkeypatch.setitem(constant_fold._FUNCTIONS, name, sentinel)
+@pytest.mark.parametrize("precision", [-1000000000, -1024, 1024, 1000000000])
+def test_round_with_a_zero_or_infinite_scale_keeps_the_expression(name, precision) -> None:
     expression = f"{name}(1, {precision})"
+    # Derived from the rule; the old value had no TradingView reading.
     assert _generator()._resolve_known(expression) == expression
-    assert calls == []
+    assert _fold(f"{expression} == 1") == (False, True)
 
 
 @pytest.mark.parametrize(("expression", "expected"), [
-    # Uniform Decimal ROUND_HALF_UP rule: round(125, -1) is 130.
     ("round(125, -1)", "130"),
     ("round(135, -1)", "140"),
     # TradingView capture: math.round(1.25, 1) is 1.3.
     ("math.round(1.25, 1)", "1.3"),
-    ("round(1, -1024)", "0"),
-    ("round(1, 1024)", "1"),
+    ("math.round(1.2499999999995, 1)", "1.3"),
 ])
-def test_bounded_round_precision_preserves_existing_values(expression: str, expected: str) -> None:
+def test_round_uses_whole_and_fractional_steps(expression: str, expected: str) -> None:
     assert _generator()._resolve_known(expression) == expected
 
 

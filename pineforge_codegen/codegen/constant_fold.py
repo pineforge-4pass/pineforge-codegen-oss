@@ -12,7 +12,6 @@ import math
 import operator
 from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP, getcontext, localcontext
 
 from ..ast_nodes import (
     BinOp, BoolLiteral, FuncCall, Identifier, MemberAccess, NaLiteral,
@@ -33,27 +32,51 @@ _BINARY = {
 _UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 
 
-def _pine_round(value: int | float | bool, precision: int | bool | None = None):
-    """Round like Pine, using decimal half-away-from-zero ties."""
-    # An integral float's shortest repr can omit significant integer digits.
-    if type(value) is float and value.is_integer():
-        decimal_value = Decimal(value)
-    else:
-        decimal_value = Decimal(repr(int(value) if type(value) is bool else value))
-    exponent = 0 if precision is None else -int(precision)
-    # More fractional places than the value has cannot change it.
-    quantum = Decimal(1).scaleb(max(exponent, decimal_value.as_tuple().exponent))
-    # quantize needs enough precision for the complete result, including
-    # trailing decimal places and large integral values.
-    result_digits = max(
-        len(decimal_value.as_tuple().digits),
-        decimal_value.adjusted() - quantum.as_tuple().exponent + 1,
-        1,
+def _round_whole(value: float) -> float:
+    """Match std::round without adding half to a value just below a tie."""
+    fraction, whole = math.modf(value)
+    if abs(fraction) >= 0.5:
+        return whole + math.copysign(1.0, value)
+    return whole
+
+
+def _integral_double(operation, value: float) -> float:
+    # Native floor and ceil return doubles and pass through infinities and NaN.
+    return float(operation(value)) if math.isfinite(value) else value
+
+
+def _whole_steps(value: float, step: float) -> float:
+    if step == _integral_double(math.floor, step):
+        return _round_whole(_float_arithmetic("/", value, step))
+
+    # Divide only the remainder, in the same order as the generated helper.
+    magnitude = abs(value)
+    steps_per_block = max(1.0, _integral_double(math.floor, 1.0 / step + 0.5))
+    block = steps_per_block * step
+    blocks = _integral_double(math.floor, magnitude / block)
+    remainder = magnitude - blocks * block
+    half_step_margin = 1e-10
+    steps = blocks * steps_per_block + _integral_double(
+        math.ceil, remainder / step - 0.5 + half_step_margin,
     )
-    with localcontext() as context:
-        context.prec = max(28, result_digits)
-        rounded = decimal_value.quantize(quantum, rounding=ROUND_HALF_UP)
-    return int(rounded) if precision is None else float(rounded)
+    return math.copysign(steps, value)
+
+
+def _pine_round(value: int | float, precision: int | float | None = None):
+    number = float(value)
+    if precision is None:
+        return int(_round_whole(number)) if math.isfinite(number) else number
+    digits = float(precision)
+    if math.isnan(digits):
+        return digits
+    if not math.isfinite(number):
+        return number
+    try:
+        scale = math.pow(10.0, digits)
+    except OverflowError:
+        scale = math.inf
+    step = _float_arithmetic("/", 1.0, scale)
+    return _float_arithmetic("/", _whole_steps(number, step), scale)
 
 
 _FUNCTIONS = {
@@ -137,16 +160,6 @@ def fold_numeric_expression(
             spelling = _spelling(node.func)
             function = _FUNCTIONS[spelling]
             args = [visit(arg, depth + 1) for arg in node.args]
-            if spelling in ("round", "math.round"):
-                # The precision names a decimal exponent. Check the decimal
-                # context before dispatch, including for integer operands.
-                if not 1 <= len(args) <= 2:
-                    raise ValueError("unsupported round argument count")
-                if len(args) == 2 and (
-                    type(args[1]) not in (int, bool)
-                    or not getcontext().Emin <= -args[1] <= getcontext().Emax
-                ):
-                    raise ValueError("round precision is not bounded")
             return _numeric(function(*args))
         raise ValueError("not numeric expression syntax")
 
@@ -438,10 +451,14 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
                     # integer across a binding. Other consumers use Pine na.
                     return MISSING_INT64 if for_input_default else None
                 return int(value)
-            if for_input_default and spelling == "math.round" and len(values) == 1:
-                # The native unary overload returns double, including signed zero.
-                rounded = _pine_round(numeric(values[0]))
-                return float(rounded) if rounded else math.copysign(0.0, values[0])
+            if spelling in ("round", "math.round"):
+                args = [math.nan if value is None or value is MISSING_INT64 else numeric(value)
+                        for value in values]
+                if (for_input_default or comparison_operand) and len(args) == 1:
+                    # The native unary overload returns double, including signed zero.
+                    return _round_whole(float(args[0]))
+                # A comparison can observe a nonfinite result before the final check.
+                return _pine_round(*args)
             if spelling == "bool" and len(values) == 1:
                 value, = values
                 if value is None or value is MISSING_INT64:
