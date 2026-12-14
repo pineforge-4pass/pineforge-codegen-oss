@@ -23,10 +23,6 @@ from .limits import TimeBudget, check_ast_depth, check_source_size
 from .method_binding import validate_call_argument_order
 from .parser import Parser
 
-# The Pine versions whose rules the inliner implements (v5 through
-# ``library_v5``; v6 lowers as the script does).
-SUPPORTED_LIBRARY_VERSIONS = (5, 6)
-
 
 @dataclass
 class LibraryModule:
@@ -73,17 +69,15 @@ def parse_library_module(path: str, text: str, *,
     """Parse ``text``, the source of library ``path`` (``user/name/version``)."""
     text = normalize_library_text(text)
     check_source_size(text, path)
-    tokens = Lexer(text, filename=path, budget=budget).tokenize()
-    program = Parser(tokens, source=text, filename=path, budget=budget,
-                     library=True).parse()
-    check_ast_depth(program, path)
-    validate_call_argument_order(program, filename=path)
-    if program.version not in SUPPORTED_LIBRARY_VERSIONS:
-        found = ("no //@version directive" if program.version is None
-                 else f"//@version={program.version}")
+    lexer = Lexer(text, filename=path, budget=budget)
+    found = lexer.tokens.dialect.library_error
+    if found is not None:
         raise _module_error(
             path, f"library '{path}' has {found}; PineForge inlines v5 and v6 "
                   "libraries only")
+    program = Parser(lexer.tokenize(), filename=path, budget=budget, library=True).parse()
+    check_ast_depth(program, path)
+    validate_call_argument_order(program, filename=path)
     decls = [stmt for stmt in program.body if isinstance(stmt, StrategyDecl)]
     kinds = [(d.annotations or {}).get("decl_kind") for d in decls]
     if kinds != ["library"]:

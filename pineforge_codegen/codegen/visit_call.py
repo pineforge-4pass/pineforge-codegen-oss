@@ -2265,9 +2265,8 @@ class CallVisitor:
 
         func_name, namespace = self._resolve_callee(callee)
 
-        if (func_name in ("na", "nz", "fixnan") and namespace is None
-                and self._pine_v5_body and node.args):
-            self._refuse_v5_bool_na_observer(node, f"{func_name}()", node.args[:1])
+        if func_name in ("na", "nz", "fixnan") and namespace is None and node.args:
+            self._check_bool_observer(node, f"{func_name}()", node.args[:1])
 
         # A float is missing when it is not finite; a drawing asks its arena.
         if func_name == "na" and namespace is None:
@@ -3159,8 +3158,7 @@ class CallVisitor:
             if inferred == "std::string":
                 return self._visit_expr(arg)
             if inferred == "bool":
-                if self._pine_v5_body:
-                    self._refuse_v5_bool_na_observer(node, "string()", [arg])
+                self._check_bool_observer(node, "string()", [arg])
                 visited = self._bool_text_condition(arg, self._visit_expr(arg))
                 return f'(({visited}) ? std::string("true") : std::string("false"))'
             return self._visit_str_call("tostring", node)
@@ -4141,62 +4139,52 @@ class CallVisitor:
             comment_n = p.get("comment")
             oca_name_n = p.get("oca_name")
 
-            has_price_exit = any(x is not None for x in
-                                [limit_n, stop_n, profit_n, loss_n,
-                                 trail_pts_n, trail_off_n, trail_pr_n])
-            if has_price_exit:
-                limit_val = self._visit_float_arg(limit_n)
-                stop_val = self._visit_float_arg(stop_n)
-                trail_pts = self._visit_float_arg(trail_pts_n)
-                trail_off = self._visit_float_arg(trail_off_n)
-                trail_pr = self._visit_float_arg(trail_pr_n)
-                qty_pct = self._visit_float_arg(qty_pct_n, "100.0")
-                qty_val = self._visit_float_arg(qty_n)
-                comment = self._strategy_string_arg(comment_n)
-                oca_val = self._strategy_string_arg(oca_name_n)
-                profit_ticks = self._visit_float_arg(profit_n)
-                loss_ticks = self._visit_float_arg(loss_n)
-
-                record_order_call(self, node, "exit", {
-                    "id": (exit_id, p.get("id")), "from_entry": (from_id, p.get("from_entry")),
-                    "limit": (limit_val, limit_n, "na<double>()"),
-                    "stop": (stop_val, stop_n, "na<double>()"),
-                    "trail_points": (trail_pts, trail_pts_n, "na<double>()"),
-                    "trail_offset": (trail_off, trail_off_n, "na<double>()"),
-                    "trail_price": (trail_pr, trail_pr_n, "na<double>()"),
-                    "qty_percent": (qty_pct, qty_pct_n, "100.0"),
-                    "comment": (comment, comment_n, '""'),
-                    "qty": (qty_val, qty_n, "na<double>()"),
-                    "oca_name": (oca_val, oca_name_n, '""'),
-                    "profit_ticks": (profit_ticks, profit_n, "na<double>()"),
-                    "loss_ticks": (loss_ticks, loss_n, "na<double>()"),
-                }, form="levels")
-                exit_args = (
-                    f"{exit_id}, {from_id}, {limit_val}, {stop_val}, "
-                    f"{trail_pts}, {trail_off}, {trail_pr}, {qty_pct}, {comment}, "
-                    f"{qty_val}, {oca_val}, {profit_ticks}, {loss_ticks}"
-                )
-                leg_comments = tuple(
-                    None if isinstance(arg, NaLiteral) else arg
-                    for arg in (
-                        p.get("comment_profit"),
-                        p.get("comment_loss"),
-                        p.get("comment_trailing"),
-                    )
-                )
-                if any(arg is not None for arg in leg_comments):
-                    leg_args = ", ".join(
-                        "std::nullopt" if arg is None else self._strategy_string_arg(arg)
-                        for arg in leg_comments
-                    )
-                    return f"strategy_exit_with_leg_comments({exit_args}, {leg_args})"
-                return f"strategy_exit({exit_args})"
+            limit_val = self._visit_float_arg(limit_n)
+            stop_val = self._visit_float_arg(stop_n)
+            trail_pts = self._visit_float_arg(trail_pts_n)
+            trail_off = self._visit_float_arg(trail_off_n)
+            trail_pr = self._visit_float_arg(trail_pr_n)
+            qty_pct = self._visit_float_arg(qty_pct_n, "100.0")
+            qty_val = self._visit_float_arg(qty_n)
             comment = self._strategy_string_arg(comment_n)
+            oca_val = self._strategy_string_arg(oca_name_n)
+            profit_ticks = self._visit_float_arg(profit_n)
+            loss_ticks = self._visit_float_arg(loss_n)
+
             record_order_call(self, node, "exit", {
                 "id": (exit_id, p.get("id")), "from_entry": (from_id, p.get("from_entry")),
+                "limit": (limit_val, limit_n, "na<double>()"),
+                "stop": (stop_val, stop_n, "na<double>()"),
+                "trail_points": (trail_pts, trail_pts_n, "na<double>()"),
+                "trail_offset": (trail_off, trail_off_n, "na<double>()"),
+                "trail_price": (trail_pr, trail_pr_n, "na<double>()"),
+                "qty_percent": (qty_pct, qty_pct_n, "100.0"),
                 "comment": (comment, comment_n, '""'),
-            }, form="cancel_bracket")
-            return f"strategy_exit_cancel_bracket({exit_id}, {from_id}, {comment})"
+                "qty": (qty_val, qty_n, "na<double>()"),
+                "oca_name": (oca_val, oca_name_n, '""'),
+                "profit_ticks": (profit_ticks, profit_n, "na<double>()"),
+                "loss_ticks": (loss_ticks, loss_n, "na<double>()"),
+            }, form="levels")
+            exit_args = (
+                f"{exit_id}, {from_id}, {limit_val}, {stop_val}, "
+                f"{trail_pts}, {trail_off}, {trail_pr}, {qty_pct}, {comment}, "
+                f"{qty_val}, {oca_val}, {profit_ticks}, {loss_ticks}"
+            )
+            leg_comments = tuple(
+                None if isinstance(arg, NaLiteral) else arg
+                for arg in (
+                    p.get("comment_profit"),
+                    p.get("comment_loss"),
+                    p.get("comment_trailing"),
+                )
+            )
+            if any(arg is not None for arg in leg_comments):
+                leg_args = ", ".join(
+                    "std::nullopt" if arg is None else self._strategy_string_arg(arg)
+                    for arg in leg_comments
+                )
+                return f"strategy_exit_with_leg_comments({exit_args}, {leg_args})"
+            return f"strategy_exit({exit_args})"
 
         if func_name == "cancel":
             p = self._resolve_func_args(node, "strategy.cancel")
@@ -4454,8 +4442,7 @@ class CallVisitor:
 
     def _str_format_expr(self, fmt_node, arg_nodes) -> str:
         """Shared TradingView MessageFormat lowering for str.format and log.*."""
-        if self._pine_v5_body:
-            self._refuse_v5_bool_na_observer(fmt_node, "str.format()", arg_nodes)
+        self._check_bool_observer(fmt_node, "str.format()", arg_nodes)
         fmt_arg = self._visit_expr(fmt_node)
         rest = [f"_PFTvFormatValue({self._visit_expr(orig)})" for orig in arg_nodes]
         vec = "{" + ", ".join(rest) + "}"
@@ -4589,8 +4576,7 @@ class CallVisitor:
             if inferred == "std::string":
                 return args[0] if args else 'std::string("")'
             if inferred == "bool":
-                if self._pine_v5_body:
-                    self._refuse_v5_bool_na_observer(node, "str.tostring()", [val_arg])
+                self._check_bool_observer(node, "str.tostring()", [val_arg])
                 condition = self._bool_text_condition(val_arg, args[0])
                 return (f'({condition} ? std::string("true") : '
                         'std::string("false"))')
@@ -4810,7 +4796,7 @@ class CallVisitor:
         validate_intrinsic_keywords(
             intrinsic,
             node.kwargs,
-            pine_version=self.ctx.ast.version,
+            dialect=self.ctx.ast.dialect,
         )
         param_names = intrinsic.param_names if intrinsic is not None else []
         result: dict = {}

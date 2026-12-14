@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from copy import copy
 
 from .ast_nodes import (
     ASTNode, ArgOrder, Assignment, BinOp, BoolLiteral, BreakStmt, ColorLiteral,
@@ -52,11 +53,8 @@ from .cpp_names import cpp_identifier_fragment
 from .library_modules import LibraryModule, parse_library_module
 from .limits import TimeBudget
 from .pine_libraries import LibraryResolveError, LibraryResolver, library_resolver
-from .support_checker import (
-    BUILTIN_NAMESPACE_IMPORT_MEMBERS,
-    import_is_builtin_namespace_no_op,
-    import_spelling,
-)
+from .signatures import IntrinsicFunc
+from .source_dialect import SourceDialect
 
 # Built-in namespaces. An import alias equal to ``ta``, ``math`` or ``str``
 # reads the namespace's built-in members as built-ins; an alias equal to any
@@ -493,6 +491,7 @@ class _Linker:
         """(kind, module, new name) of ``alias.member`` read from ``owner``,
         or None when it is the built-in namespace's member; ``site`` is a
         call's ``(module, scope)``."""
+        from .support_checker import BUILTIN_NAMESPACE_IMPORT_MEMBERS
         builtin = BUILTIN_NAMESPACE_IMPORT_MEMBERS.get(alias)
         if builtin is not None and member in builtin:
             return None
@@ -548,9 +547,9 @@ class _Linker:
     # ------------------------------------------------------------------
 
     def _process(self, mod: _Module, node) -> None:
-        if not isinstance(node, (FuncDef, MethodDef)):
-            # Definitions keep their module's version for later semantic checks.
-            node.annotations = dict(node.annotations or {}, pine_version=mod.lib.pine_version)
+        node.annotations = dict(node.annotations or {}, library=mod.path,
+                                pine_version=mod.lib.pine_version,
+                                source_dialect=mod.lib.program.dialect)
         if isinstance(node, FuncDef):
             callable_name, new_name = mod.overloads.get(
                 id(node), (node.name, mod.names[node.name]))
@@ -585,8 +584,6 @@ class _Linker:
         defaults = list(notes.get("param_defaults") or ())
         notes["param_defaults"] = [None if d is None else self._expr(mod, d, None)
                                    for d in defaults]
-        notes["library"] = mod.path
-        notes["pine_version"] = mod.lib.pine_version
         node.annotations = notes
         scope = _Scope(self, mod, callable_name)
         node.params = [scope.declare(p, hints[i] if i < len(hints) else None)
@@ -699,7 +696,7 @@ class _Linker:
                     # The built-in namespace's member, even beside a
                     # primitive local of the namespace's name.
                     self._rewrite_template_args(node, mod)
-                    return node
+                    return mod.lib.program.dialect.grammar.bind_member(alias, node)
             node.object = self._expr(mod, node.object, scope)
             self._rewrite_template_args(node, mod)
             return node
@@ -991,6 +988,7 @@ class _Linker:
     # ------------------------------------------------------------------
 
     def link(self, handled: list[ImportStmt]) -> Program:
+        from .support_checker import BUILTIN_NAMESPACE_IMPORT_MEMBERS, import_spelling
         self._collect_names(self._program)
         declared = self._declared_main_names()
         for stmt in handled:
@@ -1025,7 +1023,6 @@ class _Linker:
         self._finish()
         handled_ids = {id(s) for s in handled}
         definitions = self._definitions()
-        self._check_v5_in_requests([*definitions, *body])
         merged: list = []
         inserted = False
         first_use = self._first_library_use(body, handled_ids)
@@ -1038,9 +1035,8 @@ class _Linker:
             merged.append(stmt)
         if not inserted:
             merged.extend(definitions)
-        program = Program(body=merged, version=self._program.version)
-        program.loc = self._program.loc
-        program.annotations = self._program.annotations
+        program = copy(self._program)
+        program.body = merged
         return program
 
     def _finish(self) -> None:
@@ -1063,55 +1059,11 @@ class _Linker:
                         f"receiver type as a method of {other}", stmt.loc,
                         self._filename))
         from .library_v5 import lower_v5_modules
-        lower_v5_modules(
-            [(self._modules[p].lib, self._ordered_included(self._modules[p]),
-              self._modules[p].names)
-             for p in self._load_order if self._modules[p].included],
-            self._filename,
-        )
 
-    def _check_v5_in_requests(self, statements: list) -> None:
-        """A request.*() payload is evaluated by the request's own builder,
-        which inlines the user functions it calls outside the codegen's v5
-        rules: refuse a v5 library function a payload reaches."""
-        v5: dict[str, str] = {}
-        methods: dict[str, str] = {}
-        for path in self._load_order:
-            mod = self._modules[path]
-            if mod.lib.pine_version != 5:
-                continue
-            for stmt in self._ordered_included(mod):
-                if isinstance(stmt, FuncDef):
-                    v5[stmt.name] = path
-                elif isinstance(stmt, MethodDef):
-                    methods[stmt.name] = path
-        if not v5 and not methods:
-            return
-        funcs = {s.name: s for s in statements if isinstance(s, (FuncDef, MethodDef))}
-        for node in self._walk(statements):
-            if not (isinstance(node, FuncCall)
-                    and _callee_alias(node.callee) is not None
-                    and node.callee.object.name == "request"):
-                continue
-            seen: set[str] = set()
-            stack = [*node.args, *node.kwargs.values()]
-            while stack:
-                for sub in self._walk(stack.pop()):
-                    if not isinstance(sub, FuncCall):
-                        continue
-                    callee = sub.callee
-                    name = callee.name if isinstance(callee, Identifier) else (
-                        callee.member if isinstance(callee, MemberAccess) else None)
-                    path = v5.get(name) if isinstance(callee, Identifier) else methods.get(name)
-                    if path is not None:
-                        raise _LinkError(_error(
-                            f"library '{path}' is //@version=5: its function "
-                            f"reached from a request.{node.callee.member}() "
-                            "payload would run outside v5's rules there",
-                            sub.loc, self._filename))
-                    if name in funcs and name not in seen:
-                        seen.add(name)
-                        stack.append(funcs[name].body)
+        modules = [(self._modules[p].lib, self._ordered_included(self._modules[p]),
+                    self._modules[p].names)
+                   for p in self._load_order if self._modules[p].included]
+        lower_v5_modules(modules, self._filename)
 
     def _ordered_included(self, mod: _Module) -> list:
         return [stmt for stmt in mod.lib.program.body if id(stmt) in mod.included]
@@ -1193,6 +1145,7 @@ class _Linker:
 
     def _referenced_aliases(self) -> set[str]:
         """Main aliases the script names with a library member."""
+        from .support_checker import BUILTIN_NAMESPACE_IMPORT_MEMBERS
         found: set[str] = set()
         for node in self._walk(self._program):
             parts = _callee_alias(node)
@@ -1292,11 +1245,64 @@ class _Scope:
         return False
 
 
+def is_source_form(source: ASTNode | SourceDialect | None) -> bool:
+    """Is this syntax awaiting validation in the target language?"""
+    if isinstance(source, Program):
+        source = source.dialect
+    if isinstance(source, SourceDialect):
+        return source.main_error is None
+    return isinstance(source, ASTNode) and "lowered_from" not in (source.annotations or {})
+
+
+def definition_dialect(program: Program, owner: ASTNode | None) -> SourceDialect:
+    notes = owner.annotations if owner is not None else None
+    return (notes or {}).get("source_dialect", program.dialect)
+
+
+class SourceForms:
+    """Source ownership shared by the visitors of a linked program."""
+
+    _is_source_form = staticmethod(is_source_form)
+
+    @property
+    def _pine_version(self) -> SourceDialect:
+        return definition_dialect(self._ast, self._current_top_level_stmt)
+
+    def _in_v5_library_definition(self, node: ASTNode | None = None) -> bool:
+        owner = node if node is not None else self._current_top_level_stmt
+        return owner is not None and not self._is_source_form(owner)
+
+
+def require_main_script(program: Program, filename: str) -> None:
+    """An entry script must already use the target language of the linker."""
+    refusal = program.dialect.main_error
+    if refusal is None:
+        return
+    message, hint = refusal
+    raise CompileError([Diagnostic(
+        level=Level.ERROR, phase=Phase.ANALYZER,
+        location=SourceLocation(file=filename, line=1, col=1, end_col=1),
+        message=message, hint=hint,
+    )])
+
+
+def keyword_migrations(intrinsic: IntrinsicFunc, kwargs: dict[str, ASTNode], *,
+                       dialect: SourceDialect) -> dict[str, str]:
+    """Migration advice for unsupported keywords in the authored call."""
+    if not is_source_form(dialect):
+        return {}
+    return {
+        name: code for name, code in intrinsic.keyword_migrations.items()
+        if name in kwargs and is_source_form(kwargs[name])
+    }
+
+
 def inline_libraries(program: Program, source: str, *,
                      libraries: Mapping[str, str] | None,
                      filename: str = "<input>",
                      budget: TimeBudget | None = None) -> Program:
     """``program`` with the libraries it imports inlined (see module doc)."""
+    from .support_checker import import_is_builtin_namespace_no_op
     handled = [
         stmt for stmt in program.body
         if isinstance(stmt, ImportStmt) and stmt.version is not None

@@ -32,6 +32,7 @@ from ..analyzer.value_bindings import ValueBindings
 from ..diagnostic_codes import render_diagnostic
 from ..symbols import PineType, TypeSpec
 from .. import signatures as sigs
+from ..dialects import DEFAULT_OPERATIONS
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..matrix_overloads import matrix_sum_has_rhs
@@ -398,11 +399,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     because the chain shares the constructor constant folder.
     """
 
-    # True while emitting the body of a function or method inlined from a
-    # v5 library (``library_v5``): and/or evaluate both operands, a for
-    # loop's end is fixed before its first iteration, a negative array
-    # index stops the run, and an observer of v5's na bool is refused.
-    _pine_v5_body = False
+    _body_ops = DEFAULT_OPERATIONS
 
     def __init__(self, ctx: AnalyzerContext,
                  budget: TimeBudget | None = None, *,
@@ -411,6 +408,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                  loop_timeout_ms: int | None = None) -> None:
         validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, ctx.filename)
         self.ctx = ctx
+        self._body_ops = ctx.ast.dialect.grammar.operations
         self._history_capacity = history_capacity
         self._drawing_capacity = drawing_capacity
         self._loop_timeout_ms = 2000 if loop_timeout_ms is None else loop_timeout_ms
@@ -2023,7 +2021,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if isinstance(node, dict):
                 stack.extend(node.values())
                 continue
-            if not hasattr(node, "__dict__"):
+            if not isinstance(node, (ASTNode, TypeField)):
                 continue
             nid = id(node)
             if nid in seen:
@@ -2032,7 +2030,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if isinstance(node, FuncCall):
                 out.append(node)
             for v in vars(node).values():
-                if isinstance(v, (list, tuple, dict)) or hasattr(v, "__dict__"):
+                if isinstance(v, (ASTNode, TypeField, list, tuple, dict)):
                     stack.append(v)
         return out
 
@@ -2414,7 +2412,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if site.class_name == "ta::Highest" and site.owner_func is not None
         }
         lazy_rhs, separate_clock = (
-            self._v6_logical_rhs_call_nodes() if highest_owners else (set(), set())
+            self._logical_rhs_call_nodes() if highest_owners else (set(), set())
         )
 
         def reaches(body, parent, gated):
@@ -2446,9 +2444,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             members = instance.get("ta_remap", {}).values()
             used_ta.update(members)
             if lazy_rhs:
-                info = self._func_info_map.get(owner)
-                annotations = getattr(getattr(info, "node", None), "annotations", None)
-                gated = gated and (annotations or {}).get("pine_version") != 5
                 extrema = lazy_extrema if gated else eager_extrema
                 # Borrowed members are classified where the callee uses them.
                 extrema.update(
@@ -2456,7 +2451,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 )
             pending_reaches.extend(reaches(func_bodies.get(owner, ()), instance, gated))
 
-        # A helper reached only through a logical right operand can use the
+        # A helper reached only through a short-circuit operand can use the
         # samples it has once the chart has enough bars. A member with an
         # eager path keeps its usual window.
         sparse_extrema = lazy_extrema - eager_extrema
@@ -3405,8 +3400,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         emitted statement/expression slots.  Literal admission is a safety
         proof and therefore needs the larger authored surface: loop bounds and
         iterables, enum/type defaults, function/method parameter defaults kept
-        in ``annotations``, and any future AST-bearing metadata.  ``vars()``
-        plus identity de-duplication is both exhaustive and cycle-safe.
+        in ``annotations``, and other nodes in metadata containers. Only
+        syntax records expose children; other metadata objects are leaves.
         """
 
         seen: set[int] = set()
@@ -3432,7 +3427,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 for child in value:
                     yield from walk(child)
                 return
-            if hasattr(value, "__dict__"):
+            if isinstance(value, (ASTNode, TypeField)):
                 for child in vars(value).values():
                     yield from walk(child)
 

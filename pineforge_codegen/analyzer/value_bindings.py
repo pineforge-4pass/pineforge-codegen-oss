@@ -16,6 +16,7 @@ from ..ast_nodes import (
     TupleAssign, TypeDecl, VarDecl, WhileStmt,
 )
 from ..errors import Phase
+from ..library_inline import is_source_form
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..security_contexts import GLOBAL_ANNOTATION
 from .diagnostics import DiagnosticsHelper
@@ -24,7 +25,6 @@ from .tables import BUILTIN_VARS
 
 _VALUE_USE = "pf_authored_value_use"
 _WRITE_DECL = "pf_write_declaration"
-_V5_CTOR_PARAMETER = "pf_v5_ctor_parameter"
 _GLOBAL_ONLY_CALLS = frozenset({"strategy.risk.allow_entry_in"})
 
 
@@ -124,9 +124,6 @@ class ValueBindings(DiagnosticsHelper):
         self.scopes: list[_Scope] = []
         self.uses: list[tuple[Identifier, _Scope, int, str]] = []
         self._local_global_only_calls: dict[int, str] = {}
-        self._in_v5 = False
-        self._v5_uses: list[tuple[Identifier, _Scope, int, str]] = []
-        self._v5_ctor_bindings: dict[int, tuple[int, str]] = {}
         self.callable_declarations: dict[str, int] = {}
         self.call_owners: dict[int, str] = {}
         self._callable_key: str | None = None
@@ -204,19 +201,17 @@ class ValueBindings(DiagnosticsHelper):
         return use.binding.declaration, use.binding.name
 
     def ctor_binding(self, node: Identifier) -> tuple[int, str] | None:
-        """Current-tree binding, including imports whose v5 policy skips validation."""
+        """Use the current declaration unless this actual came from a caller."""
         if (node.annotations or {}).get(GLOBAL_ANNOTATION):
             # A payload actual was copied into the helper. Its caller bound
             # it already; a formal or local here cannot substitute for it.
             return self.declaration_of(node)
-        return self.declaration_bindings.get(id(node), self._v5_ctor_bindings.get(id(node)))
+        return self.declaration_bindings.get(id(node))
 
     @staticmethod
     def is_ctor_parameter(node: Identifier) -> bool:
-        notes = node.annotations or {}
-        use = notes.get(_VALUE_USE)
-        return (notes.get(_V5_CTOR_PARAMETER, False)
-                or isinstance(use, _ValueUse) and use.binding is not None
+        use = (node.annotations or {}).get(_VALUE_USE)
+        return (isinstance(use, _ValueUse) and use.binding is not None
                 and use.binding.kind == "parameter")
 
     @staticmethod
@@ -233,7 +228,7 @@ class ValueBindings(DiagnosticsHelper):
         """
         positions = None
         for func in self.program.body:
-            if not isinstance(func, FuncDef) or (func.annotations or {}).get("pine_version") == 5:
+            if not isinstance(func, FuncDef):
                 continue
             hints = dict(zip(func.params, (func.annotations or {}).get("param_type_hints", ())))
             aliases = {}
@@ -397,8 +392,6 @@ class ValueBindings(DiagnosticsHelper):
         return "outside"
 
     def resolve(self) -> None:
-        if self.program.version != 6:
-            return  # Analyzer owns missing/unsupported-version diagnostics.
         from .v6_forms import validate_v6_forms
         validate_v6_forms(self.program, self._filename, self.budget)
         # Import after Analyzer has loaded; reuse its namespace inventory.
@@ -415,25 +408,14 @@ class ValueBindings(DiagnosticsHelper):
             name: [_Binding(name, 0, 0, "builtin")]
             for name in BUILTIN_VARS
         }
-        self.global_scope = self._scope(self.builtins, "global")
-        self._body(self.program.body, self.global_scope)
-        for node, scope, position, role in self._v5_uses:
-            if self.budget is not None:
-                self.budget.check(node.loc, Phase.ANALYZER)
-            binding = scope.resolve(node.name, position)
-            if role == "qualifier" and _VALUE_USE not in (node.annotations or {}):
-                # A copied v5 receiver needs the same lexical provenance for
-                # dispatch; it does not participate in v6 use diagnostics.
-                node.annotations = {
-                    **(node.annotations or {}), _VALUE_USE: _ValueUse(binding, None),
-                }
-            if binding is not None and binding.kind != "builtin":
-                key = (binding.declaration, binding.name)
-                self._v5_ctor_bindings[id(node)] = key
-                if role == "write":
-                    self._record_write(node, key)
-                if binding.kind == "parameter":
-                    node.annotations = {**(node.annotations or {}), _V5_CTOR_PARAMETER: True}
+        # The linker gives every imported global a unique spelling. The
+        # script can read those globals, but its own declarations must not
+        # capture a builtin in a definition inserted after them.
+        linked = self._scope(self.builtins, "global")
+        self.global_scope = self._scope(linked, "global")
+        for stmt in self.program.body:
+            scope = linked if (stmt.annotations or {}).get("library") else self.global_scope
+            self._visit(stmt, scope)
         for node, scope, position, role in self.uses:
             if self.budget is not None:
                 self.budget.check(node.loc, Phase.ANALYZER)
@@ -487,20 +469,6 @@ class ValueBindings(DiagnosticsHelper):
     def _visit(self, node: ASTNode | None, scope: _Scope) -> None:
         if node is None:
             return
-        if not self._in_v5 and (node.annotations or {}).get("pine_version") == 5:
-            # Keep v5 local scopes and reads out of every v6 admission check.
-            # A global declaration still binds in the common global scope.
-            start = len(self.uses)
-            scopes = len(self.scopes)
-            self._in_v5 = True
-            try:
-                self._visit(node, scope)
-            finally:
-                self._in_v5 = False
-            self._v5_uses.extend(self.uses[start:])
-            del self.uses[start:]
-            del self.scopes[scopes:]
-            return
         self.position += 1
         if self.budget is not None:
             self.budget.check(node.loc, Phase.ANALYZER)
@@ -512,7 +480,7 @@ class ValueBindings(DiagnosticsHelper):
             return
         elif isinstance(node, (FuncDef, MethodDef)):
             if scope.kind != "global":
-                if self._in_v5:
+                if not is_source_form(node):
                     return
                 # Preserve the structural definition errors ahead of value
                 # resolution in a body that cannot legally be a callable.

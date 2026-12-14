@@ -307,7 +307,6 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     declared = {}
     taken = set()
     history = set()
-    imported = []
     method_names = {stmt.name for stmt in program.body if isinstance(stmt, MethodDef)}
     method_names.update(ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS)
     value_receivers = set()
@@ -326,8 +325,6 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
             receiver = _method_receiver(node, method_names)
             if receiver is not None:
                 value_receivers.add(id(receiver))
-        if (node.annotations or {}).get("pine_version") == 5:
-            imported.append(node)
         if _declared_names(node):
             declared[id(node)] = node
         if (isinstance(node, Subscript) and isinstance(node.object, Identifier)
@@ -340,11 +337,6 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
             key = bindings.declaration_bindings[id(node.object)]
             if key is None or key in candidates:
                 history.add(node.object.name)
-    # An imported v5 library's declarations and reads are outside this
-    # inventory (``ValueBindings._visit``).
-    excluded = {
-        id(node) for root in imported for node, _ in iter_ast_nodes(root)
-    }
     spelled = (set(BAR_FIELDS) | _NAMESPACE_PREFIX_IDENTIFIERS) & builtin_names
     # A trace expression is no node of the program tree. It is evaluated at
     # the top level after the script body, so its ``name[k]`` reads the last
@@ -370,7 +362,7 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
                 traced_history.add(node.object.name)
     selected = sorted(
         (key for key in candidates
-         if key[0] in declared and key[0] not in excluded
+         if key[0] in declared
          and (key[1] in spelled or key[1] in history
               or (key[1] in traced_history
                   and last_top_level.get(key[1]) != key))),

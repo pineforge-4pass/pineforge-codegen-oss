@@ -11,6 +11,7 @@ from ..ast_nodes import (
     NumberLiteral, Program, SwitchStmt, TupleAssign, UnaryOp, VarDecl, WhileStmt,
 )
 from ..limits import iter_ast_nodes, syntax_children
+from ..loop_types import CountedLoop, counted_loops
 from .constant_fold import fold_constant_expression
 from .tables import (
     ARRAY_JOURNAL_READ_METHODS, MAP_METHODS, MATH_FUNC_MAP, MATRIX_METHODS,
@@ -52,13 +53,15 @@ def _affine(node, counter):
     return result if all(isfinite(value) for value in result) else None
 
 
-def end_cannot_stop(node: ForStmt) -> bool:
+def end_cannot_stop(node: ForStmt, operation: CountedLoop) -> bool:
     """Prove continuation for both possible initial counter readings.
 
     Direction is fixed by s versus the end read at counter zero; every
     subsequent end reads the new counter. Also checking the start counter
     is stricter than that measured rule: both directions must continue.
     """
+    if not operation.refreshes_end:
+        return False
     try:
         start = _affine(node.start, None)
         step = (0, 1) if node.step is None else _affine(node.step, None)
@@ -72,7 +75,7 @@ def end_cannot_stop(node: ForStmt) -> bool:
         at_start = a * s + c
         if not isfinite(at_start):
             return False
-        for initial_counter in (0, s):
+        for initial_counter in (operation.direction_counter(s), s):
             descending = s > a * initial_counter + c
             if not (s >= at_start if descending else s <= at_start):
                 return False
@@ -200,7 +203,7 @@ class _Bindings:
                 self.effects[owner].add(key)
             return
         if isinstance(node, ForStmt):
-            if owner is None and (node.annotations or {}).get("pine_version") != 5:
+            if owner is None:
                 self.chart_loops.append(node)
             self._visit(node.start, scopes, owner=owner, guards=guards)
             counter_scope = (*scopes, {node.var: (id(node), node.var)})
@@ -470,16 +473,17 @@ def _measured_unused_reduction(loop, nodes, writes, bindings):
 
 def plan_endless_for_loops(program: Program) -> dict[int, str]:
     """Return chart loop actions ('omit' or 'stop'), keyed only for lookup."""
-    if program.version == 5 or not any(
-        isinstance(node, ForStmt) and end_cannot_stop(node)
-        for node, _depth in iter_ast_nodes(program)
-    ):
+    proved = {
+        id(node) for node, operation in counted_loops(program)
+        if end_cannot_stop(node, operation)
+    }
+    if not proved:
         return {}
     bindings = _Bindings(program)
     live_values = bindings.live_values()
     actions = {}
     for loop in bindings.chart_loops:
-        if not end_cannot_stop(loop):
+        if id(loop) not in proved:
             continue
         nodes = list(_body_nodes(loop.body))
         # Do not replace a body-provided error, even through a helper.

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
+from functools import partial
 
 from ..intrinsic_binding import validate_intrinsic_keywords
 from ..array_binding import ARRAY_SCALAR_CTORS
@@ -704,21 +706,30 @@ NAME_ECHO_STRING_MEMBERS = {
 # ---------------------------------------------------------------------------
 
 
+_IndexOperation = Callable[[str, str], str]
+
+
+def _absolute_index(raw: str, size: str) -> str:
+    return raw
+
+
+def _end_relative_index(raw: str, size: str) -> str:
+    return f"{raw}<0?{raw}+{size}:{raw}"
+
+
 def _checked_array_index_prelude(
     *,
     method: str,
-    normalize_negative: bool = True,
+    index: _IndexOperation = _absolute_index,
     allow_size: bool = False,
     name: str = "index",
     on_missing: str = "",
 ) -> str:
     """C++ body shared by checked single-index operations.
 
-    Pine v6 explicitly gives end-relative negative indices to ``array.get``,
-    ``array.set``, ``array.insert``, and ``array.remove``. Other indexed
-    functions such as ``percentrank`` and the ``fill``/``slice`` range
-    endpoints still need the same NA/non-finite/range checks, but must reject
-    negative indices instead of normalizing them (``normalize_negative``).
+    Apply the resolved operation after narrowing, retaining the original
+    index for diagnostics. ``percentrank`` and ``fill``/``slice`` endpoints
+    always use absolute positions.
 
     ``allow_size`` widens the upper bound from ``index < size`` to
     ``index <= size``. An *element access* is invalid at ``size``, but an
@@ -735,9 +746,7 @@ def _checked_array_index_prelude(
     raw = f"__pf_raw_{name}"
     checked = f"__pf_array_{name}"
     size = "__pf_array_size" if name == "index" else f"__pf_array_size_{name}"
-    checked_index = (
-        f"{raw}<0?{raw}+{size}:{raw}" if normalize_negative else raw
-    )
+    checked_index = index(raw, size)
     upper = ">" if allow_size else ">="
     return (
         f"using {raw_type}=std::decay_t<decltype({raw_value})>; "
@@ -779,10 +788,10 @@ def _checked_array_range_prelude(*, method: str, reject_inverted: bool = True) -
     """
     return (
         _checked_array_index_prelude(
-            method=method, normalize_negative=False, allow_size=True, name="index_from"
+            method=method, allow_size=True, name="index_from"
         )
         + _checked_array_index_prelude(
-            method=method, normalize_negative=False, allow_size=True, name="index_to"
+            method=method, allow_size=True, name="index_to"
         )
         + (
             "if(__pf_array_index_from>__pf_array_index_to) "
@@ -792,15 +801,13 @@ def _checked_array_range_prelude(*, method: str, reject_inverted: bool = True) -
     )
 
 
-def _checked_array_insert(a: str, args: list[str], normalize_negative: bool = True,
+def _checked_array_insert(a: str, args: list[str], *, index: _IndexOperation,
                           journal: str | None = None) -> str:
     """``array.insert(id, index, value)`` — index is an INSERTION point.
 
-    ``index == size`` appends, so the bound is ``index <= size``; a negative
-    index is end-relative, exactly as for ``get``/``set``/``remove``.
+    ``index == size`` appends, so the bound is ``index <= size``.
     """
-    check = _checked_array_index_prelude(method="insert", allow_size=True,
-                                         normalize_negative=normalize_negative)
+    check = _checked_array_index_prelude(method="insert", allow_size=True, index=index)
     write = (
         f"{journal}.insert(__pf_array, __pf_array.begin()+(size_t)__pf_array_index, "
         "__pf_array_value); "
@@ -918,11 +925,11 @@ def _array_index_is_proven_finite(index: str) -> bool:
         return False
 
 
-def _checked_array_get(a: str, args: list[str], normalize_negative: bool = True) -> str:
+def _checked_array_get(a: str, args: list[str], *, index: _IndexOperation) -> str:
     if _array_index_is_proven_finite(args[0]):
         # Keep the original checked getter, including its reference/value
         # lifetime split, when no missing-index value return is needed.
-        check = _checked_array_index_prelude(method="get", normalize_negative=normalize_negative)
+        check = _checked_array_index_prelude(method="get", index=index)
         return (
             "[&](auto&& __pf_array)->decltype(auto){ "
             "return [&](auto&& __pf_raw_index_value)->decltype(auto){ "
@@ -941,7 +948,7 @@ def _checked_array_get(a: str, args: list[str], normalize_negative: bool = True)
         "std::is_same_v<__pf_array_value_type,int>"
     )
     check = _checked_array_index_prelude(
-        method="get", normalize_negative=normalize_negative,
+        method="get", index=index,
         on_missing=f"if constexpr({numeric}) return na<__pf_array_value_type>(); else ",
     )
     return (
@@ -957,9 +964,9 @@ def _checked_array_get(a: str, args: list[str], normalize_negative: bool = True)
     )
 
 
-def _checked_array_set(a: str, args: list[str], normalize_negative: bool = True,
+def _checked_array_set(a: str, args: list[str], *, index: _IndexOperation,
                        journal: str | None = None) -> str:
-    check = _checked_array_index_prelude(method="set", normalize_negative=normalize_negative)
+    check = _checked_array_index_prelude(method="set", index=index)
     capture = f"{journal}.save_set(__pf_array, (size_t)__pf_array_index); " if journal else ""
     missing = ""
     if not _array_index_is_proven_finite(args[0]):
@@ -986,9 +993,9 @@ def _checked_array_set(a: str, args: list[str], normalize_negative: bool = True,
     )
 
 
-def _checked_array_remove(a: str, args: list[str], normalize_negative: bool = True,
+def _checked_array_remove(a: str, args: list[str], *, index: _IndexOperation,
                           journal: str | None = None) -> str:
-    check = _checked_array_index_prelude(method="remove", normalize_negative=normalize_negative)
+    check = _checked_array_index_prelude(method="remove", index=index)
     capture = f"{journal}.save_remove(__pf_array, (size_t)__pf_array_index); " if journal else ""
     return (
         "[&](auto&& __pf_array){ "
@@ -1043,7 +1050,7 @@ def _checked_array_end_remove(a: str, method: str, journal: str | None = None) -
 
 def _checked_array_percentrank(a: str, args: list[str]) -> str:
     """Preserve degenerate results, then reject invalid PercentRank indices."""
-    check = _checked_array_index_prelude(method="percentrank", normalize_negative=False)
+    check = _checked_array_index_prelude(method="percentrank")
     return (
         "[&](auto&& __pf_array){ "
         "return [&](auto&& __pf_raw_index_value){ "
@@ -1056,17 +1063,6 @@ def _checked_array_percentrank(a: str, args: list[str]) -> str:
         "return (double)(le-1)/(__pf_array.size()-1)*100.0; "
         f"}}(({args[0]})); }}(({a}))"
     )
-
-
-# Pine v5 raises a runtime error on a negative index to these (TradingView:
-# "Index -1 is out of bounds"); v6 counts from the array's end. The v5 forms
-# lower a v5 library's body (``library_v5``).
-V5_ARRAY_INDEX_METHODS = {
-    "get": lambda a, args: _checked_array_get(a, args, normalize_negative=False),
-    "set": lambda a, args: _checked_array_set(a, args, normalize_negative=False),
-    "insert": lambda a, args: _checked_array_insert(a, args, normalize_negative=False),
-    "remove": lambda a, args: _checked_array_remove(a, args, normalize_negative=False),
-}
 
 
 def _array_sort_indices(a: str, args: list[str]) -> str:
@@ -1135,15 +1131,21 @@ def _array_covariance(a: str, args: list[str]) -> str:
 
 
 # Methods called as ``array.method(arr, ...)`` or ``arr.method(...)``.
-ARRAY_METHODS = {
+ARRAY_INDEX_METHODS = {
     "get":       _checked_array_get,
     "set":       _checked_array_set,
+    "insert":    _checked_array_insert,
+    "remove":    _checked_array_remove,
+}
+
+ARRAY_METHODS = {
+    # Standalone table consumers use the Pine v6 two-argument API.
+    **{name: partial(emit, index=_end_relative_index)
+       for name, emit in ARRAY_INDEX_METHODS.items()},
     "push":      lambda a, args: f"{a}.push_back({args[0]})",
     "unshift":   lambda a, args: f"{a}.insert({a}.begin(), {args[0]})",
-    "insert":    _checked_array_insert,
     "pop":       lambda a, args: _checked_array_end_remove(a, "pop"),
     "shift":     lambda a, args: _checked_array_end_remove(a, "shift"),
-    "remove":    _checked_array_remove,
     "first":     lambda a, args: _checked_array_end_get(a, "first"),
     "last":      lambda a, args: _checked_array_end_get(a, "last"),
     "size":      lambda a, args: f"(double){a}.size()",
@@ -1219,13 +1221,8 @@ ARRAY_JOURNAL_READ_METHODS = frozenset({
 })
 
 
-def journal_array_method(a: str, method: str, args: list[str], journal: str,
-                         *, normalize_negative: bool = True) -> str:
-    """Instrument the existing mutation boundary without changing its checks."""
-    indexed = {"set": _checked_array_set, "insert": _checked_array_insert,
-               "remove": _checked_array_remove}
-    if method in indexed:
-        return indexed[method](a, args, normalize_negative, journal)
+def journal_array_method(a: str, method: str, args: list[str], journal: str) -> str:
+    """Instrument mutations outside the single-index operations."""
     if method in {"pop", "shift"}:
         return _checked_array_end_remove(a, method, journal)
     if method == "push":

@@ -1,3 +1,5 @@
+import re
+
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
 
@@ -99,3 +101,27 @@ def test_v5_or_helper_highest_uses_every_chart_bar():
         113,  # Bar 13 has the highest high in bars 10 through 14.
         115,  # Bar 15 has the highest high in bars 12 through 16.
     ]
+
+
+def test_v6_short_circuit_reaches_highest_through_an_eager_library_operand():
+    library = (
+        '//@version=5\nlibrary("Peaks")\n'
+        + "helper(array<float> observed) =>\n" + _HELPER_BODY
+        + "export evaluate(bool left, array<float> observed) => left or helper(observed)\n"
+    )
+
+    def emitted(condition):
+        source = (
+            _SCRIPT + "import pftest/Peaks/1 as P\n" + _OBSERVED + _LEFT
+            + f"cond = {condition}\n" + _REPORT
+        )
+        return transpile(source, libraries={"pftest/Peaks/1": library})
+
+    # Only the outer operator can skip a bar. The inner eager operand must
+    # neither introduce a skip nor erase one inherited from the caller.
+    every_bar = emitted("P.evaluate(left, observed)")
+    gated = emitted("left or P.evaluate(left, observed)")
+    # An execution window takes the bar and length alongside the sample.
+    window = r"\.compute\([^,;\n]+, [^,;\n]+, pineforge::source::ta_number\(5\)\)"
+    assert ".compute(" in every_bar and not re.search(window, every_bar)
+    assert re.search(window, gated)

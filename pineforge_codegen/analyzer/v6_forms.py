@@ -8,6 +8,7 @@ from ..ast_nodes import (
 )
 from ..diagnostic_codes import render_diagnostic
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
+from ..library_inline import is_source_form
 from ..limits import TimeBudget, syntax_children
 from ..pine_spelling import expr_start
 
@@ -40,13 +41,13 @@ def _declared_callable_names(program: Program, budget: TimeBudget | None) -> set
         node = stack.pop()
         if budget is not None:
             budget.check(node.loc, Phase.ANALYZER)
-        notes = node.annotations or {}
-        if notes.get("pine_version") == 5:
-            continue
-        if isinstance(node, (FuncDef, MethodDef)):
+        # Only a function can shadow a bare call. The linker rewrites
+        # imported method calls to receiver calls, even for alias.m(x).
+        if isinstance(node, FuncDef):
             names.add(node.name)
+        if isinstance(node, (FuncDef, MethodDef)):
             stack.extend(
-                value for value in notes.get("param_defaults", ())
+                value for value in (node.annotations or {}).get("param_defaults", ())
                 if isinstance(value, ASTNode)
             )
         stack.extend(syntax_children(node))
@@ -90,7 +91,7 @@ def _check_call(node: FuncCall, filename: str, declared_callables: set[str]) -> 
 def validate_v6_forms(program: Program, filename: str,
                       budget: TimeBudget | None = None) -> None:
     """Inspect every written value, including ignored visual arguments."""
-    if program.version != 6:
+    if not is_source_form(program):
         return
     declared_callables = _declared_callable_names(program, budget)
     stack = [program]
@@ -98,9 +99,9 @@ def validate_v6_forms(program: Program, filename: str,
         node = stack.pop()
         if budget is not None:
             budget.check(node.loc, Phase.ANALYZER)
-        notes = node.annotations or {}
-        if notes.get("pine_version") == 5:
+        if not is_source_form(node):
             continue
+        notes = node.annotations or {}
         if isinstance(node, (VarDecl, TupleAssign, FuncDef, MethodDef)):
             for name, location in notes.get("declaration_names", ()):
                 if name == "range":

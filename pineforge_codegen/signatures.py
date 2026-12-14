@@ -55,6 +55,7 @@ class IntrinsicFunc:
     # Pine variadic callables forbid every keyword. This does not constrain
     # their positional arity to the overload examples recorded below.
     variadic: bool = False
+    keyword_migrations: dict[str, str] = field(default_factory=dict)
 
     @property
     def primary(self) -> FuncSig:
@@ -329,36 +330,39 @@ STRATEGY_PARAMETERS = (
 
 STRATEGY_FUNCTIONS: dict[str, IntrinsicFunc] = {}
 
-def _strat(short_name: str, *sigs: FuncSig,
-           keyword_names_verified: bool = False) -> None:
-    STRATEGY_FUNCTIONS[short_name] = _func(
-        f"strategy.{short_name}", *sigs,
-        keyword_names_verified=keyword_names_verified,
+def _strat(short_name: str, *sigs: FuncSig) -> None:
+    STRATEGY_FUNCTIONS[short_name] = _func(f"strategy.{short_name}", *sigs)
+
+
+def _order(short_name: str, signature: FuncSig) -> None:
+    STRATEGY_FUNCTIONS[short_name] = IntrinsicFunc(
+        name=f"strategy.{short_name}", signatures=[signature],
+        keyword_names_verified=True, keyword_migrations={"when": "PF-E2081"},
     )
 
 # Order calls validate names against their own signature before lowering.
 # Keep this separate from arity: None also marks optional order parameters.
-_strat("entry", _sig([
+_order("entry", _sig([
     ("id", S), ("direction", B), ("qty", F, None),
     ("limit", F, None), ("stop", F, None),
     ("oca_name", S, None), ("oca_type", I, None),
     ("comment", S, None), ("alert_message", S, None),
     ("disable_alert", B, None), ("qty_type", I, None),
-], ret=VOID), keyword_names_verified=True)
+], ret=VOID))
 
-_strat("order", _sig([
+_order("order", _sig([
     ("id", S), ("direction", B), ("qty", F, None),
     ("limit", F, None), ("stop", F, None),
     ("oca_name", S, None), ("oca_type", I, None),
     ("comment", S, None), ("alert_message", S, None),
     ("disable_alert", B, None), ("qty_type", I, None),
-], ret=VOID), keyword_names_verified=True)
+], ret=VOID))
 
 # The support checker and analyzer count only these arguments as exit levels.
 STRATEGY_EXIT_FIXED_PARAMS = frozenset({"profit", "loss", "limit", "stop"})
 STRATEGY_EXIT_TRAILING_PARAMS = frozenset({"trail_price", "trail_points", "trail_offset"})
 
-_strat("exit", _sig([
+_order("exit", _sig([
     ("id", S), ("from_entry", S, ""),
     ("qty", F, None), ("qty_percent", F, None),
     ("profit", F, None), ("loss", F, None),
@@ -371,22 +375,22 @@ _strat("exit", _sig([
     ("alert_message", S, None),
     ("alert_profit", S, None), ("alert_loss", S, None), ("alert_trailing", S, None),
     ("disable_alert", B, None),
-], ret=VOID), keyword_names_verified=True)
+], ret=VOID))
 
-_strat("close", _sig([
+_order("close", _sig([
     ("id", S), ("comment", S, None),
     ("qty", F, None), ("qty_percent", F, None),
     ("alert_message", S, None), ("immediately", B, False),
     ("disable_alert", B, None),
-], ret=VOID), keyword_names_verified=True)
+], ret=VOID))
 
-_strat("close_all", _sig([
+_order("close_all", _sig([
     ("comment", S, None), ("alert_message", S, None),
     ("immediately", B, False), ("disable_alert", B, None),
-], ret=VOID), keyword_names_verified=True)
+], ret=VOID))
 
-_strat("cancel", _sig([("id", S)], ret=VOID), keyword_names_verified=True)
-_strat("cancel_all", _sig([], ret=VOID), keyword_names_verified=True)
+_order("cancel", _sig([("id", S)], ret=VOID))
+_order("cancel_all", _sig([], ret=VOID))
 
 ARRAY_NEW_PARAMETERS = ("size", "initial_value")
 
