@@ -6038,8 +6038,10 @@ class SecurityEmitter:
             # requested call site has accumulated enough history.
             return history_type in ("int", "int64_t")
         series_type = self._security_bound_series_type(node, bindings)
-        if series_type is not None:
-            return series_type in ("int", "int64_t")
+        # Only numeric storage decides missingness here. Other bindings keep
+        # the existing operand checks, including the guard on string joins.
+        if series_type in ("int", "int64_t", "double"):
+            return series_type != "double"
         if self._security_emits_double(node, bindings):
             return False
         if isinstance(node, Identifier):
