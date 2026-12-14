@@ -4364,24 +4364,6 @@ class SecurityEmitter:
         return tuple(id(frame.call) for frame in bindings
                      if isinstance(frame, _SecurityHelperArgumentFrame) and frame.call is not None)
 
-    def _security_reach_children(self, node):
-        """Each requested dependency and whether this parent can skip it."""
-        eager = None
-        if isinstance(node, (IfStmt, Ternary, WhileStmt)):
-            eager = (node.condition,)
-        elif isinstance(node, SwitchStmt):
-            eager = (node.expr, node.cases[0][0] if node.cases else None)
-        elif isinstance(node, BinOp) and short_circuits(node):
-            eager = (node.left,)
-        elif isinstance(node, ForStmt):
-            eager = (node.start, node.end, node.step)
-        elif isinstance(node, ForInStmt):
-            eager = (node.iterable,)
-        elif isinstance(node, VarDecl) and (node.is_var or node.is_varip):
-            eager = ()
-        for child in self._security_dependency_children(node):
-            yield child, eager is not None and all(child is not value for value in eager)
-
     def _security_conditional_calls(self) -> set[int]:
         """Written calls below a lazy edge in their *own* lexical scope.
 
@@ -4412,7 +4394,21 @@ class SecurityEmitter:
                     excluded_calls.add(id(node))
                 elif ternary:
                     ternary_calls.add(id(node))
-            for child, child_is_lazy in self._security_reach_children(node):
+            eager = None
+            if isinstance(node, (IfStmt, Ternary, WhileStmt)):
+                eager = (node.condition,)
+            elif isinstance(node, SwitchStmt):
+                eager = (node.expr, node.cases[0][0] if node.cases else None)
+            elif isinstance(node, BinOp) and short_circuits(node):
+                eager = (node.left,)
+            elif isinstance(node, ForStmt):
+                eager = (node.start, node.end, node.step)
+            elif isinstance(node, ForInStmt):
+                eager = (node.iterable,)
+            elif isinstance(node, VarDecl) and (node.is_var or node.is_varip):
+                eager = ()
+            for child in self._security_dependency_children(node):
+                child_is_lazy = eager is not None and all(child is not value for value in eager)
                 child_ternary = ternary
                 if isinstance(node, (ForStmt, ForInStmt, WhileStmt)) or (
                         isinstance(node, VarDecl) and (node.is_var or node.is_varip)):
@@ -7004,16 +7000,14 @@ class SecurityEmitter:
         sig_frames = []
         sparse = False
         lazy = getattr(self, "_security_lazy_call_ids", ())
-        # Only helper calls and their own locals identify variants. Replay
-        # locals (including loop counters) supply values outside those calls.
-        for frame in helper_binding_stack:
-            if isinstance(frame, _SecurityHelperArgumentFrame):
+        for idx, frame in enumerate(helper_binding_stack):
+            if idx == 0 or isinstance(frame, _SecurityHelperArgumentFrame):
                 sig_frames.append(
                     tuple((name, _sig_value(node)) for name, node in sorted(frame.items()))
                 )
-                if frame.call is not None:
+                if isinstance(frame, _SecurityHelperArgumentFrame) and frame.call is not None:
                     sparse = sparse or id(frame.call) in lazy
-            elif sig_frames:
+            else:
                 # Helper-local bindings only need to preserve which locals have been
                 # materialized at this point; using raw runtime names here causes
                 # the declaration/lookup paths to disagree on the same TA variant.
@@ -7024,11 +7018,6 @@ class SecurityEmitter:
             # are used for lookup only (_security_variant_order_key).
             sig_frames.append(self._security_argument_call_path(helper_binding_stack))
         return tuple(sig_frames)
-
-    @staticmethod
-    def _security_written_call_key(func_name: str, node: FuncCall) -> str:
-        """A recursion guard shared by variant collection, reach and emission."""
-        return f"func:{func_name}:{id(node)}"
 
     def _security_user_call_key(self, node) -> str | None:
         """The ``_func_info_map`` key of the user function or typed user
@@ -8696,7 +8685,7 @@ class SecurityEmitter:
                 # call through the outer body's parameter, in the caller's
                 # scope, and its TA site needs a variant of its own (it was
                 # skipped as recursion and read an undeclared base member).
-                call_key = self._security_written_call_key(func_name, expr_node)
+                call_key = f"func:{func_name}:{id(expr_node)}"
                 name_key = f"func:{func_name}"
                 if call_key in resolving:
                     return collected
@@ -9551,7 +9540,24 @@ class SecurityEmitter:
         occurrences: dict[tuple[int, tuple], list[_SecurityTAReach | None]] = {}
         guaranteed: set[int] = set()
         repeated: set[int] = set()
+        local_declarations: set[int] = set()
         once = _SecurityTAReach()
+
+        def can_skip(node, child):
+            """TA reach accounts for a loop's first visit, unlike call clocks."""
+            if id(child) in guaranteed:
+                return False
+            if isinstance(node, (IfStmt, Ternary, WhileStmt)):
+                return child is not node.condition
+            if isinstance(node, SwitchStmt):
+                return child is not node.expr and not (node.cases and child is node.cases[0][0])
+            if isinstance(node, BinOp):
+                return child is node.right and short_circuits(node)
+            if isinstance(node, ForStmt):
+                return child is not node.start and child is not node.end and child is not node.step
+            if isinstance(node, ForInStmt):
+                return child is not node.iterable
+            return isinstance(node, VarDecl) and (node.is_var or node.is_varip)
 
         def walk(node, reach, binding_stack: tuple[_SecurityHelperArgumentFrame, ...],
                  resolving: set[str]) -> bool:
@@ -9559,6 +9565,12 @@ class SecurityEmitter:
             if node is None:
                 return True
             if isinstance(node, Identifier):
+                # An arm's local is evaluated at its declaration. Its name
+                # can also appear in global_expr_map; following that entry
+                # here would count an unconditional second evaluation.
+                binding = self.ctx.identifier_decl_bindings.get(id(node))
+                if binding is not None and binding[0] in local_declarations:
+                    return True
                 if self._security_identifier_is_global_binding(node):
                     if node.name in self._global_mutable_infos:
                         return node.name in replayed
@@ -9578,9 +9590,11 @@ class SecurityEmitter:
                 if func_name is not None:
                     if self._security_shared_call_key(node, binding_stack) is not None:
                         return True
-                    call_key = self._security_written_call_key(func_name, node)
+                    # As in TA variant collection, an argument can contain a
+                    # different written call of the helper we are visiting.
+                    call_key = f"func:{func_name}:{id(node)}"
                     if call_key in resolving:
-                        return False
+                        return True  # Stop this path without vetoing the enclosing TA's guard.
                     plan = self._security_helper_call_plan(node, binding_stack)
                     if plan["mode"] != "expr":
                         # The statement emitter owns the helper's internal guards.
@@ -9591,10 +9605,13 @@ class SecurityEmitter:
                 entry, back_edges = self._security_loop_reach(node)
                 guaranteed.update(entry)
                 repeated.update(back_edges)
+                local_declarations.add(id(node))
             proven = True
-            for child, guarded in self._security_reach_children(node):
+            for child in self._security_dependency_children(node):
+                if isinstance(child, (VarDecl, TupleAssign)):
+                    local_declarations.add(id(child))
                 child_reach = _SecurityTAReach(
-                    guarded=reach.guarded or (guarded and id(child) not in guaranteed),
+                    guarded=reach.guarded or can_skip(node, child),
                     repeated=reach.repeated or id(child) in repeated,
                 )
                 # Do not short circuit: a sibling can contain an independent site.
@@ -10078,6 +10095,7 @@ class SecurityEmitter:
         outer_clocks = (getattr(self, "_security_call_clocks", None),
                         getattr(self, "_security_call_clock", None),
                         getattr(self, "_security_call_ta", None),
+                        getattr(self, "_security_lazy_ta_indices", ()),
                         getattr(self, "_security_repeated_ta", None),
                         getattr(self, "_security_call_series", None),
                         getattr(self, "_security_sparse_children", None))
@@ -10130,8 +10148,8 @@ class SecurityEmitter:
              self._security_shared_globals, self._security_global_hist_pushes,
              self._security_double_hist_nodes, self._security_array_values) = outer
             (self._security_call_clocks, self._security_call_clock,
-             self._security_call_ta, self._security_repeated_ta, self._security_call_series,
-             self._security_sparse_children) = outer_clocks
+             self._security_call_ta, self._security_lazy_ta_indices, self._security_repeated_ta,
+             self._security_call_series, self._security_sparse_children) = outer_clocks
         if clocks:
             # Each call prelude marks its place exactly once. Count the
             # finished statements, including copies of a shared expression
@@ -10198,6 +10216,7 @@ class SecurityEmitter:
         # A variant a multi-statement helper computes where it is inlined.
         inline_helper_ta_keys = set(info.get("inline_helper_ta_indices", []))
         lazy_ta_keys = self._security_lazy_ta_keys(sec_id, expr_node, info)
+        self._security_lazy_ta_indices = {idx for idx, _ in lazy_ta_keys}
 
         def prologue_variants(idx: int) -> list[dict]:
             return [
@@ -10286,6 +10305,8 @@ class SecurityEmitter:
         # Declare its storage before either prologue phase; only the first
         # executed read, with all its arguments in scope, fills it.
         for idx in ta_indices:
+            if idx not in self._security_lazy_ta_indices:
+                continue
             for variant in prologue_variants(idx):
                 reach = lazy_ta_keys.get((idx, variant["signature"]))
                 if reach is not None and reach.repeated:
@@ -11975,7 +11996,7 @@ class SecurityEmitter:
                     helper_binding_stack))
                 if sample_key in self._security_arg_call_values:
                     return self._security_arg_call_values[sample_key]
-                call_key = self._security_written_call_key(func_name, expr_node)
+                call_key = f"func:{func_name}"
                 if call_key in resolving:
                     self._codegen_error(
                         expr_node,
@@ -12213,7 +12234,16 @@ class SecurityEmitter:
         site = self._get_ta_site(expr_node)
         if site:
             idx = self._ta_index_by_site_id.get(id(site))
-            sig = self._security_binding_stack_signature(helper_binding_stack)
+            # Replay adds one frame of runtime locals (e.g. the loop counter)
+            # absent from the lazy walk. Match the site's guarded and eager
+            # variants using their collected frames, but render arguments
+            # with all locals in scope.
+            variant_stack = helper_binding_stack
+            if (idx in getattr(self, "_security_lazy_ta_indices", ())
+                    and variant_stack
+                    and not isinstance(variant_stack[0], _SecurityHelperArgumentFrame)):
+                variant_stack = variant_stack[1:]
+            sig = self._security_binding_stack_signature(variant_stack)
             if idx is not None:
                 result_key = (idx, sig)
                 self._security_note_ta_read(result_key)

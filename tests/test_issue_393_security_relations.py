@@ -245,6 +245,22 @@ plot(v)
     assert f"{outer}.recompute(" in arm
 
 
+def test_revisiting_a_wrappers_written_call_keeps_the_outer_ema_guarded():
+    """Derived from P3-2c's laziness rule (no TradingView reading for this nesting)."""
+    body = _requested("""\
+u(float src) => ta.ema(src, 3)
+wrap(float x) => u(x)
+v = request.security(syminfo.tickerid, "60", close > open ? wrap(wrap(close)) : -1.0)
+plot(v)
+""")
+    # Both expansions of wrap enter the same written u(x). Stopping the
+    # second walk must not move the outer EMA ahead of the ternary.
+    before, result = body.split("_req_sec_0 = ", 1)
+    assert ".compute(" not in before
+    arm = result.split(" ? ", 1)[1].rsplit(" : ", 1)[0]
+    assert ".compute(" in arm and ".recompute(" in arm
+
+
 def test_requested_loop_samples_a_guarded_call_on_its_first_actual_visit():
     """Derived from recorded relation P3-2c (TA2 round 17, ta2-s19c-cx-b report.md :134: ta.ema in a conditional branch is lazy) (machine play)
 
