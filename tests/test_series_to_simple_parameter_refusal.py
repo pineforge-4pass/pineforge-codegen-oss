@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
@@ -17,10 +18,12 @@ from tests._numeric_expected import prior_array_index_checks
 
 # Codegen main from before these refusals: it accepted every refused source.
 CPP_REFERENCE = "47f0e8a59696a8ba9d09166bbf428730f1bee723"
-# Codegen main that the complete-C++ controls are held to, byte for byte. It
-# already emits every intended change those controls saw after the refusals
-# landed, so no fragment of their translation unit may differ from it.
+# The historical generator supplies complete C++ for controls without a newer pin.
 IDENTITY_REFERENCE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
+# a loop's countdown is restored when the bar rolls back
+_CONTROL_FIXTURES = {
+    "loop_tail_qualifier": Path(__file__).parent / "fixtures" / "loop_tail_qualifier.cpp",
+}
 HEADER = '//@version=6\nstrategy("Parameter qualifiers")\n'
 
 
@@ -361,15 +364,19 @@ def identity_reference():
     return tree
 
 
-def _assert_unchanged(source, reference, tmp_path):
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(source, encoding="utf-8")
-    before = transpile_json(pine, root=reference)
-    assert before["ok"], before
+def _assert_unchanged(source, reference, tmp_path, *, fixture=None):
+    if fixture is None:
+        pine = tmp_path / "strategy.pine"
+        pine.write_text(source, encoding="utf-8")
+        before = transpile_json(pine, root=reference)
+        assert before["ok"], before
+        expected = before["cpp"]
+    else:
+        expected = fixture.read_bytes().decode("utf-8")
     cpp = legacy_tickerid_cpp(transpile(source))
     # Derived, not measured: keep the complete qualifier control outside index checks.
     projected = without_udt_namespace(without_ordered_na_predicate(cpp))
-    assert prior_array_index_checks(projected) == before["cpp"]
+    assert prior_array_index_checks(projected) == expected
 
 
 @pytest.mark.parametrize("source,control,code,position", _CASES)
@@ -384,8 +391,9 @@ def test_refused_sources_were_accepted_by_reference(
 
 @pytest.mark.parametrize("source,control,code,position", _CASES)
 def test_paired_controls_keep_complete_cpp(
-        source, control, code, position, identity_reference, tmp_path):
-    _assert_unchanged(control, identity_reference, tmp_path)
+        source, control, code, position, identity_reference, tmp_path, request):
+    _assert_unchanged(control, identity_reference, tmp_path,
+                      fixture=_CONTROL_FIXTURES.get(request.node.callspec.id))
 
 
 @pytest.mark.parametrize("body", [
