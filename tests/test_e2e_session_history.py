@@ -50,6 +50,7 @@ import re
 import weakref
 from dataclasses import dataclass
 from functools import cache
+from math import nan
 from pathlib import Path
 
 import pytest
@@ -524,6 +525,35 @@ def test_requested_session_flag(tmp_path, definitions, payload, session, expecte
         'plot(v ? 1 : 0)\n',
     )["cpp"]
     _assert_completed(_run_requested(cpp, session=session)["chart15"], expected)
+
+
+@pytest.mark.parametrize("definitions,expected", [
+    # TradingView reading e2d057c3, recorded 12-14: ga71s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("{name} = 7.0\n", [nan, 7, 7, 7, 7], id="ga71"),
+    # TradingView reading e2d057c3, recorded 12-14: ga72s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("{name} = syminfo.mintick\n", [nan, 0.01, 0.01, 0.01, 0.01], id="ga72"),
+    # TradingView reading e2d057c3, recorded 12-14: ga73s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("{name} = ta.sma(close, 3)\n", [nan, nan, nan, 6, 9], id="ga73"),
+    # TradingView reading e2d057c3, recorded 12-14: ga74s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("x = close + 1.0\n{name} = x\n", [nan, 4, 7, 10, 13], id="ga74"),
+    # TradingView reading e2d057c3, recorded 12-14: ga75s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("{name} = if close >= open\n    high\nelse\n    low\n",
+                 [nan, 3, 6, 9, 12], id="ga75"),
+    # TradingView reading e2d057c3, recorded 12-14: ga76s/p reads the same through request.security for both names; g[1] is the previous requested bar's value. Excludes chart history.
+    pytest.param("x = close + 1.0\n{name} = x[2]\n", [nan, nan, nan, 4, 7], id="ga76"),
+])
+def test_requested_global_history_by_name(tmp_path, definitions, expected):
+    """The five requested hours close at 3, 6, 9, 12, 15, each at its high.
+
+    Translate the two scripts separately so neither declaration can affect
+    the other's binding. Check both against the previous hourly values.
+    """
+    for name in ("volume", "gvalue"):
+        cpp = _transpiled(
+            tmp_path, definitions.format(name=name)
+            + f'v = request.security(syminfo.tickerid, "60", {name}[1])\nplot(v)\n',
+        )["cpp"]
+        _assert_completed(_run_requested(cpp)["chart15"], expected)
 
 
 REFUSED = {
