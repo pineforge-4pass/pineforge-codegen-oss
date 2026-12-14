@@ -14,7 +14,7 @@ from pineforge_codegen.errors import CompileError
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp, without_udt_namespace
+from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp, without_udt_namespace
 from tests.test_e2e_session_history import function_rule, sources
 
 
@@ -466,6 +466,7 @@ def test_scripts_without_emitted_method_session_history_keep_exact_cpp(body, tmp
         # difference to the reference. Everything outside the evaluators stays
         # exact, and the evaluator still pushes the requested history once.
         assert "void _eval_security_0(" in now["cpp"]
+        actual = legacy_request_clears(actual, before["cpp"])
         assert _without_security_evaluators(actual) == _without_security_evaluators(before["cpp"])
         assert now["cpp"].count("_sec0_expr_hist_0.push(") == 1
     else:

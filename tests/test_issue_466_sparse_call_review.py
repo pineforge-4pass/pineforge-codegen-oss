@@ -36,7 +36,7 @@ from tests._compile import (
     run_emitted_tu,
 )
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._numeric_expected import int64_store
 
@@ -393,6 +393,7 @@ def _same_outcome_as_base(source, tmp_path, base=_BASE, *, kind=None, adjust_ref
         after = {**after, "cpp": after["cpp"].replace(marked, empty[0], 1)}
     if "cpp" in after:
         after["cpp"] = without_ordered_na_predicate(legacy_tickerid_cpp(after["cpp"]))
+        after["cpp"] = legacy_request_clears(after["cpp"], before["cpp"])
     assert after == before, (
         f"head ok={after['ok']}, base ok={before['ok']}; "
         f"head diagnostics {after['diagnostics']}, base diagnostics {before['diagnostics']}"

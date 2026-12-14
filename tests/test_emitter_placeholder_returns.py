@@ -121,8 +121,6 @@ OPEN_GAPS = {
     "barcolor, bgcolor, alert, alertcondition inside an expression": (
         "visit_call.py", "_visit_func_call",
         "func_name in SKIP_FUNC_NAMES and namespace is None"),
-    "request.security without a registered call": (
-        "visit_call.py", "_visit_func_call", "func_name == 'security'"),
     "request.* without a lowering": (
         "visit_call.py", "_visit_func_call", "namespace == 'request'"),
     "color.from_gradient": (

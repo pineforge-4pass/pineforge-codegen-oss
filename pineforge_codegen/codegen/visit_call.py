@@ -157,6 +157,7 @@ from ..ast_nodes import (
 from ..collection_history import history_annotation, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..diagnostic_codes import render_diagnostic
+from ..errors import CodegenInvariantError
 from ..pine_spelling import expr_start
 from ..external_requests import RECORDED_KEY_ANNOTATION, request_stop_marker
 from ..intrinsic_binding import bind_intrinsic_arguments, validate_intrinsic_keywords
@@ -2780,8 +2781,8 @@ class CallVisitor:
                         return f"std::make_tuple({', '.join(parts)})"
                     return f"_req_sec_{sec_id}"
 
-                # Fallback
-                return "na<double>()"
+                # Analysis binds a required expression and registers its site.
+                raise CodegenInvariantError(node)
             if func_name == "security_lower_tf":
                 # ``request.security_lower_tf`` is matched against the
                 # registered SecurityCallInfo by AST identity of the

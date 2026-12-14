@@ -15,15 +15,9 @@ close, the chart close and the hour close -- equals TradingView's Signal. A
 matching arm (an override picking "4H") runs like the same selection spelled
 as a ternary: identical traces and trades.
 
-Two neighbours stay refused, with TradingView's tapes saying why:
-
-* an arm that yields ``na`` (``tf_switch_na_arm``: TradingView books the
-  no-arm tape byte for byte) -- the script's own switch would store the
-  ``na`` in the timeframe string as a number; before, a ``request.security``
-  switch with an ``na`` arm was refused or failed the C++ compile;
-* ``request.security_lower_tf`` with no default arm (``lowertf_no_arm``:
-  TradingView returns one intrabar per chart bar, the chart bar) -- the
-  engine's lower-timeframe request needs a strictly finer timeframe.
+The lower-timeframe tape records one intrabar per chart bar, the chart
+bar itself. Both requests register the same fallback. An explicit ``na``
+arm stays refused because the switch would store a number in a string.
 """
 
 from __future__ import annotations
@@ -117,18 +111,24 @@ def test_switch_without_default_runs_like_its_ternary(pair_runs):
     print("tf switch:", assert_same_runs(ok(pair_runs, "shape"), ok(pair_runs, "reference")))
 
 
-@pytest.mark.parametrize("probe, tape, entry_signal, refusal", [
-    ("tf_switch_na_arm", "tf_switch_no_arm_tv_trades.csv",
-     "tf=na chart=true hour=false", "request.security timeframe switch arm is na"),
-    ("lowertf_no_arm", "lowertf_no_arm_tv_trades.csv", "n=1 chart=true",
-     "request.security_lower_tf timeframe switch requires a default arm"),
-])
-def test_what_the_engine_cannot_run_stays_refused(probe, tape, entry_signal, refusal):
+def _check_entries(tape, entry_signal):
     rows = _tape(tape)  # TradingView runs the probe: 41 trades, each entry this Signal
     assert len({r["Trade number"] for r in rows}) == 41
     assert {r["Signal"] for r in rows if r["Type"].startswith("Entry")} == {entry_signal}
-    with pytest.raises(CompileError, match=refusal):
-        transpile((FIXTURES / f"{probe}.pine").read_text())
+
+
+def test_unmatched_lower_timeframe_switch_registers_the_chart_timeframe():
+    _check_entries("lowertf_no_arm_tv_trades.csv", "n=1 chart=true")
+    cpp = transpile((FIXTURES / "lowertf_no_arm.pine").read_text())
+    [registration] = [line for line in cpp.splitlines()
+                      if "register_security_lower_tf_eval(" in line]
+    assert ": (script_tf_)" in registration
+
+
+def test_an_na_arm_of_a_timeframe_switch_is_refused_as_such():
+    _check_entries("tf_switch_no_arm_tv_trades.csv", "tf=na chart=true hour=false")
+    with pytest.raises(CompileError, match="request.security timeframe switch arm is na"):
+        transpile((FIXTURES / "tf_switch_na_arm.pine").read_text())
 
 
 def test_an_na_arm_of_a_lower_timeframe_switch_is_refused_as_such():
