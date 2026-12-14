@@ -4141,62 +4141,52 @@ class CallVisitor:
             comment_n = p.get("comment")
             oca_name_n = p.get("oca_name")
 
-            has_price_exit = any(x is not None for x in
-                                [limit_n, stop_n, profit_n, loss_n,
-                                 trail_pts_n, trail_off_n, trail_pr_n])
-            if has_price_exit:
-                limit_val = self._visit_float_arg(limit_n)
-                stop_val = self._visit_float_arg(stop_n)
-                trail_pts = self._visit_float_arg(trail_pts_n)
-                trail_off = self._visit_float_arg(trail_off_n)
-                trail_pr = self._visit_float_arg(trail_pr_n)
-                qty_pct = self._visit_float_arg(qty_pct_n, "100.0")
-                qty_val = self._visit_float_arg(qty_n)
-                comment = self._strategy_string_arg(comment_n)
-                oca_val = self._strategy_string_arg(oca_name_n)
-                profit_ticks = self._visit_float_arg(profit_n)
-                loss_ticks = self._visit_float_arg(loss_n)
-
-                record_order_call(self, node, "exit", {
-                    "id": (exit_id, p.get("id")), "from_entry": (from_id, p.get("from_entry")),
-                    "limit": (limit_val, limit_n, "na<double>()"),
-                    "stop": (stop_val, stop_n, "na<double>()"),
-                    "trail_points": (trail_pts, trail_pts_n, "na<double>()"),
-                    "trail_offset": (trail_off, trail_off_n, "na<double>()"),
-                    "trail_price": (trail_pr, trail_pr_n, "na<double>()"),
-                    "qty_percent": (qty_pct, qty_pct_n, "100.0"),
-                    "comment": (comment, comment_n, '""'),
-                    "qty": (qty_val, qty_n, "na<double>()"),
-                    "oca_name": (oca_val, oca_name_n, '""'),
-                    "profit_ticks": (profit_ticks, profit_n, "na<double>()"),
-                    "loss_ticks": (loss_ticks, loss_n, "na<double>()"),
-                }, form="levels")
-                exit_args = (
-                    f"{exit_id}, {from_id}, {limit_val}, {stop_val}, "
-                    f"{trail_pts}, {trail_off}, {trail_pr}, {qty_pct}, {comment}, "
-                    f"{qty_val}, {oca_val}, {profit_ticks}, {loss_ticks}"
-                )
-                leg_comments = tuple(
-                    None if isinstance(arg, NaLiteral) else arg
-                    for arg in (
-                        p.get("comment_profit"),
-                        p.get("comment_loss"),
-                        p.get("comment_trailing"),
-                    )
-                )
-                if any(arg is not None for arg in leg_comments):
-                    leg_args = ", ".join(
-                        "std::nullopt" if arg is None else self._strategy_string_arg(arg)
-                        for arg in leg_comments
-                    )
-                    return f"strategy_exit_with_leg_comments({exit_args}, {leg_args})"
-                return f"strategy_exit({exit_args})"
+            limit_val = self._visit_float_arg(limit_n)
+            stop_val = self._visit_float_arg(stop_n)
+            trail_pts = self._visit_float_arg(trail_pts_n)
+            trail_off = self._visit_float_arg(trail_off_n)
+            trail_pr = self._visit_float_arg(trail_pr_n)
+            qty_pct = self._visit_float_arg(qty_pct_n, "100.0")
+            qty_val = self._visit_float_arg(qty_n)
             comment = self._strategy_string_arg(comment_n)
+            oca_val = self._strategy_string_arg(oca_name_n)
+            profit_ticks = self._visit_float_arg(profit_n)
+            loss_ticks = self._visit_float_arg(loss_n)
+
             record_order_call(self, node, "exit", {
                 "id": (exit_id, p.get("id")), "from_entry": (from_id, p.get("from_entry")),
+                "limit": (limit_val, limit_n, "na<double>()"),
+                "stop": (stop_val, stop_n, "na<double>()"),
+                "trail_points": (trail_pts, trail_pts_n, "na<double>()"),
+                "trail_offset": (trail_off, trail_off_n, "na<double>()"),
+                "trail_price": (trail_pr, trail_pr_n, "na<double>()"),
+                "qty_percent": (qty_pct, qty_pct_n, "100.0"),
                 "comment": (comment, comment_n, '""'),
-            }, form="cancel_bracket")
-            return f"strategy_exit_cancel_bracket({exit_id}, {from_id}, {comment})"
+                "qty": (qty_val, qty_n, "na<double>()"),
+                "oca_name": (oca_val, oca_name_n, '""'),
+                "profit_ticks": (profit_ticks, profit_n, "na<double>()"),
+                "loss_ticks": (loss_ticks, loss_n, "na<double>()"),
+            }, form="levels")
+            exit_args = (
+                f"{exit_id}, {from_id}, {limit_val}, {stop_val}, "
+                f"{trail_pts}, {trail_off}, {trail_pr}, {qty_pct}, {comment}, "
+                f"{qty_val}, {oca_val}, {profit_ticks}, {loss_ticks}"
+            )
+            leg_comments = tuple(
+                None if isinstance(arg, NaLiteral) else arg
+                for arg in (
+                    p.get("comment_profit"),
+                    p.get("comment_loss"),
+                    p.get("comment_trailing"),
+                )
+            )
+            if any(arg is not None for arg in leg_comments):
+                leg_args = ", ".join(
+                    "std::nullopt" if arg is None else self._strategy_string_arg(arg)
+                    for arg in leg_comments
+                )
+                return f"strategy_exit_with_leg_comments({exit_args}, {leg_args})"
+            return f"strategy_exit({exit_args})"
 
         if func_name == "cancel":
             p = self._resolve_func_args(node, "strategy.cancel")
