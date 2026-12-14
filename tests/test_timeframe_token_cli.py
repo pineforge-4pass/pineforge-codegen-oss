@@ -74,7 +74,10 @@ def test_a_result_is_one_compact_line(monkeypatch):
 
 
 def test_request_and_result_follow_protocol_version(monkeypatch):
-    monkeypatch.setattr(timeframe_token_cli, "PROTOCOL_VERSION", 2)
+    # Pinned the removed key; the behaviour is the one path's.
+    from pineforge_codegen import wire_codecs
+
+    monkeypatch.setattr(wire_codecs, "PROTOCOL_VERSION", 2)
     assert _main(monkeypatch, b'{"version":2,"values":[]}') == (
         0, b'{"version":2,"tokens":[]}\n', "")
     assert _main(monkeypatch, _request([])) == (2, b"", MALFORMED_TEXT)

@@ -15,7 +15,8 @@ import math
 import re
 from contextlib import contextmanager
 
-from .lexer import Token, TokenType
+from .dialects import source_version
+from .lexer import Token, Tokens, TokenType
 from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
@@ -44,15 +45,6 @@ class ParseError(Exception):
         self.token = token
 
 
-# ``//@version=N`` as TradingView reads it (tests/test_version_directive.py): the
-# whole line, spaces, tabs or form feeds allowed before ``//``, between ``//``
-# and ``@version``, around ``=`` and at the end, ASCII digits; a line ends at
-# ``\r\n``, ``\r`` or ``\n``.
-_VERSION_DIRECTIVE_RE = re.compile(
-    r"[ \t\f]*//[ \t\f]*@version[ \t\f]*=[ \t\f]*([0-9]+)[ \t\f]*"
-)
-_TRADINGVIEW_LINE_END_RE = re.compile(r"\r\n|\r|\n")
-
 # Type annotation keywords
 TYPE_KEYWORDS = {
     TokenType.TYPE_INT, TokenType.TYPE_FLOAT,
@@ -70,19 +62,25 @@ COMPOUND_ASSIGN_OPS = {
 }
 
 
+def short_circuits(node: BinOp) -> bool:
+    """Only a short-circuit operation introduces a conditional right operand."""
+    return (node.op in ("and", "or")
+            and (node.annotations or {}).get("logical_evaluation") != "eager")
+
+
 class Parser:
     def __init__(self, tokens: list[Token], *, source: str = "", filename: str = "<input>",
                  budget: TimeBudget | None = None, library: bool = False) -> None:
         self.tokens = tokens
         self.pos = 0
-        self._source = source
+        entry = tokens if isinstance(tokens, Tokens) else Tokens(source_version(source))
+        self._version, self._dialect = entry.version, entry.dialect
         self._filename = filename
         self._budget = budget
         # A Pine library module (``library_modules``): its ``library()``
         # declaration and ``export`` declarations parse instead of being
         # refused, and a ``const`` qualifier is recorded on its declaration.
         self._library = library
-        self._pine_version: int | None = None
         # Syntax levels around the parse position, and the depth of each
         # operator/postfix chain subtree measured so far (held by id; the
         # parser never discards a node it built, so ids stay unique).
@@ -229,9 +227,7 @@ class Parser:
 
     def parse(self) -> Program:
         """Parse the full program, returning a Program node."""
-        version = self._extract_version()
-        self._pine_version = version
-        prog = Program(version=version)
+        prog = Program(version=self._version, dialect=self._dialect)
         self._skip_newlines()
 
         while not self._at_end():
@@ -250,24 +246,8 @@ class Parser:
         return prog
 
     def _extract_version(self) -> int | None:
-        """The version of the script's ``//@version=N`` directive.
-
-        TradingView's rule (tests/test_version_directive.py, 46 probes): the
-        FIRST line holding nothing but ``//``, ``@version``, ``=`` and ASCII
-        digits, with optional spaces, tabs or form feeds around each, anywhere
-        in the script -- read line by line, where a carriage return ends a line
-        too, so such a line inside a multiline string counts as well. Case,
-        ``///``, a space after ``@``, trailing text, code before it on the line,
-        any other blank (vertical tab, no-break space) or a carriage return
-        inside it make it no directive.
-        """
-        if not self._source:
-            return None
-        for line in _TRADINGVIEW_LINE_END_RE.split(self._source):
-            match = _VERSION_DIRECTIVE_RE.fullmatch(line)
-            if match is not None:
-                return int(match.group(1))
-        return None
+        """The directive already read at module entry."""
+        return self._version
 
     def _raise_syntax_error(self, error: ParseError) -> None:
         raise CompileError([Diagnostic(
@@ -1286,7 +1266,8 @@ class Parser:
         self._consume(TokenType.INDENT)
         body = self._parse_block()
         self._consume(TokenType.DEDENT)
-        node = ForStmt(var=var_name, start=start, end=end, step=step, body=body)
+        node = ForStmt(var=var_name, start=start, end=end, step=step, body=body,
+                       rules=self._dialect.loops)
         if step_location is not None:
             node.annotations = {"for_step_location": step_location}
         return self._set_loc(node, start_tok)
@@ -1332,11 +1313,7 @@ class Parser:
                 else:
                     default_body = self._parse_arm_line()
             else:
-                if (
-                    default_token is not None
-                    and not cases
-                    and self._pine_version == 6
-                ):
+                if default_token is not None and not self._dialect.grammar.case_after_default(cases):
                     raise ParseError(
                         "Mismatched input '=>' expecting set 'a case expression'.",
                         default_token,
@@ -1546,49 +1523,30 @@ class Parser:
         return False
 
     def _parse_or(self):
-        start_tok = self._current()
-        left = self._parse_and()
-        in_continuation = False
-        while True:
-            self._skip_newlines_in_continuation(in_continuation)
-            if self._match(TokenType.OR):
-                right = self._parse_and()
-                left = BinOp(left=left, op="or", right=right)
-                self._set_loc(left, start_tok)
-                self._check_chain(left, start_tok)
-            elif not in_continuation and self._try_line_continuation(TokenType.OR):
-                in_continuation = True
-                self._advance()  # consume OR
-                right = self._parse_and()
-                left = BinOp(left=left, op="or", right=right)
-                self._set_loc(left, start_tok)
-                self._check_chain(left, start_tok)
-            else:
-                break
-        if in_continuation:
-            self._match(TokenType.DEDENT)
-        return left
+        return self._parse_logical(TokenType.OR, self._parse_and)
 
     def _parse_and(self):
+        return self._parse_logical(TokenType.AND, self._parse_comparison)
+
+    def _parse_logical(self, operator: TokenType, parse_operand):
         start_tok = self._current()
-        left = self._parse_comparison()
+        left = parse_operand()
         in_continuation = False
         while True:
             self._skip_newlines_in_continuation(in_continuation)
-            if self._match(TokenType.AND):
-                right = self._parse_comparison()
-                left = BinOp(left=left, op="and", right=right)
-                self._set_loc(left, start_tok)
-                self._check_chain(left, start_tok)
-            elif not in_continuation and self._try_line_continuation(TokenType.AND):
+            op = self._match(operator)
+            if op is None:
+                if in_continuation or not self._try_line_continuation(operator):
+                    break
                 in_continuation = True
-                self._advance()  # consume AND
-                right = self._parse_comparison()
-                left = BinOp(left=left, op="and", right=right)
-                self._set_loc(left, start_tok)
-                self._check_chain(left, start_tok)
-            else:
-                break
+                op = self._advance()
+            # A library expression can be emitted in its caller (e.g. a default
+            # argument). Its control flow belongs to the source that wrote it.
+            evaluation = self._dialect.grammar.operations.logical
+            left = BinOp(left=left, op=op.value, right=parse_operand(),
+                         annotations={"logical_evaluation": evaluation})
+            self._set_loc(left, start_tok)
+            self._check_chain(left, start_tok)
         if in_continuation:
             self._match(TokenType.DEDENT)
         return left

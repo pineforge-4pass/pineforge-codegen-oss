@@ -79,7 +79,9 @@ import functools
 import re
 
 from ..errors import Phase
-from ..loop_types import for_in_element_spec
+from ..loop_types import (
+    CountedLoop, Continuation, HeaderUse, StepRule, counted_loop, for_in_element_spec,
+)
 from ..ast_nodes import (
     ASTNode,
     Assignment,
@@ -2119,31 +2121,24 @@ class StmtVisitor:
                     '+ std::to_string(::kLoopTimeLimitMs) + " ms)");'
                 )
             return
-        if self._for_header_mentions_counter(node):
+        operation = counted_loop(node)
+        if operation.binds_header:
             self._visit_counter_bound_for(node, lines, indent, value_target)
             return
         pad = "    " * indent
-        counter_cpp_type = self._for_counter_cpp_type(node.start, step=node.step)
+        counter_cpp_type = operation.cpp_type
         start = self._visit_expr(node.start)
         end = self._visit_expr(node.end)
         step = self._visit_expr(node.step) if node.step is not None else "1"
         var = self._safe_name(node.var)  # new AST uses .var instead of .var_name
 
-        # Pine infers loop direction from the initial ``from``/``to`` values for
-        # both implicit and explicit ``by`` loops. The ``by`` value is a positive
-        # magnitude; descending loops subtract it. ``to`` can change during the
-        # loop, so refresh the cached end expression after each iteration while
-        # keeping the initial direction and step fixed.
         fid = self._for_counter
         self._for_counter += 1
         fold = self._closed_trade_folds.get(id(node))
         if value_target is None and fold is not None and fold[0] is node:
             self._emit_closed_trade_fold(node, fold[1], lines, indent, var)
             return
-        s_var = f"_for_start_{fid}"
-        e_var = f"_for_end_{fid}"
-        step_var = f"_for_step_{fid}"
-        down_var = f"_for_down_{fid}"
+        names = tuple(f"_for_{part}_{fid}" for part in ("start", "end", "step", "down"))
         # The dedicated counter query selects every header slot. Float counters
         # keep their raw step; integer counters retain the existing na-safe narrowing.
         if counter_cpp_type == "double":
@@ -2164,25 +2159,8 @@ class StmtVisitor:
                        for operand in (node.start, node.end, node.step))
             )
         timer = self._start_loop_watchdog(node, lines, indent)
-        lines.append(f"{pad}{counter_cpp_type} {s_var} = {start_cpp};")
-        lines.append(f"{pad}{counter_cpp_type} {e_var} = {end_cpp};")
-        lines.append(f"{pad}{counter_cpp_type} {step_var} = {step_cpp};")
-        na_guard = self._emit_for_direction(
-            node, lines, indent, counter_cpp_type, (s_var, e_var, step_var, down_var),
-            na_capable, self._pine_v5_body,
-        )
-        # Pine v6 evaluates ``to`` before every iteration; v5 (a v5 library's
-        # body) fixes it before the first one.
-        refresh = "" if self._pine_v5_body else f", {e_var} = {end_cpp}"
-        continuation = self._for_continuation(
-            counter_cpp_type, var, e_var, step_var, down_var,
-        )
-        lines.append(
-            f"{pad}for ({counter_cpp_type} {var} = {s_var}; "
-            f"{na_guard}"
-            f"{continuation}; "
-            f"{var} += ({down_var} ? -{step_var} : {step_var})"
-            f"{refresh}) {{"
+        self._emit_plain_for_header(
+            operation, lines, indent, var, names, start_cpp, end_cpp, step_cpp, na_capable,
         )
         timer.tick(lines, indent + 1)
         self._emit_counted_loop_body(node, lines, indent + 1, value_target)
@@ -2207,10 +2185,29 @@ class StmtVisitor:
                 and self._integer_na_operand(part))
             for part in parts)
 
-    def _for_continuation(self, counter_cpp_type, var, end, step, down) -> str:
-        if counter_cpp_type == "double":
+    def _emit_plain_for_header(
+        self, operation: CountedLoop, lines, indent, var, names,
+        start_cpp, end_cpp, step_cpp, na_capable,
+    ) -> None:
+        """A counter whose declaration can stay inside the for statement."""
+        start, end, step, _down = names
+        pad = "    " * indent
+        family = operation.cpp_type
+        lines.append(f"{pad}{family} {start} = {start_cpp};")
+        lines.append(f"{pad}{family} {end} = {end_cpp};")
+        lines.append(f"{pad}{family} {step} = {step_cpp};")
+        guard = self._emit_for_direction(operation, lines, indent, names, na_capable)
+        tail = self._for_test_and_advance(operation, var, names, end_cpp)
+        lines.append(f"{pad}for ({family} {var} = {start}; {guard}{tail}) {{")
+
+    def _for_test_and_advance(self, operation: CountedLoop, var, names, end_cpp) -> str:
+        """A continue advances and re-tests; a break evaluates neither operand."""
+        _start, end, step, down = names
+        if operation.continuation is Continuation.SIGNED_DISTANCE:
             self._uses_tv_float_step_end = True
-        return for_continuation(counter_cpp_type, var, end, step, down)
+        test = for_continuation(operation.cpp_type, var, end, step, down)
+        refresh = f", {end} = {end_cpp}" if operation.refreshes_end else ""
+        return f"{test}; {var} += ({down} ? -{step} : {step}){refresh}"
 
     def _for_header_reads_new_counter(self, node: ForStmt) -> bool:
         """Use the shared counter binding for requested floating loops.
@@ -2218,49 +2215,23 @@ class StmtVisitor:
         Their continuation always reads the live counter in the distance
         to the end, even when neither source expression names it.
         """
-        return (self._for_counter_cpp_type(node.start, step=node.step) == "double"
-                or self._for_header_mentions_counter(node))
-
-    def _for_header_mentions_counter(self, node: ForStmt) -> bool:
-        """The loop's own counter wins in end/step, including over outer names."""
-        return any(
-            self._for_expr_reads_new_counter(node, expression)
-            for expression in (node.end, node.step)
-        )
-
-    def _for_expr_reads_new_counter(self, node: ForStmt, expression) -> bool:
-        """Find reads resolved to this counter, including helper arguments."""
-        binding = (id(node), node.var)
-        return bool(node.var) and any(
-            isinstance(part, Identifier)
-            and self.ctx.identifier_decl_bindings.get(id(part)) == binding
-            for part in self._walk_ast(expression)
-        )
-
-    def _emit_for_step_stop(
-        self, node: ForStmt, step_var: str, lines: list[str], indent: int,
-        *, pine_v5: bool, counter_cpp_type: str = "int",
-    ) -> None:
-        """Use the runtime.error stop path for v6's RE10021."""
-        if node.step is not None and not pine_v5:
-            pad = "    " * indent
-            # NaN already fails the comparison, but negative infinity passes it.
-            present = f"!is_na({step_var}) && " if counter_cpp_type == "int" else ""
-            lines.append(
-                f"{pad}if ({present}{step_var} <= 0) "
-                """pine_runtime_error("'step' in loop must be greater than zero");"""
-            )
+        operation = counted_loop(node)
+        return operation.binds_header or operation.continuation is Continuation.SIGNED_DISTANCE
 
     def _emit_for_direction(
-        self, node, lines, indent, counter_cpp_type, names, na_capable, pine_v5,
+        self, operation: CountedLoop, lines, indent, names, na_capable,
     ) -> str:
         """Emit the once-read step policy and return the integer sentinel guard."""
         start, end, step, down = names
         pad = "    " * indent
-        self._emit_for_step_stop(
-            node, step, lines, indent, pine_v5=pine_v5, counter_cpp_type=counter_cpp_type,
-        )
-        if counter_cpp_type == "int":
+        if operation.step is StepRule.REQUIRE_POSITIVE:
+            # RE10021: NaN fails the comparison, but negative infinity passes it.
+            present = f"!is_na({step}) && " if operation.cpp_type == "int" else ""
+            lines.append(
+                f"{pad}if ({present}{step} <= 0) "
+                """pine_runtime_error("'step' in loop must be greater than zero");"""
+            )
+        if operation.cpp_type == "int":
             # Negating the integer na sentinel would overflow. A v5 library
             # uses the step magnitude and substitutes one for zero.
             present = f"!is_na({step}) && " if na_capable else ""
@@ -2277,7 +2248,7 @@ class StmtVisitor:
         value_target: tuple[str, str | None] | None = None,
     ) -> None:
         """Render chart expressions around the shared counter-bound loop."""
-        counter_cpp_type = self._for_counter_cpp_type(node.start, step=node.step)
+        counter_cpp_type = counted_loop(node).cpp_type
         start = self._visit_expr(node.start)
         start_cpp = (
             self._coerce_double_slot(f"({start})", node.start)
@@ -2291,7 +2262,6 @@ class StmtVisitor:
             self._emit_counter_bound_loop(
                 node, lines, indent, start=start, var=self._safe_name(node.var),
                 start_cpp=start_cpp, names=names, render=self._visit_expr,
-                counter_cpp_type=counter_cpp_type,
                 emit_body=lambda body_indent: self._emit_loop_body(
                     node.body, lines, body_indent, value_target,
                 ),
@@ -2300,26 +2270,23 @@ class StmtVisitor:
     def _emit_counter_bound_loop(
         self, node: ForStmt, lines: list[str], indent: int, *,
         start: str, start_cpp: str, var: str, names: tuple[str, str, str, str],
-        counter_cpp_type: str, render, emit_body,
-        guard_na: bool = False, pine_v5: bool | None = None, timer: _LoopWatchdog | None = None,
+        render, emit_body, guard_na: bool = False, timer: _LoopWatchdog | None = None,
     ) -> None:
         """Shared chart/security lowering; callers supply lexical renderers.
 
         ``start`` has already been rendered outside the counter's binding.
         Header expressions and the body are rendered with that binding active.
         """
-        if pine_v5 is None:
-            pine_v5 = self._pine_v5_body
-        s_var, e_var, step_var, down_var = names
+        operation = counted_loop(node)
+        counter_cpp_type = operation.cpp_type
+        s_var, e_var, step_var, _down_var = names
         pad = "    " * indent
         inner = "    " * (indent + 1)
         lines.append(f"{pad}{{")
         if timer is None:
             timer = self._start_loop_watchdog(node, lines, indent + 1)
         lines.append(f"{inner}{counter_cpp_type} {s_var} = {start_cpp};")
-        # TradingView measures the v6 step and direction's end at counter 0,
-        # then re-reads a counter-dependent end at the start before testing.
-        initial_counter = s_var if pine_v5 else "0"
+        initial_counter = operation.direction_counter(s_var)
         lines.append(f"{inner}{counter_cpp_type} {var} = {initial_counter};")
         end = render(node.end)
         step = render(node.step) if node.step is not None else "1"
@@ -2336,25 +2303,13 @@ class StmtVisitor:
             )
         lines.append(f"{inner}{counter_cpp_type} {e_var} = {end_cpp};")
         lines.append(f"{inner}{counter_cpp_type} {step_var} = {step_cpp};")
-        na_guard = self._emit_for_direction(
-            node, lines, indent + 1, counter_cpp_type, names, na_capable, pine_v5,
-        )
-        if not pine_v5:
+        na_guard = self._emit_for_direction(operation, lines, indent + 1, names, na_capable)
+        if operation.refreshes_end:
             lines.append(f"{inner}{var} = {s_var};")
-            if self._for_expr_reads_new_counter(node, node.end):
+            if operation.header_use is HeaderUse.END:
                 lines.append(f"{inner}{e_var} = {end_cpp};")
-        # A continue advances the counter and refreshes the end; break does
-        # neither. Initial direction and the once-read step stay fixed.
-        refresh = "" if pine_v5 else f", {e_var} = {end_cpp}"
-        continuation = self._for_continuation(
-            counter_cpp_type, var, e_var, step_var, down_var,
-        )
-        lines.append(
-            f"{inner}for (; {na_guard}"
-            f"{continuation}; "
-            f"{var} += ({down_var} ? -{step_var} : {step_var})"
-            f"{refresh}) {{"
-        )
+        tail = self._for_test_and_advance(operation, var, names, end_cpp)
+        lines.append(f"{inner}for (; {na_guard}{tail}) {{")
         timer.tick(lines, indent + 2)
         emit_body(indent + 2)
         lines.append(f"{inner}}}")
@@ -2394,7 +2349,7 @@ class StmtVisitor:
         value_target: tuple[str, str | None] | None = None,
     ) -> None:
         """Emit a counted loop's body with its lexical counter binding."""
-        counter_cpp_type = self._for_counter_cpp_type(node.start, step=node.step)
+        counter_cpp_type = counted_loop(node).cpp_type
         binding = (
             self._counter_bound_binding(node, counter_cpp_type)
             if counter_cpp_type == "double"
@@ -2404,12 +2359,8 @@ class StmtVisitor:
             self._emit_loop_body(node.body, lines, indent, value_target)
 
     @contextmanager
-    def _counted_loop_binding(
-        self, node: ForStmt, counter_cpp_type: str | None = None,
-    ):
-        """The same primitive counter scope for header reads and the body."""
-        if counter_cpp_type is None:
-            counter_cpp_type = self._for_counter_cpp_type(node.start, step=node.step)
+    def _counted_loop_binding(self, node: ForStmt, counter_cpp_type: str):
+        """Primitive counter scope for header reads and the body."""
         # Register the loop counter so reads of it inside the body resolve (the
         # unknown-identifier guard in _visit_ident would otherwise flag it).
         saved_loop = self._current_loop_vars

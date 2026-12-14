@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pineforge_codegen.errors import SourceLocation
+from pineforge_codegen.source_dialect import LoopRules, SourceDialect
 
 
 # A MemberAccess (a field, or a method call's callee) written straight after a
@@ -67,6 +68,11 @@ class ArgOrder:
 class Program(ASTNode):
     body: list = field(default_factory=list)
     version: int | None = None
+    dialect: SourceDialect | None = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.dialect is None:
+            self.dialect = SourceDialect.bind(self.version)
 
 
 @dataclass
@@ -142,6 +148,7 @@ class ForStmt(ASTNode):
     end: Any = None
     step: Any | None = None
     body: list = field(default_factory=list)
+    rules: LoopRules = field(default_factory=LoopRules, compare=False, repr=False)
 
 
 @dataclass

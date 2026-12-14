@@ -5,11 +5,11 @@ import path (``user/name/version``) to library source text. With
 ``libraries=None`` they come from the environment the runner sets:
 
 - ``PINEFORGE_PINE_LIBRARIES=<dir>``: ``<dir>/libraries.json``
-  (``pineforge-pine-libraries/v1``) and ``<dir>/<user>/<name>/<version>.pine``,
+  and ``<dir>/<user>/<name>/<version>.pine``,
   the original library source bytes. The directory is case-wide: it holds every
   library any probe of the case pins.
 - ``PINEFORGE_REQUESTS_ROOT=<dir>``: one ``<slug>/requests.json``
-  (``pineforge-probe-requests/v1``) per probe of the case that pins data, with
+  per probe of the case that pins data, with
   every file it references under ``<slug>/files/<sha256>``.
 
 A script's imports resolve only through its own manifest, never through the
@@ -31,17 +31,19 @@ and each source is verified against the manifest entry's ``sha256``.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from .wire_codecs import (
+    LIBRARIES_SCHEMA as LIBRARIES_SCHEMA, REQUESTS_SCHEMA as REQUESTS_SCHEMA,
+    IndexedLibrary, LibraryPin, RequestManifest, decode_library_index, decode_request_manifest,
+)
+
 LIBRARIES_ENV = "PINEFORGE_PINE_LIBRARIES"
 REQUESTS_ENV = "PINEFORGE_REQUESTS_ROOT"
-LIBRARIES_SCHEMA = "pineforge-pine-libraries/v1"
-REQUESTS_SCHEMA = "pineforge-probe-requests/v1"
 
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -133,33 +135,26 @@ class _Pinned(LibraryResolver):
     """The libraries one probe's requests manifest pins."""
 
     def __init__(self, library_dir: Path, requests_root: Path, slug_dir: Path,
-                 manifest: dict) -> None:
+                 manifest: RequestManifest) -> None:
         self._library_dir = library_dir
         self._requests_root = requests_root
         self._slug_dir = slug_dir
         self._where = f"{slug_dir.name}/requests.json"
-        self._pins: dict[str, dict] = {}
-        for entry in manifest.get("libraries") or []:
-            if isinstance(entry, dict) and isinstance(entry.get("import"), str):
-                self._pins.setdefault(entry["import"], entry)
-        self._index: dict | None = None
+        self._pins: dict[str, LibraryPin] = {}
+        for pin in manifest.libraries:
+            self._pins.setdefault(pin.path, pin)
+        self._index: dict[str, IndexedLibrary] | None = None
 
     def pinned(self, path: str) -> bool:
         return path in self._pins
 
-    def _library_index(self) -> dict:
+    def _library_index(self) -> dict[str, IndexedLibrary]:
         if self._index is None:
-            self._index = {}
             try:
-                doc = json.loads((self._library_dir / "libraries.json")
-                                 .read_text(encoding="utf-8"))
+                text = (self._library_dir / "libraries.json").read_text(encoding="utf-8")
+                self._index = decode_library_index(text)
             except (OSError, ValueError):
-                doc = None
-            if (isinstance(doc, dict)
-                    and doc.get("schemaVersion", LIBRARIES_SCHEMA) == LIBRARIES_SCHEMA
-                    and isinstance(doc.get("libraries"), dict)):
-                self._index = {k: v for k, v in doc["libraries"].items()
-                               if isinstance(v, dict)}
+                self._index = {}
         return self._index
 
     def load(self, path: str) -> LibrarySource:
@@ -168,26 +163,25 @@ class _Pinned(LibraryResolver):
             raise LibraryResolveError(
                 f"library '{path}' is not pinned by this script's requests "
                 f"manifest ({self._where})")
-        access = entry.get("access")
+        access = entry.access
         if not (isinstance(access, str) and access.startswith("open")):
             raise LibraryResolveError(
                 f"library '{path}' is not open-source (access {access!r}); "
                 "PineForge inlines open libraries only")
-        sha = entry.get("sha256")
-        if not (isinstance(sha, str) and _SHA256_RE.fullmatch(sha)):
+        sha = entry.sha256
+        if sha is None or not _SHA256_RE.fullmatch(sha):
             raise LibraryResolveError(
                 f"library '{path}' has no valid sha256 in {self._where}")
-        indexed = self._library_index().get(path) or {}
-        indexed_access = indexed.get("access")
+        indexed = self._library_index().get(path, IndexedLibrary())
+        indexed_access = indexed.access
         if indexed_access is not None and not (
                 isinstance(indexed_access, str) and indexed_access.startswith("open")):
             raise LibraryResolveError(
                 f"library '{path}' is not open-source (access {indexed_access!r} "
                 "in libraries.json); PineForge inlines open libraries only")
         candidates = [self._slug_dir / "files" / sha]
-        rel = indexed.get("file")
-        if isinstance(rel, str) and rel and not Path(rel).is_absolute() \
-                and ".." not in Path(rel).parts:
+        rel = indexed.file
+        if rel and not Path(rel).is_absolute() and ".." not in Path(rel).parts:
             candidates.append(self._library_dir / rel)
         candidates.append(self._library_dir / f"{path}.pine")
         seen: list[str] = []
@@ -215,25 +209,21 @@ class _Pinned(LibraryResolver):
             f"${REQUESTS_ENV}/{self._slug_dir.name}/files and ${LIBRARIES_ENV})")
 
 
-def _manifest_for(text: str, requests_root: Path) -> tuple[Path | None, dict | None, str]:
+def _manifest_for(text: str, requests_root: Path) -> tuple[Path | None, RequestManifest | None, str]:
     """The one requests manifest under ``requests_root`` pinning ``text``."""
     digests = source_digests(text)
-    matches: list[tuple[Path, dict]] = []
+    matches: list[tuple[Path, RequestManifest]] = []
     try:
         candidates = sorted(requests_root.glob("*/requests.json"))
     except OSError:
         candidates = []
     for path in candidates:
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            manifest = decode_request_manifest(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(doc, dict) or doc.get("schemaVersion") != REQUESTS_SCHEMA:
-            continue
-        probe = doc.get("probe")
-        sha = probe.get("strategySha256") if isinstance(probe, dict) else None
-        if isinstance(sha, str) and sha.lower() in digests:
-            matches.append((path.parent, doc))
+        if manifest is not None and manifest.strategy_sha256 in digests:
+            matches.append((path.parent, manifest))
     if len(matches) == 1:
         return matches[0][0], matches[0][1], ""
     if not matches:

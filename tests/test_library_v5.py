@@ -88,6 +88,69 @@ def test_and_or_evaluate_both_operands_in_a_v5_body_only():
     assert "_pf_v5_l" not in v6
 
 
+@pytest.mark.parametrize("left,op,cpp_op", [("false", "and", "&&"), ("true", "or", "||")])
+def test_v5_logical_evaluation_is_independent_of_unrelated_requests(left, op, cpp_op):
+    body = f"export f(bool b) => {left} {op} b\n"
+    call = "x = F.f(close > open) ? 1 : 0\n"
+    plain = _body(_cpp(body, call), "Five_v1__f")
+    # Even a decisive left operand must not skip the read of b.
+    assert re.search(
+        rf"const bool (\w+) = \({left}\); const bool (\w+) = \(\w+\); "
+        rf"return \1 {re.escape(cpp_op)} \2;", plain,
+    )
+    unrelated = 'other = request.security(syminfo.tickerid, "60", close)\nplot(other)\n'
+    assert _body(_cpp(body, call + unrelated), "Five_v1__f") == plain
+
+
+@pytest.mark.parametrize("left,op,right,cpp_op", [
+    ("false", "and", "true", "&&"),
+    ("true", "or", "false", "||"),
+])
+def test_logical_default_keeps_its_evaluation_at_a_v6_call(left, op, right, cpp_op):
+    # The caller supplies the omitted argument, but the library wrote it.
+    body = f"export f(bool b = {left} {op} {right}) => b ? 1 : 0\n"
+    source = HEAD + "x = F.f()\n" + TAIL
+    eager = transpile(source, libraries=_lib(body))
+    lazy = transpile(source, libraries={
+        "pftest/Five/1": '//@version=6\nlibrary("Five")\n' + body,
+    })
+    assert f"({left} {cpp_op} {right})" in lazy
+    # Both values must be evaluated, in order, before the C++ operator.
+    assert re.search(
+        rf"const bool (\w+) = \({left}\); const bool (\w+) = \({right}\); "
+        rf"return \1 {re.escape(cpp_op)} \2;", eager,
+    )
+
+
+def test_eager_logical_history_writes_after_the_left_operand():
+    body = ("twice(float v) => v * 2.0\n"
+            "export f(bool take, float v) => take and twice(v)[1] > v\n")
+    cpp = _cpp(body, "x = F.f(close > open, close) ? 1 : 0\n")
+    # There is no skipped path to compensate for. The write belongs inside
+    # the second operand, after the first value and before combining them.
+    assert re.search(
+        r"const bool (\w+) = [^;]+; const bool (\w+) = .*\.push\(.*return \1 && \2;",
+        cpp,
+    )
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_library_ternary_samples_local_history_before_selection(version):
+    library = (f'//@version={version}\nlibrary("Five")\n'
+               "initial(float v) =>\n"
+               "    var float sample = v\n"
+               "    sample\n"
+               "export f(bool take, float v) => take ? initial(v)[1] : 0.0\n")
+    cpp = transpile(HEAD + "x = F.f(close > open, close)\n" + TAIL,
+                    libraries={"pftest/Five/1": library})
+    # The ternary selects the read. The first sample must be captured even
+    # if the first execution takes the other arm.
+    assert re.search(
+        r"(\w+)\.push\(\w+\(.*\)\);\n.*\1\.update\(.*\);\n"
+        r"\s*return .*\?.*\1\[", cpp,
+    )
+
+
 def test_a_for_loops_end_is_fixed_in_a_v5_body():
     body = 'export f(int n) =>\n    int it = 0\n    for i = 0 to n\n        it += 1\n    it\n'
     cpp = _cpp(body, 'x = F.f(3)\n')
@@ -100,7 +163,9 @@ def test_v5_colors_and_timeframe_period():
             'export tf() => timeframe.period\n')
     cpp = _cpp(body, 'x = F.r()\ns = F.tf()\nplot(x)\nif s == "D"\n    strategy.entry("S", strategy.short)\n')
     assert "0xffFF5252LL" in cpp and "0xff00897BLL" in cpp and "0xffFFEB3BLL" in cpp
-    assert 'std::string("D")' in cpp and 'std::string("1D")' in cpp
+    period = _body(cpp, "Five_v1__tf")
+    assert all(f"tf_is_{unit}(" in period for unit in ("daily", "weekly", "monthly"))
+    assert all(f'"{literal}"' not in period for literal in ("1D", "1W", "1M"))
 
 
 def test_a_v5_top_level_constant_and_field_default_keep_v5_colors():
@@ -122,6 +187,130 @@ def test_a_bool_na_reads_as_false_where_v5_casts_it():
     body = ('export f(float v) =>\n    bool b = v > 1\n    bool n = na\n'
             '    (not b ? 1 : 0) + (n and true ? 1 : 0) + (n or false ? 1 : 0)\n')
     assert "Five_v1__f" in _cpp(body, 'x = F.f(na)\n')
+
+
+def test_imported_copy_reads_the_parameters_history():
+    cpp = _cpp(
+        'export lag(float source) =>\n'
+        '    saved = source\n'
+        '    source[1] - saved[2]\n',
+        'x = F.lag(close)\n',
+    )
+    # Both offsets must index the same argument, not a second local series.
+    assert re.search(r"return [^\n]*\b(\w+)\[1\][^\n]*\b\1\[2\]", cpp)
+
+
+def test_imported_quotient_keeps_its_value_at_an_untyped_call():
+    cpp = _cpp(
+        'keep(value) => value\n'
+        'export half(int n) =>\n'
+        '    portion = n / 2\n'
+        '    keep(portion)\n',
+        'x = F.half(bar_index)\n',
+    )
+    # Only the identity helper returns its argument directly.
+    assert re.search(r"\bdouble \w+\(double (\w+)\) \{\s*return \1;", cpp)
+
+
+@pytest.mark.parametrize("actual", [
+    "array.get(array.from(1.25, 2.75), 0)",
+    "array.median(array.from(1, 2))",
+])
+def test_imported_array_result_does_not_take_another_calls_int_slot(actual):
+    cpp = _cpp(
+        'keep(value) => value\n'
+        'export total() =>\n'
+        '    first = keep(1)\n'
+        f'    first + keep({actual})\n',
+        'x = F.total()\n',
+    )
+    assert re.search(r"\bdouble \w+\(double (\w+)\) \{\s*return \1;", cpp)
+
+
+def test_imported_int_element_keeps_an_integer_return_type():
+    cpp = _cpp(
+        'keep(value) => value\n'
+        'export element() => keep(array.get(array.from(3, 7), 0))\n',
+        'x = F.element()\n',
+    )
+    assert re.search(r"\b(?:int|int64_t) \w+\((?:int|int64_t) (\w+)\) \{\s*return \1;", cpp)
+
+
+def test_imported_fractional_write_widens_only_the_nonconstant_quotient():
+    cpp = _cpp(
+        'export half(int n) =>\n'
+        '    int part = n\n'
+        '    part := n / 2\n'
+        '    part\n'
+        'export whole() =>\n'
+        '    int part = 0\n'
+        '    part := 5 / 2\n'
+        '    part\n',
+        'x = F.half(bar_index)\ntruncated = F.whole()\nplot(truncated)\n',
+    )
+    assert re.search(r"\bdouble x\b", cpp)
+    assert re.search(r"\b(?:int|int64_t) truncated\b", cpp)
+
+
+def test_imported_return_propagates_the_argument_qualifier():
+    libraries = _lib('export forward(int n) =>\n    local = n\n    local\n')
+    caller = HEAD + 'keep(simple int amount) => amount\n'
+    with pytest.raises(CompileError) as caught:
+        transpile(caller + 'x = keep(F.forward(bar_index))\n' + TAIL, libraries=libraries)
+    (error,) = [d for d in caught.value.diagnostics if d.level == Level.ERROR]
+    assert error.code == "PF-E2080"
+    assert error.args["argument_qualifier"] == "series"
+    assert error.args["parameter_qualifier"] == "simple"
+    assert error.location.line == 5
+
+    cpp = transpile(caller + 'x = keep(F.forward(7))\n' + TAIL, libraries=libraries)
+    assert re.search(r"\b(?:int|int64_t) x\b", cpp)
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_imported_method_does_not_shadow_a_bare_builtin(version):
+    library = (
+        f'//@version={version}\nlibrary("Five")\n'
+        'export method plot(float price) => price + 1\n'
+    )
+    with pytest.raises(CompileError) as caught:
+        transpile(HEAD + 'x = F.plot(close)\nplot(x, linewidth = 0)\n' + TAIL,
+                  libraries={"pftest/Five/1": library})
+    (error,) = [d for d in caught.value.diagnostics if d.level == Level.ERROR]
+    assert error.code == "PF-E2091"
+    assert error.location.line == 5
+
+
+def test_imported_clock_history_is_not_the_callers_variable():
+    source = (
+        '//@version=6\nstrategy("Clock")\n'
+        'hour = bar_index + 40\n'
+        'import pftest/Five/1 as F\n'
+        'x = F.previous() + hour\n'
+    )
+    cpp = transpile(source + TAIL, libraries=_lib('export previous() => hour[1]\n'))
+    # The library reads the exchange clock. Its buffer has just one writer.
+    (clock,) = re.findall(r"\b(\w+)\.push\(pine_hour\(", cpp)
+    assert f"{clock}[1]" in cpp
+    assert len(re.findall(rf"\b{re.escape(clock)}\.push\(", cpp)) == 1
+
+
+def test_imported_sizing_string_is_not_the_callers_record_field():
+    source = (
+        '//@version=6\nstrategy("Sizing")\n'
+        'import pftest/Five/1 as F\n'
+        'type Mode\n    int cash\n'
+        'readAmount(Mode strategy) =>\n'
+        '    caption = F.mode()\n'
+        '    amount = strategy.cash\n'
+        '    log.info(caption)\n'
+        '    amount\n'
+        'cashAmount = readAmount(Mode.new(3))\n'
+        'plot(cashAmount, title = "Amount")\n'
+    )
+    cpp = transpile(source, libraries=_lib('export mode() => strategy.cash\n'))
+    assert re.search(r'std::string \w+\(\) \{\s*return std::string\("cash"\);', cpp)
+    assert re.search(r"\bamount\s*=.*\.cash\b", cpp)
 
 
 # -- refused ------------------------------------------------------------
@@ -163,15 +352,6 @@ def test_an_observer_of_the_v5_bool_na_is_refused(expr, what):
     assert any(f"{what} of a bool reads v5's third bool state" in m for m in messages), messages
 
 
-def test_a_v5_function_in_a_request_payload_is_refused():
-    body = 'export f(float v) => v * 2\n'
-    with pytest.raises(CompileError) as err:
-        transpile(HEAD + 'x = request.security(syminfo.tickerid, "60", F.f(close))\n' + TAIL,
-                  libraries=_lib(body))
-    (diag,) = [d for d in err.value.diagnostics if d.level == Level.ERROR]
-    assert "reached from a request.security() payload" in diag.message
-
-
 def test_a_repeated_keyword_argument_is_refused_in_the_library():
     body = 'export f() => math.round(number = 2.5, number = 3.5)\n'
     with pytest.raises(CompileError) as err:
@@ -179,6 +359,42 @@ def test_a_repeated_keyword_argument_is_refused_in_the_library():
     (diag,) = [d for d in err.value.diagnostics if d.level == Level.ERROR]
     assert diag.location.file == "pftest/Five/1"
     assert "duplicate keyword argument 'number'" in diag.message
+
+
+# Derived from the rule; the old value had no TradingView reading.
+@pytest.mark.parametrize("version", (5, 6))
+@pytest.mark.parametrize("declaration,call", [
+    ("export f(float v) => v * 2", "F.f(close)"),
+    ("export method scaled(float v, int factor) => v * factor", "close.scaled(factor = 2)"),
+])
+def test_imported_helper_doubles_the_requested_close(version, declaration, call):
+    from tests.test_security_series_timeframe import registrations, requested_body
+
+    libraries = {"pftest/Five/1": f'//@version={version}\nlibrary("Five")\n{declaration}\n'}
+    cpp = transpile(HEAD + f'x = request.security(syminfo.tickerid, "60", {call})\n' + TAIL,
+                    libraries=libraries)
+    (request,) = registrations(cpp)
+    site, timeframe, _ = request.split(", ", 2)
+    assert timeframe == '"60"'
+    assert "bar.close * 2" in requested_body(cpp, int(site))
+
+
+@pytest.mark.parametrize("operator", ["and", "or"])
+@pytest.mark.parametrize("version, eager", [(5, True), (6, False)])
+def test_requested_helper_evaluates_the_right_operand_eagerly_in_v5(operator, version, eager):
+    from tests.test_security_series_timeframe import requested_body
+
+    libraries = {"pftest/Five/1": (
+        f'//@version={version}\nlibrary("Five")\n'
+        f'export f(float v) => (v > open {operator} ta.sma(v, 5) > v) ? 1 : 0\n'
+    )}
+    cpp = transpile(HEAD + 'x = request.security(syminfo.tickerid, "60", F.f(close))\n' + TAIL,
+                    libraries=libraries)
+    body = requested_body(cpp, 0)
+    # An eager average is computed before the selection that reads it.
+    average = body.index(".compute(bar.close)")
+    selection = body.index("bar.open")
+    assert (average < selection) == eager
 
 
 def test_the_fixture_v5_library_inlines():

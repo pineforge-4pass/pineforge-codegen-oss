@@ -11,10 +11,10 @@ Improvements over tokens.py:
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from enum import Enum, auto
 
+from pineforge_codegen.dialects import source_version
 from pineforge_codegen.errors import (
     CompileError,
     Diagnostic,
@@ -25,6 +25,7 @@ from pineforge_codegen.errors import (
 from pineforge_codegen.limits import (
     MAX_NESTING_DEPTH, TimeBudget, check_source_size, limit_error,
 )
+from pineforge_codegen.source_dialect import SourceDialect
 
 
 class TokenType(Enum):
@@ -218,17 +219,13 @@ def _normalize_line_endings(source: str) -> str:
     return "".join(parts)
 
 
-_VERSION_DIRECTIVE_RE = re.compile(
-    r"[ \t\f]*//[ \t\f]*@version[ \t\f]*=[ \t\f]*([0-9]+)[ \t\f]*"
-)
+class Tokens(list[Token]):
+    """A token stream carries its grammar even without the source text."""
 
-
-def _source_version(source: str) -> int | None:
-    for line in re.split(r"\r\n|\r|\n", source):
-        match = _VERSION_DIRECTIVE_RE.fullmatch(line)
-        if match is not None:
-            return int(match.group(1))
-    return None
+    def __init__(self, version: int | None):
+        super().__init__()
+        self.version = version
+        self.dialect = SourceDialect.bind(version)
 
 
 class Lexer:
@@ -254,12 +251,16 @@ class Lexer:
                  budget: TimeBudget | None = None) -> None:
         check_source_size(source, filename)
         self.source = _normalize_line_endings(source)
-        self._pine_version = _source_version(self.source)
+        self.tokens = Tokens(source_version(self.source))
+        grammar = self.tokens.dialect.grammar
+        self._is_digit = grammar.digit
+        self._is_ident_char = grammar.ident_char
+        self._is_ident_start = grammar.ident_start
+        self._color_width = grammar.color_width
         self.filename = filename
         self.pos = 0
         self.line = 1
         self.col = 1
-        self.tokens: list[Token] = []
         self.indent_stack: list[int] = [0]
         self.paren_depth = 0  # Track () and [] nesting to suppress NEWLINE/INDENT/DEDENT
         self._in_continuation = False  # True when current line is a continuation
@@ -314,7 +315,7 @@ class Lexer:
         while not self._at_end() and self.source[self.pos] != "\n":
             self._advance()
 
-    def tokenize(self) -> list[Token]:
+    def tokenize(self) -> Tokens:
         while not self._at_end():
             self._tokenize_line()
 
@@ -559,7 +560,7 @@ class Lexer:
             if src[p:end] != word:
                 return False
             nxt = src[end] if end < n else ""
-            return not (nxt.isalnum() or nxt == "_")
+            return not self._is_ident_char(nxt)
         if _kw("and") or _kw("or"):
             return True
         return False
@@ -572,34 +573,10 @@ class Lexer:
         while not self._at_end() and self.source[self.pos] in (" ", "\t"):
             self._advance()
 
-    def _is_digit(self, ch: str) -> bool:
-        return ch.isdigit() if self._pine_version != 6 else "0" <= ch <= "9"
-
-    def _is_ident_char(self, ch: str) -> bool:
-        if self._pine_version != 6:
-            return ch.isalnum() or ch == "_"
-        return ("A" <= ch <= "Z" or "a" <= ch <= "z"
-                or "0" <= ch <= "9" or ch == "_")
-
     def _read_token(self) -> None:
         ch = self.source[self.pos]
         start_line = self.line
         start_col = self.col
-
-        if (
-            self._pine_version == 6
-            and (
-                (ch.isdigit() and not self._is_digit(ch))
-                or (ch.isalpha() and not ("A" <= ch <= "Z"
-                                           or "a" <= ch <= "z"))
-            )
-        ):
-            self._emit_diagnostic(
-                f"no viable alternative at character {ch!r}",
-                start_line, start_col, start_col + 1,
-            )
-            self._advance()
-            return
 
         # Numbers: digit-starting
         if self._is_digit(ch):
@@ -634,7 +611,7 @@ class Lexer:
                 )
             else:
                 value = "#" + "".join(buf)
-                if self._pine_version == 6 and len(buf) not in (6, 8):
+                if not self._color_width(len(buf)):
                     self._emit_diagnostic(
                         f"Syntax error at input {value!r}",
                         start_line, start_col, start_col + len(value),
@@ -646,10 +623,7 @@ class Lexer:
             return
 
         # Identifiers / keywords
-        if ((ch.isalpha() and (
-                self._pine_version != 6
-                or "A" <= ch <= "Z" or "a" <= ch <= "z"
-            )) or ch == "_"):
+        if self._is_ident_start(ch):
             self._read_ident(start_line, start_col)
             return
 
@@ -711,7 +685,9 @@ class Lexer:
 
         # Unknown character — emit diagnostic instead of silently skipping
         self._emit_diagnostic(
-            f"Unexpected character: {ch!r}",
+            (f"no viable alternative at character {ch!r}"
+             if self.tokens.dialect.grammar.excludes_start(ch)
+             else f"Unexpected character: {ch!r}"),
             start_line, start_col, start_col + 1,
         )
         self._advance()
@@ -729,7 +705,7 @@ class Lexer:
             # Consume dot if followed by digit OR if followed by non-identifier char
             # (e.g., 0. is a valid float, but 0.member should not consume the dot)
             next_char = self.source[self.pos + 1] if self.pos + 1 < len(self.source) else ""
-            if self._is_digit(next_char) or (not next_char.isalpha() and next_char != "_"):
+            if not self._is_ident_start(next_char):
                 buf.append(self._advance())  # consume '.'
                 while not self._at_end() and self._is_digit(self.source[self.pos]):
                     buf.append(self._advance())

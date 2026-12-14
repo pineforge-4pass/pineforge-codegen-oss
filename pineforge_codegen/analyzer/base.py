@@ -32,6 +32,7 @@ from ..symbols import (
     unify_pine_types,
 )
 from ..errors import SourceLocation, Diagnostic, CompileError, Level, Phase
+from ..library_inline import SourceForms, require_main_script
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..builtin_constants import BUILTIN_ENUM_STORAGE, contains_builtin_enum, is_builtin_enum
 from ..input_keys import assign_input_keys
@@ -156,7 +157,7 @@ _NAMESPACE_PREFIX_IDENTIFIERS = frozenset({
 # Analyzer
 # ---------------------------------------------------------------------------
 
-class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
+class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
     """Semantic analysis pass over PineScript v6 AST.
 
     Mixin chain (Python MRO is left-to-right; method names are
@@ -173,6 +174,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         * ``TypeHelper`` -- Pine type-hint / expression -> TypeSpec /
           PineType inference helpers (``_type_spec_from_hint``,
           ``_type_spec_from_expr``, ``_extract_literal_value``, ...)
+        * ``SourceForms`` -- ownership of syntax after library translation
 
     Future steps may further peel visitor / top-level / UDT mixins
     out of this class; see ``compiler/transpiler/analyzer/`` for
@@ -187,7 +189,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self._ast = ast
         self._filename = filename
         self._budget = budget
-        self._pine_version = ast.version
         # Build name-dependent inventories after lexical locals are separated.
         self._condition_reassigned_names: set[str] = set()
         # The functions that may be emitted once per call site for their
@@ -576,40 +577,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             sym._pf_builtin_condition_type = ptype
             self._symbols.define(sym)
 
-    def _ensure_pine_v6(self) -> None:
-        """PineForge implements PineScript v6 only; reject other versions or missing directive."""
-        if self._ast.version is None:
-            loc = SourceLocation(file=self._filename, line=1, col=1, end_col=1)
-            raise CompileError(
-                [
-                    Diagnostic(
-                        level=Level.ERROR,
-                        phase=Phase.ANALYZER,
-                        location=loc,
-                        message=(
-                            "Missing PineScript version directive. "
-                            "PineForge supports PineScript v6 only."
-                        ),
-                        hint='Add //@version=6 as the first line of your script.',
-                    )
-                ]
-            )
-        if self._ast.version != 6:
-            loc = SourceLocation(file=self._filename, line=1, col=1, end_col=1)
-            raise CompileError(
-                [
-                    Diagnostic(
-                        level=Level.ERROR,
-                        phase=Phase.ANALYZER,
-                        location=loc,
-                        message=(
-                            f"PineForge supports PineScript v6 only (found //@version={self._ast.version})."
-                        ),
-                        hint="Migrate the script to //@version=6 using TradingView's editor.",
-                    )
-                ]
-            )
-
     def _check_direct_terminal_array_element_callee_shadows(self) -> None:
         """Reject terminal temporary reads whose element call is shadowed.
 
@@ -682,7 +649,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         return context
 
     def _analyze(self, trace_pragmas: list[PfTracePragma] | None) -> AnalyzerContext:
-        self._ensure_pine_v6()
+        require_main_script(self._ast, self._filename)
         validate_call_argument_order(self._ast, filename=self._filename)
         from ..builtin_keywords import bind_builtin_keywords
         bind_builtin_keywords(self._ast, filename=self._filename)
@@ -1371,21 +1338,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         known = set(self._func_defs)
 
         def callees(node: Any, seen: set[int] | None = None) -> set[str]:
-            if node is None:
+            if not isinstance(node, (ASTNode, TypeField, list, tuple, dict)):
                 return set()
             if seen is None:
                 seen = set()
-            if isinstance(node, (list, tuple, dict)) or hasattr(node, "__dict__"):
-                node_id = id(node)
-                if node_id in seen:
-                    return set()
-                seen.add(node_id)
+            node_id = id(node)
+            if node_id in seen:
+                return set()
+            seen.add(node_id)
             if isinstance(node, (list, tuple)):
                 return set().union(*(callees(item, seen) for item in node))
             if isinstance(node, dict):
                 return set().union(*(callees(item, seen) for item in node.values()))
-            if not hasattr(node, "__dict__"):
-                return set()
             found: set[str] = set()
             if (
                 isinstance(node, FuncCall)
@@ -4295,15 +4259,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                         owner: str | None = None,
                         seen: set[int] | None = None) -> list[tuple[str, FuncCall]]:
             calls: list[tuple[str, FuncCall]] = []
-            if node is None:
+            if not isinstance(node, (ASTNode, TypeField, list, tuple, dict)):
                 return calls
             if seen is None:
                 seen = set()
-            if isinstance(node, (list, tuple, dict)) or hasattr(node, "__dict__"):
-                node_id = id(node)
-                if node_id in seen:
-                    return calls
-                seen.add(node_id)
+            node_id = id(node)
+            if node_id in seen:
+                return calls
+            seen.add(node_id)
             if isinstance(node, (list, tuple)):
                 for item in node:
                     calls.extend(_find_calls(item, known_funcs, owner, seen))
@@ -4311,8 +4274,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if isinstance(node, dict):
                 for item in node.values():
                     calls.extend(_find_calls(item, known_funcs, owner, seen))
-                return calls
-            if not hasattr(node, "__dict__"):
                 return calls
             if isinstance(node, FuncCall):
                 resolved = _resolved_user_call_name(node, owner)
@@ -4667,15 +4628,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
         def _has_synthetic_history_state(
                 node, seen: set[int] | None = None) -> bool:
-            if node is None:
+            if not isinstance(node, (ASTNode, TypeField, list, tuple, dict)):
                 return False
             if seen is None:
                 seen = set()
-            if isinstance(node, (list, tuple, dict)) or hasattr(node, "__dict__"):
-                node_id = id(node)
-                if node_id in seen:
-                    return False
-                seen.add(node_id)
+            node_id = id(node)
+            if node_id in seen:
+                return False
+            seen.add(node_id)
             if isinstance(node, (list, tuple)):
                 return any(
                     _has_synthetic_history_state(item, seen) for item in node
@@ -4685,8 +4645,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     _has_synthetic_history_state(item, seen)
                     for item in node.values()
                 )
-            if not hasattr(node, "__dict__"):
-                return False
             if (isinstance(node, Subscript)
                     and isinstance(node.object, (FuncCall, BinOp, UnaryOp, Ternary))):
                 return True
@@ -5629,7 +5587,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     mentions_owner_parameter(item, names)
                     for item in value.values()
                 )
-            if not hasattr(value, "__dict__"):
+            if not isinstance(value, ASTNode):
                 return False
             return any(
                 mentions_owner_parameter(child, names)
@@ -6137,9 +6095,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             for attr_val in vars(node).values():
                 if isinstance(attr_val, list):
                     for item in attr_val:
-                        if hasattr(item, "__dict__"):
+                        if isinstance(item, (ASTNode, TypeField)):
                             yield from _walk(item)
-                elif attr_val is not None and hasattr(attr_val, "__dict__"):
+                elif isinstance(attr_val, (ASTNode, TypeField)):
                     yield from _walk(attr_val)
         yield from _walk(self._ast)
 
@@ -6562,14 +6520,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             return
         self._collection_types[name] = spec
 
-    def _in_v5_library_definition(self, node: ASTNode | None = None) -> bool:
-        """Imported v5 definitions retain their existing nullable bool lowering."""
-        version = (node.annotations or {}).get("pine_version") if node is not None else None
-        if version is not None:
-            return version == 5
-        owner = self._current_top_level_stmt
-        return owner is not None and (owner.annotations or {}).get("pine_version") == 5
-
     def _bool_na_error(self, location: SourceLocation | None) -> None:
         self._error(
             "Invalid bool value: a bool cannot be na in Pine v6.",
@@ -6580,7 +6530,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self, definition: FuncDef | MethodDef, values: list[ASTNode | None],
     ) -> None:
         """Check only explicitly bool parameters, after argument binding."""
-        if self._in_v5_library_definition(definition):
+        if not self._is_source_form(definition):
             return
         hints = (definition.annotations or {}).get("param_type_hints", ())
         for hint, value in zip(hints, values):
@@ -6610,8 +6560,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
     def _check_na_source_not_string(self, node: FuncCall) -> None:
         """nz and fixnan take a numeric, bool or color source; v6 refuses a string."""
         if (not node.args or not isinstance(node.callee, Identifier)
-                or self._pine_version != 6
-                or self._in_v5_library_definition(node)):
+                or not self._is_source_form(node)):
             return
         certain_type = self._certain_scalar_type(node.args[0])
         if certain_type == PineType.BOOL:
@@ -6647,7 +6596,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         """``strategy.default_entry_qty`` takes a numeric price; v6 refuses a
         string, bool, color or collection. Only a type the syntax proves is
         refused, never one the analyzer merely inferred."""
-        if self._pine_version != 6 or self._in_v5_library_definition(node):
+        if not self._is_source_form(node):
             return
         price = node.args[0] if node.args else node.kwargs.get("fill_price")
         if price is None:
@@ -6682,11 +6631,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
     def _check_reserved_definition_name(
         self, node: MethodDef,
     ) -> None:
-        if (
-            self._pine_version == 6
-            and not self._in_v5_library_definition(node)
-            and node.name in _BUILTIN_NAMESPACE_NAMES
-        ):
+        if node.name in _BUILTIN_NAMESPACE_NAMES and self._is_source_form(node):
             self._error(
                 f'"{node.name}" cannot be used as a variable or function name.',
                 node.loc,
@@ -6694,9 +6639,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
     def _check_na_bool_argument(self, node: FuncCall) -> None:
         """The na() predicate cannot receive a proven bool in v6."""
-        if (not node.args
-                or self._pine_version != 6
-                or self._in_v5_library_definition(node)):
+        if not node.args or not self._is_source_form(node):
             return
         if self._certain_scalar_type(node.args[0]) != PineType.BOOL:
             return
@@ -6710,7 +6653,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self, node: FuncCall, obj: ASTNode, member: str,
     ) -> None:
         """A map of bool values cannot store a bare na: its value is a bool."""
-        if member != "put" or self._in_v5_library_definition(node):
+        if member != "put" or not self._is_source_form(node):
             return
         if isinstance(obj, Identifier) and obj.name == "map":
             receiver = node.args[0] if node.args else node.kwargs.get("id")
@@ -6734,8 +6677,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         self, node: FuncCall, obj: ASTNode, member: str,
     ) -> None:
         """A bool array or matrix cannot receive a bare na element."""
-        if (self._pine_version != 6
-                or self._in_v5_library_definition(node)):
+        if not self._is_source_form(node):
             return
         receiver = None
         value_index = None
@@ -6782,8 +6724,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
     def _check_udt_constructor_bool_na(self, node: FuncCall) -> None:
         """A user-defined bool field cannot be initialized with bare na."""
-        if (self._pine_version != 6
-                or self._in_v5_library_definition(node)):
+        if not self._is_source_form(node):
             return
         callee = node.callee
         if not (
@@ -6834,8 +6775,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         function_name: str,
     ) -> None:
         """Check proven qualifier and base-type mismatches after binding."""
-        if (self._pine_version != 6
-                or self._in_v5_library_definition(definition)):
+        if (not self._is_source_form(definition)
+                or (self._enclosing_func_names
+                    and not self._is_source_form(self._current_top_level_stmt))):
             return
         if (function_name in self._overloaded_func_names
                 or (definition.annotations or {}).get("scalar_overload_fallback")):
@@ -6866,8 +6808,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
     def _check_nominal_slot(self, value, expected, context, parameter_types=None):
         """A builtin enum fits only its own nominal domain, never its storage."""
-        if (value is None or expected is None or self._pine_version != 6
-                or self._in_v5_library_definition(value)):
+        if value is None or expected is None or not self._is_source_form(value):
             return
         if (expected.kind == "array" and expected.element is not None
                 and isinstance(value, TupleLiteral)):
@@ -6887,7 +6828,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
     def _check_builtin_enum_arguments(self, node, parameter_types=None):
         """Bind nominal argument contracts from the intrinsic signatures."""
-        if self._pine_version != 6 or self._in_v5_library_definition(node):
+        if not self._is_source_form(node):
             return
         callee = node.callee
         namespace = None
@@ -6993,8 +6934,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 and isinstance(node.value, NaLiteral)
                 and (node.annotations or {}).get("bare_na_initializer")
                 and not (node.annotations or {}).get("qualifier")
-                and self._pine_version == 6
-                and not self._in_v5_library_definition(node)):
+                and self._is_source_form(node)):
             self._error(
                 "Value with NA type cannot be assigned to a variable that was "
                 "defined without type keyword.",
@@ -7002,7 +6942,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             )
         if (node.type_hint == "bool"
                 and isinstance(node.value, NaLiteral)
-                and not self._in_v5_library_definition(node)):
+                and self._is_source_form(node)):
             location = node.loc
             if (location is not None and node.value.loc is not None
                     and location.line == node.value.loc.line):
@@ -7030,7 +6970,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         if (node.type_hint == "int"
                 and isinstance(node.value, NumberLiteral)
                 and isinstance(node.value.value, float)
-                and self._pine_version == 6):
+                and (not self._enclosing_func_names or self._is_source_form(node))):
             self._error(
                 f"An int declaration cannot initialize '{node.name}' "
                 "with a float literal.",
@@ -7103,9 +7043,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             AUTHORED_SCRIPT_NAMES, {}
         ).get(node.name, authored_name)
         if (
-            self._pine_version == 6
-            and not self._in_v5_library_definition(node)
-            and authored_name in _BUILTIN_NAMESPACE_NAMES
+            authored_name in _BUILTIN_NAMESPACE_NAMES
+            and self._is_source_form(node)
             and (
                 udt_ctor is not None
                 or (type_spec is not None and type_spec.kind == "udt")
@@ -7359,13 +7298,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     node.op == ":="
                     and sym.pine_type == PineType.BOOL
                     and isinstance(node.value, NaLiteral)
-                    and not self._in_v5_library_definition(node)
+                    and self._is_source_form(node)
                 )
                 # On overlap, functions diagnose the parameter write first;
                 # methods retain the bool diagnostic on the whole assignment.
                 if (node.op in (":=", "+=", "-=", "*=", "/=", "%=")
-                        and self._pine_version == 6
-                        and not self._in_v5_library_definition(node)
+                        and self._is_source_form(node)
                         and self._enclosing_func_names
                         and getattr(sym, "_pf_parameter_owner", None)
                         == self._enclosing_func_names[-1]
@@ -7410,8 +7348,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 and isinstance(node.target, MemberAccess)
                 and isinstance(node.value, NaLiteral)
                 and target_type == PineType.BOOL
-                and self._pine_version == 6
-                and not self._in_v5_library_definition(node)
+                and self._is_source_form(node)
             ):
                 self._error(
                     "Cannot assign a value of the 'na' type to the "
@@ -7698,16 +7635,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
     def _visit_FuncDef(self, node: FuncDef) -> PineType:
         self._operator_definition_scopes[id(node)] = self._symbols.current_scope
-        if (self._pine_version == 6
-                and not self._in_v5_library_definition(node)
-                and self._enclosing_func_names):
+        if self._enclosing_func_names and self._is_source_form(node):
             self._error(
                 f"Function '{node.name}' cannot be defined inside a function.",
                 node.loc,
             )
-        if (self._pine_version == 6
-                and not self._in_v5_library_definition(node)
-                and not self._global_scope):
+        if not self._global_scope and self._is_source_form(node):
             self._error(
                 f"Function '{node.name}' cannot be defined inside a local block.",
                 node.loc,
@@ -7726,9 +7659,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             signatures = self._func_definition_signatures.setdefault(
                 node.name, set(),
             )
-            if (self._pine_version == 6
-                    and not self._in_v5_library_definition(node)
-                    and signature in signatures):
+            if signature in signatures and self._is_source_form(node):
                 self._error(
                     f"Function '{node.name}' has more than one definition "
                     "with the same parameter types.",
@@ -7784,9 +7715,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         # Visit body to discover return type
         body_type = PineType.VOID
         old_global = self._global_scope
-        old_pine_version = self._pine_version
         self._global_scope = False
-        self._pine_version = (node.annotations or {}).get("pine_version", old_pine_version)
         self._enclosing_func_params.append(set(node.params))
         self._enclosing_func_names.append(node.name)
         self._collection_scope_stack.append(node.name)
@@ -7798,7 +7727,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 body_type = self._statement_value_type(node.body[-1], body_type)
         finally:
             self._global_scope = old_global
-            self._pine_version = old_pine_version
             self._collection_scope_stack.pop()
             self._enclosing_func_params.pop()
             self._enclosing_func_names.pop()
@@ -8133,10 +8061,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         }
         for f in node.fields:
             if f.default is not None:
-                # This refusal belongs to v6 code; v5 sources keep their earlier handling.
                 # Inspect syntax and authored bindings only: builtin members and
                 # calculations over literals keep their existing policy.
-                if (node.annotations or {}).get("pine_version", self._pine_version) == 6 and any(
+                if self._is_source_form(node) and any(
                     isinstance(expr, FuncCall)
                     or (
                         isinstance(expr, Identifier)
@@ -8233,9 +8160,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         ret_type = PineType.VOID
         ta_start = len(self._ta_call_sites)
         old_global = self._global_scope
-        old_pine_version = self._pine_version
         self._global_scope = False
-        self._pine_version = (node.annotations or {}).get("pine_version", old_pine_version)
         self._enclosing_func_params.append(set(node.params))
         self._enclosing_func_names.append(method_key)
         self._collection_scope_stack.append(method_key)
@@ -8301,7 +8226,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     return_type_spec = TypeSpec.udt(method_udt_return)
         finally:
             self._global_scope = old_global
-            self._pine_version = old_pine_version
             self._collection_scope_stack.pop()
             self._enclosing_func_params.pop()
             self._enclosing_func_names.pop()
@@ -8673,8 +8597,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 else TypeSpec.primitive(condition_type.value)
             )
             _, mismatch = resolve_operator("?:", (condition_spec, None, None))
-            if (mismatch == 0 and self._pine_version == 6
-                    and not self._in_v5_library_definition(node)):
+            if mismatch == 0 and self._is_source_form(node):
                 self._error(
                     "An if condition must have bool type; "
                     f"found {condition_type.value}.",
@@ -8709,7 +8632,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 else_type = PineType.NA
         finally:
             self._global_scope = old_global
-        self._check_bool_na_selection([
+        self._check_bool_na_selection(node, [
             (self._selection_terminal_expr(node.body), body_type),
             (self._selection_terminal_expr(node.else_body), else_type),
         ])
@@ -8767,13 +8690,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if sources is None:
                 sources = self._loop_type_sources = LoopTypeSources(self._ast)
             # Both header slots now have their source-scope bindings recorded.
+            notes = node.annotations or {}
             self._for_counter_types[id(node.start)] = for_counter_type(
                 node.start, sources,
                 self._identifier_decl_bindings, self._identifier_binding_scopes,
-                step=node.step,
-                pine_v5=self._pine_version != 6 or self._in_v5_library_definition(node),
-                counter_name=node.var,
-                step_location=(node.annotations or {}).get(
+                step=node.step, counter_name=node.var,
+                step_location=notes.get(
                     "for_step_location", (node.step.loc if node.step else None) or loc,
                 ),
             )
@@ -8883,11 +8805,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 else TypeSpec.primitive(condition_type.value)
             )
             _, mismatch = resolve_operator("?:", (condition_spec, None, None))
-            if (
-                mismatch == 0
-                and self._pine_version == 6
-                and not self._in_v5_library_definition(node)
-            ):
+            if mismatch == 0 and self._is_source_form(node):
                 self._error(
                     'The condition of the "while" statement must evaluate '
                     'to a "bool" value.',
@@ -8952,11 +8870,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 branch_types.append((None, PineType.NA))
         finally:
             self._global_scope = old_global
-        self._check_bool_na_selection(branch_types)
-        if (
-            self._pine_version == 6
-            and not self._in_v5_library_definition(node)
-        ):
+        self._check_bool_na_selection(node, branch_types)
+        if self._is_source_form(node):
             known_types: list[tuple[ASTNode, PineType]] = []
             for terminal, _result_type in branch_types:
                 if terminal is None:
@@ -9254,8 +9169,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         parameter_types: dict[str, PineType | TypeSpec] | None = None,
     ) -> bool:
         """Resolve all operator domains through the shared overload table."""
-        if (self._pine_version != 6
-                or self._in_v5_library_definition(node)):
+        if not self._is_source_form(node):
             return False
         types = tuple(
             self._operator_operand_type(expr, parameter_types) for expr in operands
@@ -9373,9 +9287,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         return PineType.FLOAT  # default
 
     def _visit_UnaryOp(self, node: UnaryOp) -> PineType:
-        if (node.op == "not"
-                and self._pine_version == 6
-                and not self._in_v5_library_definition(node)):
+        if node.op == "not" and self._is_source_form(node):
             if (isinstance(node.operand, UnaryOp)
                     and node.operand.op == "not"
                     and (node.annotations or {}).get("consecutive_not")):
@@ -9391,7 +9303,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
     def _check_bool_na_ternary(self, node: Ternary, pine_type: PineType) -> None:
         """Reject a bare na arm once its selection is known to be bool."""
-        if pine_type != PineType.BOOL or self._in_v5_library_definition(node):
+        if pine_type != PineType.BOOL or not self._is_source_form(node):
             return
         for arm in (node.true_val, node.false_val):
             if isinstance(arm, NaLiteral):
@@ -9401,11 +9313,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                 )
 
     def _check_bool_na_selection(
-        self, branches: list[tuple[ASTNode | None, PineType]],
+        self, node: IfStmt | SwitchStmt, branches: list[tuple[ASTNode | None, PineType]],
     ) -> None:
         """Reject bare na beside a branch that is proven bool."""
-        if (self._pine_version != 6
-                or self._in_v5_library_definition()):
+        if not self._is_source_form(node):
             return
         if not any(isinstance(expr, NaLiteral) for expr, _ in branches):
             return
@@ -9433,10 +9344,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         """A callable with only bare na returns cannot supply a bool condition."""
         if (condition_type != PineType.NA
                 or not isinstance(condition, FuncCall)
-                or self._in_v5_library_definition(condition)):
+                or not self._is_source_form(condition)):
             return
         definition = self._na_return_callables.get(id(condition))
-        if definition is None or self._in_v5_library_definition(definition):
+        if definition is None or not self._is_source_form(definition):
             return
 
         def bare_return(expr: ASTNode | None) -> NaLiteral | None:
@@ -9491,7 +9402,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             structured_type = self._primitive_pine_type_from_spec(
                 self._type_spec_from_expr(node)
             )
-        if not self._in_v5_library_definition(node):
+        if self._is_source_form(node):
             for arm, peer in (
                 (node.true_val, node.false_val),
                 (node.false_val, node.true_val),
@@ -9522,7 +9433,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         parameter_types: dict[str, PineType | TypeSpec] | None = None,
     ) -> None:
         """Check timeframe signature slots using lexical and written-call types."""
-        if self._pine_version != 6 or self._in_v5_library_definition(node):
+        if not self._is_source_form(node):
             return
         callee = node.callee
         if (not isinstance(callee, MemberAccess)
@@ -9560,7 +9471,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             )
 
     def _visit_FuncCall(self, node: FuncCall) -> PineType:
-        if self._pine_version == 6 and not self._in_v5_library_definition(node):
+        if self._is_source_form(node):
             self._parameter_qualifiers.check_builtin(node)
         from ..drawing_all import drawing_all_call, DRAWING_ALL_READS
         live_read = drawing_all_call(node)
@@ -9575,9 +9486,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
         if isinstance(callee, MemberAccess):
             obj = callee.object
             member = callee.member
-            if (self._pine_version == 6
-                    and not self._in_v5_library_definition(node)
-                    and isinstance(obj, Identifier) and obj.name == "array"
+            if (isinstance(obj, Identifier) and obj.name == "array"
+                    and self._is_source_form(node)
                     and self._value_bindings.declaration_bindings.get(id(obj)) is None
                     and member == "from" and node.kwargs):
                 from ..pine_spelling import expr_start
@@ -9674,7 +9584,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             if (isinstance(obj, Identifier) and obj.name == "array"
                     and member == "new"
                     and self._template_args_from_call(node) == ["bool"]
-                    and not self._in_v5_library_definition(node)):
+                    and self._is_source_form(node)):
                 initial = (
                     node.args[1] if len(node.args) > 1
                     else node.kwargs.get("initial_value")
@@ -9750,8 +9660,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
                     receiver_owner = getattr(
                         receiver_symbol, "_pf_script_block_owner", None,
                     )
-                    if (self._pine_version == 6
-                            and not self._in_v5_library_definition(node)
+                    if (self._is_source_form(node)
                             and not self._enclosing_func_names
                             and self._current_top_level_stmt is not None
                             and not isinstance(
@@ -10017,9 +9926,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
 
             # User-defined function call
             if func_name in self._func_defs:
-                if (self._pine_version == 6
-                        and not self._in_v5_library_definition(node)
-                        and self._enclosing_func_names
+                if (self._enclosing_func_names
+                        and self._is_source_form(node)
                         and callee.name == self._enclosing_func_names[-1]
                         and callee.name not in self._overloaded_func_names):
                     self._error(
@@ -11088,9 +10996,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper):
             }
         # Later type queries can revisit a read after its source scope ended.
         # Validate only its first visit, while lexical ownership is live.
-        if (self._pine_version == 6
-                and not self._in_v5_library_definition(node)
-                and id(node) not in self._identifier_binding_scopes):
+        if id(node) not in self._identifier_binding_scopes and self._is_source_form(node):
             self._value_bindings.check_use(node)
         if id(node) not in self._identifier_binding_nodes:
             self._identifier_binding_nodes[id(node)] = getattr(sym, "_pf_decl_node", None)

@@ -101,10 +101,8 @@ class TypeHelper:
             return None
         parameters = getattr(self, "_parameter_types", None)
         bindings = self._value_bindings.declaration_bindings
-        if ((self._pine_version == 6 and id(receiver) not in bindings)
+        if (id(receiver) not in bindings
                 or self._value_bindings.binding_of(receiver) is not None
-                or (self._pine_version != 6
-                    and self._symbols.resolve(receiver.name) is not None)
                 or (parameters is not None and receiver.name in parameters)
                 or receiver.name in self._udt_fields
                 or receiver.name in self._enum_defs):
@@ -1762,10 +1760,7 @@ class OperatorTypeQuery(TypeHelper):
             )
             if exact is not None:
                 return exact
-        if (isinstance(value, MemberAccess)
-                and isinstance(value.object, Identifier)
-                and self._pine_version == 6
-                and not self._in_v5_library_definition(value)):
+        if isinstance(value, MemberAccess) and isinstance(value.object, Identifier):
             receiver = value.object
             bindings = self._value_bindings.declaration_bindings
             # Require the receiver's recorded lexical namespace use. A

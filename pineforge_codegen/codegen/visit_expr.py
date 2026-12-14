@@ -92,7 +92,9 @@ from .capacities import literal_history_offset
 
 from ..diagnostic_codes import render_diagnostic
 from ..analyzer.value_bindings import ValueBindings
+from ..dialects import PeriodFormat
 from ..errors import CodegenInvariantError, Phase
+from ..parser import short_circuits
 from ..pine_spelling import expr_start
 from ..symbols import TypeSpec
 from ..builtin_constants import builtin_constant
@@ -992,6 +994,20 @@ class ExprVisitor:
         self._codegen_error(expr_start(node), *render_diagnostic(
             "PF-E5036", {"name": _member_path(node)}))
 
+    @staticmethod
+    def _period_cpp(node: MemberAccess, timeframe: str) -> str:
+        """A single calendar unit may omit its multiplier; minutes and seconds never do."""
+        if (node.annotations or {}).get("period_format") is PeriodFormat.CALENDAR_UNIT:
+            return (
+                "([](const std::string& _pf_timeframe_arg) { return "
+                "!_pf_timeframe_arg.empty() && tf_multiplier(_pf_timeframe_arg) == 1 && "
+                "(tf_is_daily(_pf_timeframe_arg) || tf_is_weekly(_pf_timeframe_arg) || "
+                "tf_is_monthly(_pf_timeframe_arg)) "
+                "? _pf_timeframe_arg.substr(_pf_timeframe_arg.size() - 1) : _pf_timeframe_arg; }"
+                f"({timeframe}))"
+            )
+        return timeframe
+
     def _visit_member_access(self, node: MemberAccess) -> str:
         from ..drawing_all import drawing_all_kind, drawing_all_refusal
         owner_spec = self._type_spec_from_expr(node.object)
@@ -1251,7 +1267,7 @@ class ExprVisitor:
                 self._refuse_unknown_member(node)
             if ns == "timeframe":
                 if node.member == "period":
-                    return 'script_tf_'
+                    return self._period_cpp(node, "script_tf_")
                 if node.member == "main_period":
                     return 'main_period()'
                 if node.member == "multiplier":
@@ -2005,14 +2021,12 @@ class ExprVisitor:
         op = cpp_ops.get(node.op, node.op)
         if node.op in ("and", "or"):
             # Pine converts numeric operands to two-state booleans before
-            # applying short-circuit logic.  C++ treats NaN and INT_MIN as
+            # applying the operation. C++ treats NaN and INT_MIN as
             # true, so both operands need the same na-aware truthiness rule.
             left = self._coerce_bool_expr(left, node.left)
             right = self._coerce_bool_expr(right, node.right)
-            if self._pine_v5_body:
-                # v5 evaluates both operands, left then right, whatever the
-                # left one decides (TradingView: a stateful right operand
-                # runs on every bar).
+            if not short_circuits(node):
+                # Evaluate both operands left to right before combining them.
                 return (f"([&]() -> bool {{ const bool _pf_v5_l = ({left}); "
                         f"const bool _pf_v5_r = ({right}); "
                         f"return _pf_v5_l {op} _pf_v5_r; }}())")
@@ -2059,9 +2073,8 @@ class ExprVisitor:
         # Ref: https://www.tradingview.com/pine-script-docs/concepts/operators/
         if node.op == "/":
             return f"((double)({left}) / (double)({right}))"
-        if node.op in ("==", "!=") and self._pine_v5_body:
-            self._refuse_v5_bool_na_observer(
-                node, f"'{node.op}'", (node.left, node.right))
+        if node.op in ("==", "!="):
+            self._check_bool_observer(node, f"'{node.op}'", (node.left, node.right))
         # Operands that render as C++ ``int`` literal arithmetic although
         # the tree above did not fold (a name spelled otherwise than
         # ``_inlined_int_constant`` reads it): a result beyond int32 is a
@@ -2116,7 +2129,7 @@ class ExprVisitor:
                     and self._type_spec_to_cpp(spec.element) == "int")
         return False
 
-    def _refuse_v5_bool_na_observer(self, node, what: str, operands) -> None:
+    def _check_bool_observer(self, node, what: str, operands) -> None:
         """A v5 bool can be na (a comparison with na, an na literal, a bool's
         history before the first bar); PineForge's bool cannot. It reads as
         false wherever v5 casts it to a bool (TradingView's tape of
@@ -2124,6 +2137,8 @@ class ExprVisitor:
         ``str.tostring``/``str.format`` and ``==``/``!=`` of a bool tell the
         third state apart (a v5 probe's tape outside this repository:
         ``na(b)`` true, ``b == false`` na)."""
+        if self._body_ops.boolean == "two_state":
+            return
         if any(self._infer_type(o) == "bool" for o in operands if o is not None):
             library = (getattr(node.loc, "file", None) or "a v5 library")
             self._codegen_error(

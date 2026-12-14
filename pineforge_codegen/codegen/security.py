@@ -87,7 +87,8 @@ from ..external_requests import (
 )
 from ..external_requests import _nodes as walk_request_nodes
 from ..limits import iter_ast_nodes, syntax_children
-from ..loop_types import FLOAT_REASSIGNMENT
+from ..loop_types import FLOAT_REASSIGNMENT, counted_loop
+from ..parser import short_circuits
 from .helpers import (
     _CPP_COMMENT_OR_LITERAL as _SECURITY_CPP_LITERALS,
     cpp_code_only, na_preserving_int_cast, pine_index_int_cast,
@@ -3780,7 +3781,7 @@ class SecurityEmitter:
             ):
                 walk(node.left, inventory, result_history, conditional, globals)
                 walk(node.right, inventory, result_history,
-                     conditional or node.op in ("and", "or"), globals)
+                     conditional or short_circuits(node), globals)
                 return
             if isinstance(node, UnaryOp) and node.op in ("+", "-", "not"):
                 walk(node.operand, inventory, result_history, conditional, globals)
@@ -3869,7 +3870,7 @@ class SecurityEmitter:
                 return conditional
             conditional = conditional or isinstance(
                 node, (IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt, Ternary)
-            ) or (isinstance(node, BinOp) and node.op in ("and", "or")) or (
+            ) or (isinstance(node, BinOp) and short_circuits(node)) or (
                 isinstance(node, VarDecl) and node.is_var)
             if isinstance(node, FuncCall) and isinstance(node.callee, Identifier):
                 info = self._func_info_map.get(node.callee.name)
@@ -3956,7 +3957,7 @@ class SecurityEmitter:
                     return True
             conditional = conditional or isinstance(
                 n, (Ternary, IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt)
-            ) or (isinstance(n, BinOp) and n.op in ("and", "or")) or (
+            ) or (isinstance(n, BinOp) and short_circuits(n)) or (
                 isinstance(n, VarDecl) and n.is_var)
             return any(walk(value, stack, conditional)
                        for name, value in vars(n).items() if name != "annotations")
@@ -4389,7 +4390,7 @@ class SecurityEmitter:
                 eager = (node.condition,)
             elif isinstance(node, SwitchStmt):
                 eager = (node.expr, node.cases[0][0] if node.cases else None)
-            elif isinstance(node, BinOp) and node.op in ("and", "or"):
+            elif isinstance(node, BinOp) and short_circuits(node):
                 eager = (node.left,)
             elif isinstance(node, ForStmt):
                 eager = (node.start, node.end, node.step)
@@ -5631,7 +5632,7 @@ class SecurityEmitter:
                 strict = (
                     isinstance(n, (list, tuple, ExprStmt, TupleLiteral, UnaryOp))
                     or (isinstance(n, BinOp) and
-                        (n.op not in ("and", "or") or child is n.left))
+                        (not short_circuits(n) or child is n.left))
                     or (isinstance(n, (Ternary, IfStmt)) and child is n.condition)
                     or (isinstance(n, VarDecl) and not (n.is_var or n.is_varip))
                     or (isinstance(n, Assignment) and child is n.value)
@@ -5957,11 +5958,12 @@ class SecurityEmitter:
             return info["tf_expr"]
         return "input_tf_"
 
-    def _build_security_timeframe_member(self, sec_id: int, member: str) -> str | None:
+    def _build_security_timeframe_member(self, sec_id: int, node: MemberAccess) -> str | None:
         """Lower timeframe.* reads inside request.security to the requested TF."""
         tf = self._security_timeframe_expr(sec_id)
+        member = node.member
         if member == "period":
-            return tf
+            return self._period_cpp(node, tf)
         if member == "main_period":
             return "main_period()"
         if member == "multiplier":
@@ -6784,10 +6786,6 @@ class SecurityEmitter:
             """A ``for`` / ``while`` loop of the helper, run on the requested
             bar as TradingView runs it there."""
             self._security_check_loop_body(stmt, plan, set(active_bindings))
-            pine_v5 = (
-                (getattr(plan["func_info"].node, "annotations", None) or {})
-                .get("pine_version") == 5
-            )
             self._emit_security_loop_stmt(
                 sec_id,
                 stmt,
@@ -6801,7 +6799,6 @@ class SecurityEmitter:
                 security_mutable_names,
                 loop_depth,
                 emit_stmt,
-                pine_v5=pine_v5,
             )
 
         for stmt in plan["body"]:
@@ -6833,7 +6830,6 @@ class SecurityEmitter:
         loop_depth: list[int],
         emit_child,
         *,
-        pine_v5: bool = False,
         allow_while_prelude: bool = False,
         track_local_types: bool = False,
     ) -> None:
@@ -6850,13 +6846,11 @@ class SecurityEmitter:
         counter_cpp_type = "int"
         var = ""
 
-        def build(expr) -> tuple[str, bool]:
-            before = len(lines)
-            cpp = self._build_security_expr(
+        def build(expr) -> str:
+            return self._build_security_expr(
                 sec_id, expr, None, ta_results, resolving,
                 security_mutable_names, runtime_stack_local, lines,
             )
-            return cpp, len(lines) == before
 
         def emit_body(body_indent: int) -> None:
             loop_depth[0] += 1
@@ -6897,10 +6891,9 @@ class SecurityEmitter:
 
         timer = self._start_loop_watchdog(stmt, lines, indent)
         if isinstance(stmt, ForStmt):
-            counter_cpp_type = self._security_for_counter_cpp_type(
-                stmt.start, runtime_stack_local, step=stmt.step, pine_v5=pine_v5,
-            )
-            start_cpp, _ = build(stmt.start)
+            operation = counted_loop(stmt)
+            counter_cpp_type = operation.cpp_type
+            start_cpp = build(stmt.start)
             if self._for_header_reads_new_counter(stmt):
                 base = self._security_next_inline_name(sec_id, name_prefix, "for")
                 names = tuple(
@@ -6932,41 +6925,23 @@ class SecurityEmitter:
                             stmt, lines, indent, start=start_cpp, var=var,
                             start_cpp=initial_start,
                             names=names, render=render_bound, emit_body=emit_body,
-                            counter_cpp_type=counter_cpp_type,
-                            guard_na=True, pine_v5=pine_v5, timer=timer,
+                            guard_na=True, timer=timer,
                         )
                 return
-            end_cpp, end_inline = build(stmt.end)
-            step_cpp = build(stmt.step)[0] if stmt.step is not None else "1"
-            if counter_cpp_type == "double":
-                start_cpp = self._coerce_double_slot(f"({start_cpp})", stmt.start)
-                end_cpp = self._coerce_double_slot(f"({end_cpp})", stmt.end)
-                step_cpp = self._coerce_double_slot(f"({step_cpp})", stmt.step)
-            else:
-                start_cpp = self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
-                end_cpp = self._coerce_int_slot(f"({end_cpp})", stmt.end, "int")
-                step_cpp = self._coerce_int_slot(f"({step_cpp})", stmt.step, "int")
+            # Floating continuations bind their counter above. Keep declarations
+            # of requested values in evaluator scope and refresh the end expression.
+            end_cpp = build(stmt.end)
+            step_cpp = build(stmt.step) if stmt.step is not None else "1"
+            start_cpp = self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
+            end_cpp = self._coerce_int_slot(f"({end_cpp})", stmt.end, "int")
+            step_cpp = self._coerce_int_slot(f"({step_cpp})", stmt.step, "int")
             base = self._security_next_inline_name(sec_id, name_prefix, "for")
-            s_var, e_var, st_var, dn_var = (
-                f"{base}_start", f"{base}_end", f"{base}_step", f"{base}_down")
+            names = tuple(f"{base}_{part}" for part in ("start", "end", "step", "down"))
             var = self._security_next_inline_name(
                 sec_id, name_prefix, stmt.var or "i")
-            lines.append(f"{pad}{counter_cpp_type} {s_var} = {start_cpp};")
-            lines.append(f"{pad}{counter_cpp_type} {e_var} = {end_cpp};")
-            lines.append(f"{pad}{counter_cpp_type} {st_var} = {step_cpp};")
-            self._emit_for_step_stop(stmt, st_var, lines, indent, pine_v5=pine_v5)
-            lines.append(f"{pad}if (!is_na({st_var}) && {st_var} < 0) {st_var} = -{st_var};")
-            lines.append(f"{pad}if ({st_var} == 0) {st_var} = 1;")
-            lines.append(f"{pad}const bool {dn_var} = ({s_var} > {e_var});")
-            refresh = f", {e_var} = {end_cpp}" if end_inline else ""
-            continuation = self._for_continuation(
-                counter_cpp_type, var, e_var, st_var, dn_var,
-            )
-            lines.append(
-                f"{pad}for ({counter_cpp_type} {var} = {s_var}; "
-                f"!is_na({s_var}) && !is_na({e_var}) && !is_na({st_var}) && "
-                f"{continuation}; "
-                f"{var} += ({dn_var} ? -{st_var} : {st_var}){refresh}) {{"
+            self._emit_plain_for_header(
+                operation, lines, indent, var, names, start_cpp, end_cpp, step_cpp,
+                na_capable=True,
             )
             if stmt.var:
                 body_bindings[stmt.var] = var
@@ -7000,12 +6975,6 @@ class SecurityEmitter:
             emit_body(indent + 1)
             lines.append(f"{pad}}}")
         timer.finish(lines, indent)
-
-    def _security_for_counter_cpp_type(
-        self, start, bindings, *, step=None, pine_v5: bool = False,
-    ) -> str:
-        """Use the same declaration evidence as chart loops and analysis."""
-        return self._for_counter_cpp_type(start, step=step, pine_v5=pine_v5)
 
     def _security_binding_stack_signature(
         self, helper_binding_stack: tuple[dict[str, ASTNode], ...] | None,
@@ -7896,7 +7865,7 @@ class SecurityEmitter:
                 visit_expr(node.true_val, True)
                 visit_expr(node.false_val, True)
                 return
-            if isinstance(node, BinOp) and node.op in ("and", "or"):
+            if isinstance(node, BinOp) and short_circuits(node):
                 visit_expr(node.left, conditional)
                 visit_expr(node.right, True)
                 return
@@ -8057,7 +8026,7 @@ class SecurityEmitter:
         def walk(value) -> bool:
             if value is None:
                 return False
-            if hasattr(value, "__dict__"):
+            if isinstance(value, ASTNode):
                 return self._expr_depends_on_security_mutables(
                     value,
                     security_mutable_names,
@@ -9339,7 +9308,6 @@ class SecurityEmitter:
                     relevant_names,
                     loop_depth,
                     emit_node,
-                    pine_v5=self._pine_v5_body,
                     allow_while_prelude=True,
                     track_local_types=True,
                 )
@@ -9442,8 +9410,8 @@ class SecurityEmitter:
     ) -> set[tuple[int, tuple]]:
         """``(ta_index, binding_signature)`` pairs Pine reaches only lazily.
 
-        Pine evaluates ``and``/``or`` with left-to-right short-circuit and a
-        ternary evaluates its condition plus exactly one branch. A ``ta.*``
+        Only a short-circuit ``and``/``or`` can skip its right operand.
+        A ternary evaluates its condition plus exactly one branch. A ``ta.*``
         call sitting in a skipped operand is **not evaluated on that bar**, so
         its series state does not advance. The evaluator used to hoist every
         collected site into an unconditional ``auto _secval_N = ...compute(...)``
@@ -9555,7 +9523,7 @@ class SecurityEmitter:
                     resolving.discard(call_key)
                     return
 
-            if isinstance(node, BinOp) and node.op in ("and", "or"):
+            if isinstance(node, BinOp) and short_circuits(node):
                 walk(node.left, lazy, binding_stack, resolving)
                 walk(node.right, True, binding_stack, resolving)
                 return
@@ -11188,7 +11156,7 @@ class SecurityEmitter:
             isinstance(expr_node, MemberAccess)
             and ValueBindings.namespace_name(expr_node.object) == "timeframe"
         ):
-            resolved = self._build_security_timeframe_member(sec_id, expr_node.member)
+            resolved = self._build_security_timeframe_member(sec_id, expr_node)
             if resolved is not None:
                 return resolved
 
@@ -11729,11 +11697,9 @@ class SecurityEmitter:
                     left = f"static_cast<int64_t>({left})"
 
             def lower(left: str, right: str) -> str:
-                cpp_ops = {"and": "&&", "or": "||"}
-                op = cpp_ops.get(expr_node.op, expr_node.op)
                 if expr_node.op in ("and", "or"):
-                    left = self._coerce_bool_expr(left, expr_node.left)
-                    right = self._coerce_bool_expr(right, expr_node.right)
+                    # Substitution changes the operands, not their evaluation rule.
+                    return self._lower_binop(expr_node, left, right)
                 if expr_node.op == "%":
                     return f"std::fmod((double)({left}), (double)({right}))"
                 # Pine v6 ``/`` yields a float on int operands too (the chart's
@@ -11755,7 +11721,7 @@ class SecurityEmitter:
                 # request.security expressions too (this builder is a second
                 # relational emission site independent of _visit_binop).
                 return self._lower_relational(
-                    op, expr_node.left, expr_node.right, left, right,
+                    expr_node.op, expr_node.left, expr_node.right, left, right,
                     operand_is_double=lambda side: self._security_emits_double(
                         side, helper_binding_stack),
                 )
@@ -13138,7 +13104,7 @@ class SecurityEmitter:
                 return True
             if (isinstance(node, MemberAccess)
                     and ValueBindings.namespace_name(node.object) == "timeframe"):
-                return self._build_security_timeframe_member(sec_id, node.member) is not None
+                return self._build_security_timeframe_member(sec_id, node) is not None
         if not self._security_requested_calls:
             # Every earlier build's lowering, but an input read while a TA
             # history index or constructor argument is lowered keeps its
