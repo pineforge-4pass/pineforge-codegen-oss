@@ -6,6 +6,7 @@ import re as _re
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.analyzer import Analyzer
@@ -547,21 +548,14 @@ def test_strategy_exit_forwards_comment_to_runtime():
     assert "strategy_exit_cancel_bracket(" not in cpp
 
 
-def test_priceless_strategy_exit_cancels_bracket_with_from_entry_and_comment():
-    cpp = _generate(
-        'strategy.exit(id="cancel", from_entry="Long", comment="remove bracket")'
-    )
-    assert (
-        'strategy_exit_cancel_bracket(std::string("cancel"), '
-        'std::string("Long"), std::string("remove bracket"));'
-    ) in cpp
-    assert "strategy_close(" not in cpp
+def test_priceless_strategy_exit_refused_with_from_entry_and_comment():
+    with pytest.raises(CompileError, match="CE10042"):
+        _generate('strategy.exit(id="cancel", from_entry="Long", comment="remove bracket")')
 
 
-def test_priceless_strategy_exit_cancels_bracket_with_default_from_entry_and_comment():
-    cpp = _generate('strategy.exit("cancel")')
-    assert 'strategy_exit_cancel_bracket(std::string("cancel"), "", "");' in cpp
-    assert "strategy_close(" not in cpp
+def test_priceless_strategy_exit_refused_with_default_from_entry_and_comment():
+    with pytest.raises(CompileError, match="CE10042"):
+        _generate('strategy.exit("cancel")')
 
 
 _CONVERT_DIR = "pineforge::source::PineStrategyHost::CurrencyConversionDirection::"

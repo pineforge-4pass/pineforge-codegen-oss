@@ -8,6 +8,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen.order_shapes import HostReadLines, scan_host_reads
+from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
 
 
@@ -37,11 +38,9 @@ def _receipt_from_cpp(cpp):
     ('strategy.entry("L", strategy.long)', 'strategy.entry("L", strategy.long, alert_message="alert", disable_alert=true)'),
     ('strategy.entry("L", strategy.long, 2, close, na)', 'strategy.entry(id="L", direction=strategy.long, qty=2, limit=close, stop=na)'),
     ('strategy.exit("X", limit=close)', 'strategy.exit("X", from_entry="", limit=close)'),
-    ('strategy.exit("X")', 'strategy.exit("X", from_entry="")'),
-    # A literal na from_entry lowers to the same empty-string argument as an omitted one,
-    # so the receipt (class, target and order) must be the same, with and without an entry to match.
+    pytest.param('strategy.exit("X", stop=na)', 'strategy.exit("X", from_entry="", stop=na)', id="na-stop-empty-entry"),
     ('strategy.exit("X", limit=close)', 'strategy.exit("X", from_entry=na, limit=close)'),
-    ('strategy.exit("X")', 'strategy.exit("X", from_entry=na)'),
+    pytest.param('strategy.exit("X", stop=na)', 'strategy.exit("X", from_entry=na, stop=na)', id="na-stop-na-entry"),
     ('strategy.entry("L", strategy.long)\nstrategy.exit("X", limit=close)',
      'strategy.entry("L", strategy.long)\nstrategy.exit("X", from_entry=na, limit=close)'),
     ('strategy.exit("X", limit=close)\nstrategy.entry("L", strategy.short)',
@@ -52,8 +51,7 @@ def _receipt_from_cpp(cpp):
     ('strategy.cancel("L")', 'strategy.cancel(id="L")'),
 ])
 def test_default_expansion_families(first, second):
-    check_support = first != 'strategy.exit("X")'
-    assert receipt(first, check_support=check_support) == receipt(second, check_support=check_support)
+    assert receipt(first) == receipt(second)
 
 
 @pytest.mark.parametrize(("setup", "value", "expected"), [
@@ -116,9 +114,11 @@ def test_exit_fields_and_kept_tick_legs():
     ticks = receipt('strategy.exit("X", profit=10, loss=5)')["calls"][0]
     assert ticks["profit_ticks"] == ticks["loss_ticks"] == "literal"
     assert ticks["limit"] == ticks["stop"] == "absent"
-    cancellation = receipt('strategy.exit("X", qty=2, qty_percent=50, oca_name="O")', check_support=False)["calls"][0]
-    assert set(cancellation) == {"site", "call", "context", "form", "id", "from_entry", "comment", "target", "order"}
-    assert cancellation["form"] == "cancel_bracket"
+
+
+def test_unpriced_exit_cannot_create_a_cancellation_receipt():
+    with pytest.raises(CompileError, match="CE10042"):
+        receipt('strategy.exit("X", qty=2, qty_percent=50, oca_name="O")', check_support=False)
 
 
 def test_exit_keeps_price_and_tick_legs_together():
