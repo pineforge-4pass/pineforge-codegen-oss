@@ -87,7 +87,7 @@ from ..external_requests import (
 )
 from ..external_requests import _nodes as walk_request_nodes
 from ..limits import iter_ast_nodes, syntax_children
-from ..loop_types import FLOAT_REASSIGNMENT
+from ..loop_types import FLOAT_REASSIGNMENT, counted_loop
 from .helpers import (
     _CPP_COMMENT_OR_LITERAL as _SECURITY_CPP_LITERALS,
     cpp_code_only, na_preserving_int_cast, pine_index_int_cast,
@@ -6784,10 +6784,6 @@ class SecurityEmitter:
             """A ``for`` / ``while`` loop of the helper, run on the requested
             bar as TradingView runs it there."""
             self._security_check_loop_body(stmt, plan, set(active_bindings))
-            pine_v5 = (
-                (getattr(plan["func_info"].node, "annotations", None) or {})
-                .get("pine_version") == 5
-            )
             self._emit_security_loop_stmt(
                 sec_id,
                 stmt,
@@ -6801,7 +6797,6 @@ class SecurityEmitter:
                 security_mutable_names,
                 loop_depth,
                 emit_stmt,
-                pine_v5=pine_v5,
             )
 
         for stmt in plan["body"]:
@@ -6833,7 +6828,6 @@ class SecurityEmitter:
         loop_depth: list[int],
         emit_child,
         *,
-        pine_v5: bool = False,
         allow_while_prelude: bool = False,
         track_local_types: bool = False,
     ) -> None:
@@ -6850,13 +6844,11 @@ class SecurityEmitter:
         counter_cpp_type = "int"
         var = ""
 
-        def build(expr) -> tuple[str, bool]:
-            before = len(lines)
-            cpp = self._build_security_expr(
+        def build(expr) -> str:
+            return self._build_security_expr(
                 sec_id, expr, None, ta_results, resolving,
                 security_mutable_names, runtime_stack_local, lines,
             )
-            return cpp, len(lines) == before
 
         def emit_body(body_indent: int) -> None:
             loop_depth[0] += 1
@@ -6897,10 +6889,9 @@ class SecurityEmitter:
 
         timer = self._start_loop_watchdog(stmt, lines, indent)
         if isinstance(stmt, ForStmt):
-            counter_cpp_type = self._security_for_counter_cpp_type(
-                stmt.start, runtime_stack_local, step=stmt.step, pine_v5=pine_v5,
-            )
-            start_cpp, _ = build(stmt.start)
+            operation = counted_loop(stmt)
+            counter_cpp_type = operation.cpp_type
+            start_cpp = build(stmt.start)
             if self._for_header_reads_new_counter(stmt):
                 base = self._security_next_inline_name(sec_id, name_prefix, "for")
                 names = tuple(
@@ -6932,41 +6923,23 @@ class SecurityEmitter:
                             stmt, lines, indent, start=start_cpp, var=var,
                             start_cpp=initial_start,
                             names=names, render=render_bound, emit_body=emit_body,
-                            counter_cpp_type=counter_cpp_type,
-                            guard_na=True, pine_v5=pine_v5, timer=timer,
+                            guard_na=True, timer=timer,
                         )
                 return
-            end_cpp, end_inline = build(stmt.end)
-            step_cpp = build(stmt.step)[0] if stmt.step is not None else "1"
-            if counter_cpp_type == "double":
-                start_cpp = self._coerce_double_slot(f"({start_cpp})", stmt.start)
-                end_cpp = self._coerce_double_slot(f"({end_cpp})", stmt.end)
-                step_cpp = self._coerce_double_slot(f"({step_cpp})", stmt.step)
-            else:
-                start_cpp = self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
-                end_cpp = self._coerce_int_slot(f"({end_cpp})", stmt.end, "int")
-                step_cpp = self._coerce_int_slot(f"({step_cpp})", stmt.step, "int")
+            # Floating continuations bind their counter above. Keep declarations
+            # of requested values in evaluator scope and refresh the end expression.
+            end_cpp = build(stmt.end)
+            step_cpp = build(stmt.step) if stmt.step is not None else "1"
+            start_cpp = self._coerce_int_slot(f"({start_cpp})", stmt.start, "int")
+            end_cpp = self._coerce_int_slot(f"({end_cpp})", stmt.end, "int")
+            step_cpp = self._coerce_int_slot(f"({step_cpp})", stmt.step, "int")
             base = self._security_next_inline_name(sec_id, name_prefix, "for")
-            s_var, e_var, st_var, dn_var = (
-                f"{base}_start", f"{base}_end", f"{base}_step", f"{base}_down")
+            names = tuple(f"{base}_{part}" for part in ("start", "end", "step", "down"))
             var = self._security_next_inline_name(
                 sec_id, name_prefix, stmt.var or "i")
-            lines.append(f"{pad}{counter_cpp_type} {s_var} = {start_cpp};")
-            lines.append(f"{pad}{counter_cpp_type} {e_var} = {end_cpp};")
-            lines.append(f"{pad}{counter_cpp_type} {st_var} = {step_cpp};")
-            self._emit_for_step_stop(stmt, st_var, lines, indent, pine_v5=pine_v5)
-            lines.append(f"{pad}if (!is_na({st_var}) && {st_var} < 0) {st_var} = -{st_var};")
-            lines.append(f"{pad}if ({st_var} == 0) {st_var} = 1;")
-            lines.append(f"{pad}const bool {dn_var} = ({s_var} > {e_var});")
-            refresh = f", {e_var} = {end_cpp}" if end_inline else ""
-            continuation = self._for_continuation(
-                counter_cpp_type, var, e_var, st_var, dn_var,
-            )
-            lines.append(
-                f"{pad}for ({counter_cpp_type} {var} = {s_var}; "
-                f"!is_na({s_var}) && !is_na({e_var}) && !is_na({st_var}) && "
-                f"{continuation}; "
-                f"{var} += ({dn_var} ? -{st_var} : {st_var}){refresh}) {{"
+            self._emit_plain_for_header(
+                operation, lines, indent, var, names, start_cpp, end_cpp, step_cpp,
+                na_capable=True,
             )
             if stmt.var:
                 body_bindings[stmt.var] = var
@@ -7000,12 +6973,6 @@ class SecurityEmitter:
             emit_body(indent + 1)
             lines.append(f"{pad}}}")
         timer.finish(lines, indent)
-
-    def _security_for_counter_cpp_type(
-        self, start, bindings, *, step=None, pine_v5: bool = False,
-    ) -> str:
-        """Use the same declaration evidence as chart loops and analysis."""
-        return self._for_counter_cpp_type(start, step=step, pine_v5=pine_v5)
 
     def _security_binding_stack_signature(
         self, helper_binding_stack: tuple[dict[str, ASTNode], ...] | None,
@@ -9339,7 +9306,6 @@ class SecurityEmitter:
                     relevant_names,
                     loop_depth,
                     emit_node,
-                    pine_v5=self._pine_v5_body,
                     allow_while_prelude=True,
                     track_local_types=True,
                 )
