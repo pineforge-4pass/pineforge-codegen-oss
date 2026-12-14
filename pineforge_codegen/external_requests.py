@@ -422,7 +422,10 @@ class TradeSlice:
     def __init__(self, program: Program) -> None:
         self.index = ScriptIndex(program)
         self.program = program
-        self.methods = {s.name: s for s in program.body if isinstance(s, MethodDef)}
+        self.methods: dict[str, list[MethodDef]] = {}
+        for stmt in program.body:
+            if isinstance(stmt, MethodDef):
+                self.methods.setdefault(stmt.name, []).append(stmt)
 
     def reason(self, request: FuncCall) -> str | None:
         """None when ``request``'s value reaches no trade sink, else the use
@@ -452,8 +455,9 @@ class _Taint:
                 self._block(self.s.program.body, False)
                 for name, fdef in self.idx.funcs.items():
                     self._callable(name, fdef, name in self.guarded)
-                for name, mdef in self.s.methods.items():
-                    self._callable(name, mdef, False)
+                for name, methods in self.s.methods.items():
+                    for mdef in methods:
+                        self._callable(name, mdef, False)
         except _Unsafe as exc:
             return str(exc)
         return None
@@ -547,11 +551,12 @@ class _Taint:
             self._block(stmt.else_body, inner)
             return
         if isinstance(stmt, SwitchStmt):
-            parts = [stmt.expr] + [case for case, _ in stmt.cases]
-            for part in parts:
-                self._expr(part, guarded)
-            inner = guarded or any(self._reads_taint(p) for p in parts)
-            for _, body in stmt.cases:
+            self._expr(stmt.expr, guarded)
+            inner = guarded or self._reads_taint(stmt.expr)
+            # Each test controls its arm and whether the next test runs.
+            for case, body in stmt.cases:
+                self._expr(case, inner)
+                inner = inner or self._reads_taint(case)
                 self._block(body, inner)
             self._block(stmt.default_body, inner)
             return
@@ -565,9 +570,8 @@ class _Taint:
                 names = ([stmt.var] if isinstance(stmt, ForStmt)
                          else [stmt.var] if isinstance(stmt, ForInStmt) and stmt.var
                          else list(getattr(stmt, "vars", None) or ()))
-                for node in _nodes(stmt.body):
-                    if isinstance(node, Identifier) and node.name in names:
-                        self._add(self.idx.refs.get(id(node)))
+                for name in names:
+                    self._add(("bound", id(stmt), name))
             self._block(stmt.body, inner)
             return
         if isinstance(stmt, (BreakStmt, ContinueStmt)):
@@ -656,13 +660,13 @@ class _Taint:
     def _is_display(self, call: FuncCall, ns, name) -> bool:
         if ns is None and name in _DISPLAY_CALLS:
             return True
-        if ns in _DISPLAY_NAMESPACES:
-            return True
         # A method on a table: ``board.cell(...)``.
         receiver = call.callee.object if isinstance(call.callee, MemberAccess) else None
         if isinstance(receiver, Identifier):
             binding = self.idx.refs.get(id(receiver))
-            decl = self.idx.decls.get(binding) if binding is not None else None
+            if binding is None:
+                return ns in _DISPLAY_NAMESPACES
+            decl = self.idx.decls.get(binding)
             if decl is not None and (str(decl.type_hint or "").strip() == "table" or (
                     isinstance(decl.value, FuncCall)
                     and _call_name(decl.value) == ("table", "new"))):
