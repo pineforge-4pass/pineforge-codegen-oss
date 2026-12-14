@@ -198,9 +198,11 @@ def test_requested_members_are_copied_but_never_restored(matrix, label, helpers,
         assert ">::restore(" not in _hook(cpp, "restore_script_state")
 
 
+# TradingView reading e2d057c3, recorded 12-14: g[1] alone reads the previous requested bar.
+# A chart-only session-day fact alongside the inlined method forces fallback.
 _FALLBACK = """float g = close - open
 method m(float x) => x * 2
-fallback = request.security(syminfo.tickerid, "5", g.m() - nz(g[1]) + close[1] + ta.ema(close, 2)[1] + bar_index, lookahead=barmerge.lookahead_on)
+fallback = request.security(syminfo.tickerid, "5", g.m() - nz(g[1], session.isfirstbar ? 1.0 : 0.0) + close[1] + ta.ema(close, 2)[1] + bar_index, lookahead=barmerge.lookahead_on)
 """
 
 
@@ -216,6 +218,8 @@ def test_chart_fallback_keeps_its_members_in_restore(matrix, mixed):
     cpp = result["cpp"]
     assert any("keeps its user calls under builtin calls and its methods on the chart's bar"
                in d.message for d in result["diagnostics"])
+    assert any("reads the history of 'g' under a builtin call" in d.message
+               for d in result["diagnostics"])
     inventory = _inventory(cpp)
     bodies = _evaluators(cpp)
     assert len(bodies) == (2 if mixed else 1)
