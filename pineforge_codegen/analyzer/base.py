@@ -1338,21 +1338,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         known = set(self._func_defs)
 
         def callees(node: Any, seen: set[int] | None = None) -> set[str]:
-            if node is None:
+            if not isinstance(node, (ASTNode, TypeField, list, tuple, dict)):
                 return set()
             if seen is None:
                 seen = set()
-            if isinstance(node, (list, tuple, dict)) or hasattr(node, "__dict__"):
-                node_id = id(node)
-                if node_id in seen:
-                    return set()
-                seen.add(node_id)
+            node_id = id(node)
+            if node_id in seen:
+                return set()
+            seen.add(node_id)
             if isinstance(node, (list, tuple)):
                 return set().union(*(callees(item, seen) for item in node))
             if isinstance(node, dict):
                 return set().union(*(callees(item, seen) for item in node.values()))
-            if not hasattr(node, "__dict__"):
-                return set()
             found: set[str] = set()
             if (
                 isinstance(node, FuncCall)
@@ -4262,15 +4259,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         owner: str | None = None,
                         seen: set[int] | None = None) -> list[tuple[str, FuncCall]]:
             calls: list[tuple[str, FuncCall]] = []
-            if node is None:
+            if not isinstance(node, (ASTNode, TypeField, list, tuple, dict)):
                 return calls
             if seen is None:
                 seen = set()
-            if isinstance(node, (list, tuple, dict)) or hasattr(node, "__dict__"):
-                node_id = id(node)
-                if node_id in seen:
-                    return calls
-                seen.add(node_id)
+            node_id = id(node)
+            if node_id in seen:
+                return calls
+            seen.add(node_id)
             if isinstance(node, (list, tuple)):
                 for item in node:
                     calls.extend(_find_calls(item, known_funcs, owner, seen))
@@ -4278,8 +4274,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if isinstance(node, dict):
                 for item in node.values():
                     calls.extend(_find_calls(item, known_funcs, owner, seen))
-                return calls
-            if not hasattr(node, "__dict__"):
                 return calls
             if isinstance(node, FuncCall):
                 resolved = _resolved_user_call_name(node, owner)
@@ -4634,15 +4628,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
         def _has_synthetic_history_state(
                 node, seen: set[int] | None = None) -> bool:
-            if node is None:
+            if not isinstance(node, (ASTNode, TypeField, list, tuple, dict)):
                 return False
             if seen is None:
                 seen = set()
-            if isinstance(node, (list, tuple, dict)) or hasattr(node, "__dict__"):
-                node_id = id(node)
-                if node_id in seen:
-                    return False
-                seen.add(node_id)
+            node_id = id(node)
+            if node_id in seen:
+                return False
+            seen.add(node_id)
             if isinstance(node, (list, tuple)):
                 return any(
                     _has_synthetic_history_state(item, seen) for item in node
@@ -4652,8 +4645,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     _has_synthetic_history_state(item, seen)
                     for item in node.values()
                 )
-            if not hasattr(node, "__dict__"):
-                return False
             if (isinstance(node, Subscript)
                     and isinstance(node.object, (FuncCall, BinOp, UnaryOp, Ternary))):
                 return True
@@ -5596,7 +5587,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     mentions_owner_parameter(item, names)
                     for item in value.values()
                 )
-            if not hasattr(value, "__dict__"):
+            if not isinstance(value, ASTNode):
                 return False
             return any(
                 mentions_owner_parameter(child, names)
@@ -6104,9 +6095,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             for attr_val in vars(node).values():
                 if isinstance(attr_val, list):
                     for item in attr_val:
-                        if hasattr(item, "__dict__"):
+                        if isinstance(item, (ASTNode, TypeField)):
                             yield from _walk(item)
-                elif attr_val is not None and hasattr(attr_val, "__dict__"):
+                elif isinstance(attr_val, (ASTNode, TypeField)):
                     yield from _walk(attr_val)
         yield from _walk(self._ast)
 
