@@ -23,90 +23,27 @@ The transport reads no source, strategy, feed or artifact, runs no code from
 its input, converts no number and caps no input size.
 """
 
-import json
 import sys
 
 from .request_feed_inventory import canonical_wire_timeframe
+from .wire_codecs import (
+    PROTOCOL_VERSION as PROTOCOL_VERSION, MalformedTokenRequest, TokenResult,
+    decode_token_request, encode_token_result,
+)
 
-# Timeframe token protocol v1 requires one integer version for requests and results.
-PROTOCOL_VERSION = 1
 EXIT_OK = 0
 EXIT_INTERNAL = 1
 EXIT_MALFORMED = 2
-_REQUEST_KEYS = frozenset({"version", "values"})
 _MALFORMED_MESSAGE = "malformed timeframe token request"
 _INTERNAL_MESSAGE = "internal failure in the timeframe token transport"
 
 
-class _Malformed(Exception):
-    """The request is malformed (exit 2)."""
-
-
-class _JsonNumber:
-    """A JSON number, kept as its literal: nothing converts it, so no digit
-    limit applies either. It is no string, hence no token; the version must be
-    the integer literal ``1``."""
-
-    __slots__ = ("literal", "is_integer")
-
-    def __init__(self, literal: str, is_integer: bool) -> None:
-        self.literal = literal
-        self.is_integer = is_integer
-
-
-def _object(pairs: list) -> dict:
-    """A JSON object's members; a repeated key is refused (strict JSON)."""
-    members = {}
-    for key, value in pairs:
-        if key in members:
-            raise ValueError("duplicate key")
-        members[key] = value
-    return members
-
-
-def _refuse_constant(name: str):
-    """NaN, Infinity and -Infinity are not JSON."""
-    raise ValueError("not strict JSON")
-
-
-def _decode(raw: bytes):
-    """The request's JSON value; bytes that are no UTF-8 or no strict JSON are
-    malformed."""
-    try:
-        return json.loads(
-            raw.decode("utf-8"),
-            object_pairs_hook=_object,
-            parse_int=lambda literal: _JsonNumber(literal, True),
-            parse_float=lambda literal: _JsonNumber(literal, False),
-            parse_constant=_refuse_constant,
-        )
-    except (ValueError, RecursionError):
-        # UnicodeDecodeError is a ValueError. A document nested past the
-        # parser's recursion limit is JSON the parser cannot read.
-        raise _Malformed from None
-
-
-def _values(request) -> list:
-    """The batch's values, once the envelope is exact."""
-    if type(request) is not dict or set(request) != _REQUEST_KEYS:
-        raise _Malformed
-    version = request["version"]
-    if not (isinstance(version, _JsonNumber) and version.is_integer
-            and version.literal == str(PROTOCOL_VERSION)):
-        raise _Malformed
-    if type(request["values"]) is not list:
-        raise _Malformed
-    return request["values"]
-
-
 def _render(raw: bytes) -> bytes:
     """The whole result, as the bytes to write at once."""
-    values = _values(_decode(raw))
+    request = decode_token_request(raw)
     # One direct call per value, in order: nothing is deduplicated or reused.
-    tokens = [canonical_wire_timeframe(value) for value in values]
-    text = json.dumps({"version": PROTOCOL_VERSION, "tokens": tokens},
-                      separators=(",", ":"))
-    return (text + "\n").encode("ascii")
+    tokens = [canonical_wire_timeframe(value) for value in request.values]
+    return encode_token_result(TokenResult(tokens))
 
 
 def _refuse(code: int, message: str) -> int:
@@ -118,7 +55,7 @@ def main() -> int:
     """Run one request and return the exit status (module docstring)."""
     try:
         output = _render(sys.stdin.buffer.read())
-    except _Malformed:
+    except MalformedTokenRequest:
         return _refuse(EXIT_MALFORMED, _MALFORMED_MESSAGE)
     except Exception:  # noqa: BLE001 -- every other failure is internal
         return _refuse(EXIT_INTERNAL, _INTERNAL_MESSAGE)

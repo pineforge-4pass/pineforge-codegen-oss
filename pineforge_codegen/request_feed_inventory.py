@@ -1,4 +1,4 @@
-"""The request-feed inventory a compiled strategy carries (interface v1).
+"""The request-feed inventory a compiled strategy carries.
 
 A selected-window run decides, before it opens a feed or loads the strategy
 library, whether every timeframe the strategy requests lies inside the build's
@@ -7,7 +7,7 @@ pinned transpiler generated it lists every bar request the compiled strategy
 can make, and ``bind_request_feed_inventory`` binds that list to the linked
 artifact. One JSON object, exactly these keys::
 
-    {"schema": "pineforge-request-feed-inventory/v1",
+    {"schema": "<inventory schema>",
      "source_sha256": "<64 lowercase hex of the generated C++'s UTF-8 bytes>",
      "artifact_sha256": null,          # filled after linking, by the bind helper
      "primary_chart_timeframe": null,  # the compile caller's chart binding
@@ -65,48 +65,19 @@ wire spelling) are no token and the entry is ``unknown``.
 from __future__ import annotations
 
 import hashlib
-import re
+from dataclasses import replace
 
 from .external_requests import LOWERING_ANNOTATION
 from .request_discovery import (
     _UNPINNED_LOWERING, _guarded, _registered_timeframe, _request_args, _timeframe, _within,
 )
 from .security_contexts import ScriptIndex, _reached, _request_payload
+from .wire_codecs import (
+    FEED_SCHEMA as SCHEMA, FeedEntry, FeedInventory, InputFeed, RequestFeedInventoryError,
+    TokenFeed, UnknownFeed, canonical_wire_timeframe, decode_feed_inventory, encode_feed_inventory,
+)
 
-SCHEMA = "pineforge-request-feed-inventory/v1"
-
-_KEYS = frozenset({"schema", "source_sha256", "artifact_sha256",
-                   "primary_chart_timeframe", "entries"})
-_KEY_ORDER = ("schema", "source_sha256", "artifact_sha256",
-              "primary_chart_timeframe", "entries")
-# ``[0-9]`` and no flags: a fullwidth digit, a trailing newline or a lowercase
-# unit is no token.
-_WIRE_TOKEN = re.compile(r"(?:([1-9][0-9]*)([DWMS])?|([DWMS]))")
-_HEX64 = re.compile(r"[0-9a-f]{64}")
 _BYTES_LIKE = (bytes, bytearray, memoryview)
-
-
-class RequestFeedInventoryError(ValueError):
-    """An inventory input the producer refuses: a primary chart timeframe that
-    is no wire token, source text that is not text, or an inventory the bind
-    helper cannot validate against the bytes it is given."""
-
-
-def canonical_wire_timeframe(text) -> str | None:
-    """``text`` as the inventory's wire token, or None when it is none."""
-    if type(text) is not str:
-        return None
-    matched = _WIRE_TOKEN.fullmatch(text)
-    if matched is None:
-        return None
-    digits, unit, bare = matched.groups()
-    if bare is not None:
-        return bare if bare in ("D", "W") else "1" + bare
-    if unit is None:
-        return digits
-    if digits == "1" and unit in ("D", "W"):
-        return unit
-    return digits + unit
 
 
 def build_request_feed_inventory(gen, ctx, sites, cpp, *, primary_chart_timeframe=None) -> dict:
@@ -122,13 +93,12 @@ def build_request_feed_inventory(gen, ctx, sites, cpp, *, primary_chart_timefram
         if chart is None:
             raise RequestFeedInventoryError(
                 f"primary_chart_timeframe {primary_chart_timeframe!r} is not a wire timeframe token")
-    return {
-        "schema": SCHEMA,
-        "source_sha256": hashlib.sha256(cpp.encode("utf-8")).hexdigest(),
-        "artifact_sha256": None,
-        "primary_chart_timeframe": chart,
-        "entries": _inventory_entries(gen, ctx, list(sites or ()), chart),
-    }
+    return encode_feed_inventory(FeedInventory(
+        source_sha256=hashlib.sha256(cpp.encode("utf-8")).hexdigest(),
+        artifact_sha256=None,
+        primary_chart_timeframe=chart,
+        entries=_inventory_entries(gen, ctx, list(sites or ()), chart),
+    ))
 
 
 def bind_request_feed_inventory(inventory, cpp_bytes, artifact_bytes) -> dict:
@@ -136,81 +106,17 @@ def bind_request_feed_inventory(inventory, cpp_bytes, artifact_bytes) -> dict:
     the linked artifact's bytes, once its shape is exact and its
     ``source_sha256`` is that of ``cpp_bytes``. Reads no file and loads no
     library; the trusted compile pipeline calls it right after linking."""
-    _check_shape(inventory)
+    record = decode_feed_inventory(inventory)
     if not isinstance(cpp_bytes, _BYTES_LIKE) or not isinstance(artifact_bytes, _BYTES_LIKE):
         raise RequestFeedInventoryError("cpp_bytes and artifact_bytes must be bytes")
-    if inventory["artifact_sha256"] is not None:
+    if record.artifact_sha256 is not None:
         raise RequestFeedInventoryError(
             "inventory artifact_sha256 is already set; only an unbound inventory can be bound")
-    if hashlib.sha256(cpp_bytes).hexdigest() != inventory["source_sha256"]:
+    if hashlib.sha256(cpp_bytes).hexdigest() != record.source_sha256:
         raise RequestFeedInventoryError(
             "inventory source_sha256 does not match the supplied C++ bytes")
-    return {
-        "schema": inventory["schema"],
-        "source_sha256": inventory["source_sha256"],
-        "artifact_sha256": hashlib.sha256(artifact_bytes).hexdigest(),
-        "primary_chart_timeframe": inventory["primary_chart_timeframe"],
-        "entries": [_copy_entry(entry) for entry in inventory["entries"]],
-    }
-
-
-# ---------------------------------------------------------------------------
-# Binding: exact shape
-# ---------------------------------------------------------------------------
-
-def _is_hex64(value) -> bool:
-    return type(value) is str and _HEX64.fullmatch(value) is not None
-
-
-def _is_wire_token(value) -> bool:
-    return type(value) is str and canonical_wire_timeframe(value) == value
-
-
-def _check_shape(inventory) -> None:
-    if not isinstance(inventory, dict) or set(inventory) != _KEYS:
-        raise RequestFeedInventoryError(
-            "inventory is not an object with exactly the keys " + ", ".join(_KEY_ORDER))
-    if type(inventory["schema"]) is not str or inventory["schema"] != SCHEMA:
-        raise RequestFeedInventoryError(f"inventory schema is not {SCHEMA}")
-    if not _is_hex64(inventory["source_sha256"]):
-        raise RequestFeedInventoryError("inventory source_sha256 is not 64 lowercase hex digits")
-    artifact = inventory["artifact_sha256"]
-    if artifact is not None and not _is_hex64(artifact):
-        raise RequestFeedInventoryError(
-            "inventory artifact_sha256 is neither null nor 64 lowercase hex digits")
-    primary = inventory["primary_chart_timeframe"]
-    if primary is not None and not _is_wire_token(primary):
-        raise RequestFeedInventoryError(
-            "inventory primary_chart_timeframe is neither null nor a canonical wire token")
-    entries = inventory["entries"]
-    if not isinstance(entries, list):
-        raise RequestFeedInventoryError("inventory entries is not a list")
-    for position, entry in enumerate(entries):
-        if not _entry_has_shape(entry):
-            raise RequestFeedInventoryError(
-                f"inventory entries[{position}] is not exactly one of token, input or unknown")
-
-
-def _entry_has_shape(entry) -> bool:
-    if not isinstance(entry, dict):
-        return False
-    kind = entry.get("kind")
-    if kind == "token":
-        return set(entry) == {"kind", "timeframe"} and _is_wire_token(entry["timeframe"])
-    if kind == "input":
-        return (set(entry) == {"kind", "key", "default"}
-                and type(entry["key"]) is str and type(entry["default"]) is str)
-    if kind == "unknown":
-        return set(entry) == {"kind"}
-    return False
-
-
-def _copy_entry(entry: dict) -> dict:
-    if entry["kind"] == "token":
-        return {"kind": "token", "timeframe": entry["timeframe"]}
-    if entry["kind"] == "input":
-        return {"kind": "input", "key": entry["key"], "default": entry["default"]}
-    return {"kind": "unknown"}
+    bound = replace(record, artifact_sha256=hashlib.sha256(artifact_bytes).hexdigest())
+    return encode_feed_inventory(bound)
 
 
 # ---------------------------------------------------------------------------
@@ -224,7 +130,7 @@ def _located(loc):
     return loc.line, loc.col
 
 
-def _entry(classified, chart) -> dict:
+def _entry(classified, chart) -> FeedEntry:
     """One entry from ``request_discovery``'s classification of a timeframe:
     only a literal, a chart dependency under the caller's binding and an input
     whose default is a string are anything but ``unknown``."""
@@ -232,22 +138,22 @@ def _entry(classified, chart) -> dict:
     if kind == "literal":
         token = canonical_wire_timeframe(classified.get("value"))
         if token is not None:
-            return {"kind": "token", "timeframe": token}
+            return TokenFeed(token)
     elif kind == "chart":
         if chart is not None:
-            return {"kind": "token", "timeframe": chart}
+            return TokenFeed(chart)
     elif kind == "input":
         key, default = classified.get("title"), classified.get("default")
         if type(key) is str and type(default) is str:
-            return {"kind": "input", "key": key, "default": default}
-    return {"kind": "unknown"}
+            return InputFeed(key, default)
+    return UnknownFeed()
 
 
-def _inventory_entries(gen, ctx, sites: list, chart) -> list[dict]:
+def _inventory_entries(gen, ctx, sites: list, chart) -> list[FeedEntry]:
     """Every request site's entry, in source order (module docstring)."""
-    found: list[tuple[tuple, dict]] = []
+    found: list[tuple[tuple, FeedEntry]] = []
 
-    def add(loc, entry: dict) -> None:
+    def add(loc, entry: FeedEntry) -> None:
         line, col = _located(loc) or (0, 0)
         found.append(((line, col, len(found)), entry))
 
@@ -274,9 +180,9 @@ def _inventory_entries(gen, ctx, sites: list, chart) -> list[dict]:
             add(site.loc, _entry(classified, chart))
         try:
             for node in _unaccounted_requests(ctx, calls, live, deferred):
-                add(node.loc, {"kind": "unknown"})
+                add(node.loc, UnknownFeed())
         except Exception:  # noqa: BLE001 -- a sweep that fails is an unclassified site
-            add(None, {"kind": "unknown"})
+            add(None, UnknownFeed())
     finally:
         gen._security_tf_mutable_reads = mutable_reads
     return [entry for _, entry in sorted(found, key=lambda item: item[0])]
