@@ -20,7 +20,7 @@ from tests._e2e import (
     build_strategy_library, reference_codegen, run_strategy,
     skip_unless_e2e_env, transpile_json,
 )
-from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp, with_drawing_batch_limit
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._pine_libraries import Layout
 
@@ -640,7 +640,7 @@ def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False):
     previous = transpile_json(pine, reference)
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
-    expected = previous["cpp"]
+    expected = with_drawing_batch_limit(previous["cpp"])
     if uses_number_formatter:
         expected = with_number_formatter(expected, reference)
     # derived from the rule; the old value had no TradingView reading

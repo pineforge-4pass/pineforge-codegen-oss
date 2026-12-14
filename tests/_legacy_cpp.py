@@ -27,6 +27,17 @@ def legacy_tickerid_cpp(cpp: str) -> str:
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 
 
+def with_drawing_batch_limit(reference: str) -> str:
+    """Expect the batch limit in the shared drawing scan of older C++ references."""
+    if "inline void _pf_collect_drawings(" not in reference:
+        return reference
+    old = "        if (doomed.size() == excess) break;\n"
+    new = "        if (doomed.size() == std::min<std::size_t>(excess, 6)) break;\n"
+    count = reference.count(old)
+    assert count == 1, f"NOT COMPARED: expected one drawing scan, found {count}"
+    return reference.replace(old, new, 1)
+
+
 def legacy_close_sites(cpp: str, source: str) -> str:
     """Restore packed locations for the standalone closes in frozen C++ tests."""
     # These fixtures emit each written close once, in source order.
