@@ -13179,23 +13179,31 @@ class SecurityEmitter:
         node: Identifier,
         helper_binding_stack: tuple[dict[str, ASTNode], ...],
     ) -> bool:
-        """A name the builder resolves itself: a scalar helper binding, the
-        requested ``time_close``, a source input, and -- while a TA history
-        index is lowered -- an input, read through its getter."""
+        """Resolve the value behind a name before assigning it to the evaluator."""
         if not self._security_identifier_is_global_binding(node):
             binding = self._security_lookup_helper_binding_context(
                 node.name, helper_binding_stack
             )
             if binding is not None:
                 return self._security_bound_is_scalar(*binding)
-        if (ValueBindings.namespace_name(node) == "time_close"
-                or self._security_source_input_call(node) is not None):
-            return True
-        return (
-            self._security_index_inputs
-            and self._security_identifier_is_global_binding(node)
-            and node.name in self._input_backed_vars
-        )
+        # A wrapper may be evaluated before chart members are initialized.
+        # Follow immutable aliases to the same bar field or input as a bare read.
+        expressions = self.ctx.global_expr_map
+        value = node
+        seen = set()
+        while (isinstance(value, Identifier)
+               and self._security_identifier_is_global_binding(value)
+               and value.name in expressions
+               and value.name not in self._global_mutable_infos
+               and value.name not in self._direct_program_tuple_bindings
+               and value.name not in seen):
+            seen.add(value.name)
+            value = expressions[value.name]
+        return (ValueBindings.namespace_name(value) in SECURITY_BAR_FIELDS
+                or (isinstance(value, FuncCall) and self._is_input_call(value))
+                or (self._security_index_inputs
+                    and self._security_identifier_is_global_binding(node)
+                    and node.name in self._input_backed_vars))
 
     def _security_fallback_delegate(self, node) -> str | None:
         """The builder's C++ for a node the expression visitor reached while

@@ -130,6 +130,27 @@ def test_bound_closing_time_does_not_read_the_requested_timestamp(selection):
         assert not gen._security_fallback_owns_name(read, ())
 
 
+@pytest.mark.parametrize("value", [
+    "close", "time_close", 'input.float(2.0, "Scale")', 'input.source(open, "Price")',
+])
+def test_requested_fields_and_inputs_share_name_ownership(value):
+    gen, ctx, *_ = _generate(
+        HEAD + f"original = {value}\ncopyOfValue = original\nplot(copyOfValue)\n",
+        True, "<input>")
+    read = ctx.global_expr_map["copyOfValue"]
+    assert gen._security_fallback_owns_name(read, ())
+
+
+def test_wrapped_scalar_input_reads_its_getter_in_the_evaluator():
+    cpp = transpile(HEAD + (
+        'factorInput = input.float(2.0, "Scale")\n'
+        'factor = factorInput\n'
+        'a = request.security(syminfo.tickerid, "60", nz(factor))\n'
+        'b = close\n') + TAIL)
+    evaluator = cpp.split("void _eval_security_0(", 1)[1].split("\n    }", 1)[0]
+    assert 'get_input_double("Scale", 2.0)' in evaluator
+
+
 @pytest.mark.parametrize("condition", [
     'input.timeframe("60") == "60"',
     'input.int(1) == 1',
