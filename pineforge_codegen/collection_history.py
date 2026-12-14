@@ -420,8 +420,8 @@ public:
     const T& at(int offset, const T& current) const {
         return offset == 0 ? current : at(offset);
     }
-    // A value copy: empty for an absent array, na for a matrix. Array
-    // bindings that observe na use reference() instead.
+    // A copy of the history for a variable or a parameter: empty for an
+    // array before it has one (PineForge holds no na array), na for a matrix.
     T value(int offset) const {
         std::shared_ptr<const T> slot = offset > 0 ? slots_[offset] : nullptr;
         return slot ? _PFCollectionTraits<T>::copy(*slot) : T{};
