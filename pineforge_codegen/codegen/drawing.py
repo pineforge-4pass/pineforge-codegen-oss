@@ -115,10 +115,9 @@ template <class Rec>
 inline void _pf_collect_drawings(DrawingArena<Rec>& arena, int keep,
                                  const int32_t* pins, std::size_t pin_count) {
     const std::size_t excess = arena.order().size() - static_cast<std::size_t>(keep);
-    if (excess != %d) return;
     std::vector<int32_t> doomed;
     for (int32_t id : arena.order()) {
-        if (doomed.size() == excess) break;
+        if (doomed.size() == std::min<std::size_t>(excess, %d)) break;
         if (std::find(pins, pins + pin_count, id) == pins + pin_count) doomed.push_back(id);
     }
     for (int32_t id : doomed) arena.erase(id);
@@ -508,11 +507,8 @@ class DrawingVisitor:
             extra = "".join(", " + self._visit_expr(a) for a in arg_nodes)
             return f"pf_noop({recv}{extra})"
         if method == "copy" and method in geometry:
-            copy = f"pf_{dtype}_copy({arena}, {recv})"
-            guard = self._drawing_capacity_guard(arena)
-            if guard:
-                return f"([&]() {{ auto _pf_new = {copy}; {guard} return _pf_new; }}())"
-            return copy
+            collector, _ = DRAWING_COLLECTED[dtype]
+            return f"{collector}(pf_{dtype}_copy({arena}, {recv}))"
         av = [self._visit_expr(a) for a in arg_nodes]
         if dtype == "line":
             return self._emit_line_method(method, arena, recv, av, arg_nodes)
