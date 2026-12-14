@@ -8,10 +8,8 @@ but a builtin call it does not lower itself (``nz``) went to the expression
 visitor, which read the global's chart member: silently the chart's value
 (a pre-existing defect), and beside a user call
 the builder inlined (``nz(s) + nz(f())``) the evaluator fell back to the
-chart for both. ``_security_fallback_owns_global`` now hands such a global
-back to the builder. Its history under a builtin (``nz(s[1])``) stays the
-visitor's chart series, as the builder keeps no requested history of a
-global's expression, and now warns.
+chart for both. The visitor now hands the global and its history back to
+the builder. ``nz(s[1])`` reads the previous completed requested value.
 
 TradingView's tape of ``fixtures/open_items_tv/sec_global_builtin``
 (BINANCE:ETHUSDT.P 15, 265 closes) spells ``nz(s)``, ``nz(g)``
@@ -63,7 +61,13 @@ def test_a_global_under_a_builtin_reads_the_requested_bar(expr):
     assert warnings == []
 
 
-@pytest.mark.parametrize("name", ["s", "g"])
-def test_a_globals_history_under_a_builtin_warns(name):
-    _body, warnings = _payload(f"nz({name}[1])")
-    assert any(f"reads the history of '{name}' under a builtin call" in w for w in warnings)
+@pytest.mark.parametrize("name,previous", [
+    # TradingView reading e2d057c3, recorded 12-14: s[1] reads the previous requested hour's close minus open.
+    pytest.param("s", "_sec0_expr_hist_0[_hidx - 1]", id="s"),
+    # TradingView reading e2d057c3, recorded 12-14: g[1] reads the previous requested hour's three-bar SMA.
+    pytest.param("g", "_sec0__ta_sma_1_hist[0]", id="g"),
+])
+def test_a_globals_history_under_a_builtin_reads_the_previous_requested_bar(name, previous):
+    body, warnings = _payload(f"nz({name}[1])")
+    assert previous in body and f"{name}[1]" not in body, body
+    assert warnings == []
