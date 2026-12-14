@@ -3593,7 +3593,8 @@ class SecurityEmitter:
         keyed by the binding, not by the synthetic subscript's identity.
         """
         sec_id = getattr(self, "_security_arg_history_sec", None)
-        if (sec_id is None or not self._security_named_apart_binding(receiver)
+        if (sec_id is None or not self._security_identifier_is_global_binding(receiver)
+                or receiver.name not in self.ctx.global_expr_map
                 or not self._security_variable_is_numeric(receiver.name)):
             return None
         bindings = getattr(self, "_security_bound_history_globals", None)
@@ -3604,6 +3605,10 @@ class SecurityEmitter:
         return bindings.get(sec_id, {}).get(receiver.name)
 
     def _security_bound_history_type(self, receiver: Identifier) -> str:
+        # The symbol can have legacy integer storage for a session member.
+        # Its requested history needs the flag's false initial value.
+        if self._is_session_flag(self.ctx.global_expr_map.get(receiver.name)):
+            return "bool"
         family = self._variable_symbol(receiver.name).pine_type
         # A Pine int can exceed the exact range of the double argument
         # sampler. Preserve it and its missing sentinel until consumption.
@@ -5673,6 +5678,11 @@ class SecurityEmitter:
         ):
             return None
         value = original = global_expr_map[name]
+        # A directly bound scalar expression keeps the history it would
+        # have inline. Keep the authored subscript as its inventory key:
+        # substituting the initializer would lose that key for session flags.
+        if self._is_compound_history_object(value) and self._security_variable_is_numeric(name):
+            return value
         seen = {name}
         while isinstance(value, Identifier):
             name = value.name
@@ -5966,7 +5976,7 @@ class SecurityEmitter:
             # A session.* flag is a bool: its history reads false, not na,
             # before the first requested bar.
             value = self._security_global_history_value(node)
-            if self._is_session_flag(node.object):
+            if self._is_session_flag(value or node.object):
                 cpp_t = "bool"
             elif value is node.object:
                 cpp_t = self._infer_type(value)
