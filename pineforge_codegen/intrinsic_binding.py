@@ -5,14 +5,9 @@ from __future__ import annotations
 from .ast_nodes import ASTNode, BoolLiteral, FuncCall, NumberLiteral, StringLiteral
 from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
+from .library_inline import keyword_migrations
 from .pine_spelling import expr_start
 from .signatures import IntrinsicFunc, Param
-
-
-_STRATEGY_ORDER_FUNCTIONS = frozenset({
-    "strategy.entry", "strategy.order", "strategy.exit", "strategy.close",
-    "strategy.close_all", "strategy.cancel", "strategy.cancel_all",
-})
 
 
 def intrinsic_keyword_diagnostics(
@@ -62,6 +57,7 @@ def intrinsic_keyword_diagnostics(
         )]
     if not intrinsic.keyword_names_verified:
         return []
+    migrations = keyword_migrations(intrinsic.name, kwargs, pine_version=pine_version)
     names = tuple(dict.fromkeys(
         param.name for signature in intrinsic.signatures
         for param in signature.params
@@ -82,14 +78,9 @@ def intrinsic_keyword_diagnostics(
                 "PF-E5090", {"function": intrinsic.name, "name": name,
                              "accepted": ", ".join(names)},
             )
-        elif (pine_version == 6 and name == "when"
-              and intrinsic.name in _STRATEGY_ORDER_FUNCTIONS):
-            message, hint = render_diagnostic(
-                "PF-E2081", {"key": intrinsic.name, "name": name},
-            )
         else:
             message, hint = render_diagnostic(
-                "PF-E2027", {"key": intrinsic.name, "name": name},
+                migrations.get(name, "PF-E2027"), {"key": intrinsic.name, "name": name},
             )
         diagnostics.append(Diagnostic(
             level=Level.ERROR, phase=Phase.ANALYZER, location=location,

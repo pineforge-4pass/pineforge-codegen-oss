@@ -127,21 +127,23 @@ def _written_actuals(call: FuncCall | StrategyDecl) -> list[ASTNode]:
 
 
 def validate_call_argument_order(program: Program, *, filename: str = "<input>") -> None:
-    """Validate v6 source before argument rewriting or reachability pruning.
+    """Validate source before argument rewriting or reachability pruning.
 
     Every call has its own positional prefix and keyword suffix, regardless
     of its callee or signature. Reuse the methods' written-actual view so
     separating args/kwargs cannot hide a late positional argument.
     """
-    if program.version != 6:
+    from .library_inline import is_source_form
+
+    if not is_source_form(program):
         return
     violations: list[SourceLocation] = []
     stack: list[ASTNode] = [program]
     while stack:
         node = stack.pop()
+        if not is_source_form(node):
+            continue
         annotations = node.annotations or {}
-        if annotations.get("pine_version") == 5:
-            continue  # Preserve the separate imported-v5 compatibility policy.
         if isinstance(node, (FuncCall, StrategyDecl)) and node.args and node.kwargs:
             positional = {id(argument) for argument in node.args}
             saw_keyword = False

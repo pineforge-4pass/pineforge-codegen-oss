@@ -16,6 +16,7 @@ from ..ast_nodes import (
     TupleAssign, TypeDecl, VarDecl, WhileStmt,
 )
 from ..errors import Phase
+from ..library_inline import is_source_form
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..security_contexts import GLOBAL_ANNOTATION
 from .diagnostics import DiagnosticsHelper
@@ -512,7 +513,7 @@ class ValueBindings(DiagnosticsHelper):
             return
         elif isinstance(node, (FuncDef, MethodDef)):
             if scope.kind != "global":
-                if self._in_v5:
+                if not is_source_form(node):
                     return
                 # Preserve the structural definition errors ahead of value
                 # resolution in a body that cannot legally be a callable.

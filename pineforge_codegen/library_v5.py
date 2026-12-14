@@ -30,6 +30,7 @@ from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
 from .library_modules import LibraryModule
+from .symbols import PineType
 from . import signatures as sigs
 
 
@@ -428,8 +429,13 @@ class _Lowering:
 
     # -- rewriting --------------------------------------------------------
 
+    def _record_origin(self, node: ASTNode) -> None:
+        """Keep the source module on translated syntax, even when copied into a caller."""
+        node.annotations = dict(node.annotations or {}, lowered_from=self.module.lib.path)
+
     def lower(self) -> None:
         node = self.node
+        self._record_origin(node)
         if isinstance(node, (FuncDef, MethodDef)):
             self._block(node.body)
             notes = node.annotations or {}
@@ -473,6 +479,7 @@ class _Lowering:
             stmts[i] = self.stmt(stmt)
 
     def stmt(self, stmt):
+        self._record_origin(stmt)
         if isinstance(stmt, VarDecl):
             stmt.value = self.expr(stmt.value)
         elif isinstance(stmt, TupleAssign):
@@ -492,6 +499,7 @@ class _Lowering:
             self._block(node.body)
             self._block(node.else_body)
         elif isinstance(node, ForStmt):
+            node.annotations = dict(node.annotations or {}, counter_type=PineType.INT)
             node.start, node.end = self.expr(node.start), self.expr(node.end)
             if node.step is not None:
                 node.step = self.expr(node.step)
@@ -514,6 +522,7 @@ class _Lowering:
     def expr(self, node):
         if node is None or not isinstance(node, ASTNode):
             return node
+        self._record_origin(node)
         if isinstance(node, (IfStmt, ForStmt, ForInStmt, WhileStmt, SwitchStmt)):
             return self._block_node(node)
         if isinstance(node, MemberAccess):
@@ -573,9 +582,9 @@ class _Lowering:
             return node
         return node
 
-    @staticmethod
-    def _at(new: ASTNode, like: ASTNode) -> ASTNode:
+    def _at(self, new: ASTNode, like: ASTNode) -> ASTNode:
         new.loc = like.loc
+        self._record_origin(new)
         return new
 
     def _division(self, node: BinOp):

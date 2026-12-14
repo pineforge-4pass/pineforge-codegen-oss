@@ -1579,7 +1579,7 @@ class CallHandlers:
 
     def _handle_input_member_call(self, member: str, node: FuncCall) -> PineType:
         """Handle input.int(), input.float(), etc."""
-        if member == "bool" and not self._in_v5_library_definition(node):
+        if member == "bool" and self._is_source_form(node):
             default = node.args[0] if node.args else node.kwargs.get("defval")
             if isinstance(default, NaLiteral):
                 self._bool_na_error(default.loc)

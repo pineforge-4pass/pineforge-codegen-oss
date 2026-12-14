@@ -52,11 +52,6 @@ from .cpp_names import cpp_identifier_fragment
 from .library_modules import LibraryModule, parse_library_module
 from .limits import TimeBudget
 from .pine_libraries import LibraryResolveError, LibraryResolver, library_resolver
-from .support_checker import (
-    BUILTIN_NAMESPACE_IMPORT_MEMBERS,
-    import_is_builtin_namespace_no_op,
-    import_spelling,
-)
 
 # Built-in namespaces. An import alias equal to ``ta``, ``math`` or ``str``
 # reads the namespace's built-in members as built-ins; an alias equal to any
@@ -493,6 +488,7 @@ class _Linker:
         """(kind, module, new name) of ``alias.member`` read from ``owner``,
         or None when it is the built-in namespace's member; ``site`` is a
         call's ``(module, scope)``."""
+        from .support_checker import BUILTIN_NAMESPACE_IMPORT_MEMBERS
         builtin = BUILTIN_NAMESPACE_IMPORT_MEMBERS.get(alias)
         if builtin is not None and member in builtin:
             return None
@@ -991,6 +987,7 @@ class _Linker:
     # ------------------------------------------------------------------
 
     def link(self, handled: list[ImportStmt]) -> Program:
+        from .support_checker import BUILTIN_NAMESPACE_IMPORT_MEMBERS, import_spelling
         self._collect_names(self._program)
         declared = self._declared_main_names()
         for stmt in handled:
@@ -1193,6 +1190,7 @@ class _Linker:
 
     def _referenced_aliases(self) -> set[str]:
         """Main aliases the script names with a library member."""
+        from .support_checker import BUILTIN_NAMESPACE_IMPORT_MEMBERS
         found: set[str] = set()
         for node in self._walk(self._program):
             parts = _callee_alias(node)
@@ -1292,11 +1290,76 @@ class _Scope:
         return False
 
 
+def is_source_form(source: ASTNode | int | None) -> bool:
+    """Is this syntax awaiting validation in the target language?
+
+    Before linking, the root supplies the source directive. A standalone
+    keyword query supplies it separately. After linking, a translated
+    default or return keeps its origin in the caller's scope.
+    """
+    if isinstance(source, Program):
+        source = source.version
+    if isinstance(source, ASTNode):
+        return "lowered_from" not in (source.annotations or {})
+    return source == 6
+
+
+class SourceForms:
+    """Source ownership shared by the visitors of a linked program."""
+
+    _is_source_form = staticmethod(is_source_form)
+
+    # Read-only views for the call and type mixins during their migration.
+    @property
+    def _pine_version(self) -> int | None:
+        owner = self._current_top_level_stmt
+        if isinstance(owner, (FuncDef, MethodDef)):
+            return (owner.annotations or {}).get("pine_version", self._ast.version)
+        return self._ast.version
+
+    def _in_v5_library_definition(self, node: ASTNode | None = None) -> bool:
+        owner = node if node is not None else self._current_top_level_stmt
+        return owner is not None and not self._is_source_form(owner)
+
+
+def require_main_script(program: Program, filename: str) -> None:
+    """An entry script must already use the target language of the linker."""
+    if is_source_form(program):
+        return
+    if program.version is None:
+        message = "Missing PineScript version directive. PineForge supports PineScript v6 only."
+        hint = "Add //@version=6 as the first line of your script."
+    else:
+        message = f"PineForge supports PineScript v6 only (found //@version={program.version})."
+        hint = "Migrate the script to //@version=6 using TradingView's editor."
+    raise CompileError([Diagnostic(
+        level=Level.ERROR, phase=Phase.ANALYZER,
+        location=SourceLocation(file=filename, line=1, col=1, end_col=1),
+        message=message, hint=hint,
+    )])
+
+
+_STRATEGY_ORDER_FUNCTIONS = frozenset({
+    "strategy.entry", "strategy.order", "strategy.exit", "strategy.close",
+    "strategy.close_all", "strategy.cancel", "strategy.cancel_all",
+})
+
+
+def keyword_migrations(function: str, kwargs: dict[str, ASTNode], *,
+                       pine_version: int | None) -> dict[str, str]:
+    """Migration advice for unsupported keywords in the authored call."""
+    if ("when" in kwargs and function in _STRATEGY_ORDER_FUNCTIONS
+            and is_source_form(pine_version) and is_source_form(kwargs["when"])):
+        return {"when": "PF-E2081"}
+    return {}
+
+
 def inline_libraries(program: Program, source: str, *,
                      libraries: Mapping[str, str] | None,
                      filename: str = "<input>",
                      budget: TimeBudget | None = None) -> Program:
     """``program`` with the libraries it imports inlined (see module doc)."""
+    from .support_checker import import_is_builtin_namespace_no_op
     handled = [
         stmt for stmt in program.body
         if isinstance(stmt, ImportStmt) and stmt.version is not None
