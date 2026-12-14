@@ -514,7 +514,8 @@ CPP_EMITTER_NAMES = frozenset("""
     _PFSeriesPivot _PFSeriesPivotHigh _PFSeriesPivotLow
     _PFPivotPointLevels _PFArrayField _PFTvFormatValue
     _PFCollectionTraits _PFArrayHistoryValue _PFCollectionHistory _PFLocalArrayHistory
-    _pf_collection_history_changed kLoopTimeLimitMs kTvFloatStepEnd
+    _pf_collection_history_changed kLoopTimeLimitMs
+    _pf_float_eq _pf_float_ne _pf_float_lt _pf_float_le _pf_float_gt _pf_float_ge
     checked_settings trace is_na na nz fixnan
 """.split())
 
@@ -586,7 +587,7 @@ CPP_TEMPORARY_NAMES = frozenset("""
     _pf_series_raw _pf_raw _pf_val_t _pf_out _pf_prior
     _pf_hist_offset_raw _pf_hist_offset_numeric _pf_hist_offset _pf_hist_bar
     _pf_calendar_ts _pf_calendar_tz
-    _pf_timeframe_arg _pf_qty_type
+    _pf_timeframe_arg _pf_period _pf_qty_type
     _pf_fx_from _pf_fx_to _pf_fx_ignore _pf_fx_account _pf_fx_error
     _tz _yr _mo _dy _hr _min _sc _res _old _old_tz _had_old _secs
     _last_tz _last_yr _last_mo _last_dy _last_hr _last_min _last_sc

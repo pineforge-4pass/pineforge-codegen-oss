@@ -9,7 +9,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_tickerid_cpp, with_drawing_batch_limit
 
 
 KINDS = ("line", "box", "label", "linefill")
@@ -206,5 +206,5 @@ def test_unrelated_and_existing_direct_read_cpp_stays_byte_identical(body, tmp_p
     path.write_text(source, encoding="utf-8")
     before = transpile_json(path, root=reference)
     assert before["ok"], before["diagnostics"]
-    expected = before["cpp"]
+    expected = with_drawing_batch_limit(before["cpp"])
     assert legacy_tickerid_cpp(transpile(source)) == expected

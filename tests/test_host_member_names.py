@@ -133,24 +133,18 @@ def test_committed_host_members_are_the_derived_set() -> None:
     print(f"{len(derived.names)} of the host's {len(derived.host)} accessible members "
           f"reserved ({derived.host_class})")
 
-    # Daily chart publication adds a second direct base to the generated class.
-    # Its override names are reserved by the emitter alongside HOST_MEMBER_NAMES.
+    # Derived from the recorded rule: lookahead on shows the period's final value from its first chart
+    # bar, off holds the prior value until the period's last chart bar; the old choice had no TradingView reading.
     daily = transpile('//@version=6\nstrategy("Daily request")\n'
                       'daily = request.security(syminfo.tickerid, "D", close, '
                       'lookahead = barmerge.lookahead_on)\nplot(daily)\n')
     declaration = re.search(r"\bclass\s+GeneratedStrategy\s*:\s*([^{]+)\{", daily)
     assert declaration, "daily request emitted no strategy bases"
     bases = re.findall(r"\bpublic\s+([\w:]+)", declaration[1])
-    headers = tuple(line for line in daily.splitlines() if line.startswith("#include"))
-    identifiers = gen.unqualified_identifiers(daily)
-    reads = {}
-    for base in bases:
-        members = (derived.host if base == derived.host_class
-                   else gen.host_members(base, headers, cxx, includes))
-        reads[base] = identifiers & members
-        assert reads[base] <= CPP_RESERVED, (base, sorted(reads[base] - CPP_RESERVED))
-    assert "register_security_chart_eval" in reads[derived.host_class]
-    assert "publish_security_chart" in reads["pineforge::source::PineSecurityChartPublisher"]
+    assert bases == [derived.host_class]
+    reads = gen.unqualified_identifiers(daily) & derived.host
+    assert reads <= CPP_RESERVED, sorted(reads - CPP_RESERVED)
+    assert "register_security_eval" in reads
 
 
 def test_identifier_scan_skips_comments_and_literals_only() -> None:
@@ -227,7 +221,7 @@ def test_generated_code_reads_no_unreserved_host_member() -> None:
     print(f"{transpiled} TUs name {len(named)} host members, all reserved")
 
 
-def test_daily_request_reserves_engine_members_from_both_strategy_bases():
+def test_daily_request_reserves_engine_members_from_strategy_host():
     from pineforge_codegen import transpile
     from pineforge_codegen.codegen.helpers import CPP_EMITTER_NAMES
     from pineforge_codegen.codegen.host_members import HOST_MEMBER_NAMES
@@ -238,24 +232,20 @@ def test_daily_request_reserves_engine_members_from_both_strategy_bases():
     declaration = re.search(r"class GeneratedStrategy\s*:\s*([^{]+)\{", cpp)
     assert declaration, "NOT COMPARED: expected strategy base classes, got no declaration"
     bases = re.findall(r"\bpublic\s+([\w:]+)", declaration[1])
-    required = {
-        "pineforge::source::PineStrategyHost": "register_security_chart_eval",
-        "pineforge::source::PineSecurityChartPublisher": "publish_security_chart",
-    }
-    assert set(bases) == required.keys(), f"NOT COMPARED: expected {list(required)}, got {bases}"
+    # Derived from the recorded rule: lookahead on shows the period's final value from its first chart
+    # bar, off holds the prior value until the period's last chart bar; the old choice had no TradingView reading.
+    host = "pineforge::source::PineStrategyHost"
+    assert bases == [host], f"NOT COMPARED: expected {[host]}, got {bases}"
     headers = tuple(line for line in cpp.splitlines() if line.startswith("#include"))
     gen, cxx, includes = _clang_env()
     used = gen.unqualified_identifiers(cpp)
     overrides = set(re.findall(r"\b(\w+)\([^();{}]*\)\s*(?:const\s+)?override\b", cpp))
-    for base in bases:
-        members = gen.host_members(base, headers, cxx, includes) & used
-        assert required[base] in members, (
-            f"NOT COMPARED: expected {required[base]} from {base}, got {sorted(members)}"
-        )
-        # Inherited reads belong to the derived inventory. An override also
-        # has a declaration in the generated class and can be reserved there.
-        missing = members - HOST_MEMBER_NAMES - (overrides & CPP_EMITTER_NAMES)
-        assert not missing, (base, sorted(missing))
+    members = gen.host_members(host, headers, cxx, includes) & used
+    assert "register_security_eval" in members, (
+        f"NOT COMPARED: expected register_security_eval from {host}, got {sorted(members)}"
+    )
+    missing = members - HOST_MEMBER_NAMES - (overrides & CPP_EMITTER_NAMES)
+    assert not missing, (host, sorted(missing))
 
 
 @cache

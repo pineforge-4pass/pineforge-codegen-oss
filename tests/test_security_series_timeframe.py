@@ -582,22 +582,30 @@ def test_identical_series_arms_compare_the_single_registered_site():
 
 
 def test_inline_selection_preserves_the_chart_condition_and_merge_flags():
-    # The argument is evaluated once inside the selector, retaining its lazy
-    # ternary and the same lookahead/gaps arguments on both registrations.
+    # Derived from the recorded rule: lookahead on shows the period's final value from its first chart
+    # bar, off holds the prior value until the period's last chart bar; the old choice had no TradingView reading.
     pine = (HEADER
             + 'got_v = request.security(syminfo.tickerid, close > open ? "75" : "180", '
             'close, gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)\n'
             'plot(got_v)\n')
     cpp = transpile(pine)
-    assert registrations(cpp) == [
-        '0, "75", input_tf_, true, true',
-        '1, "180", input_tf_, true, true',
+    setup = member_body(cpp, "void configure_security_evaluators() override")
+    assert setup.splitlines() == [
+        "        security_eval_states_.clear();",
+        '        register_security_eval(0, "75", input_tf_, true, true);',
+        "        mark_security_series_selected(0);",
+        '        register_security_eval(1, "180", input_tf_, true, true);',
+        "        mark_security_series_selected(1);",
     ]
     assert re.search(
         r"const std::string _pf_selected_tf = .*current_bar_\.close.*"
         r'current_bar_\.open.*\? \(std::string\("75"\)\) : \(std::string\("180"\)\)',
         chart_body(cpp))
-    assert 'if (_pf_selected_tf == "75") return _req_sec_0;' in chart_body(cpp)
+    assert_selection_tail(
+        chart_body(cpp),
+        'if (_pf_selected_tf == "75") return _req_sec_0;',
+        'if (_pf_selected_tf == "180") return _req_sec_1;',
+    )
 
 
 def test_selection_temporary_does_not_shadow_a_script_binding():
@@ -1175,10 +1183,10 @@ def assert_global_counter_protocol(body, sec_id, counter):
 
 
 def assert_requested_greater_condition(body, sec_id):
-    # Both operands and the authored operator belong to the requested bar.
+    # Pine's strict > excludes the inclusive band on the requested bar's prices.
     assert re.search(
         rf"if \([^\n]*bar\.close[^\n]*bar\.open[^\n]*"
-        rf"\(_pfc_l > _pfc_r\)[^\n]*\) \{{\n"
+        rf"::_pf_float_gt\(_pfc_l, _pfc_r\)[^\n]*\) \{{\n"
         rf"            _sec{sec_id}_count_v \+= 1;\n"
         r"        \}", body)
 
@@ -1237,7 +1245,7 @@ def test_conditionally_written_counter_replays_the_requested_bar_condition(persi
         check = lambda candidate: assert_requested_greater_condition(candidate, sec_id)
         check(body)
         assert_body_mutation_rejected(
-            body, check, "(_pfc_l > _pfc_r)", "(_pfc_l < _pfc_r)")
+            body, check, "::_pf_float_gt(", "::_pf_float_lt(")
         assert "current_bar_" not in body
         assert not re.search(r"\bcount_v\b", body)
 

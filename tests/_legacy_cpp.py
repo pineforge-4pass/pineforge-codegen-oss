@@ -8,6 +8,7 @@ from pineforge_codegen.codegen.run_stops import (
     RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP,
 )
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
+from tests._checked_ta_cpp import prior_float_comparisons
 from tests._cpp_tokens import code_only, regions
 
 
@@ -24,6 +25,17 @@ def legacy_tickerid_cpp(cpp: str) -> str:
     """Restore just the ticker helper and the include before the string units."""
     cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKERID, cpp, flags=re.M)
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
+
+
+def with_drawing_batch_limit(reference: str) -> str:
+    """Expect the batch limit in the shared drawing scan of older C++ references."""
+    if "inline void _pf_collect_drawings(" not in reference:
+        return reference
+    old = "        if (doomed.size() == excess) break;\n"
+    new = "        if (doomed.size() == std::min<std::size_t>(excess, 6)) break;\n"
+    count = reference.count(old)
+    assert count == 1, f"NOT COMPARED: expected one drawing scan, found {count}"
+    return reference.replace(old, new, 1)
 
 
 def legacy_close_sites(cpp: str, source: str) -> str:
@@ -379,6 +391,8 @@ def without_restore_script_state(cpp: str) -> str:
 
 
 def legacy_cpp(cpp: str) -> str:
+    # KI-71/KI-73: historical goldens spell the float comparison inline.
+    cpp = prior_float_comparisons(cpp)
     # Coded-stop ABIs are additive; retain their actual call-site changes.
     cpp = _without_run_failure_scaffold(cpp)
     # The trade-history policy and per-strategy reader export are also

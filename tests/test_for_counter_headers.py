@@ -280,12 +280,13 @@ def test_float_step_is_checked_once_without_narrowing(
     assert cpp.count(f"double {step_read['step']} = ") == 1
     if step == "0.25":
         assert step_read["value"] == "(0.25)"
-    # Derived, not measured: only the signed distance decides whether a pass runs.
+    # TradingView includes a binary64 overshoot of exactly 1e-10 in either direction.
     header = next(line for line in cpp.splitlines()
                   if "for (" in line and step_read["step"] in line)
     condition = header.split(";")[1]
     assert "is_na(" not in condition
-    assert condition.count("< ::kTvFloatStepEnd") == 2
+    assert "::_pf_float_ge(" in condition
+    assert "::_pf_float_le(" in condition
     assert re.search(
         rf"\+= \(\w+ \? -{step_read['step']} : {step_read['step']}\)", header,
     )

@@ -2105,12 +2105,10 @@ class StmtVisitor:
         if action is not None:
             # Keep lexical/naming bookkeeping (including nested loop tokens)
             # identical for statements after this one; discard only its text.
-            saved_tv_float_step_end = self._uses_tv_float_step_end
             saved_watchdog_count = self._loop_watchdog_count
             try:
                 self._visit_counter_bound_for(node, [], indent, value_target)
             finally:
-                self._uses_tv_float_step_end = saved_tv_float_step_end
                 self._loop_watchdog_count = saved_watchdog_count
             if action == "stop":
                 pad = "    " * indent
@@ -2203,9 +2201,7 @@ class StmtVisitor:
     def _for_test_and_advance(self, operation: CountedLoop, var, names, end_cpp) -> str:
         """A continue advances and re-tests; a break evaluates neither operand."""
         _start, end, step, down = names
-        if operation.continuation is Continuation.SIGNED_DISTANCE:
-            self._uses_tv_float_step_end = True
-        test = for_continuation(operation.cpp_type, var, end, step, down)
+        test = for_continuation(operation.cpp_type, var, end, down)
         refresh = f", {end} = {end_cpp}" if operation.refreshes_end else ""
         return f"{test}; {var} += ({down} ? -{step} : {step}){refresh}"
 
@@ -2238,7 +2234,6 @@ class StmtVisitor:
             lines.append(f"{pad}if ({present}{step} < 0) {step} = -{step};")
             lines.append(f"{pad}if ({step} == 0) {step} = 1;")
         lines.append(f"{pad}const bool {down} = ({start} > {end});")
-        # The signed distance comparison rejects NaN, including inf - inf.
         # A NaN step only reaches the counter after the first pass.
         return (f"!is_na({start}) && !is_na({end}) && !is_na({step}) && "
                 if na_capable else "")

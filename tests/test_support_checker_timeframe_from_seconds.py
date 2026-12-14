@@ -47,18 +47,15 @@ def _from_seconds_cases():
     # TradingView, measured 2026-11-28: zero and minus one both give "1S".
     yield "measured-zero", 0, "1S"
     yield "measured-minus-one", -1, "1S"
-    # Compatibility in gaps in the tape, not attributed to TradingView.
-    yield "untaped-15", 15, "15S"
-    yield "untaped-31", 31, "45S"
-    yield "untaped-44", 44, "45S"
-    # Not measured on TradingView either (as of 2026-11-28). Each expected
-    # value is the output from before the measured rule, which may change
-    # measured inputs only; these rows are not TradingView's answers.
-    yield "unmeasured-1209599", 1_209_599, "2W"     # one second below 2 weeks
-    yield "unmeasured-5255999", 5_255_999, "2M"     # below the measured 5,256,000
-    yield "unmeasured-7884000", 7_884_000, "3M"     # 3 months of 2,628,000 seconds
-    yield "unmeasured-7884009", 7_884_009, "92D"    # 3 months of 2,628,003 seconds
-    yield "unmeasured-31449599", 31_449_599, "52W"  # one second below 52 weeks
+    yield "untaped-15", 15, "15S"  # Recorded on TradingView 2026-12-14
+    yield "untaped-31", 31, "1"  # Recorded on TradingView 2026-12-14
+    yield "untaped-44", 44, "1"  # Recorded on TradingView 2026-12-14
+    yield "unmeasured-1209599", 1_209_599, "14D"  # Recorded on TradingView 2026-12-14
+    # Recorded on TradingView (TFS61): 5255999 seconds reads 61D in both literal and series calls.
+    yield "unmeasured-5255999", 5_255_999, "61D"
+    yield "unmeasured-7884000", 7_884_000, "92D"  # Recorded on TradingView 2026-12-14
+    yield "unmeasured-7884009", 7_884_009, "3M"  # Recorded on TradingView 2026-12-14
+    yield "unmeasured-31449599", 31_449_599, "364D"  # Recorded on TradingView 2026-12-14
 
 
 _FROM_SECONDS = tuple(_from_seconds_cases())
@@ -73,26 +70,14 @@ def test_literal_seconds_emit_a_timeframe_string(seconds, expected):
     assert f'tf = std::string("{expected}");' in cpp
 
 
-def test_measured_month_spans_follow_month_duration(monkeypatch):
-    import ast
-    import inspect
-
-    # Rebuild just the import-time table with a month outside the recorded spans.
+def test_exact_month_rule_follows_month_duration(monkeypatch):
     month = 2_630_000
-    monkeypatch.setattr(conversion, "_MEASURED_MONTH", month)
-    initializer, = (
-        node.value for node in ast.parse(inspect.getsource(conversion)).body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "_MEASURED_SPANS" for t in node.targets)
-    )
-    expr = compile(ast.Expression(initializer), conversion.__file__, "eval")
-    monkeypatch.setattr(conversion, "_MEASURED_SPANS", eval(expr, vars(conversion)))
-
+    monkeypatch.setattr(conversion, "_MONTH", month)
     convert = conversion.timeframe_from_seconds
     assert (convert(month), convert(2 * month)) == ("1M", "2M")
     cpp = transpile(_HEADER + "tf = timeframe.from_seconds(bar_index + 1)\n")
-    for seconds in (month, 2 * month):
-        assert f"(_pf_seconds >= {seconds} && _pf_seconds <= {seconds})" in cpp
+    assert f"_pf_seconds % {month} == 0" in cpp
+    assert f'_pf_period({month}, "M")' in cpp
 
 
 def test_series_seconds_are_lowered_to_a_string():

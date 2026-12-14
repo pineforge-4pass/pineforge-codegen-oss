@@ -21,7 +21,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_tickerid_cpp, with_drawing_batch_limit
 
 
 # Base commit before the shadowed-builtin separation change.
@@ -108,4 +108,4 @@ def test_cpp_is_the_base_commits(source, base, tmp_path):
     assert before["ok"], before
     assert before["cpp"].strip()
     actual = without_ordered_na_predicate(legacy_tickerid_cpp(transpile(source)))
-    assert without_nonfinite_float_forms(actual) == before["cpp"]
+    assert without_nonfinite_float_forms(actual) == with_drawing_batch_limit(before["cpp"])

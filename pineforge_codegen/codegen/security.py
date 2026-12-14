@@ -2641,69 +2641,6 @@ class SecurityEmitter:
             "currency_node": None,
         }
 
-    def _security_chart_publication_eligible(
-        self, item: dict, resolved_tf: str | None,
-    ) -> bool:
-        """Select the chart symbol's bare built-in ``close`` for two literal requests.
-
-        Both require literal ``barmerge.lookahead_on`` and omitted gaps.
-        For ``D`` or ``1D``, the engine decides whether the request is higher
-        than the chart. For ``W`` or ``1W``, only a daily chart registers for
-        publication; other chart timeframes register the plain evaluator.
-        """
-        if (
-            item.get("dead")
-            or item.get("foreign")
-            or item.get("heikinashi")
-            or item.get("is_lower_tf_array")
-            or item.get("runtime_context")
-            or item.get("series_tf_extra")
-            or item.get("series_tf_sites")
-            or item.get("gaps_node") is not None
-            or resolved_tf not in {"D", "1D", "W", "1W"}
-        ):
-            return False
-        expression = item.get("expr_node")
-        if not (
-            isinstance(expression, Identifier)
-            and expression.name == "close"
-            and self.ctx.identifier_binding_nodes.get(id(expression)) is None
-        ):
-            return False
-        if resolved_tf in {"W", "1W"}:
-            # A helper's registration can already hold its caller's literal
-            # timeframe. Check the arguments written at the request itself.
-            requests = getattr(self, "_weekly_close_requests", None)
-            if requests is None:
-                requests = self._weekly_close_requests = {
-                    id(node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")): node
-                    for node, _ in iter_ast_nodes(self.ctx.ast)
-                    if isinstance(node, FuncCall)
-                    and self._resolve_callee(node.callee) == ("security", "request")
-                }
-            call = requests.get(id(expression))
-            if call is None:
-                return False
-            symbol = call.args[0] if call.args else call.kwargs.get("symbol")
-            timeframe = call.args[1] if len(call.args) > 1 else call.kwargs.get("timeframe")
-            lookahead = call.kwargs.get("lookahead")
-        else:
-            symbol = item.get("symbol_node")
-            timeframe = item.get("tf_node")
-            lookahead = item.get("lookahead_node")
-        return (
-            isinstance(symbol, MemberAccess)
-            and isinstance(symbol.object, Identifier)
-            and symbol.object.name == "syminfo"
-            and symbol.member in {"tickerid", "ticker"}
-            and isinstance(timeframe, StringLiteral)
-            and timeframe.value == resolved_tf
-            and isinstance(lookahead, MemberAccess)
-            and isinstance(lookahead.object, Identifier)
-            and lookahead.object.name == "barmerge"
-            and lookahead.member == "lookahead_on"
-        )
-
     def _security_ta_tuple_element_field(self, name: str) -> str | None:
         """The result field a global names when a top-level tuple declaration
         binds it to an element of a TA tuple call (``[m, s, h] =
@@ -10393,8 +10330,6 @@ class SecurityEmitter:
         else:
             expr_cpp = self._security_float_cpp(expr_cpp, expr_node)
             lines.append(f"        _req_sec_{sec_id} = {expr_cpp};")
-            if item.get("chart_publication"):
-                lines.append(f"        _chart_sec_{sec_id} = _req_sec_{sec_id};")
         self._emit_security_ohlc_hist_pushes(sec_id, lines)
         self._emit_security_ta_hist_pushes(sec_id, info, ta_results, lines)
         lines.append("    }")
@@ -10482,24 +10417,6 @@ class SecurityEmitter:
             lines.append(f"            case {sec_id}: _eval_security_{sec_id}(bar, is_complete); break;")
         lines.append("        }")
         lines.append("    }")
-
-        chart_sites = [
-            item for item in self._security_calls
-            if item.get("chart_publication")
-        ]
-        if chart_sites:
-            lines.append("")
-            lines.append(
-                "    void publish_security_chart(int sec_id, const Bar& projected) override {"
-            )
-            lines.append("        switch (sec_id) {")
-            for item in chart_sites:
-                sec_id = item["sec_id"]
-                lines.append(
-                    f"            case {sec_id}: _chart_sec_{sec_id} = projected.close; break;"
-                )
-            lines.append("        }")
-            lines.append("    }")
 
         lines.append("    void clear_security(int sec_id) override {")
         lines.append("        switch (sec_id) {")
@@ -10608,13 +10525,8 @@ class SecurityEmitter:
                         lines.append(f"                {name}.clear();")
                     lines.append("                break;")
                 else:
-                    chart_clear = (
-                        f" _chart_sec_{sec_id} = na<double>();"
-                        if item.get("chart_publication") else ""
-                    )
                     lines.append(
-                        f"            case {sec_id}: _req_sec_{sec_id} = {na_cpp};"
-                        f"{chart_clear} break;"
+                        f"            case {sec_id}: _req_sec_{sec_id} = {na_cpp}; break;"
                     )
         lines.append("        }")
         lines.append("    }")

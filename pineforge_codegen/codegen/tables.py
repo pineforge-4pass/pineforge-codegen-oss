@@ -260,6 +260,18 @@ TIME_TRADINGDAY_HELPER_CPP = "\n".join((
     "    }",
 ))
 
+FLOAT_COMPARISON_CPP = """inline bool _pf_float_eq(double x, double y) {
+    return std::isfinite(x) && std::isfinite(y) && std::fabs(x - y) <= @BAND@;
+}
+inline bool _pf_float_ne(double x, double y) {
+    return std::isfinite(x) && std::isfinite(y) && !_pf_float_eq(x, y);
+}
+inline bool _pf_float_lt(double x, double y) { return x < y && !_pf_float_eq(x, y); }
+inline bool _pf_float_le(double x, double y) { return x <= y || _pf_float_eq(x, y); }
+inline bool _pf_float_gt(double x, double y) { return _pf_float_lt(y, x); }
+inline bool _pf_float_ge(double x, double y) { return _pf_float_le(y, x); }
+"""
+
 ROUND_STEPS_MARKER = "/* __PINEFORGE_ROUND_STEPS__ */"
 ROUND_STEPS_CPP = """inline double _pf_whole_steps(double value, double step) {
     // Recorded on TradingView 2026-12-13: whole steps use the exact half.
