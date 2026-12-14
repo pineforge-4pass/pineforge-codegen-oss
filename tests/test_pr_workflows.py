@@ -134,10 +134,7 @@ def assert_test_workflow_runner_routing(workflow):
         "pytest": ["    runs-on: ubuntu-24.04"],
         "pytest-collect": ["    runs-on: ubuntu-24.04"],
         "refresh-durations": ["    runs-on: ubuntu-24.04"],
-        "build-engine-main": ["    runs-on: ubuntu-24.04"],
-        "build-reference-engine": ["    runs-on: ubuntu-24.04"],
-        "native-check": ["    runs-on: ubuntu-24.04"],
-        "reference-engine": ["    runs-on: ubuntu-24.04"],
+        "native-checks": [],  # The called workflow assigns the four runners.
         "test-check": ["    runs-on: ubuntu-24.04"],
     }, "test.yml runner routing differs"
 
@@ -609,10 +606,10 @@ def test_cut_check_holds_for_the_installed_split_and_refuses_a_change_to_one_wor
     texts = real_workflows_in_shape(lambda text: balanced_part_workflow(text, PYTEST_SHARDS))
     assert_pytest_jobs_are_cut_the_same_way(*texts)
     pr_workflow, push_workflow = texts
-    reference_job = job_blocks(push_workflow)["native-check"]
-    changed_reference = replace_once(reference_job, "pytest -q -n auto -ra", "pytest -q -n 2 -ra")
+    other_job = job_blocks(push_workflow)["package-files"]
+    changed_other = replace_once(other_job, "pytest -q tests/", "pytest -v tests/")
     assert_pytest_jobs_are_cut_the_same_way(
-        pr_workflow, replace_once(push_workflow, reference_job, changed_reference)
+        pr_workflow, replace_once(push_workflow, other_job, changed_other)
     )
     for label, before, after, reason in [
         (f"the list 1 to {PYTEST_SHARDS - 1}", shard_axis_line(PYTEST_SHARDS),
@@ -2309,6 +2306,60 @@ def test_pr_payloads_use_only_admitted_bare_scalar_hosted_runners():
         assert_hosted_head_checkout(jobs[name])
 
 
+def test_pr_gate_requires_the_same_native_and_reference_checks_as_main():
+    from tests.test_gke_pr_admission import mapping_at, value_at
+
+    pr = job_blocks((WORKFLOWS / "gke-pr.yml").read_text(encoding="utf-8"))
+    assert "native-checks" in value_at(pr["result"], 4, "needs")
+    push = job_blocks((WORKFLOWS / "test.yml").read_text(encoding="utf-8"))
+    for caller, head in ((pr, "needs.admit.outputs.head_sha"), (push, "github.sha")):
+        call = caller["native-checks"]
+        assert value_at(call, 4, "uses") == "./.github/workflows/native-checks.yml"
+        assert mapping_at(call, "with", 4) == {"head_sha": "${{ " + head + " }}"}
+    assert value_at(pr["native-checks"], 4, "needs") == "[admit]"
+    assert "needs.admit.outputs.allowed == 'true'" in pr["native-checks"]
+    assert "needs.admit.outputs.native_checks == 'true'" in pr["native-checks"]
+    assert value_at(push["native-checks"], 4, "needs") == "[authz, changes]"
+    assert value_at(push["native-checks"], 4, "if") == "needs.changes.outputs.code == 'true'"
+
+    shared = job_blocks((WORKFLOWS / "native-checks.yml").read_text(encoding="utf-8"))
+    assert all(value_at(body, 4, "runs-on") == "ubuntu-24.04" for body in shared.values())
+    assert "ref: main\n" in shared["build-engine-main"]
+    assert "refs/tags/v1.0.0" in shared["build-reference-engine"]
+    parts = shared["native-check"]
+    assert value_at(parts, 4, "needs") == "[build-engine-main, build-reference-engine]"
+    assert "tests/test_e2e_session_history.py" in parts
+    aggregate = shared["reference-engine"]
+    assert value_at(aggregate, 4, "needs") == "[native-check]"
+    assert "needs.native-check.result" in aggregate
+    assert "scripts/check_reference_engine_junit.py" in aggregate
+    for body in (parts, aggregate):
+        assert "ref: ${{ inputs.head_sha }}" in body
+
+
+@pytest.mark.parametrize("head,expected", [
+    pytest.param("2746b09aae4a4dab2f7128142e261ac69df7cea7", "true", id="codegen-only"),
+    pytest.param("a89a1fd2b2fdf1e49473f6f8a2e1090407ac2310", "true", id="tests-only"),
+    pytest.param("00a69bf9e65733c5f8c711df000e1fca01bfebba", "false", id="docs-only"),
+    pytest.param("0" * 40, "true", id="unavailable-diff"),
+])
+def test_pr_native_checks_select_the_admitted_diff(tmp_path, head, expected):
+    from tests.test_gke_pr_admission import runs, step_blocks
+
+    pr = job_blocks((WORKFLOWS / "gke-pr.yml").read_text(encoding="utf-8"))
+    changes, = (step for step in step_blocks(pr["admit"]) if "        id: changes\n" in step)
+    script, = runs(changes)
+    output = tmp_path / "outputs"
+    result = subprocess.run(
+        ["bash", "-e", "-c", script], cwd=WORKFLOWS.parents[1],
+        env={"PR_BASE": head + "^", "PR_HEAD": head, "GITHUB_OUTPUT": str(output)},
+        capture_output=True, text=True, check=True,
+    )
+    if head != "0" * 40:
+        assert not result.stderr, result.stderr
+    assert output.read_text(encoding="utf-8") == f"code={expected}\n"
+
+
 def test_native_pr_route_is_required_and_dispatch_shares_the_same_jobs():
     from tests.test_gke_pr_admission import bootstrap_fixture
 
@@ -2321,7 +2372,7 @@ def test_native_pr_route_is_required_and_dispatch_shares_the_same_jobs():
     blocks = job_blocks(workflow)
     assert set(blocks) == {
         "admit", "workflow-lint", "package-files", "pytest", "differential",
-        "engine-main", "pytest-collect", "test-check", "result",
+        "engine-main", "pytest-collect", "test-check", "native-checks", "result",
     }
     call = blocks["engine-main"]
     assert "    needs: [admit]\n" in call
@@ -2330,7 +2381,8 @@ def test_native_pr_route_is_required_and_dispatch_shares_the_same_jobs():
     assert "      codegen_base_ref: ${{ needs.admit.outputs.base_sha }}\n" in call
     assert "      codegen_head_ref: ${{ needs.admit.outputs.head_sha }}\n" in call
     assert "      definition: ${{ github.sha }}\n" in call
-    assert "    needs: [admit, workflow-lint, package-files, pytest, differential, test-check, engine-main]\n" in blocks["result"]
+    assert ("    needs: [admit, workflow-lint, package-files, pytest, differential, "
+            "test-check, native-checks, engine-main]\n") in blocks["result"]
     native = fixture[".github/workflows/engine-main-touched.yml"]
     trigger = native.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
     assert "  workflow_call:\n" in trigger and "  workflow_dispatch:\n" in trigger
