@@ -38,6 +38,7 @@ from ..analyzer.value_bindings import ValueBindings
 from ..collection_history import history_annotation
 from ..errors import CompileError, Phase
 from ..limits import iter_ast_nodes, syntax_children
+from ..parser import short_circuits
 from ..pine_spelling import blank_string_literals
 from ..security_contexts import GLOBAL_ANNOTATION, _request_name, _request_payload
 from ..session_reads import _dropped_arguments
@@ -346,10 +347,10 @@ class TaSiteHelper:
     )
 
     def _ta_call_nodes_by_lazy_scope(self) -> tuple[set[int], set[int]]:
-        """Classify chart ``ta.*`` call nodes below Pine-v6 lazy edges, everywhere.
+        """Classify chart ``ta.*`` call nodes below lazy edges, everywhere.
 
-        Returns ``(and_rhs, lazy_rhs)``: sites below an ``and`` RHS, and sites
-        below any lazy edge (an ``and``/``or`` RHS or a ``?:`` arm), walking the
+        Returns ``(and_rhs, lazy_rhs)``: sites below a short-circuit ``and`` RHS,
+        and sites below any short-circuit RHS or ``?:`` arm, walking the
         top level, control-flow bodies, user-function bodies and UDT field
         defaults. Entering a statement resets both flags, expression nodes
         propagate them, and a ``request.security*`` payload is skipped because
@@ -414,13 +415,9 @@ class TaSiteHelper:
                     if under_lazy:
                         lazy_rhs.add(id(value))
                 return
-            if isinstance(value, BinOp) and value.op == "and":
+            if isinstance(value, BinOp) and short_circuits(value):
                 note(value.left, under_and, under_lazy)
-                note(value.right, True, True)
-                return
-            if isinstance(value, BinOp) and value.op == "or":
-                note(value.left, under_and, under_lazy)
-                note(value.right, under_and, True)
+                note(value.right, under_and or value.op == "and", True)
                 return
             if isinstance(value, Ternary):
                 note(value.condition, under_and, under_lazy)
@@ -444,24 +441,20 @@ class TaSiteHelper:
     def _ta_call_nodes_under_lazy_rhs(self) -> set[int]:
         return self._ta_call_nodes_by_lazy_scope()[1]
 
-    def _v6_logical_rhs_call_nodes(self) -> tuple[set[int], set[int]]:
-        """Calls behind a logical right operand, and calls with a separate clock."""
+    def _logical_rhs_call_nodes(self) -> tuple[set[int], set[int]]:
+        """Calls behind a short circuit, and calls with a separate clock."""
         calls: set[int] = set()
         separate_clock: set[int] = set()
-        work: list[tuple[ASTNode, bool | None, bool]] = [
-            (self.ctx.ast, False, self.ctx.ast.version == 6),
-        ]
+        work: list[tuple[ASTNode, bool | None]] = [(self.ctx.ast, False)]
         while work:
-            node, gated, v6 = work.pop()
+            node, gated = work.pop()
             if self._budget is not None:
                 self._budget.check(node.loc, Phase.CODEGEN)
             if isinstance(node, (FuncDef, MethodDef)):
                 gated = False
-                v6 = (node.annotations or {}).get("pine_version") != 5
-            if (gated is not None and v6
-                    and isinstance(node, BinOp) and node.op in ("and", "or")):
-                work.append((node.left, gated, v6))
-                work.append((node.right, True, v6))
+            if gated is not None and isinstance(node, BinOp) and short_circuits(node):
+                work.append((node.left, gated))
+                work.append((node.right, True))
                 continue
             if isinstance(node, FuncCall):
                 if gated is None:
@@ -475,7 +468,7 @@ class TaSiteHelper:
             elif isinstance(node, Subscript) and isinstance(node.object, FuncCall):
                 boundary = node.object
             work.extend(
-                (child, None if child is boundary else gated, v6)
+                (child, None if child is boundary else gated)
                 for child in syntax_children(node)
             )
         return calls - separate_clock, separate_clock
@@ -971,12 +964,8 @@ class TaSiteHelper:
                 call_nodes.add(id(expr))
                 return
             if isinstance(expr, BinOp):
-                if expr.op in ("and", "or"):
-                    scan(expr.left, under_lazy, units)
-                    scan(expr.right, True, units)
-                else:
-                    scan(expr.left, under_lazy, units)
-                    scan(expr.right, under_lazy, units)
+                scan(expr.left, under_lazy, units)
+                scan(expr.right, under_lazy or short_circuits(expr), units)
                 return
             if isinstance(expr, Ternary):
                 scan(expr.condition, under_lazy, units)
@@ -1094,7 +1083,7 @@ class TaSiteHelper:
 
     # Conditional chart sites can use these kernels: the sites the analyzer
     # marks (``analyzer/call_handlers.py::_mark_execution_window_sites``) and
-    # the extremes of helpers that only a logical right operand reaches
+    # the extremes of helpers that only a short-circuit operand reaches
     # (``_lazy_helper_extreme_members``).
     _BLOCK_EXTREME_TYPES = {
         "ta::Highest": "_PFExecutedExtreme<true>",

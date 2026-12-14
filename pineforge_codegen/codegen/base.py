@@ -2414,7 +2414,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if site.class_name == "ta::Highest" and site.owner_func is not None
         }
         lazy_rhs, separate_clock = (
-            self._v6_logical_rhs_call_nodes() if highest_owners else (set(), set())
+            self._logical_rhs_call_nodes() if highest_owners else (set(), set())
         )
 
         def reaches(body, parent, gated):
@@ -2446,9 +2446,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             members = instance.get("ta_remap", {}).values()
             used_ta.update(members)
             if lazy_rhs:
-                info = self._func_info_map.get(owner)
-                annotations = getattr(getattr(info, "node", None), "annotations", None)
-                gated = gated and (annotations or {}).get("pine_version") != 5
                 extrema = lazy_extrema if gated else eager_extrema
                 # Borrowed members are classified where the callee uses them.
                 extrema.update(
@@ -2456,7 +2453,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 )
             pending_reaches.extend(reaches(func_bodies.get(owner, ()), instance, gated))
 
-        # A helper reached only through a logical right operand can use the
+        # A helper reached only through a short-circuit operand can use the
         # samples it has once the chart has enough bars. A member with an
         # eager path keeps its usual window.
         sparse_extrema = lazy_extrema - eager_extrema
