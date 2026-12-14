@@ -245,7 +245,6 @@ class DrawingVisitor:
         from ..drawing_all import (
             drawing_all_call, drawing_all_refusal, DRAWING_ALL_READS,
         )
-        from .tables import ARRAY_METHODS, V5_ARRAY_INDEX_METHODS
         call = drawing_all_call(node)
         if call is None:
             return None
@@ -265,9 +264,8 @@ class DrawingVisitor:
         order = f"{DRAWING_ARENA[kind]}.order()"
         if method == "size":
             return f"static_cast<int>({order}.size())"
-        table = (V5_ARRAY_INDEX_METHODS
-                 if self._pine_v5_body and method == "get" else ARRAY_METHODS)
-        read = table[method](order, [self._visit_expr(arg) for arg in args])
+        operation = self._array_operation(method, node)
+        read = operation(order, [self._visit_expr(arg) for arg in args])
         return f"{DRAWING_TYPE_TO_CPP[kind]}{{{read}}}"
 
     # ------------------------------------------------------------------

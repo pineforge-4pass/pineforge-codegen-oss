@@ -1065,12 +1065,6 @@ def _checked_array_percentrank(a: str, args: list[str]) -> str:
     )
 
 
-# Direct drawing reads still use this entry until they bind the operation.
-V5_ARRAY_INDEX_METHODS = {
-    "get": lambda a, args: _checked_array_get(a, args, index=_absolute_index),
-}
-
-
 def _array_sort_indices(a: str, args: list[str]) -> str:
     """Return integer indices without changing the source, with numeric NA last
     in ascending order and first in descending order.
