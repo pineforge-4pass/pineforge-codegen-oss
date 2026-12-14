@@ -44,6 +44,7 @@ from .ast_nodes import (
     SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
 )
 from .errors import SourceLocation
+from .parser import short_circuits
 from .security_contexts import ScriptIndex, context_key, replace_nodes
 
 
@@ -600,7 +601,7 @@ class _Taint:
             self._expr(expr.true_val, inner)
             self._expr(expr.false_val, inner)
             return
-        if isinstance(expr, BinOp) and expr.op in ("and", "or"):
+        if isinstance(expr, BinOp) and short_circuits(expr):
             self._expr(expr.left, guarded)
             self._expr(expr.right, guarded or self._reads_taint(expr.left))
             return

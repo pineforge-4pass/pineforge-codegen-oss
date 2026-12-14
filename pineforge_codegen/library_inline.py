@@ -1059,16 +1059,11 @@ class _Linker:
                         f"receiver type as a method of {other}", stmt.loc,
                         self._filename))
         from .library_v5 import lower_v5_modules
-        from .security_contexts import _request_name
 
         modules = [(self._modules[p].lib, self._ordered_included(self._modules[p]),
                     self._modules[p].names)
                    for p in self._load_order if self._modules[p].included]
-        # Chart calls have an eager boolean emitter. Request evaluators may
-        # substitute any linked body, including through another library.
-        roots = [self._program, *(definitions for _, definitions, _ in modules)]
-        lower_v5_modules(modules, self._filename,
-                         has_requests=any(_request_name(n) for n in self._walk(roots)))
+        lower_v5_modules(modules, self._filename)
 
     def _ordered_included(self, mod: _Module) -> list:
         return [stmt for stmt in mod.lib.program.body if id(stmt) in mod.included]

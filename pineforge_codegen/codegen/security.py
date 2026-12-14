@@ -88,6 +88,7 @@ from ..external_requests import (
 from ..external_requests import _nodes as walk_request_nodes
 from ..limits import iter_ast_nodes, syntax_children
 from ..loop_types import FLOAT_REASSIGNMENT, counted_loop
+from ..parser import short_circuits
 from .helpers import (
     _CPP_COMMENT_OR_LITERAL as _SECURITY_CPP_LITERALS,
     cpp_code_only, na_preserving_int_cast, pine_index_int_cast,
@@ -3780,7 +3781,7 @@ class SecurityEmitter:
             ):
                 walk(node.left, inventory, result_history, conditional, globals)
                 walk(node.right, inventory, result_history,
-                     conditional or node.op in ("and", "or"), globals)
+                     conditional or short_circuits(node), globals)
                 return
             if isinstance(node, UnaryOp) and node.op in ("+", "-", "not"):
                 walk(node.operand, inventory, result_history, conditional, globals)
@@ -3869,7 +3870,7 @@ class SecurityEmitter:
                 return conditional
             conditional = conditional or isinstance(
                 node, (IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt, Ternary)
-            ) or (isinstance(node, BinOp) and node.op in ("and", "or")) or (
+            ) or (isinstance(node, BinOp) and short_circuits(node)) or (
                 isinstance(node, VarDecl) and node.is_var)
             if isinstance(node, FuncCall) and isinstance(node.callee, Identifier):
                 info = self._func_info_map.get(node.callee.name)
@@ -3956,7 +3957,7 @@ class SecurityEmitter:
                     return True
             conditional = conditional or isinstance(
                 n, (Ternary, IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt)
-            ) or (isinstance(n, BinOp) and n.op in ("and", "or")) or (
+            ) or (isinstance(n, BinOp) and short_circuits(n)) or (
                 isinstance(n, VarDecl) and n.is_var)
             return any(walk(value, stack, conditional)
                        for name, value in vars(n).items() if name != "annotations")
@@ -4389,7 +4390,7 @@ class SecurityEmitter:
                 eager = (node.condition,)
             elif isinstance(node, SwitchStmt):
                 eager = (node.expr, node.cases[0][0] if node.cases else None)
-            elif isinstance(node, BinOp) and node.op in ("and", "or"):
+            elif isinstance(node, BinOp) and short_circuits(node):
                 eager = (node.left,)
             elif isinstance(node, ForStmt):
                 eager = (node.start, node.end, node.step)
@@ -5631,7 +5632,7 @@ class SecurityEmitter:
                 strict = (
                     isinstance(n, (list, tuple, ExprStmt, TupleLiteral, UnaryOp))
                     or (isinstance(n, BinOp) and
-                        (n.op not in ("and", "or") or child is n.left))
+                        (not short_circuits(n) or child is n.left))
                     or (isinstance(n, (Ternary, IfStmt)) and child is n.condition)
                     or (isinstance(n, VarDecl) and not (n.is_var or n.is_varip))
                     or (isinstance(n, Assignment) and child is n.value)
@@ -7864,7 +7865,7 @@ class SecurityEmitter:
                 visit_expr(node.true_val, True)
                 visit_expr(node.false_val, True)
                 return
-            if isinstance(node, BinOp) and node.op in ("and", "or"):
+            if isinstance(node, BinOp) and short_circuits(node):
                 visit_expr(node.left, conditional)
                 visit_expr(node.right, True)
                 return
@@ -9409,8 +9410,8 @@ class SecurityEmitter:
     ) -> set[tuple[int, tuple]]:
         """``(ta_index, binding_signature)`` pairs Pine reaches only lazily.
 
-        Pine evaluates ``and``/``or`` with left-to-right short-circuit and a
-        ternary evaluates its condition plus exactly one branch. A ``ta.*``
+        Only a short-circuit ``and``/``or`` can skip its right operand.
+        A ternary evaluates its condition plus exactly one branch. A ``ta.*``
         call sitting in a skipped operand is **not evaluated on that bar**, so
         its series state does not advance. The evaluator used to hoist every
         collected site into an unconditional ``auto _secval_N = ...compute(...)``
@@ -9522,7 +9523,7 @@ class SecurityEmitter:
                     resolving.discard(call_key)
                     return
 
-            if isinstance(node, BinOp) and node.op in ("and", "or"):
+            if isinstance(node, BinOp) and short_circuits(node):
                 walk(node.left, lazy, binding_stack, resolving)
                 walk(node.right, True, binding_stack, resolving)
                 return
@@ -11696,11 +11697,9 @@ class SecurityEmitter:
                     left = f"static_cast<int64_t>({left})"
 
             def lower(left: str, right: str) -> str:
-                cpp_ops = {"and": "&&", "or": "||"}
-                op = cpp_ops.get(expr_node.op, expr_node.op)
                 if expr_node.op in ("and", "or"):
-                    left = self._coerce_bool_expr(left, expr_node.left)
-                    right = self._coerce_bool_expr(right, expr_node.right)
+                    # Substitution changes the operands, not their evaluation rule.
+                    return self._lower_binop(expr_node, left, right)
                 if expr_node.op == "%":
                     return f"std::fmod((double)({left}), (double)({right}))"
                 # Pine v6 ``/`` yields a float on int operands too (the chart's
@@ -11722,7 +11721,7 @@ class SecurityEmitter:
                 # request.security expressions too (this builder is a second
                 # relational emission site independent of _visit_binop).
                 return self._lower_relational(
-                    op, expr_node.left, expr_node.right, left, right,
+                    expr_node.op, expr_node.left, expr_node.right, left, right,
                     operand_is_double=lambda side: self._security_emits_double(
                         side, helper_binding_stack),
                 )
