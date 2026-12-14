@@ -88,6 +88,20 @@ def test_and_or_evaluate_both_operands_in_a_v5_body_only():
     assert "_pf_v5_l" not in v6
 
 
+@pytest.mark.parametrize("left,op,cpp_op", [("false", "and", "&&"), ("true", "or", "||")])
+def test_v5_logical_evaluation_is_independent_of_unrelated_requests(left, op, cpp_op):
+    body = f"export f(bool b) => {left} {op} b\n"
+    call = "x = F.f(close > open) ? 1 : 0\n"
+    plain = _body(_cpp(body, call), "Five_v1__f")
+    # Even a decisive left operand must not skip the read of b.
+    assert re.search(
+        rf"const bool (\w+) = \({left}\); const bool (\w+) = \(\w+\); "
+        rf"return \1 {re.escape(cpp_op)} \2;", plain,
+    )
+    unrelated = 'other = request.security(syminfo.tickerid, "60", close)\nplot(other)\n'
+    assert _body(_cpp(body, call + unrelated), "Five_v1__f") == plain
+
+
 @pytest.mark.parametrize("left,op,right,cpp_op", [
     ("false", "and", "true", "&&"),
     ("true", "or", "false", "||"),
