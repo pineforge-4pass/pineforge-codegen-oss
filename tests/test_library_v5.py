@@ -334,15 +334,6 @@ def test_an_observer_of_the_v5_bool_na_is_refused(expr, what):
     assert any(f"{what} of a bool reads v5's third bool state" in m for m in messages), messages
 
 
-def test_a_v5_function_in_a_request_payload_is_refused():
-    body = 'export f(float v) => v * 2\n'
-    with pytest.raises(CompileError) as err:
-        transpile(HEAD + 'x = request.security(syminfo.tickerid, "60", F.f(close))\n' + TAIL,
-                  libraries=_lib(body))
-    (diag,) = [d for d in err.value.diagnostics if d.level == Level.ERROR]
-    assert "reached from a request.security() payload" in diag.message
-
-
 def test_a_repeated_keyword_argument_is_refused_in_the_library():
     body = 'export f() => math.round(number = 2.5, number = 3.5)\n'
     with pytest.raises(CompileError) as err:
@@ -350,6 +341,42 @@ def test_a_repeated_keyword_argument_is_refused_in_the_library():
     (diag,) = [d for d in err.value.diagnostics if d.level == Level.ERROR]
     assert diag.location.file == "pftest/Five/1"
     assert "duplicate keyword argument 'number'" in diag.message
+
+
+# Derived from the rule; the old value had no TradingView reading.
+@pytest.mark.parametrize("version", (5, 6))
+@pytest.mark.parametrize("declaration,call", [
+    ("export f(float v) => v * 2", "F.f(close)"),
+    ("export method scaled(float v, int factor) => v * factor", "close.scaled(factor = 2)"),
+])
+def test_imported_helper_doubles_the_requested_close(version, declaration, call):
+    from tests.test_security_series_timeframe import registrations, requested_body
+
+    libraries = {"pftest/Five/1": f'//@version={version}\nlibrary("Five")\n{declaration}\n'}
+    cpp = transpile(HEAD + f'x = request.security(syminfo.tickerid, "60", {call})\n' + TAIL,
+                    libraries=libraries)
+    (request,) = registrations(cpp)
+    site, timeframe, _ = request.split(", ", 2)
+    assert timeframe == '"60"'
+    assert "bar.close * 2" in requested_body(cpp, int(site))
+
+
+@pytest.mark.parametrize("operator", ["and", "or"])
+@pytest.mark.parametrize("version, eager", [(5, True), (6, False)])
+def test_requested_helper_evaluates_the_right_operand_eagerly_in_v5(operator, version, eager):
+    from tests.test_security_series_timeframe import requested_body
+
+    libraries = {"pftest/Five/1": (
+        f'//@version={version}\nlibrary("Five")\n'
+        f'export f(float v) => (v > open {operator} ta.sma(v, 5) > v) ? 1 : 0\n'
+    )}
+    cpp = transpile(HEAD + 'x = request.security(syminfo.tickerid, "60", F.f(close))\n' + TAIL,
+                    libraries=libraries)
+    body = requested_body(cpp, 0)
+    # An eager average is computed before the selection that reads it.
+    average = body.index(".compute(bar.close)")
+    selection = body.index("bar.open")
+    assert (average < selection) == eager
 
 
 def test_the_fixture_v5_library_inlines():

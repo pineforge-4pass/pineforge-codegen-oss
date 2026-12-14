@@ -9,7 +9,7 @@ import pytest
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.ast_nodes import BinOp, StringLiteral
 from pineforge_codegen.codegen import CodeGen
-from pineforge_codegen.codegen.timeframe_values import OpenTimeframeSet, TimeframeValues
+from pineforge_codegen.codegen.timeframe_values import TimeframeValues
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.security_contexts import TIMEFRAME_SOURCES_ANNOTATION
 from tests._numeric_expected import int64_store, integer_arithmetic, integer_store, integer_to_double
@@ -797,9 +797,10 @@ def test_setup_controlled_block_can_gain_a_closed_computed_arm(lower_tf):
     )
 
 
-def test_imported_pure_string_helper_has_the_same_value_inventory():
+@pytest.mark.parametrize("version", (5, 6))
+def test_imported_pure_string_helper_has_the_same_value_inventory(version):
     libraries = {"pftest/FrameText/1": (
-        '//@version=6\nlibrary("FrameText")\n'
+        f'//@version={version}\nlibrary("FrameText")\n'
         'export frame_text(int amount_v) => str.tostring(amount_v)\n'
     )}
     pine = (HEADER + 'import pftest/FrameText/1 as frames_lib\n'
@@ -817,6 +818,25 @@ def test_imported_pure_string_helper_has_the_same_value_inventory():
         'if (_pf_selected_tf == "240") return _req_sec_0;',
         'if (_pf_selected_tf == "1440") return _req_sec_1;',
     )
+
+
+@pytest.mark.parametrize("version", (5, 6))
+def test_imported_ternary_supplies_a_timeframe_helper_argument(version):
+    # The local helper evaluates its arguments through the fallback walk.
+    # Only the ternary comes from the library, not the helper definition.
+    libraries = {"pftest/Periods/1": (
+        f'//@version={version}\nlibrary("Periods")\n'
+        'export const int UNIT = true ? 60 : 30\n'
+    )}
+    pine = (HEADER + 'import pftest/Periods/1 as periods\n'
+            'minutes(int unit, int n) => str.tostring(unit * n)\n'
+            'chosen_tf = minutes(periods.UNIT, close > open ? 1 : 4)\n'
+            'got_v = request.security(syminfo.tickerid, chosen_tf, close)\n'
+            'plot(got_v)\n')
+    assert registrations(transpile(pine, libraries=libraries)) == [
+        '0, "60", input_tf_, false, false',
+        '1, "240", input_tf_, false, false',
+    ]
 
 
 @pytest.mark.parametrize("expression", (
@@ -1900,13 +1920,16 @@ def test_condition_key_does_not_share_untitled_input_calls():
     assert actual == {"10", "15", "20", "25", "1440"}
 
 
-def test_correlated_walk_applies_the_pine_version_guard():
+# Derived from the rule; the old value had no TradingView reading.
+def test_correlated_walk_ignores_the_source_version():
     from tests._timeframe_value_cases import BY_NAME, inventory
 
     evaluator, expression = inventory(BY_NAME["literal"].source())
+    expression.annotations = {}
+    expected = evaluator._correlated_values(expression, {})
     expression.annotations = {"pine_version": 5}
-    with pytest.raises(OpenTimeframeSet):
-        evaluator._correlated_values(expression, {})
+    actual = evaluator._correlated_values(expression, {})
+    assert actual and actual == expected
 
 
 def test_correlated_walk_uses_annotated_timeframe_sources():
