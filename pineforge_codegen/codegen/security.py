@@ -5957,11 +5957,12 @@ class SecurityEmitter:
             return info["tf_expr"]
         return "input_tf_"
 
-    def _build_security_timeframe_member(self, sec_id: int, member: str) -> str | None:
+    def _build_security_timeframe_member(self, sec_id: int, node: MemberAccess) -> str | None:
         """Lower timeframe.* reads inside request.security to the requested TF."""
         tf = self._security_timeframe_expr(sec_id)
+        member = node.member
         if member == "period":
-            return tf
+            return self._period_cpp(node, tf)
         if member == "main_period":
             return "main_period()"
         if member == "multiplier":
@@ -11154,7 +11155,7 @@ class SecurityEmitter:
             isinstance(expr_node, MemberAccess)
             and ValueBindings.namespace_name(expr_node.object) == "timeframe"
         ):
-            resolved = self._build_security_timeframe_member(sec_id, expr_node.member)
+            resolved = self._build_security_timeframe_member(sec_id, expr_node)
             if resolved is not None:
                 return resolved
 
@@ -13104,7 +13105,7 @@ class SecurityEmitter:
                 return True
             if (isinstance(node, MemberAccess)
                     and ValueBindings.namespace_name(node.object) == "timeframe"):
-                return self._build_security_timeframe_member(sec_id, node.member) is not None
+                return self._build_security_timeframe_member(sec_id, node) is not None
         if not self._security_requested_calls:
             # Every earlier build's lowering, but an input read while a TA
             # history index or constructor argument is lowered keeps its

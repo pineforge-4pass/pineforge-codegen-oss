@@ -110,6 +110,7 @@ from .tables import (
     RUNTIME_REGISTER_SECURITY_EVAL_FN,
     RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN,
 )
+from ..library_inline import definition_dialect
 from ..limits import iter_ast_nodes
 from .drawing import DRAWING_LIFETIME_CPP, POLYLINE_HANDLE_CPP
 from .helpers import SECURITY_SERIES_MARK, cpp_code_only
@@ -3009,22 +3010,17 @@ private:
 
     def _emit_func_def(self, fi: FuncInfo, lines: list[str], call_site_idx: int | None = None,
                        instance: dict | None = None) -> None:
-        """Emit a user-defined function as a class method, under v5's rules
-        when it was inlined from a v5 library (``library_v5``)."""
-        node = fi.node
-        previous = self._pine_v5_body
+        """Emit a class method with the operations bound by its definition."""
+        previous = self._body_ops
         # A function is its own C++ scope: a loop flag of the code that
         # called it does not exist inside it.
         previous_loop_flags = self._loop_history_flags
         self._loop_history_flags = None
-        self._pine_v5_body = (
-            node is not None
-            and (getattr(node, "annotations", None) or {}).get("pine_version") == 5
-        )
+        self._body_ops = definition_dialect(self.ctx.ast, fi.node).grammar.operations
         try:
             self._emit_func_def_body(fi, lines, call_site_idx, instance)
         finally:
-            self._pine_v5_body = previous
+            self._body_ops = previous
             self._loop_history_flags = previous_loop_flags
 
     def _emit_func_def_body(self, fi: FuncInfo, lines: list[str],

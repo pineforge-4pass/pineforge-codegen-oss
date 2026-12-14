@@ -6,10 +6,9 @@ and a v6 script can import a v5 one (``jdehorty/MLExtensions/2`` and
 differently, a v5 library body must be lowered with v5's rules.
 ``V5_RULES`` enumerates every difference TradingView's migration guide to v6
 lists ("Here are the changes that affect v5 scripts") and what PineForge does
-with it inside a v5 library body: lower it with v5's rule here or in the
-codegen (``annotations["pine_version"] == 5`` on the inlined function or
-method), refuse the construct by the library's name, or nothing because the
-difference cannot reach a library body's lowering.
+with it inside a v5 library body: lower it here or bind its operations on
+the inlined function or method, refuse the construct by the library's name,
+or nothing because the difference cannot reach a library body's lowering.
 
 Each implemented rule is pinned by TradingView's tape of a synthetic v5
 script (``tests/fixtures/xsym_lib_tv``), replayed through a synthetic v5
@@ -149,8 +148,6 @@ V5_RULES: dict[str, V5Rule] = {
         "iteration"),
 }
 
-_V5_COLORS = {"red": "#FF5252", "teal": "#00897B", "yellow": "#FFEB3B"}
-
 # Built-in namespaces whose members are constants: ``[]`` on one is history
 # of a constant (refused under v5).
 _CONSTANT_NAMESPACES = frozenset({
@@ -166,9 +163,8 @@ _NAMESPACES = _CONSTANT_NAMESPACES | frozenset({
     "earnings", "splits", "footprint", "volume_row", "box",
 })
 
-# What the codegen lowers by v5's rules only inside a v5 function or method
-# (``CodeGen._pine_v5_body``): a top-level declaration or a type's field
-# default, emitted with the script's code, refuses it.
+# Operations bound to functions and methods cannot be lowered in a
+# top-level declaration or field default emitted in the caller's scope.
 _BODY_ONLY_OPS = frozenset({"and", "or", "==", "!="})
 _BODY_ONLY_CALLS = frozenset({"na", "nz", "fixnan", "string"})
 _BODY_ONLY_MEMBER_CALLS = frozenset({
@@ -348,8 +344,6 @@ class _Lowering:
         if isinstance(expr, Subscript):
             return self.kind(expr.object)[0], N
         if isinstance(expr, MemberAccess):
-            if isinstance(expr.object, Identifier) and expr.object.name == "color":
-                return "color", C
             return "?", N
         return "?", U
 
@@ -530,12 +524,6 @@ class _Lowering:
         if isinstance(node, (IfStmt, ForStmt, ForInStmt, WhileStmt, SwitchStmt)):
             return self._block_node(node)
         if isinstance(node, MemberAccess):
-            if isinstance(node.object, Identifier):
-                ns, member = node.object.name, node.member
-                if ns == "color" and member in _V5_COLORS:
-                    return self._at(ColorLiteral(value=_V5_COLORS[member]), node)
-                if ns == "timeframe" and member == "period":
-                    return self._v5_timeframe_period(node)
             node.object = self.expr(node.object)
             return node
         if isinstance(node, Subscript):
@@ -621,31 +609,17 @@ class _Lowering:
             "parameter takes its argument's qualifier in v5); PineForge does "
             "not specialize a v5 function per call"))
 
-    def _v5_timeframe_period(self, node: MemberAccess):
-        """``timeframe.period`` as v5 spells it: no multiplier of 1 for a
-        day, week or month (TradingView: "D" on a 1D chart)."""
-        def period():
-            return self._at(MemberAccess(
-                object=self._at(Identifier(name="timeframe"), node), member="period"), node)
-
-        result = period()
-        for v6, v5 in (("1M", "M"), ("1W", "W"), ("1D", "D")):
-            cond = self._at(BinOp(left=period(), op="==",
-                                  right=self._at(StringLiteral(value=v6), node)), node)
-            result = self._at(Ternary(condition=cond,
-                                      true_val=self._at(StringLiteral(value=v5), node),
-                                      false_val=result), node)
-        return result
-
     def _check_history(self, node: Subscript) -> None:
         obj = node.object
+        if ((obj.annotations or {}).get("builtin_constant")
+                or (isinstance(obj, MemberAccess) and isinstance(obj.object, Identifier)
+                    and obj.object.name in _CONSTANT_NAMESPACES)):
+            raise _Refusal(node, "[] on a built-in constant reads its history, "
+                                 "which v5 allows and PineForge does not implement")
         if isinstance(obj, (NumberLiteral, StringLiteral, BoolLiteral, ColorLiteral, NaLiteral)):
             raise _Refusal(node, "[] on a literal reads its history, which v5 "
                                  "allows and PineForge does not implement")
         if isinstance(obj, MemberAccess) and isinstance(obj.object, Identifier):
-            if obj.object.name in _CONSTANT_NAMESPACES:
-                raise _Refusal(node, "[] on a built-in constant reads its history, "
-                                     "which v5 allows and PineForge does not implement")
             if obj.object.name not in _NAMESPACES:
                 raise _Refusal(node, "[] on a user-defined type's field reads its "
                                      "history directly, which v5 allows and "

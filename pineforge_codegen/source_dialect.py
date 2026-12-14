@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum, auto
+from typing import TYPE_CHECKING
 
 from .symbols import PineType
+
+if TYPE_CHECKING:
+    from .dialects import Grammar
 
 
 class BoundEvaluation(Enum):
@@ -38,11 +42,16 @@ class LoopRules:
 @dataclass(frozen=True, slots=True)
 class SourceDialect:
     loops: LoopRules
+    grammar: Grammar
     main_error: tuple[str, str] | None = None
+    library_error: str | None = None
 
     @classmethod
     def bind(cls, directive: int | None) -> SourceDialect:
-        return _DIRECTIVES.get(directive) or cls(_DYNAMIC, _unsupported(directive))
+        from .dialects import _DIRECTIVES, _FRAGMENT
+        return _DIRECTIVES.get(directive) or cls(
+            _DYNAMIC, _FRAGMENT, _unsupported(directive), f"//@version={directive}",
+        )
 
 
 def _unsupported(directive: int) -> tuple[str, str]:
@@ -54,11 +63,3 @@ def _unsupported(directive: int) -> tuple[str, str]:
 
 _DYNAMIC = LoopRules()
 _FIXED = LoopRules(BoundEvaluation.ON_ENTRY, StepRule.MAGNITUDE, Continuation.INCLUSIVE)
-_DIRECTIVES = {
-    6: SourceDialect(_DYNAMIC),
-    5: SourceDialect(_FIXED, _unsupported(5)),
-    None: SourceDialect(_DYNAMIC, (
-        "Missing PineScript version directive. PineForge supports PineScript v6 only.",
-        "Add //@version=6 as the first line of your script.",
-    )),
-}
