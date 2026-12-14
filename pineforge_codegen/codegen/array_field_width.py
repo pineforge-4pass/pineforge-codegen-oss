@@ -67,7 +67,8 @@ def prepare_array_widths(gen):
             and not any(_int_array(spec, include_wide=True)
                         for spec in gen._collection_types.values())
             and not any(isinstance(node, FuncCall)
-                        and gen._resolve_callee(node.callee)[1] == "array"
+                        and (gen._resolve_callee(node.callee)[1] == "array"
+                             or _integer_lower_tf_array(node))
                         for node, _owner in nodes)):
         return result
     for node, owner in nodes:
@@ -184,6 +185,8 @@ def prepare_array_widths(gen):
             return spec_of(expr.object, owner, seen)
         if isinstance(expr, FuncCall):
             fn, ns = gen._resolve_callee(expr.callee)
+            if _integer_lower_tf_array(expr):
+                return TypeSpec.array(TypeSpec.primitive("int"))
             if ns in gen._udt_defs and fn == "new":
                 return TypeSpec.udt(ns)
             if ns is None and fn in {"int", "float", "bool", "string"}:
@@ -263,6 +266,7 @@ def prepare_array_widths(gen):
 
     graph = {}
     seeds = []
+    requested = []
     wide = result.wide
 
     def connect(left, right):
@@ -329,6 +333,12 @@ def prepare_array_widths(gen):
                                 ("name", *key))
             if callees:
                 continue
+            if _integer_lower_tf_array(node):
+                # The request evaluator and the chart call share the payload
+                # node. Its intrabar writes feed the same array as the caller.
+                payload = gen._security_payload_node(node)
+                connect(node_slots, {("lower_tf", id(payload))})
+                requested.append((payload, owner))
             if ns in gen._udt_defs and fn == "new":
                 for index, field in enumerate(gen._udt_defs[ns]):
                     if (ns, field.name) not in fields:
@@ -376,6 +386,13 @@ def prepare_array_widths(gen):
             for storage, value, owner in seeds:
                 if gen._expr_returns_wide_int(value, owner, set(), None):
                     wide.update(storage)
+            if requested:
+                # As for request tuples, preserve epoch width without changing
+                # the result family of arithmetic on floating point inputs.
+                with gen._int_width_scan(float_origins=False):
+                    for payload, owner in requested:
+                        if gen._expr_returns_wide_int(payload, owner, set()):
+                            wide.add(("lower_tf", id(payload)))
             pending = list(wide)
             while pending:
                 current = pending.pop()
@@ -443,3 +460,9 @@ def _int_array(spec, include_wide=False):
             and spec.element is not None and spec.element.kind == "primitive"
             and (spec.element.name == "int"
                  or (include_wide and spec.element.name == "int64")))
+
+
+def _integer_lower_tf_array(call):
+    annotations = call.annotations or {}
+    return (annotations.get("lower_tf_element_pine_type") == PineType.INT
+            and not annotations.get("lower_tf_tuple_element_types"))

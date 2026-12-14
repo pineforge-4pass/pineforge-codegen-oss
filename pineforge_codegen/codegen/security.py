@@ -916,6 +916,13 @@ class SecurityEmitter:
                 "    };",
             ))
 
+    def _lower_tf_element_cpp_type(self, payload) -> str:
+        """Match the accumulator and each intrabar write to the chart array."""
+        if ("lower_tf", id(payload)) in self._array_widths.wide:
+            return "int64_t"
+        inferred = self._infer_cpp_type_for_security_elem(payload)
+        return inferred if inferred in ("int", "bool") else "double"
+
     @staticmethod
     def _lower_tf_tuple_cpp_types(element_types) -> list[str]:
         return [
@@ -10471,12 +10478,10 @@ class SecurityEmitter:
             else:
                 # Match the accumulator's element type before adapting its value.
                 # An integer sentinel must not pass through a floating NaN.
-                ctype = self._infer_cpp_type_for_security_elem(expr_node)
-                if ctype not in ("double", "int", "bool"):
-                    ctype = "double"
+                ctype = self._lower_tf_element_cpp_type(expr_node)
                 if ctype == "double":
                     expr_cpp = self._security_float_cpp(expr_cpp, expr_node)
-                elif ctype == "int":
+                elif ctype in ("int", "int64_t"):
                     expr_cpp = self._coerce_int_slot(
                         expr_cpp, expr_node, ctype,
                         value_is_double=self._security_emits_double(expr_node, ()),

@@ -3557,7 +3557,7 @@ class TypeInferer:
     ) -> str:
         """Lower ``arr.method(...)`` to its C++ form, validating numeric requirements."""
         checked_concat = method == "concat" and has_history_concat(node)
-        if self._array_history_value_names() or self._nullable_local_arrays or checked_concat:
+        if self._uses_nullable_array_ids() or checked_concat:
             array_expr = (f"({array_expr})._pf_concat_target(this->bar_index_)" if checked_concat
                           else f"_pf_array_id({array_expr})")
             if method in ("covariance", "concat") and args:

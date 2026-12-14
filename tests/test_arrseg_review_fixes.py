@@ -4,9 +4,8 @@ Keyword arguments of the matrix methods and the checked array methods bind to
 their own parameter slot, the omitted optional parameters taking their
 defaults in place; a keyword the lowering does not consume is refused with the
 diagnostic the namespace already reports for a call that does not bind. An
-array history that reaches a user function's or method's parameter stays the
-copy it was (an empty array before history exists), as before the nullable
-history values: the parameter is a ``std::vector&`` that holds no na array.
+array history passed to a function or method preserves its missing ID when
+the parameter is tested with ``na()``. Ordinary reads keep the copy path.
 """
 
 from __future__ import annotations
@@ -162,7 +161,7 @@ SUCCESS["receiver_once_keyword"] = witness(
     RECEIVER_ONCE + "result = matrix.submatrix(mk(), to_column = 1)\n",
     "calls.get(0) == bar_index + 1 and result.rows() == 3 and result.columns() == 1")
 
-# --- P1-2: an array history given to a callable stays a copy -------------------
+# --- Array history given to a callable that does not observe na stays a copy ---
 
 CALLEES = {
     "typed": "f(array<float> x) => bar_index > 0 ? x.size() : 0",
@@ -374,17 +373,86 @@ def test_array_sort_keyword_keeps_its_previously_compiling_shape():
     assert "std::greater<>()" in transpile(source)
 
 
-@pytest.mark.parametrize("shape", ["direct", "bound", "method", "untyped", "untyped_bound"])
-def test_callee_na_preserves_base_refusal(shape):
-    definition = ("method cnt(array<float> x)" if shape == "method"
-                  else "f(x)" if shape.startswith("untyped") else "f(array<float> x)")
-    definition += " => na(x) ? 0 : array.size(x)\n"
-    binding = "pb = a[1]\n" if shape in ("bound", "method", "untyped_bound") else ""
-    call = {"direct": "f(a[1])", "bound": "f(pb)", "method": "pb.cnt()",
-            "untyped": "f(a[1])", "untyped_bound": "f(pb)"}[shape]
-    with pytest.raises(CompileError, match="both as an array") as error:
-        transpile(HEADER + definition + "a = array.from(close)\n" + binding + f"result = {call}\n")
-    assert all(diagnostic.code for diagnostic in error.value.diagnostics)
+ARRAY_DESCRIPTION = """//@version=6
+strategy("array history tested through na", overlay = true)
+stamps = request.security_lower_tf(syminfo.tickerid, "5", time)
+describe(array<int> a) =>
+    string s = ""
+    if not na(a) and array.size(a) > 0
+        for k = 0 to array.size(a) - 1
+            s += str.tostring(array.get(a, k)) + ";"
+    s
+if barstate.islast
+    label.new(bar_index, high, describe(stamps[1]))
+if close > open
+    strategy.entry("L", strategy.long)
+"""
+
+
+def test_lower_tf_array_history_passed_to_na_guard_compiles():
+    cpp = transpile(ARRAY_DESCRIPTION)
+    assert "_pf_collection_hist_stamps.reference(1)" in cpp
+    compile_cpp(cpp, label="lower timeframe array history")
+
+
+def test_array_history_parameter_distinguishes_missing_from_empty():
+    cpp = transpile(ARRAY_DESCRIPTION)
+    driver = r"""
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    auto& history = strategy._pf_collection_hist_stamps;
+    auto& current = strategy.stamps;
+    auto observe = [&] {
+        history.open_slot(current, true);
+        auto previous = history.reference(1);
+        std::cout << is_na(previous) << ':' << strategy.describe(previous) << '\n';
+    };
+    observe();
+    history.close(current);
+    observe();
+    pineforge::Bar requested{};
+    requested.timestamp = 1704067200000LL;
+    strategy.configure_security_evaluators();
+    strategy.evaluate_security(0, requested, true);
+    if (!strategy.last_error().empty()) return 1;
+    current = strategy._req_sec_lower_tf_0;
+    history.close(current);
+    observe();
+}
+"""
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="array parameter history") == (
+        "1:\n0:\n0:1704067200000;\n"
+    )
+
+
+def test_plain_array_parameter_read_compiles():
+    cpp = transpile(HEADER + """readFirst(array<int> a) => str.tostring(array.get(a, 0))
+values = array.new<int>(1, 7)
+rendered = readFirst(values)
+""")
+    assert "_PFArrayHistoryValue" not in cpp
+    compile_cpp(cpp, label="plain array parameter")
+
+
+@pytest.mark.parametrize("shape", sorted(CALLS))
+def test_callee_na_reads_nullable_array_history(shape):
+    callee, binding, call = CALLS[shape]
+    signature = CALLEES[callee].partition(" => ")[0]
+    cpp = transpile(HEADER + f"{signature} => na(x) ? 0 : array.size(x)\n"
+                    + "a = array.from(close)\n" + binding + f"result = {call}\n")
+    assert "_pf_collection_hist_a.reference(1)" in cpp
+    compile_cpp(cpp, label=shape)
+
+
+def test_forwarded_array_history_uses_the_named_parameter_slot():
+    cpp = transpile(HEADER + """f(array<float> x) => na(x) ? 0 : array.size(x)
+countBoth(array<float> live, array<float> prior) => live.size() + f(prior)
+a = array.from(close)
+result = countBoth(prior = a[1], live = a)
+""")
+    assert "countBoth(std::vector<double>& live, _PFArrayHistoryValue<std::vector<double>> prior)" in cpp
+    compile_cpp(cpp, label="forwarded array history")
 
 
 @pytest.mark.parametrize("binding, first_size", [
