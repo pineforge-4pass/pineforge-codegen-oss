@@ -17,7 +17,7 @@ library holding the same code (``tests/test_e2e_library_v5.py``).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .ast_nodes import (
     ArgOrder, ASTNode, Assignment, BinOp, BoolLiteral, ColorLiteral, ExprStmt,
@@ -206,43 +206,35 @@ class _Refusal(Exception):
         self.node = node
 
 
-class _Callable:
-    """What the const-int analysis knows of one inlined body."""
-
-    def __init__(self, node, module: "_V5Module") -> None:
-        self.module = module
-        hints = list((node.annotations or {}).get("param_type_hints") or ())
-        self.params = {p: (hints[i] if i < len(hints) else None)
-                       for i, p in enumerate(node.params)}
-        self.decls: dict[str, list[VarDecl]] = {}
-        self.bound: set[str] = set()          # tuple, loop and other bindings
-        self.reassigned: set[str] = set()
-        for stmt, _ in iter_ast_nodes(node):
-            if isinstance(stmt, VarDecl):
-                self.decls.setdefault(stmt.name, []).append(stmt)
-            elif isinstance(stmt, TupleAssign):
-                self.bound.update(n for n in stmt.names if n != "_")
-            elif isinstance(stmt, Assignment) and isinstance(stmt.target, Identifier):
-                self.reassigned.add(stmt.target.name)
-            elif isinstance(stmt, ForStmt) and stmt.var:
-                self.bound.add(stmt.var)
-            elif isinstance(stmt, ForInStmt):
-                self.bound.update(v for v in [stmt.var, *(stmt.vars or [])] if v)
-
-
 class _V5Module:
     def __init__(self, lib: LibraryModule, definitions: list, names: dict[str, str]) -> None:
+        from .analyzer.value_bindings import ValueBindings
+
         self.lib = lib
-        self.definitions = definitions
-        self.globals: dict[str, VarDecl] = {}
-        self.reassigned: set[str] = set()
-        for stmt in definitions:
+        # Only reachable definitions have been linked. The linker can give
+        # sibling locals the same spelling, so use the analyzer's binding keys.
+        program = replace(lib.program, body=definitions)
+        bindings = ValueBindings(program, lib.path)
+        bindings.resolve()
+        self.uses = bindings.declaration_bindings
+        self.reassigned = bindings.written_declarations
+        self.decls: dict[tuple[int, str], VarDecl] = {}
+        self.params: dict[tuple[int, str], str | None] = {}
+        for stmt, _ in iter_ast_nodes(program):
             if isinstance(stmt, VarDecl):
-                self.globals[stmt.name] = stmt
-        for stmt in lib.program.body:
-            if isinstance(stmt, Assignment) and isinstance(stmt.target, Identifier):
-                original = stmt.target.name
-                self.reassigned.add(names.get(original, original))
+                self.decls[id(stmt), stmt.name] = stmt
+            elif isinstance(stmt, (FuncDef, MethodDef)):
+                hints = (stmt.annotations or {}).get("param_type_hints") or ()
+                for i, name in enumerate(stmt.params):
+                    self.params[id(stmt), name] = hints[i] if i < len(hints) else None
+
+        # Global assignments are not inlined. Their targets still have the
+        # original spelling used by the module's declaration inventory.
+        writes = {stmt.target.name for stmt in lib.program.body
+                  if isinstance(stmt, Assignment) and isinstance(stmt.target, Identifier)}
+        self.reassigned.update(
+            (id(lib.globals[name]), names.get(name, name)) for name in writes & lib.globals.keys()
+        )
 
 
 def _walk(expr):
@@ -270,7 +262,6 @@ class _Lowering:
     def __init__(self, module: _V5Module, node) -> None:
         self.module = module
         self.node = node
-        self.fn = _Callable(node, module) if isinstance(node, (FuncDef, MethodDef)) else None
 
     # -- the const-int analysis ------------------------------------------
 
@@ -289,7 +280,7 @@ class _Lowering:
         if isinstance(expr, ColorLiteral):
             return "color", C
         if isinstance(expr, Identifier):
-            return self._identifier(expr.name)
+            return self._identifier(expr)
         if isinstance(expr, UnaryOp):
             k, q = self.kind(expr.operand)
             return ("bool", q) if expr.op == "not" else (k, q)
@@ -325,42 +316,27 @@ class _Lowering:
             return "?", N
         return "?", U
 
-    def _identifier(self, name: str) -> tuple[str, str]:
-        fn = self.fn
-        if fn is not None and name in fn.params:
-            hint = fn.params[name]
+    def _identifier(self, expr: Identifier) -> tuple[str, str]:
+        binding = self.module.uses.get(id(expr))
+        if binding in self.module.params:
+            hint = self.module.params[binding]
             # A typed parameter is series (or simple) whatever the argument
             # (TradingView: xc_v5_lib's typedDiv(5, 5, 5) divides its int,
             # simple int and series int parameters by 2 as 2.5); an untyped
             # one takes its call's qualifier (a probe outside this
             # repository: 2 for the argument 5, 0.5 for bar_index on bar 1).
             return (_kind_of_hint(hint), N) if hint else ("?", U)
-        if fn is not None and (name in fn.decls or name in fn.bound):
-            if name in fn.bound or name in fn.reassigned:
-                return self._decl_kind(fn.decls.get(name)), N
-            if len(fn.decls[name]) != 1:
-                # Declared in sibling blocks: each is its own variable.
-                return self._decl_kind(fn.decls[name]), U
-            decl = fn.decls[name][0]
+        decl = self.module.decls.get(binding)
+        if decl is not None:
+            if binding in self.module.reassigned:
+                return _kind_of_hint(decl.type_hint), N
             k, q = self.kind(decl.value)
             return (_kind_of_hint(decl.type_hint) if decl.type_hint else k), q
-        glob = self.module.globals.get(name)
-        if glob is not None:
-            if name in self.module.reassigned:
-                return self._decl_kind([glob]), N
-            k, q = self.kind(glob.value)
-            return (_kind_of_hint(glob.type_hint) if glob.type_hint else k), q
-        if name in _INT_BUILTIN_VARS:
+        if binding is None and expr.name in _INT_BUILTIN_VARS:
             return "int", N
-        if name == "na":
+        if binding is None and expr.name == "na":
             return "na", C
         return "?", N
-
-    def _decl_kind(self, decls) -> str:
-        for decl in decls or ():
-            if decl.type_hint:
-                return _kind_of_hint(decl.type_hint)
-        return "?"
 
     def _call_kind(self, call: FuncCall) -> tuple[str, str]:
         callee = call.callee
@@ -622,11 +598,9 @@ class _Lowering:
                     "which PineForge does not implement"))
 
     def _reads_reassigned(self, expr) -> bool:
-        fn = self.fn
         return any(
             isinstance(node, Identifier)
-            and ((fn is not None and node.name in fn.reassigned)
-                 or node.name in self.module.reassigned)
+            and self.module.uses.get(id(node)) in self.module.reassigned
             for node in _walk(expr))
 
 

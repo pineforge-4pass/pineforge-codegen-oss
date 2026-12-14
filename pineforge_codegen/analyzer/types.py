@@ -280,8 +280,7 @@ class TypeHelper:
         if isinstance(value, FuncCall):
             callee = value.callee
             return (isinstance(callee, MemberAccess)
-                    and isinstance(callee.object, Identifier)
-                    and callee.object.name == "color"
+                    and ValueBindings.namespace_name(callee.object) == "color"
                     and callee.member in ("new", "rgb", "from_gradient"))
         if isinstance(value, Ternary):
             return (cls._is_color_constructor(value.true_val)
@@ -770,7 +769,7 @@ class TypeHelper:
             if ns in self._udt_fields and func in {"new", "copy"}:
                 return TypeSpec.udt(ns)
             if isinstance(cal, MemberAccess):
-                recv_spec = self._type_spec_from_expr(cal.object)
+                recv_spec = typed_receiver_spec
                 if (result := array_result_spec(func, recv_spec)) is not None:
                     return result
                 if recv_spec is not None and recv_spec.kind == "map":
@@ -796,25 +795,6 @@ class TypeHelper:
                         return recv_spec.element
                     if func == "eigenvalues":
                         return TypeSpec.array(TypeSpec.primitive("float"))
-                receiver_name = method_receiver_type_name(recv_spec)
-                if receiver_name is not None:
-                    method_key = f"{receiver_name}.{func}"
-                    method_info = next(
-                        (
-                            info
-                            for info in getattr(self, "_func_infos", ())
-                            if info.name == method_key
-                            and getattr(info, "is_udt_method", False)
-                        ),
-                        None,
-                    )
-                    return_spec = getattr(
-                        method_info, "return_type_spec", None
-                    )
-                    if return_spec is not None:
-                        return return_spec
-                    if method_key in getattr(self, "_method_signatures", {}):
-                        return None
                 # Drawing method-form: a.copy() -> same handle; lf.get_line*() -> line.
                 if (recv_spec is not None and recv_spec.kind == "udt"
                         and recv_spec.name in _DRAWING_TYPE_NAMES):
@@ -822,6 +802,16 @@ class TypeHelper:
                         return recv_spec
                     if recv_spec.name == "linefill" and func in ("get_line1", "get_line2"):
                         return TypeSpec.udt("line")
+                # An unresolved receiver cannot borrow a free function's result.
+                fname = method_key
+            else:
+                fname = cal.name if isinstance(cal, Identifier) else None
+            if fname and fname in getattr(self, "_func_return_type_specs", {}):
+                return self._func_return_type_specs[fname]
+            if fname and fname in getattr(self, "_func_udt_return_types", {}):
+                udt_return = self._func_udt_return_types[fname]
+                if udt_return in _DRAWING_TYPE_NAMES:
+                    return TypeSpec.udt(udt_return)
         if isinstance(value, Identifier):
             sym = self._symbols.resolve(value.name)
             if sym is not None:
@@ -835,28 +825,6 @@ class TypeHelper:
                     PineType.COLOR,
                 }:
                     return self._pine_type_to_spec(sym.pine_type)
-        if isinstance(value, FuncCall):
-            # User-function return spec (e.g. an array-returning
-            # ``buildPDLevels() => array.from(...)``), so a caller's
-            # ``allLevels = buildPDLevels()`` infers an array TypeSpec.
-            cal = value.callee
-            if isinstance(cal, MemberAccess):
-                receiver_name = method_receiver_type_name(
-                    self._type_spec_from_expr(cal.object)
-                )
-                fname = (
-                    f"{receiver_name}.{cal.member}"
-                    if receiver_name is not None
-                    else cal.member
-                )
-            else:
-                fname = cal.name if isinstance(cal, Identifier) else None
-            if fname and fname in getattr(self, "_func_return_type_specs", {}):
-                return self._func_return_type_specs[fname]
-            if fname and fname in getattr(self, "_func_udt_return_types", {}):
-                udt_return = self._func_udt_return_types[fname]
-                if udt_return in _DRAWING_TYPE_NAMES:
-                    return TypeSpec.udt(udt_return)
         if isinstance(value, MemberAccess):
             owner = self._type_spec_from_expr(value.object)
             if (ValueBindings.namespace_name(value.object, owner_spec=owner) is None
@@ -1051,7 +1019,7 @@ class TypeHelper:
         param_names = sigs.get_param_names("map", method)
         if param_names is None:
             return None
-        if isinstance(callee.object, Identifier) and callee.object.name == "map":
+        if ValueBindings.namespace_name(callee.object) == "map":
             receiver = value.args[0] if value.args else value.kwargs.get("id")
         elif isinstance(callee.object, Identifier):
             # Global/local/typed-parameter method forms only. Do not infer an
@@ -1486,20 +1454,15 @@ class TypeHelper:
             return None
         if isinstance(node, Identifier):
             return node.name
-        if isinstance(node, MemberAccess) and isinstance(node.object, Identifier):
-            ename = node.object.name
-            if ename in self._enum_defs:
-                members = self._enum_defs[ename]
-                if node.member in members:
-                    return members.index(node.member)
-                return None
         if isinstance(node, MemberAccess):
-            # strategy.fixed, strategy.percent_of_equity, strategy.cash,
-            # strategy.commission.percent, currency.USD, etc.
-            obj = self._extract_literal_value(node.object)
-            if obj is not None:
-                return f"{obj}.{node.member}"
-            return node.member
+            if isinstance(node.object, Identifier):
+                obj = ValueBindings.namespace_name(node.object)
+                if obj in self._enum_defs:
+                    members = self._enum_defs[obj]
+                    return members.index(node.member) if node.member in members else None
+            else:
+                obj = self._extract_literal_value(node.object)
+            return f"{obj}.{node.member}" if obj is not None else None
         if isinstance(node, UnaryOp) and node.op == "-":
             val = self._extract_literal_value(node.operand)
             if isinstance(val, (int, float)):
