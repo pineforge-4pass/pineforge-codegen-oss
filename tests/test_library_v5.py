@@ -173,6 +173,128 @@ def test_a_bool_na_reads_as_false_where_v5_casts_it():
     assert "Five_v1__f" in _cpp(body, 'x = F.f(na)\n')
 
 
+def test_imported_copy_reads_the_parameters_history():
+    cpp = _cpp(
+        'export lag(float source) =>\n'
+        '    saved = source\n'
+        '    source[1] - saved[2]\n',
+        'x = F.lag(close)\n',
+    )
+    # Both offsets must index the same argument, not a second local series.
+    assert re.search(r"return [^\n]*\b(\w+)\[1\][^\n]*\b\1\[2\]", cpp)
+
+
+def test_imported_quotient_keeps_its_value_at_an_untyped_call():
+    cpp = _cpp(
+        'keep(value) => value\n'
+        'export half(int n) =>\n'
+        '    portion = n / 2\n'
+        '    keep(portion)\n',
+        'x = F.half(bar_index)\n',
+    )
+    # Only the identity helper returns its argument directly.
+    assert re.search(r"\bdouble \w+\(double (\w+)\) \{\s*return \1;", cpp)
+
+
+@pytest.mark.parametrize("actual", [
+    "array.get(array.from(1.25, 2.75), 0)",
+    "array.median(array.from(1, 2))",
+])
+def test_imported_array_result_does_not_take_another_calls_int_slot(actual):
+    cpp = _cpp(
+        'keep(value) => value\n'
+        'export total() =>\n'
+        '    first = keep(1)\n'
+        f'    first + keep({actual})\n',
+        'x = F.total()\n',
+    )
+    assert re.search(r"\bdouble \w+\(double (\w+)\) \{\s*return \1;", cpp)
+
+
+def test_imported_int_element_keeps_an_integer_return_type():
+    cpp = _cpp(
+        'keep(value) => value\n'
+        'export element() => keep(array.get(array.from(3, 7), 0))\n',
+        'x = F.element()\n',
+    )
+    assert re.search(r"\b(?:int|int64_t) \w+\((?:int|int64_t) (\w+)\) \{\s*return \1;", cpp)
+
+
+def test_imported_fractional_write_widens_only_the_nonconstant_quotient():
+    cpp = _cpp(
+        'export half(int n) =>\n'
+        '    int part = n\n'
+        '    part := n / 2\n'
+        '    part\n'
+        'export whole() =>\n'
+        '    int part = 0\n'
+        '    part := 5 / 2\n'
+        '    part\n',
+        'x = F.half(bar_index)\ntruncated = F.whole()\nplot(truncated)\n',
+    )
+    assert re.search(r"\bdouble x\b", cpp)
+    assert re.search(r"\b(?:int|int64_t) truncated\b", cpp)
+
+
+def test_imported_return_propagates_the_argument_qualifier():
+    libraries = _lib('export forward(int n) =>\n    local = n\n    local\n')
+    caller = HEAD + 'keep(simple int amount) => amount\n'
+    with pytest.raises(CompileError) as caught:
+        transpile(caller + 'x = keep(F.forward(bar_index))\n' + TAIL, libraries=libraries)
+    (error,) = [d for d in caught.value.diagnostics if d.level == Level.ERROR]
+    assert error.code == "PF-E2080"
+    assert error.args["argument_qualifier"] == "series"
+    assert error.args["parameter_qualifier"] == "simple"
+    assert error.location.line == 5
+
+    cpp = transpile(caller + 'x = keep(F.forward(7))\n' + TAIL, libraries=libraries)
+    assert re.search(r"\b(?:int|int64_t) x\b", cpp)
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_imported_method_does_not_shadow_a_bare_builtin(version):
+    library = (
+        f'//@version={version}\nlibrary("Five")\n'
+        'export method plot(float price) => price + 1\n'
+    )
+    with pytest.raises(CompileError) as caught:
+        transpile(HEAD + 'x = F.plot(close)\nplot(x, linewidth = 0)\n' + TAIL,
+                  libraries={"pftest/Five/1": library})
+    (error,) = [d for d in caught.value.diagnostics if d.level == Level.ERROR]
+    assert error.code == "PF-E2091"
+    assert error.location.line == 5
+
+
+def test_imported_clock_history_is_not_the_callers_variable():
+    source = (
+        '//@version=6\nstrategy("Clock")\n'
+        'hour = bar_index + 40\n'
+        'import pftest/Five/1 as F\n'
+        'x = F.previous() + hour\n'
+    )
+    cpp = transpile(source + TAIL, libraries=_lib('export previous() => hour[1]\n'))
+    # The library reads the exchange clock. Its buffer has just one writer.
+    (clock,) = re.findall(r"\b(\w+)\.push\(pine_hour\(", cpp)
+    assert f"{clock}[1]" in cpp
+    assert len(re.findall(rf"\b{re.escape(clock)}\.push\(", cpp)) == 1
+
+
+def test_imported_sizing_string_is_not_the_callers_record_field():
+    source = (
+        '//@version=6\nstrategy("Sizing")\n'
+        'type Mode\n    int cash\n'
+        'strategy = Mode.new(3)\n'
+        'import pftest/Five/1 as F\n'
+        'caption = F.mode()\n'
+        'amount = strategy.cash\n'
+        'plot(amount, title = "Amount")\n'
+        'log.info(caption)\n'
+    )
+    cpp = transpile(source, libraries=_lib('export mode() => strategy.cash\n'))
+    assert re.search(r'std::string \w+\(\) \{\s*return std::string\("cash"\);', cpp)
+    assert re.search(r"\bamount\s*=.*\.cash\b", cpp)
+
+
 # -- refused ------------------------------------------------------------
 
 @pytest.mark.parametrize("body, call, fragment", [
