@@ -6042,7 +6042,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         # Other integer elements from another symbol keep
                         # their double storage and missing value.
                         ctype = "double"
-                    if ctype == "std::vector<double>":
+                    if ctype.startswith("std::vector<"):
                         lines.append(f"    {ctype} _req_sec_{sec_id}_{i}{{}};")
                     else:
                         default = "na<int64_t>()" if epoch else {

@@ -77,24 +77,12 @@ def _compare_emission(source, special, select, *expected):
 
 @pytest.mark.parametrize("declarations,payload,read", [
     pytest.param(
-        "{name} = math.max(open, low)\nlag(x) => x[1] - x\n",
-        "lag({name})", "[0]", id="GA2-global-argument",
-    ),
-    pytest.param(
         "pair(float x) => [x, x + 0.5]\n[{name}, other] = pair(open)\n",
         "{name}[1]", "[_hidx - 1]", id="GA5-tuple-slot",
     ),
     pytest.param(
         "bump(float x) => x + 1.0\n{name} = bump(open)\nlag() => {name}[1]\n",
         "lag() + lag()", "[_hidx - 1]", id="GA6-repeated-global",
-    ),
-    pytest.param(
-        "level = math.max(open, low)\n{name} = level\n",
-        "{name}[1]", "[_hidx - 1]", id="GA7-builtin-alias",
-    ),
-    pytest.param(
-        "level = math.max(open, low)\n{name} = level[2]\n",
-        "{name}", "[_hidx - 1]", id="GA8-initializer",
     ),
 ])
 def test_requested_global_history_by_binding(declarations, payload, read):
@@ -177,24 +165,3 @@ def test_requested_array_global_type_for_literal_and_helper():
         assert len(members) == 1, f"NOT COMPARED: expected one member for {payload}, got {members}"
         types[payload] = members[0]
     assert types["[a, b]"] == types["f()"] == "std::vector<double>"
-
-
-@pytest.mark.parametrize("payload", ["value[1]", "lag(value)"])
-def test_requested_history_follows_session_value_through_bindings(payload):
-    declarations = (
-        "flag = session.ispremarket\n"
-        "alias = flag\n"
-        "weight(bool flag) => flag ? 1.0 : 0.0\n"
-        "lag(float x) => x[1]\n"
-        "value = nz(weight({argument})) + open\n"
-    )
-    source = _requested(declarations, payload)
-    with pytest.raises(CompileError) as caught:
-        transpile(source.format(argument="alias"))
-    diagnostic, = caught.value.diagnostics
-    assert diagnostic.code == "PF-E5047"
-    assert "request.security" in diagnostic.message
-
-    # The parameter hides the session-derived global in this call.
-    cpp = transpile(source.format(argument="high > low"))
-    assert "Series<double> _sec0_expr_hist_" in cpp

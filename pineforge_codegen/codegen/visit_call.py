@@ -3757,13 +3757,6 @@ class CallVisitor:
                                        and fi.param_types[index] == PineType.STRING)
                 if is_string_param:
                     all_args[index] = self._legacy_bool_string_value(arg, all_args[index])
-        # Default args (parser does not store defaults): isInSession(sess, res = timeframe.period)
-        if namespace is None and func_name in self._func_names:
-            fi = self._func_info_map.get(func_name)
-            if fi and fi.node and fi.name == "isInSession" and len(fi.node.params) >= 2 and len(all_args) == 1:
-                # Mirror Pine default `timeframe.period` instead of hard-coding 15m.
-                all_args.append("script_tf_")
-                ordered_arg_nodes.append(None)
         # Every non-null namespace is refused above (unknown namespace, or a
         # member call on a user type), so the emitted head is never qualified.
         # Use safe name for user-defined functions to avoid member name collision

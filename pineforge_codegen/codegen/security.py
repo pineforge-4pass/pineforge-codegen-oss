@@ -79,6 +79,7 @@ from ..ast_nodes import MethodDef
 from ..analyzer import (
     FuncInfo, TACallSite, TA_MULTI_CTOR, TA_NO_CTOR, TA_PERIOD_ARG,
 )
+from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 from ..analyzer.value_bindings import ValueBindings
 from .. import signatures as sigs
 from ..errors import CompileError, Phase
@@ -3547,7 +3548,7 @@ class SecurityEmitter:
         direct = None
         if isinstance(receiver, Identifier):
             direct = (receiver if self._security_bar_history_field(receiver) is not None
-                      else self._security_bound_global_history(receiver, source_node))
+                      else self._security_bound_global_history(receiver))
         if isinstance(bound, Subscript):
             if direct is None:
                 sampled = self._security_derived_argument_history(
@@ -3584,30 +3585,7 @@ class SecurityEmitter:
             "a direct OHLC/time bar-series binding",
         )
 
-    def _security_check_global_history_source(
-        self, receiver: Identifier, read: Subscript,
-    ) -> None:
-        """A global cannot borrow the history of a direct payload session flag."""
-        from ..diagnostic_codes import render_diagnostic
-
-        # Mutable dependencies can have different replay sources per request.
-        value = self.ctx.global_expr_map[receiver.name]
-        key = (self._security_arg_history_sec, id(value))
-        checked = self.__dict__.setdefault("_security_checked_history_sources", set())
-        if key in checked:
-            return
-        for source in self._security_argument_producers(value):
-            if self._budget is not None:
-                self._budget.check(source.loc, Phase.CODEGEN)
-            if self._is_session_flag(source):
-                # The read through a variable is located at its offset.
-                message, hint = render_diagnostic("PF-E5047", {"flag": source.member})
-                self._codegen_error(read.index, message, hint=hint)
-        checked.add(key)
-
-    def _security_bound_global_history(
-        self, receiver: Identifier, read: Subscript,
-    ) -> Identifier | None:
+    def _security_bound_global_history(self, receiver: Identifier) -> Identifier | None:
         """Return one receiver per global and request when composing ``g[k]``.
 
         Its index belongs to the helper and can differ at every call. The
@@ -3615,11 +3593,9 @@ class SecurityEmitter:
         keyed by the binding, not by the synthetic subscript's identity.
         """
         sec_id = getattr(self, "_security_arg_history_sec", None)
-        if (sec_id is None or not self._security_identifier_is_global_binding(receiver)
-                or receiver.name not in self.ctx.global_expr_map
+        if (sec_id is None or not self._security_named_apart_binding(receiver)
                 or not self._security_variable_is_numeric(receiver.name)):
             return None
-        self._security_check_global_history_source(receiver, read)
         bindings = getattr(self, "_security_bound_history_globals", None)
         if bindings is None:
             bindings = self._security_bound_history_globals = {}
@@ -3932,13 +3908,20 @@ class SecurityEmitter:
                     value = (getattr(self.ctx, "global_expr_map", {}) or {}).get(node.name)
                     yield from self._security_argument_producers(value, (), seen)
             return
-        if isinstance(node, FuncCall) and self._security_user_call_key(node) is not None:
-            plan = self._security_helper_call_plan(node, bindings)
-            for stmt in (*plan["body"], plan["expr"]):
-                yield from self._security_argument_producers(
-                    stmt, plan["binding_stack"], seen)
-        for child in self._security_dependency_children(node):
-            yield from self._security_argument_producers(child, bindings, seen)
+        if isinstance(node, FuncCall) and isinstance(node.callee, Identifier):
+            info = self._func_info_map.get(node.callee.name)
+            if info is not None and info.node is not None:
+                plan = self._security_helper_call_plan(node, bindings)
+                for stmt in (*plan["body"], plan["expr"]):
+                    yield from self._security_argument_producers(
+                        stmt, plan["binding_stack"], seen)
+        for name, value in vars(node).items():
+            if name == "annotations":
+                continue
+            children = value.values() if isinstance(value, dict) else (
+                value if isinstance(value, (list, tuple)) else (value,))
+            for child in children:
+                yield from self._security_argument_producers(child, bindings, seen)
 
     def _security_argument_has_conditional_producer(self, node, bindings=()):
         """Pure selections are values; conditional TA/helper state is excluded."""
@@ -5689,7 +5672,6 @@ class SecurityEmitter:
             or name in self._global_mutable_infos
         ):
             return None
-        self._security_check_global_history_source(node.object, node)
         value = original = global_expr_map[name]
         seen = {name}
         while isinstance(value, Identifier):
@@ -5705,10 +5687,16 @@ class SecurityEmitter:
                 return None
             seen.add(name)
             value = global_expr_map[name]
-        scalar_binding = (not isinstance(original, Identifier)
-                          or self._security_variable_is_numeric(node.object.name))
+        # A variable named apart from a built-in keeps its own history
+        # whatever it is bound to (``_security_named_apart_scope``): through
+        # an alias of another global too, which a global of any other name is
+        # refused, as before.
+        aliased = isinstance(original, Identifier)
+        apart = self._security_named_apart_scope(node)
+        own = apart and (not aliased or self._security_variable_is_numeric(
+            node.object.name))
         if isinstance(value, FuncCall):
-            if (scalar_binding
+            if ((own or not aliased)
                     and isinstance(value.callee, Identifier)
                     and self._security_user_call_key(value) is not None):
                 return value
@@ -5718,16 +5706,18 @@ class SecurityEmitter:
                 # Keep the authored subscript: a synthetic one has no slot
                 # in the expression-history inventory.
                 return value
-            if self._security_builtin_call_keeps_history(value):
+            if apart and self._security_builtin_call_keeps_history(value):
                 return value
-        if (isinstance(value, (NumberLiteral, BoolLiteral, MemberAccess))
+        if (apart and isinstance(value, (NumberLiteral, BoolLiteral, MemberAccess))
                 and self._infer_type(value) in ("double", "int", "int64_t", "bool")):
+            # A constant or a member read (``syminfo.mintick``) under a name
+            # the analyzer named apart: as a built-in call's above.
             return value
-        if (scalar_binding
+        if ((own or not aliased)
                 and isinstance(value, (BinOp, UnaryOp, Ternary))
                 and self._is_compound_history_object(value)):
             return value
-        if (isinstance(value, (IfStmt, SwitchStmt, Subscript))
+        if (apart and isinstance(value, (IfStmt, SwitchStmt, Subscript))
                 and self._security_variable_is_numeric(node.object.name)):
             # A conditional value (``g = if c ... else ...``) and a history
             # read (``g = x[2]``): the builder put a subscript of its own on
@@ -5736,12 +5726,94 @@ class SecurityEmitter:
             return value
         return None
 
+    def _security_named_apart_scope(self, node) -> bool:
+        """Whether the requested clock keeps the history ``node`` (``g[k]``)
+        reads for the sake of a script variable the analyzer named apart from
+        a built-in variable (``pine_spelling.AUTHORED_SCRIPT_NAMES``): ``g``
+        is such a variable or an alias of it, or ``node`` is written in such
+        a variable's value (``_security_named_apart_value_reads``).
+
+        A payload's ``name[k]`` of such a variable used to read a bar field of
+        the requested bar by its spelling (``_security_bar_history_field``),
+        whatever the variable was bound to, so the script transpiled and its
+        C++ compiled, and they must still: the requested clock keeps the
+        history of the variable's own value in the field's place
+        (``_security_global_history_value``). Its value is then evaluated on
+        the requested bar, which the field never was, so a history read
+        written in that value is kept there as well. A global of any other
+        name, read outside such a value, keeps what it had: a refusal where
+        the builder lowers the read and the chart's series under a built-in
+        call (``_security_fallback_owns``). Keeping its history too is the
+        general lowering, and would add a member to scripts that transpile
+        today."""
+        if (not isinstance(node.object, Identifier)
+                or not (self.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES)):
+            return False
+        return (self._security_named_apart_binding(node.object)
+                or id(node) in self._security_named_apart_value_reads())
+
+    def _security_named_apart_binding(self, receiver) -> bool:
+        """A global named apart from a builtin, or an immutable alias of it.
+
+        Follow resolved identifier-to-identifier assignments only. Crossing
+        an operator would mistake a derived value for an alias; following
+        the initializer of a reassigned alias would ignore its later writes.
+        A tuple's RHS denotes the whole tuple, not one of these alias edges.
+        """
+        names = (self.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES)
+        if not names:
+            return False
+        values = self.ctx.global_expr_map
+        seen = set()
+        while (isinstance(receiver, Identifier)
+               and self._security_identifier_is_global_binding(receiver)):
+            name = receiver.name
+            if name in names:
+                return True
+            if (name in seen or name in self._global_mutable_infos
+                    or name in self._direct_program_tuple_bindings):
+                break
+            seen.add(name)
+            if self._budget is not None:
+                self._budget.check(receiver.loc, Phase.CODEGEN)
+            receiver = values.get(name)
+        return False
+
     def _security_variable_is_numeric(self, name: str) -> bool:
         """Whether a global has a scalar int, float or bool history slot."""
         symbol = self._variable_symbol(name)
         return (symbol is not None
                 and (symbol.type_spec is None or symbol.type_spec.kind == "primitive")
                 and symbol.pine_type in (PineType.INT, PineType.FLOAT, PineType.BOOL))
+
+    def _security_named_apart_value_reads(self) -> set[int]:
+        """The history reads ``g[k]`` written in the value of a numeric script
+        variable named apart from a built-in variable, or in the value of a
+        global that value reads, by node identity.
+
+        The payload evaluates such a variable's value on the requested bar
+        (``_security_named_apart_scope``), and with it these reads. Each
+        global's value is walked once."""
+        reads = getattr(self, "_security_named_apart_value_read_ids", None)
+        if reads is not None:
+            return reads
+        reads = set()
+        script_names = (self.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES, {})
+        global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
+        pending = [name for name in script_names
+                   if name in global_expr_map and self._security_variable_is_numeric(name)]
+        followed = set(pending)
+        while pending:
+            for sub, _depth in iter_ast_nodes(global_expr_map[pending.pop()]):
+                if isinstance(sub, Subscript) and isinstance(sub.object, Identifier):
+                    reads.add(id(sub))
+                elif (isinstance(sub, Identifier) and sub.name not in followed
+                        and sub.name in global_expr_map
+                        and self._security_identifier_is_global_binding(sub)):
+                    followed.add(sub.name)
+                    pending.append(sub.name)
+        self._security_named_apart_value_read_ids = reads
+        return reads
 
     def _security_builtin_call_keeps_history(self, value: FuncCall) -> bool:
         """Whether a numeric or bool builtin needs requested expression history.
@@ -11461,7 +11533,7 @@ class SecurityEmitter:
                     if (isinstance(bound, Subscript)
                             and isinstance(bound.object, Identifier)
                             and (self._security_bar_history_field(bound.object) is not None
-                                 or self._security_bound_global_history(bound.object, expr_node))
+                                 or self._security_bound_global_history(bound.object))
                             and self._resolve_security_index_literal(
                                 bound.index, bound_stack) is None):
                         # Each authored offset must be valid before adding

@@ -1067,12 +1067,18 @@ class CallHandlers:
 
             returns_tuple = isinstance(expr_node, TupleLiteral)
             tuple_size = len(expr_node.elements) if returns_tuple else 0
-            tuple_element_types = (
-                self._tuple_element_types_by_node.get(id(expr_node), ())
-                if returns_tuple
-                else ()
-            )
-            if not returns_tuple and isinstance(expr_node, FuncCall):
+            tuple_element_types = ()
+            if returns_tuple:
+                tuple_element_types = self._tuple_element_types_by_node.get(id(expr_node), ())
+                # Keep the full types while the payload's bindings are in
+                # scope. A numeric family alone loses array element types.
+                node.annotations = {
+                    **(node.annotations or {}),
+                    "tuple_element_specs": tuple(
+                        self._type_spec_from_expr(el) for el in expr_node.elements
+                    ),
+                }
+            elif isinstance(expr_node, FuncCall):
                 expr_func = None
                 expr_ns = None
                 if (isinstance(expr_node.callee, MemberAccess)
@@ -1373,15 +1379,20 @@ class CallHandlers:
             self._exit_calls[loc.file, loc.line, loc.col] = node
         if func_name == "exit":
             supplied = self._supplied_strategy_args(func_name, node)
-            trailing = sigs.STRATEGY_EXIT_TRAILING_PARAMS.intersection(supplied)
-            if len(trailing) == 1 and sigs.STRATEGY_EXIT_FIXED_PARAMS.isdisjoint(supplied):
-                name, = trailing
-                argument = supplied[name]
-                self._error(
-                    f'strategy.exit() cannot use "{name}" as its only exit level '
-                    '(TradingView CE10042).',
-                    (argument.annotations or {}).get("keyword_location") or argument.loc,
-                )
+            has_pair = "trail_offset" in supplied and (
+                "trail_price" in supplied or "trail_points" in supplied
+            )
+            if not has_pair and sigs.STRATEGY_EXIT_FIXED_PARAMS.isdisjoint(supplied):
+                trailing = sigs.STRATEGY_EXIT_TRAILING_PARAMS.intersection(supplied)
+                if len(trailing) == 1:
+                    name, = trailing
+                    argument = supplied[name]
+                    loc = (argument.annotations or {}).get("keyword_location") or argument.loc
+                    message, _ = render_diagnostic("PF-E2094", {"name": name})
+                else:
+                    loc = node.callee.loc
+                    message, _ = render_diagnostic("PF-E2100", {})
+                self._error(message, loc)
         if func_name == "default_entry_qty":
             self._check_default_entry_qty_price(node)
         if func_name in ("convert_to_account", "convert_to_symbol", "default_entry_qty"):
@@ -1392,8 +1403,6 @@ class CallHandlers:
         """Report all calls for each literal ID used with both entry scopes."""
         if not self._exit_calls:
             return
-        from ..diagnostic_codes import render_diagnostic
-
         params = sigs.STRATEGY_FUNCTIONS["exit"].param_names
         by_id: dict[str, list[tuple[SourceLocation, bool]]] = {}
         for call in self._exit_calls.values():

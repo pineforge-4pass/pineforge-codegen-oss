@@ -6,6 +6,7 @@ import re as _re
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.analyzer import Analyzer
@@ -547,21 +548,14 @@ def test_strategy_exit_forwards_comment_to_runtime():
     assert "strategy_exit_cancel_bracket(" not in cpp
 
 
-def test_priceless_strategy_exit_cancels_bracket_with_from_entry_and_comment():
-    cpp = _generate(
-        'strategy.exit(id="cancel", from_entry="Long", comment="remove bracket")'
-    )
-    assert (
-        'strategy_exit_cancel_bracket(std::string("cancel"), '
-        'std::string("Long"), std::string("remove bracket"));'
-    ) in cpp
-    assert "strategy_close(" not in cpp
+def test_priceless_strategy_exit_refused_with_from_entry_and_comment():
+    with pytest.raises(CompileError, match="CE10042"):
+        _generate('strategy.exit(id="cancel", from_entry="Long", comment="remove bracket")')
 
 
-def test_priceless_strategy_exit_cancels_bracket_with_default_from_entry_and_comment():
-    cpp = _generate('strategy.exit("cancel")')
-    assert 'strategy_exit_cancel_bracket(std::string("cancel"), "", "");' in cpp
-    assert "strategy_close(" not in cpp
+def test_priceless_strategy_exit_refused_with_default_from_entry_and_comment():
+    with pytest.raises(CompileError, match="CE10042"):
+        _generate('strategy.exit("cancel")')
 
 
 _CONVERT_DIR = "pineforge::source::PineStrategyHost::CurrencyConversionDirection::"
@@ -1635,19 +1629,52 @@ type MyType
     assert "count" in cpp
 
 
-def test_isInSession_default_resolves_to_script_tf():
+@pytest.mark.parametrize("name", ["isInSession", "inWindow"])
+def test_isInSession_default_resolves_to_script_tf(name):
     cpp = _generate(
-        """
-//@version=6
-strategy("T")
-isInSession(sess, res) =>
-    true
-x = isInSession("0900-1700")
-"""
+        f'{name}(sess, res = timeframe.period) => not na(time(res, sess))\n'
+        f'active = {name}("0900-1700")\n'
+        f'hourly = {name}("0900-1700", res = "60")\n'
     )
-    assert "isInSession(" in cpp
-    assert "script_tf_" in cpp
-    assert 'std::string("15")' not in cpp
+    assert f"{name}(std::string sess, std::string res)" in cpp
+    assert f'{name}(std::string("0900-1700"), script_tf_)' in cpp
+    assert f'{name}(std::string("0900-1700"), std::string("60"))' in cpp
+
+
+@pytest.mark.parametrize("name", ["isInSession", "inWindow"])
+def test_incomplete_call_emits_only_the_written_argument(name):
+    cpp = _generate(f'{name}(sess, res) => true\nx = {name}("0900-1700")\n')
+    # Without a declared default, neither spelling supplies a timeframe.
+    assert f'{name}(std::string("0900-1700"))' in cpp
+
+
+def test_isInSession_uses_declared_numeric_parameters_and_conversions():
+    cpp = _generate(
+        "scale(int units, float rate) => units * rate\n"
+        "isInSession(int units, float rate) => units * rate\n"
+        "ordinary = scale(math.floor(close), 1.5)\n"
+        "renamed = isInSession(math.floor(close), 1.5)\n"
+    )
+    assert "isInSession(int64_t units, double rate)" in cpp
+    ordinary, = (line for line in cpp.splitlines() if "ordinary = scale(" in line)
+    assert "na<int64_t>()" in ordinary
+    assert ordinary.replace("ordinary = scale(", "renamed = isInSession(") in cpp
+
+
+def test_requested_pivot_levels_and_number_follow_their_declarations():
+    cpp = _generate(
+        'levels = ta.pivot_point_levels("Classic", true)\n'
+        'localPivots = close + 1.0\n'
+        '[remoteLevels, remotePrice] = request.security('
+        'syminfo.tickerid, "60", [levels, localPivots])\n'
+        'plot(array.size(remoteLevels) + remotePrice)\n'
+    )
+    assert "std::vector<double> levels;" in cpp
+    assert "double localPivots =" in cpp
+    assert "std::vector<double> _req_sec_0_0{};" in cpp
+    assert "double _req_sec_0_1 = na<double>();" in cpp
+    assert "std::vector<double> remoteLevels;" in cpp
+    assert "double remotePrice =" in cpp
 
 
 def test_barstate_tick_members_use_runtime_state():

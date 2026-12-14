@@ -1,9 +1,10 @@
-"""Historical comparisons for scripts without shadowed builtin reads.
+"""Scripts outside the shadowed built-in name fix keep their C++ byte for byte.
 
 The fix for issues #491 and #423 gives a script-scope declaration named like a
 built-in variable a private spelling only where the built-in would otherwise
 answer for it: the script body reads the history of that spelling, or the
-name is a price series or ``dayofweek``. The rows include scripts with no such declaration, among
+name is a price series or ``dayofweek``. Every other script must emit the C++
+the base commit emitted. The rows are scripts with no such declaration, among
 them one that uses ``dayofweek``, ``size`` and ``label`` only as built-ins,
 and declarations spelled like a built-in whose reads the base already bound
 to the script's variable.
@@ -84,8 +85,13 @@ BUILTINS_ONLY = HEADER + (
     "plot(monday ? 1 : 0)\n"
 )
 
-# The collector reserves a slot even when the enclosing builtin delegates
-# the read to the chart. Compare the evaluator separately from its storage.
+# A variable with a name no built-in has, bound to a built-in call, whose
+# history a request reads under a built-in call. The requested clock keeps
+# the history of a variable so bound only for a variable named apart from a
+# built-in (``_security_named_apart_scope``): this script declares
+# none, so it keeps the base's lowering, the chart's series of ``held``, and
+# its C++. Were that history kept for every name, this script would gain a
+# ``_sec0_expr_hist_`` member.
 REQUEST_READS_AN_ORDINARY_VARIABLE = HEADER + (
     "held = math.max(open, low)\n"
     'v = request.security(syminfo.tickerid, "60", nz(held[1]))\n'
@@ -107,6 +113,8 @@ def base():
     pytest.param(BLOCK_TUPLE, id="block-tuple-without-history"),
     pytest.param(CALLABLE_LOCAL, id="function-local"),
     pytest.param(BUILTINS_ONLY, id="dayofweek-size-label-as-builtins-only"),
+    pytest.param(REQUEST_READS_AN_ORDINARY_VARIABLE,
+                 id="request-reads-an-ordinary-variables-history"),
 ])
 def test_cpp_is_the_base_commits(source, base, tmp_path):
     pine = tmp_path / "strategy.pine"
@@ -116,18 +124,3 @@ def test_cpp_is_the_base_commits(source, base, tmp_path):
     assert before["cpp"].strip()
     actual = without_ordered_na_predicate(legacy_tickerid_cpp(transpile(source)))
     assert without_nonfinite_float_forms(actual) == before["cpp"]
-
-
-def test_requested_builtin_history_preserves_the_chart_read(base, tmp_path):
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(REQUEST_READS_AN_ORDINARY_VARIABLE, encoding="utf-8")
-    before = transpile_json(pine, root=base)
-    assert before["ok"] and before["cpp"], before
-    cpp = transpile(REQUEST_READS_AN_ORDINARY_VARIABLE)
-    assert "Series<double> _sec0_expr_hist_0" in cpp
-
-    def evaluator(unit):
-        return unit.split("void _eval_security_0(", 1)[1].split("\n    }\n", 1)[0]
-
-    assert "held[1]" in evaluator(before["cpp"])
-    assert evaluator(cpp) == evaluator(before["cpp"])

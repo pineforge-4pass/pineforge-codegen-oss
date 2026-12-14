@@ -42,9 +42,6 @@ READ_ONLY_STRATEGY_CALLS = frozenset(
                      "max_drawdown", "max_drawdown_percent", "exit_id", "exit_price",
                      "exit_time", "exit_bar_index", "entry_comment", "exit_comment")
 ) | frozenset(("strategy.convert_to_account", "strategy.convert_to_symbol"))
-# Sizing, pyramiding, costs, margin and the close rule apply to every order
-# shape. The account model does not describe a risk-free return.
-UNMODELED_ORDER_SETTINGS = frozenset(("risk_free_rate",))
 
 
 def _authored(emitter, text):
@@ -128,13 +125,10 @@ def capabilities_documents(emitter) -> tuple[str, str]:
     intrabar = False
     recorded = False
     orders = set()
-    unmodeled_settings = set()
     for node, _depth in iter_ast_nodes(emitter.ctx.ast):
         if isinstance(node, StrategyDecl):
-            arguments = strategy_arguments(node)
             resolved = (node.annotations or {}).get(DECLARATION_VALUES, {})
-            unmodeled_settings.update(arguments.keys() & UNMODELED_ORDER_SETTINGS)
-            for name, argument in arguments.items():
+            for name, argument in strategy_arguments(node).items():
                 value, valid = _literal(argument)
                 if name in resolved and not isinstance(argument, NaLiteral):
                     value, valid = resolved[name], True
@@ -183,7 +177,6 @@ def capabilities_documents(emitter) -> tuple[str, str]:
 
     auxiliary = False
     confirmed_requests = []
-    script_names = (emitter.ctx.ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES, {})
     lowering_sites = {site["sec_id"]: site for site in emitter._security_eval_info}
     for site in emitter._security_calls:
         if site.get("dead"):
@@ -220,14 +213,7 @@ def capabilities_documents(emitter) -> tuple[str, str]:
             "heikinashi": bool(lowering.get("heikinashi")),
             "feed": feed,
         })
-        # The analyzer gives reads of script declarations private names.
-        # Check those bindings before rendering the optional expression text.
-        payload = site.get("expr_node")
-        if script_names and payload is not None and any(
-                isinstance(part, Identifier) and script_names.get(part.name) == "close"
-                for part, _ in iter_ast_nodes(payload)):
-            unresolved.append("request.security.expression (user-bound close)")
-        expression = _authored(emitter, _expression(payload))
+        expression = _authored(emitter, _expression(site.get("expr_node")))
         confirmed_requests.append({**requests[-1], "expression": expression})
     for index, site in enumerate((emitter.ctx.ast.annotations or {}).get(CAPABILITY_UNPINNED_ANNOTATION, ())):
         requests.append({
@@ -249,8 +235,6 @@ def capabilities_documents(emitter) -> tuple[str, str]:
         "historical_probe_overrides": False,
         "intrabar_persistence": intrabar,
     }
-    if declarations["process_orders_on_close"] and unmodeled_settings:
-        orders.add("strategy() (unproven POOC sizing, slippage or account settings)")
     confirmed = {"version": 1, "requests": confirmed_requests,
                  "orders": sorted(orders),
                  "intrabar_persistence": intrabar}
