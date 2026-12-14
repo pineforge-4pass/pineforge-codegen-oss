@@ -22,9 +22,16 @@ import re
 
 import pytest
 
-from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen import _generate, transpile, transpile_full
+from pineforge_codegen.analyzer.value_bindings import ValueBindings
 from pineforge_codegen.codegen.security import SecurityEmitter
 from pineforge_codegen.errors import CompileError
+from pineforge_codegen.lexer import Lexer
+from pineforge_codegen.parser import Parser
+from pineforge_codegen.security_contexts import (
+    CONTEXT_ANNOTATION, ScriptIndex, _analyzer_binds_payload, _payload_params,
+    specialize_security_contexts,
+)
 from tests._compile import compile_cpp, run_emitted_tu
 
 
@@ -37,6 +44,82 @@ TAIL = 'if a > b\n    strategy.entry("L", strategy.long)\n'
 
 def _registrations(cpp: str) -> list[str]:
     return re.findall(r"register_security(?:_lower_tf)?_eval\((.*)\);", cpp)
+
+
+def _program(body):
+    pine = HEAD + body
+    return Parser(Lexer(pine).tokenize(), source=pine).parse()
+
+
+@pytest.mark.parametrize("calls", [
+    'a = h9("60")\n',
+    "".join(f'a{i} = h0("60")\n' for i in range(513)),
+])
+def test_repeated_helper_paths_share_a_plan(calls):
+    program = _program(
+        'g(tf) => request.security(syminfo.tickerid, tf, close)\n'
+        'h0(tf) => g(tf)\n'
+        + "".join(f'h{i}(tf) => h{i-1}(tf) + h{i-1}(tf)\n' for i in range(1, 10))
+        + calls)
+    specialized = ScriptIndex(specialize_security_contexts(program))
+    request, = specialized.requests["g"]
+    assert request.annotations[CONTEXT_ANNOTATION]["timeframe"].value == "60"
+
+
+def test_equal_length_names_in_sibling_blocks_require_specialization():
+    index = ScriptIndex(_program(
+        'f(n) => request.security(syminfo.tickerid, "D", ta.sma(close, n))\n'
+        'if close > open\n    n = 2\n    a = f(n)\n'
+        'else\n    n = 3\n    b = f(n)\n'))
+    request, = index.requests["f"]
+    reads = _payload_params(index, "f", request)
+    assert not _analyzer_binds_payload(index, "f", request, reads)
+
+
+def test_registered_timeframe_uses_the_bound_name_before_bar_fields():
+    index = ScriptIndex(_program(
+        'close = input.timeframe("60")\na = request.security("PF:A", close, open)\n'))
+    request, = index.requests[None]
+    assert index.registers_timeframe(request.args[1])
+
+
+def test_bound_receiver_is_not_a_pure_namespace():
+    program = _program("type Cell\n    float value\nmath = Cell.new(close)\nx = math.value\n")
+    ValueBindings(program, "<input>").resolve()
+    read = program.body[-1].value
+    assert SecurityEmitter()._security_root_chart_read(read, (), 0, set()) is not None
+
+
+def test_chart_dependency_follows_the_declared_value_of_a_bar_name():
+    gen, ctx, *_ = _generate(HEAD + "hour = close\nx = hour\nplot(x)\n", True, "<input>")
+    read = ctx.global_expr_map["x"]
+    assert gen._security_root_chart_read(read, (), 0, set()) is not None
+
+
+@pytest.mark.parametrize("selection", [False, True])
+def test_bound_closing_time_does_not_read_the_requested_timestamp(selection):
+    gen, ctx, *_ = _generate(
+        HEAD + "var int time_close = 7\nx = time_close\nplot(x)\n", True, "<input>")
+    read = ctx.global_expr_map["x"]
+    if selection:
+        gen._security_selection_context = {"reads": {}}
+        gen._security_requested_calls = False
+        assert not gen._security_fallback_owns(read, (), 0)
+    else:
+        assert not gen._security_fallback_owns_name(read, ())
+
+
+@pytest.mark.parametrize("condition", [
+    'input.timeframe("60") == "60"',
+    'input.int(1) == 1',
+    '2 > 1',
+    '-1 == 0',
+])
+def test_fixed_symbol_expressions_use_prebar_operands(condition):
+    result = transpile(HEAD + (
+        f'sym = {condition} ? "PF:A" : "PF:B"\n'
+        'a = request.security(sym, "60", close)\nb = close\n') + TAIL)
+    assert "register_security_eval(0, _pf_symbol," in result
 
 
 def test_nested_helper_with_one_timeframe_registers_it():

@@ -45,6 +45,25 @@ def _messages(src: str, level: Level) -> list[str]:
     return [d.message for d in _diagnostics(src) if d.level == level]
 
 
+@pytest.mark.parametrize("argument", ["gaps", "lookahead"])
+def test_merge_arguments_are_checked_before_display_lowering(argument):
+    src = PRELUDE + f'plot(request.security("PF:A", "60", close, {argument} = 1))\n'
+    assert any(f"request.security {argument} must be" in message
+               for message in _messages(src, Level.ERROR))
+
+
+@pytest.mark.parametrize("body", [
+    'sym = syminfo.tickerid\nf(sym) => request.security(sym, "60", close)\n'
+    'plot(f("PF:A"))\n',
+    'g() =>\n    sym = syminfo.tickerid\n    sym\n'
+    'sym = "PF:A"\nplot(request.security(sym, "60", close))\n',
+])
+def test_an_unrelated_chart_alias_cannot_supply_a_foreign_symbol(body):
+    warnings = _messages(PRELUDE + body, Level.WARNING)
+    assert any("lowered to na" in message for message in warnings), warnings
+    assert not any(ALTERNATE in message for message in warnings)
+
+
 @pytest.mark.parametrize("body", [
     # The talaeaelhussein shape: the symbol reaches the request through two
     # helpers, the outer one passing syminfo.tickerid.

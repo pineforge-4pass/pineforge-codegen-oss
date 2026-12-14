@@ -85,6 +85,30 @@ def _transpiled(src: str) -> dict:
     return transpile_full(src)
 
 
+def test_requested_rewrite_leaves_bar_text_in_a_literal():
+    body = _eval_body(transpile('//@version=6\nstrategy("Text")\n'
+        'v = request.security(syminfo.tickerid, "60", str.length("current_bar_.close"))\n'
+        'plot(v)\n'))
+    assert '"current_bar_.close"' in body
+
+
+def test_requested_color_method_uses_scalar_binding():
+    body = _eval_body(transpile('//@version=6\nstrategy("Color receiver")\n'
+        'method value(color c) => close\n'
+        'shade = color.red\n'
+        'v = request.security(syminfo.tickerid, "60", shade.value())\nplot(v)\n'))
+    assert "bar.close" in body
+    assert "_udt_color_value" not in body
+
+
+def test_bar_index_used_only_in_a_method_gets_a_requested_counter():
+    body = _eval_body(transpile('//@version=6\nstrategy("Counter")\n'
+        'method positionOf(float x) => bar_index + x\n'
+        'v = request.security(syminfo.tickerid, "60", close.positionOf())\nplot(v)\n'))
+    assert "_sec0_bar_index_" in body
+    assert "pine_bar_index()" not in body
+
+
 def test_a_method_with_statements_keeps_the_chart_call():
     # The evaluator writes a multi-statement body ahead of the payload, where
     # a ternary arm or an and/or operand would run it on every requested bar:

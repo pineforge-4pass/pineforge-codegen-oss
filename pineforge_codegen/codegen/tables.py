@@ -204,13 +204,10 @@ ALERT_FREQ_VALUES = {
 # time_tradingday's call of its class-scope helper (TIME_TRADINGDAY_HELPER_CPP).
 TIME_TRADINGDAY_CPP = "_pf_time_tradingday_(current_bar_.timestamp)"
 
-BAR_BUILTINS = {
-    "bar_index": "pine_bar_index()",
+# Builtins computed from the bar supplied to the expression visitor.
+CURRENT_BAR_BUILTINS = {
     "time": "current_bar_.timestamp",
-    "time_close": "time_close()",
     "timenow": "current_bar_.timestamp",
-    "last_bar_index": "pine_last_bar_index()",
-    "last_bar_time": "last_bar_time_",
     # time_tradingday: the trading day that holds the current bar, through the
     # class-scope helper TIME_TRADINGDAY_HELPER_CPP (below). On an engine with
     # PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1 it returns the host's
@@ -219,7 +216,7 @@ BAR_BUILTINS = {
     # the evening before exchange holidays names the next open day; without a
     # calendar, the free function's value. Without the macro it returns
     # pine_time_tradingday(t, session, timezone), which reads the session
-    # string only. The text keeps ``current_bar_`` for this table's readers.
+    # string only.
     "time_tradingday": TIME_TRADINGDAY_CPP,
     "hl2": "((current_bar_.high + current_bar_.low) / 2.0)",
     "hlc3": "((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0)",
@@ -241,6 +238,14 @@ BAR_BUILTINS = {
         for name in ("hour", "minute", "second", "dayofmonth", "dayofweek",
                      "month", "year", "weekofyear")
     },
+}
+
+BAR_BUILTINS = {
+    **CURRENT_BAR_BUILTINS,
+    "bar_index": "pine_bar_index()",
+    "time_close": "time_close()",
+    "last_bar_index": "pine_last_bar_index()",
+    "last_bar_time": "last_bar_time_",
 }
 
 # time_tradingday's lowering before its helper, ``{t}`` the bar's open: the

@@ -64,6 +64,29 @@ def test_scalar_dependencies_and_input_getters_are_recomputed():
     assert "}((samples))" not in body
 
 
+def test_reused_scalar_dependencies_do_not_exhaust_array_analysis():
+    declarations = "v0 = close\n" + "".join(
+        f"v{i + 1} = v{i} + v{i}\n" for i in range(10))
+    body = _evaluator(transpile(_script(
+        declarations + "array<float> samples = array.from(v10, open)\n",
+        "samples.get(0)")))
+    assert "std::vector<double>{" in body and "bar.close" in body
+    assert "}((samples))" not in body
+
+
+def test_mutable_field_names_are_not_fresh_array_inputs():
+    body = _evaluator(transpile(_script(
+        "var float time = na\ntime := high\n"
+        "array<float> samples = array.from(time, open)\n", "samples.get(0)")))
+    assert "}((samples))" in body
+
+
+def test_a_history_index_is_evaluated_at_the_getter():
+    body = _evaluator(transpile(_script(ARRAY, "samples.get(close[1] > open ? 0 : 1)")))
+    assert "std::vector<double>{(bar.close - bar.open), (bar.open - bar.close)}" in body
+    assert "}((samples))" not in body
+
+
 def test_pure_helper_arguments_are_requested_values():
     cpp = transpile(_script(
         'difference(float source) => source - open\n'
@@ -205,16 +228,16 @@ def test_a_chart_read_keeps_the_whole_evaluator_on_its_existing_path():
     assert "_pf_shared_" not in body
 
 
-def test_lower_timeframe_array_requests_keep_the_existing_getter():
+def test_lower_timeframe_getters_borrow_the_same_requested_array():
     cpp = transpile(PRELUDE + ARRAY
                     + 'x = request.security_lower_tf(syminfo.tickerid, "5", '
                       'float(samples.get(0)))\n'
                     + 'plot(array.size(x))\n')
     body = _evaluator(cpp)
-    # The cast gives the lower-timeframe request a scalar element type.
-    # Its accumulation path still owns the chart array getter.
-    assert "}((0)); }((samples))" in body
-    assert "_pf_shared_" not in body
+    ordinary = _evaluator(transpile(_script(ARRAY, "float(samples.get(0))", "5")))
+    construction = ordinary.split("const auto ", 1)[1].split(";", 1)[0]
+    assert construction in body
+    assert "}((samples))" not in body
 
 
 def test_scalar_and_inline_array_requests_keep_the_existing_text():

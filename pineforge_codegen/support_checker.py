@@ -68,7 +68,7 @@ from .external_requests import (
     spell_call,
 )
 from .external_requests import _nodes as _walk_nodes
-from .security_contexts import ticker_symbol_arg
+from .security_contexts import _request_payload, ticker_symbol_arg
 from . import signatures as sigs
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
 from .analyzer import SKIP_FUNCS, TA_CLASS_MAP
@@ -2330,12 +2330,9 @@ class SupportChecker:
             tf_node = node.args[1]
         self._check_tf_literal(tf_node, "request.security")
 
-        # gaps / lookahead value-shape check (positional or kwarg). A request
-        # that reads no data (lowered above) never reads them.
-        reads_data = (node.annotations or {}).get(LOWERING_ANNOTATION) not in (
-            "inert", "unpinned")
+        # Argument validity is independent of how the result is consumed.
         gaps_node, lookahead_node = _security_gaps_lookahead(node)
-        if (reads_data and gaps_node is not None
+        if (gaps_node is not None
                 and not self._is_barmerge_member(gaps_node, "gaps_on", "gaps_off")):
             self._err(
                 gaps_node,
@@ -2343,9 +2340,7 @@ class SupportChecker:
                 hint="Codegen only recognizes the barmerge.gaps_* literal; other values are silently treated as gaps_off.",
             )
 
-        if reads_data and lookahead_node is not None and not self._is_lookahead_value(
-            lookahead_node
-        ):
+        if lookahead_node is not None and not self._is_lookahead_value(lookahead_node):
             self._err(
                 lookahead_node,
                 "request.security lookahead must be barmerge.lookahead_on or barmerge.lookahead_off.",
@@ -2889,7 +2884,7 @@ class SupportChecker:
 
     def _is_current_symbol_expr(
         self, node: ASTNode, _seen: frozenset[object] = frozenset(),
-        *, require_all_paths: bool = False, legacy_names: bool = False,
+        *, require_all_paths: bool = False,
     ) -> bool:
         chain = _resolve_member_chain(node)
         if chain in SECURITY_CURRENT_SYMBOL_NAMES:
@@ -2908,7 +2903,6 @@ class SupportChecker:
                 symbol = ticker_symbol_arg(node)
                 if symbol is not None and self._is_current_symbol_expr(
                     symbol, _seen, require_all_paths=require_all_paths,
-                    legacy_names=legacy_names,
                 ):
                     return True
         # Preserve admission for a working script with an unreachable alternate
@@ -2916,11 +2910,9 @@ class SupportChecker:
         if isinstance(node, Ternary):
             true_safe = self._is_current_symbol_expr(
                 node.true_val, _seen, require_all_paths=require_all_paths,
-                legacy_names=legacy_names,
             )
             false_safe = self._is_current_symbol_expr(
                 node.false_val, _seen, require_all_paths=require_all_paths,
-                legacy_names=legacy_names,
             )
             return true_safe and false_safe if require_all_paths else true_safe or false_safe
         # Def-use: resolve a bare identifier through its declaration value so an
@@ -2929,24 +2921,6 @@ class SupportChecker:
         # must resolve to the chart symbol too: the declaration alone does not
         # pin the value the call actually receives. Binding-cycle-guarded.
         if isinstance(node, Identifier):
-            if legacy_names:
-                binding = ("legacy", node.name)
-                if binding in _seen:
-                    return False
-                definition = self._scalar_defs.get(node.name)
-                if definition is None:
-                    return False
-                seen = _seen | {binding}
-                return self._is_current_symbol_expr(
-                    definition, seen, require_all_paths=require_all_paths,
-                    legacy_names=True,
-                ) and all(
-                    self._is_current_symbol_expr(
-                        value, seen, require_all_paths=require_all_paths,
-                        legacy_names=True,
-                    )
-                    for value in self._scalar_rebinds.get(node.name, ())
-                )
             binding = self._security_symbol_refs.get(id(node))
             if (isinstance(binding, tuple) and binding[0] == "param"
                     and binding not in _seen):
@@ -3049,12 +3023,12 @@ class SupportChecker:
     def _check_request_symbol(self, node: FuncCall) -> None:
         """Scalar and array requests use the same decision about whose bars to read."""
         symbol_node = node.args[0] if node.args else node.kwargs.get("symbol")
-        if symbol_node is None:
+        # Keep incomplete calls intact for the analyzer's argument diagnostic.
+        if symbol_node is None or _request_payload(node) is None:
             return
-        scoped_safe = self._is_current_symbol_expr(symbol_node)
-        if not scoped_safe and not self._is_current_symbol_expr(symbol_node, legacy_names=True):
+        if not self._is_current_symbol_expr(symbol_node):
             self._lower_foreign_request(node, symbol_node)
-        elif not scoped_safe or not self._is_current_symbol_expr(symbol_node, require_all_paths=True):
+        elif not self._is_current_symbol_expr(symbol_node, require_all_paths=True):
             if not self._lower_alternate_symbol(node, symbol_node):
                 self._warn(
                     symbol_node,
