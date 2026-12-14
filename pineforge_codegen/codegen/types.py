@@ -5142,20 +5142,15 @@ class TypeInferer:
         r"(?:\s*\))*\s*$"
     )
 
-    def _for_counter_cpp_type(
-        self, start, *, step=None, pine_v5: bool | None = None,
-    ) -> str:
+    def _for_counter_cpp_type(self, start, *, step=None) -> str:
         """Choose counter storage with the dedicated source-evidence query."""
-        if pine_v5 is None:
-            pine_v5 = self._pine_v5_body
         sources = getattr(self, "_loop_type_sources", None)
         if sources is None:
             sources = self._loop_type_sources = LoopTypeSources(self.ctx.ast)
         counter_type = for_counter_type(
             start, sources,
             self.ctx.identifier_decl_bindings, self.ctx.identifier_binding_scopes,
-            step=step, pine_v5=pine_v5,
-            counter_types=self.ctx.for_counter_types,
+            step=step,
         )
         return "double" if counter_type == PineType.FLOAT else "int"
 

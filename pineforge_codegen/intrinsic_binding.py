@@ -8,6 +8,7 @@ from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from .library_inline import keyword_migrations
 from .pine_spelling import expr_start
 from .signatures import IntrinsicFunc, Param
+from .source_dialect import SourceDialect
 
 
 def intrinsic_keyword_diagnostics(
@@ -15,6 +16,7 @@ def intrinsic_keyword_diagnostics(
     kwargs: dict[str, ASTNode],
     *,
     filename: str | None = None,
+    dialect: SourceDialect | None = None,
     pine_version: int | None = None,
 ) -> list[Diagnostic]:
     """Check record-driven keyword prohibitions and verified keyword names.
@@ -23,7 +25,7 @@ def intrinsic_keyword_diagnostics(
     This checks names, leaving argument order and other binding policies to
     their existing validators. A caller's filename fills the parser's default
     source label without replacing a location from an explicitly named source.
-    Version-specific migration wording requires an explicit source version.
+    Standalone callers may supply a directive in place of a module dialect.
     """
     if intrinsic is None or not kwargs:
         return []
@@ -57,7 +59,9 @@ def intrinsic_keyword_diagnostics(
         )]
     if not intrinsic.keyword_names_verified:
         return []
-    migrations = keyword_migrations(intrinsic.name, kwargs, pine_version=pine_version)
+    migrations = keyword_migrations(
+        intrinsic, kwargs, dialect=dialect or SourceDialect.bind(pine_version),
+    )
     names = tuple(dict.fromkeys(
         param.name for signature in intrinsic.signatures
         for param in signature.params
@@ -94,11 +98,12 @@ def validate_intrinsic_keywords(
     kwargs: dict[str, ASTNode],
     *,
     filename: str | None = None,
+    dialect: SourceDialect | None = None,
     pine_version: int | None = None,
 ) -> None:
     """Validate the record's keyword policy for direct codegen clients."""
     diagnostics = intrinsic_keyword_diagnostics(
-        intrinsic, kwargs, filename=filename, pine_version=pine_version,
+        intrinsic, kwargs, filename=filename, dialect=dialect, pine_version=pine_version,
     )
     if diagnostics:
         raise CompileError(diagnostics)

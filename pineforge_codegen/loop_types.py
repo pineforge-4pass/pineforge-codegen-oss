@@ -12,6 +12,7 @@ from .ast_nodes import (
 )
 from .limits import iter_ast_nodes
 from .errors import CompileError, Diagnostic, Level, Phase
+from .source_dialect import BoundEvaluation, Continuation, LoopRules, StepRule
 from .symbols import PineType, TypeSpec
 from . import signatures as sigs
 
@@ -23,26 +24,10 @@ FLOAT_REASSIGNMENT = "pf_float_reassignment"
 _COUNTED_LOOP = "pf_counted_loop"
 
 
-class BoundEvaluation(Enum):
-    ON_ENTRY = auto()
-    EACH_TEST = auto()
-
-
 class HeaderUse(Enum):
     INDEPENDENT = auto()
     STEP_ONLY = auto()
     END = auto()
-
-
-class StepRule(Enum):
-    UNIT = auto()
-    MAGNITUDE = auto()
-    REQUIRE_POSITIVE = auto()
-
-
-class Continuation(Enum):
-    INCLUSIVE = PineType.INT
-    SIGNED_DISTANCE = PineType.FLOAT
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,13 +154,9 @@ class LoopTypeSources:
         self.reassigned_names = set()
         self.assignments = []
         self.name_declarations = {}
-        self.loop_headers: dict[int, tuple[ForStmt, int | None]] = {}
-        self.bound_loops: dict[int, CountedLoop] = {}
-        version = owner_version = getattr(ast, "version", None)
-        for node, depth in iter_ast_nodes(ast):
-            # Imported definitions own the dialect of their entire subtree.
-            if depth == 2:
-                owner_version = (node.annotations or {}).get("pine_version", version)
+        self.loop_headers: dict[int, ForStmt] = {}
+        self.bound_loops: dict[int, LoopRules | CountedLoop] = {}
+        for node, _depth in iter_ast_nodes(ast):
             # Conservatively deny constant proofs for a name written anywhere.
             if isinstance(node, Assignment) and isinstance(node.target, Identifier):
                 self.reassigned_names.add(node.target.name)
@@ -189,8 +170,9 @@ class LoopTypeSources:
                 names = node.names
             elif isinstance(node, ForStmt):
                 names = (node.var,)
-                self.loop_headers[id(node.start)] = (
-                    node, (node.annotations or {}).get("pine_version", owner_version),
+                self.loop_headers[id(node.start)] = node
+                self.bound_loops[id(node.start)] = (
+                    (node.annotations or {}).get(_COUNTED_LOOP, node.rules)
                 )
             elif isinstance(node, ForInStmt):
                 names = node.vars or [node.var]
@@ -299,9 +281,9 @@ class _CounterQuery:
             elif isinstance(node, ForStmt):
                 # An enclosing loop is already typed. Only a header still
                 # being bound needs the provisional numeric query.
-                operation = self.sources.bound_loops.get(id(node.start))
-                spec = (TypeSpec.primitive(operation.counter_type.value)
-                        if operation is not None else self.counter_spec(node.start, node.step))
+                counter = self.sources.bound_loops[id(node.start)].counter_type
+                spec = (TypeSpec.primitive(counter.value)
+                        if counter is not None else self.counter_spec(node.start, node.step))
             elif isinstance(node, FuncDef):
                 spec = self.infer(_terminal(node.body))
             else:
@@ -575,36 +557,39 @@ def has_float_argument_value(node, sources, bindings):
     return _ArgumentValueQuery(check).infer(node) == _FLOAT
 
 
-def for_counter_type(
-    start, sources, bindings, scopes, *, step=None, pine_v5=False, counter_types=None,
+def _loop_operation(
+    start, sources, bindings, scopes, *, step=None,
     counter_name=None, step_location=None,
-):
-    """Bind the header with live source evidence; return its public counter type.
-
-    Older callers supply a body dialect. Only the defining scope in the
-    source inventory can select the rules for this particular loop.
-    """
-    if counter_types is not None and id(start) in counter_types:
-        return counter_types[id(start)]
-    if id(start) in sources.bound_loops:
-        return sources.bound_loops[id(start)].counter_type
-    node, version = sources.loop_headers[id(start)]
-    if version == 5:
-        continuation = Continuation.INCLUSIVE
-        bound = BoundEvaluation.ON_ENTRY
-        explicit_step = StepRule.MAGNITUDE
-    else:
+) -> CountedLoop:
+    """Complete the defining loop's rules with lexical evidence."""
+    rules = sources.bound_loops[id(start)]
+    if isinstance(rules, CountedLoop):
+        return rules
+    node = sources.loop_headers[id(start)]
+    continuation = rules.continuation
+    if continuation is None:
         spec = _CounterQuery(sources, bindings, scopes).counter_spec(
             start, step, counter_name=counter_name, step_location=step_location,
         )
         continuation = Continuation.SIGNED_DISTANCE if spec == _FLOAT else Continuation.INCLUSIVE
-        bound = BoundEvaluation.EACH_TEST
-        explicit_step = StepRule.REQUIRE_POSITIVE
     operation = CountedLoop(
-        continuation, bound, StepRule.UNIT if step is None else explicit_step,
+        continuation, rules.bound, StepRule.UNIT if step is None else rules.explicit_step,
         _header_use(node, bindings),
     )
     sources.bound_loops[id(start)] = operation
+    return operation
+
+
+def for_counter_type(
+    start, sources, bindings, scopes, *, step=None,
+    counter_name=None, step_location=None,
+):
+    """Publish the lexically bound operation for all copies of this loop."""
+    operation = _loop_operation(
+        start, sources, bindings, scopes, step=step,
+        counter_name=counter_name, step_location=step_location,
+    )
+    node = sources.loop_headers[id(start)]
     node.annotations = {**(node.annotations or {}), _COUNTED_LOOP: operation}
     return operation.counter_type
 
@@ -615,9 +600,10 @@ def counted_loops(program):
     for node, _depth in iter_ast_nodes(program):
         if not isinstance(node, ForStmt):
             continue
-        if _COUNTED_LOOP not in (node.annotations or {}):
+        operation = (node.annotations or {}).get(_COUNTED_LOOP)
+        if operation is None:
             # A parsed tree has no lexical evidence or named-step validation.
             if sources is None:
                 sources = LoopTypeSources(program)
-            for_counter_type(node.start, sources, {}, {}, step=node.step)
-        yield node, counted_loop(node)
+            operation = _loop_operation(node.start, sources, {}, {}, step=node.step)
+        yield node, operation

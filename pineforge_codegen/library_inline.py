@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from copy import copy
 
 from .ast_nodes import (
     ASTNode, ArgOrder, Assignment, BinOp, BoolLiteral, BreakStmt, ColorLiteral,
@@ -52,6 +53,8 @@ from .cpp_names import cpp_identifier_fragment
 from .library_modules import LibraryModule, parse_library_module
 from .limits import TimeBudget
 from .pine_libraries import LibraryResolveError, LibraryResolver, library_resolver
+from .signatures import IntrinsicFunc
+from .source_dialect import SourceDialect
 
 # Built-in namespaces. An import alias equal to ``ta``, ``math`` or ``str``
 # reads the namespace's built-in members as built-ins; an alias equal to any
@@ -544,11 +547,9 @@ class _Linker:
     # ------------------------------------------------------------------
 
     def _process(self, mod: _Module, node) -> None:
-        if not isinstance(node, (FuncDef, MethodDef)):
-            # Globals and field defaults share their callables' lexical
-            # environment, even when the script declares names before import.
-            node.annotations = dict(node.annotations or {}, library=mod.path,
-                                    pine_version=mod.lib.pine_version)
+        node.annotations = dict(node.annotations or {}, library=mod.path,
+                                pine_version=mod.lib.pine_version,
+                                source_dialect=mod.lib.program.dialect)
         if isinstance(node, FuncDef):
             callable_name, new_name = mod.overloads.get(
                 id(node), (node.name, mod.names[node.name]))
@@ -583,8 +584,6 @@ class _Linker:
         defaults = list(notes.get("param_defaults") or ())
         notes["param_defaults"] = [None if d is None else self._expr(mod, d, None)
                                    for d in defaults]
-        notes["library"] = mod.path
-        notes["pine_version"] = mod.lib.pine_version
         node.annotations = notes
         scope = _Scope(self, mod, callable_name)
         node.params = [scope.declare(p, hints[i] if i < len(hints) else None)
@@ -1036,9 +1035,8 @@ class _Linker:
             merged.append(stmt)
         if not inserted:
             merged.extend(definitions)
-        program = Program(body=merged, version=self._program.version)
-        program.loc = self._program.loc
-        program.annotations = self._program.annotations
+        program = copy(self._program)
+        program.body = merged
         return program
 
     def _finish(self) -> None:
@@ -1252,18 +1250,13 @@ class _Scope:
         return False
 
 
-def is_source_form(source: ASTNode | int | None) -> bool:
-    """Is this syntax awaiting validation in the target language?
-
-    Before linking, the root supplies the source directive. A standalone
-    keyword query supplies it separately. After linking, a translated
-    default or return keeps its origin in the caller's scope.
-    """
+def is_source_form(source: ASTNode | SourceDialect | None) -> bool:
+    """Is this syntax awaiting validation in the target language?"""
     if isinstance(source, Program):
-        source = source.version
-    if isinstance(source, ASTNode):
-        return "lowered_from" not in (source.annotations or {})
-    return source == 6
+        source = source.dialect
+    if isinstance(source, SourceDialect):
+        return source.main_error is None
+    return isinstance(source, ASTNode) and "lowered_from" not in (source.annotations or {})
 
 
 class SourceForms:
@@ -1271,13 +1264,11 @@ class SourceForms:
 
     _is_source_form = staticmethod(is_source_form)
 
-    # Read-only views for the call and type mixins during their migration.
     @property
-    def _pine_version(self) -> int | None:
+    def _pine_version(self) -> SourceDialect:
         owner = self._current_top_level_stmt
-        if isinstance(owner, (FuncDef, MethodDef)):
-            return (owner.annotations or {}).get("pine_version", self._ast.version)
-        return self._ast.version
+        notes = owner.annotations if owner is not None else None
+        return (notes or {}).get("source_dialect", self._ast.dialect)
 
     def _in_v5_library_definition(self, node: ASTNode | None = None) -> bool:
         owner = node if node is not None else self._current_top_level_stmt
@@ -1286,14 +1277,10 @@ class SourceForms:
 
 def require_main_script(program: Program, filename: str) -> None:
     """An entry script must already use the target language of the linker."""
-    if is_source_form(program):
+    refusal = program.dialect.main_error
+    if refusal is None:
         return
-    if program.version is None:
-        message = "Missing PineScript version directive. PineForge supports PineScript v6 only."
-        hint = "Add //@version=6 as the first line of your script."
-    else:
-        message = f"PineForge supports PineScript v6 only (found //@version={program.version})."
-        hint = "Migrate the script to //@version=6 using TradingView's editor."
+    message, hint = refusal
     raise CompileError([Diagnostic(
         level=Level.ERROR, phase=Phase.ANALYZER,
         location=SourceLocation(file=filename, line=1, col=1, end_col=1),
@@ -1301,19 +1288,15 @@ def require_main_script(program: Program, filename: str) -> None:
     )])
 
 
-_STRATEGY_ORDER_FUNCTIONS = frozenset({
-    "strategy.entry", "strategy.order", "strategy.exit", "strategy.close",
-    "strategy.close_all", "strategy.cancel", "strategy.cancel_all",
-})
-
-
-def keyword_migrations(function: str, kwargs: dict[str, ASTNode], *,
-                       pine_version: int | None) -> dict[str, str]:
+def keyword_migrations(intrinsic: IntrinsicFunc, kwargs: dict[str, ASTNode], *,
+                       dialect: SourceDialect) -> dict[str, str]:
     """Migration advice for unsupported keywords in the authored call."""
-    if ("when" in kwargs and function in _STRATEGY_ORDER_FUNCTIONS
-            and is_source_form(pine_version) and is_source_form(kwargs["when"])):
-        return {"when": "PF-E2081"}
-    return {}
+    if not is_source_form(dialect):
+        return {}
+    return {
+        name: code for name, code in intrinsic.keyword_migrations.items()
+        if name in kwargs and is_source_form(kwargs[name])
+    }
 
 
 def inline_libraries(program: Program, source: str, *,

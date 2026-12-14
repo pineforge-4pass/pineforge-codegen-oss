@@ -4800,7 +4800,7 @@ class CallVisitor:
         validate_intrinsic_keywords(
             intrinsic,
             node.kwargs,
-            pine_version=self.ctx.ast.version,
+            dialect=self.ctx.ast.dialect,
         )
         param_names = intrinsic.param_names if intrinsic is not None else []
         result: dict = {}

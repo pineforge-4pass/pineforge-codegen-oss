@@ -8700,17 +8700,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 sources = self._loop_type_sources = LoopTypeSources(self._ast)
             # Both header slots now have their source-scope bindings recorded.
             notes = node.annotations or {}
-            counter_type = notes.get("counter_type")
-            if counter_type is None:
-                counter_type = for_counter_type(
-                    node.start, sources,
-                    self._identifier_decl_bindings, self._identifier_binding_scopes,
-                    step=node.step, counter_name=node.var,
-                    step_location=notes.get(
-                        "for_step_location", (node.step.loc if node.step else None) or loc,
-                    ),
-                )
-            self._for_counter_types[id(node.start)] = counter_type
+            self._for_counter_types[id(node.start)] = for_counter_type(
+                node.start, sources,
+                self._identifier_decl_bindings, self._identifier_binding_scopes,
+                step=node.step, counter_name=node.var,
+                step_location=notes.get(
+                    "for_step_location", (node.step.loc if node.step else None) or loc,
+                ),
+            )
             for stmt in node.body:
                 self._visit(stmt)
         finally:

@@ -29,8 +29,8 @@ from .ast_nodes import (
 from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
+from .library_inline import is_source_form
 from .library_modules import LibraryModule
-from .symbols import PineType
 from . import signatures as sigs
 
 
@@ -434,7 +434,9 @@ class _Lowering:
 
     def _record_origin(self, node: ASTNode) -> None:
         """Keep the source module on translated syntax, even when copied into a caller."""
-        node.annotations = dict(node.annotations or {}, lowered_from=self.module.lib.path)
+        lib = self.module.lib
+        node.annotations = dict(node.annotations or {}, lowered_from=lib.path,
+                                source_dialect=lib.program.dialect)
 
     def lower(self) -> None:
         node = self.node
@@ -502,7 +504,6 @@ class _Lowering:
             self._block(node.body)
             self._block(node.else_body)
         elif isinstance(node, ForStmt):
-            node.annotations = dict(node.annotations or {}, counter_type=PineType.INT)
             node.start, node.end = self.expr(node.start), self.expr(node.end)
             if node.step is not None:
                 node.step = self.expr(node.step)
@@ -697,7 +698,7 @@ def lower_v5_modules(modules: list[tuple[LibraryModule, list, dict[str, str]]],
     with v5's rules, refusing by the library's name what PineForge does not
     implement."""
     for lib, definitions, names in modules:
-        if lib.pine_version != 5:
+        if is_source_form(lib.program):
             continue
         module = _V5Module(lib, definitions, names, has_requests=has_requests)
         for node in definitions:

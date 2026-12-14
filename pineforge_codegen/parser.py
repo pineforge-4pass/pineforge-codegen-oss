@@ -238,6 +238,7 @@ class Parser:
         version = self._extract_version()
         self._pine_version = version
         prog = Program(version=version)
+        self._dialect = prog.dialect
         self._skip_newlines()
 
         while not self._at_end():
@@ -1292,7 +1293,8 @@ class Parser:
         self._consume(TokenType.INDENT)
         body = self._parse_block()
         self._consume(TokenType.DEDENT)
-        node = ForStmt(var=var_name, start=start, end=end, step=step, body=body)
+        node = ForStmt(var=var_name, start=start, end=end, step=step, body=body,
+                       rules=self._dialect.loops)
         if step_location is not None:
             node.annotations = {"for_step_location": step_location}
         return self._set_loc(node, start_tok)
