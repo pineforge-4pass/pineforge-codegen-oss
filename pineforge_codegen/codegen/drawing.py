@@ -122,14 +122,13 @@ inline void _pf_collect_drawings(DrawingArena<Rec>& arena, int keep,
 }
 """
 
-# Drawing kinds TradingView collects, with their member collector.
+# Each collected kind supplies only its member name and its strategy setting.
 DRAWING_COLLECTED = {
-    "line": "_pf_collect_lines_",
-    "box": "_pf_collect_boxes_",
-    "label": "_pf_collect_labels_",
+    "line": ("_pf_collect_lines_", "max_lines_count"),
+    "box": ("_pf_collect_boxes_", "max_boxes_count"),
+    "label": ("_pf_collect_labels_", "max_labels_count"),
 }
-# TradingView keeps up to max_<kind>_count + 5 live drawings of a kind.
-DRAWING_COLLECTION_SLACK = 6
+DRAWING_COLLECTION_BATCH = 6
 
 # ---------------------------------------------------------------------------
 # Canonical Pine v6 constructor param-name lists (positional order).
@@ -340,8 +339,10 @@ class DrawingVisitor:
     @staticmethod
     def _collected(dtype: str, handle: str) -> str:
         """A new drawing of a collected kind passes through its collector."""
-        collector = DRAWING_COLLECTED.get(dtype)
-        return f"{collector}({handle})" if collector else handle
+        if dtype not in DRAWING_COLLECTED:
+            return handle
+        collector, _ = DRAWING_COLLECTED[dtype]
+        return f"{collector}({handle})"
 
     def _emit_drawing_ctor(self, dtype: str, node: FuncCall) -> str:
         return self._collected(dtype, self._emit_drawing_alloc(dtype, node))
@@ -511,6 +512,8 @@ class DrawingVisitor:
         if method in noop:
             extra = "".join(", " + self._visit_expr(a) for a in arg_nodes)
             return f"pf_noop({recv}{extra})"
+        if method == "copy" and method in geometry:
+            return self._collected(dtype, f"pf_{dtype}_copy({arena}, {recv})")
         av = [self._visit_expr(a) for a in arg_nodes]
         if dtype == "line":
             return self._emit_line_method(method, arena, recv, av, arg_nodes)
@@ -553,8 +556,6 @@ class DrawingVisitor:
             return put(f"pf_line_{m}", a, r, av[0])
         if m == "set_xloc":
             return put("pf_line_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._coerce_int_slot_with_cast(av[1], raw[1], 'int64_t'), self._lower_xloc(raw[2]))
-        if m == "copy":
-            return self._collected("line", f"pf_line_copy({a}, {r})")
         if m == "delete":
             return f"pf_line_delete({a}, {r})"
         return "0"
@@ -575,8 +576,6 @@ class DrawingVisitor:
             return put(f"pf_box_{m}", a, r, av[0])
         if m == "set_xloc":
             return put("pf_box_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._coerce_int_slot_with_cast(av[1], raw[1], 'int64_t'), self._lower_xloc(raw[2]))
-        if m == "copy":
-            return self._collected("box", f"pf_box_copy({a}, {r})")
         if m == "delete":
             return f"pf_box_delete({a}, {r})"
         return "0"
@@ -601,8 +600,6 @@ class DrawingVisitor:
             return put("pf_label_set_yloc", a, r, self._lower_yloc(raw[0]))
         if m == "set_text":
             return put("pf_label_set_text", a, r, av[0])
-        if m == "copy":
-            return self._collected("label", f"pf_label_copy({a}, {r})")
         if m == "delete":
             return f"pf_label_delete({a}, {r})"
         return "0"
@@ -803,8 +800,8 @@ class DrawingVisitor:
         non-var variable is collectable, as is one a ``var`` held before it
         was reassigned (tests/fixtures/drawing_lifetime ``w9dg-pin-*``).
         """
-        kinds = {"Line": "line", "Box": "box", "Label": "label"}
-        pins: dict[str, list[str]] = {kind: [] for kind in kinds.values()}
+        kinds = {DRAWING_TYPE_TO_CPP[kind]: kind for kind in DRAWING_COLLECTED}
+        pins: dict[str, list[str]] = {kind: [] for kind in DRAWING_COLLECTED}
         for line in declarations:
             match = cls._DRAWING_PIN_DECL.match(line)
             if match is None:
@@ -815,22 +812,25 @@ class DrawingVisitor:
         return pins
 
     def _emit_drawing_collectors(self, lines: list[str]) -> None:
-        """One collector per collected kind: a new drawing passes through it,
-        and the one that makes the kind's live count reach its
-        max_<kind>_count + 6 deletes the oldest drawings no pinning variable
-        (``_drawing_pin_members``) holds."""
-        pins = getattr(self, "_drawing_pins", None) or {}
-        caps = self._drawing_caps or {}
+        """At N+6 live drawings, remove the six oldest unpinned IDs."""
         capacity = self._drawing_capacity
-        for dtype, collector in DRAWING_COLLECTED.items():
+        for dtype, (collector, _) in DRAWING_COLLECTED.items():
             handle = DRAWING_TYPE_TO_CPP[dtype]
             arena = DRAWING_ARENA[dtype]
-            keep = caps.get(dtype, 50)
-            held = ", ".join(["_pf_new.id", *pins.get(dtype, ())])
+            limit = self._drawing_caps[dtype]
+            trigger = limit + DRAWING_COLLECTION_BATCH
+            held = ["_pf_new.id", *self._drawing_pins[dtype]]
+            live = f"(int)this->{arena}.order().size()"
+            # The helper erases live - keep eligible IDs, oldest first. If
+            # at least one ID must be free at the trigger, the count always
+            # falls below it and live - batch folds to N. Otherwise a fully
+            # pinned batch can leave the next creation above the trigger.
+            keep = (limit if len(held) < trigger
+                    else f"{live} - {DRAWING_COLLECTION_BATCH}")
             lines.extend([
                 f"    {handle} {collector}({handle} _pf_new) {{",
-                f"        if ((int)this->{arena}.order().size() >= {keep + DRAWING_COLLECTION_SLACK}) {{",
-                f"            const int32_t _pf_held[] = {{{held}}};",
+                f"        if ({live} >= {trigger}) {{",
+                f"            const int32_t _pf_held[] = {{{', '.join(held)}}};",
                 f"            _pf_collect_drawings(this->{arena}, {keep}, _pf_held,",
                 "                                 sizeof(_pf_held) / sizeof(_pf_held[0]));",
                 "        }",
@@ -841,7 +841,7 @@ class DrawingVisitor:
                     "the configured drawing capacity is exceeded."
                 )
                 lines.append(
-                    f"        if ((int)this->{arena}.order().size() > {capacity}) "
+                    f"        if ({live} > {capacity}) "
                     f'_PF_LIMIT_STOP("live_drawings", {capacity}LL, "{english}");'
                 )
             lines.extend([
@@ -931,22 +931,24 @@ class DrawingVisitor:
                     return True
         return False
 
-    def _compute_drawing_caps(self) -> dict:
-        """Per-type arena capacity from the strategy() header (default 50)."""
+    def _compute_drawing_caps(self) -> dict[str, int]:
+        """Use the analyzer's bound strategy constants, including positional counts."""
         from ..ast_nodes import StrategyDecl
-        caps = {"line": 50, "box": 50, "label": 50, "linefill": 50}
-        header_field = {"line": "max_lines_count", "box": "max_boxes_count",
-                        "label": "max_labels_count"}
-        for node in self._walk_ast(self.ctx.ast):
-            if isinstance(node, StrategyDecl):
-                for key, field in header_field.items():
-                    argument = node.kwargs.get(field)
-                    v = self._int_literal_value(argument)
-                    if v is not None and v > DRAWING_DECLARED_COUNT_MAX:
-                        # The native factory takes the count as an int32 and refuses more than
-                        # DRAWING_DECLARED_COUNT_MAX; a larger written value would wrap when it
-                        # is printed into the call, so it is refused here instead of narrowed.
-                        self._codegen_error(argument, "Numeric literal exceeds the generated C++ range.")
-                    if v is not None and v > 0:
-                        caps[key] = v
+        from .strategy_declaration import DECLARATION_VALUES, strategy_arguments
+
+        caps = dict.fromkeys(DRAWING_COLLECTED, 50)
+        for node in self.ctx.ast.body:
+            if not isinstance(node, StrategyDecl):
+                continue
+            values = (node.annotations or {}).get(DECLARATION_VALUES, {})
+            for kind, (_, field) in DRAWING_COLLECTED.items():
+                count = values.get(field)
+                if type(count) is float and count.is_integer():
+                    count = int(count)
+                if type(count) is not int or count <= 0:
+                    continue
+                if count > DRAWING_DECLARED_COUNT_MAX:
+                    argument = strategy_arguments(node)[field]
+                    self._codegen_error(argument, "Numeric literal exceeds the generated C++ range.")
+                caps[kind] = count
         return caps
