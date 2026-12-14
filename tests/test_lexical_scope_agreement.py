@@ -199,20 +199,19 @@ CPP_CHANGED_BY_HEADER_COUNTER_LOWERING = frozenset({
 CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING = frozenset({
     "block_scope/accept_outer_restore",
 })
+# Derived from the rule; the old value had no TradingView reading.
+CPP_CHANGED_BY_REQUEST_HISTORY = frozenset({
+    "name_resolution/accept_payload_global",
+})
+CPP_WITH_OWN_PINS = CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING | CPP_CHANGED_BY_REQUEST_HISTORY
+
 # The C++ this code generator emits for those scripts, pinned by hash as
 # main's is for the others: ``{"schema": "pineforge-scope-cpp-changed/v1",
 # "probes": {<probe>: {"source_sha256": ..., "cpp_sha256": ...}}}``.
 CHANGED_CPP_PINS = FIXTURES / "changed_cpp.json"
 
 
-@pytest.mark.parametrize(
-    "probe", [probe for probe in ACCEPTED
-              if probe not in CPP_CHANGED_BY_HEADER_COUNTER_LOWERING
-              and probe not in CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING])
-def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
-    source = (FIXTURES / (probe + ".pine")).read_text()
-    expected = accepted_cpp_baseline[probe]
-    assert hashlib.sha256(source.encode()).hexdigest() == expected["source_sha256"]
+def _projected_cpp_sha256(probe, source):
     cpp = transpile(source, filename=probe + ".pine")
     cpp = without_udt_namespace(cpp, source)
     cpp = without_ordered_na_predicate(cpp)
@@ -221,10 +220,21 @@ def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
     projected = prior_array_index_checks(projected)
     # derived from the rule; the old value had no TradingView reading
     projected = legacy_close_sites(projected, source)
-    assert hashlib.sha256(projected.encode()).hexdigest() == expected["cpp_sha256"], probe
+    return hashlib.sha256(projected.encode()).hexdigest()
 
 
-@pytest.mark.parametrize("probe", sorted(CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING))
+@pytest.mark.parametrize(
+    "probe", [probe for probe in ACCEPTED
+              if probe not in CPP_CHANGED_BY_HEADER_COUNTER_LOWERING
+              and probe not in CPP_WITH_OWN_PINS])
+def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
+    source = (FIXTURES / (probe + ".pine")).read_text()
+    expected = accepted_cpp_baseline[probe]
+    assert hashlib.sha256(source.encode()).hexdigest() == expected["source_sha256"]
+    assert _projected_cpp_sha256(probe, source) == expected["cpp_sha256"], probe
+
+
+@pytest.mark.parametrize("probe", sorted(CPP_WITH_OWN_PINS))
 def test_acceptance_changed_on_purpose_keeps_its_own_pinned_cpp(probe, accepted_cpp_baseline):
     # A script whose C++ differs from main's on purpose is still pinned byte
     # for byte, to this code generator's own C++ for it, so a later change of
@@ -232,11 +242,13 @@ def test_acceptance_changed_on_purpose_keeps_its_own_pinned_cpp(probe, accepted_
     source = (FIXTURES / (probe + ".pine")).read_text()
     main = accepted_cpp_baseline[probe]
     assert hashlib.sha256(source.encode()).hexdigest() == main["source_sha256"]
-    cpp = transpile(source, filename=probe + ".pine")
-    projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
-    # derived from the rule; the old value had no TradingView reading
-    projected = legacy_close_sites(projected, source)
-    actual = hashlib.sha256(projected.encode()).hexdigest()
+    if probe in CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING:
+        cpp = transpile(source, filename=probe + ".pine")
+        projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
+        projected = legacy_close_sites(projected, source)
+        actual = hashlib.sha256(projected.encode()).hexdigest()
+    else:
+        actual = _projected_cpp_sha256(probe, source)
     # Were the C++ main's again, the script would belong in the pin above.
     assert actual != main["cpp_sha256"], probe
     pins = (json.loads(CHANGED_CPP_PINS.read_text())["probes"]

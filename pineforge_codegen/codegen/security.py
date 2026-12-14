@@ -701,8 +701,9 @@ class SecurityEmitter:
                         break
                 if runtime:
                     break
-            # Keep the authored choice on each copy, including the original site.
-            item["series_selected_timeframe"] = not item.get("is_lower_tf_array")
+            # The authored timeframe varies, whether an arm is registered
+            # up front or the request runs inside another context.
+            item["series_selected_timeframe"] = True
             if runtime:
                 # Inventory bounds limit this optimization, not the language.
                 # The authored argument is evaluated at its reached call; one
@@ -769,13 +770,6 @@ class SecurityEmitter:
                         continue
                     nested = self._runtime_security_call_for_request(node)
                     if nested is not None and nested is not item:
-                        if not nested.get("runtime_context"):
-                            # Promotion takes the request out of its static arm group.
-                            for site in nested.get("series_tf_sites", ()):
-                                self._security_calls[site]["series_selected_timeframe"] = False
-                        # A promoted request is never marked, even when its own
-                        # timeframe set is open.
-                        nested["series_selected_timeframe"] = False
                         nested["runtime_context"] = True
                         nested["series_tf_sites"] = [nested["sec_id"]]
                         nested.setdefault("series_tf_state_node", nested["tf_node"])
@@ -1464,15 +1458,10 @@ class SecurityEmitter:
         ``script_tf_`` and direct input getters.
 
         Arm-local bindings have already been substituted into pure values.
-        Without a default arm an unmatched switch yields ``na``,
-        with which TradingView's ``request.security`` reads the chart's
-        timeframe (tests/test_e2e_popfix_tf_switch_no_default.py replays its
-        tape): the fallback is ``script_tf_``, ``timeframe.period``'s value.
-        ``request.security_lower_tf`` reads the chart's timeframe too (one
-        intrabar per chart bar), which the engine's lower-timeframe request
-        rejects, so there the default arm stays required. An ``na`` arm is
-        refused: the switch itself would store it in the timeframe string as a
-        number.
+        An unmatched switch yields ``na``. Both request forms then read
+        the chart timeframe (``script_tf_``), giving a lower-timeframe
+        array one intrabar per chart bar. An explicit ``na`` arm is still
+        refused: the switch would store a number in the timeframe string.
         """
 
         def arm_value(body: list) -> str:
@@ -1512,20 +1501,7 @@ class SecurityEmitter:
                 )
             return value
 
-        if node.default_body:
-            result = arm_value(node.default_body)
-        elif getattr(self, "_security_tf_lower", False):
-            self._codegen_error(
-                node,
-                "request.security_lower_tf timeframe switch requires a default arm",
-                hint=(
-                    "When no arm matches, TradingView reads the chart's timeframe "
-                    "(one intrabar per chart bar); the engine's lower-timeframe "
-                    "request needs a strictly finer timeframe."
-                ),
-            )
-        else:
-            result = "script_tf_"
+        result = arm_value(node.default_body) if node.default_body else "script_tf_"
 
         selector = None
         if node.expr is not None:
@@ -10501,6 +10477,9 @@ class SecurityEmitter:
             lines.append("        }")
             lines.append("    }")
 
+        # A gap clears only the chart publication. The next requested bar
+        # still follows the last completed one, whichever feed delivered it.
+        # prepare_script_run resets the history members for a new run.
         lines.append("    void clear_security(int sec_id) override {")
         lines.append("        switch (sec_id) {")
         for item in self._security_calls:
@@ -10509,6 +10488,7 @@ class SecurityEmitter:
             returns_tuple = item.get("returns_tuple", False)
             tuple_size = item.get("tuple_size", 0)
             if self._security_foreign(sec_id):
+                # Foreign results have their own storage types for missing values.
                 self._emit_foreign_security_clear(item, lines)
                 continue
             if item.get("is_lower_tf_array"):
@@ -10519,14 +10499,6 @@ class SecurityEmitter:
                 # vector is the right fallback.
                 lines.append(f"            case {sec_id}:")
                 lines.append(f"                {self._lower_tf_clear_cpp(item)}")
-                for field in sorted(self._security_ohlc_hist_fields_by_sec.get(sec_id, ())):
-                    lines.append(
-                        f"                {self._security_ohlc_hist_series_cpp(sec_id, field)}.clear();"
-                    )
-                for name in self._security_ta_hist_series_names(sec_id):
-                    lines.append(f"                {name}.clear();")
-                for name in self._security_expr_hist_series_names(sec_id):
-                    lines.append(f"                {name}.clear();")
                 lines.append("                break;")
                 continue
             if returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
@@ -10548,14 +10520,6 @@ class SecurityEmitter:
                         lines.append(f"                _req_sec_{sec_id}_{i}.clear();")
                     else:
                         lines.append(f"                _req_sec_{sec_id}_{i} = 0;")
-                for field in sorted(self._security_ohlc_hist_fields_by_sec.get(sec_id, ())):
-                    lines.append(
-                        f"                {self._security_ohlc_hist_series_cpp(sec_id, field)}.clear();"
-                    )
-                for name in self._security_ta_hist_series_names(sec_id):
-                    lines.append(f"                {name}.clear();")
-                for name in self._security_expr_hist_series_names(sec_id):
-                    lines.append(f"                {name}.clear();")
                 lines.append("                break;")
             elif returns_tuple and tuple_size and tuple_size > 0:
                 site = self._get_ta_site(expr_node)
@@ -10579,43 +10543,19 @@ class SecurityEmitter:
                     f"                _req_sec_{sec_id} = "
                     f"{self._security_tuple_result_default(ctype, tuple_size, item.get('tuple_element_types', ()))};"
                 )
-                for field in sorted(self._security_ohlc_hist_fields_by_sec.get(sec_id, ())):
-                    lines.append(
-                        f"                {self._security_ohlc_hist_series_cpp(sec_id, field)}.clear();"
-                    )
-                for name in self._security_ta_hist_series_names(sec_id):
-                    lines.append(f"                {name}.clear();")
-                for name in self._security_expr_hist_series_names(sec_id):
-                    lines.append(f"                {name}.clear();")
                 lines.append("                break;")
             else:
-                hist = self._security_ohlc_hist_fields_by_sec.get(sec_id, ())
-                ta_hist_names = self._security_ta_hist_series_names(sec_id)
-                expr_hist_names = self._security_expr_hist_series_names(sec_id)
                 na_cpp = (
                     "na<std::string>()" if item.get("string_result") else "na<double>()"
                 )
-                if hist or ta_hist_names or expr_hist_names:
-                    lines.append(f"            case {sec_id}:")
-                    lines.append(f"                _req_sec_{sec_id} = {na_cpp};")
-                    for field in sorted(hist):
-                        lines.append(
-                            f"                {self._security_ohlc_hist_series_cpp(sec_id, field)}.clear();"
-                        )
-                    for name in ta_hist_names:
-                        lines.append(f"                {name}.clear();")
-                    for name in expr_hist_names:
-                        lines.append(f"                {name}.clear();")
-                    lines.append("                break;")
-                else:
-                    chart_clear = (
-                        f" _chart_sec_{sec_id} = na<double>();"
-                        if item.get("chart_publication") else ""
-                    )
-                    lines.append(
-                        f"            case {sec_id}: _req_sec_{sec_id} = {na_cpp};"
-                        f"{chart_clear} break;"
-                    )
+                chart_clear = (
+                    f" _chart_sec_{sec_id} = na<double>();"
+                    if item.get("chart_publication") else ""
+                )
+                lines.append(
+                    f"            case {sec_id}: _req_sec_{sec_id} = {na_cpp};"
+                    f"{chart_clear} break;"
+                )
         lines.append("        }")
         lines.append("    }")
 

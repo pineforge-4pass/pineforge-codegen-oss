@@ -85,6 +85,7 @@ from ..diagnostic_codes import render_diagnostic
 from ..errors import Phase, SourceLocation
 from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
+from ..pine_spelling import expr_start
 from ..security_contexts import CONTEXT_ANNOTATION, DEAD_ANNOTATION, security_arguments
 from ..symbols import PineType, unify_pine_types
 from .. import signatures as sigs
@@ -1056,9 +1057,11 @@ class CallHandlers:
 
             # Track TA sites created by the expression
             ta_start = len(self._ta_call_sites)
-            expr_type = None
-            if expr_node is not None:
-                expr_type = self._visit(expr_node)
+            if expr_node is None:
+                message, _ = render_diagnostic(
+                    "PF-E2025", {"key": "request.security", "name": "expression"})
+                self._error(message, expr_start(node).loc)
+            expr_type = self._visit(expr_node)
             ta_end = len(self._ta_call_sites)
             security_ta_range = (ta_start, ta_end) if ta_end > ta_start else None
 

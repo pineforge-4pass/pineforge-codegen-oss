@@ -30,6 +30,15 @@ def _eval_body(cpp: str) -> str:
     return cpp[start:end]
 
 
+def _assert_requested_history_lifetime(cpp: str):
+    # A missing chart publication is not a new run.
+    clear = cpp.split("void clear_security(int sec_id)", 1)[1].split("\n    }", 1)[0]
+    assert "_req_sec_0 = na<double>();" in clear
+    assert "_sec0__ta_ema_1_hist" not in clear
+    prepare = cpp.split("void prepare_script_run(", 1)[1].split("\n    }", 1)[0]
+    assert "this->_sec0__ta_ema_1_hist = " in prepare
+
+
 def test_input_int_ta_offset_uses_complete_htf_history_and_reset():
     cpp = transpile(SOURCE)
     body = _eval_body(cpp)
@@ -53,7 +62,7 @@ def test_input_int_ta_offset_uses_complete_htf_history_and_reset():
     # B: a dynamic offset with no directive selects the source-level default.
     # A source max_bars_back directive is covered separately below.
     assert "Series<double> _sec0__ta_ema_1_hist{5000};" in cpp
-    assert "_sec0__ta_ema_1_hist.clear();" in cpp
+    _assert_requested_history_lifetime(cpp)
 
 
 def test_input_int_ta_offset_cpp_compiles_against_engine_headers():
@@ -155,7 +164,7 @@ plot(x)
     assert "Series<double> _sec0__ta_ema_1_hist{5000};" in cpp
     assert 'int _hidx = get_input_int("Offset", 2);' in body
     assert "_sec0__ta_ema_1_hist.push(_secval_0);" in body
-    assert "_sec0__ta_ema_1_hist.clear();" in cpp
+    _assert_requested_history_lifetime(cpp)
 
 
 def test_helper_literal_ta_offset_gets_full_history_lifecycle_and_compiles():
@@ -174,7 +183,7 @@ plot(x)
     assert "Series<double> _sec0__ta_ema_1_hist;" in cpp
     assert "_req_sec_0 = _sec0__ta_ema_1_hist[0];" in body
     assert "_sec0__ta_ema_1_hist.push(_secval_0);" in body
-    assert "_sec0__ta_ema_1_hist.clear();" in cpp
+    _assert_requested_history_lifetime(cpp)
     compile_cpp(cpp, label="security_helper_literal_ta_history_offset")
 
 

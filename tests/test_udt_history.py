@@ -528,17 +528,19 @@ def test_every_probe_tradingview_refused_is_refused(name):
         [d.message for d in error.diagnostics])
 
 
-def test_a_request_without_an_expression_still_transpiles():
-    # request.security(sym, tf) with no expression (TradingView: CE10165)
-    # lowered to na before the reference-history check, which must not
-    # trip on it.
-    cpp = transpile(
+def test_a_request_without_an_expression_is_refused_before_history_checks():
+    # TradingView requires the expression argument (CE10165).
+    error = _refusal(
         "//@version=6\n"
         'strategy("s", overlay = true)\n'
         'r = request.security(syminfo.tickerid, "D")\n'
         "if close > open\n"
         '    strategy.entry("L", strategy.long)\n')
-    compile_cpp(cpp, label="request without expression")
+    [diag] = error.diagnostics
+    assert diag.phase is Phase.ANALYZER
+    assert diag.code == "PF-E2025"
+    assert "request.security" in diag.message and "expression" in diag.message
+    assert (diag.location.line, diag.location.col) == (3, 5)
 
 
 def test_a_receivers_call_site_copies_hold_its_handles():

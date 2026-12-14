@@ -9,7 +9,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
+from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp, without_loop_watchdog
 from tests._numeric_expected import prior_array_index_checks
 from tests.test_bool_string_inference import _messages, _run_native, native_env
 
@@ -378,4 +378,5 @@ def test_other_scripts_keep_complete_reference_cpp(tmp_path, shape):
     # ``no_history`` and ``ta_constants`` build their ta.sma and ta.highest
     # from the checked fixed-length types today; the other references are
     # compared as they are.
-    assert without_ordered_na_predicate(legacy_tickerid_cpp(cpp)) == with_pine_source_ta(before["cpp"])
+    projected = legacy_request_clears(legacy_tickerid_cpp(cpp), before["cpp"])
+    assert without_ordered_na_predicate(projected) == with_pine_source_ta(before["cpp"])
