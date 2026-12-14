@@ -17,6 +17,149 @@ def _generator(body: str = "") -> CodeGen:
     return CodeGen(Analyzer(ast).analyze())
 
 
+def _fold(source, *, for_input_default=False):
+    node = Parser(Lexer(source).tokenize(), source=source)._parse_expression()
+    return constant_fold.fold_constant_expression(
+        node, {}, {}, for_input_default=for_input_default,
+    )
+
+
+def test_constructor_remainder_uses_the_emitted_double_operands():
+    integer = "(9007199254740993 % 2)"
+    floating = "(9007199254740993.0 % 2.0)"
+    gen = _generator()
+    assert gen._resolve_known(integer) == gen._resolve_known(floating) == "0"
+    assert _fold(integer) == _fold(floating) == (0.0, True)
+
+
+def test_constructor_round_uses_decimal_precision():
+    assert _generator()._resolve_known("math.round(1.25, 1025)") == "1.25"
+
+
+def test_declaration_round_uses_the_same_precision_as_the_constructor():
+    assert _fold("math.round(number=1.25, precision=1025)") == (1.25, True)
+
+
+@pytest.mark.parametrize("expression", [
+    "1.0 % 0.0 != 0",
+    "(1.0 / 0.0 + 1) > 0",
+    "-(1.0 / 0.0) < 0",
+    "math.max(1, 0.0 / 0.0) > 0",
+])
+def test_invalid_numeric_subexpression_does_not_decide_a_comparison(expression):
+    assert _fold(expression) == (None, False)
+
+
+def test_missing_arm_does_not_widen_an_integer():
+    assert _fold("(true ? 9007199254740993 : na) == 9007199254740992") == (False, True)
+
+
+def test_selection_has_the_same_type_in_and_out_of_comparisons():
+    value, proven = _fold("true ? 9007199254740993 : 0.0")
+    assert proven and type(value) is float
+    assert value == float(9007199254740993)
+
+
+def test_constant_string_length_is_not_source_length():
+    from pineforge_codegen.limits import MAX_SOURCE_CHARS
+
+    source = 'prefix + "!"'
+    node = Parser(Lexer(source).tokenize(), source=source)._parse_expression()
+    prefix = "a" * MAX_SOURCE_CHARS
+    value, proven = constant_fold.fold_constant_expression(node, {"prefix": prefix}, {})
+    assert proven and value == prefix + "!"
+
+
+def test_input_proof_uses_the_bound_keyword_argument():
+    assert _fold("math.sign(number=1) > 0", for_input_default=True) == (True, True)
+
+
+@pytest.mark.parametrize("for_input_default", [False, True])
+def test_overflowing_int_cast_cannot_supply_a_comparison(for_input_default):
+    assert _fold("int(1e30) != 0", for_input_default=for_input_default) == (None, False)
+
+
+def test_nonfinite_boolean_cast_does_not_prove_a_comparison():
+    assert _fold("bool(0.0 / 0.0) == false") == (None, False)
+
+
+def test_declaration_division_uses_the_same_operands_as_comparison():
+    quotient = "9007199254740995 / 3"
+    assert _fold(quotient) == (3002399751580332.0, True)
+    assert _fold(f"{quotient} == 3002399751580332.0") == (True, True)
+
+
+@pytest.mark.parametrize("prefix", [
+    "var int n = 3\nn := 5\n",
+    "var int n = 1 + 2\nx = if true\n    n := 5\n",
+    "var int n = timeframe.in_seconds()\nx = if true\n    n := 5\n",
+    "method ident(int self) => self\nvar int n = 3\nx = if true\n    n := 5\n",
+])
+def test_written_persistent_length_does_not_need_a_constructor_setup(prefix):
+    gen = _generator(prefix + "sample = ta.sma(close, n)\n")
+    assert list(gen._written_var_setups.values()) == [None]
+    assert "n" not in gen._stable_var_ctor_literals
+
+
+@pytest.mark.parametrize("body", [
+    "if close > open\n    int n = 1\n    prior = n\nvar int n = 5\n",
+    "var int n = 5\nif close > open\n    int n = 1\n    prior = n[1]\n",
+    "var int n = 5\nfor n = 1 to 2\n    prior = n\n",
+])
+def test_literal_length_ignores_reads_of_another_declaration(body):
+    gen = _generator(body + "sample = ta.ema(close, n)\n")
+    assert gen._resolve_ta_ctor_arg("n") == "5"
+
+
+@pytest.mark.parametrize("setup", [
+    "n = int(close)\nn := 5",
+    "n = 5\nn := 5",
+])
+def test_unconditional_assignment_supplies_the_final_length(setup):
+    gen = _generator(setup + "\nsample = ta.ema(close, n)\n")
+    assert gen._resolve_ta_ctor_arg("n") == "5"
+
+
+def test_member_name_is_not_a_read_of_an_input():
+    gen = _generator('max = input.int(7, "Other")\nn = math.max(2, 3)\n')
+    assert "n" not in gen._input_backed_vars
+
+
+def test_shadowed_name_does_not_hide_a_math_member():
+    gen = _generator('n = input.int(7, "Length")\n')
+    gen._lexical_known_var_tombstones = {"max"}
+    reset = gen._runtime_ctor_arg_for_reset("math.max(n, 2)")
+    assert reset is not None and 'get_input_int("Length", 7)' in reset
+
+
+@pytest.mark.parametrize("variable", ["math", "multiplier"])
+def test_bare_names_must_be_stable_even_when_spelled_like_builtins(variable):
+    gen = _generator(f'n = input.int(3, "Length")\n{variable} = bar_index % 2\n')
+    assert gen._runtime_ctor_arg_for_reset(f"n + {variable}") is None
+
+
+def test_a_math_call_alone_needs_no_reset_for_an_unrelated_input():
+    gen = _generator('max = input.int(7, "Other")\n')
+    assert gen._runtime_ctor_arg_for_reset("math.max(2, 3)") is None
+
+
+def test_title_containing_a_comment_opener_keeps_the_input_getter():
+    gen = _generator()
+    reset = gen._runtime_ctor_arg_for_reset('input.int(3, "/* )") + 2')
+    assert reset is not None and 'get_input_int("/* )", 3)' in reset
+
+
+@pytest.mark.parametrize("body", [
+    'anchor = true\nlevels(bool anchor) => ta.pivot_point_levels("Classic", anchor)\n'
+    'p = levels(close > open)\n',
+    'kind = "Classic"\nlevels(simple string kind) => ta.pivot_point_levels(kind, true)\n'
+    'p = levels("Traditional")\n',
+])
+def test_pivot_parameters_are_not_literals_from_a_different_scope(body):
+    gen = _generator(body)
+    assert any(site.class_name == "_PFPivotPointLevels" for site in gen.ctx.ta_call_sites)
+
+
 @pytest.mark.parametrize("expression", [
     "round(abs.__class__.__base__.__subclasses__().__len__())",
     "abs.__class__",

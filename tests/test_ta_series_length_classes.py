@@ -237,6 +237,7 @@ def test_one_guard_per_class_follows_each_header_once() -> None:
 
 @pytest.mark.parametrize("statement, fixed", [
     ("float out = ta.wma(close, 5)\n", "ta::WMA"),
+    ("varip int p = 5\nfloat out = ta.wma(close, p)\n", "ta::WMA"),
     ('float out = ta.wma(close, input.int(5, "Length"))\n', "ta::WMA"),
     ("float out = ta.cci(close, 5)\n", "pineforge::source::PineCci"),
     ("[out, upper, lower] = ta.vwap(close, stdev_mult=2.0)\n", "ta::VWAPBands"),
@@ -444,9 +445,8 @@ def test_a_per_bar_value_tradingview_refuses_stays_refused(case: str) -> None:
 
 
 # A per-bar length of a function with a series class, where the lowering does
-# not take it: a request.security copy, a length the callable receives from
-# its call site, and a script-level persistent declaration that is not shown
-# to vary by bar.
+# not take it: a request.security copy or a length the callable receives
+# from its call site.
 STILL_REFUSED = {
     "requested": (
         LENGTH
@@ -455,9 +455,6 @@ STILL_REFUSED = {
         LENGTH
         + "weighted(int len) => ta.wma(close, len)\n"
         + "float out = weighted(n)\n"),
-    "persistent": (
-        "varip int p = 5\n"
-        + "float out = ta.wma(close, p)\n"),
 }
 
 

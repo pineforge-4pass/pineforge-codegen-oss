@@ -518,33 +518,13 @@ class CallHandlers:
             merged.pop()
         return merged
 
-    def _is_constant_bool_literal(self, node, value: bool, _seen=frozenset()) -> bool:
-        """Small analyzer-side counterpart of the support checker's constant
-        bool test. The analyzer already records global expression bindings and
-        global reassignments; use those records so a one-time alias of true or
-        false follows the same route as the literal spelling."""
-        if isinstance(node, BoolLiteral):
-            return node.value is value
-        if isinstance(node, Identifier) and node.name not in _seen:
-            if node.name in getattr(self, "_global_reassigned_names", set()):
-                return False
-            expr = self._global_expr_map.get(node.name)
-            return expr is not None and self._is_constant_bool_literal(
-                expr, value, _seen | {node.name}
-            )
-        return False
+    @staticmethod
+    def _is_constant_bool_literal(node, value: bool) -> bool:
+        return isinstance(node, BoolLiteral) and node.value is value
 
-    def _constant_string_literal(self, node, _seen=frozenset()) -> str | None:
-        """Resolve a never-reassigned global string literal for pivot routing."""
-        if isinstance(node, StringLiteral):
-            return node.value
-        if isinstance(node, Identifier) and node.name not in _seen:
-            if node.name in getattr(self, "_global_reassigned_names", set()):
-                return None
-            expr = self._global_expr_map.get(node.name)
-            if expr is not None:
-                return self._constant_string_literal(expr, _seen | {node.name})
-        return None
+    @staticmethod
+    def _constant_string_literal(node) -> str | None:
+        return node.value if isinstance(node, StringLiteral) else None
 
     def _is_daily_vwap_anchor(self, node, _seen=frozenset()) -> bool:
         """Recognize PineForge's established default VWAP anchor."""
