@@ -2,6 +2,7 @@
 
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.analyzer.value_bindings import ValueBindings
+from pineforge_codegen.ast_nodes import FuncDef
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.symbols import PineType, TypeSpec
@@ -27,7 +28,8 @@ def _bound_terminals(body):
     analyzer = Analyzer(program)
     analyzer._value_bindings = ValueBindings(program, "<input>")
     analyzer._value_bindings.resolve()
-    return analyzer, [analyzer._direct_terminal_return_expr(f) for f in program.body[1:]]
+    functions = [node for node in program.body if isinstance(node, FuncDef)]
+    return analyzer, [analyzer._direct_terminal_return_expr(f) for f in functions]
 
 
 def test_color_method_does_not_supply_constructor_evidence():
@@ -66,6 +68,9 @@ def test_map_parameter_supplies_the_implicit_receiver():
 
 def test_enum_ordinal_requires_an_unshadowed_enum():
     analyzer, (constant, field) = _bound_terminals(
+        "enum Mode\n"
+        "    slow\n"
+        "    fast\n"
         "defaultMode() => Mode.fast\n"
         "readMode(Settings Mode) => Mode.fast\n"
     )
