@@ -75,8 +75,7 @@ plot(v)
 
 
 def test_int_locals_read_from_helper_state_narrow_without_losing_na():
-    # ``var`` state and a series local live in the double helper map, whatever
-    # the chart's type: narrowing one to an int needs the na-preserving cast.
+    # A narrow local needs its own sentinel when it reads a wide series.
     src = """//@version=6
 strategy("helper state narrowing")
 mc(float x) =>
@@ -92,7 +91,7 @@ plot(v)
     body = _eval_bodies(cpp)
     assert re.search(
         r"int _sec0_mc_\d+_c2 = \[&\]\(\)\{ auto _pf_v = "
-        r"\(_security_helper_series_\[\"[^\"]+\"\]\[0\]\); "
+        r"\(_security_helper_series_int_\[\"[^\"]+\"\]\[0\]\); "
         r"if constexpr \(std::is_floating_point_v<decltype\(_pf_v\)>\) .*? "
         r"else return is_na\(_pf_v\) \? na<int>\(\) : \(int\)_pf_v; \}\(\);",
         body,

@@ -149,7 +149,7 @@ class _RewriteHost(SecurityEmitter, NamingHelper):
         self._global_mutable_infos = {
             name: SimpleNamespace(is_series=series) for name in names
         }
-        self._security_string_series = set()
+        self._security_series_types = {}
         self._security_color_series = set()
         self._history_capacity = 128
 
@@ -158,7 +158,9 @@ class _RewriteHost(SecurityEmitter, NamingHelper):
 
 
 @pytest.mark.parametrize("binding", ["mutable-scalar", "mutable-series", "helper"])
-@pytest.mark.parametrize("store", ["_security_helper_series_", "_security_helper_series_str_"])
+@pytest.mark.parametrize("store", [
+    "_security_helper_series_", "_security_helper_series_str_", "_security_helper_series_int_",
+])
 def test_rendered_reference_is_opaque_but_its_index_is_rebound(binding, store):
     names = ("first", "second", "try_emplace")
     mutable = set(names) if binding.startswith("mutable") else set()

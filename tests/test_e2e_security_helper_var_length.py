@@ -77,7 +77,7 @@ def test_the_requested_copies_read_the_helper_state():
     for sec, cls in ((0, "SeriesHighest"), (1, "SeriesLowest"), (2, "SeriesHighest"),
                      (5, "SeriesHighest"), (6, "SeriesHighest")):
         assert re.search(rf"pineforge::source::{cls} _sec{sec}__ta_\w+;", cpp), sec
-    assert '_security_helper_series_["_sec0_tw_1_c"][0]' in cpp
+    assert '_security_helper_series_int_["_sec0_tw_1_c"][0]' in cpp
     # ``int p = 3; p += 2``: the requested-bar value, re-windowed too.
     assert re.search(r"pineforge::source::SeriesLowest _sec3__ta_lowest_\w+;", cpp)
     # ``q`` rebound in an if arm: the local the evaluator assigns.
