@@ -4235,7 +4235,6 @@ class CallVisitor:
         if isinstance(node.callee, MemberAccess):
             inner = node.callee.object
             if isinstance(inner, MemberAccess) and inner.member in ("closedtrades", "opentrades"):
-                idx = self._trade_index_cpp(node)
                 is_open = inner.member == "opentrades"
                 if not is_open:
                     # Closed-trade accessors require the resident trade rows;
@@ -4284,6 +4283,7 @@ class CallVisitor:
                     # the trade's profit.
                     self._codegen_error(expr_start(node), *render_diagnostic(
                         "PF-E1045", {"name": f"{inner.member}.{func_name}"}))
+                idx = self._trade_index_cpp(node)
                 return f"{prefix}{fn}({idx})"
 
         # The support checker refuses an unknown strategy.* function (name
@@ -4298,14 +4298,12 @@ class CallVisitor:
 
     def _trade_index_cpp(self, node: FuncCall) -> str:
         """The shared index slot of owning getters and in-place comparisons."""
+        key = f"strategy.{node.callee.object.member}.{node.callee.member}"
+        self._require_arguments(key, node, ("trade_num",), node.args)
         # The engine's accessors take an int; preserve na when narrowing a
         # double-valued Pine expression, and evaluate the expression once.
-        return (
-            self._coerce_int_slot(
-                self._visit_expr(node.args[0]), node.args[0], "int",
-            )
-            if node.args else "0"
-        )
+        index = node.args[0]
+        return self._coerce_int_slot(self._visit_expr(index), index, "int")
 
     # TradingView's parameter order of color.from_gradient.
     _FROM_GRADIENT_PARAMS = (
@@ -4337,15 +4335,12 @@ class CallVisitor:
                 return True
         return False
 
-    def _refuse_missing_color_argument(self, func_name: str, node,
-                                       parameters, arguments) -> None:
-        """Refuse a ``color.*`` builder call that leaves a required parameter
-        without an argument (``color.rgb(255, 0)``), as TradingView does:
-        the emitter has no value to build the color from."""
+    def _require_arguments(self, key: str, node: FuncCall, parameters, arguments) -> None:
+        """Report the first required parameter left empty after binding."""
         for index, parameter in enumerate(parameters):
             if index >= len(arguments) or arguments[index] is None:
                 self._codegen_error(expr_start(node), *render_diagnostic(
-                    "PF-E2025", {"key": f"color.{func_name}", "name": parameter}))
+                    "PF-E2025", {"key": key, "name": parameter}))
 
     def _visit_color_call(self, func_name: str, node) -> str:
         """Emit color.* calls as integer representations."""
@@ -4357,8 +4352,8 @@ class CallVisitor:
         if func_name == "from_gradient":
             aligned = _bind_kwargs_aligned(
                 node.args, node.kwargs, list(self._FROM_GRADIENT_PARAMS))
-            self._refuse_missing_color_argument(
-                func_name, node, self._FROM_GRADIENT_PARAMS, aligned)
+            self._require_arguments(
+                f"color.{func_name}", node, self._FROM_GRADIENT_PARAMS, aligned)
             # Interpolation is approximated by transparent black (0), distinct
             # from a missing color. Stateful arguments still run once each,
             # in parameter order, so their histories and effects advance.
@@ -4385,7 +4380,7 @@ class CallVisitor:
             # function of an older library may still call it, and that
             # one-argument form keeps the lowering it had (an open gap).
             required = required[:1]
-        self._refuse_missing_color_argument(func_name, node, required, arg_nodes)
+        self._require_arguments(f"color.{func_name}", node, required, arg_nodes)
         args = [self._visit_expr(a) for a in arg_nodes]
         if func_name == "new":
             if len(args) >= 2:
