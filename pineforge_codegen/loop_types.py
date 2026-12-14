@@ -146,12 +146,9 @@ class LoopTypeSources:
             # (pineforge_codegen/codegen/types.py:3505, _slot_scalar_cpp_type) scans
             # var_members, function locals, parameters and global members by name;
             # it cannot tell two same-named bindings apart.
-            if ((node.annotations or {}).get("pine_version") != 5
-                    and self.name_declarations[node.name] == {key}):
+            if self.name_declarations[node.name] == {key}:
                 candidates[key] = []
         for assignment in self.assignments:
-            if (assignment.annotations or {}).get("pine_version") == 5:
-                continue
             value = assignment.value
             while isinstance(value, UnaryOp) and value.op in {"+", "-"}:
                 value = value.operand

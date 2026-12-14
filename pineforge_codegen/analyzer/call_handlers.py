@@ -2152,49 +2152,24 @@ class CallHandlers:
             self._type_spec_from_expr(arg) if arg is not None else None
             for arg in bound_args
         ]
-        fractional_args = set()
-        if self._pine_version == 6 and not self._in_v5_library_definition(func_def):
-            for index, (arg, param_type) in enumerate(zip(bound_args, param_types)):
-                if (param_type == PineType.INT
-                        and (index >= len(declared_specs)
-                             or declared_specs[index] is None)
-                        and not self._in_v5_library_definition(arg)
-                        and has_fractional_int_value(
-                            arg, self._loop_type_sources,
-                            self._value_bindings.declaration_bindings,
-                        )):
-                    # An untyped parameter holds the argument's value. An
-                    # int/int quotient has an int check type, but narrowing
-                    # the callable boundary would discard its fraction.
-                    param_types[index] = PineType.FLOAT
-                    fractional_args.add(index)
-                elif (param_type in (PineType.INT, PineType.VOID, PineType.UNKNOWN)
-                        and arg is not None
-                        and (index >= len(declared_specs) or declared_specs[index] is None)
-                        and not self._in_v5_library_definition(arg)
-                        and arg_specs[index] == TypeSpec.primitive("float")):
-                    param_types[index] = PineType.FLOAT
-                elif (param_type in (PineType.VOID, PineType.UNKNOWN)
-                        and arg is not None
-                        and (index >= len(declared_specs)
-                             or declared_specs[index] is None)
-                        and not self._in_v5_library_definition(arg)
-                        and has_float_argument_value(
-                            arg, self._loop_type_sources,
-                            self._value_bindings.declaration_bindings,
-                        )):
-                    # The visitor leaves a collection call untyped, and an
-                    # untyped slot took another written call's type: an int
-                    # there narrowed this call's float. Unknown is not float;
-                    # only source evidence of a float value types the slot.
-                    param_types[index] = PineType.FLOAT
-                    fractional_args.add(index)
-                elif (param_type in (PineType.VOID, PineType.UNKNOWN)
-                        and arg is not None
-                        and (index >= len(declared_specs) or declared_specs[index] is None)
-                        and not self._in_v5_library_definition(arg)
-                        and arg_specs[index] == TypeSpec.primitive("int")):
-                    param_types[index] = PineType.INT
+        bindings = self._value_bindings.declaration_bindings
+        for index, (arg, param_type) in enumerate(zip(bound_args, param_types)):
+            if (arg is None
+                    or (index < len(declared_specs) and declared_specs[index] is not None)
+                    or param_type not in (PineType.INT, PineType.VOID, PineType.UNKNOWN)):
+                continue
+            # A quotient can have an int check type but a fractional value.
+            # A collection calculation can also supply a float even when
+            # the visitor left its result unknown. Carry the value to both
+            # the written call's primitive profile and its emitted TypeSpec.
+            proves_float = (has_fractional_int_value if param_type == PineType.INT
+                            else has_float_argument_value)
+            if (arg_specs[index] == TypeSpec.primitive("float")
+                    or proves_float(arg, self._loop_type_sources, bindings)):
+                param_types[index] = PineType.FLOAT
+                arg_specs[index] = TypeSpec.primitive("float")
+            elif arg_specs[index] == TypeSpec.primitive("int"):
+                param_types[index] = PineType.INT
         effective_param_types = [
             (
                 self._primitive_pine_type_from_spec(declared_specs[index])
@@ -2218,10 +2193,6 @@ class CallHandlers:
             getattr(self, "_func_param_type_specs", {}).get(func_name)
             or self._param_type_specs_from_def(func_def)
         )
-        for index in fractional_args:
-            # A named quotient can still have the legacy int TypeSpec.
-            # Its value proof must also reach the emitted parameter type.
-            arg_specs[index] = self._pine_type_to_spec(PineType.FLOAT)
         for i in range(len(param_specs)):
             if param_specs[i] is None and i < len(arg_specs):
                 param_specs[i] = arg_specs[i]
