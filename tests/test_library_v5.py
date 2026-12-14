@@ -88,6 +88,55 @@ def test_and_or_evaluate_both_operands_in_a_v5_body_only():
     assert "_pf_v5_l" not in v6
 
 
+@pytest.mark.parametrize("left,op,right,cpp_op", [
+    ("false", "and", "true", "&&"),
+    ("true", "or", "false", "||"),
+])
+def test_logical_default_keeps_its_evaluation_at_a_v6_call(left, op, right, cpp_op):
+    # The caller supplies the omitted argument, but the library wrote it.
+    body = f"export f(bool b = {left} {op} {right}) => b ? 1 : 0\n"
+    source = HEAD + "x = F.f()\n" + TAIL
+    eager = transpile(source, libraries=_lib(body))
+    lazy = transpile(source, libraries={
+        "pftest/Five/1": '//@version=6\nlibrary("Five")\n' + body,
+    })
+    assert f"({left} {cpp_op} {right})" in lazy
+    # Both values must be evaluated, in order, before the C++ operator.
+    assert re.search(
+        rf"const bool (\w+) = \({left}\); const bool (\w+) = \({right}\); "
+        rf"return \1 {re.escape(cpp_op)} \2;", eager,
+    )
+
+
+def test_eager_logical_history_writes_after_the_left_operand():
+    body = ("twice(float v) => v * 2.0\n"
+            "export f(bool take, float v) => take and twice(v)[1] > v\n")
+    cpp = _cpp(body, "x = F.f(close > open, close) ? 1 : 0\n")
+    # There is no skipped path to compensate for. The write belongs inside
+    # the second operand, after the first value and before combining them.
+    assert re.search(
+        r"const bool (\w+) = [^;]+; const bool (\w+) = .*\.push\(.*return \1 && \2;",
+        cpp,
+    )
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_library_ternary_samples_local_history_before_selection(version):
+    library = (f'//@version={version}\nlibrary("Five")\n'
+               "initial(float v) =>\n"
+               "    var float sample = v\n"
+               "    sample\n"
+               "export f(bool take, float v) => take ? initial(v)[1] : 0.0\n")
+    cpp = transpile(HEAD + "x = F.f(close > open, close)\n" + TAIL,
+                    libraries={"pftest/Five/1": library})
+    # The ternary selects the read. The first sample must be captured even
+    # if the first execution takes the other arm.
+    assert re.search(
+        r"(\w+)\.push\(\w+\(.*\)\);\n.*\1\.update\(.*\);\n"
+        r"\s*return .*\?.*\1\[", cpp,
+    )
+
+
 def test_a_for_loops_end_is_fixed_in_a_v5_body():
     body = 'export f(int n) =>\n    int it = 0\n    for i = 0 to n\n        it += 1\n    it\n'
     cpp = _cpp(body, 'x = F.f(3)\n')
