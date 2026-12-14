@@ -203,3 +203,72 @@ plot(priorV)
         r"_sec0_pickedV = [^;]*\.compute\(bar\.low\)[^;]*\.recompute\(bar\.low\)[^;]*;",
         body.split("for (", 1)[1],
     )
+
+
+def test_forwarded_parameter_history_guards_only_its_requested_ema():
+    """Derived from the laziness rule (no TradingView reading)"""
+    body = _requested("""\
+history(float src) => src[1]
+outer(float src) => history(src) > open ? ta.ema(src, 3) : -1.0
+var float heldV = 0.0
+heldV += close
+[firstV, secondV] = request.security(syminfo.tickerid, "60",
+     [outer(close), close > open ? ta.ema(heldV, 3) : -1.0])
+plot(firstV + secondV)
+""")
+    # Forwarding src through two helpers still reads the completed close.
+    first = body.split("_req_sec_0_0 = ", 1)[1].split("\n", 1)[0]
+    assert first.index("_sec0_hist_close[0]") < first.index(".compute(bar.close)")
+    assert ".recompute(bar.close)" in first
+    assert "_sec0_hist_close.push(bar.close);" in body
+    eager = re.findall(r"auto (_secval_\w+) = [^;]*\.compute\(_sec0_heldV\)", body)
+    assert len(eager) == 1, body
+    assert eager[0] in body.split("_req_sec_0_1 = ", 1)[1].split("\n", 1)[0]
+
+
+def test_guarded_nested_calls_to_the_same_helper_are_independently_lazy():
+    """Derived from recorded relation P3-2c (TA2 round 17, ta2-s19c-cx-b report.md :134: ta.ema in a conditional branch is lazy) (machine play)
+
+    Derived from the laziness rule (no TradingView reading) for this nesting.
+    """
+    body = _requested("""\
+u(float src) => ta.ema(src, 3)
+v = request.security(syminfo.tickerid, "60", close > open ? u(u(close)) : -1.0)
+plot(v)
+""")
+    assert "auto _secval_" not in body
+    arm = body.split("_req_sec_0 = ", 1)[1].split(" ? ", 1)[1]
+    outer, inner = re.findall(r"(\w+)\.compute\(", arm)[:2]
+    assert outer != inner
+    assert f"{inner}.compute(bar.close)" in arm
+    assert f"{inner}.recompute(bar.close)" in arm
+    assert f"{outer}.recompute(" in arm
+
+
+def test_requested_loop_samples_a_guarded_call_on_its_first_actual_visit():
+    """Derived from recorded relation P3-2c (TA2 round 17, ta2-s19c-cx-b report.md :134: ta.ema in a conditional branch is lazy) (machine play)
+
+    Derived from the laziness rule (no TradingView reading) for this loop.
+    """
+    body = _requested("""\
+smooth(src) => ta.ema(src, 3)
+float totalV = 0.0
+for i = 0 to (close > open ? 3 : 0)
+    if i > 0
+        totalV += smooth(high)
+var float heldV = 0.0
+priorV = request.security(syminfo.tickerid, "60", heldV)
+heldV := totalV
+plot(priorV)
+""")
+    # The branch can be skipped on every iteration. Storage lives outside
+    # the loop, but neither the argument nor the EMA runs before the guard.
+    before, loop = body.split("for (", 1)
+    assert ".compute(bar.high)" not in before
+    sample, = re.findall(r"std::optional<double> (\w+_sample);", before)
+    assert re.search(
+        rf"_sec0_totalV \+= .*?if \(!{sample}\) \{{\s*{sample} = "
+        rf"[^;]*\.compute\(bar\.high\)[^;]*\.recompute\(bar\.high\);\s*}}"
+        rf"\s*return \*{sample};",
+        loop, re.S,
+    )

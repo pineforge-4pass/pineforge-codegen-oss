@@ -202,7 +202,7 @@ def test_history_offset_site_under_a_conditional_stays_eager():
 
 
 def test_mutable_global_beside_ta_does_not_force_it_eager():
-    """Derived from the laziness rule (no TradingView reading)"""
+    """Derived from recorded relation P3-2c (TA2 round 17, ta2-s19c-cx-b report.md :134: ta.ema in a conditional branch is lazy) (machine play)"""
     body = _eval_body(transpile(_strategy(
         "var float acc = 0.0\n"
         "acc := acc + 1.0\n"
