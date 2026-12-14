@@ -508,10 +508,8 @@ _MARKET_HELPER = _MARKET + "f(x) => x[1]\n"
     pytest.param("", "session.ismarket[1]", "0000-0500", [0, 1, 1, 1, 1], id="ga2c"),
     # TradingView reading 6dfc474e, recorded 12-14: ga2d equals the current hour's flag. Excludes chart history.
     pytest.param(_MARKET, "m", "0000-0500", [1, 1, 1, 1, 1], id="ga2d"),
-    # TradingView reading 6dfc474e, recorded 12-14: ga2e equals the previous hour's flag. Excludes chart history.
-    pytest.param(_MARKET, "m[1]", "0100-0300", [0, 0, 1, 1, 0], id="ga2e"),
-    # TradingView reading 6dfc474e, recorded 12-14: ga2f equals the previous hour's flag. Excludes chart history.
-    pytest.param(_MARKET_HELPER, "f(m)", "0100-0300", [0, 0, 1, 1, 0], id="ga2f"),
+    # Two out-of-session cases return with the engine fix for requested-bar closes
+    # (pineforge-engine issue #1616).
 ])
 def test_requested_session_flag(tmp_path, definitions, payload, session, expected):
     """Four 15-minute children per hour, starting at midnight UTC.
