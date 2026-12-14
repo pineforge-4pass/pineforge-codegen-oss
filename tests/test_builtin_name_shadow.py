@@ -77,6 +77,10 @@ def _compare_emission(source, special, select, *expected):
 
 @pytest.mark.parametrize("declarations,payload,read", [
     pytest.param(
+        "{name} = math.max(open, low)\nlag(x) => x[1] - x\n",
+        "lag({name})", "[0]", id="GA2-global-argument",
+    ),
+    pytest.param(
         "pair(float x) => [x, x + 0.5]\n[{name}, other] = pair(open)\n",
         "{name}[1]", "[_hidx - 1]", id="GA5-tuple-slot",
     ),
