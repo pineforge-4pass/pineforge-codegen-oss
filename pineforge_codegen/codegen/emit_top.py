@@ -3197,7 +3197,7 @@ private:
                     cpp_t = self._wide_declared_int_param(
                         fi, i, self._type_spec_to_cpp(recv_spec))
                     if (
-                        recv_spec.kind in {"array", "matrix"}
+                        recv_spec.kind == "matrix"
                         or (
                             recv_spec.kind == "udt"
                             and recv_spec.name not in self._udt_defs
@@ -3281,14 +3281,18 @@ private:
                     if elem is not None and elem.kind == "udt":
                         self._udt_param_udt[p] = elem.name
                         self._udt_param_udt[self._safe_name(p)] = elem.name
-                    if spec.kind == "array":
-                        cpp_t = f"{cpp_t}&"
             elif i < len(fi.param_types):
                 pt = fi.param_types[i]
                 cpp_t = self._wide_declared_int_param(
                     fi, i, PINE_TYPE_TO_CPP.get(pt, "double"))
             else:
                 cpp_t = "double"
+            if spec is not None and spec.kind == "array" and p not in self._current_func_series_params:
+                # A nullable ID can be passed without materializing the vector
+                # before the callee has had a chance to test na().
+                cpp_t = (f"_PFArrayHistoryValue<{cpp_t}>"
+                         if (fi.name, i) in self.ctx.nullable_array_parameters
+                         else f"{cpp_t}&")
             param_strs.append(f"{cpp_t} {self._safe_name(p)}")
             self._current_func_param_types[p] = cpp_t
             if spec is not None:

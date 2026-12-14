@@ -401,6 +401,8 @@ class AnalyzerContext:
     # Array and matrix variables whose history the script reads, by name
     # (pineforge_codegen/collection_history.py HistoryVariable).
     collection_history: dict = field(default_factory=dict)
+    # (FuncInfo.name, parameter index) carrying a history ID to na().
+    nullable_array_parameters: set[tuple[str, int]] = field(default_factory=set)
     func_global_history_nodes: dict = field(default_factory=dict)
     # FuncDef owner -> declaration-bound non-persistent history-local names.
     # Parameters are deliberately excluded so a same-named qualified

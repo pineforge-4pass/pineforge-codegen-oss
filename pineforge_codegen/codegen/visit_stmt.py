@@ -2549,7 +2549,7 @@ class StmtVisitor:
             self._current_loop_index_vars - {node.var, *(node.vars or ())})
         iterable_spec = self._type_spec_from_expr(node.iterable)
         if (iterable_spec is not None and iterable_spec.kind == "array"
-                and (self._array_history_value_names() or self._nullable_local_arrays)):
+                and self._uses_nullable_array_ids()):
             iterable = f"_pf_array_id({iterable})"
         elem_spec = for_in_element_spec(iterable_spec)
         if node.var:

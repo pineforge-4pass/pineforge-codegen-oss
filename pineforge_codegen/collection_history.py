@@ -58,8 +58,8 @@ from .limits import iter_ast_nodes, syntax_children
 # (``var``), its history member (``member``), its kind (``array`` /
 # ``matrix``) and TypeSpec (``spec``), and how the value is used (``use``):
 # ``read`` (a built-in reads it), ``change`` (a built-in changes it: the run
-# stops), ``copy`` (bound to a variable or given to a user function, which
-# read it), ``loop`` (a for...in iterable: the variable's current array, as
+# stops), ``copy`` (a value copy), ``reference`` (a nullable array ID),
+# ``loop`` (a for...in iterable: the variable's current array, as
 # TradingView iterates) or ``na`` (``na()``).
 COLLECTION_HISTORY_ANNOTATION = "pf_collection_history"
 HISTORY_CONCAT_ANNOTATION = "pf_history_concat"
@@ -420,8 +420,8 @@ public:
     const T& at(int offset, const T& current) const {
         return offset == 0 ? current : at(offset);
     }
-    // A copy of the history for a variable or a parameter: empty for an
-    // array before it has one (PineForge holds no na array), na for a matrix.
+    // A value copy: empty for an absent array, na for a matrix. Array
+    // bindings that observe na use reference() instead.
     T value(int offset) const {
         std::shared_ptr<const T> slot = offset > 0 ? slots_[offset] : nullptr;
         return slot ? _PFCollectionTraits<T>::copy(*slot) : T{};
@@ -541,7 +541,7 @@ class HistoryVariable:
 @dataclass
 class Decision:
     outcome: str                   # SUPPORTED | LEGACY | REFUSED
-    use: str | None = None         # SUPPORTED: read / change / copy / loop / na
+    use: str | None = None         # SUPPORTED: read / change / copy / reference / loop / na
     node: object = None            # REFUSED: where
     message: str | None = None
     hint: str | None = None
@@ -600,6 +600,7 @@ class NameUses:
     reject: Use | None = None
     other: Use | None = None
     crosses_parameter: bool = False
+    nullable_array_parameters: set[tuple[str, int]] = field(default_factory=set)
     tags: dict[str, Use] = field(default_factory=dict)   # every use's class
     concat_calls: set[int] = field(default_factory=set)
     other_write: bool = False
@@ -608,6 +609,7 @@ class NameUses:
         if other is None:
             return
         self.crosses_parameter |= other.crosses_parameter
+        self.nullable_array_parameters.update(other.nullable_array_parameters)
         self.concat_calls.update(other.concat_calls)
         self.other_write |= other.other_write
         for key in ("collection", "element", "change", "reject", "other"):
@@ -759,6 +761,7 @@ class CollectionHistoryChecker:
         self._emitted = self._emitted_callables()
         self._decisions: dict[int, Decision] = {}
         self.concat_calls: set[int] = set()
+        self.nullable_array_parameters: set[tuple[str, int]] = set()
         self._uses: dict[tuple, Use] = {}
         self._name_uses: dict[tuple, NameUses] = {}
         self._in_progress: set[tuple] = set()
@@ -1412,10 +1415,16 @@ class CollectionHistoryChecker:
             if position is None or position >= len(params):
                 continue
             key = ("param", id(definition), position, kind)
-            names.merge(self._uses_of_name(
+            uses = self._uses_of_name(
                 key, params[position],
                 lambda d=definition, p=params[position]: self._region_reads(p, d.body, 0, False),
-                kind))
+                kind)
+            names.merge(uses)
+            if kind == "array" and "na" in uses.tags:
+                # Include forwarding parameters, not just the final na() operand.
+                owner = (f"{definition.type_name}.{definition.name}"
+                         if isinstance(definition, MethodDef) else definition.name)
+                names.nullable_array_parameters.add((owner, position))
         return names
 
     def _declaration_uses(self, decl: VarDecl, kind: str) -> NameUses:
@@ -1561,13 +1570,13 @@ class CollectionHistoryChecker:
         if use.how == "copy":
             if uses.change is not None:
                 return self._change_refusal(read, label, uses.change, "a name bound to it")
-            nullable = (uses.element is not None
+            nullable = ("na" in uses.tags
                         and all(not tag.startswith("render") for tag in uses.tags))
-            # A value that reaches a user callable's parameter, directly or
-            # through a name, stays the copy it was: the parameter is a
-            # ``std::vector&``, which holds no na array and answers no na().
-            parameter_copy = uses.crosses_parameter
-            if (nullable and not parameter_copy and uses.other is None):
+            # A declared array or an array operation establishes the parameter's
+            # type. A purely scalar use of an untyped parameter stays scalar.
+            if (nullable and uses.other is None
+                    and (not uses.crosses_parameter or (kind == "array" and uses.needs_collection()))):
+                self.nullable_array_parameters.update(uses.nullable_array_parameters)
                 return Decision(SUPPORTED, "reference" if kind == "array" else "copy")
             if uses.needs_collection():
                 if uses.element is not None:
@@ -1581,7 +1590,8 @@ class CollectionHistoryChecker:
                     return Decision(REFUSED, node=uses.other.node or read.node,
                                     message=uses.other.message or
                                     f"{label} is not supported in PineForge here.")
-                return Decision(SUPPORTED, "reference" if kind == "array" and not parameter_copy else "copy")
+                reference = kind == "array" and not uses.crosses_parameter
+                return Decision(SUPPORTED, "reference" if reference else "copy")
             return None
         if kind == "matrix" and use.how == "discard":
             return Decision(SUPPORTED, "copy")
