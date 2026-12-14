@@ -1067,12 +1067,18 @@ class CallHandlers:
 
             returns_tuple = isinstance(expr_node, TupleLiteral)
             tuple_size = len(expr_node.elements) if returns_tuple else 0
-            tuple_element_types = (
-                self._tuple_element_types_by_node.get(id(expr_node), ())
-                if returns_tuple
-                else ()
-            )
-            if not returns_tuple and isinstance(expr_node, FuncCall):
+            tuple_element_types = ()
+            if returns_tuple:
+                tuple_element_types = self._tuple_element_types_by_node.get(id(expr_node), ())
+                # Keep the full types while the payload's bindings are in
+                # scope. A numeric family alone loses array element types.
+                node.annotations = {
+                    **(node.annotations or {}),
+                    "tuple_element_specs": tuple(
+                        self._type_spec_from_expr(el) for el in expr_node.elements
+                    ),
+                }
+            elif isinstance(expr_node, FuncCall):
                 expr_func = None
                 expr_ns = None
                 if (isinstance(expr_node.callee, MemberAccess)
