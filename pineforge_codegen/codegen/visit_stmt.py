@@ -782,13 +782,13 @@ class StmtVisitor:
                             member_name,
                             target_cpp_type=target_cpp_type,
                         )
-                    elif (info["ptype"] == PineType.FLOAT
+                    elif (info["ptype"] in (PineType.FLOAT, PineType.INT)
                           and isinstance(node.value, Ternary)
                           and self._selection_contains_na(node.value)):
                         init_cpp = self._visit_rhs_value(
                             node.value,
                             member_name,
-                            target_cpp_type="double",
+                            target_cpp_type=self._int_slot_cpp_type(member_name),
                         )
                     else:
                         init_cpp = self._visit_expr(node.value)
@@ -1191,8 +1191,7 @@ class StmtVisitor:
 
     def _compound_assign_rhs(self, target_read: str, op: str, val_cpp: str,
                              target_node=None, value_node=None, *,
-                             target_is_double: bool = False,
-                             value_is_double: bool = False) -> str | None:
+                             series_type: str | None = None) -> str | None:
         """RHS for a compound assignment that must NOT lower to the C++
         compound operator.
 
@@ -1204,17 +1203,16 @@ class StmtVisitor:
         for operators where the native C++ compound form is correct
         (+=, -=, *=).
         """
-        # Requested helper state already stores numeric values as doubles.
-        # Its caller supplies the emitted operand families after converting
-        # the RHS; the chart AST's int hint cannot type those series reads.
-        target_type = self._infer_type(target_node)
+        # Requested helper state has its own physical type. A missing integer
+        # must be tested before operating on either operand.
+        target_type = series_type or self._infer_type(target_node)
         if (op == "+=" and target_type == "std::string"
                 and getattr(self, "_may_split_utf16", False)
                 and self._infer_type(value_node) == "std::string"):
             return self._rejoin_string_units(f"({target_read} + {val_cpp})")
-        if (target_type != "std::string"
-                and ((not target_is_double and self._integer_na_operand(target_node))
-                     or (not value_is_double and self._integer_na_operand(value_node)))):
+        if (target_type != "std::string" and series_type != "double"
+                and (series_type == "int64_t" or self._integer_na_operand(target_node)
+                     or self._integer_na_operand(value_node))):
             expression = BinOp(left=target_node, op=op[0], right=value_node)
             return self._na_arithmetic_cpp(
                 expression, target_read, val_cpp,

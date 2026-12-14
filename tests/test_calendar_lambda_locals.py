@@ -329,7 +329,7 @@ class _RewriteHost(SecurityEmitter, NamingHelper):
         self._global_mutable_infos = {
             name: SimpleNamespace(is_series=True) for name in names
         }
-        self._security_string_series = set()
+        self._security_series_types = {}
         self._security_color_series = set()
 
 
@@ -415,7 +415,7 @@ def test_calendar_body_preserves_mutable_and_helper_bindings():
 
 def test_calendar_body_preserves_string_helper_series_binding():
     host = _RewriteHost()
-    host._security_string_series = {"calendar:empty"}
+    host._security_series_types = {"calendar:empty": "std::string"}
     calendar = _timestamp_calendar_lambda(
         '(empty == std::string("") ? empty[1] : empty)', "1970", "1", "2", "8", "0", "0",
     )

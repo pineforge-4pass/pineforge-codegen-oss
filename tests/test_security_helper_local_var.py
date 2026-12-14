@@ -20,6 +20,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
+from tests._numeric_expected import int64_store, integer_arithmetic, integer_to_double
 
 
 _N2_MATRIX = """//@version=6
@@ -505,6 +506,42 @@ int main() {
 """
     values = [float(value) for value in _compile_and_run(transpile(src) + driver).split()]
     assert values == RELEASE_RUNNING_COUNT
+
+
+@pytest.mark.parametrize("seed,op", [
+    ("bar_index", "+"), ("time", "+"), ("time", "-"), ("time", "*"),
+])
+def test_nullable_integer_state_and_history_keep_int64_storage(seed, op):
+    cpp = transpile(f"""//@version=6
+strategy("Integer history")
+previous() =>
+    var int stamp = {seed}
+    stamp {op}= 1
+    if bar_index > 0
+        stamp := na
+    stamp[1]
+var int saved = bar_index == 0 ? 9007199254740993 : na
+if bar_index > 0
+    saved := na
+prior = saved[1]
+requested = request.security(syminfo.tickerid, "2", previous())
+plot(na(prior) ? requested : prior)
+""")
+    assert "Series<int64_t> saved" in cpp
+    assert "saved.push(na<int64_t>());" in cpp
+    assert "? (9007199254740993) : (na<int64_t>())" in cpp
+    assert "saved.update(na<int64_t>());" in cpp
+    assert "Series<double> saved" not in cpp
+    assert "Series<int64_t>> _security_helper_series_int_;" in cpp
+    assert "this->_security_helper_series_int_ = decltype(this->_security_helper_series_int_){};" in cpp
+    body = _eval_body(cpp, 0, None)
+    (key,) = set(re.findall(r'_security_helper_series_int_\["([^"@]+_stamp)"\]', body))
+    ref = f'_security_helper_series_int_["{key}"]'
+    assert f'_security_helper_series_int_["{key}@var_seed"].push(' in body
+    result = integer_arithmetic(f"{ref}[0]", op, "1")
+    assert f"{ref}.update({int64_store(result)});" in body
+    assert f"{ref}.update(na<int64_t>());" in body
+    assert f"_req_sec_0 = {integer_to_double(ref + '[1]')};" in body
 
 
 def test_string_helper_local_var_state_keeps_string_storage():

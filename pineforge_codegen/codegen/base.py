@@ -637,12 +637,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Evaluators that keep every earlier build's lowering, decided while
         # a method's TA constructor arguments were lowered: sec_id -> reason.
         self._security_chart_evaluators: dict[int, tuple] = {}
-        # request.security helper series of string values (``var string``, a
-        # string local read with history) live in their own map; the member
-        # is declared when a payload's helper holds one.
-        self._security_string_series_declared: bool = False
+        # Helper history and the seed used on recomputation share a typed map.
+        self._security_helper_stores: dict[str, str] = {}
         self._security_persistent_helper_series: set[str] = set()
-        self._security_string_series: set[str] = set()
+        self._security_series_types: dict[str, str] = {}
         # Color var state shares the numeric double map, but reads retain the
         # ordinary packed-ARGB int64_t type (including its na sentinel).
         self._security_color_series: set[str] = set()
@@ -2639,11 +2637,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         context-sensitive instance loop."""
         for vname, ptype, _init_str in self.ctx.var_members:
             if self._safe_name(vname) == orig_safe:
-                cpp_type = PINE_TYPE_TO_CPP.get(ptype, "double")
-                if cpp_type == "int" and self._numeric_na_member(vname):
-                    cpp_type = "double"
-                if cpp_type == "int" and self._is_int64_builtin_init(vname):
-                    cpp_type = "int64_t"
+                cpp_type = self._persistent_scalar_cpp_type(vname, ptype)
                 collection_spec = self._callable_var_collection_spec(
                     vname, owner_func
                 )
@@ -6113,15 +6107,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if any(item.get("runtime_context") for item in self._security_calls)
                 else "std::unordered_map"
             )
-            lines.append(
-                f'    {helper_map}<std::string, Series<double>> _security_helper_series_;'
-            )
-            self._security_string_series_declared = self._security_needs_string_series()
-            if self._security_string_series_declared:
-                lines.append(
-                    f'    {helper_map}<std::string, Series<std::string>> '
-                    '_security_helper_series_str_;'
-                )
+            self._security_helper_stores = self._security_helper_series_stores()
+            for element, store in self._security_helper_stores.items():
+                lines.append(f"    {helper_map}<std::string, Series<{element}>> {store};")
 
         # Security-local mutable global state for request.security
         for info in self._security_eval_info:
@@ -6326,13 +6314,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 else:
                     lines.append(f"    {self._udt_handle_cpp_type(udt_type)} {safe};")
                 continue
-            cpp_type = PINE_TYPE_TO_CPP.get(ptype, "double")
-            if cpp_type == "int" and self._numeric_na_member(name):
-                cpp_type = "double"
-            # Promote int->int64_t when init RHS is an int64-returning builtin
-            # (time/time_close/timestamp), otherwise the na sentinel narrows.
-            if cpp_type == "int" and self._is_int64_builtin_init(name):
-                cpp_type = "int64_t"
+            cpp_type = self._persistent_scalar_cpp_type(name, ptype)
             # Persistent declarations have collision-safe exact member names
             # (for example ``x`` and ``x__blk1`` for sibling lexical blocks).
             # ``ctx.series_vars`` is only the legacy raw-name union, so using it

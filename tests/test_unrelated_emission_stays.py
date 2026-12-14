@@ -21,14 +21,14 @@ plot(previousDirection() ? 1 : 0)
 
 
 @pytest.mark.parametrize("hint", ["", "int "])
-def test_count_function_local_history_keeps_double_storage(hint):
+def test_count_function_local_history_keeps_integer_storage(hint):
     cpp = transpile(HEADER + f'''previousCount() =>
     {hint}held = bar_index
     held[1]
 plot(previousCount())
 ''')
-    assert "Series<double> held;" in cpp
-    assert "Series<int> held;" not in cpp
+    assert "Series<int64_t> held;" in cpp
+    assert "Series<double> held;" not in cpp
 
 
 @pytest.mark.parametrize("body, expected", [

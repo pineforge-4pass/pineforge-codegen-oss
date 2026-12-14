@@ -359,9 +359,9 @@ def _emitter(**attrs):
 
 def test_helper_series_key_is_escaped():
     from pineforge_codegen.codegen.security import SecurityEmitter
-    for strings in (set(), {SAMPLE_VALUE}):
+    for element in ("double", "std::string", "int64_t"):
         ref = SecurityEmitter._security_helper_series_ref(
-            _emitter(_security_string_series=strings), SAMPLE_VALUE)
+            _emitter(_security_series_types={SAMPLE_VALUE: element}), SAMPLE_VALUE)
         assert_inert(f"double v = {ref};", MARKER)
         assert_only_in_strings(ref, MARKER)
 

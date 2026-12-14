@@ -13,17 +13,10 @@ Several rules share lowering paths and must compose cleanly:
   ``BinOp``); a reassigned top-level constant past int32 (an
   ``int64_t`` slot) is no 32-bit operand (``_narrow_int_name_info``), and an
   input's named bound reads the top-level constant (``_input_int_bound``);
-- integer arithmetic width is a provenance keyed by spelling, and helper state keeps a
-  constant's width out of ``request.security`` helper state: a helper
-  ``var``'s state family is read in the epoch-only mode
-  (``_security_helper_var_state_type``), so a helper's ``var int n`` beside
-  another function's ``n = days * 86400000`` keeps the ``int`` family main
-  compiled (both refused it, "helper-local var state currently supports only
-  int, float, bool and string values");
-- a payload's copy of a script variable only wide integer arithmetic makes wide is
-  ``int64_t``, as its chart slot, and the double form narrows na-preserving
-  into it (``_security_copy_is_arithmetic_wide``): typed ``int``, the copy
-  read that double as undefined behaviour (quirk 9).
+- a requested helper's integer state has its own typed series regardless
+  of the width of a same-named variable in another scope;
+- a payload's copy of a wide integer keeps its chart width for both
+  timestamps and arithmetic. Floating results narrow with their na preserved.
 
 TradingView's tape of ``fixtures/cgint6_tv/cgint6_compositions`` spells each
 composition on every close, nested helper calls over
@@ -243,7 +236,8 @@ def test_a_compound_modulo_of_a_wide_product_in_a_payload_compiles():
     body = cpp[cpp.index("void _eval_security_0"):cpp.index("void evaluate_security")]
     store = next(l.strip() for l in body.splitlines()
                  if l.strip().startswith("_sec0_w = ") and "_pf_wide_l" in l)
-    assert store.startswith("_sec0_w = [&](){ auto _pf_v = (std::fmod((double)(_sec0_w), (double)(")
+    assert store.startswith("_sec0_w = [&](){ auto _pf_v = (([&]() { auto _pna_l = (_sec0_w);")
+    assert "std::fmod((double)(_pna_l), (double)(_pna_r))" in store
     compile_cpp(cpp)
 
 
@@ -284,7 +278,6 @@ def test_a_payload_copy_of_an_arithmetic_wide_variable_holds_64_bits():
               if l.strip().startswith("_sec0_w = ") and "_pf_wide_l" in l]
     assert len(stores) == 2 and all(
         "return is_na(_pf_v) ? na<int64_t>() : (int64_t)_pf_v; }()" in l for l in stores), stores
-    # t0 is wide by an epoch: its copy keeps the int every earlier build
-    # emitted (a truncation, pinned).
-    assert "int _sec0_t0 = 0;" in cpp
+    # A timestamp needs the same width as an arithmetic result.
+    assert "int64_t _sec0_t0 = 0;" in cpp
     compile_cpp(cpp)

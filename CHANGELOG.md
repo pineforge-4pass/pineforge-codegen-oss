@@ -29,6 +29,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
   empty array. Timestamps from `request.security_lower_tf()` keep their
   full millisecond values through these reads
   ([#699](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/699)).
+- Nullable integer state and history retain integer `na` and wide values.
+  `request.security()` helpers can now keep a 64-bit integer across requested
+  bars and update it with compound assignments.
 - `strategy()` now rejects constant `slippage` outside 0 through 1000000
   ticks with `PF-E5103`, and `strategy.exit()` rejects a single trailing
   argument (`trail_points`, `trail_price` or `trail_offset`) without

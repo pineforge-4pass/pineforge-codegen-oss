@@ -403,12 +403,12 @@ class ExprVisitor:
     # keep their historical spelling byte for byte.
     _FLAT_TERNARY_CHAIN = 32
 
-    def _visit_ternary(self, node: Ternary) -> str:
+    def _visit_ternary(self, node: Ternary, integer_target: str | None = None) -> str:
         links = [node]
         while isinstance(links[-1].false_val, Ternary):
             links.append(links[-1].false_val)
         string_na = self._ternary_string_na(links)
-        ternary_cpp_type = (
+        ternary_cpp_type = integer_target or (
             self._infer_type(node)
             if (self._selection_contains_na(node)
                 or any(self._emitted_value_is_double(arm)
@@ -417,7 +417,7 @@ class ExprVisitor:
             else None
         )
         array_history_type = self._array_history_value_expr_cpp_type(node)
-        widen = self._ternary_wide_arm_ids(links)
+        widen = set() if integer_target else self._ternary_wide_arm_ids(links)
         if len(links) < self._FLAT_TERNARY_CHAIN:
             c = self._coerce_bool_expr(
                 self._visit_expr(node.condition), node.condition
@@ -503,14 +503,14 @@ class ExprVisitor:
                 arm,
                 target_cpp_type=target_cpp_type,
             )
-        if (target_cpp_type == "double"
+        if (target_cpp_type in ("double", "int64_t")
                 and isinstance(arm, Ternary)
                 and self._selection_contains_na(arm)):
             return self._visit_rhs_value(arm, target_cpp_type=target_cpp_type)
         if string_na and self._is_na_expr(arm):
             return "na<std::string>()"
         rendered = self._visit_expr(arm)
-        if target_cpp_type == "double":
+        if target_cpp_type in ("double", "int64_t"):
             return self._coerce_int_slot(rendered, arm, target_cpp_type)
         return rendered
 
@@ -635,7 +635,8 @@ class ExprVisitor:
         ``std::string``/``int``/``int64_t``/``bool`` use ``na<T>()``. Without
         this, ``State s = na;`` and ``string x = na;`` would both emit
         ``na<double>()`` and fail to compile (no viable assignment/conversion).
-        A nullable numeric ternary keeps its floating NaN.
+        A nullable ternary stored in a wide integer must join its arms before
+        a floating NaN can round the present arm to binary64.
         """
         tuple_types = self._tuple_slot_types(target_cpp_type)
         if (tuple_types and isinstance(value_node, TupleLiteral)
@@ -705,6 +706,8 @@ class ExprVisitor:
                 return self._coerce_double_slot(
                     self._visit_expr(value_node), value_node
                 )
+            if scalar_target == "int64_t" and self._selection_contains_bare_na(value_node):
+                return self._visit_ternary(value_node, integer_target=scalar_target)
         udt_target = (
             target_cpp_type if target_cpp_type in self._udt_names_by_cpp_type else None
         )

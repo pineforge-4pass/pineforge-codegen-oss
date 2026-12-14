@@ -87,6 +87,7 @@ from ..external_requests import (
 )
 from ..external_requests import _nodes as walk_request_nodes
 from ..limits import iter_ast_nodes, syntax_children
+from ..loop_types import FLOAT_REASSIGNMENT
 from .helpers import (
     _CPP_COMMENT_OR_LITERAL as _SECURITY_CPP_LITERALS,
     cpp_code_only, na_preserving_int_cast, pine_index_int_cast,
@@ -109,9 +110,11 @@ from .tables import (
 _STRING_HISTORY_FUNCTION_ANNOTATION = "pf_requested_string_history_function"
 _SECURITY_SELECTION_REPLAYS = "pf_security_selection_replays"
 
-_SECURITY_HELPER_SERIES_STORES = (
-    "_security_helper_series_", "_security_helper_series_str_",
-)
+_SECURITY_HELPER_SERIES_STORES = {
+    "double": "_security_helper_series_",
+    "std::string": "_security_helper_series_str_",
+    "int64_t": "_security_helper_series_int_",
+}
 _SECURITY_HELPER_SERIES_REF = '({store}.try_emplace("{key}", {capacity}).first->second)'
 # Derive the protected region from the emitted form, including the escaped
 # key literal. The following history subscript still contains Pine reads.
@@ -120,7 +123,7 @@ _SECURITY_HELPER_SERIES_REGIONS = re.compile(
     + "|(?P<reference>"
     + re.escape(_SECURITY_HELPER_SERIES_REF)
     .replace(re.escape("{store}"), "(?:" + "|".join(
-        re.escape(store) for store in _SECURITY_HELPER_SERIES_STORES
+        re.escape(store) for store in _SECURITY_HELPER_SERIES_STORES.values()
     ) + ")")
     .replace(re.escape("{key}"), r'(?:\\.|[^"\\\n])*')
     .replace(re.escape("{capacity}"), r"[0-9]+")
@@ -822,7 +825,7 @@ class SecurityEmitter:
     def _runtime_security_member_names(self, sec_id: int) -> list[str]:
         item = self._security_calls[sec_id]
         info = self._security_eval_info[sec_id]
-        owned = {"_security_helper_series_", "_security_helper_series_str_"}
+        owned = set(self._security_helper_stores.values())
         if item.get("is_lower_tf_array"):
             owned.add(f"_req_sec_lower_tf_{sec_id}")
         elif item.get("returns_tuple") and isinstance(item["expr_node"], TupleLiteral):
@@ -2761,27 +2764,7 @@ class SecurityEmitter:
     def _security_cpp_type_for_mutable(self, name: str, info) -> str:
         if getattr(info, "is_series", False):
             return self._series_type_for(name)
-        cpp_type = PINE_TYPE_TO_CPP.get(getattr(info, "pine_type", PineType.FLOAT), "double")
-        if cpp_type == "int" and self._security_copy_is_arithmetic_wide(name):
-            return "int64_t"
-        return cpp_type
-
-    def _security_copy_is_arithmetic_wide(self, name: str) -> bool:
-        """Whether the chart slot of a script variable a payload re-evaluates
-        is ``int64_t`` only by 64-bit integer arithmetic
-        (``_int_arith_leaves_int32``: ``w := q * 7200000``), whose value the
-        payload's copy must hold too: typed from the analyzer's ``int``, it
-        read the na-aware double form past int32 as undefined behaviour
-        (quirk 9). A name an epoch makes wide keeps the ``int`` copy every
-        earlier build emitted."""
-        if name not in self._wide_int_provenance()[0]:
-            return False
-        # ``int(<floating value>)`` and a stored ``math.floor`` / ``ceil`` /
-        # ``round`` are 64-bit sources the epoch-only scan counts for the
-        # arrays; they are products of arithmetic, not epochs, so the copy of
-        # a name they make wide is ``int64_t`` too (it truncated otherwise).
-        with self._int_width_scan(epoch_only=True, float_origins=False):
-            return name not in self._wide_int_provenance()[0]
+        return self._persistent_scalar_cpp_type(name, getattr(info, "pine_type", PineType.FLOAT))
 
     def _security_copy_store_cpp(self, name: str, info, value_node, value_cpp: str) -> str:
         """``value_cpp`` stored into a payload's copy of ``name``: the
@@ -2791,16 +2774,17 @@ class SecurityEmitter:
         (``w := a`` over ``a = q * 7200000``), which only the emitted C++
         shows (``_wide_int_arith_cpp``'s ``_pf_wide_l``)."""
         cpp_type = self._security_cpp_type_for_mutable(name, info)
+        if cpp_type in ("int", "int64_t") and self._selection_node_is_na(value_node):
+            return f"na<{cpp_type}>()"
         if (cpp_type in ("int", "int64_t")
                 and (self._holds_na_aware_wide_double(value_node)
                      or "_pf_wide_l" in value_cpp)):
             return na_preserving_int_cast(value_cpp, cpp_type)
-        if (cpp_type == "int64_t" and value_node is not None
-                and self._infer_type(value_node) == "int"):
+        if cpp_type == "int64_t" and value_node is not None:
             # A 32-bit integer (``int(na)``, a narrow global) stored into a
             # 64-bit copy: its na pattern widens to a finite number unless it
             # goes through the na-preserving store the chart's own slot uses.
-            return self._coerce_int_slot(value_cpp, value_node, "int64_t")
+            return self._security_local_value(value_cpp, value_node, cpp_type, ())
         if cpp_type == "std::string" and self._selection_node_is_na(value_node):
             # A bare na stored into a string copy is the string na, as it is
             # in a helper's string series and in the chart's own declaration:
@@ -6013,8 +5997,8 @@ class SecurityEmitter:
         ``na`` spelled for that type, and a value narrowed to ``int`` or
         ``bool`` without losing ``na`` (quirk 9), as the chart declares its
         locals -- ``na<double>()`` in a ``bool`` is true, in an ``int``
-        undefined. The value is judged as the evaluator renders it: a helper
-        series or ``var`` state is a double whatever the chart's type."""
+        undefined. Use the evaluator's storage width when it differs from the
+        chart's, including a helper's integer history read."""
         if cpp_type not in _SECURITY_SCALAR_CPP:
             return expr_cpp
         if value is None or isinstance(value, NaLiteral):
@@ -6022,6 +6006,9 @@ class SecurityEmitter:
         if cpp_type == "double":
             return self._security_float_cpp(expr_cpp, value, helper_binding_stack)
         if cpp_type in ("int", "int64_t", "bool"):
+            if (cpp_type == "int"
+                    and self._security_bound_series_type(value, helper_binding_stack) == "int64_t"):
+                return na_preserving_int_cast(expr_cpp, cpp_type)
             return self._coerce_int_slot(
                 expr_cpp, value, cpp_type,
                 value_is_double=self._security_emits_double(value, helper_binding_stack),
@@ -6050,18 +6037,13 @@ class SecurityEmitter:
             # Even a never-missing argument has missing samples before the
             # requested call site has accumulated enough history.
             return history_type in ("int", "int64_t")
+        series_type = self._security_bound_series_type(node, bindings)
+        # Only numeric storage decides missingness here. Other bindings keep
+        # the existing operand checks, including the guard on string joins.
+        if series_type in ("int", "int64_t", "double"):
+            return series_type != "double"
         if self._security_emits_double(node, bindings):
             return False
-        if isinstance(node, Subscript) and isinstance(node.object, Identifier):
-            if not self._security_identifier_is_global_binding(node.object):
-                context = self._security_lookup_helper_binding_context(
-                    node.object.name, bindings)
-                if context is not None and isinstance(context[0], str):
-                    series = self._security_series_binding_target(context[0])
-                    if (series is not None
-                            and series not in self._security_string_series
-                            and series not in self._security_color_series):
-                        return False
         if isinstance(node, Identifier):
             if not self._security_identifier_is_global_binding(node):
                 context = self._security_lookup_helper_binding_context(node.name, bindings)
@@ -6086,28 +6068,26 @@ class SecurityEmitter:
                 return self._security_integer_na_operand(
                     plan["expr"], plan["binding_stack"], depth + 1)
             final = plan["expr"]
-            if isinstance(final, Identifier):
-                declaration = self.ctx.identifier_binding_nodes.get(id(final))
+            receiver = final.object if isinstance(final, Subscript) else final
+            if isinstance(receiver, Identifier):
+                declaration = self.ctx.identifier_binding_nodes.get(id(receiver))
                 if (declaration is None
-                        and id(final) not in self.ctx.identifier_decl_bindings):
+                        and id(receiver) not in self.ctx.identifier_decl_bindings):
                     # Value-producing declaration/assignment tails have a
                     # synthetic read. Only an unambiguous declaration of this
                     # helper's own top-level block can supply its storage.
                     declarations = [
                         stmt for stmt in plan["body"]
-                        if isinstance(stmt, VarDecl) and stmt.name == final.name
+                        if isinstance(stmt, VarDecl) and stmt.name == receiver.name
                     ]
                     if len(declarations) == 1:
                         declaration = declarations[0]
                 if (isinstance(declaration, VarDecl)
                         and any(declaration is stmt for stmt in plan["body"])
                         and (declaration.is_var or declaration.is_varip
-                             or final.name in plan.get("local_series_names", ()))
-                        and not self._security_helper_var_is_color(declaration)
-                        and self._type_for_decl(declaration) != "std::string"):
-                    # Numeric helper history and persistent state are the
-                    # evaluator's Series<double>, including their missing slots.
-                    return False
+                             or receiver.name in plan.get("local_series_names", ()))
+                        and not self._security_helper_var_is_color(declaration)):
+                    return self._security_helper_series_type(declaration) == "int64_t"
             # A result that is not numeric carries no integer sentinel: a
             # string result is read from the string series and is never
             # converted to a number. The chart-side type of the call decides
@@ -6136,9 +6116,8 @@ class SecurityEmitter:
     def _security_linear_helper_storage_frame(self, plan: dict) -> dict:
         """A linear helper's own locals as its final expression reads them
         (``_emit_security_linear_helper_call_scoped``), for missingness
-        queries only. Numeric persistent state and history-read locals are
-        the evaluator's Series<double> and a ``double`` local holds NaN, so
-        none carries an integer sentinel. An integer local that no statement
+        queries only. A floating series holds NaN, while an integer history
+        can be missing even for a present seed. An integer local that no statement
         of the body reassigns holds its integer initializer's value. Every
         other local (a reassigned or double-fed integer, a color, a string, a
         tuple element) binds an opaque local that keeps the integer guard,
@@ -6171,9 +6150,8 @@ class SecurityEmitter:
             cpp_type = self._type_for_decl(stmt)
             persistent = stmt.is_var or stmt.is_varip
             if persistent or stmt.name in local_series:
-                numeric = (cpp_type != "std::string"
-                           and not (persistent and self._security_helper_var_is_color(stmt)))
-                frame[stmt.name] = (double_storage(stmt.name) if numeric
+                element = self._security_helper_series_type(stmt)
+                frame[stmt.name] = (double_storage(stmt.name) if element in ("double", "bool")
                                     else unproved(stmt.name))
             elif cpp_type == "double":
                 frame[stmt.name] = double_storage(stmt.name)
@@ -6187,11 +6165,9 @@ class SecurityEmitter:
         return frame
 
     def _security_helper_series_ref(self, series_name: str) -> str:
-        """The map entry holding one helper series (string values in their
-        own map, every other scalar in the historical double map)."""
-        store = _SECURITY_HELPER_SERIES_STORES[
-            series_name in self._security_string_series
-        ]
+        """The typed map entry holding one helper series or its initial seed."""
+        element = self._security_series_types.get(series_name, "double")
+        store = _SECURITY_HELPER_SERIES_STORES[element]
         key = self._cpp_string_escape(series_name)
         if (getattr(self, "_history_capacity", None) is not None
                 or getattr(self, "_inferred_history_capacity", None) is not None):
@@ -6231,54 +6207,31 @@ class SecurityEmitter:
             "static_cast<double>(_pf_color); }()"
         )
 
-    def _security_helper_var_state_type(self, stmt: VarDecl) -> str:
-        """The type family of a helper ``var`` whose declaration reads
-        ``int64_t``. Its state is a double series (``_security_helper_series_``),
-        which holds a 64-bit integer arithmetic value exactly, so a width only
-        such arithmetic gives -- the ``var``'s own or a same-spelled name's in
-        another callable, since ``_wide_int_provenance`` is keyed by spelling
-        (``g() => n = days * 86400000`` beside a helper's ``var int n``) --
-        keeps the ``int`` family it compiled with (the width of constants does
-        not reach helper state either: ``_literal_wide_global``). Only an
-        epoch reaching it (the lane's epoch-only reading) reads ``int64_t``,
-        which stays refused as it always was. The flag is set directly, not
-        through ``_int_width_scan``, whose depth counter would detach the
-        emitting callable's names (``_narrow_int_name_info``) that an
-        unhinted ``var``'s ``_infer_type`` can still read."""
-        saved = getattr(self, "_wide_int_epoch_only", False)
-        self._wide_int_epoch_only = True
-        try:
-            return self._type_for_decl(stmt)
-        finally:
-            self._wide_int_epoch_only = saved
+    def _security_helper_series_type(self, stmt: VarDecl) -> str:
+        """Resolve the declaration, not the C++ type of a nullable initializer."""
+        if (stmt.annotations or {}).get(FLOAT_REASSIGNMENT):
+            return "double"
+        if self._security_helper_var_is_color(stmt):
+            return "color"
+        metadata = self.ctx.var_member_metadata_by_node.get(id(stmt))
+        if stmt.type_hint == "int" or (
+                not stmt.type_hint and metadata and metadata[2] == PineType.INT):
+            return "int64_t"
+        cpp_type = self._type_for_decl(stmt)
+        return "int64_t" if cpp_type == "int" else cpp_type
 
-    def _security_store_string_series(self, node, series_name: str) -> None:
-        """Keep a string helper series (and its ``var`` seed) in the string
-        map, which ``_security_needs_string_series`` declared."""
-        if not self._security_string_series_declared:
-            self._codegen_error(
-                node,
-                "Internal: request.security string helper state without its "
-                "declared series map",
-            )
-        self._security_string_series.update(
-            (series_name, f"{series_name}@var_seed")
-        )
+    def _security_register_helper_series(self, stmt, name: str) -> str:
+        element = self._security_helper_series_type(stmt)
+        if element in ("int64_t", "std::string"):
+            self._security_series_types[name] = element
+            self._security_series_types[f"{name}@var_seed"] = element
+        return element
 
-    def _security_needs_string_series(self) -> bool:
-        """Whether a helper a payload reaches holds string state: a ``var``
-        string or a string local read with history. Decided before the
-        members are declared, so the string map is emitted only then."""
+    def _security_helper_series_stores(self) -> dict[str, str]:
+        """Discover typed helper maps before emitting members and run resets."""
+        needed = {"double"}
         seen: set[str] = set()
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
-
-        def is_string_decl(stmt: VarDecl) -> bool:
-            # The emitter's own rule (``_type_for_decl``), read in the same
-            # class-scope context it runs in.
-            try:
-                return self._type_for_decl(stmt) == "std::string"
-            except Exception:
-                return stmt.type_hint == "string" or isinstance(stmt.value, StringLiteral)
 
         def nodes(node):
             if isinstance(node, ASTNode):
@@ -6293,16 +6246,13 @@ class SecurityEmitter:
                 for item in node.values():
                     yield from nodes(item)
 
-        def scan_expr(node) -> bool:
+        def scan_expr(node, series=()) -> None:
             for child in nodes(node):
-                if isinstance(child, (IfStmt, SwitchStmt)):
-                    # Only declarations owned by a requested selection use
-                    # its helper-series storage. A top-level var already has
-                    # a dedicated mutable-global copy.
-                    if any(isinstance(local, VarDecl)
-                           and (local.is_var or local.is_varip)
-                           and is_string_decl(local) for local in nodes(child)):
-                        return True
+                # A mutable global has a dedicated copy. Only declarations
+                # inside the payload, its selections and helpers need maps.
+                if (isinstance(child, VarDecl) and child is not node
+                        and (child.is_var or child.is_varip or child.name in series)):
+                    needed.add(self._security_helper_series_type(child))
                 if isinstance(child, Identifier):
                     # A payload re-evaluates the globals it reads (and the
                     # statements rebinding a mutable one) on the requested bar.
@@ -6312,12 +6262,10 @@ class SecurityEmitter:
                     seen.add(name_key)
                     info = self._global_mutable_infos.get(child.name)
                     if info is not None:
-                        if any(scan_expr(stmt) for stmt in
-                               getattr(info, "source_stmts", []) or []):
-                            return True
-                    elif child.name in global_expr_map and scan_expr(
-                            global_expr_map[child.name]):
-                        return True
+                        for stmt in getattr(info, "source_stmts", []) or []:
+                            scan_expr(stmt)
+                    elif child.name in global_expr_map:
+                        scan_expr(global_expr_map[child.name])
                     continue
                 key = self._security_user_call_key(child)
                 if key is None or key in seen:
@@ -6326,32 +6274,12 @@ class SecurityEmitter:
                 info = self._func_info_map.get(key)
                 if info is None or info.node is None:
                     continue
-                series = set(self.ctx.func_series_vars.get(info.name, set()))
-                if scan_body(info.node.body, series):
-                    return True
-            return False
+                scan_expr(info.node.body, self.ctx.func_series_vars.get(info.name, ()))
 
-        def scan_body(body, series: set[str]) -> bool:
-            for stmt in body or []:
-                if isinstance(stmt, VarDecl):
-                    persistent = stmt.is_var or (
-                        stmt.is_varip and id(stmt) in self._security_series_tf_local_decls)
-                    if (persistent or stmt.name in series) and is_string_decl(stmt):
-                        return True
-                    if scan_expr(stmt.value):
-                        return True
-                elif isinstance(stmt, IfStmt):
-                    if (scan_expr(stmt.condition)
-                            or scan_body(stmt.body, series)
-                            or scan_body(stmt.else_body, series)):
-                        return True
-                elif scan_expr(stmt):
-                    return True
-            return False
-
-        return any(
-            scan_expr(item.get("expr_node")) for item in self._security_calls
-        )
+        for item in self._security_calls:
+            scan_expr(item.get("expr_node"))
+        return {family: store for family, store in _SECURITY_HELPER_SERIES_STORES.items()
+                if family in needed}
 
     @staticmethod
     def _security_series_binding(series_name: str) -> str:
@@ -6362,6 +6290,25 @@ class SecurityEmitter:
         if isinstance(binding, str) and binding.startswith("@series:"):
             return binding[len("@series:") :]
         return None
+
+    def _security_bound_series_type(self, node, bindings) -> str | None:
+        """Read a helper's current and historical slots at the same width."""
+        selection = getattr(self, "_security_selection_context", None)
+        if selection is not None:
+            current = selection["reads"].get(id(node))
+            if current in selection["states"]:
+                return selection["types"].get(current)
+        receiver = node.object if isinstance(node, Subscript) else node
+        if (not isinstance(receiver, Identifier)
+                or self._security_identifier_is_global_binding(receiver)):
+            return None
+        context = self._security_lookup_helper_binding_context(receiver.name, bindings)
+        if context is None:
+            return None
+        series = self._security_series_binding_target(context[0])
+        if series is None or series in self._security_color_series:
+            return None
+        return self._security_series_types.get(series, "double")
 
     def _emit_security_linear_helper_call(
         self,
@@ -6482,6 +6429,7 @@ class SecurityEmitter:
                         )
                     series_name = self._security_series_binding_target(binding)
                     assert series_name is not None
+                    cpp_type = self._security_register_helper_series(stmt, series_name)
                     expr_cpp = self._build_security_expr(
                         sec_id,
                         stmt.value,
@@ -6491,40 +6439,23 @@ class SecurityEmitter:
                         security_mutable_names,
                         runtime_stack_local,
                         lines,
+                        expected_type=cpp_type,
                     )
                     active_bindings[stmt.name] = binding
                     if is_persistent_var:
                         self._security_series_tf_emitted_state.add((sec_id, id(stmt)))
                         self._security_persistent_helper_series.add(series_name)
-                    cpp_type = None
-                    if is_persistent_var or self._security_string_series_declared:
-                        cpp_type = self._type_for_decl(stmt)
-                    is_color_state = (
-                        is_persistent_var and self._security_helper_var_is_color(stmt)
-                    )
-                    if is_color_state:
+                    if cpp_type == "color":
                         self._security_color_series.add(series_name)
                         expr_cpp = self._security_color_series_store(expr_cpp)
-                    elif is_persistent_var and cpp_type == "int64_t":
-                        cpp_type = self._security_helper_var_state_type(stmt)
-                    if cpp_type == "std::string":
-                        self._security_store_string_series(stmt, series_name)
-                        if stmt.value is None or isinstance(stmt.value, NaLiteral):
-                            expr_cpp = "na<std::string>()"
-                    if not is_color_state and cpp_type != "std::string":
+                    elif cpp_type in ("int64_t", "std::string"):
+                        expr_cpp = self._security_local_value(
+                            expr_cpp, stmt.value, cpp_type, runtime_stack_local)
+                    else:
                         expr_cpp = self._security_float_cpp(
                             expr_cpp, stmt.value, runtime_stack_local)
                     if is_persistent_var:
-                        if not is_color_state and cpp_type == "int64_t":
-                            # Preserve the epoch-width refusal and diagnostic.
-                            self._codegen_error(
-                                stmt,
-                                "request.security helper-local var state currently supports only int, float, bool and string values",
-                                hint="Hoist collection, UDT, or drawing state outside request.security().",
-                            )
-                        if not is_color_state and cpp_type not in {
-                            "double", "int", "bool", "std::string"
-                        }:
+                        if cpp_type not in {"double", "int64_t", "bool", "std::string", "color"}:
                             self._codegen_error(
                                 stmt,
                                 "request.security helper-local var state currently supports only int, float, bool and string values or color values",
@@ -6616,6 +6547,9 @@ class SecurityEmitter:
                         stmt,
                         "request.security multi-statement helper assignment target must be declared before use",
                     )
+                series_name = self._security_series_binding_target(binding)
+                series_type = (self._security_series_types.get(series_name, "double")
+                               if series_name is not None else None)
                 expr_cpp = self._build_security_expr(
                     sec_id,
                     stmt.value,
@@ -6625,17 +6559,14 @@ class SecurityEmitter:
                     security_mutable_names,
                     runtime_stack_local,
                     lines,
+                    expected_type=series_type if stmt.op == ":=" else None,
                 )
-                series_name = self._security_series_binding_target(binding)
                 if series_name is not None:
-                    if series_name in self._security_string_series and isinstance(
-                            stmt.value, NaLiteral):
-                        expr_cpp = "na<std::string>()"
-                    elif series_name in self._security_color_series:
+                    if series_name in self._security_color_series:
                         expr_cpp = self._security_color_series_store(expr_cpp)
-                    else:
-                        expr_cpp = self._security_float_cpp(
-                            expr_cpp, stmt.value, runtime_stack_local)
+                    elif stmt.op == ":=" or series_type == "double":
+                        expr_cpp = self._security_local_value(
+                            expr_cpp, stmt.value, series_type, runtime_stack_local)
                 elif stmt.op == ":=":
                     expr_cpp = self._security_local_value(
                         expr_cpp, stmt.value, self._security_local_cpp_types.get(binding),
@@ -6653,15 +6584,12 @@ class SecurityEmitter:
                         current = _series_expr(series_name, "0")
                         rhs = self._compound_assign_rhs(
                             current, stmt.op, expr_cpp, stmt.target, stmt.value,
-                            target_is_double=(
-                                series_name not in self._security_color_series
-                                and series_name not in self._security_string_series),
-                            value_is_double=(
-                                series_name not in self._security_color_series
-                                and series_name not in self._security_string_series),
+                            series_type=series_type,
                         )
                         if rhs is None:
                             rhs = f"{current} {op_char} {expr_cpp}"
+                        if series_type == "int64_t":
+                            rhs = na_preserving_int_cast(rhs, series_type)
                         lines.append(f'{pad}{ref}.update({rhs});')
                     return
 
@@ -7906,7 +7834,7 @@ class SecurityEmitter:
                 if isinstance(bound, str):
                     series_name = self._security_series_binding_target(bound)
                     if series_name is not None:
-                        return series_name in self._security_string_series
+                        return self._security_series_types.get(series_name) == "std::string"
                     return self._security_local_cpp_types.get(bound) == "std::string"
                 return self._security_value_is_string(bound, bound_stack, (), nxt)
         if isinstance(node, Ternary):
@@ -9039,6 +8967,7 @@ class SecurityEmitter:
         pad = "    " * indent
         state_name = self._security_state_name(sec_id, node.name)
         init_flag = self._security_init_flag_name(sec_id, node.name)
+        cpp_type = self._security_cpp_type_for_mutable(node.name, info)
         expr_cpp = self._build_security_expr(
             sec_id,
             node.value,
@@ -9046,11 +8975,9 @@ class SecurityEmitter:
             ta_results,
             security_mutable_names=relevant_names,
             emitted_lines=emitted_lines,
-            expected_type=("std::string" if node.name in self.ctx.requested_string_history_globals
-                           else None),
+            expected_type=cpp_type,
         )
         expr_cpp = self._security_copy_store_cpp(node.name, info, node.value, expr_cpp)
-        cpp_type = self._security_cpp_type_for_mutable(node.name, info)
         if node.value is None or isinstance(node.value, NaLiteral) or cpp_type == "double":
             # A replayed declaration stores into its declared destination:
             # bare na has that type, and a float copy preserves integer na.
@@ -9101,6 +9028,7 @@ class SecurityEmitter:
 
         pad = "    " * indent
         state_name = self._security_state_name(sec_id, target_name)
+        cpp_type = self._security_cpp_type_for_mutable(target_name, info)
         value_cpp = self._build_security_expr(
             sec_id,
             node.value,
@@ -9109,8 +9037,7 @@ class SecurityEmitter:
             security_mutable_names=relevant_names,
             helper_binding_stack=helper_binding_stack,
             emitted_lines=emitted_lines,
-            expected_type=("std::string" if target_name in self.ctx.requested_string_history_globals
-                           else None),
+            expected_type=cpp_type if node.op == ":=" else None,
         )
 
         def store(cpp: str) -> str:
@@ -9119,29 +9046,24 @@ class SecurityEmitter:
         # A compound store of the double form computes as the chart does
         # (``/`` in double, ``%`` through std::fmod: C++ ``%`` takes no
         # double) and narrows its result.
-        wide = node.op != ":=" and store(value_cpp) != value_cpp
-
-        def combined(target_read: str) -> str:
-            return (self._compound_assign_rhs(target_read, node.op, value_cpp)
-                    or f"({target_read} {node.op[0]} {value_cpp})")
-
-        if getattr(info, "is_series", False):
-            if node.op == ":=":
-                lines.append(f"{pad}{state_name}.update({store(value_cpp)});")
-            elif wide:
-                lines.append(f"{pad}{state_name}.update("
-                             f"{store(combined(f'{state_name}[0]'))});")
-            else:
-                op_char = node.op[0]
-                lines.append(f"{pad}{state_name}.update({state_name}[0] {op_char} {value_cpp});")
-            return
-
+        series = getattr(info, "is_series", False)
+        current = f"{state_name}[0]" if series else state_name
         if node.op == ":=":
-            lines.append(f"{pad}{state_name} = {store(value_cpp)};")
-        elif wide:
-            lines.append(f"{pad}{state_name} = {store(combined(state_name))};")
+            result = store(value_cpp)
+        elif cpp_type == "int64_t":
+            rhs = self._compound_assign_rhs(
+                current, node.op, value_cpp, node.target, node.value, series_type=cpp_type)
+            result = na_preserving_int_cast(rhs, cpp_type)
+        elif store(value_cpp) != value_cpp:
+            result = store(self._compound_assign_rhs(current, node.op, value_cpp)
+                           or f"({current} {node.op[0]} {value_cpp})")
+        elif series:
+            result = f"{current} {node.op[0]} {value_cpp}"
         else:
             lines.append(f"{pad}{state_name} {node.op} {value_cpp};")
+            return
+        lines.append(f"{pad}{state_name}.update({result});" if series
+                     else f"{pad}{state_name} = {result};")
 
     def _emit_security_rebind_stmt(
         self,
@@ -11007,8 +10929,8 @@ class SecurityEmitter:
         argument_values: dict[int, str] | None = None,
     ) -> str:
         """Build C++ expression for a security evaluator."""
-        if expected_type == "std::string" and self._selection_node_is_na(expr_node):
-            return "na<std::string>()"
+        if expected_type in ("std::string", "int64_t") and self._selection_node_is_na(expr_node):
+            return f"na<{expected_type}>()"
         if expr_node is None:
             return "na<double>()"
         checked_offset = getattr(self, "_security_history_offset_overrides", {}).get(id(expr_node))
@@ -11877,7 +11799,12 @@ class SecurityEmitter:
                 sec_id, expr_node.false_val, ta_range, ta_results, resolving, security_mutable_names,
                 helper_binding_stack, emitted_lines, expected_type=expected_type,
             )
-            if expected_type == "std::string":
+            if expected_type in ("std::string", "int64_t"):
+                if expected_type == "int64_t":
+                    tv = self._security_local_value(
+                        tv, expr_node.true_val, expected_type, helper_binding_stack)
+                    fv = self._security_local_value(
+                        fv, expr_node.false_val, expected_type, helper_binding_stack)
                 cond = self._coerce_bool_expr(cond, expr_node.condition)
                 return f"(({cond}) ? ({tv}) : ({fv}))"
             if (self._security_emits_double(expr_node.true_val, helper_binding_stack)
@@ -11934,6 +11861,7 @@ class SecurityEmitter:
             return self._build_security_expr(
                 sec_id, self._security_switch_as_ternary(expr_node), ta_range, ta_results,
                 resolving, security_mutable_names, helper_binding_stack, emitted_lines,
+                expected_type=expected_type,
             )
 
         if isinstance(expr_node, TupleLiteral):
@@ -12483,8 +12411,7 @@ class SecurityEmitter:
                         current = self._security_helper_series_value(series, "0")
                         reads[id(value.target)] = current
                         states[current] = self._security_helper_series_ref(series)
-                        types[current] = ("std::string" if series in self._security_string_series
-                                          else "double")
+                        types[current] = self._security_series_types.get(series, "double")
                 elif value.target.name in args[4] and bound is None:
                     # The checked outer binding writes its request-owned state.
                     info = self._global_mutable_infos[value.target.name]
@@ -12547,8 +12474,8 @@ class SecurityEmitter:
                     declarations[id(stmt)] = name
                     cpp_type = self._type_for_decl(stmt)
                     if stmt.is_var or stmt.is_varip:
-                        if cpp_type == "std::string":
-                            self._security_store_string_series(stmt, name)
+                        self._security_register_helper_series(stmt, name)
+                        cpp_type = self._security_series_types.get(name, cpp_type)
                         ref = self._security_helper_series_ref(name)
                         current = self._security_helper_series_value(name, "0")
                         states[current] = ref
@@ -12808,18 +12735,19 @@ class SecurityEmitter:
             return False
         args = context["args"]
 
-        def build(value):
+        def build(value, expected_type=None):
             # Statements emitted by an inlined helper belong inside this arm,
             # rather than ahead of the selection in the evaluator prologue.
             local_lines = []
-            cpp = self._build_security_expr(args[0], value, *args[1:6], local_lines)
+            cpp = self._build_security_expr(
+                args[0], value, *args[1:6], local_lines, expected_type=expected_type)
             lines.extend(pad + line for line in local_lines)
             return cpp
 
         if isinstance(node, VarDecl) and id(node) in context["declarations"]:
             name = context["declarations"][id(node)]
-            cpp_type = self._type_for_decl(node)
-            value = build(node.value)
+            cpp_type = self._security_series_types.get(name) or self._type_for_decl(node)
+            value = build(node.value, cpp_type)
             value = self._security_local_value(value, node.value, cpp_type, args[5])
             if node.is_var or node.is_varip:
                 self._security_series_tf_emitted_state.add((args[0], id(node)))
@@ -12853,17 +12781,19 @@ class SecurityEmitter:
             return True
         if isinstance(node, Assignment) and id(node.target) in context["reads"]:
             name = context["reads"][id(node.target)]
-            value = build(node.value)
+            cpp_type = context["types"].get(name)
+            ref = context["states"].get(name)
+            value = build(node.value, cpp_type if node.op == ":=" else None)
             rhs = (value if node.op == ":="
-                   else self._compound_assign_rhs(name, node.op, value))
+                   else self._compound_assign_rhs(
+                       name, node.op, value, node.target, node.value,
+                       series_type=cpp_type if ref else None))
             if rhs is not None:
-                cpp_type = context["types"].get(name)
                 if node.op == ":=":
                     rhs = self._security_local_value(rhs, node.value, cpp_type, args[5])
                 elif cpp_type in ("int", "int64_t"):
                     rhs = self._coerce_int_slot(
                         rhs, node.value, cpp_type, value_is_double=True)
-                ref = context["states"].get(name)
                 lines.append(f"{pad}{ref}.update({rhs});" if ref is not None
                              else f"{pad}{name} = {rhs};")
             else:
@@ -13062,6 +12992,9 @@ class SecurityEmitter:
         ``float g = 1`` global is re-emitted as ``1``)."""
         if node is None or depth > 64:
             return False
+        series_type = self._security_bound_series_type(node, helper_binding_stack)
+        if series_type is not None:
+            return series_type == "double"
         bound_type = self._security_bound_subscript_type(node, helper_binding_stack)
         if bound_type is not None:
             return bound_type == "double"
@@ -13088,7 +13021,7 @@ class SecurityEmitter:
                     if isinstance(bound, str):
                         series_name = self._security_series_binding_target(bound)
                         if series_name is not None:
-                            return (series_name not in self._security_string_series
+                            return (series_name not in self._security_series_types
                                     and series_name not in self._security_color_series)
                         return self._security_local_cpp_types.get(bound) == "double"
                     if (self._security_float_parameter(node.name, helper_binding_stack)
@@ -13133,14 +13066,19 @@ class SecurityEmitter:
                 decls = {
                     stmt.name: stmt for stmt in plan["body"] if isinstance(stmt, VarDecl)
                 }
+                receiver = final.object if isinstance(final, Subscript) else final
+                if isinstance(receiver, Identifier) and receiver.name in decls:
+                    decl = decls[receiver.name]
+                    if (decl.is_var or decl.is_varip
+                            or receiver.name in plan.get("local_series_names", ())):
+                        return self._security_helper_series_type(decl) in ("double", "bool")
                 if isinstance(final, Identifier):
                     # A tuple element's local is ``auto``: not known double.
                     return (final.name in decls
                             and self._type_for_decl(decls[final.name]) == "double")
-                stack = stack + ({
-                    name: decl.value for name, decl in decls.items()
-                    if decl.value is not None
-                },)
+                # A nullable seed does not give subsequent reads of a
+                # materialized integer the type of that seed's NaN.
+                stack = stack + (self._security_linear_helper_storage_frame(plan),)
             return self._security_emits_double(final, stack, depth + 1)
         if isinstance(node, BinOp):
             if node.op in ("/", "%"):

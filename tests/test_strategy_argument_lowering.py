@@ -8,6 +8,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
+from tests._numeric_expected import int64_store, integer_to_double
 
 
 _HEADER = """//@version=6
@@ -73,18 +74,23 @@ def _assert_order_pair(cpp: str, control: str) -> None:
     assert calls == control_calls
 
 
+def _assert_entry_quantity(calls: list[str], expected: str) -> None:
+    assert len(calls) == 2
+    for call in calls:
+        # Only the first four arguments are simple. The conversion of q can
+        # contain a comma inside a template argument list.
+        assert call.split(", ", 4)[4].startswith(expected + ", ")
+
+
 def _assert_quantity_pair(cpp: str, control: str) -> None:
     calls = _calls(cpp, "strategy_entry")
-    control_calls = _calls(control, "strategy_entry")
-    assert len(calls) == len(control_calls) == 2
-    quantity, = {call.split(", ")[4] for call in calls}
-    assert re.search(rf"^\s*double {quantity} = 0\.0;$", cpp, re.MULTILINE)
-    assert re.search(rf"^\s*{quantity} = na<double>\(\);$", cpp, re.MULTILINE)
-    assert f"{quantity} = na<int>();" not in cpp
-    control_quantity, = {call.split(", ")[4] for call in control_calls}
-    assert re.search(rf"^\s*double {control_quantity} = 0\.0;$", control, re.MULTILINE)
+    _assert_entry_quantity(calls, "q")
+    assert re.search(r"^\s*double q = 0\.0;$", cpp, re.MULTILINE)
+    assert re.search(r"^\s*q = na<double>\(\);$", cpp, re.MULTILINE)
+    assert "q = na<int>();" not in cpp
+    assert re.search(r"^\s*double q = 0\.0;$", control, re.MULTILINE)
     assert ": (na<double>())" in control
-    assert calls == control_calls
+    assert calls == _calls(control, "strategy_entry")
 
 
 def _assert_risk_pair(cpp: str, control: str) -> None:
@@ -133,16 +139,17 @@ def test_integer_or_na_quantity_matches_ternary(selection):
 def test_nullable_selection_declaration_storage(qualifier, selection):
     source, _control = _quantity_pair(qualifier + selection)
     cpp = transpile(source)
-    calls = _calls(cpp, "strategy_entry")
-    assert len(calls) == 2
-    quantity, = {call.split(", ")[4] for call in calls}
-    initial = r"na<double>\(\)" if qualifier.startswith("var") else r"0\.0"
-    assert re.search(
-        rf"^\s*double {quantity} = {initial};$", cpp, re.MULTILINE,
-    )
-    assert re.search(rf"^\s*{quantity} = fixedQty;$", cpp, re.MULTILINE)
-    assert re.search(rf"^\s*{quantity} = na<double>\(\);$", cpp, re.MULTILINE)
-    assert f"{quantity} = na<int>();" not in cpp
+    persistent = qualifier.startswith("var")
+    slot = "int64_t" if persistent else "double"
+    initial = "na<int64_t>()" if persistent else "0.0"
+    fixed = int64_store("fixedQty") if persistent else "fixedQty"
+    quantity = integer_to_double("q") if persistent else "q"
+    _assert_entry_quantity(_calls(cpp, "strategy_entry"), quantity)
+    lines = {line.strip() for line in cpp.splitlines()}
+    assert f"{slot} q = {initial};" in lines
+    assert f"q = {fixed};" in lines
+    assert f"q = na<{slot}>();" in lines
+    assert "q = na<int>();" not in cpp
 
 
 @pytest.mark.parametrize("qualifier", ["", "int "])
