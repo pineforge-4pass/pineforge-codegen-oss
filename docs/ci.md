@@ -1,6 +1,6 @@
 # Pull request CI
 
-**Bootstrap checkpoint:** this commit registers the shared proof workflow and stages its trusted admission rules. The required PR-native prerequisite and automatic full-native main-push trigger are inactive here. Descriptions of those behaviors below describe the following activation target; they are not a claim that this bootstrap has installed or executed them. Activation still requires the real hosted proofs, input provisioning and review.
+**Bootstrap checkpoint:** the `engine-main` prerequisite and full-suite push trigger in `engine-main-touched.yml` are staged separately from the native and reference checks in `native-checks.yml`.
 
 This document describes the source candidate after staged adoption; it does
 not record installation or successful hosted validation.
@@ -37,7 +37,15 @@ GitHub expressions in environment values, and script block contents are kept
 separate from routing structure.
 
 Every admitted PR, including docs changes, retains the full existing matrix and
-differential checks. The added `engine-main` prerequisite calls the exact
+differential checks. `admit` compares the immutable base and head with a
+three-dot diff. A change under `pineforge_codegen/` or `tests/`, or an
+unavailable comparison, runs `native-checks.yml` on the admitted head.
+`test.yml` calls the same jobs on the event SHA after `authz` and `changes`.
+`build-engine-main` and `build-reference-engine` supply both builds to the
+three `native-check` shards. `reference-engine` requires the shards to pass
+and checks their merged JUnit against both reference lists.
+
+The separate `engine-main` activation target calls the exact
 base-owned `engine-main-touched.yml` route. Its trusted `changes` job reads the
 admitted base/head diff and inventories; only a successful, identity-bound
 non-native decision permits the native job to skip. Emitter/generated-C++ and
@@ -51,13 +59,12 @@ main tip. The real engine MAIN build, compiler, Eigen, generated header,
 archive, public corpus/LFS feed, clang and codegen history are provisioned
 before collection/imports. Normal native job check runs attach to the pushed SHA.
 
-The hosted result requires all seven prerequisites to succeed, consumes actual
-changes/native results and the bound plan digest, rechecks live PR and
-actor identity, and posts the `gate` status to the immutable event head. A
-failure, skip, cancellation, missing output, stale head or refusal fails the
-result. The sole intended skip is the reusable native job after a genuine
-non-native decision; the reusable prerequisite itself must succeed. Status
-publication failure also fails the job.
+The hosted result rechecks live PR and actor identity and posts `gate` to the
+immutable event head. It requires `native-checks` to succeed when selected
+and to be skipped only on an explicit negative diff result. A missing decision,
+failure, cancellation, stale head or status publication failure fails the job.
+After `engine-main` activation, that prerequisite must also succeed and supply
+the bound decision and plan digest even when its internal native job skips.
 
 | Previous PR context | Current context |
 | --- | --- |
@@ -67,6 +74,7 @@ publication failure also fails the job.
 | Test / package-files | GKE PR / package-files; Test / package-files stays hosted on push and dispatch |
 | Test / pytest (3.11, 3.12, 3.13, 3.14) | GKE PR / pytest, with the same versions; Test / pytest stays hosted on push and dispatch |
 | Test / test-check | GKE PR / test-check stays hosted; Test / test-check stays on `ubuntu-24.04` for push and dispatch |
+| Test / native-check and reference-engine | GKE PR / native-checks and Test / native-checks call the same builds, shards and aggregate |
 | Pyodide Gate / preflight-docs | GKE PR / admit |
 | Pyodide Gate / differential | GKE PR / differential |
 | Pyodide Gate / pytest (3.11, 3.12, 3.13, 3.14) | The shared GKE PR / pytest matrix |
@@ -84,17 +92,15 @@ run uploaded, and refuses any other set. Missing reports fail the comparison.
 On main, `refresh-durations` runs the same collection comparison as `test-check`
 for Python 3.12. If a part or a test is missing, it writes nothing. On a match,
 it publishes `.test_durations` from those JUnit reports as an artifact for a
-later update; it neither pushes nor gates. Test also balances
-the separate native checks by module test count across three jobs, then checks
-their combined JUnit against both reference lists.
+later update; it neither pushes nor gates.
 The differential leg retains Python 3.14, Node 22, the Pyodide selftest,
 dependency audit and full gate. Package metadata and entity checks run on every
 admitted diff, as does the workflow/App-environment guard.
 
 All current PR jobs use the bare scalar `ubuntu-24.04`. Pinned setup actions
 supply Python versions and Node/npm 22. Payload jobs have only `contents: read`, persist no checkout
-credentials, receive no secret, OIDC permission or environment, and use no
-Actions cache. Admission has read-only contents permission; only the result
+credentials and receive no secret, OIDC permission or environment.
+Admission has read-only contents permission; only the result
 can write `gate` statuses. The reusable native execution has the same restrictions.
 Its proof dispatch checks actor/rerunner write access and actual public
 base/head commits and executes the same native implementation. Only its isolated
@@ -104,10 +110,10 @@ The caller declares that permission ceiling for the dispatch-only publisher.
 It creates a distinct native source check from the real completed job on the
 tested SHA and verifies the created record. No second `gate` writer is added.
 
-An Actions runtime/cache token is still available to PR code on a runner.
-Consequently the policy also refuses Actions cache restore/save steps and
-setup cache inputs throughout the workflow/action data it checks: trusted jobs
-must never restore cache entries a PR could write. Differential artifacts are
+Only the two engine builds restore Actions caches, keyed by the resolved
+engine commits. Saves require a push or manual dispatch on `refs/heads/main`;
+`pull_request_target` never saves even though its ref can be main.
+Differential artifacts are
 diagnostics for that run; the result does not download or trust them.
 Node setup explicitly sets `package-manager-cache: false` in admission and
 the retained gate workflow. The unchanged promotion Node setup is admitted
@@ -123,7 +129,7 @@ and the exact checkout head.
 `gate.yml` retains only its hosted schedule and dispatch
 legs. Those trusted routes require a separate runner admission entry before
 they can move. PyPI/npm publication and baseline promotion remain hosted.
-The old pytest matrix still lacks native inputs; PR native work is touched+smoke.
+The ordinary pytest matrix still lacks native inputs.
 The shared main-push native route automates full engine-enabled verification,
 including corpus compilation, emitted runtime and history cases, once on each
 exact pushed tree. It runs the existing suite without a second smoke pass.

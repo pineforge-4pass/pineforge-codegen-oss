@@ -381,7 +381,7 @@ def test_indicators_inside_plain_scalars_are_accepted(tmp_path, entry):
     if entry is None:
         entries = [
             line.strip()
-            for path in (CI, CI.with_name("gke-pr.yml"))
+            for path in (CI, CI.with_name("gke-pr.yml"), CI.with_name("native-checks.yml"))
             for line in path.read_text(encoding="utf-8").splitlines()
             if line.strip().startswith("pattern: ") and "-*-" in line
         ]

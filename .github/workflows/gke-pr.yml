@@ -23,12 +23,14 @@ jobs:
       allowed: ${{ steps.allowed.outputs.allowed }}
       base_sha: ${{ steps.identity.outputs.base_sha }}
       head_sha: ${{ steps.identity.outputs.head_sha }}
+      native_checks: ${{ steps.changes.outputs.code }}
     steps:
       - name: Check out the base checker
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Bind the live PR and all actors
         id: identity
@@ -52,6 +54,19 @@ jobs:
           HEAD_SHA: ${{ steps.identity.outputs.head_sha }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -I tests/test_gke_pr_admission.py --workflows
+      - name: Check for codegen or test changes
+        id: changes
+        env:
+          PR_BASE: ${{ steps.identity.outputs.base_sha }}
+          PR_HEAD: ${{ steps.identity.outputs.head_sha }}
+        run: |
+          # Only a clean three-dot diff can skip native checks.
+          code=true
+          if git diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none \
+            "$PR_BASE...$PR_HEAD" -- pineforge_codegen/ tests/; then
+            code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
       - name: Admit the checked immutable head
         id: allowed
         run: echo "allowed=true" >> "$GITHUB_OUTPUT"
@@ -244,9 +259,17 @@ jobs:
               print("::error::PR admission or a test leg did not succeed")
           sys.exit(0 if passed else 1)
 
+  native-checks:
+    needs: [admit]
+    if: ${{ needs.admit.outputs.allowed == 'true' && needs.admit.outputs.native_checks == 'true' }}
+    permissions: {contents: read}
+    uses: ./.github/workflows/native-checks.yml
+    with:
+      head_sha: ${{ needs.admit.outputs.head_sha }}
+
   result:
     name: gate
-    needs: [admit, workflow-lint, package-files, pytest, differential, test-check]
+    needs: [admit, workflow-lint, package-files, pytest, differential, test-check, native-checks]
     if: always()
     runs-on: ubuntu-24.04
     permissions: {contents: read, statuses: write}
