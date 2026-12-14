@@ -103,9 +103,7 @@ def _record_unpinned_capability(program, request):
         "gaps_node": request.kwargs.get("gaps"),
     })
 REQUEST_REF_ANNOTATION = "pf_request_ref"
-# On a request whose symbol can select the chart's or another symbol's: it
-# read the chart before it read a feed, and keeps that lowering where no feed
-# can be keyed (``unpin_requests``).
+# The support checker marks a request that can select the chart or another symbol.
 CHART_FALLBACK_ANNOTATION = "pf_request_chart_fallback"
 # On a request of another symbol whose symbol or timeframe reaches it through
 # a helper's parameters: the support checker's warning, which
@@ -896,35 +894,18 @@ def pass_warning(node: ASTNode, message: str, hint: str) -> tuple:
 
 
 def unpin_requests(program: Program, reasons: dict[int, str]) -> None:
-    """Give each request ``reasons`` names (by id: a request of another
-    symbol whose symbol registration cannot compute before the first bar)
-    the lowering it had before it read a feed: its ``na``, whose reads stop
-    the run with the request named; or, for one whose symbol can select the
-    chart's (``CHART_FALLBACK_ANNOTATION``), the chart's bars, with the
-    warning it had. Each is reported with its reason."""
+    """Lower requests that registration cannot resolve to their typed ``na``.
+
+    Report the reason for each request and keep its stop at each read.
+    """
     from .security_contexts import PASS_WARNINGS_ANNOTATION
 
     funcs = {s.name: s for s in program.body if isinstance(s, FuncDef)}
     requests = {id(node): node for node in _nodes(program) if id(node) in reasons}
     refs = {id((node.annotations or {}).get(REQUEST_REF_ANNOTATION)) for node in requests.values()}
-    chart_refs = {id(node.annotations.get(REQUEST_REF_ANNOTATION)) for node in requests.values()
-                  if (node.annotations or {}).get(CHART_FALLBACK_ANNOTATION)}
     swaps: dict[int, ASTNode] = {}
     warnings = []
-    for request_id, request in list(requests.items()):
-        if (request.annotations or {}).get(CHART_FALLBACK_ANNOTATION):
-            request.annotations = {
-                k: v for k, v in request.annotations.items()
-                if k not in (LOWERING_ANNOTATION, REQUEST_REF_ANNOTATION, UNPINNED_ANNOTATION,
-                             CHART_FALLBACK_ANNOTATION, FEED_WARNING_ANNOTATION)}
-            warnings.append(pass_warning(
-                request,
-                f"{spell_call(request)}: this request can select an alternate "
-                "symbol, but PineForge always loads the current chart symbol.",
-                f"It reads no feed of another symbol: {reasons[request_id]}. Every reachable "
-                "symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact "
-                "results."))
-            continue
+    for request_id, request in requests.items():
         lowered = _na_of(request, funcs)
         _record_unpinned_capability(program, request)
         marker = (request.annotations or {}).get(UNPINNED_ANNOTATION)
@@ -943,10 +924,7 @@ def unpin_requests(program: Program, reasons: dict[int, str]) -> None:
             f"registration computes before the first bar; {reasons[request_id]}."))
     for node in _nodes(program):
         marker = (node.annotations or {}).get(UNPINNED_ANNOTATION)
-        if isinstance(marker, dict) and "ref" in marker and id(marker["ref"]) in chart_refs:
-            node.annotations = {k: v for k, v in node.annotations.items()
-                                if k != UNPINNED_ANNOTATION}
-        elif isinstance(marker, dict) and "ref" in marker and id(marker["ref"]) in refs:
+        if isinstance(marker, dict) and "ref" in marker and id(marker["ref"]) in refs:
             node.annotations = {**node.annotations,
                                 UNPINNED_ANNOTATION: {k: v for k, v in marker.items() if k != "ref"}}
     if swaps:

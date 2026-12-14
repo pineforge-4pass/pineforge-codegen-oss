@@ -13,7 +13,7 @@ from pineforge_codegen.codegen.endless_for import plan_endless_for_loops
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
-from tests._legacy_cpp import without_loop_watchdog
+from tests._legacy_cpp import legacy_prefix_cpp, without_loop_watchdog
 from tests._endless_for_cases import (
     BASELINE, BASELINE_SOURCES, CONTROLS, FIXTURES, FUNCTION_RUNS,
     LATER_FINITE_LOOP, LATER_LOOP_SOURCES, LATER_LOOP_TARGETS,
@@ -94,6 +94,7 @@ def _assert_prior_cpp(name, prior_cpp_hashes):
     cpp = without_loop_watchdog(transpile(BASELINE_SOURCES[name]))
     cpp = without_ordered_na_predicate(cpp)
     cpp = without_nonfinite_float_forms(cpp)
+    cpp = legacy_prefix_cpp(cpp)
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == (
         prior_cpp_hashes[name]["cpp_sha256"]
     ), f"C++ differs from the prior counted-loop lowering: {name}"
@@ -335,7 +336,7 @@ def test_a_chain_in_an_unused_branch_stops_despite_a_sibling_shadow():
 def test_replacing_a_loop_keeps_the_later_finite_loops_cpp(
     name, target, prior_cpp_hashes,
 ):
-    cpp = transpile(BASELINE_SOURCES[name])
+    cpp = legacy_prefix_cpp(transpile(BASELINE_SOURCES[name]))
     # The preceding endless loop changes, so the full C++ must differ.
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() != (
         prior_cpp_hashes[name]["cpp_sha256"]

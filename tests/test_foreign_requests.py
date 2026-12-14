@@ -182,6 +182,25 @@ def test_omitted_currency_keeps_base_key_descriptor_and_cpp(tmp_path):
     )
     assert json.dumps(result["requests"]) == json.dumps(base["requests"])
     cpp = legacy_tickerid_cpp(result["cpp"])
+    # The currency reference predates the single chart ID comparison.
+    cpp = cpp.replace(
+        """    // Compare instrument IDs. Only the manifest can resolve a ticker alias.
+    bool _pf_symbol_is_chart(const std::string& symbol) const {
+        const auto facts = symbol_facts_.find(symbol);
+        const auto& _pf_id = facts != symbol_facts_.end() && !facts->second.canonical.empty()
+            ? facts->second.canonical : symbol;
+        return _pf_id == syminfo_.tickerid;
+    }""",
+        """    // A request of another symbol reads the chart when its symbol string is the
+    // chart's: the one the requests manifest resolves it to, else the chart's
+    // ticker id or ticker (syminfo.ticker reads the chart).
+    bool _pf_symbol_is_chart(const std::string& symbol) const {
+        const auto facts = symbol_facts_.find(symbol);
+        if (facts != symbol_facts_.end() && !facts->second.canonical.empty())
+            return facts->second.canonical == syminfo_.tickerid;
+        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;
+    }""",
+    )
     assert without_ordered_na_predicate(cpp).encode("utf-8") == base["cpp"].encode("utf-8")
 
 
@@ -572,10 +591,18 @@ def test_symbol_that_can_select_another_never_reads_the_chart_for_it(tmp_path_fa
         assert same(fed.trace[chart_open]["pf_c"], float("nan") if i is None else closes[i])
 
 
-def test_ticker_arm_of_a_symbol_that_can_select_another_reads_the_chart(tmp_path_factory):
-    """Registration computes ``syminfo.ticker`` as the chart's ticker
-    ("ETHUSDT"), which reads the chart as ``syminfo.tickerid`` does: it was
-    compared with the ticker id only, and stopped the run."""
+def test_bare_ticker_does_not_identify_the_chart_across_exchanges():
+    cpp = transpile(_price_request(symbol='"ETHUSDT"'))
+    (lookup,) = re.findall(r"bool _pf_symbol_is_chart\(.*?\n    \}", cpp, re.DOTALL)
+    assert "facts->second.canonical" in lookup
+    assert "syminfo_.tickerid" in lookup
+    assert not re.search(r"\bsyminfo_\.ticker\b", lookup)
+    assert "else if (_pf_symbol_data_installed(_pf_symbol," in cpp
+
+
+def test_ticker_arm_resolved_to_the_chart_reads_the_chart(tmp_path_factory):
+    """A bare ticker can name more than one exchange. The manifest resolves
+    this one to the same instrument as the chart."""
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("xe_alternate_ticker")
     feed_path, _ = _chart(engine, base)
@@ -584,27 +611,40 @@ def test_ticker_arm_of_a_symbol_that_can_select_another_reads_the_chart(tmp_path
                         ("xe-alt-chart", "syminfo.tickerid")):
         build(_traced("c", 'useOther = input.bool(false, "Other")\n'
                            f'c = request.security({symbol}, "60", close)\n' + TRADE), base / key)
-        runs[key] = run(engine, base / key, feed_path, None)
+        root = write_root(base, key, "BINANCE:ETHUSDT", "15", symbols={"ETHUSDT": FACTS})
+        manifest = root / key / "requests.json"
+        data = json.loads(manifest.read_text())
+        data["symbols"]["ETHUSDT"]["canonical"] = "BINANCE:ETHUSDT"
+        manifest.write_text(json.dumps(data))
+        runs[key] = run(engine, base / key, feed_path, root)
         assert runs[key].ok, runs[key].error
     assert runs["xe-alt-ticker"].trace == runs["xe-alt-chart"].trace
 
 
-def test_symbol_that_can_select_the_chart_through_a_helper_keeps_the_chart_lowering():
-    """``f(useOther ? "PF:A" : mysym)``, ``mysym`` a ``var`` (no value before
-    the first bar): registration cannot key it, so the request keeps the
-    chart lowering every earlier build emitted, with its warning. It became a
-    deferred refusal, which stopped the run for the chart's arm too."""
+def test_unresolved_chart_choice_uses_the_unpinned_request_path():
+    """Registration cannot read a var before the first bar, even when
+    one choice is the chart. Report the same reason as for other symbols."""
     result = transpile_full(HEAD + 'useOther = input.bool(false, "Other")\n'
                             'var string mysym = syminfo.tickerid\n'
                             'f(s) => request.security(s, "60", close)\n'
                             'c = f(useOther ? "PF:A" : mysym)\n' + TRADE)
-    (warning,) = [d for d in result["diagnostics"] if "alternate symbol" in d.message]
+    (warning,) = [d for d in result["diagnostics"] if "no data is pinned" in d.message]
     assert ('its symbol useOther ? "PF:A" : mysym on the call path f() is not a value '
             'registration computes before the first bar') in warning.hint
-    assert not any("no data is pinned" in d.message for d in result["diagnostics"])
-    # Ignore helper definitions; this chart-only body still emits no stop.
-    body = result["cpp"].split("class GeneratedStrategy", 1)[1]
-    assert "pine_runtime_error" not in body and "_PF_OTHER_SYMBOL_STOP" not in body and "_pf_symbol" not in body
+    assert "register_security_eval" not in result["cpp"]
+    assert PINNED in result["cpp"]
+
+
+def test_unresolved_chart_choice_keeps_the_stop_on_each_bound_read():
+    cpp = transpile(HEAD + 'useOther = input.bool(false, "Other")\n'
+                    'var string mysym = syminfo.tickerid\n'
+                    'f(s) =>\n'
+                    '    float sample = request.security(s, "60", close)\n'
+                    '    sample + sample\n'
+                    'c = f(useOther ? "PF:A" : mysym)\n' + TRADE)
+    call = 'request.security(s, \\"60\\", ...)'
+    assert cpp.count(f'_PF_OTHER_SYMBOL_STOP("request.security", nullptr, "{call}", 6, '
+                     f'"{call} at line 6: {PINNED}")') == 2
 
 
 def test_reassigned_tuple_request_stops_where_it_is_evaluated(tmp_path_factory):

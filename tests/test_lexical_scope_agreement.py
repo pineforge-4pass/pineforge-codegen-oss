@@ -20,7 +20,9 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp
-from tests._legacy_cpp import legacy_close_sites, without_loop_watchdog, without_udt_namespace
+from tests._legacy_cpp import (
+    legacy_close_sites, legacy_prefix_cpp, without_loop_watchdog, without_udt_namespace,
+)
 from tests._numeric_expected import prior_array_index_checks
 
 
@@ -221,6 +223,7 @@ def test_measured_acceptance_keeps_fixed_main_cpp(probe, accepted_cpp_baseline):
     projected = prior_array_index_checks(projected)
     # derived from the rule; the old value had no TradingView reading
     projected = legacy_close_sites(projected, source)
+    projected = legacy_prefix_cpp(projected)
     assert hashlib.sha256(projected.encode()).hexdigest() == expected["cpp_sha256"], probe
 
 
@@ -236,6 +239,7 @@ def test_acceptance_changed_on_purpose_keeps_its_own_pinned_cpp(probe, accepted_
     projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
     # derived from the rule; the old value had no TradingView reading
     projected = legacy_close_sites(projected, source)
+    projected = legacy_prefix_cpp(projected)
     actual = hashlib.sha256(projected.encode()).hexdigest()
     # Were the C++ main's again, the script would belong in the pin above.
     assert actual != main["cpp_sha256"], probe

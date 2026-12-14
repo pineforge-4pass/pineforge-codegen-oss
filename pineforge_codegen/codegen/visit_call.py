@@ -3210,26 +3210,19 @@ class CallVisitor:
         if namespace == "syminfo":
             if func_name in {"prefix", "ticker"}:
                 symbol = node.args[0] if node.args else node.kwargs.get("symbol")
-                symbol_expr = self._visit_expr(symbol) if symbol is not None else "syminfo_.tickerid"
-                if symbol_expr == "syminfo_.tickerid":
-                    return ("_pf_derive_prefix(syminfo_.tickerid)" if func_name == "prefix"
-                            else "syminfo_.ticker")
+                symbol_expr = self._strategy_string_arg(symbol)
                 if func_name == "prefix":
-                    result_expr = (
-                        "_pf_colon == std::string::npos "
-                        "|| _pf_colon + 1 == _pf_symbol.size() "
-                        "? std::string() : _pf_symbol.substr(0, _pf_colon)"
-                    )
+                    split = "return _pf_derive_prefix(_pf_symbol); "
                 else:
-                    result_expr = (
-                        "_pf_colon == std::string::npos "
-                        "? _pf_symbol : _pf_symbol.substr(_pf_colon + 1)"
+                    split = (
+                        "const auto _pf_colon = _pf_symbol.find(':'); "
+                        "return _pf_colon == std::string::npos "
+                        "? _pf_symbol : _pf_symbol.substr(_pf_colon + 1); "
                     )
                 return (
                     "([](const auto& _pf_symbol) { "
                     "if constexpr (std::is_same_v<std::decay_t<decltype(_pf_symbol)>, std::string>) { "
-                    "const auto _pf_colon = _pf_symbol.find(':'); "
-                    f"return {result_expr}; "
+                    f"{split}"
                     "} else { return std::string(); } "
                     f"}})({symbol_expr})"
                 )
