@@ -7963,7 +7963,7 @@ class SecurityEmitter:
         def walk(value) -> bool:
             if value is None:
                 return False
-            if hasattr(value, "__dict__"):
+            if isinstance(value, ASTNode):
                 return self._expr_depends_on_security_mutables(
                     value,
                     security_mutable_names,

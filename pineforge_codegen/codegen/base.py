@@ -2017,7 +2017,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if isinstance(node, dict):
                 stack.extend(node.values())
                 continue
-            if not hasattr(node, "__dict__"):
+            if not isinstance(node, (ASTNode, TypeField)):
                 continue
             nid = id(node)
             if nid in seen:
@@ -2026,7 +2026,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if isinstance(node, FuncCall):
                 out.append(node)
             for v in vars(node).values():
-                if isinstance(v, (list, tuple, dict)) or hasattr(v, "__dict__"):
+                if isinstance(v, (ASTNode, TypeField, list, tuple, dict)):
                     stack.append(v)
         return out
 
@@ -3396,8 +3396,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         emitted statement/expression slots.  Literal admission is a safety
         proof and therefore needs the larger authored surface: loop bounds and
         iterables, enum/type defaults, function/method parameter defaults kept
-        in ``annotations``, and any future AST-bearing metadata.  ``vars()``
-        plus identity de-duplication is both exhaustive and cycle-safe.
+        in ``annotations``, and other nodes in metadata containers. Only
+        syntax records expose children; other metadata objects are leaves.
         """
 
         seen: set[int] = set()
@@ -3423,7 +3423,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 for child in value:
                     yield from walk(child)
                 return
-            if hasattr(value, "__dict__"):
+            if isinstance(value, (ASTNode, TypeField)):
                 for child in vars(value).values():
                     yield from walk(child)
 

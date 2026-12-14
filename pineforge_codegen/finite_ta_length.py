@@ -51,6 +51,7 @@ import copy
 from dataclasses import replace
 
 from .ast_nodes import (
+    ASTNode,
     Assignment,
     BinOp,
     FuncCall,
@@ -67,6 +68,7 @@ from .ast_nodes import (
     UnaryOp,
     VarDecl,
 )
+from .limits import iter_ast_nodes, syntax_children
 
 
 _EXTREMA_NAMES = frozenset({"highest", "lowest"})
@@ -463,10 +465,7 @@ def _all_bound_names(program: Program) -> set[str]:
     """Collect authored binders so generated top-level names cannot collide."""
 
     names: set[str] = set()
-
-    def walk(node) -> None:
-        if node is None:
-            return
+    for node, _depth in iter_ast_nodes(program):
         if isinstance(node, VarDecl):
             names.add(node.name)
         if isinstance(node, (FuncDef, MethodDef)):
@@ -483,23 +482,6 @@ def _all_bound_names(program: Program) -> set[str]:
         tuple_names = getattr(node, "names", None)
         if isinstance(tuple_names, list):
             names.update(name for name in tuple_names if isinstance(name, str))
-        if not hasattr(node, "__dict__"):
-            return
-        for value in vars(node).values():
-            if isinstance(value, list):
-                for child in value:
-                    if isinstance(child, tuple):
-                        for item in child:
-                            walk(item)
-                    else:
-                        walk(child)
-            elif isinstance(value, dict):
-                for child in value.values():
-                    walk(child)
-            else:
-                walk(value)
-
-    walk(program)
     return names
 
 
@@ -513,32 +495,11 @@ def _assigned_names(program: Program) -> set[str]:
     """
 
     names: set[str] = set()
-
-    def walk(node) -> None:
-        if node is None:
-            return
+    for node, _depth in iter_ast_nodes(program):
         if isinstance(node, Assignment) and isinstance(node.target, Identifier):
             names.add(node.target.name)
         if isinstance(node, TupleAssign):
             names.update(node.names)
-        if not hasattr(node, "__dict__"):
-            return
-        for value in vars(node).values():
-            if isinstance(value, list):
-                for child in value:
-                    if isinstance(child, tuple):
-                        for item in child:
-                            walk(item)
-                    else:
-                        walk(child)
-            elif isinstance(value, dict):
-                for child in value.values():
-                    walk(child)
-            else:
-                walk(value)
-
-    for statement in program.body:
-        walk(statement)
     return names
 
 
@@ -557,7 +518,7 @@ def _dependency_declarations(
 
     def walk(current, limit: int) -> None:
         nonlocal valid
-        if current is None:
+        if not isinstance(current, ASTNode):
             return
         if isinstance(current, Identifier):
             if current.name in ambiguous_names:
@@ -585,21 +546,8 @@ def _dependency_declarations(
             return
         if isinstance(current, (FuncDef, MethodDef)):
             return
-        if not hasattr(current, "__dict__"):
-            return
-        for value in vars(current).values():
-            if isinstance(value, list):
-                for child in value:
-                    if isinstance(child, tuple):
-                        for item in child:
-                            walk(item, limit)
-                    else:
-                        walk(child, limit)
-            elif isinstance(value, dict):
-                for child in value.values():
-                    walk(child, limit)
-            else:
-                walk(value, limit)
+        for child in syntax_children(current):
+            walk(child, limit)
 
     walk(node, before_index)
     return dependencies, valid
