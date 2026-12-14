@@ -55,6 +55,17 @@ def test_entry_support_is_independent_of_equity_share_and_slippage(percent, tick
     assert orders(percent, ticks) == orders(100, 15) == ['entry:market']
 
 
+@pytest.mark.parametrize('rate', [0, 3])
+def test_on_close_order_support_is_independent_of_risk_free_rate(rate):
+    def orders(setting):
+        return emitted_confirmed_receipt(
+            f'//@version=6\nstrategy("account", process_orders_on_close=true{setting})\n'
+            'strategy.entry("L", strategy.long)'
+        )['orders']
+
+    assert orders(f', risk_free_rate={rate}') == orders('') == ['entry:market']
+
+
 def test_bracket_shape_is_independent_of_entry_direction():
     def orders(direction):
         return emitted_confirmed_receipt(
@@ -64,6 +75,19 @@ def test_bracket_shape_is_independent_of_entry_direction():
         )['orders']
 
     assert orders('long') == orders('short') == ['entry:market', 'exit:bracket']
+
+
+def test_request_resolution_is_independent_of_binding_name():
+    def unresolved(name):
+        receipt = emitted_receipt(
+            f'//@version=6\nstrategy("binding")\n{name} = hl2 * volume\n'
+            f'h = request.security(syminfo.tickerid, "5", {name})\n'
+            'if h > 0\n    strategy.entry("L", strategy.long)'
+        )
+        assert len(receipt['requests']) == 1
+        return receipt['unresolved']
+
+    assert unresolved('close') == unresolved('open') == unresolved('basis') == []
 
 
 @pytest.mark.parametrize('expression', ['ta.wma(close, 5)', 'high + close[2]'])
