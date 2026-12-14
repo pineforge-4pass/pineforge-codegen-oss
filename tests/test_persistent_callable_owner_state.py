@@ -585,6 +585,22 @@ b = right()
     assert _compile_and_run(cpp + _driver(["a", "b"], bars=1)) == ("7.0 115.0\n")
 
 
+def test_history_parameter_is_not_cloned_as_another_functions_local() -> None:
+    cpp = transpile("""//@version=6
+strategy("History ownership")
+prior(float sample) => sample[1]
+counter() =>
+    var int total = 0
+    total += 1
+    total
+a = counter()
+b = counter()
+c = prior(close)
+""")
+    assert "total_cs1" in cpp
+    assert "sample_cs1" not in cpp
+
+
 def test_unrelated_history_parameter_does_not_poison_qualified_clone_init() -> None:
     source = """//@version=6
 strategy("qualified init plus unrelated series param")

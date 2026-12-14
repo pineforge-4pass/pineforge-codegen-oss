@@ -129,15 +129,35 @@ def without_loop_watchdog(cpp: str) -> str:
     kind, sites = instances[0].group("type", "sites")
     support = LOOP_WATCHDOG_CPP.replace("@TYPE@", kind) + "\n\n"
     assert cpp.count(support) == 1
-    storage = re.findall(rf"^    ::{kind}::State {sites}\[([1-9]\d*)\]\{{\}};\n", cpp, re.M)
+    storage = re.findall(
+        rf"^    std::array<::{kind}::State, ([1-9]\d*)> {sites}\{{\}};\n", cpp, re.M)
     assert len(storage) == 1
     size = storage[0]
     assert all(m.group("type", "sites") == (kind, sites) and int(m["index"]) < int(size)
                for m in instances)
-    member = f"    ::{kind}::State {sites}[{size}]{{}};\n"
-    reset = f"        std::fill_n(this->{sites}, {size}, ::{kind}::State{{}});\n"
-    assert cpp.count(reset) == 1
-    cpp = cpp.replace(member, "", 1).replace(reset, "", 1)
+    member = f"    std::array<::{kind}::State, {size}> {sites}{{}};\n"
+    reset = f"        this->{sites} = {{}};\n"
+    # The loop state is the last checkpoint field. Remove its declaration
+    # and the corresponding copies without renumbering any script fields.
+    value = f"decltype(GeneratedStrategy::{sites})"
+    field, = re.findall(
+        rf"^        (?:\w+<)?{re.escape(value)}(?:>::snapshot_type)? (_pf_value_\d+);$",
+        cpp, re.M,
+    )
+    saved = f"_pf_script_state_checkpoint_->{field}"
+    trait = re.search(rf"^        (\w+)<{re.escape(value)}>::snapshot_type {field};$", cpp, re.M)
+    if trait:
+        policy = f"{trait[1]}<{value}>"
+        slot = f"        {policy}::snapshot_type {field};\n"
+        take = f"            {policy}::take({sites}),\n"
+        restore = f"        {policy}::restore(this->{sites}, {saved});\n"
+    else:
+        slot = f"        {value} {field};\n"
+        take = f"            {sites},\n"
+        restore = f"        this->{sites} = {saved};\n"
+    for fragment in (member, reset, slot, take, restore):
+        assert cpp.count(fragment) == 1, fragment
+        cpp = cpp.replace(fragment, "", 1)
     cpp = cpp.replace(LOOP_CLOCK_INCLUDE + "\n", "", 1).replace(support, "", 1)
     cpp = declaration.sub("", cpp)
     for timer, count in {m.group("timer", "count") for m in instances}:

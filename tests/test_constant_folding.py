@@ -149,6 +149,38 @@ def test_member_name_is_not_a_read_of_an_input():
     assert "n" not in gen._input_backed_vars
 
 
+def test_scalar_initializer_reads_the_binding_visible_in_its_block():
+    gen = _generator('''n = input.int(7, "Length")
+var int outerSeed = n
+if close > open
+    int n = 3
+    var int innerSeed = n
+''')
+    initializers = gen.ctx.var_member_init_exprs
+    assert gen._scalar_var_init_depends_on_runtime_input(initializers["outerSeed"])
+    assert not gen._scalar_var_init_depends_on_runtime_input(initializers["innerSeed"])
+    assert "innerSeed = n;" in gen.generate()
+
+
+def test_matrix_initializer_is_inferred_beside_a_scalar_with_the_same_name():
+    gen = _generator("""if close > open
+    grid = matrix.new<int>(2, 2, 1)
+else
+    grid = 1
+""")
+    assert gen._matrix_specs["grid"].element.name == "int"
+
+
+@pytest.mark.parametrize("text", ["array.new", "array.from"])
+def test_constructor_words_in_a_string_do_not_make_an_array(text):
+    cpp = transpile(f'''//@version=6
+strategy("String storage")
+var string labelText = "{text}"
+plot(str.length(labelText))
+''')
+    assert "std::string labelText" in cpp
+
+
 def test_shadowed_name_does_not_hide_a_math_member():
     gen = _generator('n = input.int(7, "Length")\n')
     gen._lexical_known_var_tombstones = {"max"}
@@ -376,7 +408,9 @@ def test_known_names_are_bound_as_numeric_values_not_rewritten(monkeypatch) -> N
     assert gen._resolve_known("length / length2") == "4"
     assert gen._resolve_known("math.abs(-length)") == "16"
     assert gen._resolve_known("math.log(math.e)") == "1"
-    assert gen._resolve_known("abs(7)") == "abs(7)"
+    # Derived from the rule; the old value had no TradingView reading.
+    assert gen._resolve_known("abs(7)") == "7"
+    assert gen._resolve_known("abs(-abs)") == "8"
     monkeypatch.setattr(gen, "_known_var_is_lexically_shadowed", lambda name: name == "length")
     assert gen._resolve_known("length / length2") == "length / length2"
 

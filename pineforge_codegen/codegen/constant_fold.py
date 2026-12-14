@@ -135,8 +135,6 @@ def fold_numeric_expression(
             ))
         if isinstance(node, ast.Call) and not node.keywords:
             spelling = _spelling(node.func)
-            if spelling.split(".", 1)[0] in known_values:
-                raise ValueError("numeric function name is shadowed")
             function = _FUNCTIONS[spelling]
             args = [visit(arg, depth + 1) for arg in node.args]
             if spelling in ("round", "math.round"):

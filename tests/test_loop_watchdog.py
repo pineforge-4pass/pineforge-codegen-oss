@@ -160,6 +160,31 @@ int main() {
     return run_emitted_tu(cpp, driver, opt="-O2", label=label)
 
 
+def test_fill_rollback_restores_loop_countdowns():
+    cpp = transpile('''//@version=6
+strategy("Loop rollback", calc_on_order_fills=true)
+total = 0
+for i = 1 to 3
+    total += i
+plot(total)
+''')
+    assert "decltype(GeneratedStrategy::_pf_loop_watchdog_sites)" in cpp
+    driver = r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    auto& site = strategy._pf_loop_watchdog_sites[0];
+    site.bar = 4;
+    site.remaining = 80;
+    strategy.snapshot_script_state();
+    site.remaining = 7;
+    strategy.restore_script_state();
+    std::cout << site.remaining;
+}
+'''
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="loop rollback") == "80"
+
+
 def test_helper_loop_excludes_time_between_entries_on_the_same_bar():
     source = HEADER + """f(int n) =>
     int result = 0

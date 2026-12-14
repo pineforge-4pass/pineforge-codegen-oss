@@ -701,25 +701,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # are themselves sets (analyzer stores ``dict[str, set]``), so we must
         # iterate each value in ``sorted`` order to be hash-seed independent.
         all_func_scoped_series: list[str] = []
-        for owner, svars in func_series_members.items():
+        for owner, svars in self._func_local_series_names.items():
             for sv in sorted(svars):
                 exact = self._func_var_storage_name(owner, sv)
-                # Translate only a persistent member with exact Series storage.
-                if (self._safe_name(exact)
-                        in self._series_var_member_names):
-                    storage = exact
-                elif (sv in self._qualified_func_var_raw_names
-                      and sv not in self._func_nonpersistent_series_vars.get(
-                          owner, set()
-                      )):
-                    # A local may reuse the name of another UDF's persistent
-                    # state. It has no class-member identity to propagate into
-                    # every other function's clone map; doing so remaps an
-                    # initializer's earlier global read to a bogus ``x_csN``
-                    # Series member before the persistent local is active.
-                    continue
-                else:
-                    storage = sv
+                # Only the callee's own storage travels with its caller.
+                # A history parameter belongs to the call that supplies it.
+                storage = exact if self._safe_name(exact) in self._series_var_member_names else sv
                 if storage not in all_func_scoped_series:
                     all_func_scoped_series.append(storage)
         # Also include function-scoped var_members (same ordered-list rationale).
@@ -1522,12 +1509,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         """
         if init_ast is None:
             return False
-        runtime_names = set(self._input_backed_vars) | set(self._derived_input_expr)
         for node in self._walk_ast(init_ast):
             if isinstance(node, FuncCall) and self._is_input_call(node):
                 return True
-            if isinstance(node, Identifier) and node.name in runtime_names:
-                return True
+            if isinstance(node, Identifier):
+                binding = ValueBindings.declaration_of(node)
+                if (binding is not None and binding[0] in self._direct_program_var_decl_nodes
+                        and (binding[1] in self._input_backed_vars
+                             or binding[1] in self._derived_input_expr)):
+                    return True
         return False
 
     def _series_var_init_keeps_preamble(self, init_str: str, init_ast,
@@ -1601,6 +1591,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         }:
             return False
 
+        # The constructor knows only script-level values. A block read
+        # must wait for the declaration that supplies it.
+        if not top_level and any(
+            isinstance(read, Identifier)
+            and (binding := ValueBindings.declaration_of(read)) is not None
+            and binding[0] not in self._direct_program_var_decl_nodes
+            for read in self._walk_ast(init_ast)
+        ):
+            return True
         ctor_val = self._resolve_known(init_str)
         ctor_val = self._typed_na_init(ctor_val, name, ptype)
         return (
@@ -1737,7 +1736,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # These values are assigned by the statement walk, after the legacy
         # first-bar preamble. Constants are inlined at reads and plain inputs
         # already run before that preamble, so neither needs a new route.
-        statement_values = set(self._direct_program_tuple_binding_names)
+        statement_values = {
+            (id(decl), name)
+            for name, (decl, _) in self._direct_program_tuple_bindings.items()
+        }
         for decl, nested in block_declarations(self.ctx.ast.body):
             if decl.is_var or decl.is_varip:
                 continue
@@ -1751,7 +1753,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     # the preamble cannot build a ``var`` aggregate from it.
                     and decl.name not in self._global_mutable_infos):
                 continue
-            statement_values.add(decl.name)
+            statement_values.add((id(decl), decl.name))
 
         # A preamble-initialized variable can also have been changed by an
         # earlier statement (a reassignment, field write or collection method).
@@ -1779,9 +1781,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         target = part.args[0] if part.args else part.kwargs.get("id")
                 while isinstance(target, (MemberAccess, Subscript)):
                     target = target.object
-                if (isinstance(target, Identifier)
-                        and target.name in self._all_bound_names):
-                    first_writes.setdefault(target.name, position)
+                if isinstance(target, Identifier):
+                    binding = ValueBindings.write_declaration(target) or ValueBindings.declaration_of(target)
+                    if binding is not None:
+                        first_writes.setdefault(binding, position)
 
         def reads_statement_value(stmt):
             scopes = self.ctx.identifier_binding_scopes
@@ -1794,10 +1797,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     self._budget.check(phase=Phase.CODEGEN)
                 for part in self._walk_ast(value):
                     if (isinstance(part, Identifier)
-                            and (part.name in statement_values
+                            and (binding := ValueBindings.declaration_of(part)) is not None
+                            and (binding in statement_values
                                  or (id(part) in self._outer_var_init_reads
                                      and part.name not in self._input_backed_vars)
-                                 or first_writes.get(part.name, before) < before)
+                                 or first_writes.get(binding, before) < before)
                             and (not globals_only
                                  or scopes.get(id(part)) == "global")):
                         return True
@@ -1913,7 +1917,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if not is_callable_scoped:
                 # Later aggregate aliases/constructors must follow any var
                 # whose initialization moved out of the preamble as well.
-                statement_values.add(stmt.name)
+                statement_values.add((node_id, stmt.name))
             base_flag = f"_pf_var_init_{self._safe_name(member_name)}"
             flag = allocate_flag(base_flag)
             self._runtime_scalar_var_init_members.add(member_name)
@@ -2852,10 +2856,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     self._array_vars.add(stmt.name)
                     self._collection_types.setdefault(stmt.name, declared_spec)
                     continue
-            elif stmt.name not in gem:
-                # Reassignment removes a binding from global_expr_map. Its
-                # initializer still establishes its matrix handle type, also
-                # for declarations inside top-level control-flow blocks.
+            elif gem.get(stmt.name) is not stmt.value:
+                # Only the declaration whose initializer was retained can
+                # rely on the later global member pass.
                 declared_spec = self._type_spec_from_expr(stmt.value)
             else:
                 # An available initializer still uses the established member
@@ -4212,56 +4215,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             for child in walk_nodes(fi.node):
                 owner_by_node[id(child)] = fi.name
 
-        # ``ctx.series_vars`` is a legacy raw-name union.  A raw name can bind
-        # both an exact Series declaration and an unrelated scalar declaration
-        # (sibling blocks, or a callable local shadowing a global).  Such calls
-        # may need a synthetic history bridge even though the raw name appears
-        # in that union, so reserve the bridge up front; source-order lexical
-        # state decides whether the emitted call actually uses it.
-        binding_series_states: dict[str, set[bool]] = {}
-        var_metadata = getattr(
-            self.ctx, "var_member_metadata_by_node", {}
-        ) or {}
-        for decl in walk_nodes(self.ctx.ast):
-            if isinstance(decl, VarDecl):
-                metadata = var_metadata.get(id(decl))
-                if metadata is not None:
-                    exact_member = self._safe_name(metadata[1])
-                    is_series = exact_member in self._series_var_member_names
-                else:
-                    is_series = self._decl_binding_is_series(
-                        id(decl), decl.name
-                    )
-                binding_series_states.setdefault(decl.name, set()).add(
-                    is_series
-                )
-            elif isinstance(decl, TupleAssign):
-                for name in decl.names:
-                    if name != "_":
-                        binding_series_states.setdefault(name, set()).add(
-                            self._decl_binding_is_series(id(decl), name)
-                        )
-            elif isinstance(decl, ForStmt):
-                if decl.var:
-                    binding_series_states.setdefault(decl.var, set()).add(
-                        False
-                    )
-            elif isinstance(decl, ForInStmt):
-                loop_names = (
-                    [decl.var]
-                    if decl.var
-                    else list(decl.vars or [])
-                )
-                for name in loop_names:
-                    if name and name != "_":
-                        binding_series_states.setdefault(name, set()).add(
-                            False
-                        )
-        ambiguous_series_names = {
-            name for name, states in binding_series_states.items()
-            if len(states) > 1
-        }
-
         # A history parameter holding a user-defined object or a drawing keeps
         # the references its calls passed (``_series_param_element_cpp_type``).
         handle_cpp_types = {
@@ -4647,10 +4600,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                             )
                             if owner_series_cpp_type == expected_cpp_type:
                                 needs_bridge = False
+                        binding = ValueBindings.declaration_of(arg)
                         if (
                             owner_series_cpp_type is None
-                            and arg.name in self.ctx.series_vars
-                            and arg.name not in ambiguous_series_names
+                            and binding is not None
+                            and self._decl_binding_is_series(*binding)
                             and self._series_type_for(arg.name)
                                 == expected_cpp_type
                         ):
@@ -5100,7 +5054,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         bindings: dict[str, list] = {}
         ambiguous_names: set[str] = set()
         mutable_targets: set[int] = set()
-        methods: set[str] = set()
         requests: list[int] = []
         stack = [(root, None, root, None) for root in reversed(roots)]
         while stack:
@@ -5132,7 +5085,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 owner = function_keys.get(key, node.name)
                 if isinstance(node, MethodDef):
                     owner = f"{node.type_name}.{node.name}"
-                    methods.add(node.name)
             elif isinstance(node, ForStmt):
                 names = [node.var]
             elif isinstance(node, ForInStmt):
@@ -5249,7 +5201,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if (isinstance(parent, MemberAccess) and parent.object is node
                     and isinstance(parents.get(id(parent)), FuncCall)):
                 call = parents[id(parent)]
-                if call.callee is parent and parent.member not in methods:
+                if call.callee is parent and not self._wide_method_call_bindings().get(id(call)):
                     method = parent.member
             elif isinstance(parent, FuncCall):
                 func, namespace = self._resolve_callee(parent.callee)
@@ -6004,29 +5956,22 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 else:
                     lines.append(f"    {handle_cpp} {safe};")
                 continue
-            # Detect array vars from init expression. Guard the substring
-            # heuristic against a UDT constructor that merely WRAPS array.new /
-            # array.from in its arguments — e.g.
-            # ``var draw d = draw.new(array.new<line>(), array.new<line>())``
-            # must declare as ``draw``, not ``std::vector<double>``. (Drawing
-            # made this latent collision reachable.)
+            # Array storage follows the declaration and its inferred type.
             _init_str_s = str(init_str)
             _is_udt_ctor_init = any(
                 _init_str_s.startswith(f"{u}.new") for u in self._udt_defs
             )
+            # A renamed block member has an exact declaration type even
+            # when the global table contains only the source spelling.
+            info = self._runtime_scalar_var_init_by_member.get(name)
             exact_member_spec = self._global_collection_types.get(name)
+            if info is not None and info["type_spec"] is not None:
+                exact_member_spec = info["type_spec"]
             exact_array_member = (
                 exact_member_spec is not None
                 and exact_member_spec.kind == "array"
             )
-            if exact_array_member or (
-                not _is_udt_ctor_init
-                and (
-                    "array.new" in _init_str_s
-                    or "array.from" in _init_str_s
-                    or name in self._array_vars
-                )
-            ):
+            if exact_array_member or (not _is_udt_ctor_init and name in self._array_vars):
                 self._array_vars.add(name)
                 array_spec = self._widen_array_spec_for_name(
                     name, exact_member_spec or self._array_spec_for_name(name)
@@ -6525,13 +6470,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._emit_runtime_security_templates(_runtime_templates)
         _script_state_hooks: list[str] = []
         if self._loop_watchdog_count:
-            # Instrumentation state is per strategy and survives fill rollback.
-            # A fresh run (even one repeating only bar zero) must start clean.
+            # Evaluator emission determines the final number of loop sites.
+            # Their countdowns roll back with the rest of the script.
             sites = self._loop_watchdog_sites()
             state_type = f"::{self._loop_watchdog_type()}::State"
-            _script_state_hooks.append(f"    {state_type} {sites}[{self._loop_watchdog_count}]{{}};")
-            lines.insert(watchdog_reset_at,
-                         f"        std::fill_n(this->{sites}, {self._loop_watchdog_count}, {state_type}{{}});")
+            _script_state_hooks.append(
+                f"    std::array<{state_type}, {self._loop_watchdog_count}> {sites}{{}};")
+            _script_state_members.append(sites)
+            lines.insert(watchdog_reset_at, f"        this->{sites} = {{}};")
         self._emit_script_state_hooks(_script_state_hooks, _script_state_members)
         _script_state_hooks = _runtime_templates + _script_state_hooks
         lines[_script_state_hooks_at:_script_state_hooks_at] = _script_state_hooks
