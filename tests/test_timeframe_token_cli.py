@@ -73,6 +73,13 @@ def test_a_result_is_one_compact_line(monkeypatch):
     assert out == b'{"version":1,"tokens":["240","D",null]}\n'
 
 
+def test_request_and_result_follow_protocol_version(monkeypatch):
+    monkeypatch.setattr(timeframe_token_cli, "PROTOCOL_VERSION", 2)
+    assert _main(monkeypatch, b'{"version":2,"values":[]}') == (
+        0, b'{"version":2,"tokens":[]}\n', "")
+    assert _main(monkeypatch, _request([])) == (2, b"", MALFORMED_TEXT)
+
+
 @pytest.mark.parametrize("value, token", [
     ("1", "1"), ("240", "240"), ("D", "D"), ("1D", "D"), ("2D", "2D"),
     ("W", "W"), ("1W", "W"), ("2W", "2W"), ("M", "1M"), ("1M", "1M"),

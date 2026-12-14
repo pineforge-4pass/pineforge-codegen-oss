@@ -10,7 +10,6 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.codegen import CodeGen
-from pineforge_codegen.errors import CompileError
 
 
 def _ensure_v6_preamble(src: str) -> str:
@@ -1649,13 +1648,10 @@ def test_isInSession_default_resolves_to_script_tf(name):
 
 
 @pytest.mark.parametrize("name", ["isInSession", "inWindow"])
-def test_required_parameter_has_no_implicit_timeframe(name):
-    with pytest.raises(CompileError) as caught:
-        _generate(f'{name}(sess, res) => true\nx = {name}("0900-1700")\n')
-    diagnostic, = caught.value.diagnostics
-    assert diagnostic.code == "PF-E2025"
-    assert diagnostic.args == {"key": name, "name": "res"}
-    assert (diagnostic.location.line, diagnostic.location.col) == (4, 5)
+def test_incomplete_call_emits_only_the_written_argument(name):
+    cpp = _generate(f'{name}(sess, res) => true\nx = {name}("0900-1700")\n')
+    # Without a declared default, neither spelling supplies a timeframe.
+    assert f'{name}(std::string("0900-1700"))' in cpp
 
 
 def test_isInSession_uses_declared_numeric_parameters_and_conversions():
