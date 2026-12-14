@@ -155,7 +155,7 @@ plot(firstV + secondV)
 
 
 def test_requested_loop_keeps_only_the_repeatable_ema_eager():
-    """Derived from the laziness rule (no TradingView reading)"""
+    """Recorded on TradingView (round 18, ta2-s19c-cx-c report.md :143: a helper EMA in a loop takes one update per requested hour)"""
     body = _requested("""\
 smooth(src) => ta.ema(src, 3)
 float totalV = 0.0
@@ -186,7 +186,7 @@ plot(priorV + sideV)
 
 
 def test_requested_counted_loop_can_prove_one_visit_from_its_stride():
-    """Derived from the laziness rule (no TradingView reading)"""
+    """Recorded on TradingView (round 18, ta2-s19c-cx-c report.md :144: the descending range visits only its first index)"""
     body = _requested("""\
 smooth(src) => ta.ema(src, 3)
 float pickedV = 0.0
@@ -264,7 +264,7 @@ plot(v)
 def test_requested_loop_samples_a_guarded_call_on_its_first_actual_visit():
     """Derived from recorded relation P3-2c (TA2 round 17, ta2-s19c-cx-b report.md :134: ta.ema in a conditional branch is lazy) (machine play)
 
-    Derived from the laziness rule (no TradingView reading) for this loop.
+    Recorded on TradingView for this loop (round 18, ta2-s19c-cx-c report.md :143: every visit in one requested hour returns the same EMA value).
     """
     body = _requested("""\
 smooth(src) => ta.ema(src, 3)
