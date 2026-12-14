@@ -1449,9 +1449,7 @@ private:
         if self._security_calls and not any(
             info.get("chart_fallback", True) for info in self._security_eval_info
         ):
-            names.add("_security_helper_series_")
-            if self._security_string_series_declared:
-                names.add("_security_helper_series_str_")
+            names.update(self._security_helper_stores.values())
             # A sparse call's flag says whether the last slot of its helper
             # series in those maps is committed: they restore together.
             for info in self._security_eval_info:
@@ -1616,11 +1614,7 @@ private:
         is non-double."""
         if cpp_val != "na<double>()":
             return cpp_val
-        if ptype == PineType.INT and self._numeric_na_member(name):
-            return cpp_val
-        cpp_type = PINE_TYPE_TO_CPP.get(ptype, "double")
-        if cpp_type == "int" and self._is_int64_builtin_init(name):
-            cpp_type = "int64_t"
+        cpp_type = self._persistent_scalar_cpp_type(name, ptype)
         if cpp_type == "double":
             return cpp_val
         return f"na<{cpp_type}>()"
