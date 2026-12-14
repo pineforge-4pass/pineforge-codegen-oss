@@ -233,6 +233,11 @@ def test_openprofit_percent_uses_current_equity():
     assert "open_profit(current_bar_.close) / initial_capital_" not in cpp
 
 
+def test_openprofit_percent_divides_even_at_zero_equity():
+    cpp = _gen("pct = strategy.openprofit_percent\nplot(pct)\n")
+    assert "= ((open_profit(current_bar_.close) / current_equity()) * 100.0);" in cpp
+
+
 # ---------------------------------------------------------------------------
 # B13 — syminfo.country ISO codes
 # ---------------------------------------------------------------------------
