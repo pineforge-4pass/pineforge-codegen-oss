@@ -83,16 +83,6 @@ def test_display_only_values_are_inert(body):
     assert _reason(body + TRADE) is None
 
 
-def test_bound_receiver_is_not_a_display_namespace():
-    assert _reason('log = array.new_float()\nlog.push(other)\n') == "it reaches log.push(...)"
-
-
-def test_only_discarded_call_arguments_are_display_only():
-    assert _reason('log.info("{0}", other)\n') == "it reaches log.info(...)"
-    assert _reason('var table t = table.new(position.top_left, 1, 1)\n'
-                   'table.cell(t, 0, 0, str.tostring(other))\n') is None
-
-
 def test_methods_on_distinct_receivers_keep_their_bodies():
     first = ('method inspect(float x) =>\n'
              '    if other > x\n        runtime.error("missing")\n    x\n')

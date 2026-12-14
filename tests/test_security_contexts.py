@@ -141,6 +141,24 @@ def test_requested_fields_and_inputs_share_name_ownership(value):
     assert gen._security_fallback_owns_name(read, ())
 
 
+def test_requested_input_ownership_distinguishes_a_bound_receiver():
+    program = _program(
+        "type input\n    float value\n"
+        "method price(input self, float amount) => self.value + amount\n"
+        "builtinPrice = input.price(2.0)\n"
+        "input = input.new(1.0)\n"
+        "methodPrice = input.price(2.0)\n")
+    ValueBindings(program, "<input>").resolve()
+    builtin, _, method = program.body[-3:]
+    gen, ctx, *_ = _generate(HEAD + "original = close\nalias = original\nplot(alias)\n",
+                             True, "<input>")
+    read = ctx.global_expr_map["alias"]
+    ctx.global_expr_map["original"] = builtin.value
+    assert gen._security_fallback_owns_name(read, ())
+    ctx.global_expr_map["original"] = method.value
+    assert not gen._security_fallback_owns_name(read, ())
+
+
 def test_wrapped_scalar_input_reads_its_getter_in_the_evaluator():
     cpp = transpile(HEAD + (
         'factorInput = input.float(2.0, "Scale")\n'

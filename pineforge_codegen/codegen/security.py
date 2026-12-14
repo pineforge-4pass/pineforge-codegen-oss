@@ -13199,8 +13199,11 @@ class SecurityEmitter:
                and value.name not in seen):
             seen.add(value.name)
             value = expressions[value.name]
+        if isinstance(value, FuncCall) and self._is_input_call(value):
+            callee = value.callee
+            return (not isinstance(callee, MemberAccess)
+                    or ValueBindings.namespace_name(callee.object) is not None)
         return (ValueBindings.namespace_name(value) in SECURITY_BAR_FIELDS
-                or (isinstance(value, FuncCall) and self._is_input_call(value))
                 or (self._security_index_inputs
                     and self._security_identifier_is_global_binding(node)
                     and node.name in self._input_backed_vars))

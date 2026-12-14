@@ -2330,9 +2330,12 @@ class SupportChecker:
             tf_node = node.args[1]
         self._check_tf_literal(tf_node, "request.security")
 
-        # Argument validity is independent of how the result is consumed.
+        # gaps / lookahead value-shape check (positional or kwarg). A request
+        # that reads no data (lowered above) never reads them.
+        reads_data = (node.annotations or {}).get(LOWERING_ANNOTATION) not in (
+            "inert", "unpinned")
         gaps_node, lookahead_node = _security_gaps_lookahead(node)
-        if (gaps_node is not None
+        if (reads_data and gaps_node is not None
                 and not self._is_barmerge_member(gaps_node, "gaps_on", "gaps_off")):
             self._err(
                 gaps_node,
@@ -2340,7 +2343,9 @@ class SupportChecker:
                 hint="Codegen only recognizes the barmerge.gaps_* literal; other values are silently treated as gaps_off.",
             )
 
-        if lookahead_node is not None and not self._is_lookahead_value(lookahead_node):
+        if reads_data and lookahead_node is not None and not self._is_lookahead_value(
+            lookahead_node
+        ):
             self._err(
                 lookahead_node,
                 "request.security lookahead must be barmerge.lookahead_on or barmerge.lookahead_off.",
