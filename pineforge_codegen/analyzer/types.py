@@ -823,7 +823,7 @@ class TypeHelper:
                     if recv_spec.name == "linefill" and func in ("get_line1", "get_line2"):
                         return TypeSpec.udt("line")
         if isinstance(value, Identifier):
-            sym = self._symbols.resolve(value.name)
+            sym = self._identifier_symbol(value)
             if sym is not None:
                 if sym.type_spec is not None:
                     return sym.type_spec

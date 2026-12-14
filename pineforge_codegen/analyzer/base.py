@@ -10087,7 +10087,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if value is None:
                 return
             if isinstance(value, Identifier):
-                sym = self._symbols.resolve(value.name)
+                sym = self._identifier_symbol(value)
                 owner = getattr(sym, "_pf_parameter_owner", None)
                 if owner:
                     grouped.setdefault(owner, {})[id(value)] = value.name
@@ -10676,7 +10676,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         """Record the bar field or exact variable binding whose history is read."""
         if isinstance(node.object, Identifier):
             name = node.object.name
-            sym = script_symbol or self._symbols.resolve(name)
+            sym = script_symbol or self._identifier_symbol(node.object)
             local_declaration = (
                 sym is not None and sym.scope != "global"
                 and bool(self._collection_scope_stack)
@@ -10951,8 +10951,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             reads.append(name)
         self._func_global_history_nodes[id(node)] = (owner, name, node)
 
+    def _identifier_symbol(self, node: Identifier) -> Symbol | None:
+        """A copied global keeps the caller's scope even inside a helper."""
+        scope = (self._symbols.global_scope if (node.annotations or {}).get(GLOBAL_ANNOTATION)
+                 else self._symbols.current_scope)
+        return scope.resolve(node.name)
+
     def _visit_Identifier(self, node: Identifier) -> PineType:
-        sym = self._symbols.resolve(node.name)
+        sym = self._identifier_symbol(node)
         if (node.name in _NAMESPACE_PREFIX_IDENTIFIERS
                 and ValueBindings.namespace_name(node, symbol=sym) is not None):
             return PineType.VOID

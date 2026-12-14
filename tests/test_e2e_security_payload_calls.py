@@ -94,7 +94,7 @@ def test_requested_rewrite_leaves_bar_text_in_a_literal():
 
 def test_requested_color_method_uses_scalar_binding():
     body = _eval_body(transpile('//@version=6\nstrategy("Color receiver")\n'
-        'method value(color c) => close\n'
+        'method value(color c) => close + color.t(c)\n'
         'shade = color.red\n'
         'v = request.security(syminfo.tickerid, "60", shade.value())\nplot(v)\n'))
     assert "bar.close" in body
@@ -106,7 +106,8 @@ def test_requested_method_can_read_the_bar_with_an_object_receiver():
 strategy("Requested method")
 type Quote
     float previous
-method current(Quote self) => close
+priceFor(Quote source, float price) => price
+method current(Quote self) => priceFor(self, close)
 quote = Quote.new(open)
 v = request.security(syminfo.tickerid, "60", quote.current())
 plot(v)

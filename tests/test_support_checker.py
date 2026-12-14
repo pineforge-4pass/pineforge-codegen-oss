@@ -532,7 +532,7 @@ def test_request_security_local_shadow_resolves_its_own_declaration():
     assert _errors(src) == []
 
 
-def test_request_security_previously_accepted_unsafe_local_shadow_warns():
+def test_request_security_uses_the_local_symbol():
     src = (
         PRELUDE
         + 'sym = syminfo.tickerid\n'
@@ -542,9 +542,8 @@ def test_request_security_previously_accepted_unsafe_local_shadow_warns():
         + 'data = local_fn()\n'
     )
     assert _errors(src) == []
-    warning, = [d for d in _warnings(src) if "can select an alternate symbol" in d.message]
-    assert warning.message.startswith("request.security(")
-    assert warning.code == "PF-W1523"
+    # The local symbol has its own binding, even when a chart alias shares its name.
+    assert not any(d.code == "PF-W1523" for d in _warnings(src))
 
 
 def test_request_security_lower_tf_alternate_symbol_warning_names_call():

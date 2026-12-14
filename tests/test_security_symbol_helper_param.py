@@ -64,9 +64,10 @@ def test_unused_merge_arguments_do_not_prevent_translation(argument, use, note):
     'sym = "PF:A"\nplot(request.security(sym, "60", close))\n',
 ])
 def test_an_unrelated_chart_alias_cannot_supply_a_foreign_symbol(body):
-    warnings = _messages(PRELUDE + body, Level.WARNING)
-    assert any("lowered to na" in message for message in warnings), warnings
-    assert not any(ALTERNATE in message for message in warnings)
+    diagnostics = _diagnostics(PRELUDE + body)
+    notes = [d.message for d in diagnostics if d.level == Level.NOTE]
+    assert any("lowered to na" in message for message in notes), notes
+    assert not any(ALTERNATE in d.message for d in diagnostics if d.level == Level.WARNING)
 
 
 @pytest.mark.parametrize("body", [

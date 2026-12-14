@@ -7480,8 +7480,9 @@ class SecurityEmitter:
         inlining the evaluator refused (``reason``)."""
         if not self._security_user_call_site(node):
             return
-        if reason is None and (not self._security_requested_calls
-                               or self._security_call_inlinable(node)):
+        # A retry discards the first attempt's diagnostics. Report the call
+        # that the final evaluator actually leaves on the chart.
+        if reason is None and self._security_call_inlinable(node):
             return
         warned = getattr(self, "_security_warned_calls", None)
         if warned is None:
