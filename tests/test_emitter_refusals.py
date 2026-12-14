@@ -116,6 +116,17 @@ def test_unknown_trade_accessor_is_refused(side: str) -> None:
                     "PF-E1045", {"name": f"{side}.nonexistent"}, 4, 21)
 
 
+@pytest.mark.parametrize("accessor, suffix", [
+    ("strategy.closedtrades.profit", ""),
+    ("strategy.opentrades.entry_price", ""),
+    ("strategy.closedtrades.entry_id", ' == "entry"'),
+])
+def test_trade_accessor_requires_its_trade_number(accessor: str, suffix: str) -> None:
+    """A getter and a direct text comparison both need a trade number."""
+    _assert_refused(_script(f"x = {accessor}(){suffix}"), "PF-E2025",
+                    {"key": accessor, "name": "trade_num"}, 3, 5)
+
+
 def test_unknown_strategy_risk_function_is_refused() -> None:
     """An unknown strategy.risk.* function in a switch arm, which the risk
     statement lowering does not take, is refused with its sub-namespace in

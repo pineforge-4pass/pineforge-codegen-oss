@@ -89,6 +89,7 @@ from ..external_requests import _nodes as walk_request_nodes
 from ..limits import iter_ast_nodes, syntax_children
 from ..loop_types import FLOAT_REASSIGNMENT, counted_loop
 from ..parser import short_circuits
+from .constant_fold import fold_constant_expression
 from .helpers import (
     _CPP_COMMENT_OR_LITERAL as _SECURITY_CPP_LITERALS,
     cpp_code_only, na_preserving_int_cast, pine_index_int_cast,
@@ -323,6 +324,14 @@ class _SecurityHelperArgumentFrame(dict):
     @property
     def method(self) -> bool:
         return self.func_info.is_udt_method
+
+
+@dataclass(frozen=True)
+class _SecurityTAReach:
+    """A site can be skipped and can run repeatedly on the same bar."""
+
+    guarded: bool = False
+    repeated: bool = False
 
 
 @dataclass(frozen=True)
@@ -4728,6 +4737,7 @@ class SecurityEmitter:
 
     def _security_read_owned_ta(
         self, sec_id, idx, variant, stack, ta_results, security_mutable_names, lines,
+        *, slot_is_new=None,
     ) -> str:
         """Sample an owned variant at its first executed reach, including
         when it is read as another TA's argument. The optional belongs to
@@ -4735,7 +4745,8 @@ class SecurityEmitter:
         site = self.ctx.ta_call_sites[idx]
         member = variant["member_name"]
         cached = f"{member}_sample"
-        open_slot = f"{member}_open"
+        if slot_is_new is None:
+            slot_is_new = f"!{member}_open"
         # Argument preludes can themselves read state. Keep them in the
         # cache miss, in the binding scope of this reach.
         body = []
@@ -4745,7 +4756,7 @@ class SecurityEmitter:
                 sec_id, site, ta_results, security_mutable_names, stack, emitted_lines=body)
         finally:
             self._security_scope_path = scope
-        value = (f"!{open_slot} ? {member}.compute({args}) "
+        value = (f"{slot_is_new} ? {member}.compute({args}) "
                  f": {member}.recompute({args})")
         if idx in self._security_ta_hist_idx_by_sec.get(sec_id, ()) and not site.returns_tuple:
             value = self._security_stage_ta_history(member, value)
@@ -9398,17 +9409,98 @@ class SecurityEmitter:
         )
         return out
 
+    def _security_loop_reach(self, loop) -> tuple[set[int], set[int]]:
+        """Statements guaranteed on entry, and subtrees that can run again.
+
+        Walk backwards from the back edge. A break cuts the edge for its
+        path only; a continue restores it. Nested loops own their jumps.
+        Separately, a known first iteration can guarantee a visit even
+        when later iterations may skip it. All other visits are determined
+        by the emitted control flow, at the site itself.
+        """
+        guaranteed: set[int] = set()
+        repeated: set[int] = set()
+
+        def entry_truth(expr):
+            # A short-circuit can decide a guard even if the skipped operand
+            # reads a bar value. Only substitute the exact counter binding.
+            if isinstance(expr, BinOp) and short_circuits(expr):
+                left = entry_truth(expr.left)
+                if left is None or left == (expr.op == "or"):
+                    return left
+                return entry_truth(expr.right)
+            if any(isinstance(n, Identifier) and n.name == loop.var
+                   and self.ctx.identifier_decl_bindings.get(id(n)) != (id(loop), loop.var)
+                   for n, _ in iter_ast_nodes(expr)):
+                return None
+            value, known = fold_constant_expression(expr, {loop.var: start}, {})
+            return value if known and type(value) is bool else None
+
+        def jumps(stmt):
+            if isinstance(stmt, IfStmt):
+                truth = entry_truth(stmt.condition)
+                return ((truth is not False and any(map(jumps, stmt.body)))
+                        or (truth is not True and any(map(jumps, stmt.else_body))))
+            if isinstance(stmt, SwitchStmt):
+                return (any(any(map(jumps, arm)) for _, arm in stmt.cases)
+                        or any(map(jumps, stmt.default_body)))
+            return isinstance(stmt, (BreakStmt, ContinueStmt))
+
+        def block(body, again: bool) -> bool:
+            for stmt in reversed(body):
+                if isinstance(stmt, BreakStmt):
+                    again = False
+                elif isinstance(stmt, ContinueStmt):
+                    again = True
+                elif isinstance(stmt, IfStmt):
+                    # Visit both arms even when the first can repeat.
+                    again = block(stmt.body, again) | block(stmt.else_body, again)
+                    if again:
+                        repeated.add(id(stmt.condition))
+                elif isinstance(stmt, SwitchStmt):
+                    fallthrough = again
+                    again = block(stmt.default_body, fallthrough)
+                    for test, arm in reversed(stmt.cases):
+                        again |= block(arm, fallthrough)
+                        if again:
+                            repeated.add(id(test))
+                    if again:
+                        repeated.add(id(stmt.expr))
+                elif again:
+                    repeated.add(id(stmt))
+            return again
+
+        if isinstance(loop, ForStmt):
+            # The start and step are sampled on entry. A refreshed bound
+            # is evaluated for direction and again for the loop tests.
+            if counted_loop(loop).refreshes_end:
+                repeated.add(id(loop.end))
+            start = self._int_literal_value(loop.start)
+            end = self._int_literal_value(loop.end)
+            step = self._int_literal_value(loop.step) if loop.step is not None else 1
+            if start is not None and end is not None and step is not None and step > 0:
+                if abs(end - start) < step:
+                    return guaranteed, repeated
+                for stmt in loop.body:
+                    guaranteed.add(id(stmt))
+                    if jumps(stmt):
+                        break
+
+        can_repeat = block(loop.body, True)
+        if isinstance(loop, WhileStmt) and can_repeat:
+            repeated.add(id(loop.condition))
+        return guaranteed, repeated
+
     def _security_lazy_ta_keys(
         self,
         sec_id: int,
         expr_node,
         info: dict,
-    ) -> set[tuple[int, tuple]]:
-        """``(ta_index, binding_signature)`` pairs Pine reaches only lazily.
+    ) -> dict[tuple[int, tuple], _SecurityTAReach]:
+        """Guarded TA variants and whether they can be reached repeatedly.
 
-        Only a short-circuit ``and``/``or`` can skip its right operand.
-        A ternary evaluates its condition plus exactly one branch. A ``ta.*``
-        call sitting in a skipped operand is **not evaluated on that bar**, so
+        Short-circuit operators, selections and loops can skip children.
+        A ``ta.*`` call in a skipped operand is **not evaluated on that bar**, so
         its series state does not advance. The evaluator used to hoist every
         collected site into an unconditional ``auto _secval_N = ...compute(...)``
         prologue, which advanced every site on every HTF bar and desynchronised
@@ -9422,13 +9514,9 @@ class SecurityEmitter:
         and the relational lowering's ``_pna_l`` / ``_pna_r`` temporaries keep
         the evaluation order left-to-right.
 
-        Deliberately conservative — anything not provably single-reach and
-        conditional keeps the existing eager hoist, so scripts without
-        conditional security TA regenerate byte-identically:
-
-        - A site reached more than once must stay hoisted: sharing one
-          ``_secval_*`` is what keeps it to a single advance per bar, whereas
-          two inline copies would advance it twice (or zero times).
+        - A guarded loop site can run zero, one or many times. Its first
+          execution supplies the value for this evaluator invocation. A
+          possible repeat never makes a skipped call run.
         - Laziness does **not** propagate through a global binding. In the
           requested context that global is its own unconditional top-level
           statement, so it evaluates on every HTF bar wherever it is read
@@ -9436,128 +9524,124 @@ class SecurityEmitter:
         - Sites with a history offset (``ta.ema(close, 55)[1]``) need one
           computed result to commit. The evaluator owns that computation
           unless a sparse helper stages the result on its own call clock.
-        - Securities that rebind mutable globals, and multi-statement helper
-          calls, bail entirely: both lower through statement emitters that
-          consume ``ta_results`` outside this expression.
+        - A replayed scalar is evaluated at its writes, not at its reads.
+          A mutable read without that proof affects only the TA variants
+          whose arguments contain it.
         """
-        if info.get("mutable_globals"):
-            return set()
+        if not info.get("ta_indices"):
+            return {}
+        mutable_globals = info.get("mutable_globals") or ()
+        replayed = self._security_active_replayed_mutables()
+        global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
+        occurrences: dict[tuple[int, tuple], list[_SecurityTAReach | None]] = {}
+        guaranteed: set[int] = set()
+        repeated: set[int] = set()
+        local_declarations: set[int] = set()
+        once = _SecurityTAReach()
 
-        occurrences: dict[tuple[int, tuple], list[bool]] = {}
-        unsafe = False
-        lexical_reads: set[int] = set()
+        def can_skip(node, child):
+            """TA reach accounts for a loop's first visit, unlike call clocks."""
+            if id(child) in guaranteed:
+                return False
+            if isinstance(node, (IfStmt, Ternary, WhileStmt)):
+                return child is not node.condition
+            if isinstance(node, SwitchStmt):
+                return child is not node.expr and not (node.cases and child is node.cases[0][0])
+            if isinstance(node, BinOp):
+                return child is node.right and short_circuits(node)
+            if isinstance(node, ForStmt):
+                return child is not node.start and child is not node.end and child is not node.step
+            if isinstance(node, ForInStmt):
+                return child is not node.iterable
+            return isinstance(node, VarDecl) and (node.is_var or node.is_varip)
 
-        def arm(body, binding_stack, resolving):
-            names = set()
-            for stmt in body:
-                # Reads of an already computed local are not another
-                # evaluation of the global-expression-map entry of its name.
-                lexical_reads.update(
-                    id(child) for child, _ in iter_ast_nodes(stmt)
-                    if isinstance(child, Identifier) and child.name in names
-                )
-                walk(stmt, True, binding_stack, resolving)
-                if isinstance(stmt, VarDecl):
-                    names.add(stmt.name)
-                elif isinstance(stmt, TupleAssign):
-                    names.update(stmt.names)
-
-        def walk(node, lazy: bool, binding_stack, resolving: set[str]) -> None:
-            nonlocal unsafe
-            if node is None or unsafe:
-                return
-
+        def walk(node, reach, binding_stack: tuple[_SecurityHelperArgumentFrame, ...],
+                 resolving: set[str]) -> bool:
+            """Record each reach and return the proof for this subtree's reads."""
+            if node is None:
+                return True
             if isinstance(node, Identifier):
-                if id(node) in lexical_reads:
-                    return
-                binding = None
-                if not self._security_identifier_is_global_binding(node):
-                    binding = self._security_lookup_helper_binding_context(
-                        node.name, binding_stack
-                    )
-                if binding is not None:
-                    bound, bound_stack = binding
-                    if isinstance(bound, str):
-                        return
-                    bind_key = f"bind:{id(bound)}"
-                    if bind_key in resolving:
-                        return
-                    resolving.add(bind_key)
-                    walk(bound, lazy, bound_stack, resolving)
-                    resolving.discard(bind_key)
-                    return
-
-                if self._global_mutable_infos.get(node.name) is not None:
-                    unsafe = True
-                    return
-
-                global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
-                if (
-                    self._security_identifier_is_global_binding(node)
-                    and node.name in global_expr_map
-                    and node.name not in resolving
-                ):
-                    resolving.add(node.name)
-                    walk(global_expr_map[node.name], False, (), resolving)
-                    resolving.remove(node.name)
-                    return
+                # An arm's local is evaluated at its declaration. Its name
+                # can also appear in global_expr_map; following that entry
+                # here would count an unconditional second evaluation.
+                binding = self.ctx.identifier_decl_bindings.get(id(node))
+                if binding is not None and binding[0] in local_declarations:
+                    return True
+                if self._security_identifier_is_global_binding(node):
+                    if node.name in self._global_mutable_infos:
+                        return node.name in replayed
+                    if node.name in global_expr_map and node.name not in resolving:
+                        return walk(global_expr_map[node.name], once, (), resolving | {node.name})
+                else:
+                    # Only expression helpers enter this walk. Follow each
+                    # argument back to its caller, including a same-named
+                    # global. History composition instead needs the series
+                    # at the end of a chain of forwarded parameters.
+                    for frame in reversed(binding_stack):
+                        if node.name in frame:
+                            return walk(frame[node.name], reach, frame.caller_stack, resolving)
 
             if isinstance(node, FuncCall):
                 func_name = self._security_user_call_key(node)
                 if func_name is not None:
                     if self._security_shared_call_key(node, binding_stack) is not None:
-                        return
-                    call_key = f"func:{func_name}"
+                        return True
+                    # As in TA variant collection, an argument can contain a
+                    # different written call of the helper we are visiting.
+                    call_key = f"func:{func_name}:{id(node)}"
                     if call_key in resolving:
-                        return
-                    resolving.add(call_key)
+                        return True  # Stop this path without vetoing the enclosing TA's guard.
                     plan = self._security_helper_call_plan(node, binding_stack)
-                    if plan["mode"] == "expr":
-                        walk(plan["expr"], lazy, plan["binding_stack"], resolving)
-                    else:
-                        unsafe = True
-                    resolving.discard(call_key)
-                    return
+                    if plan["mode"] != "expr":
+                        # The statement emitter owns the helper's internal guards.
+                        return False
+                    return walk(plan["expr"], reach, plan["binding_stack"], resolving | {call_key})
 
-            if isinstance(node, BinOp) and short_circuits(node):
-                walk(node.left, lazy, binding_stack, resolving)
-                walk(node.right, True, binding_stack, resolving)
-                return
+            if isinstance(node, (ForStmt, ForInStmt, WhileStmt)):
+                entry, back_edges = self._security_loop_reach(node)
+                guaranteed.update(entry)
+                repeated.update(back_edges)
+                local_declarations.add(id(node))
+            proven = True
+            for child in self._security_dependency_children(node):
+                if isinstance(child, (VarDecl, TupleAssign)):
+                    local_declarations.add(id(child))
+                child_reach = _SecurityTAReach(
+                    guarded=reach.guarded or can_skip(node, child),
+                    repeated=reach.repeated or id(child) in repeated,
+                )
+                # Do not short circuit: a sibling can contain an independent site.
+                proven &= walk(child, child_reach, binding_stack, resolving)
 
-            if isinstance(node, Ternary):
-                walk(node.condition, lazy, binding_stack, resolving)
-                walk(node.true_val, True, binding_stack, resolving)
-                walk(node.false_val, True, binding_stack, resolving)
-                return
-            if isinstance(node, IfStmt):
-                walk(node.condition, lazy, binding_stack, resolving)
-                arm(node.body, binding_stack, resolving)
-                arm(node.else_body, binding_stack, resolving)
-                return
             site = self._get_ta_site(node)
             if site is not None:
                 idx = self._ta_index_by_site_id.get(id(site))
                 if idx is not None:
                     key = (idx, self._security_binding_stack_signature(binding_stack))
-                    occurrences.setdefault(key, []).append(lazy)
+                    occurrences.setdefault(key, []).append(reach if proven else None)
+            return proven
 
-            for child in self._security_dependency_children(node):
-                walk(child, lazy, binding_stack, resolving)
-
-        walk(expr_node, False, (), set())
-        if unsafe:
-            return set()
+        # One statement can write several replayed globals. Count it once,
+        # starting at its own guard, even if the payload reads a slot twice.
+        seen_stmts = set()
+        pre_call = frozenset(info.get("pre_call_globals") or ())
+        for name in mutable_globals:
+            for stmt in self._security_mutable_source_stmts(name, pre_call):
+                if id(stmt) not in seen_stmts:
+                    seen_stmts.add(id(stmt))
+                    walk(stmt, once, (), set())
+        walk(expr_node, once, (), set())
 
         hist_indices = set(self._security_ta_hist_idx_by_sec.get(sec_id, ()))
         inline_helper_ta_keys = set(info.get("inline_helper_ta_indices", []))
-        return {
-            key
-            for key, reaches in occurrences.items()
-            if key[0] not in hist_indices
-            and key not in inline_helper_ta_keys
-            and len(reaches) == 1
-            and reaches[0]
-        }
+        lazy = {}
+        for key, reaches in occurrences.items():
+            if key[0] in hist_indices or key in inline_helper_ta_keys:
+                continue
+            if all(r is not None and r.guarded for r in reaches):
+                lazy[key] = _SecurityTAReach(
+                    guarded=True, repeated=len(reaches) > 1 or reaches[0].repeated)
+        return lazy
 
     def _security_history_complete(self, sec_id: int) -> str:
         if self._security_foreign(sec_id) and self._security_eval_info[sec_id].get("is_lower_tf_array"):
@@ -10007,11 +10091,14 @@ class SecurityEmitter:
         outer_clocks = (getattr(self, "_security_call_clocks", None),
                         getattr(self, "_security_call_clock", None),
                         getattr(self, "_security_call_ta", None),
+                        getattr(self, "_security_lazy_ta_indices", ()),
+                        getattr(self, "_security_repeated_ta", None),
                         getattr(self, "_security_call_series", None),
                         getattr(self, "_security_sparse_children", None))
         self._security_call_clocks = clocks = {}
         self._security_call_clock = None
         self._security_call_ta = owned_ta = {}
+        self._security_repeated_ta = {}
         self._security_call_series = {}
         # An argument can contain a wrapper of the stateful call. Index its
         # first written call in each caller scope, independently of its name.
@@ -10057,8 +10144,8 @@ class SecurityEmitter:
              self._security_shared_globals, self._security_global_hist_pushes,
              self._security_double_hist_nodes, self._security_array_values) = outer
             (self._security_call_clocks, self._security_call_clock,
-             self._security_call_ta, self._security_call_series,
-             self._security_sparse_children) = outer_clocks
+             self._security_call_ta, self._security_lazy_ta_indices, self._security_repeated_ta,
+             self._security_call_series, self._security_sparse_children) = outer_clocks
         if clocks:
             # Each call prelude marks its place exactly once. Count the
             # finished statements, including copies of a shared expression
@@ -10125,6 +10212,7 @@ class SecurityEmitter:
         # A variant a multi-statement helper computes where it is inlined.
         inline_helper_ta_keys = set(info.get("inline_helper_ta_indices", []))
         lazy_ta_keys = self._security_lazy_ta_keys(sec_id, expr_node, info)
+        self._security_lazy_ta_indices = {idx for idx, _ in lazy_ta_keys}
 
         def prologue_variants(idx: int) -> list[dict]:
             return [
@@ -10192,8 +10280,8 @@ class SecurityEmitter:
             else:
                 pre_rebind_ta_indices.append(idx)
 
-        def register_owned_ta(idx, variant):
-            self._security_call_ta[idx, variant["signature"]] = variant
+        def register_sample(samples, idx, variant):
+            samples[idx, variant["signature"]] = variant
             site = self.ctx.ta_call_sites[idx]
             # Keep the kernel result type (including a missing int held as
             # a double); tuple and array results are values too.
@@ -10207,14 +10295,22 @@ class SecurityEmitter:
 
         for idx, variant in self._security_inline_ta_variants(info):
             if self._security_call_owns_ta(sec_id, variant):
-                register_owned_ta(idx, variant)
+                register_sample(self._security_call_ta, idx, variant)
+
+        # A site reading a replayed variable can itself occur in a replay.
+        # Declare its storage before either prologue phase; only the first
+        # executed read, with all its arguments in scope, fills it.
+        for idx in ta_indices:
+            if idx not in self._security_lazy_ta_indices:
+                continue
+            for variant in prologue_variants(idx):
+                reach = lazy_ta_keys.get((idx, variant["signature"]))
+                if reach is not None and reach.repeated:
+                    register_sample(self._security_repeated_ta, idx, variant)
 
         def emit_security_ta(indices: list[int]) -> None:
-            # Pine only reaches a lazy site through a short-circuited operand
-            # or an untaken ternary branch. Leave it out of the eager
-            # prologue: _build_security_expr emits its compute()/recompute()
-            # inline in expression position, where C++'s &&/||/?:
-            # short-circuit advances the series exactly on the bars Pine does.
+            # Leave lazy sites inside their branch, including conditional
+            # writes emitted by _emit_security_rebinds.
             entries = [
                 (idx, variant)
                 for idx in indices
@@ -10228,7 +10324,7 @@ class SecurityEmitter:
                     # Retain dependency order but sample where the helper
                     # runs, with its argument history in scope. Reaches of
                     # the same written variant share this evaluator local.
-                    register_owned_ta(idx, variant)
+                    register_sample(self._security_call_ta, idx, variant)
                     continue
                 self._emit_security_prologue_ta(
                     sec_id, idx, variant, ta_results, security_mutable_names, lines,
@@ -12130,12 +12226,27 @@ class SecurityEmitter:
         site = self._get_ta_site(expr_node)
         if site:
             idx = self._ta_index_by_site_id.get(id(site))
-            sig = self._security_binding_stack_signature(helper_binding_stack)
+            # Replay adds one frame of runtime locals (e.g. the loop counter)
+            # absent from the lazy walk. Match the site's guarded and eager
+            # variants using their collected frames, but render arguments
+            # with all locals in scope.
+            variant_stack = helper_binding_stack
+            if (idx in getattr(self, "_security_lazy_ta_indices", ())
+                    and variant_stack
+                    and not isinstance(variant_stack[0], _SecurityHelperArgumentFrame)):
+                variant_stack = variant_stack[1:]
+            sig = self._security_binding_stack_signature(variant_stack)
             if idx is not None:
                 result_key = (idx, sig)
                 self._security_note_ta_read(result_key)
                 if result_key in ta_results:
                     return ta_results[result_key]
+                repeated = getattr(self, "_security_repeated_ta", None)
+                if repeated and result_key in repeated:
+                    return self._security_read_owned_ta(
+                        sec_id, idx, repeated[result_key], helper_binding_stack,
+                        ta_results, security_mutable_names, None,
+                        slot_is_new=self._security_slot_is_new_cpp(sec_id))
                 owned = getattr(self, "_security_call_ta", None)
                 if owned and result_key in owned:
                     return self._security_read_owned_ta(
