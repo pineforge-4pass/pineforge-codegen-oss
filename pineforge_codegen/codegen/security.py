@@ -13404,7 +13404,7 @@ class SecurityEmitter:
             warned.add(id(node))
             self._codegen_warning(
                 node,
-                f"request.security payload reads the history of '{name}' "
+                f"request.security payload reads the history of '{node.object.name}' "
                 "under a builtin call on the chart's bar; TradingView evaluates "
                 "it on the requested bar.",
             )
