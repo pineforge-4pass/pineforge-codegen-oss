@@ -479,3 +479,83 @@ int main() {
     assert result[0] == ""
     # Two persistent lines and sixty uncollected linefill creations stay live.
     assert tuple(map(int, result[1].split())) == (2, 60)
+
+
+@pytest.mark.parametrize("kind, field, constructor, getter", [
+    ("line", "max_lines_count", "line.new(i, 1, i + 1, 2)", "get_x1"),
+    ("box", "max_boxes_count", "box.new(i, 2, i + 1, 1)", "get_left"),
+    ("label", "max_labels_count", "label.new(i, 1)", "get_x"),
+])
+@pytest.mark.parametrize("limit, free, pinned", [
+    (3, (7, 8, 9), (1, 2, 9)),
+    (7, (7, 8, 9, 10, 11, 12, 13), (1, 2, 9, 10, 11, 12, 13)),
+])
+def test_drawing_survivors_at_each_creation_and_next_bar(
+    kind, field, constructor, getter, limit, free, pinned,
+):
+    """Recorded on TradingView: lines, boxes and labels evict the six oldest unpinned at the creation that reaches N+6."""
+    # Each x coordinate is its creation number. Volume selects how many
+    # handles to keep. The second bar reads the live order without drawing.
+    source = f"""//@version=6
+const int TARGET = {limit}
+strategy("Drawing survivors", {field}=TARGET)
+var {kind} keptFirst = na
+var {kind} keptSecond = na
+var observed = array.new<int>()
+for i = 1 to (bar_index == 0 ? {limit + 7} : 1)
+    if bar_index == 0
+        current = {constructor}
+        if volume >= 1 and i == 1
+            keptFirst := current
+        if volume >= 2 and i == 2
+            keptSecond := current
+    for item in {kind}.all
+        array.push(observed, {kind}.{getter}(item))
+    array.push(observed, 0)
+"""
+    driver = r'''
+#include <iostream>
+int main() {
+    for (double pins : {0.0, 2.0}) {
+        GeneratedStrategy strategy;
+        Bar bars[] = {{1, 1, 1, 1, pins, 0}, {1, 1, 1, 1, pins, 60000}};
+        strategy.run(bars, 2, "1", "1");
+        for (auto id : strategy.observed) {
+            if (id == 0) std::cout << '\n';
+            else std::cout << id << ' ';
+        }
+    }
+}
+'''
+    result = run_emitted_tu(transpile(source), driver, opt="-O0", label=f"{kind} survivors")
+    expected = []
+    for survivors in (free, pinned):
+        expected.extend(tuple(range(1, i + 1)) for i in range(1, limit + 6))
+        following = (*survivors, limit + 7)
+        expected.extend([survivors, following, following])
+    assert [tuple(map(int, row.split())) for row in result.splitlines()] == expected
+
+
+def test_releasing_pins_cannot_enlarge_the_next_collection_batch():
+    # With N=1 all seven IDs can be held at the first trigger. Once released,
+    # the next creation can collect six of them, leaving IDs seven and eight.
+    source = '//@version=6\nstrategy("Released handles", max_labels_count=1)\n'
+    source += "".join(f"var label pin{i} = label.new({i}, 1)\n" for i in range(1, 8))
+    source += "".join(f"pin{i} := na\n" for i in range(1, 8))
+    source += """label.new(8, 1)
+observed_count = label.all.size()
+observed_first = label.get_x(label.all.first())
+observed_last = label.get_x(label.all.last())
+"""
+    driver = r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{1, 1, 1, 1, 1, 0};
+    strategy.run(&bar, 1, "1", "1");
+    std::cout << strategy.observed_count << ' ' << strategy.observed_first
+              << ' ' << strategy.observed_last;
+}
+'''
+    result = run_emitted_tu(transpile(source), driver, opt="-O0", label="released handles")
+    assert tuple(map(int, result.split())) == (2, 7, 8)
