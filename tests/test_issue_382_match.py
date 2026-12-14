@@ -74,24 +74,43 @@ def test_match_repeats_units_after_a_large_alphabet():
     assert output == "aééb"
 
 
-def test_issue_382_match_examples_and_ascii_controls():
+def _assert_match_rows(rows):
     source = '//@version=6\nstrategy("issue 382 match")\n'
-    for i, (text, pattern, _) in enumerate(ROWS):
+    for i, (text, pattern, _) in enumerate(rows):
         source += (
             f"result{i} = str.match({pine_string_literal(text)}, "
             f"{pine_string_literal(pattern)})\n"
         )
     source += "plot(str.length(result0))\n"
-    observe = "\n".join(
-        f'std::cout << strategy.result{i} << "\\n";' for i in range(len(ROWS))
+    # LF and Unicode line separators can be part of a match.
+    observe = r" << '\0' << ".join(
+        f"strategy.result{i}" for i in range(len(rows))
     )
     output = run_emitted_tu(
-        transpile(source), DRIVER.replace("// OBSERVE", observe),
+        transpile(source), DRIVER.replace("// OBSERVE", f"std::cout << {observe};"),
         opt="-O0", label="issue 382 str.match",
-    ).splitlines()
-    assert len(output) == len(ROWS), output
-    for (text, pattern, expected), actual in zip(ROWS, output):
+    ).split("\0")
+    assert len(output) == len(rows), output
+    for (text, pattern, expected), actual in zip(rows, output):
         assert actual == expected, (text, pattern, actual, expected)
+
+
+def test_issue_382_match_examples_and_ascii_controls():
+    _assert_match_rows(ROWS)
+
+
+def test_match_whitespace_classes():
+    # TradingView results (2026-11-25): only LF matches \s among these inputs.
+    _assert_match_rows((
+        ("a\u2028b", r"a\sb", ""),
+        ("a\u2028b", r"a\Sb", "a\u2028b"),
+        ("a\u2029b", r"a\sb", ""),
+        ("a\u2029b", r"a\Sb", "a\u2029b"),
+        ("a\nb", r"a\sb", "a\nb"),
+        ("a\nb", r"a\Sb", ""),
+        ("aéb", r"a\sb", ""),
+        ("aéb", r"a\Sb", "aéb"),
+    ))
 
 
 # One translation unit per row, so each row has its own outcome. The ASCII
