@@ -917,7 +917,7 @@ class TypeInferer:
         (``_wide_int_array_names``) for its duration. ``float_origins=False``
         leaves ``int(<floating value>)`` and the stored ``math.floor`` /
         ``ceil`` / ``round`` out of the wide sources, which an epoch-only scan
-        otherwise counts (``_security_copy_is_arithmetic_wide``)."""
+        otherwise counts (``_security_tuple_epoch_element``)."""
         self._int_width_scan_depth = getattr(self, "_int_width_scan_depth", 0) + 1
         saved = getattr(self, "_wide_int_epoch_only", False)
         saved_float = getattr(self, "_wide_int_float_origins", True)
@@ -1484,12 +1484,7 @@ class TypeInferer:
             family = member_families.get(member)
             if family is None:
                 return None
-            cpp_type = PINE_TYPE_TO_CPP.get(family, "double")
-            if cpp_type == "int":
-                if self._numeric_na_member(member):
-                    return "double"
-                if self._is_int64_builtin_init(declaration.name, declaration):
-                    return "int64_t"
+            cpp_type = self._persistent_scalar_cpp_type(member, family, declaration)
             return cpp_type if cpp_type in ("int", "int64_t", "double", "bool") else None
         active = self._func_info_map.get(
             getattr(self, "_active_func_name", "") or "")
@@ -3924,6 +3919,16 @@ class TypeInferer:
                     declaration[0].value, declaration[1],
                 ))
 
+    def _persistent_scalar_cpp_type(self, name, ptype, declaration=None) -> str:
+        """Use the same integer width for a member, its clones and its seed."""
+        cpp_type = PINE_TYPE_TO_CPP.get(ptype, "double")
+        if cpp_type == "int" and (
+                self._numeric_na_member(name)
+                or self._is_int64_builtin_init(
+                    declaration.name if declaration is not None else name, declaration)):
+            return "int64_t"
+        return cpp_type
+
     def _type_for_decl(self, node: VarDecl) -> str:
         """Determine the C++ type for a ``VarDecl``: explicit hint, then symbol, then RHS inference."""
         local_type = self._nullable_local_array_type(node)
@@ -4039,12 +4044,14 @@ class TypeInferer:
         # init RHS is such a builtin, so also match the builtin name directly.
         if name in INT64_BUILTINS:
             return "int64_t"
-        if self._numeric_na_member(name) or self._numeric_na_global(name):
-            return "double"
+        if self._numeric_na_member(name):
+            return "int64_t"
         handle = self._series_handle_cpp_type(name)
         if handle is not None:
             return handle
         sym = self._variable_symbol(name)
+        if self._numeric_na_global(name):
+            return "int64_t" if sym is not None and sym.pine_type == PineType.INT else "double"
         local = self._callable_series_local_symbol(name)
         if sym is None and name in self._private_callable_history_names:
             sym = local
@@ -4066,6 +4073,10 @@ class TypeInferer:
             return "int64_t"
         if sym is not None:
             return PINE_TYPE_TO_CPP.get(sym.pine_type, "double")
+        if local is not None and local.pine_type == PineType.INT:
+            if local_decl.is_var or local_decl.is_varip:
+                return self._persistent_scalar_cpp_type(name, PineType.INT, local_decl)
+            return "int64_t"
         if local is not None and local.pine_type == PineType.STRING:
             # A function-local string whose history is read (``tag[1]``) is a
             # string series, as a global one is: its member was a series of
@@ -4737,8 +4748,7 @@ class TypeInferer:
         elif getattr(self, "_wide_int_float_origins", True):
             cache_attr = "_wide_int_epoch_provenance_cache"
         else:
-            # The epoch-only scan without the float-cast origins: what a
-            # payload's copy needs to tell an epoch from a 64-bit product.
+            # Literal request tuples distinguish epochs from float casts.
             cache_attr = "_wide_int_epoch_arith_provenance_cache"
         cached = getattr(self, cache_attr, None)
         if cached is not None:
@@ -5397,7 +5407,7 @@ class TypeInferer:
         for vname, ptype, _init in self.ctx.var_members:
             if vname == name:
                 if self._numeric_na_member(name):
-                    return "double"
+                    return "int64_t"
                 return PINE_TYPE_TO_CPP.get(ptype, "double")
         for gname, gptype in self.ctx.global_var_decls:
             if gname != name:
@@ -5421,6 +5431,9 @@ class TypeInferer:
                 return "std::string"
             if name in self._nonfinite_int_names():
                 return "double"
+            if (gptype == PineType.INT and name in self.ctx.series_vars
+                    and self._numeric_na_global(name)):
+                return "int64_t"
             expr = getattr(self.ctx, "global_expr_map", {}).get(name)
             if expr is not None:
                 return self._infer_type(expr)
@@ -5837,6 +5850,12 @@ class TypeInferer:
             return self._coerce_bool_expr(cpp_val, node)
         if target_cpp_type not in NA_PRESERVING_INT_TYPES:
             return cpp_val
+        selection = getattr(self, "_security_selection_context", None)
+        if (selection is not None and target_cpp_type == "int"
+                and selection["types"].get(cpp_val) == "int64_t"):
+            # The requested selection reads its own series, even when the
+            # chart symbol for that declaration has narrower storage.
+            return na_preserving_int_cast(cpp_val, target_cpp_type)
         if cpp_val in {"na<double>()", "na<int>()", "na<int64_t>()"}:
             # A bare na needs no round trip through the source width.
             return f"na<{target_cpp_type}>()"
@@ -6067,7 +6086,7 @@ class TypeInferer:
         #    ctx.var_members). This is the authoritative declaration source.
         for vname, ptype, _init in self.ctx.var_members:
             if vname == name:
-                cpp_type = PINE_TYPE_TO_CPP.get(ptype, "double")
+                cpp_type = self._persistent_scalar_cpp_type(name, ptype)
                 break
         # 2. Function-local plain (non-``var``) scalar: its declared type was
         #    remembered at the VarDecl (``_type_for_decl``).
@@ -6469,11 +6488,18 @@ class TypeInferer:
             sym = self._variable_symbol(node.name)
             if (sym is not None and sym.pine_type == PineType.INT
                     and (node.name not in getattr(self, "_current_func_locals", ())
-                         or self.ctx.identifier_binding_scopes.get(id(node)) == "global")
-                    and (self._numeric_na_member(node.name)
-                         or (sym.scope == "global"
-                             and self._numeric_na_global(node.name)))):
-                return "double"
+                         or self.ctx.identifier_binding_scopes.get(id(node)) == "global")):
+                if self._numeric_na_member(node.name):
+                    return "int64_t"
+                if sym.scope == "global" and self._numeric_na_global(node.name):
+                    if node.name in self.ctx.series_vars:
+                        return "int64_t"
+                    # A direct alias is declared from the source slot, not
+                    # from the nullable selection that originally fed it.
+                    value = self.ctx.global_expr_map.get(node.name)
+                    if isinstance(value, (Identifier, Subscript)):
+                        return self._infer_type(value)
+                    return "double"
             if sym is not None and getattr(sym, "type_spec", None) is not None:
                 return self._type_spec_to_cpp(sym.type_spec)
             if sym is not None and sym.pine_type != PineType.UNKNOWN:

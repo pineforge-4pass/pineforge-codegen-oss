@@ -453,18 +453,28 @@ _CONSUMER_ROWS = [
         "1 0 0 2 1 1\n",  # Both feeds enter the block; its local selects NaN or 1.
         id="block-local",
     ),
+]
+
+
+_INT64_CONSUMER_VALUES = (
+    "-9223372036854775808 nan 0 NaN nan nan -9223372036854775808 1\n"
+    "1 2 1 1 1 1 1 0\n"
+)
+
+
+_FUNCTION_CONSUMER_ROWS = [
     pytest.param(
         "var int held = c ? 1 : na\n"
         "selected = held\n",
-        ("double held = na<double>();",),
-        "1 0 0 2 1 1\n",  # The first bar stores NaN or 1, retained on the second bar.
+        ("int64_t held = na<int64_t>();",),
+        "int64_t", _INT64_CONSUMER_VALUES,
         id="persistent-global",
     ),
     pytest.param(
         "varip int held = c ? 1 : na\n"
         "selected = held\n",
-        ("double held = na<double>();",),
-        "1 0 0 2 1 1\n",  # Each historical feed initializes once to NaN or 1.
+        ("int64_t held = na<int64_t>();",),
+        "int64_t", _INT64_CONSUMER_VALUES,
         id="persistent-intrabar-global",
     ),
     pytest.param(
@@ -475,14 +485,10 @@ _CONSUMER_ROWS = [
         '    runtime.error("missing history must remain na")\n'
         "if bar_index == 1 and c and previous != 1\n"
         '    runtime.error("previous bull value must be one")\n',
-        ("Series<double> current",),
-        "1 0 0 2 1 1\n",  # History starts missing; the second slot reads NaN or 1.
+        ("Series<int64_t> current",),
+        "int64_t", _INT64_CONSUMER_VALUES,
         id="global-history",
     ),
-]
-
-
-_FUNCTION_CONSUMER_ROWS = [
     pytest.param(
         "choose_local(bool choose) =>\n"
         "    int local = choose ? 1 : na\n"
@@ -554,9 +560,7 @@ _FUNCTION_CONSUMER_ROWS = [
         "selected = history_value(c ? 1 : na)\n",
         ("int64_t history_value_cs0(const Series<int64_t>& value)",
          f"double previous = {integer_to_double('value[1]')};"),
-        "int64_t",
-        "-9223372036854775808 nan 0 NaN nan nan -9223372036854775808 1\n"
-        "1 2 1 1 1 1 1 0\n",
+        "int64_t", _INT64_CONSUMER_VALUES,
         # Missing parameter history becomes NaN before the fallback reads it.
         id="parameter-history",
     ),

@@ -38,6 +38,7 @@ from tests._compile import (
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
+from tests._numeric_expected import int64_store
 
 
 _BASE = "9b17c40e074a1bcab7ec581b5e71f13b171deb42"
@@ -359,16 +360,16 @@ _KIND_REQUESTS = {
 }
 
 
-def _same_outcome_as_base(source, tmp_path, base=_BASE, *, kind=None, uses_number_formatter=False):
+def _same_outcome_as_base(source, tmp_path, base=_BASE, *, kind=None, adjust_reference=None):
     reference = reference_codegen(base)
     assert reference is not None, f"NOT COMPARED: base {base} unavailable; head has source"
     path = tmp_path / "script.pine"
     path.write_text(source, encoding="utf-8")
     before = transpile_json(path, root=reference)
     after = transpile_json(path)
-    if uses_number_formatter:
+    if adjust_reference is not None:
         assert before["ok"], before.get("diagnostics")
-        before["cpp"] = with_number_formatter(before["cpp"], reference)
+        before["cpp"] = adjust_reference(before["cpp"], reference)
     # A timeframe chosen per bar is a series timeframe: its runtime template marks its cursor.
     if kind == "runtime_context":
         assert before["ok"] and after["ok"], (
@@ -420,7 +421,8 @@ def test_other_request_kinds_keep_the_base_outcome(kind, tmp_path):
         '//@version=6\nstrategy("Other request kinds")\n'
         "lag(float x) => x[1]\n"
         "sample() => close > open ? lag(close) : lag(open)\n"
-        + request, tmp_path, kind=kind, uses_number_formatter=isinstance(request, NumberFormatCase))
+        + request, tmp_path, kind=kind,
+        adjust_reference=with_number_formatter if isinstance(request, NumberFormatCase) else None)
 
 
 def test_a_caller_binding_is_not_a_bar_field_by_its_spelling():
@@ -451,9 +453,47 @@ plot(request.security(syminfo.tickerid, "15", sample()))
 
 # --- Byte control -----------------------------------------------------------
 
+def _with_integer_helper_state(cpp, _reference):
+    """Add the integer store to the historical C++ and keep all other bytes pinned."""
+    floats = "_security_helper_series_"
+    integers = "_security_helper_series_int_"
+    slot, = re.findall(rf"decltype\(GeneratedStrategy::{floats}\) _pf_value_(\d+);", cpp)
+    slot = int(slot)
+
+    # The new map follows the floating map in the checkpoint and its snapshot.
+    def shift_slot(match):
+        index = int(match[1])
+        return f"_pf_value_{index + 1}" if index > slot else match[0]
+
+    cpp = re.sub(r"\b_pf_value_(\d+)\b", shift_slot, cpp)
+    for template in (
+        "    std::unordered_map<std::string, Series<{element}>> {name};",
+        "        decltype(GeneratedStrategy::{name}) _pf_value_{index};",
+        "            {name},",
+        "        this->{name} = decltype(this->{name}){{}};",
+    ):
+        original = template.format(element="double", name=floats, index=slot)
+        added = template.format(element="int64_t", name=integers, index=slot + 1)
+        assert cpp.count(original) == 1, original
+        cpp = cpp.replace(original, original + "\n" + added)
+
+    # Only the persistent integer and its seed move; both bands stay double.
+    key, = re.findall(rf'{floats}\["(\w+)@var_seed"\]\.push\(0\);', cpp)
+    for suffix in ("", "@var_seed"):
+        subscript = f'["{key}{suffix}"]'
+        cpp = cpp.replace(floats + subscript, integers + subscript)
+
+    # The nested false arm and the final assignment each enter an int64_t slot.
+    target = f'{integers}["{key}"].update'
+    rhs, = re.findall(rf"{re.escape(target)}\((\(.*\))\);", cpp)
+    outer, join, inner = rhs.partition(" ? (1) : (")
+    assert join and inner.endswith("))"), rhs
+    widened = int64_store(outer + join + int64_store(inner[:-2]) + "))")
+    return cpp.replace(f"{target}({rhs});", f"{target}({widened});")
+
+
 def test_dense_helper_state_keeps_base_cpp(tmp_path):
-    # ``dir`` has a literal seed, even though its later stores read the bar.
-    # Keep the entire base result for this concordance shape.
+    # The requested ``var int dir`` needs integer history even with a literal seed.
     before = _same_outcome_as_base("""//@version=6
 strategy("Dense helper state")
 int almaLen = 9
@@ -475,7 +515,7 @@ f_alma_sig(float src) =>
 
 [sig15, alma15] = request.security(syminfo.tickerid, "15", f_alma_sig(close[1]), lookahead=barmerge.lookahead_off)
 plot(sig15 + alma15)
-""", tmp_path)
+""", tmp_path, adjust_reference=_with_integer_helper_state)
     assert before["ok"] and before["cpp"], f"NOT COMPARED: base produced no C++: {before}"
     assert "security_series_slot_is_new(0)" in before["cpp"], (
         "NOT COMPARED: the control lowers no requested-bar slot"

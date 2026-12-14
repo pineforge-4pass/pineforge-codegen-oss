@@ -12,7 +12,7 @@ from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.codegen.timeframe_values import OpenTimeframeSet, TimeframeValues
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.security_contexts import TIMEFRAME_SOURCES_ANNOTATION
-from tests._numeric_expected import integer_arithmetic, integer_store, integer_to_double
+from tests._numeric_expected import int64_store, integer_arithmetic, integer_store, integer_to_double
 from tests._timeframe_value_cases import CASES as SCALAR_CASES
 
 
@@ -925,19 +925,17 @@ def test_persistent_requested_expression_has_independent_bar_counters(
     for sec_id in (0, 1):
         body = requested_body(cpp, sec_id)
         (key,) = set(re.findall(
-            rf'_security_helper_series_\["(_sec{sec_id}_{helper}_\d+_{counter})"\]',
+            rf'_security_helper_series_int_\["(_sec{sec_id}_{helper}_\d+_{counter})"\]',
             body))
         keys.append(key)
         check = lambda candidate: assert_counter_result(candidate, sec_id, key)
         check(body)
-        ref = f'_security_helper_series_["{key}"]'
-        assert f"_req_sec_{sec_id} = {ref}[0];" in body
+        ref = f'_security_helper_series_int_["{key}"]'
         assert_body_mutation_rejected(
-            body, check, f"_req_sec_{sec_id} = {ref}[0];",
+            body, check, f"_req_sec_{sec_id} = {integer_to_double(ref + '[0]')};",
             f"_req_sec_{sec_id} = 0;")
         assert_body_mutation_rejected(
-            body, check, f"{ref}.update({ref}[0] + 1);",
-            f"{ref}.update({ref}[0] + 2);")
+            body, check, counter_update(ref, "1"), counter_update(ref, "2"))
         assert ref not in chart_body(cpp)
         assert not re.search(rf"\b{helper}(?:_cs\d+)?\(", body)
         assert f"case {sec_id}: _eval_security_{sec_id}(bar, is_complete); break;" in cpp
@@ -951,9 +949,9 @@ def test_persistent_requested_expression_has_independent_bar_counters(
     )
 
 
-def assert_persistent_helper_protocol(body, sec_id, key, initializer, update):
-    ref = f'_security_helper_series_["{key}"]'
-    seed = f'_security_helper_series_["{key}@var_seed"]'
+def assert_persistent_helper_protocol(body, sec_id, key, initializer, update, store):
+    ref = f'{store}["{key}"]'
+    seed = f'{store}["{key}@var_seed"]'
     assert (
         f"        if ({ref}.size() == 0) {{\n"
         f"            {seed}.push({initializer});\n"
@@ -968,30 +966,34 @@ def assert_persistent_helper_protocol(body, sec_id, key, initializer, update):
     assert body.count(update) == 1
 
 
+def counter_update(ref, step):
+    return f"{ref}.update({int64_store(integer_arithmetic(ref + '[0]', '+', step))});"
+
+
 def assert_counter_protocol(body, sec_id, key):
-    ref = f'_security_helper_series_["{key}"]'
+    ref = f'_security_helper_series_int_["{key}"]'
     assert_persistent_helper_protocol(
-        body, sec_id, key, "0", f"{ref}.update({ref}[0] + 1);")
+        body, sec_id, key, "0", counter_update(ref, "1"), "_security_helper_series_int_")
+    return f"{ref}[0]"
 
 
 def assert_counter_result(body, sec_id, key):
-    assert_counter_protocol(body, sec_id, key)
-    assert f'_req_sec_{sec_id} = _security_helper_series_["{key}"][0];' in body
+    value = assert_counter_protocol(body, sec_id, key)
+    assert f"_req_sec_{sec_id} = {integer_to_double(value)};" in body
 
 
-def assert_counter_sum_result(
-        body, sec_id, keys, global_counter=None, na_aware_result=False):
+def assert_counter_sum_result(body, sec_id, keys, global_counter=None):
     terms = []
     if global_counter is not None:
         assert_global_counter_protocol(body, sec_id, global_counter)
         terms.append(f"_sec{sec_id}_{global_counter}")
     for key in keys:
-        assert_counter_protocol(body, sec_id, key)
-        terms.append(f'_security_helper_series_["{key}"][0]')
+        terms.append(assert_counter_protocol(body, sec_id, key))
     assert len(terms) == 2
-    result = (integer_arithmetic(terms[0], "+", terms[1])
-              if na_aware_result else f"({terms[0]} + {terms[1]})")
-    assert f"_req_sec_{sec_id} = {result};" in body
+    result = integer_to_double(integer_arithmetic(terms[0], "+", terms[1]))
+    assignment = f"_req_sec_{sec_id} = {result};"
+    assert assignment in body
+    return assignment
 
 
 def assert_body_mutation_rejected(body, check, original, replacement):
@@ -1027,7 +1029,8 @@ def assert_float_accumulator_result(body, sec_id, key):
     nz_value = (f"([&]{{ auto _nz_v = ({ref}[0]); "
                 "return is_na(_nz_v) ? (0.0) : _nz_v; }())")
     update = f"{ref}.update(({nz_value} + bar.close));"
-    assert_persistent_helper_protocol(body, sec_id, key, "na<double>()", update)
+    assert_persistent_helper_protocol(
+        body, sec_id, key, "na<double>()", update, "_security_helper_series_")
     assert f"_req_sec_{sec_id} = {ref}[0];" in body
     assert "current_bar_" not in body
     return update
@@ -1264,24 +1267,18 @@ def test_global_replay_and_helper_owned_counter_both_belong_to_the_site(persiste
         body = requested_body(cpp, sec_id)
         assert_global_counter_protocol(body, sec_id, "count_v")
         (key,) = set(re.findall(
-            rf'_security_helper_series_\["(_sec{sec_id}_payload_\d+_tally_v)"\]', body))
+            rf'_security_helper_series_int_\["(_sec{sec_id}_payload_\d+_tally_v)"\]', body))
         check = lambda candidate: assert_counter_sum_result(
-            candidate, sec_id, (key,), global_counter="count_v",
-            na_aware_result=True)
-        check(body)
-        ref = f'_security_helper_series_["{key}"]'
-        result = (
-            f"_req_sec_{sec_id} = "
-            f"{integer_arithmetic(f'_sec{sec_id}_count_v', '+', f'{ref}[0]')};"
-        )
+            candidate, sec_id, (key,), global_counter="count_v")
+        result = check(body)
+        ref = f'_security_helper_series_int_["{key}"]'
         for replacement in (
                 f"_req_sec_{sec_id} = 0;",
                 f"_req_sec_{sec_id} = _sec{sec_id}_count_v;",
                 f"_req_sec_{sec_id} = {ref}[0];"):
             assert_body_mutation_rejected(body, check, result, replacement)
         assert_body_mutation_rejected(
-            body, check, f"{ref}.update({ref}[0] + 1);",
-            f"{ref}.update({ref}[0] + 2);")
+            body, check, counter_update(ref, "1"), counter_update(ref, "2"))
         assert_body_mutation_rejected(
             body, check, f"_sec{sec_id}_count_v += 1;",
             f"_sec{sec_id}_count_v += 2;")
@@ -1388,20 +1385,20 @@ def test_global_counter_read_through_a_chart_fallback_keeps_its_refusal(persiste
 
 
 def assert_selection_counter_result(body, sec_id, key):
-    ref = f'_security_helper_series_["{key}"]'
-    seed = f'_security_helper_series_["{key}@var_seed"]'
+    ref = f'_security_helper_series_int_["{key}"]'
+    seed = f'_security_helper_series_int_["{key}@var_seed"]'
     assert f"{seed}.push(0);" in body
     assert f"security_series_slot_is_new({sec_id})" in body
     assert f"{ref}.push({ref}[0]);" in body
     assert f"{ref}.update({ref}.size() > 1 ? {ref}[1] : {seed}[0]);" in body
-    update = f"{ref}.update({integer_store(integer_arithmetic(f'{ref}[0]', '+', '1'))});"
+    update = counter_update(ref, "1")
     assert body.count(update) == 1
     targets = re.findall(
         rf"_req_sec_{sec_id} = \[&\]\(\)\{{ auto _pf_w = \(\(\[&\]\(\) -> int \{{\n"
         r"    int (__selection_value_\d+) = na<int>\(\);", body)
     assert len(targets) == 1
     target = targets[0]
-    assert f"{target} = {ref}[0];" in body
+    assert f"{target} = {integer_store(ref + '[0]')};" in body
     assert f"{target} = 0;" in body
     # The selection's int result is converted at the requested double boundary
     # (a925fb3a): the lambda's closing call and the adapter's tail follow it.
@@ -1421,9 +1418,9 @@ def test_requested_selection_owns_its_persistent_declaration(persistent):
     for sec_id in (0, 1):
         body = requested_body(cpp, sec_id)
         (key,) = set(re.findall(
-            rf'_security_helper_series_\["(_sec{sec_id}_selection_\d+_saved_v)"\]', body))
-        ref = f'_security_helper_series_["{key}"]'
-        seed = f'_security_helper_series_["{key}@var_seed"]'
+            rf'_security_helper_series_int_\["(_sec{sec_id}_selection_\d+_saved_v)"\]', body))
+        ref = f'_security_helper_series_int_["{key}"]'
+        seed = f'_security_helper_series_int_["{key}@var_seed"]'
         assert f"{seed}.push(0);" in body
         assert f"security_series_slot_is_new({sec_id})" in body
         assert f"{ref}.push({ref}[0]);" in body
@@ -1431,11 +1428,9 @@ def test_requested_selection_owns_its_persistent_declaration(persistent):
         check = lambda candidate: assert_selection_counter_result(candidate, sec_id, key)
         target = check(body)
         assert_body_mutation_rejected(
-            body, check,
-            f"{ref}.update({integer_store(integer_arithmetic(f'{ref}[0]', '+', '1'))});",
-            f"{ref}.update({integer_store(integer_arithmetic(f'{ref}[0]', '+', '2'))});")
+            body, check, counter_update(ref, "1"), counter_update(ref, "2"))
         assert_body_mutation_rejected(
-            body, check, f"{target} = {ref}[0];", f"{target} = 0;")
+            body, check, f"{target} = {integer_store(ref + '[0]')};", f"{target} = 0;")
         assert_body_mutation_rejected(
             body, check, f"return {target};", "return 0;")
         assert ref not in requested_body(cpp, 1 - sec_id)
@@ -1453,16 +1448,15 @@ def test_nested_helper_counter_shadows_unused_global_state(persistent):
     for sec_id in (0, 1):
         body = requested_body(cpp, sec_id)
         (key,) = set(re.findall(
-            rf'_security_helper_series_\["(_sec{sec_id}_payload_\d+_saved_v)"\]', body))
+            rf'_security_helper_series_int_\["(_sec{sec_id}_payload_\d+_saved_v)"\]', body))
         check = lambda candidate: assert_counter_result(candidate, sec_id, key)
         check(body)
-        ref = f'_security_helper_series_["{key}"]'
+        ref = f'_security_helper_series_int_["{key}"]'
         assert_body_mutation_rejected(
-            body, check, f"_req_sec_{sec_id} = {ref}[0];",
+            body, check, f"_req_sec_{sec_id} = {integer_to_double(ref + '[0]')};",
             f"_req_sec_{sec_id} = 0;")
         assert_body_mutation_rejected(
-            body, check, f"{ref}.update({ref}[0] + 1);",
-            f"{ref}.update({ref}[0] + 2);")
+            body, check, counter_update(ref, "1"), counter_update(ref, "2"))
         assert "forward_count(" not in body and "payload(" not in body
 
 
@@ -1478,22 +1472,20 @@ def test_each_helper_call_in_one_payload_keeps_its_own_counter(persistent):
     for sec_id in (0, 1):
         body = requested_body(cpp, sec_id)
         keys = tuple(dict.fromkeys(re.findall(
-            rf'_security_helper_series_\["(_sec{sec_id}_payload_\d+_saved_v)"\]', body)))
+            rf'_security_helper_series_int_\["(_sec{sec_id}_payload_\d+_saved_v)"\]', body)))
         assert len(keys) == 2
         check = lambda candidate: assert_counter_sum_result(candidate, sec_id, keys)
-        check(body)
-        first, second = (f'_security_helper_series_["{key}"][0]' for key in keys)
-        result = f"_req_sec_{sec_id} = ({first} + {second});"
+        result = check(body)
+        first, second = (f'_security_helper_series_int_["{key}"][0]' for key in keys)
         for replacement in (
                 f"_req_sec_{sec_id} = 0;",
                 f"_req_sec_{sec_id} = {first};",
                 f"_req_sec_{sec_id} = {second};"):
             assert_body_mutation_rejected(body, check, result, replacement)
         for key in keys:
-            ref = f'_security_helper_series_["{key}"]'
+            ref = f'_security_helper_series_int_["{key}"]'
             assert_body_mutation_rejected(
-                body, check, f"{ref}.update({ref}[0] + 1);",
-                f"{ref}.update({ref}[0] + 2);")
+                body, check, counter_update(ref, "1"), counter_update(ref, "2"))
         assert all_keys.isdisjoint(keys)
         all_keys.update(keys)
     assert len(all_keys) == 4
@@ -1579,7 +1571,7 @@ def test_fixed_and_selected_requests_own_separate_historical_varip_cells():
     for sec_id in range(3):
         body = requested_body(cpp, sec_id)
         keys = set(re.findall(
-            r'_security_helper_series_\["([^"]+saved_v)"\]', body))
+            r'_security_helper_series_int_\["([^"]+saved_v)"\]', body))
         assert keys
         assert all(f"_sec{sec_id}_" in key for key in keys)
         cells.append(keys)

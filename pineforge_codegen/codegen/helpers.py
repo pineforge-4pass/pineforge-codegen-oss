@@ -504,7 +504,7 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_case_map _pf_case_upper _pf_case_lower _pf_case_char
     _pf_whole_steps _pf_round_digits _pf_round_to_mintick_
     _pf_u8_decode_points _pf_u8_match _pf_u8_trim
-    _security_helper_series_ _security_helper_series_str_
+    _security_helper_series_ _security_helper_series_str_ _security_helper_series_int_
     _use_precalc _var_initialized _ta_initialized_ _inputs_initialized_
     _pf_lines_ _pf_boxes_ _pf_labels_ _pf_linefills_
     _PFPolyline _pf_polyline_next_id_
