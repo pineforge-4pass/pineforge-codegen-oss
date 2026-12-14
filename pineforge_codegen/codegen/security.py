@@ -3547,7 +3547,7 @@ class SecurityEmitter:
         direct = None
         if isinstance(receiver, Identifier):
             direct = (receiver if self._security_bar_history_field(receiver) is not None
-                      else self._security_bound_global_history(receiver))
+                      else self._security_bound_global_history(receiver, source_node))
         if isinstance(bound, Subscript):
             if direct is None:
                 sampled = self._security_derived_argument_history(
@@ -3584,7 +3584,30 @@ class SecurityEmitter:
             "a direct OHLC/time bar-series binding",
         )
 
-    def _security_bound_global_history(self, receiver: Identifier) -> Identifier | None:
+    def _security_check_global_history_source(
+        self, receiver: Identifier, read: Subscript,
+    ) -> None:
+        """A global cannot borrow the history of a direct payload session flag."""
+        from ..diagnostic_codes import render_diagnostic
+
+        # Mutable dependencies can have different replay sources per request.
+        value = self.ctx.global_expr_map[receiver.name]
+        key = (self._security_arg_history_sec, id(value))
+        checked = self.__dict__.setdefault("_security_checked_history_sources", set())
+        if key in checked:
+            return
+        for source in self._security_argument_producers(value):
+            if self._budget is not None:
+                self._budget.check(source.loc, Phase.CODEGEN)
+            if self._is_session_flag(source):
+                # The read through a variable is located at its offset.
+                message, hint = render_diagnostic("PF-E5047", {"flag": source.member})
+                self._codegen_error(read.index, message, hint=hint)
+        checked.add(key)
+
+    def _security_bound_global_history(
+        self, receiver: Identifier, read: Subscript,
+    ) -> Identifier | None:
         """Return one receiver per global and request when composing ``g[k]``.
 
         Its index belongs to the helper and can differ at every call. The
@@ -3596,6 +3619,7 @@ class SecurityEmitter:
                 or receiver.name not in self.ctx.global_expr_map
                 or not self._security_variable_is_numeric(receiver.name)):
             return None
+        self._security_check_global_history_source(receiver, read)
         bindings = getattr(self, "_security_bound_history_globals", None)
         if bindings is None:
             bindings = self._security_bound_history_globals = {}
@@ -3908,20 +3932,13 @@ class SecurityEmitter:
                     value = (getattr(self.ctx, "global_expr_map", {}) or {}).get(node.name)
                     yield from self._security_argument_producers(value, (), seen)
             return
-        if isinstance(node, FuncCall) and isinstance(node.callee, Identifier):
-            info = self._func_info_map.get(node.callee.name)
-            if info is not None and info.node is not None:
-                plan = self._security_helper_call_plan(node, bindings)
-                for stmt in (*plan["body"], plan["expr"]):
-                    yield from self._security_argument_producers(
-                        stmt, plan["binding_stack"], seen)
-        for name, value in vars(node).items():
-            if name == "annotations":
-                continue
-            children = value.values() if isinstance(value, dict) else (
-                value if isinstance(value, (list, tuple)) else (value,))
-            for child in children:
-                yield from self._security_argument_producers(child, bindings, seen)
+        if isinstance(node, FuncCall) and self._security_user_call_key(node) is not None:
+            plan = self._security_helper_call_plan(node, bindings)
+            for stmt in (*plan["body"], plan["expr"]):
+                yield from self._security_argument_producers(
+                    stmt, plan["binding_stack"], seen)
+        for child in self._security_dependency_children(node):
+            yield from self._security_argument_producers(child, bindings, seen)
 
     def _security_argument_has_conditional_producer(self, node, bindings=()):
         """Pure selections are values; conditional TA/helper state is excluded."""
@@ -5672,6 +5689,7 @@ class SecurityEmitter:
             or name in self._global_mutable_infos
         ):
             return None
+        self._security_check_global_history_source(node.object, node)
         value = original = global_expr_map[name]
         seen = {name}
         while isinstance(value, Identifier):
@@ -11443,7 +11461,7 @@ class SecurityEmitter:
                     if (isinstance(bound, Subscript)
                             and isinstance(bound.object, Identifier)
                             and (self._security_bar_history_field(bound.object) is not None
-                                 or self._security_bound_global_history(bound.object))
+                                 or self._security_bound_global_history(bound.object, expr_node))
                             and self._resolve_security_index_literal(
                                 bound.index, bound_stack) is None):
                         # Each authored offset must be valid before adding
