@@ -19,7 +19,8 @@ from ..ast_nodes import (
 )
 from ..intrinsic_binding import validate_intrinsic_keywords
 from ..limits import MAX_NESTING_DEPTH
-from ..signatures import get_intrinsic, get_param_names
+from ..signatures import get_intrinsic, get_param_names, get_return_type
+from ..symbols import PineType
 
 
 _BINARY = {
@@ -41,8 +42,8 @@ def _round_whole(value: float) -> float:
 
 
 def _integral_double(operation, value: float) -> float:
-    # Native floor and ceil return doubles and pass through infinities and NaN.
-    return float(operation(value)) if math.isfinite(value) else value
+    # Python floor and ceil return integers, losing the sign of zero.
+    return math.copysign(operation(value), value) if math.isfinite(value) else value
 
 
 def _whole_steps(value: float, step: float) -> float:
@@ -65,7 +66,7 @@ def _whole_steps(value: float, step: float) -> float:
 def _pine_round(value: int | float, precision: int | float | None = None):
     number = float(value)
     if precision is None:
-        return int(_round_whole(number)) if math.isfinite(number) else number
+        return _round_whole(number)
     digits = float(precision)
     if math.isnan(digits):
         return digits
@@ -167,7 +168,7 @@ def fold_numeric_expression(
         tree = ast.parse(expression, mode="eval")
         if sum(1 for _ in ast.walk(tree)) > _MAX_NODES:
             return None
-        return visit(tree.body)
+        return _folded_result(tree.body, visit(tree.body))
     except (SyntaxError, ValueError, TypeError, KeyError, ArithmeticError,
             RecursionError):
         return None
@@ -229,16 +230,22 @@ def _float_arithmetic(op, left, right):
     return _FLOAT_ARITHMETIC[op](left, right)
 
 
+_ROUNDING_FUNCTIONS = {
+    "round": _pine_round,
+    "math.round": _pine_round,
+    "math.ceil": lambda value: _integral_double(math.ceil, value),
+    "math.floor": lambda value: _integral_double(math.floor, value),
+}
 _DECLARATION_FUNCTIONS = {
     "int": int, "float": float, "bool": bool,
     "math.min": min, "math.max": max,
-    "math.sqrt": math.sqrt, "math.ceil": math.ceil, "math.floor": math.floor,
+    "math.sqrt": math.sqrt,
     "math.sign": lambda value: (value > 0) - (value < 0),
     "math.avg": lambda values: sum(values) / len(values),
     "math.atan2": math.atan2,
     "math.todegrees": math.degrees, "math.toradians": math.radians,
 }
-_CONSTANT_CALLS = _FUNCTIONS.keys() | _DECLARATION_FUNCTIONS.keys()
+_CONSTANT_CALLS = _FUNCTIONS.keys() | _DECLARATION_FUNCTIONS.keys() | _ROUNDING_FUNCTIONS.keys()
 NON_CONSTANT = object()
 
 
@@ -248,6 +255,22 @@ def _pine_spelling(node) -> str:
     if isinstance(node, MemberAccess):
         return f"{_pine_spelling(node.object)}.{node.member}"
     raise ValueError("not a constant spelling")
+
+
+def _folded_result(node, value):
+    """Keep the emitted double until the complete call reaches its Pine slot."""
+    if type(value) is not float:
+        return value
+    _numeric(value)
+    if isinstance(node, ast.Call):
+        spelling, arity = _spelling(node.func), len(node.args)
+    elif isinstance(node, FuncCall):
+        spelling, arity = _pine_spelling(node.callee), len(node.args) + len(node.kwargs)
+    else:
+        return value
+    namespace, _, name = spelling.rpartition(".")
+    declared = get_return_type(namespace or "math", name, arity)
+    return int(value) if declared == PineType.INT else value
 
 
 def _constant_arguments(call):
@@ -369,13 +392,9 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
             return has_float_type(expr.true_val) or has_float_type(expr.false_val)
         if isinstance(expr, FuncCall):
             spelling = _pine_spelling(expr.callee)
-            if spelling in ("round", "math.round"):
-                if for_input_default:
-                    return True  # The admitted native call returns double.
-                return len(_constant_arguments(expr)) == 2
             if spelling in ("abs", "math.abs"):
                 return any(has_float_type(arg) for arg in _constant_arguments(expr))
-            return spelling not in ("int", "bool", "math.ceil", "math.floor")
+            return spelling not in ("int", "bool")
         return False
 
     def visit(expr, *, comparison_operand=False):
@@ -451,14 +470,10 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
                     # integer across a binding. Other consumers use Pine na.
                     return MISSING_INT64 if for_input_default else None
                 return int(value)
-            if spelling in ("round", "math.round"):
-                args = [math.nan if value is None or value is MISSING_INT64 else numeric(value)
+            if spelling in _ROUNDING_FUNCTIONS:
+                args = [math.nan if value is None or value is MISSING_INT64 else float(numeric(value))
                         for value in values]
-                if (for_input_default or comparison_operand) and len(args) == 1:
-                    # The native unary overload returns double, including signed zero.
-                    return _round_whole(float(args[0]))
-                # A comparison can observe a nonfinite result before the final check.
-                return _pine_round(*args)
+                return _ROUNDING_FUNCTIONS[spelling](*args)
             if spelling == "bool" and len(values) == 1:
                 value, = values
                 if value is None or value is MISSING_INT64:
@@ -497,8 +512,7 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
 
     try:
         if constant(node):
-            value = visit(node)
-            return (_numeric(value) if type(value) is float else value), True
+            return _folded_result(node, visit(node)), True
     except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
         pass
     return None, False

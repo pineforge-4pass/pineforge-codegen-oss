@@ -54,6 +54,27 @@ def test_round_without_precision_converts_the_number_to_double():
     assert _fold("math.round(0.49999999999999994)") == (0, True)
 
 
+@pytest.mark.parametrize("inner", ["math.round(-0.25)", "math.ceil(-0.25)", "math.floor(-0.0)"])
+def test_nested_rounding_preserves_negative_zero_for_atan2(inner):
+    # A negative zero selects the negative angle on the negative x axis.
+    value, proven = _fold(f"math.round(math.atan2({inner}, -1.0), 0)")
+    assert proven and type(value) is float and value == -3.0
+
+
+@pytest.mark.parametrize("name", ["round", "floor", "ceil"])
+def test_each_addition_after_rounding_uses_double_precision(name):
+    # Each addition is halfway between doubles and rounds back to the even one.
+    expression = f"math.{name}(math.{name}(9007199254740992.0) + 1 + 1)"
+    value, proven = _fold(expression)
+    assert proven and type(value) is int and value == 9007199254740992
+
+
+def test_constructor_converts_only_the_final_integer_result():
+    gen = _generator()
+    assert gen._resolve_known("math.round(math.round(9007199254740992.0) + 1 + 1)") == "9007199254740992"
+    assert gen._resolve_known("math.round(2.5)") == "3"
+
+
 _COMPARISONS = (
     ("1.0 % 0.0 != 0", "close % zeroValue != 0", False),
     ("(1.0 / 0.0 + 1) > 0", "(close / zeroValue + 1) > 0", True),
