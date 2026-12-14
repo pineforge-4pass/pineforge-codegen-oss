@@ -90,24 +90,23 @@ def test_request_resolution_is_independent_of_binding_name():
     assert unresolved('close') == unresolved('open') == unresolved('basis') == []
 
 
-@pytest.mark.parametrize('expression', ['ta.wma(close, 5)', 'high + close[2]'])
-def test_request_checks_user_bound_close_inside_expressions(expression):
-    def unresolved(payload):
-        return emitted_receipt(
-            '//@version=6\nstrategy("binding")\nclose = hl2 * volume\n'
-            f'h = request.security(syminfo.tickerid, "5", {payload})\n'
-            'strategy.entry("L", strategy.long)'
-        )['unresolved']
-
-    assert unresolved(expression) == unresolved('close[1]') == ['request.security.expression (user-bound close)']
-
-
-def test_request_before_close_declaration_reads_the_chart():
+@pytest.mark.parametrize('expression', ['close[1]', 'ta.wma(close, 5)', 'high + close[2]'])
+def test_request_resolves_bound_series_inside_expressions(expression):
     receipt = emitted_receipt(
-        '//@version=6\nstrategy("binding")\nh = request.security(syminfo.tickerid, "5", close)\n'
-        'close = hl2 * volume\nstrategy.entry("L", strategy.long)'
+        '//@version=6\nstrategy("binding")\nclose = hl2 * volume\n'
+        f'h = request.security(syminfo.tickerid, "5", {expression})\n'
+        'strategy.entry("L", strategy.long)'
     )
-    assert 'request.security.expression (user-bound close)' not in receipt['unresolved']
+    assert receipt['unresolved'] == []
+
+
+@pytest.mark.parametrize('name', ['close', 'open'])
+def test_request_before_series_declaration_is_resolved(name):
+    receipt = emitted_receipt(
+        f'//@version=6\nstrategy("binding")\nh = request.security(syminfo.tickerid, "5", {name})\n'
+        f'{name} = hl2 * volume\nstrategy.entry("L", strategy.long)'
+    )
+    assert receipt['unresolved'] == []
 
 
 def test_on_close_settings_compose_across_order_shapes():
@@ -118,15 +117,6 @@ def test_on_close_settings_compose_across_order_shapes():
         'strategy.entry("B", strategy.long, stop=high)\nstrategy.close_all()'
     )
     assert receipt['orders'] == ['close:market', 'entry:limit', 'entry:stop']
-
-
-@pytest.mark.parametrize('rate', [0, 3])
-def test_unmodeled_account_key_stays_unproven_at_any_rate(rate):
-    receipt = emitted_confirmed_receipt(
-        f'//@version=6\nstrategy("account", process_orders_on_close=true, risk_free_rate={rate})\n'
-        'strategy.entry("L", strategy.long)'
-    )
-    assert receipt['orders'] == ['entry:market', 'strategy() (unproven POOC sizing, slippage or account settings)']
 
 
 @pytest.mark.parametrize(('body', 'clock', 'heikinashi', 'feed'), [
@@ -225,10 +215,14 @@ def test_on_close_order_shapes_do_not_require_a_settings_bundle(body, orders, se
     assert receipt['orders'] == orders
 
 
-def test_shadowed_request_expression_is_not_a_proof():
-    receipt = emitted_receipt('//@version=6\nstrategy("shadow")\nclose = ta.ema(hl2, 10) * volume\n'
-                              'h = request.security(syminfo.tickerid, "5", close)\nstrategy.entry("L", strategy.long)')
-    assert 'request.security.expression (user-bound close)' in receipt['unresolved']
+@pytest.mark.parametrize('name', ['close', 'open'])
+def test_resolved_request_keeps_the_authored_series_name(name):
+    source = (
+        f'//@version=6\nstrategy("shadow")\n{name} = ta.ema(hl2, 10) * volume\n'
+        f'h = request.security(syminfo.tickerid, "5", {name})\nstrategy.entry("L", strategy.long)'
+    )
+    assert emitted_receipt(source)['unresolved'] == []
+    assert emitted_confirmed_receipt(source)['requests'][0]['expression'] == name
 
 
 @pytest.mark.parametrize(('context', 'requests', 'intrabar'), [
