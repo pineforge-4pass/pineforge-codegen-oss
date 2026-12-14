@@ -79,9 +79,6 @@ from ..ast_nodes import MethodDef
 from ..analyzer import (
     FuncInfo, TACallSite, TA_MULTI_CTOR, TA_NO_CTOR, TA_PERIOD_ARG,
 )
-from ..analyzer.callable_history_names import (
-    AUTHORED_LOCAL_NAMES, authored_callable_parameters,
-)
 from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 from ..analyzer.value_bindings import ValueBindings
 from .. import signatures as sigs
@@ -104,7 +101,7 @@ from ..symbols import PineType, TypeSpec, method_receiver_type_name
 from .tables import (
     ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS, MATRIX_VOID_METHODS,
     BAR_BUILTINS, DRAWING_TYPE_TO_CPP, MATH_FUNC_MAP, PINE_TYPE_TO_CPP, SECURITY_BAR_FIELDS,
-    SECURITY_BAR_FIELD_EXPRS, SECURITY_BAR_FIELD_TYPES, SECURITY_PRICE_LOCAL_NAMES,
+    SECURITY_BAR_FIELD_EXPRS, SECURITY_BAR_FIELD_TYPES,
     TA_TUPLE_FIELDS, TIME_TRADINGDAY_CPP, TIME_TRADINGDAY_FREE, TIMEZONE_LAMBDA_BODIES,
     _math_minmax_na_expr, _math_round_digits_expr, _merge_kwargs,
 )
@@ -3730,37 +3727,6 @@ class SecurityEmitter:
                 return True
         return False
 
-    def _security_check_price_named_local_history(self, read: Subscript) -> None:
-        """Keep the composer's PF-E3011 for the history of a string helper
-        local spelled like a price series (``SECURITY_PRICE_LOCAL_NAMES``).
-
-        Unless declared ``var``, such a local was bound to its value, so this
-        read reached the composer's refusal. Its private spelling now binds a
-        helper string series, whose history read does not compile yet. The
-        declaration the read resolved to carries the authored spelling, and
-        its analyzer symbol the type.
-        """
-        declaration = self.ctx.identifier_binding_nodes.get(id(read.object))
-        if not isinstance(declaration, VarDecl) or declaration.is_var:
-            return
-        authored = (declaration.annotations or {}).get(AUTHORED_LOCAL_NAMES)
-        if not authored or authored.get(declaration.name) not in SECURITY_PRICE_LOCAL_NAMES:
-            return
-        if self._budget is not None:
-            self._budget.check(read.loc, Phase.CODEGEN)
-        if not any(
-            getattr(symbol, "_pf_decl_node", None) is declaration
-            and symbol.pine_type == PineType.STRING
-            for symbol in (scope.symbols.get(declaration.name)
-                           for scope in self.ctx.symbols.all_scopes)
-        ):
-            return
-        self._codegen_error(
-            read,
-            "request.security helper-parameter history currently requires "
-            "a direct OHLC/time bar-series binding",
-        )
-
     def _security_argument_inventory(self, item: dict) -> dict:
         """Helper calls reached through scalar expression composition.
 
@@ -4062,17 +4028,6 @@ class SecurityEmitter:
                 or owner.call is None or owner.method):
             return None
         info = self._func_info_map[owner.call.callee.name]
-        # A string parameter authored as a price field keeps the composer's
-        # direct-binding refusal after its private name registers history.
-        if any(
-            parameter == read.object.name
-            and authored in SECURITY_PRICE_LOCAL_NAMES
-            and parameter_type == PineType.STRING
-            for parameter, authored, parameter_type in zip(
-                info.node.params, authored_callable_parameters(info.node), info.param_types,
-            )
-        ):
-            return None
         if read.object.name not in self.ctx.func_series_vars.get(info.name, ()):
             return None
         frames = [frame for frame in bindings or ()
@@ -4924,7 +4879,6 @@ class SecurityEmitter:
                     )
                 if binding is not None:
                     bound, bound_stack = binding
-                    self._security_check_price_named_local_history(n)
                     if not isinstance(bound, str):
                         registered = self._security_register_sparse_argument(n, bound, bindings)
                         sample = self._security_sampled_argument(
@@ -5615,13 +5569,12 @@ class SecurityEmitter:
     def _collect_security_expr_hist_subscripts(
         self, node, resolving: set[str] | None = None
     ) -> list[tuple[Subscript, bool]]:
-        """Subscripted helper-call results needing security-context history:
-        in the payload, the globals it reads, and the bodies of the user
-        functions it calls (``h() => nz(g()[1])``). One inside a helper body
-        is kept only where the payload reaches it once: two inlines of it
-        (``h() + h()``) would each need their own history, and are refused
-        where lowered, as every earlier build refused them. The flag says
-        whether the read may be skipped on a completed requested bar."""
+        """Collect requested histories in the payload, globals and helpers.
+
+        Inlining a helper twice needs two histories for a call in its body,
+        but both inlines read one global series. The flag records whether
+        the read may be skipped on a completed requested bar.
+        """
         if node is None:
             return []
         if resolving is None:
@@ -5635,14 +5588,6 @@ class SecurityEmitter:
         may_skip: set[int] = set()
 
         def add(n: Subscript) -> None:
-            if (n is node
-                    and self._security_global_history_value(n) is n.object
-                    and self._resolve_security_index_literal(n.index) != 0
-                    and not self._security_named_apart_binding(n.object)):
-                # Only a tuple slot that hid a built-in (or its alias) used
-                # to compile via the field path. Ordinary bare slots keep
-                # their located refusal; [0] reads any slot's current value.
-                return
             key = id(n)
             if helpers:
                 in_helper.add(key)
@@ -5656,11 +5601,11 @@ class SecurityEmitter:
                 return
             if isinstance(n, Identifier):
                 global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
-                if n.name in global_expr_map and n.name not in resolving:
+                if (self._security_identifier_is_global_binding(n)
+                        and n.name in global_expr_map and n.name not in resolving):
                     resolving.add(n.name)
                     walk(global_expr_map[n.name],
-                         eager and self._security_identifier_is_global_binding(n)
-                         and n.name not in self._global_mutable_infos)
+                         eager and n.name not in self._global_mutable_infos)
                     resolving.remove(n.name)
                 return
             if (isinstance(n, FuncCall) and isinstance(n.callee, Identifier)
@@ -5702,39 +5647,16 @@ class SecurityEmitter:
         return [
             (n, id(n) in may_skip) for n in out
             if id(n) not in in_helper or reached[id(n)] == 1
-            or self._security_global_history_value(n) is n.object
-            # A global's history is one series however often the payload
-            # reaches the read: every inline reads the slots before this bar
-            # and the evaluator commits one value where it closes. Refusing a
-            # second reach is kept for a global of any other name, as before.
-            or self._security_named_apart_scope(n)
+            or self._security_global_history_value(n) is not None
         ]
 
     def _security_global_history_value(self, node) -> ASTNode | None:
-        """The value of ``g`` in a payload's ``g[k]`` when ``g`` is a global
-        bound to a helper, a request or an operator expression, or a numeric
-        script variable named apart from a built-in, whatever it is bound to;
-        else None.
+        """Value to sample for a resolved global's requested ``g[k]``.
 
-        TradingView evaluates ``g`` on every requested bar and ``g[k]`` reads
-        it ``k`` requested bars back. Such a value has no series on the
-        requested clock, so the payload keeps one, like an inline call's
-        (``_collect_security_expr_hist_subscripts``), pushed with what the
-        payload reads as ``g`` on each completed requested bar. The builder
-        used to put the global's value under a subscript of its own, which no
-        prepass had sized: a user call was refused ("helper call history is
-        only supported in the payload itself") and an operator expression
-        was indexed as a C++ scalar, which did not compile. A built-in call
-        that is no TA call (``g = math.max(a, b)``, ``g = nz(x)``) was
-        refused like a user call, unless ``g`` was spelled like a bar field:
-        its ``g[k]`` then read that field of the requested bar, by the
-        spelling alone (``_security_bar_history_field``). A script variable
-        of such a name is its own (issue #423) and no bar field any more, so
-        its own history is kept here, where the field's was read, whatever
-        it is bound to: a built-in call
-        (``_security_builtin_call_keeps_history``), a constant, a member
-        read, an alias of another global, a conditional value or a history
-        read (``_security_named_apart_scope``)."""
+        Follow immutable aliases to classify the value. A tuple slot uses
+        its own binding because its initializer represents the whole tuple.
+        Other receivers with their own series need no expression history.
+        """
         if not (isinstance(node, Subscript) and isinstance(node.object, Identifier)):
             return None
         name = node.object.name
@@ -5858,12 +5780,11 @@ class SecurityEmitter:
         return False
 
     def _security_variable_is_numeric(self, name: str) -> bool:
-        """Whether the variable ``name`` is an int, a float or a bool: the
-        families the requested clock keeps a global's history in
-        (``_emit_security_expr_hist_members``). A string has none there."""
+        """Whether a global has a scalar int, float or bool history slot."""
         symbol = self._variable_symbol(name)
-        return (symbol is not None and symbol.pine_type in (
-            PineType.INT, PineType.FLOAT, PineType.BOOL))
+        return (symbol is not None
+                and (symbol.type_spec is None or symbol.type_spec.kind == "primitive")
+                and symbol.pine_type in (PineType.INT, PineType.FLOAT, PineType.BOOL))
 
     def _security_named_apart_value_reads(self) -> set[int]:
         """The history reads ``g[k]`` written in the value of a numeric script
@@ -5895,11 +5816,7 @@ class SecurityEmitter:
         return reads
 
     def _security_builtin_call_keeps_history(self, value: FuncCall) -> bool:
-        """Whether a global bound to the built-in call ``value`` keeps its
-        history on the requested clock, once it is in the scope that does
-        (``_security_named_apart_scope``): a numeric or bool call the payload
-        evaluates on each requested bar and that has no series of its own
-        there.
+        """Whether a numeric or bool builtin needs requested expression history.
 
         Every other call keeps the path it had. A TA call has its site's
         series on the requested clock, and a source input the requested
@@ -11557,7 +11474,6 @@ class SecurityEmitter:
                     self._security_warn_unbound_param(expr_node.object)
                 if binding is not None:
                     bound, bound_stack = binding
-                    self._security_check_price_named_local_history(expr_node)
                     if isinstance(bound, str):
                         series_name = self._security_series_binding_target(bound)
                         if series_name is not None:

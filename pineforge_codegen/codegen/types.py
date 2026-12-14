@@ -5332,7 +5332,8 @@ class TypeInferer:
         Infer the element, rather than the whole tuple-returning call. This
         shares the helper/selection tuple contract, including wide-int
         provenance, with both member layout and later scalar writes.
-        Requested and TA tuples retain their existing storage contracts.
+        Requested arrays use the payload element's storage. Requested
+        scalars and TA tuples retain their existing storage contracts.
         """
         binding = self._direct_program_tuple_bindings.get(name)
         if binding is None:
@@ -5343,7 +5344,21 @@ class TypeInferer:
         if (isinstance(node.value, FuncCall)
                 and self._resolve_callee(node.value.callee)
                 == ("security", "request")):
-            return None
+            payload = self._security_payload_node(node.value)
+            if payload is None:
+                return None
+            element = self._tuple_element_value(payload, index, None)
+            # Resolve helper-local bindings in the callee's scope, never
+            # against a global collection with the local's spelling.
+            if (element is not None and self.ctx.identifier_binding_scopes.get(
+                    id(element[0]), "global") == "global"):
+                cpp_type = self._infer_cpp_type_for_security_elem(element[0])
+            else:
+                types = self._tuple_binding_cpp_types(
+                    TupleAssign(names=node.names, value=payload)
+                )
+                cpp_type = types[index] if index < len(types) else None
+            return cpp_type if cpp_type and cpp_type.startswith("std::vector<") else None
         active = self.__dict__.setdefault("_global_tuple_type_queries", set())
         if id(node) in active:
             return None
