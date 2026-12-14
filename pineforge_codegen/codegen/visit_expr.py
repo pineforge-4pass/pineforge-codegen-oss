@@ -93,6 +93,7 @@ from .capacities import literal_history_offset
 from ..diagnostic_codes import render_diagnostic
 from ..analyzer.value_bindings import ValueBindings
 from ..errors import CodegenInvariantError, Phase
+from ..parser import short_circuits
 from ..pine_spelling import expr_start
 from ..symbols import TypeSpec
 from ..builtin_constants import builtin_constant
@@ -2005,14 +2006,12 @@ class ExprVisitor:
         op = cpp_ops.get(node.op, node.op)
         if node.op in ("and", "or"):
             # Pine converts numeric operands to two-state booleans before
-            # applying short-circuit logic.  C++ treats NaN and INT_MIN as
+            # applying the operation. C++ treats NaN and INT_MIN as
             # true, so both operands need the same na-aware truthiness rule.
             left = self._coerce_bool_expr(left, node.left)
             right = self._coerce_bool_expr(right, node.right)
-            if self._pine_v5_body:
-                # v5 evaluates both operands, left then right, whatever the
-                # left one decides (TradingView: a stateful right operand
-                # runs on every bar).
+            if not short_circuits(node):
+                # Evaluate both operands left to right before combining them.
                 return (f"([&]() -> bool {{ const bool _pf_v5_l = ({left}); "
                         f"const bool _pf_v5_r = ({right}); "
                         f"return _pf_v5_l {op} _pf_v5_r; }}())")

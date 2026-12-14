@@ -70,6 +70,12 @@ COMPOUND_ASSIGN_OPS = {
 }
 
 
+def short_circuits(node: BinOp) -> bool:
+    """Only a short-circuit operation introduces a conditional right operand."""
+    return (node.op in ("and", "or")
+            and (node.annotations or {}).get("logical_evaluation") != "eager")
+
+
 class Parser:
     def __init__(self, tokens: list[Token], *, source: str = "", filename: str = "<input>",
                  budget: TimeBudget | None = None, library: bool = False) -> None:
@@ -1546,49 +1552,30 @@ class Parser:
         return False
 
     def _parse_or(self):
-        start_tok = self._current()
-        left = self._parse_and()
-        in_continuation = False
-        while True:
-            self._skip_newlines_in_continuation(in_continuation)
-            if self._match(TokenType.OR):
-                right = self._parse_and()
-                left = BinOp(left=left, op="or", right=right)
-                self._set_loc(left, start_tok)
-                self._check_chain(left, start_tok)
-            elif not in_continuation and self._try_line_continuation(TokenType.OR):
-                in_continuation = True
-                self._advance()  # consume OR
-                right = self._parse_and()
-                left = BinOp(left=left, op="or", right=right)
-                self._set_loc(left, start_tok)
-                self._check_chain(left, start_tok)
-            else:
-                break
-        if in_continuation:
-            self._match(TokenType.DEDENT)
-        return left
+        return self._parse_logical(TokenType.OR, self._parse_and)
 
     def _parse_and(self):
+        return self._parse_logical(TokenType.AND, self._parse_comparison)
+
+    def _parse_logical(self, operator: TokenType, parse_operand):
         start_tok = self._current()
-        left = self._parse_comparison()
+        left = parse_operand()
         in_continuation = False
         while True:
             self._skip_newlines_in_continuation(in_continuation)
-            if self._match(TokenType.AND):
-                right = self._parse_comparison()
-                left = BinOp(left=left, op="and", right=right)
-                self._set_loc(left, start_tok)
-                self._check_chain(left, start_tok)
-            elif not in_continuation and self._try_line_continuation(TokenType.AND):
+            op = self._match(operator)
+            if op is None:
+                if in_continuation or not self._try_line_continuation(operator):
+                    break
                 in_continuation = True
-                self._advance()  # consume AND
-                right = self._parse_comparison()
-                left = BinOp(left=left, op="and", right=right)
-                self._set_loc(left, start_tok)
-                self._check_chain(left, start_tok)
-            else:
-                break
+                op = self._advance()
+            # A library expression can be emitted in its caller (e.g. a default
+            # argument). Its control flow belongs to the source that wrote it.
+            evaluation = "eager" if self._pine_version == 5 else "short_circuit"
+            left = BinOp(left=left, op=op.value, right=parse_operand(),
+                         annotations={"logical_evaluation": evaluation})
+            self._set_loc(left, start_tok)
+            self._check_chain(left, start_tok)
         if in_continuation:
             self._match(TokenType.DEDENT)
         return left

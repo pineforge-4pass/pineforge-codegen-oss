@@ -399,9 +399,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     """
 
     # True while emitting the body of a function or method inlined from a
-    # v5 library (``library_v5``): and/or evaluate both operands, a for
-    # loop's end is fixed before its first iteration, a negative array
-    # index stops the run, and an observer of v5's na bool is refused.
+    # v5 library (``library_v5``): a for loop's end is fixed before its
+    # first iteration, a negative array index stops the run, and an
+    # observer of v5's na bool is refused.
     _pine_v5_body = False
 
     def __init__(self, ctx: AnalyzerContext,
