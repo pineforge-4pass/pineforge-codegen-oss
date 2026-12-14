@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Hold the reference-engine job's JUnit XML to its pinned test ids.
 
-The reference-engine job of .github/workflows/test.yml runs four end-to-end
-modules with PINEFORGE_REFERENCE_ENGINE naming a built reference engine. On a
+The native-check shards in .github/workflows/native-checks.yml run with
+PINEFORGE_REFERENCE_ENGINE naming a built reference engine. On a
 runner without the private fixtures, the cases that need them skip; every
 other case must run and pass. The check fails unless:
 
