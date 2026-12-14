@@ -22,6 +22,28 @@ PYTEST_SHARDS = 4
 WORKFLOW_SHARDS = 15  # The checked-in workflows run fifteen parts; ten stays admitted.
 BALANCED_SHARDS = {10, 15}
 ENGINE_BUILDS = {"build-engine-main": "engine", "build-reference-engine": "reference-engine"}
+SHARED_CHECKS = ".github/workflows/native-checks.yml"
+PR_CHECKS_CALL = """    needs: [admit]
+    if: ${{ needs.admit.outputs.allowed == 'true' && needs.admit.outputs.native_checks == 'true' }}
+    permissions: {contents: read}
+    uses: ./.github/workflows/native-checks.yml
+    with:
+      head_sha: ${{ needs.admit.outputs.head_sha }}
+"""
+PUSH_CHECKS_CALL = """    needs: [authz, changes]
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/native-checks.yml
+    with:
+      head_sha: ${{ github.sha }}
+"""
+CHECKS_DIFF = r"""# Only a clean three-dot diff can skip native checks.
+code=true
+if git diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none \
+  "$PR_BASE...$PR_HEAD" -- pineforge_codegen/ tests/; then
+  code=false
+fi
+echo "code=$code" >> "$GITHUB_OUTPUT"
+"""
 MAIN_EVENT = ("github.ref == 'refs/heads/main' && "
               "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')")
 BOTS = {"dependabot[bot]", "pineforge-app[bot]"}
@@ -597,7 +619,7 @@ def check_engine_caches(path, text, records):
     uses = [v for _, k, v in records if k == "uses" and v.startswith("actions/cache")]
     if not uses:
         return
-    require(path == ".github/workflows/test.yml" and len(uses) == 4,
+    require(path in {".github/workflows/test.yml", SHARED_CHECKS} and len(uses) == 4,
             f"{path}: Actions cache outside the two engine builds")
     bodies = jobs(text)
     for name, directory in ENGINE_BUILDS.items():
@@ -718,6 +740,10 @@ def check_workflows(sources):
                     for depth, k, value in yaml_records(header)
                 ), "test.yml must not have a pull_request trigger")
                 for name, body in jobs(text).items():
+                    if name == "native-checks":
+                        require(body.strip() == PUSH_CHECKS_CALL.strip(),
+                                "test.yml native-checks must call the shared checks on the event SHA")
+                        continue
                     require(value_at(body, 4, "runs-on")
                             == (POD_RUNNER if name in TEST_POD_JOBS else "ubuntu-24.04"),
                             f"test.yml {name}: runner differs")
@@ -796,6 +822,10 @@ def check_workflows(sources):
     bootstrap_old = POD_JOBS | {"admit", "test-check", "result"}
     if balanced:
         bootstrap_old.add("pytest-collect")
+    shared = SHARED_CHECKS in sources
+    if shared:
+        require(balanced, "shared native checks require the balanced jobs")
+        bootstrap_old.add("native-checks")
     bootstrap_new = bootstrap_old | {"engine-main"}
     require(bootstrap_jobs in (bootstrap_old, bootstrap_new),
             "admission job inventory differs")
@@ -853,6 +883,10 @@ def check_workflows(sources):
         if name == "engine-main":
             require(body.strip() == NATIVE_CALL.strip(),
                     "native workflow call must bind the exact admitted route and identities")
+            continue
+        if name == "native-checks":
+            require(body.strip() == PR_CHECKS_CALL.strip(),
+                    "native-checks must call the shared checks on the admitted head")
             continue
         is_pod = name in POD_JOBS
         require(value_at(body, 4, "runs-on") == (POD_RUNNER if is_pod else "ubuntu-24.04"),
@@ -931,6 +965,7 @@ def check_workflows(sources):
                     f"{name}: always() required")
     require(runs(bodies["admit"]) == [
         CHECKER + " --identity", CHECKER + " --workflows",
+        *([CHECKS_DIFF.strip()] if shared else []),
         *([DOCS_COMMAND] if has_docs else []),
         'echo "allowed=true" >> "$GITHUB_OUTPUT"',
     ], "identity, workflow checks and last admission output must be ordered and exact")
@@ -941,12 +976,20 @@ def check_workflows(sources):
             and value_at(bodies["admit"], 6, "base_sha") == "${{ steps.identity.outputs.base_sha }}",
             "admission output binding differs")
     admit_steps = step_blocks(bodies["admit"])
-    require(len(admit_steps) == 4 + has_docs and value_at(admit_steps[1], 8, "id") == "identity",
+    require(len(admit_steps) == 4 + shared + has_docs and value_at(admit_steps[1], 8, "id") == "identity",
             "identity step order differs")
+    if shared:
+        require(value_at(bodies["admit"], 6, "native_checks") == "${{ steps.changes.outputs.code }}"
+                and step_mapping(admit_steps[0], "with").get("fetch-depth") == "0"
+                and value_at(admit_steps[3], 8, "id") == "changes"
+                and step_env(admit_steps[3]) == {
+                    "PR_BASE": "${{ steps.identity.outputs.base_sha }}",
+                    "PR_HEAD": "${{ steps.identity.outputs.head_sha }}",
+                }, "native checks must compare the admitted base and head")
     if has_docs:
         require(mapping_at(bodies["admit"], "outputs", 4)["docs_only"] == DOCS_OUTPUT
-                and value_at(admit_steps[3], 8, "id") == "docs"
-                and step_env(admit_steps[3]) == {
+                and value_at(admit_steps[-2], 8, "id") == "docs"
+                and step_env(admit_steps[-2]) == {
                     "BASE_SHA": "${{ steps.identity.outputs.base_sha }}",
                     "HEAD_SHA": "${{ steps.identity.outputs.head_sha }}",
                 },
@@ -971,10 +1014,12 @@ def check_workflows(sources):
                    else "[admit, workflow-lint, package-files, pytest]")
     require(value_at(bodies["test-check"], 4, "needs") == check_needs,
             "test-check dependencies differ")
-    require(value_at(bodies["result"], 4, "needs")
-            == ("[admit, workflow-lint, package-files, pytest, differential, test-check, engine-main]"
-                if has_native else
-                "[admit, workflow-lint, package-files, pytest, differential, test-check]"),
+    result_needs = ["admit", "workflow-lint", "package-files", "pytest", "differential", "test-check"]
+    if shared:
+        result_needs.append("native-checks")
+    if has_native:
+        result_needs.append("engine-main")
+    require(value_at(bodies["result"], 4, "needs") == "[" + ", ".join(result_needs) + "]",
             "result dependencies differ")
     require(value_at(bodies["result"], 4, "name") == "gate", "gate check name differs")
     test_check_steps = step_blocks(bodies["test-check"])
@@ -1096,18 +1141,42 @@ def check_workflows(sources):
             "test.yml pytest: executable steps must not have an if")
     require(("pytest-collect" in push_jobs) == balanced, "collection jobs must match")
     if balanced:
-        check_balanced_jobs(push_jobs, expected_matrix, has_engine)
+        check_balanced_jobs(push_jobs, expected_matrix, has_engine, sources.get(SHARED_CHECKS))
     else:
         require(not any(k == "uses" and v.startswith("actions/cache")
                         for _, k, v in yaml_records(sources[".github/workflows/test.yml"])),
                 "engine cache requires the balanced jobs")
 
 
-def check_balanced_jobs(push_jobs, matrix, has_engine):
+def check_balanced_jobs(push_jobs, matrix, has_engine, shared):
     expected_jobs = {
         "authz", "changes", "workflow-lint", "package-files", "pytest", "pytest-collect",
-        "refresh-durations", *ENGINE_BUILDS, "native-check", "reference-engine", "test-check",
+        "refresh-durations", "test-check",
     }
+    checks = {*ENGINE_BUILDS, "native-check", "reference-engine"}
+    if shared is None:
+        # The installed push-only layout and its staged pytest-engine variant.
+        expected_jobs.update(checks)
+        engine_jobs = push_jobs
+    else:
+        expected_jobs.add("native-checks")
+        engine_jobs = jobs(shared)
+        require(set(engine_jobs) == checks and not has_engine,
+                "shared native job inventory differs")
+        require(yaml_records(shared.split("\njobs:\n", 1)[0]) == [
+            (0, "name", "Native checks"), (0, "on", ""), (2, "workflow_call", ""),
+            (4, "inputs", ""), (6, "head_sha", ""), (8, "required", "true"),
+            (8, "type", "string"), (0, "permissions", ""), (2, "contents", "read"),
+        ], "shared native checks must be callable only with a head SHA")
+        for name, body in engine_jobs.items():
+            require(value_at(body, 4, "runs-on") == "ubuntu-24.04", f"{name}: runner differs")
+            if name not in ENGINE_BUILDS:
+                checkout = next(step for step in step_blocks(body) if "uses: actions/checkout@" in step)
+                inputs = step_mapping(checkout, "with")
+                require(inputs.get("ref") == "${{ inputs.head_sha }}"
+                        and inputs.get("repository") == "${{ github.repository }}"
+                        and inputs.get("persist-credentials") == "false",
+                        f"{name}: checkout must use the caller's head")
     heavy = ["pytest", "pytest-collect"]
     report_steps = count_steps(pr=False)
     refresh_needs = "[pytest, pytest-collect]"
@@ -1136,16 +1205,18 @@ def check_balanced_jobs(push_jobs, matrix, has_engine):
     require(value_at(refresh, 4, "needs") == refresh_needs and REFRESH_INPUTS in refresh,
             "duration refresh needs the 3.12 parts and collection from this attempt")
     for name in ENGINE_BUILDS:
-        require(value_at(push_jobs[name], 4, "needs") == "[authz, changes]"
-                and value_at(push_jobs[name], 4, "if") == "needs.changes.outputs.code == 'true'"
-                and "actions/cache/restore@" in push_jobs[name], f"{name}: engine cache missing")
-    native = push_jobs["native-check"]
+        if shared is None:
+            require(value_at(engine_jobs[name], 4, "needs") == "[authz, changes]"
+                    and value_at(engine_jobs[name], 4, "if") == "needs.changes.outputs.code == 'true'",
+                    f"{name}: engine build guard differs")
+        require("actions/cache/restore@" in engine_jobs[name], f"{name}: engine cache missing")
+    native = engine_jobs["native-check"]
     require(value_at(native, 4, "needs") == "[build-engine-main, build-reference-engine]"
             and mapping_at(native, "strategy", 4) == {"fail-fast": "false", "matrix": ""}
             and mapping_at(native, "matrix", 6) == {"shard": "[1, 2, 3]"}
             and mapping_at(native, "env", 4).get("PF_TEST_SHARD") == '"${{ matrix.shard }}/3"',
             "native-check parts differ")
-    aggregate = push_jobs["reference-engine"]
+    aggregate = engine_jobs["reference-engine"]
     require(value_at(aggregate, 4, "name") == "reference-engine"
             and value_at(aggregate, 4, "needs") == "[native-check]"
             and value_at(aggregate, 4, "if") == "always()",
@@ -1262,8 +1333,7 @@ def report_result(env, api=gh_json):
     docs_only = False
     try:
         # Decide from the installed base caller, never from supplied NEEDS.
-        # The six-leg predicate disappears with this entire bootstrap delta
-        # at activation. A new installed caller cannot accept old NEEDS.
+        # A new installed caller cannot accept old NEEDS.
         root = Path(__file__).resolve().parents[1]
         installed = read_sources(root, [".github/workflows/gke-pr.yml"])
         installed_jobs = jobs(installed[".github/workflows/gke-pr.yml"])
@@ -1275,6 +1345,8 @@ def report_result(env, api=gh_json):
                     "installed collection dependency differs")
             expected.remove("pytest-collect")
         old = POD_JOBS | {"admit", "test-check", "result"}
+        if "native-checks" in installed_jobs:
+            old.add("native-checks")
         require(expected in (old, old | {"engine-main"}), "installed caller inventory differs")
         has_native = "engine-main" in expected
         # Only an installed caller whose admit publishes the docs verdict may
@@ -1286,6 +1358,11 @@ def report_result(env, api=gh_json):
         outputs = admit.get("outputs") if isinstance(admit, dict) else None
         docs_only = has_docs and isinstance(outputs, dict) and outputs.get("docs_only") == "true"
         skipped = POD_JOBS | {"test-check"} if docs_only else set()
+        if "native-checks" in expected:
+            require(isinstance(outputs, dict) and outputs.get("native_checks") in ("true", "false"),
+                    "native checks decision missing")
+            if outputs["native_checks"] == "false":
+                skipped.add("native-checks")
         passed = (proof_success(needs, expected, skipped)
                   and needs["admit"]["outputs"].get("head_sha") == env["HEAD_SHA"]
                   and needs["admit"]["outputs"].get("base_sha") == env["BASE_SHA"]
@@ -1708,6 +1785,7 @@ def test_pytest_admission_rejects_the_real_parent_without_evidence():
     sources = read_sources(root, workflow_paths(root))
     check_workflows(sources)
     parent_sources = dict(sources)
+    parent_sources.pop(SHARED_CHECKS, None)
     for path in (".github/workflows/gke-pr.yml", ".github/workflows/test.yml"):
         parent = subprocess.run(
             ["git", "show", "ecbbfe392f993e8ce6d4cf12067f44b1b95dcf51:" + path],
@@ -2003,6 +2081,9 @@ ENGINE_SKIP_STEPS = """      - uses: actions/download-artifact@d3f86a106a0bac45b
 def engine_layout_fixture():
     """Build the proposed layout in memory, before the push workflow changes."""
     sources = balanced_fixture()
+    if SHARED_CHECKS in sources:
+        # This proposal consumes the two build outputs directly in test.yml.
+        sources = legacy_fixture(sources, revision="eb30e19d29d9f11ea8792a117ab8e0ed31e2bec6")
     path = ".github/workflows/test.yml"
     text = sources[path]
     for name in ("pytest", "pytest-collect"):
@@ -2148,7 +2229,7 @@ def test_engine_cache_uses_the_checkout_commit_and_saves_only_on_main():
     import pytest
 
     candidate = balanced_fixture()
-    path = ".github/workflows/test.yml"
+    path = SHARED_CHECKS if SHARED_CHECKS in candidate else ".github/workflows/test.yml"
     text = candidate[path]
     with pytest.raises(ValueError, match="Actions cache restore/save/input refused"):
         base_admission()(candidate)
@@ -2184,15 +2265,16 @@ def balanced_shard_lines(parts):
     return f"        shard: {axis}\n", f"      PF_TEST_SHARD: {variable}\n"
 
 
-def legacy_fixture(sources):
-    """Use the actual pre-count pair for historical one/four-part controls."""
+def legacy_fixture(sources, revision="a89a1fd2b2fdf1e49473f6f8a2e1090407ac2310"):
+    """Use a historical pair with inline engine jobs, by default before collection."""
     if "pytest-collect" not in jobs(sources[".github/workflows/gke-pr.yml"]):
         return sources
     root = Path(__file__).resolve().parents[1]
     result = dict(sources)
+    result.pop(SHARED_CHECKS, None)
     for path in (".github/workflows/gke-pr.yml", ".github/workflows/test.yml"):
         result[path] = subprocess.run(
-            ["git", "show", "a89a1fd2b2fdf1e49473f6f8a2e1090407ac2310:" + path],
+            ["git", "show", revision + ":" + path],
             cwd=root, check=True, capture_output=True, text=True,
         ).stdout
     return result
@@ -2404,8 +2486,8 @@ def test_native_admission_pins_the_only_call_callee_driver_and_result_dependency
             check_workflows({**sources, path: mutant})
     with pytest.raises(ValueError, match="native implementation differs"):
         check_workflows({**sources, path: original.replace("  engine-main:" + call, "", 1)})
-    dependency = "[admit, workflow-lint, package-files, pytest, differential, test-check, engine-main]"
-    assert original.count(dependency) == 1
+    dependency = value_at(jobs(original)["result"], 4, "needs")
+    assert dependency.endswith(", engine-main]")
     with pytest.raises(ValueError, match="result dependencies"):
         check_workflows({
             **sources, path: original.replace(dependency, dependency.replace(", engine-main]", "]"), 1),
@@ -2567,7 +2649,11 @@ def test_test_workflow_hosted_runner_admission_and_mutations():
             "build-reference-engine": "ubuntu-24.04",
             "native-check": "ubuntu-24.04",
         })
-    assert {name: value_at(body, 4, "runs-on") for name, body in jobs(candidate).items()} == expected
+    hosted = jobs(candidate)
+    if SHARED_CHECKS in sources:
+        assert value_at(hosted.pop("native-checks"), 4, "uses") == "./" + SHARED_CHECKS
+        hosted.update(jobs(sources[SHARED_CHECKS]))
+    assert {name: value_at(body, 4, "runs-on") for name, body in hosted.items()} == expected
     check_workflows({**sources, path: candidate})
 
     for name, runner in (
@@ -2941,6 +3027,9 @@ def test_result_refuses_every_incomplete_leg_and_stale_head(monkeypatch):
     needs["admit"]["outputs"] = {
         "allowed": "true", "head_sha": env["HEAD_SHA"], "base_sha": env["BASE_SHA"],
     }
+    if SHARED_CHECKS in installed:
+        needs["native-checks"] = {"result": "success"}
+        needs["admit"]["outputs"]["native_checks"] = "true"
     needs["engine-main"]["outputs"] = {
         "source_event": "pull_request",
         "decision_result": "success", "native_result": "success", "native": "true",
@@ -2956,7 +3045,7 @@ def test_result_refuses_every_incomplete_leg_and_stale_head(monkeypatch):
     env["NEEDS"] = json.dumps(needs)
     report_result(env, lambda endpoint: responses[endpoint])
     assert "state=success" in calls.pop()
-    for name in expected:
+    for name in needs:
         for result in ("failure", "cancelled", "skipped", None):
             changed = copy.deepcopy(needs)
             changed[name]["result"] = result
@@ -2970,7 +3059,7 @@ def test_result_refuses_every_incomplete_leg_and_stale_head(monkeypatch):
         with pytest.raises(ValueError, match="PR admission or checks failed"):
             report_result(env, lambda endpoint: responses[endpoint])
         assert "state=failure" in calls.pop()
-    for output in ("allowed", "head_sha", "base_sha"):
+    for output in needs["admit"]["outputs"]:
         changed = copy.deepcopy(needs)
         changed["admit"]["outputs"][output] = "wrong"
         env["NEEDS"] = json.dumps(changed)
@@ -3257,8 +3346,8 @@ def bootstrap_fixture(sources, *, native):
     body = jobs(text).get("engine-main")
     if body is not None:
         text = text.replace("  engine-main:" + body, "", 1)
-    new_needs = "[admit, workflow-lint, package-files, pytest, differential, test-check, engine-main]"
-    old_needs = "[admit, workflow-lint, package-files, pytest, differential, test-check]"
+    old_needs = value_at(jobs(text)["result"], 4, "needs").replace(", engine-main]", "]")
+    new_needs = old_needs[:-1] + ", engine-main]"
     text = text.replace(new_needs, old_needs, 1)
     definition = "          DEFINITION_SHA: ${{ github.sha }}\n"
     text = text.replace(definition, "", 1)
@@ -3430,6 +3519,10 @@ def test_bootstrap_reporter_keeps_old_results_only_for_installed_old_caller(monk
     needs["admit"]["outputs"] = {
         "allowed": "true", "head_sha": env["HEAD_SHA"], "base_sha": env["BASE_SHA"],
     }
+    if SHARED_CHECKS in sources:
+        # An unrelated diff skips only the shared call, independent of the docs route.
+        needs["native-checks"] = {"result": "skipped"}
+        needs["admit"]["outputs"]["native_checks"] = "false"
     env["NEEDS"] = json.dumps(needs)
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: calls.append(argv))
@@ -3540,8 +3633,10 @@ def test_result_reports_docs_only_success_only_with_exactly_the_legs_skipped(mon
     docs = {name: {"result": "skipped"} for name in legs}
     docs["admit"] = {"result": "success", "outputs": {
         "allowed": "true", "head_sha": env["HEAD_SHA"], "base_sha": env["BASE_SHA"],
-        "docs_only": "true",
+        "docs_only": "true", "native_checks": "false",
     }}
+    if SHARED_CHECKS in sources:
+        docs["native-checks"] = {"result": "skipped"}
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: calls.append(argv))
 
@@ -3566,6 +3661,9 @@ def test_result_reports_docs_only_success_only_with_exactly_the_legs_skipped(mon
     # Without a docs-only verdict a skipped leg is a failure; all legs green is today's success.
     full = {name: {"result": "success"} for name in legs}
     full["admit"] = copy.deepcopy(docs["admit"])
+    if SHARED_CHECKS in sources:
+        full["native-checks"] = {"result": "success"}
+        full["admit"]["outputs"]["native_checks"] = "true"
     for verdict in ("false", "", None):
         changed = copy.deepcopy(docs)
         changed["admit"]["outputs"]["docs_only"] = verdict
