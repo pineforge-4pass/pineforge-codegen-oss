@@ -106,7 +106,6 @@ from .tables import (
     PINE_V6_STRATEGY_DEFAULTS,
     ROUND_STEPS_CPP,
     ROUND_STEPS_MARKER,
-    RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN,
     RUNTIME_REGISTER_SECURITY_EVAL_FN,
     RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN,
 )
@@ -649,12 +648,6 @@ class TopLevelEmitter:
             '#error "generated code requires pineforge-engine native lowering v1 (PINEFORGE_HAS_NATIVE_LOWERING_V1)"',
             "#endif",
         ])
-        if any(info.get("chart_publication") for info in self._security_eval_info):
-            lines.extend([
-                "#ifndef PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1",
-                '#error "historical request.security chart publication requires the paired PineForge engine (PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1)"',
-                "#endif",
-            ])
         lines.append("")
         # Compatibility shim for the namespace-wrap refactor: unqualified
         # references to BacktestEngine / Bar / na<T>() / ta::* / etc. resolve
@@ -2074,22 +2067,6 @@ private:
                         lines.append(
                             f"        {RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, input_tf_);"
-                        )
-                    elif info.get("chart_publication") and tf in {"W", "1W"}:
-                        args = f"{sec_id}, {tf_expr}, input_tf_, {la}, {go}"
-                        lines.extend([
-                            '        if (input_tf_ == "D" || input_tf_ == "1D") {',
-                            f"            {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}({args}, false);",
-                            "        } else {",
-                            f"            {RUNTIME_REGISTER_SECURITY_EVAL_FN}({args});",
-                            f"            _chart_sec_{sec_id} = _req_sec_{sec_id};",
-                            "        }",
-                        ])
-                    elif info.get("chart_publication"):
-                        lines.append(
-                            f"        {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}"
-                            f"({sec_id}, {tf_expr}, input_tf_, {la}, {go}, "
-                            f"{'true' if info.get('heikinashi') else 'false'});"
                         )
                     else:
                         lines.append(
