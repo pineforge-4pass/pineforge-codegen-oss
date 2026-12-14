@@ -149,7 +149,9 @@ def test_v5_colors_and_timeframe_period():
             'export tf() => timeframe.period\n')
     cpp = _cpp(body, 'x = F.r()\ns = F.tf()\nplot(x)\nif s == "D"\n    strategy.entry("S", strategy.short)\n')
     assert "0xffFF5252LL" in cpp and "0xff00897BLL" in cpp and "0xffFFEB3BLL" in cpp
-    assert 'std::string("D")' in cpp and 'std::string("1D")' in cpp
+    period = _body(cpp, "Five_v1__tf")
+    assert all(f"tf_is_{unit}(" in period for unit in ("daily", "weekly", "monthly"))
+    assert all(f'"{literal}"' not in period for literal in ("1D", "1W", "1M"))
 
 
 def test_a_v5_top_level_constant_and_field_default_keep_v5_colors():

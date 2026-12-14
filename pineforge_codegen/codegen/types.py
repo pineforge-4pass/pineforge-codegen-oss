@@ -3553,7 +3553,8 @@ class TypeInferer:
         """Bind the Pine body's index rule before choosing how to record a write."""
         indexed = ARRAY_INDEX_METHODS.get(method)
         if indexed is not None:
-            index = _absolute_index if self._pine_v5_body else _end_relative_index
+            index = (_absolute_index if self._body_ops.array_index == "nonnegative"
+                     else _end_relative_index)
             operation = partial(indexed, index=index)
         else:
             operation = ARRAY_METHODS[method]
@@ -6296,7 +6297,7 @@ class TypeInferer:
 
     def _text_type(self, node) -> str:
         """Pine bool provenance is consumed only by explicit text conversion."""
-        if not self._pine_v5_body:
+        if self._body_ops.boolean == "two_state":
             from .bool_text import BoolTextTypes
             query = getattr(self, "_bool_text_types", None)
             if query is None:
@@ -6312,7 +6313,7 @@ class TypeInferer:
         return self._infer_type(node)
 
     def _contains_bool_text(self, node) -> bool:
-        if node is None or self._pine_v5_body:
+        if node is None or self._body_ops.boolean == "nullable":
             return False
         self._text_type(node)
         return self._bool_text_types.contains_conversion(
@@ -6321,7 +6322,7 @@ class TypeInferer:
         )
 
     def _has_bool_text(self) -> bool:
-        if self._pine_v5_body:
+        if self._body_ops.boolean == "nullable":
             return False
         cached = getattr(self, "_program_has_bool_text", None)
         if cached is None:

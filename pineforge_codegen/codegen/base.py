@@ -32,6 +32,7 @@ from ..analyzer.value_bindings import ValueBindings
 from ..diagnostic_codes import render_diagnostic
 from ..symbols import PineType, TypeSpec
 from .. import signatures as sigs
+from ..dialects import DEFAULT_OPERATIONS
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..matrix_overloads import matrix_sum_has_rhs
@@ -398,11 +399,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     because the chain shares the constructor constant folder.
     """
 
-    # True while emitting the body of a function or method inlined from a
-    # v5 library (``library_v5``): a for loop's end is fixed before its
-    # first iteration, a negative array index stops the run, and an
-    # observer of v5's na bool is refused.
-    _pine_v5_body = False
+    _body_ops = DEFAULT_OPERATIONS
 
     def __init__(self, ctx: AnalyzerContext,
                  budget: TimeBudget | None = None, *,
@@ -411,6 +408,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                  loop_timeout_ms: int | None = None) -> None:
         validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, ctx.filename)
         self.ctx = ctx
+        self._body_ops = ctx.ast.dialect.grammar.operations
         self._history_capacity = history_capacity
         self._drawing_capacity = drawing_capacity
         self._loop_timeout_ms = 2000 if loop_timeout_ms is None else loop_timeout_ms

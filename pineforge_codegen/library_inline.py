@@ -696,7 +696,7 @@ class _Linker:
                     # The built-in namespace's member, even beside a
                     # primitive local of the namespace's name.
                     self._rewrite_template_args(node, mod)
-                    return node
+                    return mod.lib.program.dialect.grammar.bind_member(alias, node)
             node.object = self._expr(mod, node.object, scope)
             self._rewrite_template_args(node, mod)
             return node
@@ -1259,6 +1259,11 @@ def is_source_form(source: ASTNode | SourceDialect | None) -> bool:
     return isinstance(source, ASTNode) and "lowered_from" not in (source.annotations or {})
 
 
+def definition_dialect(program: Program, owner: ASTNode | None) -> SourceDialect:
+    notes = owner.annotations if owner is not None else None
+    return (notes or {}).get("source_dialect", program.dialect)
+
+
 class SourceForms:
     """Source ownership shared by the visitors of a linked program."""
 
@@ -1266,9 +1271,7 @@ class SourceForms:
 
     @property
     def _pine_version(self) -> SourceDialect:
-        owner = self._current_top_level_stmt
-        notes = owner.annotations if owner is not None else None
-        return (notes or {}).get("source_dialect", self._ast.dialect)
+        return definition_dialect(self._ast, self._current_top_level_stmt)
 
     def _in_v5_library_definition(self, node: ASTNode | None = None) -> bool:
         owner = node if node is not None else self._current_top_level_stmt

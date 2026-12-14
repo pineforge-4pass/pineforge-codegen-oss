@@ -52,8 +52,7 @@ def _parse_bounded(pine_source: str, filename: str, budget: TimeBudget | None = 
     budget.check(phase=Phase.LEXER)
     tokens = lexer.tokenize()
     budget.check(phase=Phase.LEXER)
-    ast = Parser(tokens, source=pine_source, filename=filename,
-                 budget=budget).parse()
+    ast = Parser(tokens, filename=filename, budget=budget).parse()
     check_ast_depth(ast, filename)
     budget.check(phase=Phase.PARSER)
     validate_call_argument_order(ast, filename=filename)

@@ -68,10 +68,11 @@ class ArgOrder:
 class Program(ASTNode):
     body: list = field(default_factory=list)
     version: int | None = None
-    dialect: SourceDialect = field(init=False, compare=False, repr=False)
+    dialect: SourceDialect | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        self.dialect = SourceDialect.bind(self.version)
+        if self.dialect is None:
+            self.dialect = SourceDialect.bind(self.version)
 
 
 @dataclass
