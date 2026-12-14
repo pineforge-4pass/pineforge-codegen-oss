@@ -94,28 +94,40 @@ def require_numeric_hunk(cpp: str, previous: str, expected: str) -> str:
     return cpp.replace(expected, previous, 1)
 
 
-def prior_float_loop_header(cpp: str) -> str:
-    """Require the new header of a single explicit float loop before comparing."""
-    # Derived, not measured: only the step stop and the continuation guards move.
-    steps = re.findall(r"(?m)^( *)double _for_step_(\d+) = ", cpp)
-    assert len(steps) == 1, f"NOT COMPARED: expected one float step, found {len(steps)}"
-    pad, ident = steps[0]
+def with_inclusive_float_loop(reference: str) -> str:
+    """Update the single explicit float loop in a #317 reference."""
+    loops = re.findall(r"(?m)^( *)for \(double (\w+) = _for_start_(\d+); ", reference)
+    assert len(loops) == 1, f"NOT COMPARED: expected one float loop, found {len(loops)}"
+    pad, counter, ident = loops[0]
     start, end, step, down = (
         f"_for_{slot}_{ident}" for slot in ("start", "end", "step", "down")
     )
     stop = """pine_runtime_error("'step' in loop must be greater than zero");"""
-    cpp = require_numeric_hunk(
-        cpp,
+    old_steps = (
         f"{pad}if (!is_na({step}) && {step} <= 0) {stop}\n"
         f"{pad}if (!is_na({step}) && {step} < 0) {step} = -{step};\n"
-        f"{pad}if ({step} == 0) {step} = 1;\n",
-        f"{pad}if ({step} <= 0) {stop}\n",
+        f"{pad}if ({step} == 0) {step} = 1;\n"
     )
-    return require_numeric_hunk(
-        cpp,
-        f" = {start}; !is_na({start}) && !is_na({end}) && !is_na({step}) && ({down} ? ",
-        f" = {start}; ({down} ? ",
+    old_end = (
+        f"!is_na({start}) && !is_na({end}) && !is_na({step}) && "
+        f"({down} ? (({end} - {counter}) < ::kTvFloatStepEnd)"
+        f" : (({counter} - {end}) < ::kTvFloatStepEnd))"
     )
+    # Derived from recorded rule: a float for loop visits while the counter is within
+    # 1e-10 of its end (inclusive); the old text had no TradingView reading.
+    inclusive_end = (
+        f"!std::isnan({counter} - {end}) && "
+        f"({down} ? ::_pf_float_ge({counter}, {end}) : ::_pf_float_le({counter}, {end}))"
+    )
+    for old, new in (
+        ("static constexpr double kTvFloatStepEnd = 1e-10;\n\n", ""),
+        (old_steps, f"{pad}if ({step} <= 0) {stop}\n"),
+        (old_end, inclusive_end),
+    ):
+        count = reference.count(old)
+        assert count == 1, f"NOT COMPARED: expected one {old!r} in reference, found {count}"
+        reference = reference.replace(old, new, 1)
+    return reference
 
 
 def prior_array_index_checks(cpp: str, *, require_all: bool = False) -> str:

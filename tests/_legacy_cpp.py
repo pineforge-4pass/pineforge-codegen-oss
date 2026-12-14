@@ -8,6 +8,7 @@ from pineforge_codegen.codegen.run_stops import (
     RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP,
 )
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
+from tests._checked_ta_cpp import prior_float_comparisons
 from tests._cpp_tokens import code_only, regions
 
 
@@ -379,6 +380,8 @@ def without_restore_script_state(cpp: str) -> str:
 
 
 def legacy_cpp(cpp: str) -> str:
+    # KI-71/KI-73: historical goldens spell the float comparison inline.
+    cpp = prior_float_comparisons(cpp)
     # Coded-stop ABIs are additive; retain their actual call-site changes.
     cpp = _without_run_failure_scaffold(cpp)
     # The trade-history policy and per-strategy reader export are also

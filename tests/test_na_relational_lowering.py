@@ -54,19 +54,15 @@ def _wrapped(cpp: str, op: str) -> bool:
 
 def _float_cmp(cpp: str, op: str) -> bool:
     """True iff a float relational applies Pine's fixed-band comparator."""
-    compare = {
-        "==": "(_pfc_eq)",
-        "!=": "(!_pfc_eq)",
-        "<": "((_pfc_l < _pfc_r) && !_pfc_eq)",
-        ">": "((_pfc_l > _pfc_r) && !_pfc_eq)",
-        "<=": "((_pfc_l < _pfc_r) || _pfc_eq)",
-        ">=": "((_pfc_l > _pfc_r) || _pfc_eq)",
+    # Pine's six float relations use one inclusive binary64 gap.
+    helper = {
+        "==": "eq", "!=": "ne", "<": "lt", ">": "gt", "<=": "le", ">=": "ge",
     }[op]
     return (
         "_pna_l = (" in cpp
-        and "!is_na(_pna_l) && !is_na(_pna_r)" in cpp
-        and "std::fabs(_pfc_l - _pfc_r) <= 1e-10" in cpp
-        and compare in cpp
+        and "std::fabs(x - y) <= 1e-10" in cpp
+        and ("!is_na(_pna_l) && !is_na(_pna_r) && "
+             f"::_pf_float_{helper}(_pfc_l, _pfc_r)") in cpp
     )
 
 
@@ -201,7 +197,8 @@ def test_mixed_float_int_comparison_uses_fixed_band():
 def test_float_band_is_overflow_safe_and_preserves_infinities():
     cpp = _gen("float f = close\nx = f == 1e300 ? 1 : 0\nplot(x)")
     assert _float_cmp(cpp, "=="), cpp
-    assert "if (!(std::isfinite(_pfc_l) && std::isfinite(_pfc_r))) return false;" in cpp, cpp
+    # #607: == requires two finite operands before the absolute gap test.
+    assert "return std::isfinite(x) && std::isfinite(y) && std::fabs(x - y) <= 1e-10;" in cpp, cpp
     assert "_pfc_l *" not in cpp, cpp
 
 
@@ -222,13 +219,13 @@ def test_bool_and_or_unaffected():
     cpp = _gen("bool p = true\nbool q = false\n"
                "x = p and q ? 1 : 0\nplot(x)")
     assert "_pna_" not in cpp, cpp
-    assert "_pfc_eq" not in cpp, cpp
+    assert "::_pf_float_" not in cpp, cpp
     assert "&&" in cpp, cpp
 
 
 def test_string_equality_does_not_use_float_band():
     cpp = _gen('string a = "a"\nstring b = "b"\nx = a == b ? 1 : 0\nplot(x)')
-    assert "_pfc_eq" not in cpp, cpp
+    assert "::_pf_float_" not in cpp, cpp
     assert 'std::string("a") == std::string("b")' in cpp, cpp
 
 
@@ -246,7 +243,7 @@ def test_float_keyed_switch_expression_stays_exact():
     )
     assert "auto __switch_val_" in cpp, cpp
     assert "__switch_val_0 == 1.0000000004" in cpp, cpp
-    assert "_pfc_eq" not in cpp, cpp
+    assert "::_pf_float_" not in cpp, cpp
 
 
 def test_float_keyed_switch_multiple_cases_stay_exact():
@@ -260,7 +257,7 @@ def test_float_keyed_switch_multiple_cases_stay_exact():
     )
     assert "__switch_val_0 == 1.0000000004" in cpp, cpp
     assert "__switch_val_0 == 2.0" in cpp, cpp
-    assert "_pfc_eq" not in cpp, cpp
+    assert "::_pf_float_" not in cpp, cpp
 
 
 def test_float_keyed_switch_statement_stays_exact():
@@ -274,7 +271,7 @@ def test_float_keyed_switch_statement_stays_exact():
     )
     assert "auto __switch_val_" in cpp, cpp
     assert "__switch_val_0 == 1.0000000004" in cpp, cpp
-    assert "_pfc_eq" not in cpp, cpp
+    assert "::_pf_float_" not in cpp, cpp
 
 
 def test_int_and_string_keyed_switches_stay_exact():
@@ -292,8 +289,8 @@ def test_int_and_string_keyed_switches_stay_exact():
         "    => 0\n"
         "plot(x)"
     )
-    assert "_pfc_eq" not in cpp_int, cpp_int
-    assert "_pfc_eq" not in cpp_string, cpp_string
+    assert "::_pf_float_" not in cpp_int, cpp_int
+    assert "::_pf_float_" not in cpp_string, cpp_string
 
 
 def test_float_keyed_switch_evaluates_discriminator_once():
@@ -303,7 +300,7 @@ def test_float_keyed_switch_evaluates_discriminator_once():
         "    => 0\n"
         "plot(x)"
     )
-    assert "_pfc_eq" not in cpp, cpp
+    assert "::_pf_float_" not in cpp, cpp
     assert cpp.count("pine_random(") == 1, cpp
 
 
@@ -361,5 +358,5 @@ def test_na_relational_compiles():
         "x = (a == b) or (a < b) or (a != b) or (f != f) ? 1 : 0\nplot(x)"
     )
     assert "_pna_l = (" in cpp
-    assert "_pfc_eq" in cpp
+    assert _float_cmp(cpp, "!=")
     compile_cpp(cpp, label="ki71_na_relational")

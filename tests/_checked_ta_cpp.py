@@ -5,15 +5,50 @@ from __future__ import annotations
 import re
 
 
+_ORDERED_NA = (
+    "const auto is_na = [](const auto& _pf_v) { "
+    "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
+    "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; "
+)
+_FINITE = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
+_BAND = "std::fabs(_pfc_l - _pfc_r) <= 1e-10"
+_ORDERED_GAP = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({_FINITE} && {_BAND}); "
+_FINITE_GAP = f"if (!({_FINITE})) return false; bool _pfc_eq = {_BAND}; "
+_GUARD = "return !is_na(_pna_l) && !is_na(_pna_r) && "
+
+
+def prior_float_comparisons(cpp: str) -> str:
+    """Restore the inline operators in historical C++ byte comparisons."""
+    from pineforge_codegen.codegen.tables import FLOAT_COMPARISON_CPP
+
+    if "inline bool _pf_float_eq(" not in cpp:
+        return cpp
+    support = FLOAT_COMPARISON_CPP.replace("@BAND@", "1e-10") + "\n"
+    count = cpp.count(support)
+    assert count == 1, f"NOT COMPARED: expected one float helper block, found {count}"
+    cpp = cpp.replace(support, "", 1)
+    # #607: restore each original operator with its own finite/ordered guard.
+    for name, result in (
+        ("eq", "(_pfc_eq)"), ("ne", "(!_pfc_eq)"),
+        ("lt", "((_pfc_l < _pfc_r) && !_pfc_eq)"),
+        ("gt", "((_pfc_l > _pfc_r) && !_pfc_eq)"),
+        ("le", "((_pfc_l < _pfc_r) || _pfc_eq)"),
+        ("ge", "((_pfc_l > _pfc_r) || _pfc_eq)"),
+    ):
+        gap = _FINITE_GAP if name in ("eq", "ne") else _ORDERED_GAP
+        call = f"::_pf_float_{name}(_pfc_l, _pfc_r);"
+        for predicate in (_ORDERED_NA, ""):
+            prefix = predicate + _GUARD
+            cpp = cpp.replace(prefix + call, gap + prefix + result + ";")
+    return cpp
+
+
 def without_nonfinite_float_forms(cpp: str) -> str:
     """Project #607's float ==/!= and float na() back to their historical C++."""
-    finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
-    band = "std::fabs(_pfc_l - _pfc_r) <= 1e-10"
-    old = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
-    new = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
+    cpp = prior_float_comparisons(cpp)
     for result in ("(_pfc_eq)", "(!_pfc_eq)"):
-        tail = f"return !is_na(_pna_l) && !is_na(_pna_r) && {result}; }}())"
-        cpp = cpp.replace(new + tail, old + tail)
+        tail = f"{_GUARD}{result}; }}())"
+        cpp = cpp.replace(_FINITE_GAP + tail, _ORDERED_GAP + tail)
     return cpp.replace(
         "([](const auto& _pf_v) { "
         "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
@@ -24,12 +59,7 @@ def without_nonfinite_float_forms(cpp: str) -> str:
 
 def without_ordered_na_predicate(cpp: str) -> str:
     """Remove the ordered NaN predicate when comparing with older C++."""
-    return cpp.replace(
-        "const auto is_na = [](const auto& _pf_v) { "
-        "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
-        "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; ",
-        "",
-    )
+    return prior_float_comparisons(cpp).replace(_ORDERED_NA, "")
 
 
 _CHECKED_HEADER = "#include <pineforge/source/pine_ta_length.hpp>\n"

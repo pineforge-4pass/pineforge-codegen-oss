@@ -102,7 +102,15 @@ def test_translated_counter_keeps_fractional_continuation():
     cpp = _replay_header("0.5 to 2.0 by 0.5")
     header = next(line for line in cpp.splitlines() if "for (" in line and "_for_start_" in line)
     assert "for (double i = " in header
-    assert header.count("< ::kTvFloatStepEnd") == 2
+    # Derived from recorded rule: a float for loop visits while the counter is within
+    # 1e-10 of its end (inclusive); the old text had no TradingView reading.
+    assert header.count("::_pf_float_ge(") == 1
+    assert header.count("::_pf_float_le(") == 1
+    assert re.search(
+        r"_for_down_(\d+) \? ::_pf_float_ge\(i, _for_end_\1\)"
+        r" : ::_pf_float_le\(i, _for_end_\1\)", header,
+    ), header
+    assert "kTvFloatStepEnd" not in header
 
 
 @pytest.mark.parametrize("owner", ["loop", "program"])

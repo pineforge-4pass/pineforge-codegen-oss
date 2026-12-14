@@ -19,11 +19,12 @@ from pineforge_codegen.loop_types import LoopTypeSources, _CounterQuery
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.symbols import TypeSpec
 from tests import _compile as compile_env
+from tests._checked_ta_cpp import prior_float_comparisons
 from tests._e2e import reference_codegen, transpile_json
 from tests._for_float_step import assert_float_step_refused
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests._numeric_expected import (
-    integer_arithmetic, integer_store, prior_float_loop_header, require_numeric_hunk,
+    integer_arithmetic, integer_store, require_numeric_hunk, with_inclusive_float_loop,
 )
 
 
@@ -596,5 +597,5 @@ def test_parameter_loop_start_is_unchanged_by_the_storage_fix(
     else:
         cpp = transpile(pine)
         assert re.search(r"\bfor \(double i = ", cpp), cpp
-        # Derived, not measured: only the floating header changes outside the watchdog.
-        assert legacy_tickerid_cpp(prior_float_loop_header(without_loop_watchdog(cpp))) == before["cpp"]
+        actual = prior_float_comparisons(without_loop_watchdog(cpp))
+        assert legacy_tickerid_cpp(actual) == with_inclusive_float_loop(before["cpp"])

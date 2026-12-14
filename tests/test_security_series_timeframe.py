@@ -1175,10 +1175,10 @@ def assert_global_counter_protocol(body, sec_id, counter):
 
 
 def assert_requested_greater_condition(body, sec_id):
-    # Both operands and the authored operator belong to the requested bar.
+    # Pine's strict > excludes the inclusive band on the requested bar's prices.
     assert re.search(
         rf"if \([^\n]*bar\.close[^\n]*bar\.open[^\n]*"
-        rf"\(_pfc_l > _pfc_r\)[^\n]*\) \{{\n"
+        rf"::_pf_float_gt\(_pfc_l, _pfc_r\)[^\n]*\) \{{\n"
         rf"            _sec{sec_id}_count_v \+= 1;\n"
         r"        \}", body)
 
@@ -1237,7 +1237,7 @@ def test_conditionally_written_counter_replays_the_requested_bar_condition(persi
         check = lambda candidate: assert_requested_greater_condition(candidate, sec_id)
         check(body)
         assert_body_mutation_rejected(
-            body, check, "(_pfc_l > _pfc_r)", "(_pfc_l < _pfc_r)")
+            body, check, "::_pf_float_gt(", "::_pf_float_lt(")
         assert "current_bar_" not in body
         assert not re.search(r"\bcount_v\b", body)
 
