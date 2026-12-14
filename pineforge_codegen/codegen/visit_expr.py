@@ -85,7 +85,6 @@ classes from ``..ast_nodes``.
 
 from __future__ import annotations
 
-from . import constant_fold
 from .constant_fold import NON_CONSTANT, fold_constant_expression
 from .run_stops import checked_history_offset, history_offset_guard, request_stop
 from .capacities import literal_history_offset
@@ -173,10 +172,8 @@ _BUILTIN_NAMESPACE_NAMES: frozenset[str] = frozenset({
 
 
 # KI-71/KI-73: Pine relational comparisons (``==`` ``!=`` ``<`` ``>``
-# ``<=`` ``>=``) with an ``na`` operand evaluate *falsy*. Pine also treats
-# finite float operands at most 1e-10 apart as equal, independent of their
-# magnitude. Naive C++ relationals honour neither rule completely, so numeric
-# comparisons route through the shared lowering below.
+# ``<=`` ``>=``) with an ``na`` operand evaluate *falsy*. Finite floats
+# use the inclusive absolute gap of the two binary64 operands.
 _RELATIONAL_OPS: frozenset[str] = frozenset({"==", "!=", "<", ">", "<=", ">="})
 
 # C++ scalar types carrying a detectable ``na`` sentinel via ``is_na``:
@@ -1589,38 +1586,17 @@ class ExprVisitor:
                 f"(_pna_l {op} _pna_r); }}())")
 
     def _emit_float_relational(self, op: str, left: str, right: str, ordered_na: str) -> str:
-        """Emit Pine's na-aware float comparator with its fixed equality band.
-
-        Evaluate each operand once. An integer na or a floating NaN makes
-        every comparison false. For finite values, compare as doubles: a
-        difference of at most ``1e-10`` counts as equal and suppresses strict
-        ordering. A difference that overflows is outside the band.
-
-        Both ``==`` and ``!=`` require finite operands. Ordered comparisons
-        test floats for NaN directly, so infinities keep their sign and like
-        infinities tie even when the engine treats infinity as na.
-        """
+        """Pine evaluates operands once, left first; integer na survives promotion."""
         compare = {
-            "==": "_pfc_eq",
-            "!=": "!_pfc_eq",
-            "<": "(_pfc_l < _pfc_r) && !_pfc_eq",
-            ">": "(_pfc_l > _pfc_r) && !_pfc_eq",
-            "<=": "(_pfc_l < _pfc_r) || _pfc_eq",
-            ">=": "(_pfc_l > _pfc_r) || _pfc_eq",
+            "==": "eq", "!=": "ne", "<": "lt", ">": "gt", "<=": "le", ">=": "ge",
         }[op]
-        finite = "std::isfinite(_pfc_l) && std::isfinite(_pfc_r)"
-        band = f"std::fabs(_pfc_l - _pfc_r) <= {constant_fold.PINE_FLOAT_COMPARISON_BAND!r}"
-        if op in ("==", "!="):
-            equality = f"if (!({finite})) return false; bool _pfc_eq = {band}; "
-        else:
-            equality = f"bool _pfc_eq = (_pfc_l == _pfc_r) || ({finite} && {band}); "
         return (
             f"([&]{{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
             "double _pfc_l = static_cast<double>(_pna_l); "
             "double _pfc_r = static_cast<double>(_pna_r); "
-            f"{equality}{ordered_na}"
-            f"return !is_na(_pna_l) && !is_na(_pna_r) && "
-            f"({compare}); }}())"
+            f"{ordered_na}"
+            "return !is_na(_pna_l) && !is_na(_pna_r) && "
+            f"::_pf_float_{compare}(_pfc_l, _pfc_r); }}())"
         )
 
     def _relational_wrapper(self, op: str, left_node, right_node) -> str | None:

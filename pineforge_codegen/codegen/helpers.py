@@ -514,7 +514,8 @@ CPP_EMITTER_NAMES = frozenset("""
     _PFSeriesPivot _PFSeriesPivotHigh _PFSeriesPivotLow
     _PFPivotPointLevels _PFArrayField _PFTvFormatValue
     _PFCollectionTraits _PFArrayHistoryValue _PFCollectionHistory _PFLocalArrayHistory
-    _pf_collection_history_changed kLoopTimeLimitMs kTvFloatStepEnd
+    _pf_collection_history_changed kLoopTimeLimitMs
+    _pf_float_eq _pf_float_ne _pf_float_lt _pf_float_le _pf_float_gt _pf_float_ge
     checked_settings trace is_na na nz fixnan
 """.split())
 

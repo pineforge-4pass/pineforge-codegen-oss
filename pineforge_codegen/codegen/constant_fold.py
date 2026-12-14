@@ -197,9 +197,8 @@ _INT64_MIN = -(1 << 63)
 _EXACT_DOUBLE_INT = 1 << 53
 
 
-def _compare(op, left, right):
-    # Keep this in step with _emit_float_relational and the engine's
-    # ta_compare_band.hpp. Missing operands make even != false.
+def compare_constants(op: str, left, right) -> bool:
+    """Pine relations use the inclusive gap after binary64 promotion."""
     if (left is None or right is None
             or left is MISSING_INT64 or right is MISSING_INT64):
         return False
@@ -467,7 +466,7 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
                     # A computed integer operand can select the double
                     # wrapper, which can erase the difference between ints.
                     raise ValueError("integer comparison carrier is not proven")
-                return _compare(expr.op, left, right)
+                return compare_constants(expr.op, left, right)
             if for_input_default and (left is MISSING_INT64 or right is MISSING_INT64):
                 raise ValueError("arithmetic on a missing integer")
             if left is None or right is None:

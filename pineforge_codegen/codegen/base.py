@@ -94,6 +94,7 @@ from .tables import (
     MATRIX_SORT_ALLOWED_GENERIC_ELEMS,
     MATH_FUNC_MAP,
     STR_FUNC_MAP,
+    FLOAT_COMPARISON_CPP,
     ROUND_TO_MINTICK_HELPER_CPP,
     TIME_TRADINGDAY_HELPER_CPP,
     _MATH_SIGN_CPP_FN,
@@ -317,9 +318,8 @@ from .helpers import (
     CPP_RESERVED, INLINE_HISTORY_KINDS, SESSION_FLAG_MEMBERS, NamingHelper,
     cpp_code_only, na_preserving_int_cast, pine_truth_cast,
 )
-from .constant_fold import fold_numeric_expression
+from . import constant_fold
 from .session_market import SESSION_MARKET_CPP, SESSION_MARKET_MEMBER
-from .for_loops import TV_FLOAT_STEP_END_CPP
 
 # TypeInferer mixin owns the ~15 type-spec / C++-type inference helpers
 # previously scattered across this module; see ``codegen/types.py``.
@@ -900,7 +900,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_arg_global_values: dict[str, str] = {}
         self._random_call_counter = 0
         self._for_counter = 0
-        self._uses_tv_float_step_end = False
         self._map_key_cpp_name: str | None = None
         self._map_record_values: set[str] = set()
         # Request timeframe expressions can be rendered and cached in __init__,
@@ -6784,9 +6783,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if self._map_key_cpp_name is not None:
             from .map_keys import MAP_KEY_CPP
             lines.insert(support_at, MAP_KEY_CPP.replace("@MAP_KEY@", self._map_key_cpp_name))
-        # A float counter may first appear in a requested evaluator.
-        if self._uses_tv_float_step_end:
-            lines.insert(support_at, TV_FLOAT_STEP_END_CPP)
+        if "::_pf_float_" in class_code:
+            lines.insert(support_at, FLOAT_COMPARISON_CPP.replace(
+                "@BAND@", repr(constant_fold.PINE_FLOAT_COMPARISON_BAND),
+            ))
         # Share the existing immediate-stop constant if both forms occur.
         if self._loop_watchdog_count:
             support = [] if "stop" in self._endless_for_actions.values() else [
@@ -6982,7 +6982,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 name: value for name, value in self._known_vars.items()
                 if not self._known_var_is_lexically_shadowed(name)
             }
-            result = fold_numeric_expression(arg_str, values)
+            result = constant_fold.fold_numeric_expression(arg_str, values)
             if result is not None:
                 if isinstance(result, float) and result == int(result):
                     return str(int(result))

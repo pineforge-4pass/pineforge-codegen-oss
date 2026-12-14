@@ -44,6 +44,7 @@ from .ast_nodes import (
     BinOp, BoolLiteral, ExprStmt, FuncCall, Identifier, MemberAccess, NaLiteral,
     NumberLiteral, StringLiteral, Subscript, SwitchStmt, Ternary, UnaryOp,
 )
+from .codegen.constant_fold import compare_constants
 from .errors import CompileError, Phase
 from .external_requests import FEED_LOWERING, LOWERING_ANNOTATION, _nodes, security_request_key
 from .pine_spelling import is_input_call, pine_string_literal
@@ -438,9 +439,9 @@ def _fold(state: _Fold, node, depth: int = 0):
             if not (isinstance(left, bool) and isinstance(right, bool)):
                 return _UNKNOWN
             return (left and right) if node.op == "and" else (left or right)
-        if type(left) is not type(right):
+        if type(left) is not type(right) and {type(left), type(right)} != {int, float}:
             return _UNKNOWN
-        return (left == right) if node.op == "==" else (left != right)
+        return compare_constants(node.op, left, right)
     return _UNKNOWN
 
 
