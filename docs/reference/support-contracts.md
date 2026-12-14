@@ -217,6 +217,8 @@ Other records keep their existing binding policy. `math.pow`
 declares `base, exponent`; both named forms emit the positional expression.
 Argument ordering remains the separate PF-E2074 validation.
 
+`strategy()` requires nonnegative constants for `margin_long` and
+`margin_short`. A negative value reports PF-E5104 (TradingView CE10039).
 `strategy()` requires constant `slippage` from 0 through 1000000 ticks
 inclusive; a value outside that range reports PF-E5103, as TradingView
 refuses it with CE10041. `strategy.exit()` reports PF-E2094 at the argument
