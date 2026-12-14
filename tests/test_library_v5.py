@@ -282,13 +282,15 @@ def test_imported_clock_history_is_not_the_callers_variable():
 def test_imported_sizing_string_is_not_the_callers_record_field():
     source = (
         '//@version=6\nstrategy("Sizing")\n'
-        'type Mode\n    int cash\n'
-        'strategy = Mode.new(3)\n'
         'import pftest/Five/1 as F\n'
-        'caption = F.mode()\n'
-        'amount = strategy.cash\n'
-        'plot(amount, title = "Amount")\n'
-        'log.info(caption)\n'
+        'type Mode\n    int cash\n'
+        'readAmount(Mode strategy) =>\n'
+        '    caption = F.mode()\n'
+        '    amount = strategy.cash\n'
+        '    log.info(caption)\n'
+        '    amount\n'
+        'cashAmount = readAmount(Mode.new(3))\n'
+        'plot(cashAmount, title = "Amount")\n'
     )
     cpp = transpile(source, libraries=_lib('export mode() => strategy.cash\n'))
     assert re.search(r'std::string \w+\(\) \{\s*return std::string\("cash"\);', cpp)
