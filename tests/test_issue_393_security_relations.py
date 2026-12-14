@@ -1,4 +1,4 @@
-"""Requested-context relations from TA2 round 17, checked in the emitted evaluator."""
+"""Requested-context relations recorded on TradingView, checked in the emitted evaluator."""
 
 import re
 
@@ -12,7 +12,7 @@ def _requested(source: str) -> str:
 
 
 def test_p2_2_copy_keeps_requested_close_history_and_only_earlier_writes():
-    """Relation recorded on TradingView (TA2 round 17, ta2-s19c-cx-b report.md :131-134)"""
+    """Relation recorded on TradingView (requested-context reading): the copy keeps the requested close history, and only writes before the request take effect."""
     body = _requested("""\
 float lateValue = close
 snapshot = lateValue
@@ -37,7 +37,7 @@ plot(nowV + priorV + raisedV)
 
 
 def test_p3_2a_skipped_update_holds_the_last_requested_index():
-    """Relation recorded on TradingView (TA2 round 17, ta2-s19c-cx-b report.md :131-134)"""
+    """Relation recorded on TradingView (requested-context reading): a skipped update preserves the last stored requested bar index."""
     body = _requested("""\
 var int heldIndex = na
 if close > open
@@ -60,7 +60,7 @@ plot(currentV + heldV)
 
 
 def test_p3_2b_selected_and_later_reads_share_each_compound_write():
-    """Relation recorded on TradingView (TA2 round 17, ta2-s19c-cx-b report.md :131-134)"""
+    """Relation recorded on TradingView (requested-context reading): the selected arm and the later read see the same value after each compound assignment."""
     body = _requested("""\
 float balanceV = 100.0
 chosenV = switch bar_index % 4
@@ -99,7 +99,7 @@ plot(selectedV + laterV)
 
 
 def test_p3_2c_only_reached_branches_advance_their_requested_emas():
-    """Relation recorded on TradingView (TA2 round 17, ta2-s19c-cx-b report.md :131-134)"""
+    """Relation recorded on TradingView (requested-context reading): a conditional branch advances its EMA only when the branch runs."""
     body = _requested("""\
 float guardedV = -1.0
 if close > open
@@ -155,7 +155,7 @@ plot(firstV + secondV)
 
 
 def test_requested_loop_keeps_only_the_repeatable_ema_eager():
-    """Recorded on TradingView (round 18, ta2-s19c-cx-c report.md :143: a helper EMA in a loop takes one update per requested hour)"""
+    """Recorded on TradingView (loop reading): a helper EMA in a loop takes one update per requested hour."""
     body = _requested("""\
 smooth(src) => ta.ema(src, 3)
 float totalV = 0.0
@@ -186,7 +186,7 @@ plot(priorV + sideV)
 
 
 def test_requested_counted_loop_can_prove_one_visit_from_its_stride():
-    """Recorded on TradingView (round 18, ta2-s19c-cx-c report.md :144: the descending range visits only its first index)"""
+    """Recorded on TradingView (loop reading): the descending range visits only its first index."""
     body = _requested("""\
 smooth(src) => ta.ema(src, 3)
 float pickedV = 0.0
@@ -227,7 +227,7 @@ plot(firstV + secondV)
 
 
 def test_guarded_nested_calls_to_the_same_helper_are_independently_lazy():
-    """Derived from recorded relation P3-2c (TA2 round 17, ta2-s19c-cx-b report.md :134: ta.ema in a conditional branch is lazy) (machine play)
+    """Derived from recorded relation P3-2c (machine play): ta.ema in a conditional branch is lazy.
 
     Derived from the laziness rule (no TradingView reading) for this nesting.
     """
@@ -262,9 +262,9 @@ plot(v)
 
 
 def test_requested_loop_samples_a_guarded_call_on_its_first_actual_visit():
-    """Derived from recorded relation P3-2c (TA2 round 17, ta2-s19c-cx-b report.md :134: ta.ema in a conditional branch is lazy) (machine play)
+    """Derived from recorded relation P3-2c (machine play): ta.ema in a conditional branch is lazy.
 
-    Recorded on TradingView for this loop (round 18, ta2-s19c-cx-c report.md :143: every visit in one requested hour returns the same EMA value).
+    Recorded on TradingView (loop reading): every visit in one requested hour returns the same EMA value.
     """
     body = _requested("""\
 smooth(src) => ta.ema(src, 3)
