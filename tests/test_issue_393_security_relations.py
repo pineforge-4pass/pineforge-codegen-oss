@@ -129,3 +129,77 @@ plot(plainV + updatedV + biasedV + controlV)
     eager = re.findall(r"auto (_secval_\w+) = [^;]*\.compute\(bar\.close\)", body)
     assert len(eager) == 1, body
     assert f"_req_sec_0_3 = {eager[0]};" in body
+
+
+def test_requested_ema_uses_the_mutable_reads_of_each_helper_binding():
+    """Derived from the laziness rule (no TradingView reading)"""
+    body = _requested("""\
+smooth(heldV) => ta.ema(heldV, 3)
+var float heldV = 0.0
+heldV += close
+float freshV = open
+freshV += 1.0
+[firstV, secondV] = request.security(syminfo.tickerid, "60",
+     [close > open ? smooth(heldV) : -1.0,
+      close > open ? smooth(freshV) : -1.0])
+plot(firstV + secondV)
+""")
+    # The parameter shadows heldV. Only the first argument reads that global.
+    eager = re.findall(r"auto (_secval_\w+) = [^;]*\.compute\(_sec0_heldV\)", body)
+    assert len(eager) == 1, body
+    first = body.split("_req_sec_0_0 = ", 1)[1].split("\n", 1)[0]
+    second = body.split("_req_sec_0_1 = ", 1)[1].split("\n", 1)[0]
+    assert eager[0] in first
+    assert ".compute(_sec0_freshV)" in second
+    assert ".recompute(_sec0_freshV)" in second
+
+
+def test_requested_loop_keeps_only_the_repeatable_ema_eager():
+    """Derived from the laziness rule (no TradingView reading)"""
+    body = _requested("""\
+smooth(src) => ta.ema(src, 3)
+float totalV = 0.0
+for i = 0 to 2
+    if i == 1 and close > open
+        totalV := smooth(close)
+        break
+    totalV += smooth(open)
+var float heldV = 0.0
+[priorV, sideV] = request.security(syminfo.tickerid, "60",
+     [heldV, close > open ? ta.ema(high, 3) : -1.0])
+heldV := totalV
+plot(priorV + sideV)
+""")
+    # The later store brings the loop into the requested replay. The first
+    # call exits the loop; the other can run again and must reuse one sample.
+    before, loop = body.split("for (", 1)
+    eager = re.findall(r"auto (_secval_\w+) = [^;]*\.compute\(bar\.open\)", before)
+    assert len(eager) == 1, body
+    assert f"_sec0_totalV += {eager[0]};" in loop
+    assert ".compute(bar.open)" not in loop
+    assert re.search(
+        r"_sec0_totalV = [^;]*\.compute\(bar\.close\)[^;]*\.recompute\(bar\.close\)[^;]*;\s*break;",
+        loop,
+    )
+    side = loop.split("_req_sec_0_1 = ", 1)[1].split("\n", 1)[0]
+    assert ".compute(bar.high)" in side and ".recompute(bar.high)" in side
+
+
+def test_requested_counted_loop_can_prove_one_visit_from_its_stride():
+    """Derived from the laziness rule (no TradingView reading)"""
+    body = _requested("""\
+smooth(src) => ta.ema(src, 3)
+float pickedV = 0.0
+for i = 4 to 3 by 2
+    if close > open
+        pickedV := smooth(low)
+var float heldV = 0.0
+priorV = request.security(syminfo.tickerid, "60", heldV)
+heldV := pickedV
+plot(priorV)
+""")
+    assert "auto _secval_" not in body
+    assert re.search(
+        r"_sec0_pickedV = [^;]*\.compute\(bar\.low\)[^;]*\.recompute\(bar\.low\)[^;]*;",
+        body.split("for (", 1)[1],
+    )
