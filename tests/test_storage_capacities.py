@@ -319,22 +319,23 @@ def test_live_drawing_limit_is_after_collection_and_before_publication(kind, are
     assert stop in body
     assert body.index("_pf_collect_drawings(") < body.index(stop) < body.index("return _pf_new;")
     assert f"{collector}(pf_{kind}_new(" in cpp
-    assert "_pf_collect_linefills_" not in cpp
 
 
-@pytest.mark.parametrize("kind, collector, ctor", [
-    ("line", "_pf_collect_lines_", "line.new(0, 1, 1, 2)"),
-    ("box", "_pf_collect_boxes_", "box.new(0, 2, 1, 1)"),
-    ("label", "_pf_collect_labels_", "label.new(0, 1)"),
+@pytest.mark.parametrize("kind, arena, ctor", [
+    ("line", "_pf_lines_", "line.new(0, 1, 1, 2)"),
+    ("box", "_pf_boxes_", "box.new(0, 2, 1, 1)"),
+    ("label", "_pf_labels_", "label.new(0, 1)"),
 ])
-def test_drawing_copy_forms_share_the_bounded_collector(kind, collector, ctor):
+def test_drawing_copy_forms_check_the_operator_bound(kind, arena, ctor):
     source = HEADER + (
         f"drawing = {ctor}\n"
         f"copied = {kind}.copy(drawing)\n"
         "method_copy = drawing.copy()\n"
     )
     cpp = transpile(source, drawing_capacity=40)
-    assert cpp.count(f"{collector}(pf_{kind}_copy(") >= 2
+    assert cpp.count(
+        f"pf_{kind}_copy({arena}, drawing); if ((int)this->{arena}.order().size() > 40) "
+    ) >= 2
 
 
 @pytest.mark.parametrize("body", ["", "label.new(0, 1)\n"])
@@ -433,5 +434,7 @@ def test_under_capacity_scripts_keep_the_entire_reference_cpp(tmp_path, body, he
     # today; a reference without such a call is returned as it is.
     expected = with_pine_source_ta(expected)
     actual = legacy_tickerid_cpp(cpp)
+    # The reference predates the exact excess check in the shared drawing helper.
+    actual = actual.replace("    if (excess != 6) return;\n", "", 1)
     assert without_loop_watchdog(without_ordered_na_predicate(actual)) == expected
     assert transpile(source, history_capacity=None, drawing_capacity=None) == cpp

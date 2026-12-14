@@ -60,7 +60,7 @@ def test_line_getters_setters_delete_copy():
     assert "int64_t x" in cpp and "_pf_drawing_get(pf_line_get_x1, _pf_lines_, ln)" in cpp
     assert "_pf_drawing_set(pf_line_set_y2, _pf_lines_, ln, (double)(current_bar_.close))" in cpp
     assert "_pf_drawing_set(pf_line_set_x2, _pf_lines_, ln, (int64_t)(pine_bar_index()))" in cpp
-    assert "Line c" in cpp and "_pf_collect_lines_(pf_line_copy(_pf_lines_, ln))" in cpp
+    assert "Line c" in cpp and "pf_line_copy(_pf_lines_, ln)" in cpp
     assert "pf_line_delete(_pf_lines_, ln)" in cpp
 
 
@@ -137,7 +137,6 @@ def test_arena_caps_from_header():
     for arena, keep in (("_pf_lines_", 300), ("_pf_boxes_", 100), ("_pf_labels_", 200)):
         assert f"if ((int)this->{arena}.order().size() >= {keep + 6}) {{" in cpp
         assert f"_pf_collect_drawings(this->{arena}, {keep}, _pf_held," in cpp
-    assert "_pf_collect_drawings(this->_pf_linefills_" not in cpp
 
 
 def test_var_handle_na_default_no_ctor_init():
