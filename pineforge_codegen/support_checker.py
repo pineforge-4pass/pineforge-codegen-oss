@@ -2322,7 +2322,8 @@ class SupportChecker:
                     hint=allowed_hint,
                 )
 
-        self._check_request_symbol(node)
+        gaps_node, lookahead_node = _security_gaps_lookahead(node)
+        self._check_request_symbol(node, gaps_node, lookahead_node)
 
         # timeframe literal-format check (positional [1] or kwarg).
         tf_node = node.kwargs.get("timeframe")
@@ -2330,22 +2331,6 @@ class SupportChecker:
             tf_node = node.args[1]
         self._check_tf_literal(tf_node, "request.security")
 
-        # Argument validity is independent of how the result is consumed.
-        gaps_node, lookahead_node = _security_gaps_lookahead(node)
-        if (gaps_node is not None
-                and not self._is_barmerge_member(gaps_node, "gaps_on", "gaps_off")):
-            self._err(
-                gaps_node,
-                "request.security gaps must be barmerge.gaps_on or barmerge.gaps_off.",
-                hint="Codegen only recognizes the barmerge.gaps_* literal; other values are silently treated as gaps_off.",
-            )
-
-        if lookahead_node is not None and not self._is_lookahead_value(lookahead_node):
-            self._err(
-                lookahead_node,
-                "request.security lookahead must be barmerge.lookahead_on or barmerge.lookahead_off.",
-                hint="Use barmerge.lookahead_* constants selected by values fixed before the first bar.",
-            )
         if self._lookahead_can_be_on(lookahead_node):
             # lookahead_on is supported by codegen + engine: base.py forwards
             # the flag into _security_eval_info, emit_top.py registers it via
@@ -3020,7 +3005,8 @@ class SupportChecker:
         message, hint = refusal
         self._err(tf_node, message, hint=hint)
 
-    def _check_request_symbol(self, node: FuncCall) -> None:
+    def _check_request_symbol(self, node: FuncCall, gaps_node: ASTNode | None = None,
+                              lookahead_node: ASTNode | None = None) -> None:
         """Scalar and array requests use the same decision about whose bars to read."""
         symbol_node = node.args[0] if node.args else node.kwargs.get("symbol")
         # Keep incomplete calls intact for the analyzer's argument diagnostic.
@@ -3028,7 +3014,24 @@ class SupportChecker:
             return
         if not self._is_current_symbol_expr(symbol_node):
             self._lower_foreign_request(node, symbol_node)
-        elif not self._is_current_symbol_expr(symbol_node, require_all_paths=True):
+            return
+
+        # Only chart registration consumes these options here. Foreign feeds
+        # bind their own options when checking whether they can register.
+        if (gaps_node is not None
+                and not self._is_barmerge_member(gaps_node, "gaps_on", "gaps_off")):
+            self._err(
+                gaps_node,
+                "request.security gaps must be barmerge.gaps_on or barmerge.gaps_off.",
+                hint="Codegen only recognizes the barmerge.gaps_* literal; other values are silently treated as gaps_off.",
+            )
+        if lookahead_node is not None and not self._is_lookahead_value(lookahead_node):
+            self._err(
+                lookahead_node,
+                "request.security lookahead must be barmerge.lookahead_on or barmerge.lookahead_off.",
+                hint="Use barmerge.lookahead_* constants selected by values fixed before the first bar.",
+            )
+        if not self._is_current_symbol_expr(symbol_node, require_all_paths=True):
             if not self._lower_alternate_symbol(node, symbol_node):
                 self._warn(
                     symbol_node,

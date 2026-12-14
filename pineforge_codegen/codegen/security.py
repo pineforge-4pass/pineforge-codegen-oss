@@ -150,8 +150,7 @@ _SECURITY_HELPER_STMTS = (VarDecl, Assignment, IfStmt, TupleAssign, ExprStmt)
 _SECURITY_BLOCK_VALUES = (Identifier, NumberLiteral, StringLiteral, BoolLiteral, NaLiteral)
 
 
-# C++ scalar types a request.security helper argument or method receiver may
-# have for the payload to inline the call.
+# Scalar types the requested evaluator can bind as arguments.
 _SECURITY_SCALAR_CPP = frozenset({"double", "int", "int64_t", "bool", "std::string"})
 # What a builtin wrapping a payload's user call (``nz(f())``) may read besides
 # what it hands back to the builder, for the call to be inlined on the
@@ -7066,19 +7065,16 @@ class SecurityEmitter:
     def _security_method_inlinable(
         self, info: FuncInfo, node: FuncCall, replayed: frozenset[str] = frozenset()
     ) -> bool:
-        """Whether a payload inlines this typed method call on the requested
-        bar: a scalar receiver and scalar arguments, and a single-expression
-        body (``_security_body_is_expression``). Any other method keeps the
-        chart call it always had, with a warning (``_security_warn_chart_call``)."""
-        spec, _info = self._typed_user_method_info(node.callee.object, node.callee.member)
-        if spec is None or spec.kind != "primitive":
-            return False
+        """Check the bound arguments and body of a resolved method.
+
+        A receiver can select a method without supplying any of its reads.
+        The body determines whether those reads need the chart.
+        """
         try:
             binding = self._bind_typed_method_args(info, node)
         except CompileError:
             return False
-        args = [node.callee.object, *binding.args_by_param]
-        if any(self._infer_type(arg) not in _SECURITY_SCALAR_CPP for arg in args):
+        if any(self._infer_type(arg) not in _SECURITY_SCALAR_CPP for arg in binding.args_by_param):
             return False
         if not self._security_body_is_expression(info.node, replayed):
             return False

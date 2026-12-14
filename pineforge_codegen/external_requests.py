@@ -46,6 +46,7 @@ from .ast_nodes import (
 from .errors import SourceLocation
 from .parser import short_circuits
 from .security_contexts import ScriptIndex, context_key, replace_nodes
+from .session_reads import _dropped_arguments
 
 
 LOWERING_ANNOTATION = "pf_request_lowering"
@@ -131,7 +132,6 @@ _DISPLAY_CALLS = frozenset({
     "alert", "alertcondition", "plot", "plotshape", "plotchar", "plotarrow",
     "plotcandle", "plotbar", "bgcolor", "barcolor", "fill", "hline",
 })
-_DISPLAY_NAMESPACES = frozenset({"table", "log"})
 # Built-ins that return na (or a value) for an na argument, never stop the
 # script, and change nothing but their own result.
 _NA_SAFE_CALLS = frozenset({"na", "nz", "fixnan", "int", "float", "bool", "string"})
@@ -665,7 +665,8 @@ class _Taint:
         if isinstance(receiver, Identifier):
             binding = self.idx.refs.get(id(receiver))
             if binding is None:
-                return ns in _DISPLAY_NAMESPACES
+                dropped = _dropped_arguments(call)
+                return bool(dropped) and len(dropped) == len(call.args) + len(call.kwargs)
             decl = self.idx.decls.get(binding)
             if decl is not None and (str(decl.type_hint or "").strip() == "table" or (
                     isinstance(decl.value, FuncCall)

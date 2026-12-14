@@ -83,6 +83,27 @@ def test_registered_timeframe_uses_the_bound_name_before_bar_fields():
     assert index.registers_timeframe(request.args[1])
 
 
+@pytest.mark.parametrize("clock", ["hour", "last_bar_time", "dayofweek"])
+def test_calendar_series_cannot_select_a_feed_before_the_first_bar(clock):
+    index = ScriptIndex(_program(
+        f'period = {clock} > 0 ? "60" : "D"\n'
+        'a = request.security("PF:A", period, open)\n'))
+    request, = index.requests[None]
+    assert not index.registers_timeframe(request.args[1])
+
+
+def test_registration_uses_the_qualifier_of_the_input_default():
+    index = ScriptIndex(_program(
+        'enum Side\n    up\n    down\n'
+        'side = input.enum(Side.up)\n'
+        'tone = input.color(color.green)\n'
+        'price = input.source(close)\n'))
+    side, tone, price = index.program.body[-3:]
+    assert index.registration_value(side.value)
+    assert index.registration_value(tone.value)
+    assert not index.registration_value(price.value)
+
+
 def test_bound_receiver_is_not_a_pure_namespace():
     program = _program("type Cell\n    float value\nmath = Cell.new(close)\nx = math.value\n")
     ValueBindings(program, "<input>").resolve()
@@ -112,6 +133,7 @@ def test_bound_closing_time_does_not_read_the_requested_timestamp(selection):
 @pytest.mark.parametrize("condition", [
     'input.timeframe("60") == "60"',
     'input.int(1) == 1',
+    'input.color(color.green, "First") == input.color(color.red, "Second")',
     '2 > 1',
     '-1 == 0',
 ])

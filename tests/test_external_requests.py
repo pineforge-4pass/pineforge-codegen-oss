@@ -87,6 +87,12 @@ def test_bound_receiver_is_not_a_display_namespace():
     assert _reason('log = array.new_float()\nlog.push(other)\n') == "it reaches log.push(...)"
 
 
+def test_only_discarded_call_arguments_are_display_only():
+    assert _reason('log.info("{0}", other)\n') == "it reaches log.info(...)"
+    assert _reason('var table t = table.new(position.top_left, 1, 1)\n'
+                   'table.cell(t, 0, 0, str.tostring(other))\n') is None
+
+
 def test_methods_on_distinct_receivers_keep_their_bodies():
     first = ('method inspect(float x) =>\n'
              '    if other > x\n        runtime.error("missing")\n    x\n')
@@ -98,7 +104,7 @@ def test_methods_on_distinct_receivers_keep_their_bodies():
 
 def test_switch_guards_start_at_the_dependent_case():
     earlier = '    close > open => strategy.entry("L", strategy.long)\n'
-    dependent = '    other > high => log.info("high")\n'
+    dependent = '    other > high => alert("high")\n'
     assert _reason("switch\n" + earlier + dependent) is None
     assert _reason("switch\n" + dependent + earlier) == "it reaches strategy.entry(...)"
 
@@ -106,7 +112,7 @@ def test_switch_guards_start_at_the_dependent_case():
 def test_loop_dependency_belongs_to_its_own_counter():
     program, request = _first_request(
         HEAD + WATCH + 'for i = 0 to int(other)\n'
-        '    for i = 0 to 1\n        log.info(str.tostring(i))\n')
+        '    for i = 0 to 1\n        alert(str.tostring(i))\n')
     analysis = _Taint(TradeSlice(program), request)
     assert analysis.run() is None
     outer = program.body[-1]

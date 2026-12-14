@@ -101,6 +101,19 @@ def test_requested_color_method_uses_scalar_binding():
     assert "_udt_color_value" not in body
 
 
+def test_requested_method_can_read_the_bar_with_an_object_receiver():
+    body = _eval_body(transpile("""//@version=6
+strategy("Requested method")
+type Quote
+    float previous
+method current(Quote self) => close
+quote = Quote.new(open)
+v = request.security(syminfo.tickerid, "60", quote.current())
+plot(v)
+"""))
+    assert "_req_sec_0 = bar.close;" in body
+
+
 def test_bar_index_used_only_in_a_method_gets_a_requested_counter():
     body = _eval_body(transpile('//@version=6\nstrategy("Counter")\n'
         'method positionOf(float x) => bar_index + x\n'

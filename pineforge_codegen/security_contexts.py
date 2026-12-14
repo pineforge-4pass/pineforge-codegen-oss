@@ -104,6 +104,8 @@ from .errors import (
 )
 from .limits import iter_ast_nodes, syntax_children
 from .pine_spelling import input_binding_names
+from .signatures import BUILTIN_VARIABLES, INPUT_FUNCTIONS
+from .symbols import PineType
 
 
 CONTEXT_ANNOTATION = "pf_security_context"
@@ -145,7 +147,6 @@ _FIXED_INPUT_KINDS = frozenset({
     "symbol", "string", "bool", "int", "float", "timeframe",
     "time", "price", "session", "text_area",
 })
-_REGISTRATION_INPUTS = _FIXED_INPUT_KINDS
 # Built-in series a context cannot be computed from before the first bar.
 _BAR_SERIES = frozenset({
     "open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4",
@@ -195,6 +196,13 @@ def dynamic_requests_enabled(program: Program) -> bool:
             declared = stmt.kwargs.get("dynamic_requests")
             return not (isinstance(declared, BoolLiteral) and declared.value is False)
     return True
+
+
+def _fixed_input(member: str) -> bool:
+    """An input whose default is constant can be read before the first bar."""
+    intrinsic = INPUT_FUNCTIONS.get(member)
+    contract = intrinsic.default_contract if intrinsic is not None else None
+    return contract is not None and contract.qualifier == "const"
 
 
 def reads_bar_series(expr) -> str | None:
@@ -893,7 +901,7 @@ class ScriptIndex:
             if not isinstance(node, Identifier):
                 continue
             binding = self.refs.get(id(node))
-            if binding is None and node.name in _BAR_SERIES:
+            if binding is None and BUILTIN_VARIABLES.get(node.name, PineType.NA) != PineType.NA:
                 return False
             if binding is None or binding in seen:
                 continue
@@ -932,7 +940,7 @@ class ScriptIndex:
                     and id(callee.object) not in self.refs):
                 return False
             if callee.object.name == "input":
-                return callee.member in _FIXED_INPUT_KINDS
+                return _fixed_input(callee.member)
             if callee.object.name == "ticker" and callee.member in ("inherit", "standard"):
                 symbol = ticker_symbol_arg(expr)
                 return symbol is not None and self.registration_value(symbol, seen)

@@ -45,11 +45,20 @@ def _messages(src: str, level: Level) -> list[str]:
     return [d.message for d in _diagnostics(src) if d.level == level]
 
 
-@pytest.mark.parametrize("argument", ["gaps", "lookahead"])
-def test_merge_arguments_are_checked_before_display_lowering(argument):
-    src = PRELUDE + f'plot(request.security("PF:A", "60", close, {argument} = 1))\n'
-    assert any(f"request.security {argument} must be" in message
-               for message in _messages(src, Level.ERROR))
+@pytest.mark.parametrize("options", [
+    "gaps = 1", "lookahead = 1", "gaps = choice", "lookahead = choice",
+    "1, barmerge.lookahead_off", "barmerge.gaps_off, 1",
+])
+@pytest.mark.parametrize("use, note", [
+    ("plot(value)", "lowered to na"),
+    ('if value > close\n    strategy.entry("L", strategy.long)', DEFERRED),
+])
+def test_unused_merge_options_do_not_prevent_translation(options, use, note):
+    src = (PRELUDE + 'choice = input.int(1)\n'
+           f'value = request.security("PF:A", "60", close, {options})\n{use}\n')
+    result = transpile_full(src)
+    assert any(note in d.message for d in result["diagnostics"])
+    assert "register_security_eval(" not in result["cpp"]
 
 
 @pytest.mark.parametrize("body", [
