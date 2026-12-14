@@ -57,6 +57,15 @@ def _error(node, message, *, filename, location=None):
     )])
 
 
+def _range_location(argument):
+    """Point to the argument's first token, including the number after a sign."""
+    loc = expr_start(argument).loc
+    if (isinstance(argument, UnaryOp) and isinstance(argument.operand, NumberLiteral)
+            and loc and argument.operand.loc and loc.line == argument.operand.loc.line):
+        return replace(loc, end_col=argument.operand.loc.end_col)
+    return loc
+
+
 def strategy_arguments(node, filename="<input>"):
     """Bind positionals before keywords; a parameter can be supplied once."""
     expected_count, actual_count = len(STRATEGY_PARAMETERS), len(node.args)
@@ -180,15 +189,18 @@ def resolve_strategy_declarations(program, reassigned_names, filename, budget=No
                     )
                 if (name == "slippage" and type(value) in (int, float)
                         and (value < 0 or value > 1_000_000)):
-                    loc = expr_start(argument).loc
-                    if (isinstance(argument, UnaryOp) and isinstance(argument.operand, NumberLiteral)
-                            and loc and argument.operand.loc and loc.line == argument.operand.loc.line):
-                        loc = replace(loc, end_col=argument.operand.loc.end_col)
                     _error(
                         argument,
                         'strategy() requires "slippage" between 0 and 1000000 inclusive '
                         '(TradingView CE10041).',
-                        filename=filename, location=loc,
+                        filename=filename, location=_range_location(argument),
+                    )
+                if (name in ("margin_long", "margin_short")
+                        and type(value) in (int, float) and value < 0):
+                    _error(
+                        argument,
+                        f'strategy() requires a nonnegative "{name}" value (TradingView CE10039).',
+                        filename=filename, location=_range_location(argument),
                     )
                 if isinstance(value, str) and not isinstance(argument, StringLiteral):
                     prefix = _ENUM_PARAMETERS.get(name)
