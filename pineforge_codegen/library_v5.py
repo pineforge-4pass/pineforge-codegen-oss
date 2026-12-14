@@ -30,6 +30,7 @@ from .errors import (
 )
 from .library_inline import is_source_form
 from .library_modules import LibraryModule
+from .limits import iter_ast_nodes
 from . import signatures as sigs
 
 
@@ -216,7 +217,7 @@ class _Callable:
         self.decls: dict[str, list[VarDecl]] = {}
         self.bound: set[str] = set()          # tuple, loop and other bindings
         self.reassigned: set[str] = set()
-        for stmt in _statements(node.body):
+        for stmt, _ in iter_ast_nodes(node):
             if isinstance(stmt, VarDecl):
                 self.decls.setdefault(stmt.name, []).append(stmt)
             elif isinstance(stmt, TupleAssign):
@@ -242,26 +243,6 @@ class _V5Module:
             if isinstance(stmt, Assignment) and isinstance(stmt.target, Identifier):
                 original = stmt.target.name
                 self.reassigned.add(names.get(original, original))
-
-
-def _statements(body):
-    """Every statement of a body, nested blocks included."""
-    stack = list(reversed(body or []))
-    while stack:
-        stmt = stack.pop()
-        yield stmt
-        blocks = []
-        if isinstance(stmt, IfStmt):
-            blocks = [stmt.body, stmt.else_body]
-        elif isinstance(stmt, (ForStmt, ForInStmt, WhileStmt)):
-            blocks = [stmt.body]
-        elif isinstance(stmt, SwitchStmt):
-            blocks = [b for _v, b in stmt.cases] + [stmt.default_body]
-        for value in (getattr(stmt, "value", None), getattr(stmt, "expr", None)):
-            if isinstance(value, (IfStmt, SwitchStmt, ForStmt, WhileStmt)):
-                stack.append(value)
-        for block in reversed(blocks):
-            stack.extend(reversed(block or []))
 
 
 def _walk(expr):

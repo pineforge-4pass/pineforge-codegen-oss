@@ -26,7 +26,7 @@ And the following sibling methods (expected to come from
 into their own mixins):
 
 - ``self._visit`` -- visitor entry; used by ``_type_spec_from_expr``
-  to type-check ``array.from(...)``'s first arg.
+  to type-check ``array.from(...)`` arguments.
 
 Consumed by visitor methods to convert Pine type hints / expression
 nodes into ``TypeSpec`` and ``PineType`` values, and by
@@ -79,6 +79,14 @@ _MATRIX_RETURNING_METHODS = frozenset({
     "copy", "submatrix", "transpose", "concat", "diff", "mult", "pow",
     "inv", "pinv", "eigenvectors", "kron",
 })
+
+
+def _array_from_element_type(specs: list[TypeSpec | None]) -> TypeSpec | None:
+    """Promote a numeric array as a whole, including during return refresh."""
+    kinds = {s.name if s is not None and s.kind == "primitive" else None for s in specs}
+    if "float" in kinds and kinds <= {"int", "int64", "float"}:
+        return TypeSpec.primitive("float")
+    return specs[0]
 
 
 class TypeHelper:
@@ -676,17 +684,9 @@ class TypeHelper:
                         or self._pine_type_to_spec(self._visit(arg))
                         for arg in value.args
                     ]
-                    if any(
-                        s is not None and s.kind == "primitive" and s.name == "float"
-                        for s in elem_specs
-                    ) and all(
-                        s is not None and s.kind == "primitive" and s.name in ("int", "int64", "float")
-                        for s in elem_specs
-                    ):
-                        return TypeSpec.array(TypeSpec.primitive("float"))
-                    first_spec = elem_specs[0]
-                    if first_spec is not None:
-                        return TypeSpec.array(first_spec)
+                    element = _array_from_element_type(elem_specs)
+                    if element is not None:
+                        return TypeSpec.array(element)
                     first = self._visit(value.args[0])
                     return TypeSpec.array(self._pine_type_to_spec(first))
                 return TypeSpec.array(TypeSpec.primitive("float"))
@@ -1326,8 +1326,9 @@ class TypeHelper:
                 return TypeSpec.array(element)
             return TypeSpec.array(TypeSpec.primitive("float"))
         if producer == "from" and value.args:
-            element = self._cached_primitive_expr_spec(value.args[0])
-            return TypeSpec.array(element) if element is not None else None
+            specs = [self._cached_primitive_expr_spec(arg) for arg in value.args]
+            # An incomplete cache cannot override the live scope's result.
+            return TypeSpec.array(_array_from_element_type(specs)) if all(specs) else None
         if producer == "copy":
             source = self._direct_namespace_array_copy_source(value)
             if source is not None:
