@@ -28,6 +28,7 @@ import sys
 
 from .request_feed_inventory import canonical_wire_timeframe
 
+# Timeframe token protocol v1 requires one integer version for requests and results.
 PROTOCOL_VERSION = 1
 EXIT_OK = 0
 EXIT_INTERNAL = 1
@@ -91,7 +92,7 @@ def _values(request) -> list:
         raise _Malformed
     version = request["version"]
     if not (isinstance(version, _JsonNumber) and version.is_integer
-            and version.literal == "1"):
+            and version.literal == str(PROTOCOL_VERSION)):
         raise _Malformed
     if type(request["values"]) is not list:
         raise _Malformed

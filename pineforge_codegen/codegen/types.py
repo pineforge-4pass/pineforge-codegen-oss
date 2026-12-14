@@ -5332,7 +5332,8 @@ class TypeInferer:
         Infer the element, rather than the whole tuple-returning call. This
         shares the helper/selection tuple contract, including wide-int
         provenance, with both member layout and later scalar writes.
-        Requested and TA tuples retain their existing storage contracts.
+        Requested arrays use the payload element's storage. Requested
+        scalars and TA tuples retain their existing storage contracts.
         """
         binding = self._direct_program_tuple_bindings.get(name)
         if binding is None:
@@ -5343,7 +5344,21 @@ class TypeInferer:
         if (isinstance(node.value, FuncCall)
                 and self._resolve_callee(node.value.callee)
                 == ("security", "request")):
-            return None
+            payload = self._security_payload_node(node.value)
+            if payload is None:
+                return None
+            element = self._tuple_element_value(payload, index, None)
+            # Resolve helper-local bindings in the callee's scope, never
+            # against a global collection with the local's spelling.
+            if (element is not None and self.ctx.identifier_binding_scopes.get(
+                    id(element[0]), "global") == "global"):
+                cpp_type = self._infer_cpp_type_for_security_elem(element[0])
+            else:
+                types = self._tuple_binding_cpp_types(
+                    TupleAssign(names=node.names, value=payload)
+                )
+                cpp_type = types[index] if index < len(types) else None
+            return cpp_type if cpp_type and cpp_type.startswith("std::vector<") else None
         active = self.__dict__.setdefault("_global_tuple_type_queries", set())
         if id(node) in active:
             return None
@@ -5605,8 +5620,6 @@ class TypeInferer:
             if not (specs and specs[0] is not None
                     and specs[0].kind == "primitive" and specs[0].name == "int"):
                 return None
-        if fi.name == "isInSession" and index < 2:
-            return None
         if param in self.ctx.func_series_vars.get(fi.name, set()):
             return None
         declared = list(
@@ -6213,9 +6226,9 @@ class TypeInferer:
     def _infer_cpp_type_for_security_elem(self, node) -> str:
         """C++ type for one element of the ``request.security(..., expr, ...)`` payload.
 
-        Special-cases the few payload shapes that resolve to vectors
-        (e.g. ``ta.pivot_point_levels``, the historical pivot-point
-        local arrays) before falling back to generic spec inference.
+        Resolve identifiers and calls through their full type specs. The
+        scalar family alone cannot distinguish a float from an array of
+        floats, even when the declaration has an exact element type.
 
         The trailing ``_infer_type`` call lets boolean-producing
         expressions (``close > open``, ``a and b``) and arithmetic
@@ -6223,26 +6236,15 @@ class TypeInferer:
         ``request.security_lower_tf`` payload — without it the
         per-sub-bar accumulator vector would always default to
         ``std::vector<double>`` regardless of the source expression."""
-        if isinstance(node, FuncCall):
-            func_name, namespace = self._resolve_callee(node.callee)
-            if namespace == "ta" and func_name == "pivot_point_levels":
-                return "std::vector<double>"
+        if isinstance(node, (FuncCall, Identifier)):
             spec = self._type_spec_from_expr(node)
             if spec is not None:
                 return self._type_spec_to_cpp(spec)
-        if isinstance(node, Identifier):
-            if node.name in (
-                "localPivots", "securityPivotPointsArray", "pivotPointsArray",
-            ):
-                return "std::vector<double>"
-            sym = self.ctx.symbols.resolve(node.name)
-            if sym is not None and sym.pine_type != PineType.UNKNOWN:
-                return PINE_TYPE_TO_CPP.get(sym.pine_type, "double")
         inferred = self._infer_type(node)
         if inferred in ("bool", "int", "double", "std::string"):
             return inferred
         if inferred.startswith("std::vector"):
-            return "std::vector<double>"
+            return inferred
         return "double"
 
     def _builtin_sizing_constant(self, node):

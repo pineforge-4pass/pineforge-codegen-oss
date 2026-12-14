@@ -81,6 +81,7 @@ from ..input_defaults import (
 from ..loop_types import (
     FLOAT_REASSIGNMENT, has_float_argument_value, has_fractional_int_value,
 )
+from ..diagnostic_codes import render_diagnostic
 from ..errors import Phase, SourceLocation
 from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
@@ -108,6 +109,12 @@ _SECURITY_TUPLE_ELEMENT_TYPES = frozenset({
 _HINT_TYPES = {
     "int": PineType.INT, "float": PineType.FLOAT, "bool": PineType.BOOL,
     "string": PineType.STRING,
+}
+
+# TradingView CE10039 applies to numeric literals, not computed values.
+_NONNEGATIVE_LITERAL_ARGUMENTS = {
+    "strategy.entry": ("qty", "PF-E2098"),
+    "strategy.risk.max_position_size": ("contracts", "PF-E2099"),
 }
 
 
@@ -1060,12 +1067,18 @@ class CallHandlers:
 
             returns_tuple = isinstance(expr_node, TupleLiteral)
             tuple_size = len(expr_node.elements) if returns_tuple else 0
-            tuple_element_types = (
-                self._tuple_element_types_by_node.get(id(expr_node), ())
-                if returns_tuple
-                else ()
-            )
-            if not returns_tuple and isinstance(expr_node, FuncCall):
+            tuple_element_types = ()
+            if returns_tuple:
+                tuple_element_types = self._tuple_element_types_by_node.get(id(expr_node), ())
+                # Keep the full types while the payload's bindings are in
+                # scope. A numeric family alone loses array element types.
+                node.annotations = {
+                    **(node.annotations or {}),
+                    "tuple_element_specs": tuple(
+                        self._type_spec_from_expr(el) for el in expr_node.elements
+                    ),
+                }
+            elif isinstance(expr_node, FuncCall):
                 expr_func = None
                 expr_ns = None
                 if (isinstance(expr_node.callee, MemberAccess)
@@ -1328,6 +1341,32 @@ class CallHandlers:
         bound = self._bind_callable_args(node, params)
         return {name: arg for name, arg in zip(params, bound) if arg is not None}
 
+    def _check_nonnegative_literal_argument(self, node: FuncCall) -> None:
+        if not isinstance(node.callee, MemberAccess):
+            return
+        name = self._parameter_qualifiers.builtin_name(node)
+        if name is None or name not in _NONNEGATIVE_LITERAL_ARGUMENTS:
+            return
+        parameter, code = _NONNEGATIVE_LITERAL_ARGUMENTS[name]
+        namespace, _, member = name.rpartition(".")
+        # The single-argument risk setter has no registered signature.
+        params = sigs.get_param_names(namespace, member) or [parameter]
+        bound = self._bind_callable_args(node, params)
+        argument = dict(zip(params, bound)).get(parameter)
+        match argument:
+            case NumberLiteral() as number:
+                value = number.value
+            case UnaryOp(op="-", operand=NumberLiteral() as number):
+                value = -number.value
+            case _:
+                return
+        if value < 0:
+            loc = argument.loc
+            if loc is not None and number.loc is not None:
+                loc = replace(loc, end_col=number.loc.end_col)
+            message, _ = render_diagnostic(code, {})
+            self._error(message, loc)
+
     def _handle_strategy_call(self, func_name: str, node: FuncCall) -> PineType:
         """Handle strategy.* function calls."""
         for arg in node.args:
@@ -1338,35 +1377,22 @@ class CallHandlers:
             # A helper can be analyzed more than once for the same written call.
             loc = node.loc
             self._exit_calls[loc.file, loc.line, loc.col] = node
-        if func_name == "entry":
-            qty = self._supplied_strategy_args(func_name, node).get("qty")
-            match qty:
-                case NumberLiteral() as number:
-                    value = number.value
-                case UnaryOp(op="-", operand=NumberLiteral() as number):
-                    value = -number.value
-                case _:
-                    return PineType.VOID
-            if value < 0:
-                loc = qty.loc
-                if loc is not None and number.loc is not None:
-                    loc = replace(loc, end_col=number.loc.end_col)
-                self._error(
-                    'strategy.entry() cannot have a negative "qty" value '
-                    '(TradingView CE10039).',
-                    loc,
-                )
         if func_name == "exit":
             supplied = self._supplied_strategy_args(func_name, node)
-            trailing = sigs.STRATEGY_EXIT_TRAILING_PARAMS.intersection(supplied)
-            if len(trailing) == 1 and sigs.STRATEGY_EXIT_FIXED_PARAMS.isdisjoint(supplied):
-                name, = trailing
-                argument = supplied[name]
-                self._error(
-                    f'strategy.exit() cannot use "{name}" as its only exit level '
-                    '(TradingView CE10042).',
-                    (argument.annotations or {}).get("keyword_location") or argument.loc,
-                )
+            has_pair = "trail_offset" in supplied and (
+                "trail_price" in supplied or "trail_points" in supplied
+            )
+            if not has_pair and sigs.STRATEGY_EXIT_FIXED_PARAMS.isdisjoint(supplied):
+                trailing = sigs.STRATEGY_EXIT_TRAILING_PARAMS.intersection(supplied)
+                if len(trailing) == 1:
+                    name, = trailing
+                    argument = supplied[name]
+                    loc = (argument.annotations or {}).get("keyword_location") or argument.loc
+                    message, _ = render_diagnostic("PF-E2094", {"name": name})
+                else:
+                    loc = node.callee.loc
+                    message, _ = render_diagnostic("PF-E2100", {})
+                self._error(message, loc)
         if func_name == "default_entry_qty":
             self._check_default_entry_qty_price(node)
         if func_name in ("convert_to_account", "convert_to_symbol", "default_entry_qty"):
@@ -1377,8 +1403,6 @@ class CallHandlers:
         """Report all calls for each literal ID used with both entry scopes."""
         if not self._exit_calls:
             return
-        from ..diagnostic_codes import render_diagnostic
-
         params = sigs.STRATEGY_FUNCTIONS["exit"].param_names
         by_id: dict[str, list[tuple[SourceLocation, bool]]] = {}
         for call in self._exit_calls.values():

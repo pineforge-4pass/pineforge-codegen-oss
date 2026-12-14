@@ -42,13 +42,6 @@ READ_ONLY_STRATEGY_CALLS = frozenset(
                      "max_drawdown", "max_drawdown_percent", "exit_id", "exit_price",
                      "exit_time", "exit_bar_index", "entry_comment", "exit_comment")
 ) | frozenset(("strategy.convert_to_account", "strategy.convert_to_symbol"))
-ORDER_SETTINGS = frozenset(("pyramiding", "default_qty_type", "default_qty_value", "initial_capital",
-                           "slippage", "commission_type", "commission_value", "close_entries_rule",
-                           "margin_long", "margin_short", "risk_free_rate"))
-PROVEN_BRACKET_SETTINGS = {"default_qty_type": "strategy.fixed", "default_qty_value": 1,
-                          "commission_type": "strategy.commission.percent", "commission_value": 0}
-PROVEN_SLIPPED_SETTINGS = {"default_qty_type": "strategy.percent_of_equity",
-                          "default_qty_value": 100, "slippage": 15}
 
 
 def _authored(emitter, text):
@@ -105,29 +98,22 @@ def _order_arguments(node):
     return arguments
 
 
-def _order_shape(node, short_ids):
+def _order_shape(node):
     name = _expression(node.callee)
     arguments = _order_arguments(node)
     if name not in MODELED_ORDER_ARGUMENTS or not set(arguments) <= MODELED_ORDER_ARGUMENTS[name]:
         return name + (" (unproven exit terms)" if name == "strategy.exit" else " (unproven order shape)")
-    if name != "strategy.close_all" and not isinstance(arguments.get("id"), StringLiteral):
+    if name != "strategy.close_all" and "id" not in arguments:
         return name + " (unproven order id)"
-    if name == "strategy.entry" and _expression(arguments.get("direction")) in ("strategy.long", "strategy.short"):
-        priced = {key for key in ("limit", "stop") if key in arguments}
-        if len(priced) < 2 and not (set(arguments) & {"oca_name", "oca_type"}):
-            return "entry:" + (next(iter(priced)) if priced else "market")
-    if name == "strategy.exit":
-        if (set(arguments) & {"profit", "loss", "trail_price", "trail_points", "trail_offset", "qty", "qty_percent"}):
-            return name + " (unproven exit terms)"
-        if ("limit" in arguments and "stop" in arguments
-                and isinstance(arguments.get("from_entry"), StringLiteral)
-                and _expression(arguments["from_entry"]) in short_ids):
-            return "exit:short_bracket"
+    prices = [key for key in ("stop", "limit") if key in arguments]
+    if name == "strategy.entry" and "direction" in arguments:
+        return "entry:" + ("_".join(prices) or "market")
+    if name == "strategy.exit" and prices:
+        if "limit" in arguments and "stop" in arguments:
+            return "exit:bracket"
+        return "exit:" + prices[0]
     if name in ("strategy.close", "strategy.close_all"):
-        immediate = arguments.get("immediately")
-        if immediate is None or isinstance(immediate, BoolLiteral) and not immediate.value:
-            if not (set(arguments) & {"qty", "qty_percent"}):
-                return "close:market"
+        return "close:market"
     return name + " (unproven order shape)"
 
 
@@ -138,15 +124,11 @@ def capabilities_documents(emitter) -> tuple[str, str]:
     lower_symbols = {}
     intrabar = False
     recorded = False
-    order_nodes = []
-    order_settings = {}
+    orders = set()
     for node, _depth in iter_ast_nodes(emitter.ctx.ast):
         if isinstance(node, StrategyDecl):
-            arguments = strategy_arguments(node)
             resolved = (node.annotations or {}).get(DECLARATION_VALUES, {})
-            order_settings.update({name: resolved.get(name, _literal(argument)[0]) for name, argument in arguments.items()
-                                   if name in ORDER_SETTINGS})
-            for name, argument in arguments.items():
+            for name, argument in strategy_arguments(node).items():
                 value, valid = _literal(argument)
                 if name in resolved and not isinstance(argument, NaLiteral):
                     value, valid = resolved[name], True
@@ -167,7 +149,7 @@ def capabilities_documents(emitter) -> tuple[str, str]:
             name, namespace = emitter._resolve_callee(node.callee)
             qualified = _expression(node.callee) or ""
             if qualified.startswith("strategy.") and qualified not in READ_ONLY_STRATEGY_CALLS:
-                order_nodes.append(node)
+                orders.add(_order_shape(node))
             if namespace == "request" and name == "security_lower_tf":
                 expression = node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")
                 lower_symbols[id(expression)] = node.args[0] if node.args else node.kwargs.get("symbol")
@@ -232,10 +214,6 @@ def capabilities_documents(emitter) -> tuple[str, str]:
             "feed": feed,
         })
         expression = _authored(emitter, _expression(site.get("expr_node")))
-        if expression in ("close", "close[1]", "ta.sma(close,4)", "ta.ema(close,3)") and "close" in {
-                _authored(emitter, name)
-                for name in getattr(emitter.ctx, "global_expr_map", {}) or {}}:
-            unresolved.append("request.security.expression (user-bound close)")
         confirmed_requests.append({**requests[-1], "expression": expression})
     for index, site in enumerate((emitter.ctx.ast.annotations or {}).get(CAPABILITY_UNPINNED_ANNOTATION, ())):
         requests.append({
@@ -257,31 +235,6 @@ def capabilities_documents(emitter) -> tuple[str, str]:
         "historical_probe_overrides": False,
         "intrabar_persistence": intrabar,
     }
-    short_ids = set()
-    conflicting_ids = set()
-    dynamic_entry_id = False
-    for node in order_nodes:
-        if _expression(node.callee) != "strategy.entry":
-            continue
-        arguments = _order_arguments(node)
-        identifier = arguments.get("id")
-        if not isinstance(identifier, StringLiteral):
-            dynamic_entry_id = True
-        elif _expression(arguments.get("direction")) == "strategy.short":
-            short_ids.add(identifier.value)
-        else:
-            conflicting_ids.add(identifier.value)
-    if dynamic_entry_id or conflicting_ids:
-        short_ids.clear()
-    orders = set(_order_shape(node, short_ids - conflicting_ids) for node in order_nodes)
-    if declarations["process_orders_on_close"]:
-        bracket = orders == {"entry:market", "exit:short_bracket"}
-        proven = (not order_settings and not bracket) or (
-            bracket and order_settings == PROVEN_BRACKET_SETTINGS) or (
-            orders == {"entry:market"} and order_settings == PROVEN_SLIPPED_SETTINGS
-            and not confirmed_requests and not intrabar)
-        if not proven:
-            orders.add("strategy() (unproven POOC sizing, slippage or account settings)")
     confirmed = {"version": 1, "requests": confirmed_requests,
                  "orders": sorted(orders),
                  "intrabar_persistence": intrabar}

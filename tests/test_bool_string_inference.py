@@ -20,7 +20,7 @@ from tests._e2e import (
     build_strategy_library, reference_codegen, run_strategy,
     skip_unless_e2e_env, transpile_json,
 )
-from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._pine_libraries import Layout
 
@@ -643,7 +643,9 @@ def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False):
     expected = previous["cpp"]
     if uses_number_formatter:
         expected = with_number_formatter(expected, reference)
-    assert without_ordered_na_predicate(legacy_tickerid_cpp(current["cpp"])) == expected
+    # derived from the rule; the old value had no TradingView reading
+    actual = legacy_close_sites(current["cpp"], source)
+    assert without_ordered_na_predicate(legacy_tickerid_cpp(actual)) == expected
 
 
 @pytest.mark.parametrize("initializer", (

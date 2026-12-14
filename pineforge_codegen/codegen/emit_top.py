@@ -3220,8 +3220,6 @@ private:
                     safe_p = self._safe_name(p)
                     self._udt_param_udt[safe_p] = fi.udt_type_name
                     self._udt_param_udt[p] = fi.udt_type_name
-            elif fi.name == "isInSession" and i < 2:
-                cpp_t = "std::string"
             elif p in func_sv:
                 # This param uses history access (e.g. src[1]) — preserve its
                 # Pine scalar family instead of hard-coding Series<double>.
