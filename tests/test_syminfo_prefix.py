@@ -53,25 +53,11 @@ def test_symbol_function_keeps_runtime_symbol_expressions(function, argument, em
         assert expression.count('get_input_string("Symbol"') == 1
 
 
-def test_chart_and_supplied_ids_share_the_prefix_extractor():
-    cpp = transpile(PRELUDE + 'chartPart = syminfo.prefix\nbarePart = syminfo.prefix("AAPL")\n')
-    assert "chartPart = _pf_derive_prefix(syminfo_.tickerid);" in cpp
-    (bare,) = re.findall(r"^\s+barePart = (.+);$", cpp, re.MULTILINE)
-    assert "_pf_derive_prefix(_pf_symbol)" in bare
-
-
-def test_country_uses_the_extracted_prefix_as_its_lookup_key():
-    cpp = transpile(PRELUDE + "country = syminfo.country\n")
-    (lookup,) = re.findall(r"static inline std::string _pf_derive_country\(.*?\n\}", cpp, re.DOTALL)
-    assert "prefix = _pf_derive_prefix(tickerid);" in lookup
-    assert "_tbl.find(prefix)" in lookup
-
-
 @pytest.mark.parametrize("function", ["prefix", "ticker"])
-def test_omitted_symbol_uses_the_missing_string_argument(function):
+def test_omitted_symbol_uses_the_chart_variable(function):
+    variable = transpile(PRELUDE + f"prefixValue = syminfo.{function}\n")
     omitted = transpile(PRELUDE + f"prefixValue = syminfo.{function}()\n")
-    missing = transpile(PRELUDE + f"prefixValue = syminfo.{function}(na)\n")
-    assert omitted == missing
+    assert variable == omitted
 
 
 @pytest.mark.parametrize("function", ["prefix", "ticker"])

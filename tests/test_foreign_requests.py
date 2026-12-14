@@ -621,30 +621,22 @@ def test_ticker_arm_resolved_to_the_chart_reads_the_chart(tmp_path_factory):
     assert runs["xe-alt-ticker"].trace == runs["xe-alt-chart"].trace
 
 
-def test_unresolved_chart_choice_uses_the_unpinned_request_path():
-    """Registration cannot read a var before the first bar, even when
-    one choice is the chart. Report the same reason as for other symbols."""
+def test_symbol_that_can_select_the_chart_through_a_helper_keeps_the_chart_lowering():
+    """``f(useOther ? "PF:A" : mysym)``, ``mysym`` a ``var`` (no value before
+    the first bar): registration cannot key it, so the request keeps the
+    chart lowering every earlier build emitted, with its warning. It became a
+    deferred refusal, which stopped the run for the chart's arm too."""
     result = transpile_full(HEAD + 'useOther = input.bool(false, "Other")\n'
                             'var string mysym = syminfo.tickerid\n'
                             'f(s) => request.security(s, "60", close)\n'
                             'c = f(useOther ? "PF:A" : mysym)\n' + TRADE)
-    (warning,) = [d for d in result["diagnostics"] if "no data is pinned" in d.message]
+    (warning,) = [d for d in result["diagnostics"] if "alternate symbol" in d.message]
     assert ('its symbol useOther ? "PF:A" : mysym on the call path f() is not a value '
             'registration computes before the first bar') in warning.hint
-    assert "register_security_eval" not in result["cpp"]
-    assert PINNED in result["cpp"]
-
-
-def test_unresolved_chart_choice_keeps_the_stop_on_each_bound_read():
-    cpp = transpile(HEAD + 'useOther = input.bool(false, "Other")\n'
-                    'var string mysym = syminfo.tickerid\n'
-                    'f(s) =>\n'
-                    '    float sample = request.security(s, "60", close)\n'
-                    '    sample + sample\n'
-                    'c = f(useOther ? "PF:A" : mysym)\n' + TRADE)
-    call = 'request.security(s, \\"60\\", ...)'
-    assert cpp.count(f'_PF_OTHER_SYMBOL_STOP("request.security", nullptr, "{call}", 6, '
-                     f'"{call} at line 6: {PINNED}")') == 2
+    assert not any("no data is pinned" in d.message for d in result["diagnostics"])
+    # Ignore helper definitions; this chart-only body still emits no stop.
+    body = result["cpp"].split("class GeneratedStrategy", 1)[1]
+    assert "pine_runtime_error" not in body and "_PF_OTHER_SYMBOL_STOP" not in body and "_pf_symbol" not in body
 
 
 def test_reassigned_tuple_request_stops_where_it_is_evaluated(tmp_path_factory):

@@ -19,7 +19,7 @@ from pineforge_codegen.symbols import PineType, TypeSpec
 from tests import _compile as compile_env
 from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_prefix_cpp, legacy_tickerid_cpp, without_loop_watchdog
+from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
 from tests._numeric_expected import prior_array_index_checks
 from tests._number_format_cpp import with_number_formatter
 from tests._for_counter_header_cases import INT_START_SOURCES
@@ -128,7 +128,6 @@ def test_source_inventory_and_unchanged_cpp(name, uses_number_formatter, main_cp
         )
         assert legacy_tickerid_cpp(cpp) == with_number_formatter(old, reference)
         return
-    cpp = legacy_prefix_cpp(cpp)
     # Derived, not measured: isolate the checked index in the boolean array control.
     digest = hashlib.sha256(prior_array_index_checks(cpp).encode("utf-8")).hexdigest()
     if name in FLOAT_COUNTER_SOURCES:

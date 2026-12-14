@@ -212,6 +212,7 @@ from .tables import (
     SKIP_VAR_TYPES,
     STR_ARGS_READ_REPEATEDLY,
     STR_FUNC_MAP,
+    SYMINFO_MEMBER_MAP,
     TIME_FIELD_EXPRS,
     TIMESTAMP_CALENDAR_BODY,
     _math_minmax_na_expr,
@@ -3210,19 +3211,25 @@ class CallVisitor:
         if namespace == "syminfo":
             if func_name in {"prefix", "ticker"}:
                 symbol = node.args[0] if node.args else node.kwargs.get("symbol")
-                symbol_expr = self._strategy_string_arg(symbol)
+                if symbol is None:
+                    return SYMINFO_MEMBER_MAP[func_name]
+                symbol_expr = self._visit_expr(symbol)
                 if func_name == "prefix":
-                    split = "return _pf_derive_prefix(_pf_symbol); "
+                    result_expr = (
+                        "_pf_colon == std::string::npos "
+                        "|| _pf_colon + 1 == _pf_symbol.size() "
+                        "? std::string() : _pf_symbol.substr(0, _pf_colon)"
+                    )
                 else:
-                    split = (
-                        "const auto _pf_colon = _pf_symbol.find(':'); "
-                        "return _pf_colon == std::string::npos "
-                        "? _pf_symbol : _pf_symbol.substr(_pf_colon + 1); "
+                    result_expr = (
+                        "_pf_colon == std::string::npos "
+                        "? _pf_symbol : _pf_symbol.substr(_pf_colon + 1)"
                     )
                 return (
                     "([](const auto& _pf_symbol) { "
                     "if constexpr (std::is_same_v<std::decay_t<decltype(_pf_symbol)>, std::string>) { "
-                    f"{split}"
+                    "const auto _pf_colon = _pf_symbol.find(':'); "
+                    f"return {result_expr}; "
                     "} else { return std::string(); } "
                     f"}})({symbol_expr})"
                 )

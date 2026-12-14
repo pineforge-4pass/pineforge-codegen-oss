@@ -12,7 +12,6 @@ from tests._e2e import (
     Build, assert_same_runs, chart_feed_head, execute_all, ok,
     reference_codegen, skip_unless_e2e_env, transpile_json as reference_transpile_json,
 )
-from tests._legacy_cpp import legacy_prefix_cpp
 
 
 LOCAL_SCRIPT = """//@version=6
@@ -601,7 +600,7 @@ def test_one_forwarded_family_keeps_complete_cpp(first, second, direct, tmp_path
     pine.write_text(source, encoding="utf-8")
     before = reference_transpile_json(pine, root=base)
     assert before["ok"], before["diagnostics"]
-    assert legacy_prefix_cpp(transpile(source)) == before["cpp"]
+    assert transpile(source) == before["cpp"]
 
 
 @pytest.mark.parametrize(

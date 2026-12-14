@@ -4,7 +4,6 @@ Emits C++ inline helper functions for syminfo fields that can be derived
 at codegen/runtime from the existing SymInfo struct without requiring
 engine changes:
 
-- ``_pf_derive_prefix(tickerid)`` — exchange part of a qualified ticker
 - ``_pf_derive_main_tickerid(tickerid)``  — strip futures suffix from tickerid
   e.g., ``"CME_MINI:ES1!"`` → ``"CME_MINI:ES"``, ``"NASDAQ:AAPL"`` → ``"NASDAQ:AAPL"``
 - ``_pf_derive_country(tickerid)``         — lookup country by exchange prefix
@@ -66,9 +65,8 @@ PREFIX_TO_COUNTRY: dict[str, str] = {
 
 _MAIN_TICKERID_CPP = r"""
 static inline std::string _pf_derive_prefix(const std::string& tickerid) {
-    const auto colon = tickerid.find(':');
-    return colon == std::string::npos || colon + 1 == tickerid.size()
-        ? std::string() : tickerid.substr(0, colon);
+    std::size_t colon = tickerid.find(':');
+    return (colon == std::string::npos) ? tickerid : tickerid.substr(0, colon);
 }
 
 static inline std::string _pf_derive_main_tickerid(const std::string& tickerid) {
@@ -91,7 +89,10 @@ def _build_country_lookup_cpp() -> str:
     table = ",\n".join(entries)
     return (
         "static inline std::string _pf_derive_country(const std::string& tickerid) {\n"
-        "    const auto prefix = _pf_derive_prefix(tickerid);\n"
+        "    // Lookup country by exchange prefix (text before ':').\n"
+        "    std::size_t colon = tickerid.find(':');\n"
+        "    std::string prefix = (colon == std::string::npos)\n"
+        "        ? tickerid : tickerid.substr(0, colon);\n"
         "    static const std::unordered_map<std::string, std::string> _tbl = {\n"
         f"{table}\n"
         "    };\n"

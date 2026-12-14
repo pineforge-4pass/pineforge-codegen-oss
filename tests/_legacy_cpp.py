@@ -17,26 +17,11 @@ _FROZEN_CPP = json.loads(json.loads(_WIRE_FIXTURE.read_text())["wire"]["chart_em
 _TICKERID_START = _FROZEN_CPP.index("static inline std::string _pf_derive_main_tickerid(")
 _OLD_TICKERID = _FROZEN_CPP[_TICKERID_START:_FROZEN_CPP.index("\n}", _TICKERID_START) + 2]
 _CURRENT_TICKERID = _MAIN_TICKERID_CPP.split("\n\n", 1)[1]
-_PREFIX_START = _FROZEN_CPP.index("static inline std::string _pf_derive_prefix(")
-_OLD_PREFIX = _FROZEN_CPP[_PREFIX_START:_TICKERID_START]
-_COUNTRY_START = _FROZEN_CPP.index("static inline std::string _pf_derive_country(")
-_OLD_COUNTRY_HEADER = _FROZEN_CPP[_COUNTRY_START:_FROZEN_CPP.index("    static const", _COUNTRY_START)]
 _UNITS_START = "\n".join(TV_STRING_UNITS_CPP.splitlines()[:2])
 
 
-def legacy_prefix_cpp(cpp: str) -> str:
-    """Restore the prefix code in whole-file comparisons, keeping the country table and call sites."""
-    cpp = cpp.replace(_MAIN_TICKERID_CPP, _OLD_PREFIX + _CURRENT_TICKERID)
-    return cpp.replace(
-        "static inline std::string _pf_derive_country(const std::string& tickerid) {\n"
-        "    const auto prefix = _pf_derive_prefix(tickerid);\n",
-        _OLD_COUNTRY_HEADER,
-    )
-
-
 def legacy_tickerid_cpp(cpp: str) -> str:
-    """Restore the symbol helpers and the include before the string units."""
-    cpp = legacy_prefix_cpp(cpp)
+    """Restore just the ticker helper and the include before the string units."""
     cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKERID, cpp, flags=re.M)
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 
@@ -394,7 +379,6 @@ def without_restore_script_state(cpp: str) -> str:
 
 
 def legacy_cpp(cpp: str) -> str:
-    cpp = legacy_prefix_cpp(cpp)
     # Coded-stop ABIs are additive; retain their actual call-site changes.
     cpp = _without_run_failure_scaffold(cpp)
     # The trade-history policy and per-strategy reader export are also
