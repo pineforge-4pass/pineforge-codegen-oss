@@ -4389,6 +4389,7 @@ class TypeInferer:
         cached = getattr(self, "_int_value_bindings_cache", None)
         if cached is None:
             values, names, writes = {}, {}, []
+            wide_constants = set()
             bodies = [(None, [stmt for stmt in self.ctx.ast.body
                               if not isinstance(stmt, (FuncDef, MethodDef))])]
             bodies.extend((info, info.node.body) for info in self.ctx.func_infos
@@ -4400,6 +4401,9 @@ class TypeInferer:
                         key = (id(node), node.name)
                         values[key] = [(node.value, lexical_owner)]
                         names.setdefault((scope, node.name), set()).add(key)
+                        if (not (node.is_var or node.is_varip)
+                                and self._holds_wide_int_constant(node.value)):
+                            wide_constants.add(key)
                         meta = self.ctx.var_member_metadata_by_node.get(id(node))
                         if meta is not None:
                             names.setdefault(("", meta[1]), set()).add(key)
@@ -4428,6 +4432,7 @@ class TypeInferer:
                     key = next(iter(candidates)) if len(candidates) == 1 else None
                 if key in values:
                     values[key].append((node.value, lexical_owner))
+            self._wide_constant_bindings = wide_constants
             cached = self._int_value_bindings_cache = (values, names)
         values, names = cached
         key = ((id(decl), expr.name) if decl is not None
@@ -4956,33 +4961,22 @@ class TypeInferer:
         owner = (self._func_info_map.get(
             getattr(self, "_active_func_name", "") or "")
             if not getattr(self, "_int_width_scan_depth", 0) else None)
-        # A plain block declaration can be a lexical local (for, function)
-        # or a hoisted member (top-level if). Give its own initializer the
-        # same constant-width check as a parameter or return, without adding
-        # the name to the script-wide epoch set.
-        if isinstance(decl, VarDecl) and not (decl.is_var or decl.is_varip):
-            if self._holds_wide_int_constant(decl.value):
-                return True
-        elif decl is None and owner is None:
-            if self._holds_wide_int_constant(self.ctx.global_expr_map.get(name)):
-                return True
         read = Identifier(name=name)
         binding = self._int_value_binding(read, owner, decl)
         if binding is not None:
             key, values = binding
             seen = {("binding", key, None)}
-            return (self._literal_wide_global(name, decl)
+            # A literal widens only the declaration that owns it. A hoisted
+            # block member and a lexical local use the same binding key.
+            return (key in self._wide_constant_bindings
+                    or self._literal_wide_global(name, decl)
                     or any(self._expr_returns_wide_int(
                         value, lexical_owner, seen, None)
                         for value, lexical_owner in values))
         if owner is not None and name in owner.node.params:
             return (owner.name, owner.node.params.index(name)) in (
                 self._wide_int_provenance()[1])
-        expr = (
-            self.ctx.global_expr_map.get(name)
-            or self.ctx.var_member_init_exprs.get(name)
-        )
-        if self._expr_is_int64_builtin(expr):
+        if self._expr_is_int64_builtin(self.ctx.var_member_init_exprs.get(name)):
             return True
         # A script-level int constant past int32 (``_literal_wide_global``;
         # ``decl`` restricts it to that declaration).

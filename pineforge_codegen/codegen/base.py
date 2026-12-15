@@ -5218,8 +5218,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._udt_arena_member_names[type_name] = allocated
             self._all_member_names.add(allocated)
 
-    # C++ types one member holds for every declaration of a name.
-    _SHARED_MEMBER_TYPES = frozenset({"int", "int64_t", "double", "bool"})
+    # A wide integer needs its own storage and missing-value sentinel.
+    _SHARED_MEMBER_TYPES = frozenset({"int", "double", "bool"})
 
     def _block_locals_needing_names(self) -> frozenset:
         """Block declarations needing distinct storage (``block_locals``).
@@ -5227,38 +5227,49 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         A persistent declaration cannot share a plain sibling's member.
         Otherwise the member has the type of the name's direct top-level
         declaration, else of its first declaration; incompatible types get
-        separate names. Numbers and bools share one member, as before.
+        separate names. Resolve integer widths before deciding compatibility.
         """
         from ..block_locals import persistent_plain_block_keys
 
         decls = [(decl, nested) for decl, nested in block_declarations(self.ctx.ast.body)
                  if not decl.is_var and not decl.is_varip and decl.value is not None]
-        member: dict[str, str | None] = {}
-        for decl, nested in decls:
-            if not nested:
-                member.setdefault(decl.name, self._declared_cpp_type(decl))
+        members = {decl.name: decl for decl, nested in decls if not nested}
+        member_types: dict[str, str | None] = {}
         needing: set = set(persistent_plain_block_keys(self.ctx.ast.body))
         for decl, nested in decls:
-            if nested and id(decl) in self.ctx.primitive_block_shadow_types:
-                # This declaration has ordinary lexical C++ storage already.
+            # Direct declarations are already recorded; primitive shadows
+            # have their own lexical C++ storage.
+            if not nested or id(decl) in self.ctx.primitive_block_shadow_types:
                 continue
+            original = members.setdefault(decl.name, decl)
+            if original is decl:
+                continue
+            if decl.name not in member_types:
+                member_types[decl.name] = self._declared_cpp_type(original)
+            first = member_types[decl.name]
             cpp = self._declared_cpp_type(decl)
-            first = member.setdefault(decl.name, cpp)
-            if (nested and first is not None and cpp is not None and first != cpp
+            if (first is not None and cpp is not None and first != cpp
                     and not {first, cpp} <= self._SHARED_MEMBER_TYPES
                     and decl_key(decl) is not None):
                 needing.add(decl_key(decl))
+        # Only compatible declarations share this member after renaming.
+        # Retain its declaration for layout even when several writers remain.
+        self._plain_member_declarations = members
         return frozenset(needing)
 
     def _declared_cpp_type(self, decl: VarDecl) -> str | None:
-        """The C++ type of a declaration's value (its hint's, when typed)."""
+        """The storage type required by this declaration and its own writes."""
         if decl.type_hint:
             spec = self._type_spec_from_hint_name(decl.type_hint)
-            return self._type_spec_to_cpp(spec) if spec is not None else None
-        try:
-            return self._infer_type(decl.value)
-        except Exception:
-            return None
+            cpp = self._type_spec_to_cpp(spec) if spec is not None else None
+        else:
+            try:
+                cpp = self._infer_type(decl.value)
+            except Exception:
+                return None
+        if cpp == "int" and self._is_int64_builtin_init(decl.name, decl):
+            return "int64_t"
+        return cpp
 
     def _prepare_array_journal(self) -> None:
         self._plan_array_mutations()
@@ -6475,7 +6486,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     )
                     # The var-member rule: a plain global an epoch reaches
                     # (``_wide_int_provenance``) is stored in 64 bits too.
-                    if cpp_type == "int" and self._is_int64_builtin_init(name):
+                    if cpp_type == "int" and self._is_int64_builtin_init(
+                            name, self._plain_member_declarations.get(name)):
                         cpp_type = "int64_t"
                     # An int that can hold TradingView's infinity
                     # (``_nonfinite_int_names``) keeps its double, whether the

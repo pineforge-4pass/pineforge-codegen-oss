@@ -160,3 +160,22 @@ def test_block_int_preserves_timestamp_returns_and_wide_literals():
         cpp = transpile(HEADER + block.format(value="1700000000000"))
         assert "int64_t t0 = " in cpp
         assert "t0 = 1700000000000;" in cpp
+
+
+def test_sibling_block_int_width_follows_its_own_declaration():
+    """#725: the later epoch must not widen the earlier block's counter."""
+    cpp = transpile(HEADER + """if close > open
+    int slot = 7
+    if bar_index == slot
+        strategy.entry("Long", strategy.long)
+if close < open
+    int slot = 1700000000000
+    if time >= slot
+        strategy.close("Long")
+""")
+    # Follow each store back to its declaration without assuming which
+    # binding keeps the authored name or how the other one is renamed.
+    for value, width in (("7", "int"), ("1700000000000", "int64_t")):
+        store = re.search(rf"^ +(\w+) = {value};$", cpp, re.M)
+        assert store, value
+        assert re.search(rf"^ +{width} {store[1]} = 0;$", cpp, re.M), (value, width, store[1])
