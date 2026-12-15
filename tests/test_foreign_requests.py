@@ -232,9 +232,10 @@ def test_helper_symbols_are_contexts_per_call_path():
     cpp = result["cpp"]
     keys = re.findall(r'const std::string _pf_symbol = get_input_string\("(\w+)"', cpp)
     assert sorted(keys) == ["DXY", "DXY", "USDT", "USDT", "VIX", "VIX"]
-    registrations = re.findall(
-        r'register_security_eval\(\d+, _pf_symbol, get_input_string\("(Main|Confirm)"', cpp)
-    assert sorted(registrations) == ["Confirm"] * 3 + ["Main"] * 3
+    periods = re.findall(r'}\(get_input_string\("(Main|Confirm)"', cpp)
+    assert sorted(periods) == ["Confirm"] * 3 + ["Main"] * 3
+    registrations = re.findall(r'register_security_eval\(\d+, _pf_symbol, _pf_timeframe_arg,', cpp)
+    assert len(registrations) == len(periods)
 
 
 @pytest.mark.parametrize("symbol", ["syminfo.tickerid", '"PF:A"'])

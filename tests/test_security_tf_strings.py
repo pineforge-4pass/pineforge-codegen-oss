@@ -170,25 +170,26 @@ def test_every_lower_timeframe_paste_is_escaped(unchecked_timeframes, shape, sam
     assert "\0" not in cpp
 
 
-VALID = ["1", "5", "15", "60", "240", "1440", "1S", "30S", "2H", "1D", "D",
-         "1W", "W", "1M", "M", "3M", "12M"]
+VALID = [(tf, tf) for tf in ("1", "5", "15", "60", "240", "1440", "1S", "30S",
+                             "1D", "D", "1W", "W", "1M", "M", "3M", "12M")]
+VALID.append(("2H", "120"))
 
 
-@pytest.mark.parametrize("tf", VALID)
+@pytest.mark.parametrize("tf, engine_tf", VALID)
 @pytest.mark.parametrize("shape", ["constant", "const_keyword", "alias", "helper_param",
                                    "nested_helper"])
-def test_valid_timeframe_registers_as_before(shape, tf):
+def test_valid_timeframe_registers_in_engine_units(shape, tf, engine_tf):
     cpp = transpile(PRELUDE + _shapes(SECURITY)[shape].format(tf=f'"{tf}"'))
-    assert f'register_security_eval(0, "{tf}", input_tf_, false, false);' in cpp
+    assert f'register_security_eval(0, "{engine_tf}", input_tf_, false, false);' in cpp
     assert_inert(cpp, "PFTF")
 
 
-@pytest.mark.parametrize("tf", VALID)
-def test_valid_timeframe_reads_in_the_payload_as_before(tf):
+@pytest.mark.parametrize("tf, engine_tf", VALID)
+def test_valid_timeframe_reads_in_the_payload_use_engine_units(tf, engine_tf):
     cpp = transpile(_reach_source("timeframe.multiplier", f'"{tf}"'))
-    assert f'tf_multiplier("{tf}")' in cpp
+    assert f'tf_multiplier("{engine_tf}")' in cpp
     cpp = transpile(_reach_source("time_close", f'"{tf}"'))
-    assert f'pine_time_close(bar.timestamp, "{tf}", ' in cpp
+    assert f'pine_time_close(bar.timestamp, "{engine_tf}", ' in cpp
 
 
 @pytest.mark.parametrize("shape", ["switch_value", "ternary_value"])

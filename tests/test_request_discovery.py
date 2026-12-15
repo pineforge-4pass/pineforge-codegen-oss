@@ -260,7 +260,7 @@ def test_switch_timeframe_takes_the_arm_registration_takes(default, value):
 
 def test_canonical_timeframe():
     assert [canonical_timeframe(t) for t in ("D", "W", "M", "S", "240", "1D", "12M", "1H")] == [
-        "1D", "1W", "1M", "1S", "240", "1D", "12M", "1H"]
+        "1D", "1W", "1M", "1S", "240", "1D", "12M", "60"]
 
 
 # ---------------------------------------------------------------------------
