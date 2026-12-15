@@ -136,17 +136,18 @@ def test_order_timing_uses_the_emitted_comparison(declaration, condition, expect
     _check_order_timing(declaration, condition, expected)
 
 
-@pytest.mark.parametrize("block, expected", [
-    ("", False),
-    ('if close > open\n    string n = "s"\n', True),
-], ids=["inlined-float", "shadowed-float"])
-def test_order_timing_follows_the_bound_global_read(block, expected):
-    # The shadow keeps the global double in the conditional instead of an integer literal.
-    _check_order_timing(
-        "float n = 1 + 0\n",
-        "(true ? 9007199254740993 : n) == 9007199254740992",
-        expected, block,
-    )
+_SHADOW_BLOCK = 'if close > open\n    string n = "s"\n'
+_GLOBAL_SELECTION = "(true ? 9007199254740993 : n) == 9007199254740992"
+
+
+@pytest.mark.parametrize("block, condition, expected", [
+    ("", _GLOBAL_SELECTION, False),
+    (_SHADOW_BLOCK, _GLOBAL_SELECTION, True),
+    # The whole subtraction becomes an exact integer before either operand is read.
+    (_SHADOW_BLOCK, "(9007199254740993 - n) == 9007199254740992", True),
+], ids=["inlined-float", "shadowed-float", "shadowed-subtraction"])
+def test_order_timing_follows_the_bound_global_read(block, condition, expected):
+    _check_order_timing("float n = 1 + 0\n", condition, expected, block)
 
 
 def _check_order_timing(declaration, condition, expected, block=""):

@@ -742,6 +742,14 @@ class TypeInferer:
     def _int_fits_int64(value: int) -> bool:
         return -(1 << 63) <= value < (1 << 63)
 
+    def _rewritten_int_literal(self, node: BinOp) -> int | None:
+        """The chart replaces a whole integer tree before visiting its operands."""
+        value = self._pure_int_literal_value(node)
+        if (value is not None and not self._int_fits_int32(value)
+                and self._int_fits_int64(value)):
+            return value
+        return None
+
     def _pure_int_literal_value(self, node, names: bool = True,
                                 global_scope: bool = False) -> int | None:
         """Exact value of an expression built only from int literals, the
@@ -786,14 +794,29 @@ class TypeInferer:
             return left * right
         return None
 
+    def _scalar_read_values(self, node: Identifier):
+        """Return the standalone literal and the operand for a whole integer tree.
+
+        A shadowed scalar reads its member. Only the bound outer declaration
+        can still supply the cached number for an exact integer expression.
+        """
+        name = node.name
+        known = getattr(self, "_known_vars", {})
+        if (name not in known
+                or name in getattr(self, "_input_backed_vars", ())
+                or self._known_var_is_lexically_shadowed(name)
+                or id(node) in getattr(self, "_outer_var_init_reads", ())):
+            return None, None
+        binding = self.ctx.identifier_decl_bindings.get(id(node))
+        outer = self._primitive_block_shadow_globals.get(name)
+        if outer is not None and binding != (id(outer), name):
+            return None, None
+        value = known[name]
+        shadowed = binding is not None and binding[0] in self.ctx.primitive_block_shadow_types
+        return (None if shadowed else value), value
+
     def _inlined_int_constant(self, node: Identifier) -> int | None:
-        """The int a name is emitted as when ``_visit_ident`` inlines it as a
-        literal (a never-reassigned constant: ``const int MS = 7200000``,
-        ``int step = 2 * 60 * 60 * 1000``), else None. Every read that
-        ``_visit_expr`` / ``_visit_ident`` renders otherwise is None: a
-        dropped no-data request, a ``request.security`` fallback frame, a
-        parameter, a bar field or built-in, an input, and a local that
-        shadows the constant."""
+        """The exact integer available to a literal tree in this scope."""
         if node.annotations and UNPINNED_ANNOTATION in node.annotations:
             return None
         if getattr(self, "_security_fallback_frame", None) is not None:
@@ -805,13 +828,7 @@ class TypeInferer:
                 or name in getattr(self, "_current_func_param_types", ())
                 or name in BAR_FIELDS or name in BAR_BUILTINS):
             return None
-        known = getattr(self, "_known_vars", {})
-        if (name not in known
-                or name in getattr(self, "_input_backed_vars", ())
-                or self._known_var_is_lexically_shadowed(name)
-                or id(node) in getattr(self, "_outer_var_init_reads", ())):
-            return None
-        value = known[name]
+        _, value = self._scalar_read_values(node)
         if isinstance(value, bool) or not isinstance(value, int):
             return None
         return value

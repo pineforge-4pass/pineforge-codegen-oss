@@ -171,7 +171,7 @@ def resolve_strategy_declarations(ctx, reassigned_names, filename, budget=None):
             binding = fold_constant_binding(
                 statement.value, known_values, _NAMED_CONSTANTS, declaration=statement,
                 double_names=reads._nonfinite_int_names(),
-                read_binding=reads.read_binding,
+                reads=reads,
             )
             if (binding is None or statement.is_var or statement.is_varip
                     or statement.name in reassigned_names
@@ -193,7 +193,7 @@ def resolve_strategy_declarations(ctx, reassigned_names, filename, budget=None):
             constants = {}
             for name, argument in strategy_arguments(statement, filename).items():
                 value, proven = fold_constant_expression(
-                    argument, known_values, _NAMED_CONSTANTS, read_binding=reads.read_binding)
+                    argument, known_values, _NAMED_CONSTANTS, reads=reads)
                 if not proven:
                     _error(
                         argument,

@@ -1526,15 +1526,8 @@ class ExprVisitor:
 
     def _inline_scalar_value(self, node):
         """The literal used for a scalar read, or None for a storage read."""
-        name = node.name
-        binding = self.ctx.identifier_decl_bindings.get(id(node))
-        if (name in self._known_vars
-                and name not in self._input_backed_vars
-                and not (binding is not None and binding[0] in self.ctx.primitive_block_shadow_types)
-                and not self._known_var_is_lexically_shadowed(name)
-                and id(node) not in self._outer_var_init_reads):
-            return self._known_vars[name]
-        return None
+        literal, _ = self._scalar_read_values(node)
+        return literal
 
     def _operand_na_kind(self, node, cpp_type: str) -> str | None:
         """Classify a relational operand by the ``na`` sentinel it can carry.
@@ -1777,9 +1770,8 @@ class ExprVisitor:
         # a 64-bit Pine int (``90 * 24 * 60 * 60 * 1000`` = 7 776 000 000);
         # C++ ``int`` literal arithmetic would wrap it. Fold it here and spell
         # the value as a 64-bit literal. In-range trees are emitted as before.
-        folded = self._pure_int_literal_value(node)
-        if (folded is not None and not self._int_fits_int32(folded)
-                and self._int_fits_int64(folded)):
+        folded = self._rewritten_int_literal(node)
+        if folded is not None:
             return f"static_cast<int64_t>({folded}LL)"
         if node.op in ("%", "/"):
             # Both lower through doubles, which hold an int product's exact

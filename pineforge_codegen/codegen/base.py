@@ -497,12 +497,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             for stmt in ctx.ast.body
             if isinstance(stmt, VarDecl)
         }
-        self._primitive_block_shadow_globals: dict[str, VarDecl] = {
-            stmt.name: stmt
-            for stmt in ctx.ast.body
-            if isinstance(stmt, VarDecl)
-            and id(stmt) in ctx.primitive_block_shadow_types
-        }
         self._direct_program_tuple_decl_nodes: set[int] = {
             id(stmt)
             for stmt in ctx.ast.body
@@ -3255,6 +3249,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         return all_args
 
     def _init_scalar_reads(self):
+        self._primitive_block_shadow_globals: dict[str, VarDecl] = {
+            stmt.name: stmt
+            for stmt in self.ctx.ast.body
+            if isinstance(stmt, VarDecl)
+            and id(stmt) in self.ctx.primitive_block_shadow_types
+        }
         # Build known_vars for constant propagation
         self._known_vars: dict[str, int | float | bool | str] = {}
         # Source-ordered lexical declarations can shadow a same-named direct

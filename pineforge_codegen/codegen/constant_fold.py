@@ -324,24 +324,20 @@ def _constant_arguments(call):
     return [bound[name] for name in names[:last + 1]]
 
 
-def _stored_binding(node, known_values):
-    return known_values[node.name]
-
-
 def fold_constant_expression(node, known_values: Mapping[str, object],
                              named_constants: Mapping[str, object], *,
-                             for_input_default: bool = False, read_binding=_stored_binding):
+                             for_input_default: bool = False, reads=None):
     """Return the constant and its proof status to expression consumers."""
     binding = fold_constant_binding(
         node, known_values, named_constants, for_input_default=for_input_default,
-        read_binding=read_binding)
+        reads=reads)
     return (binding.value, True) if binding is not None else (None, False)
 
 
 def fold_constant_binding(node, known_values: Mapping[str, object],
                           named_constants: Mapping[str, object], *,
                           for_input_default: bool = False, declaration=None,
-                          double_names=(), read_binding=_stored_binding):
+                          double_names=(), reads=None):
     """Fold a constant, retaining the member type for subsequent reads.
 
     All dependencies must be constant, even in an unselected arm. Evaluation
@@ -402,6 +398,11 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
     def primitive(value):
         return value.value if isinstance(value, NamedConstant) else value
 
+    def read_binding(expr):
+        if reads is None:
+            return known_values[expr.name]
+        return reads.read_binding(expr, known_values)
+
     def boolean(expr):
         value = primitive(visit(expr))
         if type(value) is not bool:
@@ -439,7 +440,7 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
         if isinstance(expr, FuncCall):
             return _call_cpp_types(expr)[0]
         if isinstance(expr, Identifier):
-            binding = read_binding(expr, known_values)
+            binding = read_binding(expr)
             if isinstance(binding, FoldedBinding):
                 return binding.cpp_type
         return known_scalar_cpp_type(primitive(visit(expr)))
@@ -457,7 +458,7 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
         if isinstance(expr, NaLiteral):
             return None
         if isinstance(expr, Identifier):
-            binding = read_binding(expr, known_values)
+            binding = read_binding(expr)
             return binding.read() if isinstance(binding, FoldedBinding) else binding
         if isinstance(expr, MemberAccess):
             spelling = _pine_spelling(expr)
@@ -482,6 +483,11 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
                 raise ValueError("missing integer in a float selection")
             return _promote_integer(value, target)
         elif isinstance(expr, BinOp):
+            # The chart can replace the complete tree before reading either operand.
+            if reads is not None:
+                literal = reads._rewritten_int_literal(expr)
+                if literal is not None:
+                    return literal
             if expr.op == "and":
                 return boolean(expr.left) and boolean(expr.right)
             if expr.op == "or":
