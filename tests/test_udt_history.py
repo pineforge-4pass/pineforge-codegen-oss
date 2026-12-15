@@ -528,17 +528,22 @@ def test_every_probe_tradingview_refused_is_refused(name):
         [d.message for d in error.diagnostics])
 
 
-def test_a_request_without_an_expression_still_transpiles():
-    # request.security(sym, tf) with no expression (TradingView: CE10165)
-    # lowered to na before the reference-history check, which must not
-    # trip on it.
-    cpp = transpile(
+@pytest.mark.parametrize("arguments", [
+    'syminfo.tickerid, "D"',
+    'symbol = "NASDAQ:AAPL", timeframe = "D"',
+])
+def test_a_request_requires_an_expression(arguments):
+    # TradingView rejects the call before evaluating any requested bars.
+    error = _refusal(
         "//@version=6\n"
         'strategy("s", overlay = true)\n'
-        'r = request.security(syminfo.tickerid, "D")\n'
+        f'r = request.security({arguments})\n'
         "if close > open\n"
         '    strategy.entry("L", strategy.long)\n')
-    compile_cpp(cpp, label="request without expression")
+    diagnostic, = error.diagnostics
+    assert diagnostic.phase == Phase.ANALYZER
+    assert diagnostic.location.line == 3
+    assert "request.security requires an expression argument" in diagnostic.message
 
 
 def test_a_receivers_call_site_copies_hold_its_handles():
