@@ -406,6 +406,8 @@ def test_a_bare_history_statement_is_refused():
 # before (fixtures/array_history_tv ahist_fn, ahist_method: TradingView's
 # answers for a follow-up).
 NOT_SUPPORTED = {
+    # TradingView reported true for na(x[1]) on the first call even though
+    # the supplied array contained two elements. This is a translation gap.
     "function_parameter": (
         "f(array<float> x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
         "a = array.from(close)\nr = f(a)\n", "parameter"),

@@ -455,6 +455,8 @@ def test_history_of_a_value_field_is_refused(spelling):
 
 
 def test_history_of_a_changed_chart_point_is_refused():
+    # After assigning 42, TradingView read 42 from both (p[0]).price and
+    # (p[1 - 1]).price. This refusal test concerns the preceding bar only.
     # PineForge holds a chart.point as a value: the history of a point the
     # script changes a field of would read the old value.
     error = _refusal(

@@ -228,6 +228,10 @@ def test_int_cast_propagates_na():
 # ---------------------------------------------------------------------------
 
 def test_openprofit_percent_uses_current_equity():
+    # On opening fills TradingView recorded zero equity change, open profit
+    # and open profit percent. The finished moves were 23.65, -3.97 and
+    # 0.0010439777 percent respectively. This test checks the denominator;
+    # the closing price in the numerator is not the intrabar mark.
     cpp = _gen("x = strategy.openprofit_percent\nplot(x)\n")
     assert "open_profit(current_bar_.close) / current_equity()" in cpp
     assert "open_profit(current_bar_.close) / initial_capital_" not in cpp
