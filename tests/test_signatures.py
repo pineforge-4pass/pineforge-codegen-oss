@@ -1078,9 +1078,9 @@ class TestG2CodegenHelpers:
         cpp = self._generate('adjust_splits = adjustment.splits\n')
         assert_int_member(cpp, "adjust_splits")
 
-    def test_syminfo_prefix_emits_na(self):
+    def test_syminfo_prefix_emits_derivation(self):
         cpp = self._generate('x = syminfo.prefix\n')
-        assert 'na<std::string>()' in cpp
+        assert '_pf_derive_prefix(syminfo_.tickerid)' in cpp
 
     def test_syminfo_pricescale_emits_na(self):
         cpp = self._generate('x = syminfo.pricescale\n')
@@ -1100,12 +1100,13 @@ class TestG2CodegenHelpers:
         cpp = self._generate('x = syminfo.main_tickerid\n')
         assert '_pf_derive_main_tickerid' in cpp
 
-    def test_syminfo_country_emits_derivation(self):
+    def test_syminfo_country_reads_symbol_text(self):
         cpp = self._generate('x = syminfo.country\n')
-        assert '_pf_derive_country' in cpp
+        assert 'syminfo_.country' in cpp
 
     def test_derivation_helpers_emitted_in_output(self):
         """Both derivation helper functions should appear in every generated file."""
         cpp = self._generate('x = close\n')
         assert '_pf_derive_main_tickerid' in cpp
-        assert '_pf_derive_country' in cpp
+        assert '_pf_derive_prefix' in cpp
+        assert '_pf_derive_country' not in cpp

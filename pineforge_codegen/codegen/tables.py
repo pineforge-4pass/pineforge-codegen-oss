@@ -611,6 +611,8 @@ SYMINFO_MEMBER_MAP = {
     "session": "syminfo_.session",
     "volumetype": "syminfo_.volumetype",
     "description": "syminfo_.description",
+    # The run supplies the symbol's country. Empty text means no country.
+    "country": "(syminfo_.country.empty() ? na<std::string>() : syminfo_.country)",
     # --- Critical fix: these 4 are NOT in the SymInfo struct; emit na<T>() ---
     "prefix": "_pf_derive_prefix(syminfo_.tickerid)",
     "root": 'na<std::string>()',
@@ -647,9 +649,7 @@ SYMINFO_MEMBER_MAP = {
     "target_price_median": 'get_syminfo_metadata("target_price_median")',
     "target_price_date": 'get_syminfo_metadata("target_price_date")',
     "target_price_estimates": 'get_syminfo_metadata("target_price_estimates")',
-    # --- Syminfo derivation helpers ---
     "main_tickerid": "_pf_derive_main_tickerid(syminfo_.tickerid)",
-    "country": "_pf_derive_country(syminfo_.tickerid)",
 }
 
 _COLOR_CONSTANTS = {

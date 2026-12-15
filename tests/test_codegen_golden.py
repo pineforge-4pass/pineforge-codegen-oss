@@ -67,9 +67,9 @@ def test_g2_syminfo_main_tickerid_in_output():
 
 
 def test_g2_syminfo_country_in_output():
-    """syminfo.country should emit derivation function call in C++."""
+    """An empty country is missing; otherwise keep the symbol's text."""
     cpp = _gen("x = syminfo.country\n")
-    assert "_pf_derive_country(syminfo_.tickerid)" in cpp
+    assert "(syminfo_.country.empty() ? na<std::string>() : syminfo_.country)" in cpp
     assert "std::string x" in cpp
 
 
@@ -100,7 +100,7 @@ def test_g2_derivation_helpers_always_emitted():
     """Derivation helpers must appear in every generated file (even unused)."""
     cpp = _gen("x = close\n")
     assert "_pf_derive_main_tickerid" in cpp
-    assert "_pf_derive_country" in cpp
+    assert "_pf_derive_prefix" in cpp
     # Helper should appear before class definition
     helper_pos = cpp.find("_pf_derive_main_tickerid")
     class_pos = cpp.find("class GeneratedStrategy")
