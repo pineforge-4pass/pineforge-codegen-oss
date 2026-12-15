@@ -469,7 +469,7 @@ class TypeInferer:
 
     def _udt_array_field_value(self, field_cpp: str, value_node, value_cpp: str) -> str:
         """The ``_PFArrayField<T>`` a UDT array field takes from ``value_node``:
-        an alias of a stable script ``var`` array (``_stable_var_array_names``)
+        an alias of a stable script ``var`` array
         read at the script's level of names, else the value itself, moved or
         copied in. A proven retained field takes a binding of its own from its
         source's manager: it reads the live source until the creation bar
@@ -484,13 +484,9 @@ class TypeInferer:
             if name not in retained.sources:
                 raise CodegenInvariantError(value_node)
             return retained.binding(self, name)
-        if (name is not None
-                and name in self._stable_var_array_names()
-                and name not in (getattr(self, "_current_func_param_types", {}) or {})
-                and name not in (getattr(self, "_current_func_local_types", {}) or {})
-                and name not in (getattr(self, "_current_func_locals", ()) or ())
-                and name not in (getattr(self, "_current_loop_vars", ()) or ())
-                and not self._known_var_is_lexically_shadowed(name)):
+        decl = self.ctx.identifier_binding_nodes.get(id(value_node))
+        if (id(decl) in self._direct_program_var_decl_nodes and decl.is_var
+                and (id(decl), decl.name) not in self._writes_by_decl):
             return f"{field_cpp}::alias({value_cpp})"
         return f"{field_cpp}({value_cpp})"
 
@@ -4962,10 +4958,13 @@ class TypeInferer:
         if binding is not None:
             key, values = binding
             seen = {("binding", key, None)}
+            # Each write must fit its scalar slot. A later constant does
+            # not make the initializer a literal for earlier arithmetic.
             return (self._literal_wide_global(name, decl)
-                    or any(self._expr_returns_wide_int(
-                        value, lexical_owner, seen, None)
-                        for value, lexical_owner in values))
+                    or any(self._holds_wide_int_constant(value)
+                           or self._expr_returns_wide_int(
+                               value, lexical_owner, seen, None)
+                           for value, lexical_owner in values))
         if owner is not None and name in owner.node.params:
             return (owner.name, owner.node.params.index(name)) in (
                 self._wide_int_provenance()[1])
@@ -5233,9 +5232,8 @@ class TypeInferer:
             if name in getattr(self, "_current_loop_vars", set()):
                 spec = getattr(self, "_current_loop_var_specs", {}).get(name)
                 return spec is not None and spec.kind == "primitive" and spec.name == "float"
-            if (name in self._INTEGRAL_BUILTINS
-                    and name not in self._current_func_param_types
-                    and name not in self._known_vars):
+            if (name in self._INTEGRAL_BUILTINS and self._reads_builtin_variable(node)
+                    and name not in self._current_func_param_types):
                 return False
             # Builtins, constants and parameters are resolved precisely by
             # ``_infer_type``; a user variable's *storage* is what the read
@@ -5771,15 +5769,6 @@ class TypeInferer:
             if crossed_parameter and (
                     self._is_na_expr(value) or self._selection_contains_na(value)):
                 return True
-            if (isinstance(value, Identifier) and lexical_owner is None
-                    and value.name not in getattr(self, "_current_func_local_types", {})
-                    and value.name not in getattr(self, "_current_func_param_types", {})):
-                # A field written from a global whose initializer selects na
-                # (``int q = switch ... => na``, ``= cond ? na : v``, ``= na``)
-                # may hold na: the record stores it as INT64_MIN.
-                initial = getattr(self.ctx, "global_expr_map", {}).get(value.name)
-                if initial is not None and self._selection_contains_na(initial):
-                    return True
             if isinstance(value, Identifier):
                 declaration = self.ctx.identifier_decl_bindings.get(id(value))
                 if (lexical_owner is not None and value.name in lexical_owner.node.params
@@ -5793,7 +5782,10 @@ class TypeInferer:
                     if key in seen:
                         return False
                     seen.add(key)
-                    return any(missing(arg, caller, crossed_parameter)
+                    # The write's own declaration can select na even when
+                    # the reader has a local or parameter of the same name.
+                    return any((arg is not None and self._selection_contains_na(arg))
+                               or missing(arg, caller, crossed_parameter)
                                for arg, caller in binding[1])
             if isinstance(value, (ExprStmt, VarDecl, Assignment)):
                 inner = value.expr if isinstance(value, ExprStmt) else value.value
@@ -6190,7 +6182,6 @@ class TypeInferer:
         (``local.push/unshift/insert/remove/set/clear/pop/...``). A purely-read
         local needn't alias; a local REASSIGNED to a different value can't be a
         C++ reference, so it bails to value-copy (returns ``False``)."""
-        from ..ast_nodes import Assignment
         body = getattr(self, "_current_func_body", None)
         if body is None:
             return False
@@ -6201,7 +6192,7 @@ class TypeInferer:
             # reference cannot rebind, so keep value-copy semantics.
             if (isinstance(stmt, Assignment)
                     and isinstance(stmt.target, Identifier)
-                    and stmt.target.name == name):
+                    and ValueBindings.write_declaration(stmt.target) == (id(node), name)):
                 return False
             if (isinstance(stmt, FuncCall)
                     and isinstance(stmt.callee, MemberAccess)
@@ -6501,7 +6492,7 @@ class TypeInferer:
                 if self._numeric_na_member(node.name):
                     return "int64_t"
                 if sym.scope == "global" and self._numeric_na_global(node.name):
-                    if node.name in self.ctx.series_vars:
+                    if binding is not None and self._decl_binding_is_series(*binding):
                         return "int64_t"
                     # A direct alias is declared from the source slot, not
                     # from the nullable selection that originally fed it.
