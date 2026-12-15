@@ -8,7 +8,6 @@ strategy class, so ``_safe_name`` renames it.
 """
 
 HOST_MEMBER_NAMES = frozenset({
-    "StreamPhase",
     "_src_close_",
     "_src_high_",
     "_src_hl2_",
@@ -48,6 +47,7 @@ HOST_MEMBER_NAMES = frozenset({
     "closed_trade_exit_id_equals",
     "closed_trade_exit_price",
     "closed_trade_exit_time",
+    "closed_trade_index",
     "closed_trade_max_drawdown",
     "closed_trade_max_drawdown_percent",
     "closed_trade_max_runup",
@@ -146,7 +146,6 @@ HOST_MEMBER_NAMES = frozenset({
     "runtime_contexts",
     "runtime_security_frontier",
     "runtime_security_timeframe",
-    "script_bars_processed",
     "script_tf_",
     "security_column_value",
     "security_eval_states_",
@@ -168,6 +167,7 @@ HOST_MEMBER_NAMES = frozenset({
     "set_recorded_series",
     "set_strategy_override",
     "set_trade_history_streamable",
+    "settings_in_use",
     "signed_position_size",
     "snapshot_script_state",
     "strategy_cancel",
@@ -180,7 +180,6 @@ HOST_MEMBER_NAMES = frozenset({
     "strategy_exit",
     "strategy_exit_with_leg_comments",
     "strategy_order",
-    "stream_phase_",
     "symbol_facts_",
     "symbol_feeds_",
     "syminfo_",

@@ -368,11 +368,11 @@ def test_host_reads_for_daily_chart_publication_and_timeframe_change(body, call,
     assert call in cpp, f"NOT COMPARED: expected {call} in the emitted C++, got no such call"
     # Include the standard strategy scaffold in the exact receipt comparison.
     assert _receipt_from_cpp(cpp)["host_reads"] == sorted([
-        "StreamPhase", "commit_script_state", "config_", "configure_pine_strategy",
+        "commit_script_state", "config_", "configure_pine_strategy",
         "fill_report", "inputs_", "last_error", "last_error_", "on_source_bar", "override_",
-        "prepare_script_run", "restore_script_state", "run", "script_bars_processed",
+        "prepare_script_run", "restore_script_state", "run",
         "set_input", "set_magnifier_volume_weighted", "set_strategy_override",
-        "set_trade_history_streamable", "snapshot_script_state", "stream_phase_",
+        "set_trade_history_streamable", "settings_in_use", "snapshot_script_state",
         *extra_reads,
     ])
 
