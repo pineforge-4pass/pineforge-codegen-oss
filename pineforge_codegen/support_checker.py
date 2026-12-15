@@ -68,7 +68,7 @@ from .external_requests import (
     spell_call,
 )
 from .external_requests import _nodes as _walk_nodes
-from .security_contexts import _request_payload, ticker_symbol_arg
+from .security_contexts import _request_payload, is_chart_symbol, ticker_symbol_arg
 from . import signatures as sigs
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
 from .analyzer import SKIP_FUNCS, TA_CLASS_MAP
@@ -439,9 +439,6 @@ SECURITY_ADJUSTMENT_ALLOWED_VALUES: dict[str, frozenset[str]] = {
     "settlement_as_close": frozenset({"off", "inherit"}),
     "adjustment":          frozenset({"none", "inherit"}),
 }
-# Identifiers/expressions that resolve to "this script's symbol".
-SECURITY_CURRENT_SYMBOL_NAMES: frozenset[str] = frozenset({"syminfo.tickerid", "syminfo.ticker"})
-
 # Built-in namespaces a library import may alias, with their built-in
 # members. Compiling ``import TradingView/ta/7`` on TradingView
 # links no library (``metaInfo.usedLibs`` stays empty) when the script names
@@ -2847,8 +2844,7 @@ class SupportChecker:
         self, node: ASTNode, _seen: frozenset[object] = frozenset(),
         *, require_all_paths: bool = False,
     ) -> bool:
-        chain = _resolve_member_chain(node)
-        if chain in SECURITY_CURRENT_SYMBOL_NAMES:
+        if is_chart_symbol(node):
             return True
         # ticker.inherit(from_tickerid, symbol) / ticker.standard(symbol) are
         # passthrough of their symbol (ticker_symbol_arg: inherit names it

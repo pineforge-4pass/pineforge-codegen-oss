@@ -4,8 +4,8 @@ Emits C++ inline helper functions for syminfo fields that can be derived
 at codegen/runtime from the existing SymInfo struct without requiring
 engine changes:
 
-- ``_pf_derive_main_tickerid(tickerid)``  — strip futures suffix from tickerid
-  e.g., ``"CME_MINI:ES1!"`` → ``"CME_MINI:ES"``, ``"NASDAQ:AAPL"`` → ``"NASDAQ:AAPL"``
+- ``_pf_derive_main_tickerid`` is retained only for byte compatibility of
+  the shared preamble. Pine reads the chart ID from SymInfo (see tables.py).
 - ``_pf_derive_country(tickerid)``         — lookup country by exchange prefix
   e.g., ``"NASDAQ:AAPL"`` → ``"US"``, ``"LSE:BP"`` → ``"GB"`` (ISO 3166-1)
 
@@ -13,6 +13,11 @@ These are emitted as ``static inline`` free functions before the
 ``GeneratedStrategy`` class definition. They depend only on ``<string>``
 and ``<regex>`` (both already pulled in by the standard includes block).
 """
+
+
+class ChartSymbol(str):
+    """A SymInfo expression that identifies the chart at request setup."""
+
 
 # Prefix → country lookup table used for ``syminfo.country`` derivation.
 # Mirrors Pine v6 semantics best-effort; not an exhaustive list. All values

@@ -1318,6 +1318,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._func_variant_name(fi.name, cs_idx)
         # Collect request.security metadata per call
         self._security_eval_info: list[dict] = []
+        # A foreign feed installs its own SymInfo while its payload runs.
+        # Keep the chart ID at setup for any code that can run in that scope.
+        self._chart_tickerid_member = None
+        if any(site.get("foreign") and not site.get("dead") for site in self._security_calls) and any(
+            isinstance(node, MemberAccess) and node.member == "main_tickerid"
+            and ValueBindings.namespace_name(node.object) == "syminfo"
+            for node, _ in iter_ast_nodes(ctx.ast)
+        ):
+            self._chart_tickerid_member = self._generated_helper_name(
+                ("syminfo", "main_tickerid"), "_pf_chart_tickerid")
         self._security_ta_variant_names: dict[tuple[int, int, tuple], str] = {}
         # Reassigned globals a timeframe reads (``_security_tf_replay_prologue``).
         self._security_tf_mutable_reads: set[str] = set()

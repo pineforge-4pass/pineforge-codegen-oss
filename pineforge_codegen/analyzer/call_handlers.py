@@ -969,25 +969,6 @@ class CallHandlers:
 
         return PineType.FLOAT
 
-    def _security_symbol_is_heikinashi(self, node, _seen=None) -> bool:
-        """True when a request.security symbol is ``ticker.heikinashi(<chart
-        symbol>)`` — directly, or via a global alias (``haTicker =
-        ticker.heikinashi(syminfo.tickerid)``). Name-cycle-guarded. The
-        support_checker has already rejected the cross-symbol HA case, so any HA
-        reaching here is the chart's own symbol."""
-        if _seen is None:
-            _seen = set()
-        if (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
-                and isinstance(node.callee.object, Identifier)
-                and node.callee.object.name == "ticker"
-                and node.callee.member == "heikinashi"):
-            return True
-        if (isinstance(node, Identifier) and node.name in self._global_expr_map
-                and node.name not in _seen):
-            _seen.add(node.name)
-            return self._security_symbol_is_heikinashi(self._global_expr_map[node.name], _seen)
-        return False
-
     def _security_callsite_tuple_types(
         self,
         func_name: str,
@@ -1149,10 +1130,6 @@ class CallHandlers:
             if context is not None:
                 symbol_node, tf_node = context["symbol"], context["timeframe"]
                 currency = context.get("currency", currency)
-            # Heikin-Ashi same-symbol read: request.security(ticker.heikinashi(
-            # syminfo.tickerid), ...) (directly or via a global alias). The engine
-            # applies the HA candle transform inside the security eval.
-            heikinashi = self._security_symbol_is_heikinashi(symbol_node)
             # Capture the user function (if any) whose body contains this call,
             # so the codegen can resolve a parameter ``tf`` via the call sites.
             scope_name = self._symbols.current_scope.name
@@ -1177,7 +1154,6 @@ class CallHandlers:
                 gaps=gaps_node,
                 lookahead=lookahead_node,
                 ta_range=security_ta_range,
-                heikinashi=heikinashi,
                 depends_on_mutable_globals=bool(mutable_globals),
                 mutable_globals=mutable_globals,
                 containing_func=containing_func,

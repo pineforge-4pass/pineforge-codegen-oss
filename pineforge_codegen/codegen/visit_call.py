@@ -163,7 +163,7 @@ from ..external_requests import RECORDED_KEY_ANNOTATION, request_stop_marker
 from ..intrinsic_binding import bind_intrinsic_arguments, validate_intrinsic_keywords
 from ..limits import iter_ast_nodes
 from ..reference_casts import na_reference_cast_kind
-from ..security_contexts import security_arguments, ticker_symbol_arg
+from ..security_contexts import resolve_ticker, security_arguments
 from ..symbols import (
     PineType,
     TypeSpec,
@@ -2829,16 +2829,11 @@ class CallVisitor:
 
         # ticker.* calls
         if namespace == "ticker":
-            # ticker.inherit(from_tickerid, symbol) / ticker.standard(symbol) —
-            # passthrough of the symbol (inherit names it second), and
-            # ticker.heikinashi(symbol) — same-symbol HA: emit the symbol
-            # argument unchanged. The runtime HA candle transform is applied by
-            # the engine via register_security_eval's heikinashi flag, so the
-            # ticker value itself just needs to be the (string) chart symbol.
-            if func_name in ("inherit", "standard", "heikinashi"):
-                symbol = ticker_symbol_arg(node)
-                if symbol is not None:
-                    return self._visit_expr(symbol)
+            # Only the target is a string. The analyzer carries its modifiers
+            # separately to the engine's request registration.
+            symbol = resolve_ticker(node).symbol
+            if symbol is not None and symbol is not node:
+                return self._visit_expr(symbol)
             # All other ticker.* calls are hard-rejected by support_checker;
             # emit empty string as safe fallback if they somehow reach codegen.
             return 'std::string("")'

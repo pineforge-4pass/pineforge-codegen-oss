@@ -1397,6 +1397,8 @@ class ExprVisitor:
                     return "session_islastbar_regular_"
                 return "false"
             if ns == "syminfo":
+                if node.member == "main_tickerid" and self._chart_tickerid_member:
+                    return f"this->{self._chart_tickerid_member}"
                 _syminfo = SYMINFO_MEMBER_MAP.get(node.member)
                 if _syminfo is not None:
                     return _syminfo
