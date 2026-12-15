@@ -1,0 +1,85 @@
+"""A chart ID and a request's candle transform belong to the resolved symbol."""
+
+import re
+
+from pineforge_codegen import transpile
+from tests.test_strategy_capabilities import emitted_confirmed_receipt
+
+
+PRELUDE = '//@version=6\nstrategy("symbol equivalence")\n'
+
+
+def test_main_tickerid_reads_the_chart_id_verbatim():
+    # Outside a request both fields name the chart, including any contract suffix.
+    def chart_id(field):
+        cpp = transpile(PRELUDE + f"chartId = syminfo.{field}\n")
+        (value,) = re.findall(r"^\s+chartId = (.*);$", cpp, re.MULTILINE)
+        return value
+
+    assert chart_id("tickerid") == chart_id("main_tickerid") == "syminfo_.tickerid"
+
+
+def test_main_tickerid_keeps_the_chart_id_inside_a_foreign_request():
+    def script(chart_id):
+        return transpile(PRELUDE + (
+            'price = request.security("PF:A", "60", close)\n'
+            f'chartId = {chart_id}\n'
+            'if price > close and chartId == syminfo.tickerid\n    strategy.entry("L", strategy.long)\n'
+        ))
+
+    # Both use the ID only when that feed has published a price.
+    chart = script("syminfo.tickerid")
+    requested = script('request.security("PF:A", "60", syminfo.main_tickerid)')
+    (direct,) = re.findall(r"^\s+chartId = (.*);$", chart, re.MULTILINE)
+    setup = requested.split("void configure_security_evaluators() override {")[1].split("\n    }")[0]
+    evaluator = requested.split("void _eval_security_1(")[1].split("\n    }")[0]
+    (saved,) = re.findall(r"_req_sec_1 = (this->\w+);", evaluator)
+    assert f"{saved} = {direct};" in setup
+
+
+def test_main_tickerid_registers_the_chart_symbol():
+    def request(field):
+        cpp = transpile(PRELUDE + (
+            f'a = request.security(syminfo.{field}, "60", close)\n'
+            'if a > close\n    strategy.entry("L", strategy.long)\n'
+        ))
+        return re.findall(r"register_security_eval\((.*)\);", cpp)
+
+    assert request("tickerid") == request("main_tickerid") == [
+        '0, "60", input_tf_, false, false',
+    ]
+
+
+def test_ticker_inherit_preserves_and_standard_clears_heikinashi():
+    def registrations(symbol):
+        cpp = transpile(PRELUDE + (
+            'candles = ticker.heikinashi(syminfo.tickerid)\n'
+            f'selected = {symbol}\n'
+            'a = request.security(selected, "60", close)\n'
+            'b = request.security(ticker.standard(selected), "60", close)\n'
+            'if a > b\n    strategy.entry("L", strategy.long)\n'
+        ))
+        return re.findall(r"register_security_eval\((.*)\);", cpp)
+
+    direct = registrations("candles")
+    inherited = registrations("ticker.inherit(candles, syminfo.tickerid)")
+    assert direct == inherited == [
+        '0, "60", input_tf_, false, false, true',
+        '1, "60", input_tf_, false, false',
+    ]
+
+
+def test_ticker_inherit_keeps_helper_contexts_and_target_symbol():
+    def contexts(ticker):
+        receipt = emitted_confirmed_receipt(PRELUDE + (
+            'readBars(s) => request.security(s, "60", close)\n'
+            'donor = ticker.heikinashi(syminfo.ticker)\n'
+            f'a = readBars({ticker})\n'
+            'b = readBars(syminfo.tickerid)\n'
+            'if a > b\n    strategy.entry("L", strategy.long)\n'
+        ))
+        return [(site["symbol"], site["heikinashi"]) for site in receipt["requests"]]
+
+    direct = contexts("ticker.heikinashi(syminfo.tickerid)")
+    inherited = contexts("ticker.inherit(symbol=syminfo.tickerid, from_tickerid=donor)")
+    assert direct == inherited == [("syminfo.tickerid", True), ("syminfo.tickerid", False)]
