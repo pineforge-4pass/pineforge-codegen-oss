@@ -129,7 +129,10 @@ from .color_constants import color_literal_to_int64 as _color_literal_to_int64
 from .helpers import (
     na_preserving_int_cast, pine_index_int_cast, requested_string_global, unary_sign_cpp,
 )
-from .types import COLLECTION_MUTATING_METHODS, ternary_target_cpp_type
+from .types import (
+    COLLECTION_MUTATING_METHODS, NA_SCALAR_CPP, ternary_target_cpp_type,
+    uses_float_comparator,
+)
 from .tables import (
     ADJUSTMENT_MAP,
     ALERT_FREQ_VALUES,
@@ -184,7 +187,7 @@ _RELATIONAL_OPS: frozenset[str] = frozenset({"==", "!=", "<", ">", "<=", ">="})
 # Only these route through the na-aware relational lowering — ``is_na`` has no
 # overload for ``bool``/``std::string``/vector/UDT-value operands, and Pine's
 # na-bool is engine-indistinguishable from ``false`` (na<bool>() == false).
-_NA_SCALAR_CPP: frozenset[str] = frozenset({"int", "int64_t", "double"})
+_NA_SCALAR_CPP = NA_SCALAR_CPP
 
 # What a binary operand no effect of the other operand can change is built
 # from (``_binop_operand_is_order_free``): literals and variables, these
@@ -1626,9 +1629,9 @@ class ExprVisitor:
         if op in _RELATIONAL_OPS:
             lt = self._infer_type(left_node)
             rt = self._infer_type(right_node)
+            if uses_float_comparator(lt, rt):
+                return "float"
             if lt in _NA_SCALAR_CPP and rt in _NA_SCALAR_CPP:
-                if "double" in (lt, rt):
-                    return "float"
                 lk = self._operand_na_kind(left_node, lt)
                 rk = self._operand_na_kind(right_node, rt)
                 if "int" in (lk, rk):

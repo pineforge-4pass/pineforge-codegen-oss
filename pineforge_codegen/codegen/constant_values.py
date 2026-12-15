@@ -14,10 +14,13 @@ from ..signatures import INPUT_FUNCTIONS, MATH_CONSTANTS
 from ..symbols import PineType
 from ..builtin_constants import STRING_CONSTANT_VALUES, builtin_constant
 from .color_constants import COLOR_PARAMETERS, color_arguments, literal_color_value
-from .constant_fold import MISSING_INT64, fold_constant_expression
+from .constant_fold import (
+    MISSING_INT64, FoldedBinding, fold_constant_binding, fold_constant_expression,
+)
 from .strategy_declaration import _NAMED_CONSTANTS
+from .types import known_scalar_pine_type
 from .tables import (
-    ALERT_FREQ_VALUES, DRAWING_STYLE_NS, NAME_ECHO_STRING_MEMBERS,
+    ALERT_FREQ_VALUES, DRAWING_STYLE_NS, NAME_ECHO_STRING_MEMBERS, PINE_TYPE_TO_CPP,
 )
 
 
@@ -183,8 +186,10 @@ class ConstantResolver:
         if key not in cache:
             self.active.add(binding)
             try:
-                value = (self._scalar(declaration.value, depth + 1, allow_inferred=True)
-                         if allow_inferred else self.expression(declaration.value, depth + 1))
+                value = (self._scalar(declaration.value, depth + 1, allow_inferred=True,
+                                      declaration=declaration)
+                         if allow_inferred else self.expression(
+                             declaration.value, depth + 1, declaration=declaration))
                 if (allow_inferred and value is not None
                         and value.pine_type in (PineType.INT, PineType.FLOAT)
                         and (binding[0] != "global"
@@ -226,7 +231,7 @@ class ConstantResolver:
                 and isinstance(initializer.callee, Identifier)
                 and initializer.callee.name == "int")
 
-    def _scalar(self, expr, depth, *, allow_inferred=False):
+    def _scalar(self, expr, depth, *, allow_inferred=False, declaration=None):
         if expr is None or depth > MAX_NESTING_DEPTH:
             return None
         known = {}
@@ -243,17 +248,19 @@ class ConstantResolver:
                 value = self._binding(node, binding_depth, allow_inferred=allow_inferred)
                 if value is None or value.pine_type == PineType.COLOR:
                     return None
-                known[node.name] = value.value
+                known[node.name] = FoldedBinding(value.value, PINE_TYPE_TO_CPP[value.pine_type])
         constants = _PLAIN_STRING_CONSTANTS if allow_inferred else _SCALAR_CONSTANTS
-        value, proven = fold_constant_expression(
-            expr, known, constants, for_input_default=allow_inferred)
-        if allow_inferred and proven and value is MISSING_INT64:
+        folded = fold_constant_binding(
+            expr, known, constants, for_input_default=allow_inferred, declaration=declaration)
+        if folded is None:
+            return None
+        value = folded.value
+        if allow_inferred and value is MISSING_INT64:
             return ConstantValue(PineType.INT, value)
-        kind = {bool: PineType.BOOL, int: PineType.INT, float: PineType.FLOAT,
-                str: PineType.STRING}.get(type(value))
-        return ConstantValue(kind, value) if proven and kind is not None else None
+        kind = known_scalar_pine_type(value)
+        return ConstantValue(kind, value) if kind is not None else None
 
-    def expression(self, expr, depth=0):
+    def expression(self, expr, depth=0, *, declaration=None):
         if depth > MAX_NESTING_DEPTH or expr is None:
             return None
         self.budget.check(expr.loc)
@@ -314,4 +321,4 @@ class ConstantResolver:
                     folded.append(NumberLiteral(value=proof.value))
             value = literal_color_value(replace(expr, args=folded, kwargs={}))
             return ConstantValue(PineType.COLOR, value) if value is not None else None
-        return self._scalar(expr, depth)
+        return self._scalar(expr, depth, declaration=declaration)

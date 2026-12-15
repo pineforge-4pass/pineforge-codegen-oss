@@ -141,8 +141,34 @@ def scalar_literal_cpp_type(node):
     return None
 
 
-def scalar_member_cpp_type(initializer, infer_type, fallback=None):
-    """A hoisted scalar with an initializer takes its slot from that expression."""
+def known_scalar_pine_type(value):
+    """The primitive type of a literal substituted for a known scalar read."""
+    if isinstance(value, bool):
+        return PineType.BOOL
+    if isinstance(value, str):
+        return PineType.STRING
+    if isinstance(value, int):
+        return PineType.INT
+    if isinstance(value, float):
+        return PineType.FLOAT
+    return None
+
+
+def known_scalar_cpp_type(value):
+    return PINE_TYPE_TO_CPP.get(known_scalar_pine_type(value))
+
+
+def float_member_storage(initializer, hint, family=None):
+    """An explicit float or a nullable float selection keeps a double slot."""
+    return (hint == "float" or
+            (family == PineType.FLOAT and isinstance(initializer, Ternary)
+             and TypeInferer._selection_contains_na(initializer)))
+
+
+def scalar_member_cpp_type(initializer, infer_type, fallback=None, *, hint=None):
+    """Resolve the storage of a hoisted scalar before converting its initializer."""
+    if float_member_storage(initializer, hint, fallback):
+        return "double"
     if initializer is not None:
         return infer_type(initializer)
     return PINE_TYPE_TO_CPP.get(fallback, "double")
@@ -178,6 +204,15 @@ def intrinsic_cpp_types(namespace, name, arity):
     if (namespace, name) in TypeInferer._DOUBLE_EMITTING_INT_CALLS:
         return ("int64_t" if declared == PineType.INT else cpp_type), "double"
     return cpp_type, cpp_type
+
+
+NA_SCALAR_CPP = frozenset((*NA_PRESERVING_INT_TYPES, "double"))
+
+
+def uses_float_comparator(left_type, right_type):
+    """Choose the double comparison after the operands have been evaluated."""
+    return (left_type in NA_SCALAR_CPP and right_type in NA_SCALAR_CPP
+            and "double" in (left_type, right_type))
 
 
 class TypeInferer:
@@ -5627,13 +5662,8 @@ class TypeInferer:
     def _global_float_na_selection(self, name: str, ptype: PineType) -> bool:
         """Explicit floats and nullable float selections retain double storage."""
         expr = getattr(self.ctx, "global_expr_map", {}).get(name)
-        return (
-            ptype == PineType.FLOAT
-            and (
-                (isinstance(expr, Ternary) and self._selection_contains_na(expr))
-                or name in self._global_hint_names()["float"]
-            )
-        )
+        hint = "float" if name in self._global_hint_names()["float"] else None
+        return ptype == PineType.FLOAT and float_member_storage(expr, hint, ptype)
 
     def _int_slot_cpp_type(self, name: str | None,
                            declared: str | None = None) -> str | None:
@@ -6493,15 +6523,9 @@ class TypeInferer:
                 return "double"
             if (node.name in self._known_vars
                     and not self._known_var_is_lexically_shadowed(node.name)):
-                val = self._known_vars[node.name]
-                if isinstance(val, bool):
-                    return "bool"
-                if isinstance(val, str):
-                    return "std::string"
-                if isinstance(val, int):
-                    return "int"
-                if isinstance(val, float):
-                    return "double"
+                known_type = known_scalar_cpp_type(self._known_vars[node.name])
+                if known_type is not None:
+                    return known_type
             if node.name in getattr(
                 self, "_current_func_series_param_types", {}
             ):

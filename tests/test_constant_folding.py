@@ -121,7 +121,12 @@ def test_comparison_settings_match_live_bar_expressions():
     ("int n = -math.floor(9223372036854775808.0)\n", "n == n", True),
     ("", "(true ? 9007199254740993 : na) == 9007199254740992", True),
     ("", "((true ? 9007199254740993 : 1 + 0) - 9007199254740992) == 0", False),
-], ids=["negated-global", "missing-arm", "integer-arithmetic"])
+    ("float n = math.floor(9223372036854775808.0)\n", "n == n", True),
+    ("int k = math.floor(9223372036854775808.0)\n",
+     "(true ? 9007199254740993 : k) == 9007199254740992", False),
+    ("", "(true ? 9007199254740993 : 1 + 0) == 9007199254740992", True),
+], ids=["negated-global", "missing-arm", "integer-arithmetic",
+        "float-member", "missing-integer-member", "float-comparison"])
 def test_order_timing_uses_the_emitted_comparison(declaration, condition, expected):
     source = (
         f'//@version=6\n{declaration}strategy("F", process_orders_on_close={condition})\n'
@@ -170,13 +175,14 @@ plot(n == n ? 1 : 0)
     assert transpile_full(source)["strategyParams"]["overlay"] is True
 
 
-def test_negated_round_keeps_its_finite_constructor_and_input_value():
-    expression = "-math.round(9223372036854775808.0)"
-    gen = _generator(f'amount = input.int({expression}, "Amount")\n')
+def test_negated_round_remains_the_default_argument_of_the_integer_getter():
+    cpp = transpile('''//@version=6
+strategy("Input default")
+amount = input.int(-math.round(9223372036854775808.0), "Amount")
+plot(amount)
+''')
     # Derived from the rule; the old value had no TradingView reading.
-    assert gen._resolve_known(expression) == "-9223372036854775808"
-    # Derived from the rule; the old value had no TradingView reading.
-    assert gen._known_vars["amount"] == -9223372036854775808.0
+    assert 'amount = get_input_int("Amount", (-std::round(9.223372036854776e+18)));' in cpp
 
 
 @pytest.mark.parametrize("number, present", [

@@ -23,10 +23,10 @@ from ..signatures import get_intrinsic, get_param_names
 from .helpers import (
     NA_PRESERVING_INT_TYPES, NUMERIC_OPERATOR_CPP_TYPE, operator_cpp_type, ternary_cpp_type,
 )
-from .tables import PINE_TYPE_TO_CPP
 from .types import (
-    emitted_operator_is_double, intrinsic_cpp_types, scalar_literal_cpp_type,
-    scalar_member_cpp_type, ternary_target_cpp_type,
+    emitted_operator_is_double, intrinsic_cpp_types, known_scalar_cpp_type,
+    scalar_literal_cpp_type, scalar_member_cpp_type, ternary_target_cpp_type,
+    uses_float_comparator,
 )
 
 
@@ -154,10 +154,10 @@ def fold_numeric_expression(
         if depth > _MAX_DEPTH:
             raise ValueError("numeric expression is too deep")
         if isinstance(node, ast.Constant):
-            return _numeric(node.value), _VALUE_TYPES[type(node.value)]
+            return _numeric(node.value), known_scalar_cpp_type(node.value)
         if isinstance(node, ast.Name):
             value = _numeric(known_values[node.id])
-            return value, _VALUE_TYPES[type(value)]
+            return value, known_scalar_cpp_type(value)
         if isinstance(node, ast.Attribute):
             return _CONSTANTS[_spelling(node)], "double"
         if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY:
@@ -179,7 +179,7 @@ def fold_numeric_expression(
         if sum(1 for _ in ast.walk(tree)) > _MAX_NODES:
             return None
         value, result_type = visit(tree.body)
-        return _stored_value(value, PINE_TYPE_TO_CPP.get(destination, result_type))
+        return _stored_value(value, destination or result_type)
     except (SyntaxError, ValueError, TypeError, KeyError, ArithmeticError,
             RecursionError):
         return None
@@ -191,6 +191,21 @@ class NamedConstant:
 
     spelling: str
     value: str | int
+
+
+@dataclass(frozen=True)
+class FoldedBinding:
+    """A missing member still has the type of its storage."""
+
+    value: object
+    cpp_type: str
+
+    def read(self):
+        return _promote_integer(self.value, self.cpp_type)
+
+
+def _promote_integer(value, cpp_type):
+    return float(value) if cpp_type == "double" and type(value) is int else value
 
 
 _COMPARISONS = {
@@ -205,21 +220,19 @@ MISSING_INT64 = object()
 _INT32_MIN = -(1 << 31)
 _INT64_MIN = -(1 << 63)
 _INT_LIMITS = {"int": _INT32_MIN, "int64_t": _INT64_MIN}
-_VALUE_TYPES = {int: "int", float: "double", bool: "bool", str: "std::string"}
 
 
-def _compare(op, left, right):
+def _compare(op, left, right, left_type, right_type):
     # Keep this in step with _emit_float_relational and the engine's
     # ta_compare_band.hpp. Missing operands make even != false.
     if (left is None or right is None
             or left is MISSING_INT64 or right is MISSING_INT64):
         return False
-    if (type(left) in (int, float) and type(right) in (int, float)
-            and (type(left) is float or type(right) is float)):
+    if any(isinstance(v, float) and not math.isfinite(v) for v in (left, right)):
+        # IEEE orders infinities by sign and makes every NaN order false.
+        return op not in ("==", "!=") and _COMPARISONS[op](left, right)
+    if uses_float_comparator(left_type, right_type):
         left, right = float(left), float(right)
-        if not (math.isfinite(left) and math.isfinite(right)):
-            # IEEE orders infinities by sign and makes every NaN order false.
-            return op not in ("==", "!=") and _COMPARISONS[op](left, right)
         if abs(left - right) <= PINE_FLOAT_COMPARISON_BAND:
             return op in ("==", "<=", ">=")
     return _COMPARISONS[op](left, right)
@@ -312,7 +325,16 @@ def _constant_arguments(call):
 def fold_constant_expression(node, known_values: Mapping[str, object],
                              named_constants: Mapping[str, object], *,
                              for_input_default: bool = False):
-    """Fold a Pine constant, returning (value, proven).
+    """Return the constant and its proof status to expression consumers."""
+    binding = fold_constant_binding(
+        node, known_values, named_constants, for_input_default=for_input_default)
+    return (binding.value, True) if binding is not None else (None, False)
+
+
+def fold_constant_binding(node, known_values: Mapping[str, object],
+                          named_constants: Mapping[str, object], *,
+                          for_input_default: bool = False, declaration=None):
+    """Fold a constant, retaining the member type for subsequent reads.
 
     All dependencies must be constant, even in an unselected arm. Evaluation
     then follows Pine's lazy boolean and conditional operators. Inputs and
@@ -408,7 +430,11 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
             return ternary_cpp_type(left, right)
         if isinstance(expr, FuncCall):
             return _call_cpp_types(expr)[0]
-        return _VALUE_TYPES.get(type(primitive(visit(expr))), "double")
+        if isinstance(expr, Identifier):
+            binding = known_values[expr.name]
+            if isinstance(binding, FoldedBinding):
+                return binding.cpp_type
+        return known_scalar_cpp_type(primitive(visit(expr)))
 
     def emits_double(expr):
         if isinstance(expr, (UnaryOp, BinOp, Ternary)):
@@ -423,7 +449,8 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
         if isinstance(expr, NaLiteral):
             return None
         if isinstance(expr, Identifier):
-            return known_values[expr.name]
+            binding = known_values[expr.name]
+            return binding.read() if isinstance(binding, FoldedBinding) else binding
         if isinstance(expr, MemberAccess):
             spelling = _pine_spelling(expr)
             return named_constants[spelling] if spelling in named_constants else _CONSTANTS[spelling]
@@ -445,7 +472,7 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
                 # The selected carrier changes here. Its missingness
                 # depends on the coercion performed at this emission site.
                 raise ValueError("missing integer in a float selection")
-            return float(value) if type(value) is int else value
+            return _promote_integer(value, target)
         elif isinstance(expr, BinOp):
             if expr.op == "and":
                 return boolean(expr.left) and boolean(expr.right)
@@ -463,7 +490,8 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
                         raise ValueError("comparison operand types are not proven")
                     if isinstance(left, str) and expr.op not in ("==", "!="):
                         raise ValueError("string order is not proven")
-                return _compare(expr.op, left, right)
+                return _compare(
+                    expr.op, left, right, result_type(expr.left), result_type(expr.right))
             if for_input_default and (left is MISSING_INT64 or right is MISSING_INT64):
                 raise ValueError("arithmetic on a missing integer")
             if left is None or right is None:
@@ -527,11 +555,12 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
     try:
         if constant(node):
             value = visit(node)
+            hint = declaration.type_hint if declaration is not None else None
+            target = scalar_member_cpp_type(node, result_type, hint=hint)
             if type(value) is float:
                 _numeric(value)
-                target = scalar_member_cpp_type(node, result_type)
                 value = _stored_value(value, target, missing_int)
-            return value, True
+            return FoldedBinding(value, target)
     except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
         pass
-    return None, False
+    return None

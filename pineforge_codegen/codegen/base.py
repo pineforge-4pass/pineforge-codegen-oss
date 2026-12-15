@@ -1580,7 +1580,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 is_series
                 or not self._is_default_drawing_initializer(init_ast)
             )
-        if is_series and self._series_var_init_keeps_preamble(init_str, init_ast, ptype, top_level):
+        destination = self._persistent_scalar_cpp_type(name, ptype)
+        if is_series and self._series_var_init_keeps_preamble(init_str, init_ast, destination, top_level):
             return False
         udt_type = self._member_udt_type(name)
         if udt_type in self._udt_defs:
@@ -1600,7 +1601,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             for read in self._walk_ast(init_ast)
         ):
             return True
-        ctor_val = self._resolve_known(init_str, ptype)
+        ctor_val = self._resolve_known(init_str, destination)
         ctor_val = self._typed_na_init(ctor_val, name, ptype)
         return (
             not self._is_compile_time_value(ctor_val)

@@ -11,7 +11,9 @@ from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import iter_ast_nodes
 from ..pine_spelling import expr_start
 from ..signatures import MATH_CONSTANTS, STRATEGY_PARAMETERS, STRATEGY_SIZING_CONSTANTS
-from .constant_fold import NON_CONSTANT, NamedConstant, fold_constant_expression
+from .constant_fold import (
+    NON_CONSTANT, NamedConstant, fold_constant_binding, fold_constant_expression,
+)
 from .tables import DAYOFWEEK_MAP, NAME_ECHO_STRING_MEMBERS
 
 
@@ -103,12 +105,13 @@ def declaration_only_constants(program):
     known_values, candidates = {}, {}
     for statement in program.body:
         if isinstance(statement, VarDecl):
-            value, proven = fold_constant_expression(statement.value, known_values, _NAMED_CONSTANTS)
-            if (proven and counts[statement.name] == 1
+            binding = fold_constant_binding(
+                statement.value, known_values, _NAMED_CONSTANTS, declaration=statement)
+            if (binding is not None and counts[statement.name] == 1
                     and not statement.is_var and not statement.is_varip
                     and (statement.annotations or {}).get("qualifier") not in ("series", "simple")):
                 candidates[statement.name] = statement
-                known_values[statement.name] = value
+                known_values[statement.name] = binding
             else:
                 known_values[statement.name] = NON_CONSTANT
         elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
@@ -161,19 +164,20 @@ def resolve_strategy_declarations(program, reassigned_names, filename, budget=No
         if budget is not None and index % 128 == 0:
             budget.check(statement.loc, Phase.ANALYZER)
         if isinstance(statement, VarDecl):
-            value, proven = fold_constant_expression(statement.value, known_values, _NAMED_CONSTANTS)
-            if (not proven or statement.is_var or statement.is_varip
+            binding = fold_constant_binding(
+                statement.value, known_values, _NAMED_CONSTANTS, declaration=statement)
+            if (binding is None or statement.is_var or statement.is_varip
                     or statement.name in reassigned_names
                     or (statement.annotations or {}).get("qualifier") in ("series", "simple")):
-                value = NON_CONSTANT
-            elif statement.type_hint == "float" and type(value) is int:
-                value = float(value)
+                known_values[statement.name] = NON_CONSTANT
+                continue
+            value = binding.value
             if (id(statement) in declaration_only and isinstance(value, NamedConstant)
                     and value.spelling.startswith("scale.")):
                 statement.annotations = {
                     **(statement.annotations or {}), DECLARATION_ONLY_CONSTANT: True,
                 }
-            known_values[statement.name] = value
+            known_values[statement.name] = binding
         elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
             known_values[statement.name] = NON_CONSTANT
         elif isinstance(statement, StrategyDecl):
