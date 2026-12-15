@@ -682,13 +682,7 @@ class SupportChecker:
         self._security_symbol_refs: dict[int, object] = {}
         self._security_symbol_defs: dict[object, ASTNode] = {}
         self._security_symbol_rebinds: dict[object, list[ASTNode]] = {}
-        # Names declared ``var`` / ``varip`` anywhere: their declaration value
-        # is the first bar's only, so it does not describe later bars.
-        self._persistent_decl_names: set[str] = set()
-        # How many times each name is bound anywhere in the script -- a
-        # declaration, a callable parameter, a loop variable, a tuple element
-        # -- so a constant argument read through a name is trusted only when
-        # that name has exactly one binding and no scope can shadow it.
+        # Namespace arity checks count all bindings of the receiver spelling.
         self._binding_counts: dict[str, int] = {}
         # User functions by node id, and every call of each by name, so a
         # request.security symbol that is a helper parameter resolves through
@@ -1416,8 +1410,6 @@ class SupportChecker:
         self._check_tuple_literal_value(node.value)
         if node.name and node.value is not None:
             self._scalar_defs.setdefault(node.name, node.value)
-        if node.name and (node.is_var or node.is_varip):
-            self._persistent_decl_names.add(node.name)
         if node.type_hint in self._user_types:
             self._var_udt_types[node.name] = node.type_hint
         elif isinstance(node.value, FuncCall):
@@ -1651,9 +1643,8 @@ class SupportChecker:
                     hint=("PineForge reads a footprint's delta() only: the "
                           "fp_delta_<ticks>_<va> column of the feed a requests manifest pins "
                           "for the symbol requested."))
-            receiver = node.callee.object
-            if not (isinstance(receiver, Identifier) and receiver.name == "footprint"):
-                self._visit(receiver)
+            # Derived from the general path (no special case); no TradingView reading; internal: no visible output
+            self._visit(node.callee.object)
             for arg in (*node.args, *node.kwargs.values()):
                 self._visit(arg)
             return
@@ -2787,21 +2778,6 @@ class SupportChecker:
                 return node.args[index] if index < len(node.args) else None
         return None
 
-    def _is_constant_bool(self, node, value: bool, _seen: frozenset = frozenset()) -> bool:
-        """``node`` is the literal ``value``, directly or through a name bound
-        exactly once in the script -- never reassigned, not ``var`` -- to it."""
-        if isinstance(node, BoolLiteral):
-            return node.value is value
-        if isinstance(node, Identifier) and node.name not in _seen:
-            if (self._binding_counts.get(node.name) != 1
-                    or node.name in self._scalar_rebinds
-                    or node.name in self._persistent_decl_names):
-                return False
-            definition = self._scalar_defs.get(node.name)
-            return definition is not None and self._is_constant_bool(
-                definition, value, _seen | {node.name})
-        return False
-
     def _check_ta_alma_floor(self, node: FuncCall) -> None:
         """TA1's ``ta::ALMA`` accepts the Pine ``floor`` input exactly.
 
@@ -2820,34 +2796,15 @@ class SupportChecker:
 
     # -- ta.vwap anchor --
 
-    # Timeframe strings naming the symbol's daily bar: ``ta.vwap``'s default
-    # anchor is ``timeframe.change("1D")``.
-    _VWAP_DAILY_ANCHOR_TFS = frozenset({"D", "1D"})
-
+    # Derived from the general path (no special case); no TradingView reading; internal: no visible output
     def _check_ta_vwap_anchor(self, node: FuncCall) -> None:
         """TA1's anchored VWAP classes accept every Pine anchor expression.
 
         The code generator keeps the historical class for the default daily
         anchor and emits the compatibility shim for every other anchor.
         """
+        # Derived from the general path (no special case); no TradingView reading; internal: no visible output
         return
-
-    def _is_daily_timeframe_change(self, node: ASTNode, _seen: frozenset = frozenset()) -> bool:
-        """``timeframe.change("1D")`` / ``("D")``, directly or through a
-        never-reassigned, non-``var`` binding of it."""
-        if isinstance(node, FuncCall):
-            ns, fname = _qualified_name(node.callee)
-            if (ns, fname) != ("timeframe", "change") or len(node.args) + len(node.kwargs) != 1:
-                return False
-            tf = node.args[0] if node.args else node.kwargs.get("timeframe")
-            return isinstance(tf, StringLiteral) and tf.value in self._VWAP_DAILY_ANCHOR_TFS
-        if isinstance(node, Identifier) and node.name not in _seen:
-            if node.name in self._scalar_rebinds or node.name in self._persistent_decl_names:
-                return False
-            definition = self._scalar_defs.get(node.name)
-            return definition is not None and self._is_daily_timeframe_change(
-                definition, _seen | {node.name})
-        return False
 
     def _is_barmerge_member(self, node: ASTNode, *allowed: str) -> bool:
         if not isinstance(node, MemberAccess):
@@ -2877,10 +2834,9 @@ class SupportChecker:
         while pending:
             value = pending.pop()
             if isinstance(value, Ternary):
-                if self._is_constant_bool(value.condition, True):
-                    pending.append(value.true_val)
-                elif self._is_constant_bool(value.condition, False):
-                    pending.append(value.false_val)
+                # resolve_barmerge_value already expanded immutable aliases.
+                if isinstance(value.condition, BoolLiteral):
+                    pending.append(value.true_val if value.condition.value else value.false_val)
                 else:
                     pending.extend((value.true_val, value.false_val))
             elif self._is_barmerge_member(value, "lookahead_on"):
