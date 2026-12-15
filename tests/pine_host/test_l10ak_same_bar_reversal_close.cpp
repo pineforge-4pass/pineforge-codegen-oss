@@ -19,7 +19,7 @@
 // position and stays Refused (lane W27a, ab9714be
 // src/source/pine_fills.cpp:7449-7459).
 //
-// Bars are literals (a 15m price path: a signal bar, a gap bar and a
+// Bars are literals (a 15m EURUSD-shaped path: a signal bar, a gap bar and a
 // flip bar) and the facts mirror the trailing-signal
 // probe — mintick 0.00001, qty_step 0.01, initial_capital 10000,
 // default_qty_type=strategy.percent_of_equity, default_qty_value=100,

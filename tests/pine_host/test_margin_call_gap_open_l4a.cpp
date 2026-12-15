@@ -2,7 +2,7 @@
 #include "oracle_fixture_config_shim.hpp"
 
 /*
- * Forced liquidation at the
+ * test_margin_call_gap_open.cpp — finding-430: forced liquidation at the
  * bar OPEN when a carried leveraged position already breaches the margin
  * requirement there (TradingView's broker emulator checks margin at every
  * point of the intrabar path, and the open is the first one).
@@ -17,7 +17,7 @@
  *   C. No open breach (open below the liquidation price, high above it):
  *      the established single adverse-extreme slice, bit-identical to the
  *      pre-fix engine (regression guard for on-tick feeds without gaps).
- *   D. Whole-share lot grid (qty_step = 1):
+ *   D. Whole-share lot grid (qty_step = 1, the NASDAQ:AAPL tape shape):
  *      floor-before-4x at the open price and the one-contract fallback when
  *      the open-priced shortfall floors to zero.
  *   E. A leveraged LONG gapping DOWN through its liquidation price is

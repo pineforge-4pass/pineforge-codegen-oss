@@ -2,12 +2,12 @@
 #include "oracle_fixture_config_shim.hpp"
 
 /*
- * Long entry at full margin: entry-fill
+ * test_margin_call_1x_long_entry_fill.cpp — finding-325: 1x-long entry-fill
  * affordability chronology.
  *
  * TV evaluates the 1x-long (margin_long=100) opening-affordability check AT
  * THE ENTRY FILL, chronologically before the same bar's intrabar exits. The
- * earlier hook (margin_call_slice_before_priced_exit) deliberately excluded 1x
+ * #149 hook (margin_call_slice_before_priced_exit) deliberately excluded 1x
  * longs — compute_liquidation_price() is na there — so a same-bar full exit
  * hid the deficit (the end-of-bar event found the position already gone) and
  * the engine filled the exit on the FULL position. Synthetic entry-fill example
@@ -41,12 +41,12 @@
  *      END-OF-BAR placement (identical rows pre/post fix), survivor held.
  *   E. Commissioned SHORT mirror: the same 0.1996 @100 trim at the fill
  *      before the stop above the open, which closes 99.7504 @105.
- *      TradingView trims a short there too, whether the stop is on the
- *      subsequent path or the open is the low. Synthetic quantities
- *      illustrate the ordering on a smaller position (for example,
+ *      TradingView trims a short there too (lab tv tapes
+ *      tests/fixtures/margin_open_rules exit-order/short-fee-stop-on-path
+ *      and -open-at-low: synthetic ETH quantities illustrate the ordering,
  *      0.012 called at the open before the stop closes the remaining 3.988).
- *   F. With orders processed on close, the opening check waits
- *      for the next open.
+ *   F. POOC: the opening check waits for the next open (lane
+ *      W5-ENG-MARGIN-V6, C2).
  *   G. Zero margin -> the stop closes the full long.
  *   H. Handle reuse: a rerun reproduces the same rows.
  */
@@ -284,11 +284,9 @@ static void test_short_one_x_mirror_trims_before_stop() {
     std::printf("test_short_one_x_mirror_trims_before_stop\n");
     // Same fee-created opening deficit on the short side. The stop above the
     // open is reached only on the bar's path, so the opening check at the
-    // fill comes first: 0.1996 @100, then the stop closes the remainder
-    // after the price reaches the stop on the path.
-    // Previously the engine let the stop close the full 99.95 @105
-    // first. That order differs from the measured result for
-    // the short position.
+    // fill comes first: 0.1996 @100, then the stop closes the remainder.
+    // Before the fee-on-path fix the engine let the stop close the full
+    // 99.95 @105 first, a short-side rule no TradingView reading supports.
     CommissionedProbe eng(/*is_long=*/false, /*stop=*/105.0);
     std::vector<Bar> bars = {
         mk_bar(1000, 100, 100, 100, 100),          // 0: signal
@@ -318,9 +316,9 @@ static void test_pooc_keeps_end_of_bar_event() {
     // Under process_orders_on_close the entry fills at the bar-0 close. The
     // opening check trims 0.1996 @100 at bar 1's open, not at that fill:
     // TradingView takes no call at a commissioned process_orders_on_close
-    // fill. In the measured example the explicit long entries fall
-    // short of the required
-    // margin by their 0.1 % fee, each called at the next open. The far stop
+    // fill (lane W5-ENG-MARGIN-V6, C2; tests/fixtures/margin_v6
+    // w5-c2-pooc-flat-explicit-long, fifteen explicit-quantity longs short of
+    // margin by their 0.1 % fee, each called at the next open). The far stop
     // never fills, pinning only the event placement.
     CommissionedProbe eng(/*is_long=*/true, /*stop=*/80.0, /*pooc=*/true);
     std::vector<Bar> bars = {

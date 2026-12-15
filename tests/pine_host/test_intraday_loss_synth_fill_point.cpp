@@ -25,7 +25,7 @@ struct Row {
     double grid;
     Exit exit;
     double exit_price;
-    // Optional tick size and percent commission of the row.
+    // #1253 rows only: the tick size and the percent commission of the row.
     double tick = 1, fee_percent = 0;
 };
 
@@ -135,7 +135,7 @@ bool check_row(const Row& row) {
     return check_row(row, {o, o + 2, o - 3, o, 1, rollover - 2 * minute});
 }
 
-// Every expectation below comes from this rule only: the bar path
+// Issue #1253. Every expectation below comes from this rule only: the bar path
 // runs on prices rounded to the tick, floor(p / tick + 0.5), in the order O,
 // the extreme nearer the open, the other extreme, C, then each later bar the
 // same way. A fill looks before its own fee is posted. When that fee
@@ -258,11 +258,11 @@ int main() {
         // F's close), so the cap closes at L, the first checked path point past it, as in rows pa to pbx.
         {"pdw", up, open_walk_next, Entry::BuyStop, up.high, 2, 40, 1, 1, Exit::CapOnNextBar, open_walk_next.low},
         // Previous close only: at L the loss from F's close is 2*(227-205) = 44 >= 40, but from the open it is
-        // at most 2*(215-205) = 20 < 40, so no cap and k:z gets C. The fill point on the entry bar matters here.
+        // at most 2*(215-205) = 20 < 40, so no cap and k:z gets C. Without #1253's fix, pdg and pdc fail on the entry bar's fill point, not the day base.
         {"pdc", up, close_only_next, Entry::BuyStop, up.high, 2, 40, 1, 1, Exit::ScriptOnNextBar, close_only_next.close},
-        // F = O 100, L 99 (the nearer extreme), H 110, C 105. The buy stop at 110 fills at H, so the walk starts there: C loses
+        // #1262: F = O 100, L 99 (the nearer extreme), H 110, C 105. The buy stop at 110 fills at H, so the walk starts there: C loses
         // 110-105 = 5 < 8, and the earlier L 99 (11 >= 8, before the position existed) is never counted. F+1 is a new day: from its
-        // open 104 the loss is at most 104-99 = 5 < 8, so no cap and k:z gets C. A constructed instance of the fill-point rule,
+        // open 104 the loss is at most 104-99 = 5 < 8, so no cap and k:z gets C. A constructed instance of #1253's fill-point rule,
         // measured on TradingView with owned scripts (2026-12-04).
         {"i1262_stop_fill_after_earlier_low", stop_after_low, stop_after_low_next, Entry::BuyStop, 110, 1, 8, 1, 1,
          Exit::ScriptOnNextBar, stop_after_low_next.close},

@@ -2,7 +2,7 @@
 #include "oracle_fixture_config_shim.hpp"
 
 /*
- * TradingView places the
+ * test_margin_call_intrabar_chronology.cpp — finding-308: TV places the
  * forced-liquidation event chronologically on the synthesized intrabar path.
  *
  * When a priced exit of the live position fills on a bar whose adverse
@@ -98,7 +98,7 @@ static int margin_call_rows(const MCEngine& eng) {
 
 // Synthetic illustration: a 1x short of 3 at 1999.00 with 5996.62 cash
 // carries a resting strategy.exit. At a 2000.00 high its equity is
-// 5993.62 and its deficit is 6.38: q_min = 3 - 5993.62/2000 = 0.00319,
+// 5993.62 and its deficit is 6.38 USDT: q_min = 3 - 5993.62/2000 = 0.00319,
 // floored to 0.0031 at qty_step 0.0001, 4x = 0.0124.
 // Assertions below retain the original fixture quantities.
 class ChronologyShortProbe : public MCEngine {

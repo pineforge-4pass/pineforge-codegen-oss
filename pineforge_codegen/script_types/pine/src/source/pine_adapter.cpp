@@ -1,0 +1,4061 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <pineforge/source/pine_adapter.hpp>
+#include <pineforge/source/pine_input_domain.hpp>
+#include <pineforge/source/magnifier_intrabars.hpp>
+#include <pineforge/source/pine_strategy_host.hpp>
+#include <orders/sizes.hpp>
+#include <pineforge/pending_order_mirror.hpp>
+#include <pineforge/quantity_intent.hpp>
+#include "pine_cohort_exposure.hpp"
+#include <pineforge/native_calendar.hpp>
+#include <pineforge/timeframe.hpp>
+
+#include "../engine_internal.hpp"
+#include "../engine_value_invalid.hpp"
+#include "../native_calendar_memo.hpp"
+#include "../native_execution_consumer.hpp"
+#include "../native_feed_period.hpp"
+#include "../timezone.hpp"
+#include "pine_host_reads.hpp"
+#include "pine_quiet_bar.hpp"
+#include "pine_run_failure.hpp"
+#include "command_scratch_run.hpp"
+#include "pine_command_scratch_production.hpp"
+#include "../command_scratch_cache.hpp"
+#include "pine_sequence_cache_observer.hpp"
+#include "exit_scratch_versions_production.hpp"
+#include "pine_position_tail.hpp"
+#include "pine_position_tail_binding.hpp"
+#include "pine_position_tail_summary.hpp"
+#include "pine_source_key_test.hpp"
+// Only an adapter TU using the existing observation seam selects the
+// counting instantiations. Normal builds select the empty diagnostic tag.
+#ifndef PINEFORGE_POSITION_TAIL_DIAGNOSTICS
+#ifdef PINEFORGE_POSITION_TAIL_OBSERVE
+#define PINEFORGE_POSITION_TAIL_DIAGNOSTICS \
+    ::pineforge::source::detail::PositionTailDiagnostics
+#else
+#define PINEFORGE_POSITION_TAIL_DIAGNOSTICS \
+    ::pineforge::source::detail::PositionTailNoDiagnostics
+#endif
+#endif
+
+// Compile-time observation only, as for the position-tail seam above. No
+// environment variable, strategy input or test population selects a path.
+#ifndef PINEFORGE_TAIL_WORK
+#define PINEFORGE_TAIL_WORK(site, count) ((void)0)
+#endif
+// Separate from the retirement-loop observer's fixed site vocabulary.
+// Overrides observe lookup work only; the default has no storage or I/O.
+#ifndef PINEFORGE_LOOKUP_INDEX_WORK
+#define PINEFORGE_LOOKUP_INDEX_WORK(site, owner, run, count) ((void)0)
+#endif
+#ifndef PINEFORGE_RETIREMENT_OBSERVE
+#define PINEFORGE_RETIREMENT_OBSERVE(rows, cycle, askable, roots, candidates, first) ((void)0)
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <array>
+#include <cassert>
+#include <cerrno>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <cstring>
+#include <exception>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
+#include <new>
+#include <stdexcept>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <typeinfo>
+#include <utility>
+
+namespace pineforge::source {
+
+bool PineExecutionAdapter::modeled_input() const {
+    if (input_scheduler_ && input_scheduler_->input_is_observed_ticks()) {
+        return false;
+    }
+    // The scheduler's other input is a confirmed bar. A close callback
+    // identifies the calculation, not the input that supplied its price.
+    const auto* point = host_ ? detail::callback_point(*host_) : nullptr;
+    return input_scheduler_ != nullptr
+        || (point && modeled_pine_input(point->decision.coordinate.provenance));
+}
+
+namespace {
+
+void throw_timeframe_refusal(const NativeRunSpec&, NativeRunSpecValidation);
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+using detail::ExitCommentOwner;
+using detail::PineExitCommentDefinition;
+using CommentLookup = detail::ExitCommentKey<std::string_view>;
+CommentLookup comment_key(ExitCommentOwner owner, const SourceId& id, const SourceId& entry) {
+    return {owner, id, entry, PineOrderFamily::Entry, 0, 0, 0};
+}
+CommentLookup comment_key(const PlacementSnapshot& row) {
+    return {ExitCommentOwner::Placement, row.source_id, row.from_entry, row.family,
+            row.command_sequence, row.command_ordinal, row.command_ordinal ? row.source_sequence : 0};
+}
+
+
+
+template<class Visit> void visit_bound_openings(const native_order::BindOpenings&, const Visit&);
+
+native_order::CloseOrder lot_close_order(const PineStrategyConfig& config) noexcept {
+    return config.close_entries_rule_any ? native_order::CloseOrder::OwnFirst
+                                        : native_order::CloseOrder::OldestFirst;
+}
+
+// Order-independent keyed fold: only immutable archive records enter it.
+// XOR permits exact removal on restore/cancel without replaying history.
+std::uint64_t settled_bracket_hash(std::uint64_t key, const BracketRoster::Settled& row) {
+    BrokerStateHashSink f;
+    f.u(key); f.u(row.last); f.u(row.count); f.u(row.digest);
+    return f.h;
+}
+
+bool finite_positive(double value) noexcept {
+    return std::isfinite(value) && value > 0.0;
+}
+
+
+std::uint64_t fnv_append(std::uint64_t value, const void* bytes, std::size_t size) noexcept {
+    const auto* p = static_cast<const unsigned char*>(bytes);
+    for (std::size_t i = 0; i < size; ++i) {
+        value ^= p[i];
+        value *= 1099511628211ULL;
+    }
+    return value;
+}
+
+std::uint64_t fnv_string(std::string_view value) noexcept {
+    return fnv_append(1469598103934665603ULL, value.data(), value.size());
+}
+
+void copy_pending_string(std::string_view value, char* out, std::uint8_t* truncated,
+                         std::uint64_t* hash) noexcept {
+    *hash = fnv_string(value);
+    const std::size_t size = std::min<std::size_t>(value.size(), 63U);
+    if (size != 0) std::memcpy(out, value.data(), size);
+    out[size] = '\0';
+    *truncated = value.size() > size ? 1U : 0U;
+}
+
+void copy_pending_prefixed_string(std::string_view prefix, std::string_view value,
+                                  char* out, std::uint8_t* truncated,
+                                  std::uint64_t* hash) noexcept {
+    // The public mirror is callable with allocation disabled. Hash and copy
+    // the synthetic close prefix in-place instead of materializing a string.
+    std::uint64_t digest = fnv_append(
+        1469598103934665603ULL, prefix.data(), prefix.size());
+    *hash = fnv_append(digest, value.data(), value.size());
+    const std::size_t total = prefix.size() + value.size();
+    const std::size_t prefix_size = std::min<std::size_t>(prefix.size(), 63U);
+    if (prefix_size != 0) std::memcpy(out, prefix.data(), prefix_size);
+    const std::size_t value_size = std::min<std::size_t>(
+        value.size(), 63U - prefix_size);
+    if (value_size != 0)
+        std::memcpy(out + prefix_size, value.data(), value_size);
+    out[prefix_size + value_size] = '\0';
+    *truncated = total > prefix_size + value_size ? 1U : 0U;
+}
+
+int mirror_order_type(PineOrderFamily family) noexcept {
+    switch (family) {
+    case PineOrderFamily::Entry: return 1;
+    case PineOrderFamily::Order: return 3;
+    case PineOrderFamily::Close:
+    case PineOrderFamily::CloseAll:
+    case PineOrderFamily::ExitLimit:
+    case PineOrderFamily::ExitStop:
+    case PineOrderFamily::ExitTrail: return 2;
+    case PineOrderFamily::Margin:
+    case PineOrderFamily::Risk: return 0;
+    }
+    return 0;
+}
+
+std::uint64_t source_key(const SourceId& left, const SourceId& right) noexcept {
+    std::uint64_t value = fnv_string(left);
+    const char separator = '\0';
+    value = fnv_append(value, &separator, sizeof(separator));
+    return detail::source_key_test_mask(fnv_append(value, right.data(), right.size()));
+}
+
+double nearest_tick(double value, double tick) noexcept {
+    return order_action::nearest_tick(value, tick, 0.0).mark;
+}
+
+NativeFeeKind fee_kind_for(int commission_type) noexcept {
+    switch (static_cast<CommissionType>(commission_type)) {
+    case CommissionType::CASH_PER_CONTRACT: return NativeFeeKind::CashPerUnit;
+    case CommissionType::CASH_PER_ORDER: return NativeFeeKind::CashPerExecution;
+    case CommissionType::PERCENT: return NativeFeeKind::Percent;
+    }
+    // The two enums cover the same three values. Leave an unknown value
+    // for the run spec's fee-kind validation.
+    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
+    return static_cast<NativeFeeKind>(commission_type);
+}
+
+
+} // namespace
+
+#if PINEFORGE_PINE_QUIET_BAR_PROBE
+namespace detail {
+QuietBarCounts& quiet_bar_counts() noexcept {
+    static QuietBarCounts counts;
+    return counts;
+}
+}  // namespace detail
+#endif
+
+// The retired-row compaction: the placement table's storage.
+void PlacementTable::place(std::uint64_t incarnation, std::unique_ptr<PlacementSnapshot> node) { if (old_only_) return place_old(incarnation, std::move(node));
+    if (window_rows_ == 0 && (old_.empty() || incarnation > old_.back().first)) {
+        // An empty window restarts at the new row, above every older row.
+        window_.clear();
+        head_ = 0;
+        base_ = incarnation;
+    }
+    if (incarnation < base_) {
+        // Below the window (a request the core accepted before the rows the
+        // window starts at, remembered only now): among the older rows.
+        const auto at = std::lower_bound(old_.begin(), old_.end(), incarnation,
+            [](const auto& entry, std::uint64_t key) { return entry.first < key; });
+        placement_work_ += static_cast<std::uint64_t>(old_.end() - at) + 1U; old_.emplace(at, incarnation, std::move(node));
+        return;
+    }
+    const auto index = head_ + static_cast<std::size_t>(incarnation - base_);
+    if (index >= window_.size()) grow_window(index);
+    ++placement_work_; window_[index] = std::move(node);
+    ++window_rows_;
+}
+
+std::unique_ptr<PlacementSnapshot> PlacementTable::take(std::uint64_t incarnation) noexcept {
+    if (!old_only_ && incarnation >= base_) {
+        const std::uint64_t offset = incarnation - base_;
+        if (offset >= window_.size() - head_) return nullptr;
+        auto& slot = window_[head_ + static_cast<std::size_t>(offset)];
+        if (slot) { --window_rows_; ++removal_work_; }
+        return std::move(slot);
+    }
+    const auto found = std::lower_bound(old_.begin(), old_.end(), incarnation,
+        [this](const auto& entry, std::uint64_t key) { ++lookup_work_; return entry.first < key; });
+    if (found == old_.end() || found->first != incarnation) return nullptr;
+    auto node = std::move(found->second);
+    removal_work_ += static_cast<std::uint64_t>(old_.end() - found); old_.erase(found);
+    return node;
+}
+
+void PlacementTable::remember_erased(const PlacementSnapshot& row) {
+    if (row.family != PineOrderFamily::Margin) erased_foreign_ids_.insert(row.source_id);
+    const auto family = static_cast<std::uint64_t>(row.family);
+    erased_digest_ = fnv_append(erased_digest_, &family, sizeof family);
+    const std::uint64_t id_size = row.source_id.size();
+    erased_digest_ = fnv_append(erased_digest_, &id_size, sizeof id_size);
+    erased_digest_ = fnv_append(erased_digest_, row.source_id.data(), row.source_id.size());
+    const std::uint64_t from_size = row.from_entry.size();
+    erased_digest_ = fnv_append(erased_digest_, &from_size, sizeof from_size);
+    erased_digest_ = fnv_append(erased_digest_, row.from_entry.data(), row.from_entry.size());
+    erased_digest_ = fnv_append(erased_digest_, &row.command_sequence,
+                                sizeof row.command_sequence);
+    if (row.sizing.placement_evaluation)
+        erased_digest_ = fnv_append(erased_digest_, &row.sizing.placement_evaluation,
+                                    sizeof row.sizing.placement_evaluation);
+}
+
+void PlacementTable::compact() { if (compact_old()) return;
+    constexpr std::size_t kDenseFloor = 64;
+    for (;;) {
+        while (head_ < window_.size() && !window_[head_]) {
+            ++head_;
+            ++base_;
+        }
+        if (head_ == window_.size()) {
+            window_.clear();
+            head_ = 0;
+            base_ = high_water_ + 1U;
+            return;
+        }
+        if (head_ >= kDenseFloor && head_ >= window_.size() / 2) {
+            window_.erase(window_.begin(), window_.begin() + static_cast<std::ptrdiff_t>(head_));
+            head_ = 0;
+        }
+        const std::size_t span = window_.size() - head_;
+        if (span <= kDenseFloor || span <= 4U * window_rows_) return;
+        // Sparse: the older half's rows go below the window. They are above
+        // every older row already there, so old_ stays ascending.
+        const std::size_t half = head_ + span / 2U;
+        for (std::size_t index = head_; index < half; ++index) {
+            if (!window_[index]) continue;
+            old_.emplace_back(base_ + static_cast<std::uint64_t>(index - head_),
+                              std::move(window_[index]));
+            --window_rows_;
+        }
+    }
+}
+
+std::uint64_t PlacementTable::command_sequence_for(const std::string& source_id,
+                                                   const std::string& from_entry) const {
+    constexpr auto absent = std::numeric_limits<std::uint64_t>::max();
+    bool known = false;
+    std::uint64_t any = absent;
+    bool paired_known = false;
+    std::uint64_t paired = absent;
+    const auto retained = retained_sequences(source_id, from_entry);
+    ++sequence_queries_;
+    any = retained[0];
+    paired = retained[1];
+    known = any != absent;
+    paired_known = paired != absent;
+    // The backed index contains only current retained identities. Replacement
+    // removes its predecessor rather than folding it into erased history.
+    // Single and exact-pair domains remain distinct, including empty pairs.
+    // Both minima still combine with the original erased evidence below.
+    if (const auto minima = erased_minima_.lookup(source_id)) {
+        known = true;
+        any = std::min(any, *minima);
+        if (const auto pair = erased_minima_.lookup(source_id, from_entry)) {
+            paired_known = true;
+            paired = std::min(paired, *pair);
+        }
+    }
+    if (!known) return absent;
+    if (paired_known && paired != absent) return paired;
+    return any;
+}
+
+#if PINEFORGE_PLACEMENT_AUDIT
+namespace detail {
+PlacementAudit::~PlacementAudit() {
+    const char* path = tz_util::environment_value("PINEFORGE_PLACEMENT_AUDIT_LOG");
+    std::FILE* out = path ? std::fopen(path, "a") : nullptr;
+    std::fprintf(out ? out : stderr,
+                 "placement-audit: %zu sites hit, %zu tombstones retained at exit\n",
+                 hits.size(), tombstones.size());
+    for (const auto& hit : hits) {
+        std::fprintf(out ? out : stderr, "placement-audit: %s pine_adapter line %u: %llu\n",
+                     hit.first.first == 0 ? "lookup" : "scan", hit.first.second,
+                     static_cast<unsigned long long>(hit.second));
+    }
+    if (out) std::fclose(out);
+}
+
+void placement_audit_scan_hit(const PlacementTable* table, std::uint64_t, unsigned line) noexcept {
+    ++table->audit_->hits[{1, line}];
+}
+
+const PlacementAudit::View* placement_audit_tombstones(const PlacementTable* table) {
+    auto* audit = table->audit_.get();
+    if (!audit || audit->tombstones.empty()) return nullptr;
+    audit->view.clear();
+    for (const auto& stone : audit->tombstones)
+        audit->view.emplace_back(stone.first, stone.second.get());
+    return &audit->view;
+}
+} // namespace detail
+#endif
+
+namespace {
+// A whole-table scan's audit: the scan reads only the retained rows, and in a
+// PINEFORGE_PLACEMENT_AUDIT build every erased row its predicate would also
+// have accepted is recorded against the scan's line.
+#if PINEFORGE_PLACEMENT_AUDIT
+template <class Predicate>
+void audit_placement_scan(const PlacementTable& table, unsigned line, Predicate&& predicate) {
+    const auto* stones = detail::placement_audit_tombstones(&table);
+    if (!stones) return;
+    const auto copy = *stones;
+    for (const auto& stone : copy) {
+        if (predicate(stone.first, *stone.second))
+            detail::placement_audit_scan_hit(&table, stone.first, line);
+    }
+}
+#define PINEFORGE_AUDIT_PLACEMENT_SCAN(table, ...) \
+    audit_placement_scan((table), __LINE__, __VA_ARGS__)
+#else
+#define PINEFORGE_AUDIT_PLACEMENT_SCAN(table, ...) ((void)0)
+#endif
+} // namespace
+
+PineExecutionAdapter::PineExecutionAdapter(compat::pine::CapAttachment attachment)
+    : cap(attachment) {
+    pending_view_.owner_ = this;
+    cohorts_by_id_.set_store(::pineforge::detail::ScratchStore::cohort);
+    exit_rank_keys_.set_store(::pineforge::detail::ScratchStore::exit_rank);
+}
+
+PineExecutionAdapter::PineExecutionAdapter(NativeStrategyHost& host,
+                                           compat::pine::CapAttachment attachment)
+    : PineExecutionAdapter(attachment) {
+    bind(host);
+}
+
+namespace detail {
+namespace {
+// Share the production attached-arena/disk selection and per-run I/O policy.
+struct ExitScratchStorage {
+    // Fixed geometry, independent of bars, handles and text widths.
+    static constexpr std::size_t page_size = 512;
+    std::unique_ptr<pineforge::detail::ScratchBacking> backing;
+    CommandScratchStore store;
+
+    ExitScratchStorage(ScratchKeyOrder order, CacheCapacity capacity)
+        : backing(make_command_scratch_backing(page_size, capacity)),
+          store{{2, page_size, 1, 1, order,
+                 pineforge::detail::ScratchOpenMode::create_empty}, backing.get()} {
+        exit_scratch_check(store.status(), store);
+    }
+};
+
+struct ExitScratchRun {
+    ExitScratchStorage scratch;
+    ExitScratchContext context;
+    ExitScratchVersionsProduction versions{scratch.store};
+
+    ExitScratchRun(const native_order::RunIdentity& run, CacheCapacity capacity)
+        : scratch(exit_scratch_key_order(), capacity), context{scratch.store, run} {
+        context.versions = &versions;
+    }
+};
+
+std::shared_ptr<ExitScratchContext> make_exit_scratch(
+        const native_order::RunIdentity& identity, CacheCapacity capacity) {
+    auto run = std::make_shared<ExitScratchRun>(identity, capacity);
+    return {run, &run->context};
+}
+} // namespace
+
+ExitScratchContext& exit_scratch(const PineExecutionAdapter& adapter) {
+    if (!adapter.exit_scratch_) exit_scratch_failure(ScratchStatus::programming_error);
+    return *adapter.exit_scratch_;
+}
+ExitScratchError::ExitScratchError(ScratchStatus status)
+    : coded<std::logic_error>(
+          status == ScratchStatus::io_error ? RunFailureCode::scratch_io_failed
+              : RunFailureCode::engine_invariant,
+          {},
+          "exit scratch operation failed"),
+      status_(status) {}
+
+[[noreturn]] void exit_scratch_failure(ScratchStatus status) {
+    throw ExitScratchError(status);
+}
+} // namespace detail
+
+namespace {
+PineExitCommentDefinition saved_comments(const detail::CommandScratchRun* run, CommentLookup key) {
+    if (!run) return {};
+    const auto& rows = run->exit_comments.rows;
+    const auto it = rows.find(key);
+    return it == rows.end() ? nullptr : it->second;
+}
+
+// The hash borrows these operands from the book for the duration of its fold.
+using CommentFields = std::array<const std::string*, 4>;
+CommentFields comment_fields(const detail::CommandScratchRun* run, CommentLookup key) {
+    const auto notes = saved_comments(run, key);
+    if (!notes) return {};
+    return {&notes->common, notes->profit ? &*notes->profit : nullptr,
+            notes->loss ? &*notes->loss : nullptr, notes->trailing ? &*notes->trailing : nullptr};
+}
+} // namespace
+
+namespace detail {
+CommentFields placement_comment_fields(const CommandScratchRun* run, const PlacementSnapshot& row) {
+    return comment_fields(run, comment_key(row));
+}
+CommentFields relative_comment_fields(const CommandScratchRun* run, const SourceId& id, const SourceId& entry) {
+    return comment_fields(run, comment_key(ExitCommentOwner::Relative, id, entry));
+}
+CommentFields per_entry_comment_fields(const CommandScratchRun* run, const SourceId& id, const SourceId& entry) {
+    return comment_fields(run, comment_key(ExitCommentOwner::PerEntry, id, entry));
+}
+CommentFields id_bound_comment_fields(const CommandScratchRun* run, const SourceId& id, const SourceId& entry) {
+    return comment_fields(run, comment_key(ExitCommentOwner::IdBound, id, entry));
+}
+} // namespace detail
+
+void PineExecutionAdapter::bind_exit_scratch(detail::ExitScratchContext& context) {
+    detail::exit_scratch_check(context.store.status(), context.store);
+    if (context.store.transaction_active())
+        detail::exit_scratch_failure(detail::ScratchStatus::programming_error);
+    if (exit_scratch_.get() == &context) return;
+    exit_scratch_ = std::shared_ptr<detail::ExitScratchContext>(
+        &context, [](detail::ExitScratchContext*) {});
+}
+
+void PineExecutionAdapter::bind(NativeStrategyHost& host) noexcept {
+    if (position_tail_summary_)
+        position_tail_summary_->invalidate(PositionTailGuard::Rebind,
+                                           PINEFORGE_POSITION_TAIL_DIAGNOSTICS{});
+    host_ = &host;
+    exit_scratch_ = nullptr;
+    pine_view_host_ = nullptr;
+    const auto* pine_host = pine_view_of(host_);
+    input_scheduler_ = pine_host ? &pine_host->scheduler_ : nullptr;
+}
+
+// The bound host's PineStrategyHost view: dynamic_cast's answer, taken once
+// per host instead of at every call site (several a bar), and again at every
+// bind and run begin. The handle-preserving reissue change: an adapter member; it was a thread_local
+// memo (keyed by the host, its object and its dynamic type), and a strategy
+// module is dlopen'd, where every thread_local read is a dynamic TLS lookup.
+// The adapter is its host's own member, bound to it at construction, and a
+// host's dynamic type is fixed once the adapter can be asked.
+PineStrategyHost* PineExecutionAdapter::pine_view_of(NativeStrategyHost* host) const noexcept {
+    if (host != pine_view_host_) {
+        pine_view_host_ = host;
+        pine_view_ = host ? dynamic_cast<PineStrategyHost*>(host) : nullptr;
+    }
+    return pine_view_;
+}
+
+namespace {
+[[noreturn]] void refuse_unbound_adapter() {
+    throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                  "Pine execution adapter is not bound to a native host");
+}
+}  // namespace
+
+// The refusal is out of line so this check is a test and a load wherever it
+// inlines (the per-pump state cache: the adapter reads its host through it at every read).
+NativeStrategyHost& PineExecutionAdapter::require_host() const {
+    if (!host_) refuse_unbound_adapter();
+    return *host_;
+}
+
+
+// The host bookkeeping index cache: the indexes the adapter reads its retained bookkeeping
+// through. The native consumer keeps them for the adapter (a by-value member
+// of PineStrategyHost, whose layout is the generated script's ABI, holds no
+// index itself), drops them at every run begin, and never reads them. They
+// are derived from state the adapter retains and hashes, folded into nothing,
+// and each lookup answers what the walk it replaces answers.
+// The kind of the cache below (pine_host_reads.hpp, the per-pump state cache).
+const char detail::kPineRunCacheKind = 0;
+
+namespace {
+
+class AdapterLookupIndex final : public detail::PineRunCache {
+public:
+
+    // Per cohort, over its origin roster: how many roster entries are folded,
+    // and whether a folded origin is an opening on each side. The roster only
+    // grows (every accepted opening is appended once, after its placement row
+    // exists), and an opening row's `opening` and `is_long` are never written
+    // after it is remembered, so the two flags only ever turn on and a fold
+    // over the entries appended since the last lookup keeps them exact. Keyed
+    // by the durable cohort handle, not a resident row address: a row can
+    // become empty outside retire_origin_prefixes and its storage can be
+    // reused before the derived entry is explicitly erased. A restored empty
+    // roster answers from its erased sides, and reset_for_run clears the index.
+    struct CohortSides {
+        std::size_t folded = 0;
+        bool opened_long = false;
+        bool opened_short = false;
+    };
+
+    std::uint64_t answers = 0;
+    // Derived index, one entry (~24 payload bytes, plus hash-node/bucket
+    // overhead) per id that exceeded 16 origins and needed this query.
+    // Bound: ids that ever exceeded 16 origins, not live/held cohorts.
+    // Prefix retirement can erase entries; the unjailed profile is unbounded.
+    std::unordered_map<std::uint64_t, CohortSides> cohort_sides;
+
+    // The lookup observer reads the sizes of these collections.
+    std::vector<std::uint64_t> unbound;
+    std::array<std::unordered_map<std::uint64_t, std::vector<std::uint64_t>>, 3> legs_by_origin;
+    std::unordered_map<std::int32_t, std::vector<std::uint64_t>> immediate_closes_by_bar;
+
+    // The UTC chart-day memo: chart_day_key's last day on a UTC chart -- the whole
+    // seconds [day_lo, day_hi) of one floor day inside the civil arithmetic's
+    // span, and the key they answer. That key is a function of the floor day
+    // alone, so every second of the range answers it. Empty until the first
+    // arithmetic read; never counted in `answers`.
+    std::int64_t day_lo = 1;
+    std::int64_t day_hi = 0;
+    std::int64_t day_key = 0;
+
+    std::uint64_t answered() const noexcept override { return answers; }
+
+    void clear() noexcept {
+        cohort_sides.clear();
+        clear_rows();
+        day_lo = 1;
+        day_hi = 0;
+        day_key = 0;
+    }
+
+    void clear_rows() noexcept {
+        unbound.clear();
+        for (auto& legs : legs_by_origin) legs.clear();
+        immediate_closes_by_bar.clear();
+    }
+
+};
+
+
+// The index `consumer` keeps for the adapter at `owner` in run `run`: the
+// one it adopted in this run, else (when `create`) a fresh one, else null.
+// Any other cache it holds (another adapter bound to the same host, an
+// earlier run) is replaced, never read.
+AdapterLookupIndex* adapter_lookup_index(IExecutionConsumer* consumer, const void* owner,
+                                         std::uint64_t run, bool create = true) noexcept {
+    if (!consumer) return nullptr;
+    auto& native = as_native_consumer(*consumer);
+    NativeHostCache* const cache = native.host_cache();
+    auto* index = cache && cache->kind() == &detail::kPineRunCacheKind
+        ? static_cast<AdapterLookupIndex*>(cache) : nullptr;
+    if (index && index->owner == owner && index->run == run) return index;
+    if (!create) return nullptr;
+    try {
+        auto fresh = std::make_unique<AdapterLookupIndex>();
+        fresh->owner = owner;
+        fresh->run = run;
+        return static_cast<AdapterLookupIndex*>(native.adopt_host_cache(std::move(fresh)));
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
+// A fresh index for the adapter at `owner` in run `run`, adopted by `native`,
+// or null when it holds none. Out of line: the per-bar read below reaches it
+// once a run.
+[[gnu::noinline]] AdapterLookupIndex* adopt_lookup_index(NativeExecutionConsumer& native,
+                                                         const void* owner,
+                                                         std::uint64_t run) noexcept {
+    try {
+        auto fresh = std::make_unique<AdapterLookupIndex>();
+        fresh->owner = owner;
+        fresh->run = run;
+        return static_cast<AdapterLookupIndex*>(native.adopt_host_cache(std::move(fresh)));
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+// The same index, reached for a read made on every bar (the UTC chart-day memo): the
+// consumer straight off the host's engine slot (NativeExecutionConsumer::
+// bound, which is what the host's own reads use) and the cache's exact type,
+// instead of the host's Pine view and a dynamic_cast, which cost about what
+// that read saves. AdapterLookupIndex is final, so the type test answers
+// exactly what adapter_lookup_index's dynamic_cast does, and the index it
+// finds or adopts is the one adapter_lookup_index answers for the same run.
+AdapterLookupIndex* parked_lookup_index(NativeStrategyHost* host, const void* owner,
+                                        std::uint64_t run) noexcept {
+    if (host == nullptr) return nullptr;
+    NativeExecutionConsumer* native = nullptr;
+    try {
+        native = &NativeExecutionConsumer::bound(*host);
+    } catch (...) {
+        return nullptr;
+    }
+    NativeHostCache* cache = native->host_cache();
+    if (cache != nullptr && typeid(*cache) == typeid(AdapterLookupIndex)) {
+        auto* index = static_cast<AdapterLookupIndex*>(cache);
+        if (index->owner == owner && index->run == run) return index;
+    }
+    return adopt_lookup_index(*native, owner, run);
+}
+
+} // namespace
+
+// The per-pump state cache (pine_host_reads.hpp): the running spec's facts the host reads
+// every bar, taken once per run into the adapter's cache -- the P7 index, which
+// the run's first lookup would otherwise create. Only a running spec is fixed
+// for the run the cache belongs to.
+void detail::take_run_facts(NativeExecutionConsumer& consumer,
+                            const PineExecutionAdapter& adapter, std::uint64_t run) {
+    if (!consumer.running()) return;
+    if (auto* index = adapter_lookup_index(&consumer, &adapter, run))
+        index->aggregates_input_bars = consumer.aggregates_input();
+}
+
+IExecutionConsumer* PineExecutionAdapter::bound_consumer() const noexcept {
+    auto* pine = pine_view_of(host_);
+    if (!pine) return nullptr;
+    try {
+        return &detail::run_consumer(*pine);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+
+void PineExecutionAdapter::release_run_results() noexcept {
+    position_tail_spill_.reset();
+    if (position_tail_summary_) position_tail_summary_->release_scratch();
+    // These lookup stores are separate from the retained placement rows and
+    // their digests. The next begin clears and rebinds them.
+    placement_.erased_minima_.clear();
+    placement_.sequence_index_.reset();
+}
+
+void PineExecutionAdapter::reset_for_run() {
+    trade_scratch_run_.reset();
+    history_coverage_.clear();
+    history_evaluation_ = 0;
+    history_observations_digest_ = 1469598103934665603ULL;
+    history_declared_pooc_ = history_declared_coof_ = false;
+    position_tail_spill_.reset();
+    position_tail_summary_ = std::make_shared<detail::AdapterPositionTailSummary>();
+    exit_scratch_ = nullptr;
+    pine_view_host_ = nullptr;
+    // Incarnations start over with the run.
+    retired_row_scratch_.clear();
+    retirement_gate_ = {};
+    if (auto* index = adapter_lookup_index(bound_consumer(), this, run_counter_, false))
+        index->clear();
+    admission_journal.reset();
+    cohort_opened_slot_count_ = 0;
+    cohorts_by_id_.clear();
+    pending_scan_work_ = {}; retirement_work_ = {};
+    placement_.clear();
+#if PINEFORGE_PLACEMENT_AUDIT
+    // Report even a run that never erases a row.
+    placement_.audit_ = std::make_unique<detail::PlacementAudit>();
+#endif
+    live_by_source_key_.clear();
+    clear_bracket_families();
+    pending_write(pending_bracket_legs_).clear();
+    pending_write(pending_entries_).clear();
+    delayed_market_orders_.clear();
+    pending_write(pending_same_bar_commands_).clear();
+    pending_write(source_shadow_pending_).clear();
+    pending_same_bar_close_qty_ = 0.0;
+    pending_relative_exits_.clear();
+    anchored_relative_legs_.clear();
+    anchored_relative_stats_ = {};
+    anchored_cohort_sequence_ = 0;
+    per_entry_exits_.clear();
+    pending_write(pending_coof_requests_).clear();
+    pending_margin_revivals_.clear();
+    clear_live();
+    first_open_newborns_.clear();
+    dropped_close_count_ = 0;
+    dropped_close_digest_ = 1469598103934665603ULL;
+    open_entry_fees_.clear();
+    trade_exit_phase_.clear();
+    exit_phase_final_ = 0;
+    exit_phase_digest_ = 1469598103934665603ULL;
+    exit_rank_keys_.clear();
+    exit_rank_keys_digest_ = 1469598103934665603ULL;
+    exit_rank_peak_ = 0;
+    exit_rank_alt_peak_ = 0;
+    admission_events_folded_ = 0;
+    admission_events_last_ = 0;
+    admission_events_digest_ = 1469598103934665603ULL;
+    current_debited_applied_ordinals_.clear();
+    intraday_loss_relabel_ordinals_.clear();
+    consumed_partial_exit_cycles_.clear();
+    opening_exit_facts_.clear();
+    named_entry_cancel_tokens_.clear();
+    id_bound_exits_.clear();
+    close_logical_units_.clear();
+    close_ledger_records_.clear();
+    pyramiding_records_.clear();
+    exit_tombstones_.clear();
+    close_batch_callsites_.clear();
+    close_batch_bar_ = -1;
+    close_batch_queue_sequence_ = 0;
+    close_batch_pending_debt_ = 0.0;
+    close_batch_admitted_total_ = 0.0;
+    receipt_cursor_ = 0;
+    last_applied_ordinal_ = 0;
+    terminal_receipt_cursor_ = 0;
+    materializing_relative_ = false;
+    next_sequential_group_ = 0;
+    source_batch_mutated_ = false;
+    coof_recalc_active_ = false;
+    coof_first_open_ = false;
+    coof_fill_forced_ = false;
+    coof_market_entry_recalc_incarnation_ = 0;
+    coof_market_entry_recalc_fill_seq_ = 0;
+    coof_current_fill_seq_ = 0;
+    coof_fill_cursor_t_ = kNaN;
+    coof_fill_target_print_ = kNaN;
+    coof_context_ = {};
+    coof_script_bar_ = {};
+    coof_script_bar_valid_ = false;
+    pooc_close_basis_last_bar_ = std::numeric_limits<std::int64_t>::min();
+    pooc_close_basis_count_ = 0;
+    pooc_close_basis_digest_ = 1469598103934665603ULL;
+    pooc_open_basis_ = 0.0;
+    pooc_open_script_bar_ = std::numeric_limits<std::int64_t>::min();
+    close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
+    last_fx_rate_ = kNaN;
+    position_open_script_bar_ = std::numeric_limits<std::int64_t>::min();
+    position_open_epoch_ = 0;
+    position_open_bar_index_ = -1;
+    position_open_phase_ = NativePathPhase::None;
+    position_open_priced_ = false;
+    last_margin_call_script_bar_ = std::numeric_limits<std::int64_t>::min();
+    pooc_close_checkpoint_deferred_ms_ = std::numeric_limits<std::int64_t>::min();
+    signal_close_mc_event_bar_ = -1;
+    signal_close_mc_position_cycle_ = 0;
+    signal_close_mc_entry_incarnation_ = 0;
+    signal_close_mc_fill_seq_ = 0;
+    signal_close_mc_before_qty_ = kNaN;
+    signal_close_mc_remaining_qty_ = kNaN;
+    last_margin_call_event_ordinal_ = 0;
+    last_margin_call_entry_incarnation_ = 0;
+    last_margin_call_position_cycle_ = 0;
+    last_margin_call_at_script_close_ = false;
+    last_margin_call_closed_units_ = 0.0;
+    last_margin_call_remaining_units_ = 0.0;
+    risk_coof_direct_script_bar_ = std::numeric_limits<std::int64_t>::min();
+    cap_latest_fill_ = 0;
+    day_ledger_ = {};
+    risk_.observed_peak_equity = kNaN;
+    risk_.observed_max_drawdown = 0.0;
+    risk_.fill_peak_equity = kNaN;
+    risk_.intraday_block_day = std::numeric_limits<std::int64_t>::min();
+    policy_script_bar_ = {};
+    policy_script_bar_valid_ = false;
+    market_pyramid_adds_.clear();
+    trail_state_at_open_.clear();
+    carried_trail_retunes_.clear();
+    stream_mode_ = false;
+    bar_magnifier_ = false;
+    short_seed_ = {};
+    pending_short_seed_ = {};
+    short_seed_long_candidate_ = {};
+    last_bar_dual_entry_path_ = 0;
+    last_bar_dual_entry_script_open_ms_ =
+        std::numeric_limits<std::int64_t>::min();
+    source_sequence_ = 0;
+    command_ordinal_ = 0;
+    projection_ = {};
+    broker_open_epoch_ = 0;
+    last_broker_open_ms_ = std::numeric_limits<std::int64_t>::min();
+    source_command_sequence_ = 0;
+    entry_attempt_bar_ = -1;
+    entry_attempts_on_bar_ = 0;
+    cap.reset_run();
+    refresh_pending_view();
+}
+
+
+
+void PineExecutionAdapter::set_configuration(const PineStrategyConfig& config) noexcept {
+    PineStrategyConfig normalized = config;
+    history_declared_pooc_ = config.calc_on_every_history_tick && config.process_orders_on_close;
+    history_declared_coof_ = config.calc_on_every_history_tick && config.calc_on_order_fills;
+    if (config.calc_on_every_history_tick) {
+        // This is the effective policy for every command and close pass.
+        // The host keeps the declaration, including both original switches.
+        normalized.process_orders_on_close = false;
+        normalized.calc_on_order_fills = false;
+    }
+    if (normalized.backtest_fill_limits_assumption < 0) {
+        std::fprintf(stderr,
+                     "pineforge: warning: backtest_fill_limits_assumption=%d clamped to 0\n",
+                     normalized.backtest_fill_limits_assumption);
+        normalized.backtest_fill_limits_assumption = 0;
+    }
+    if (host_ && normalized.close_entries_rule_any != config_.close_entries_rule_any) {
+        const auto& consumer = NativeExecutionConsumer::bound(*host_);
+        if (consumer.running()) consumer.request_core().set_close_order(lot_close_order(normalized));
+    }
+    config_ = normalized;
+}
+void PineExecutionAdapter::set_staged_configuration(const StagedConfiguration& staged) {
+    staged_ = staged;
+}
+
+void PineExecutionAdapter::reset_projection() noexcept {
+    projection_ = {};
+    if (trade_scratch_run_) {
+        trade_scratch_run_->claims_released_through = 0;
+        trade_scratch_run_->reserved_orders.clear();
+    }
+}
+
+void PineExecutionAdapter::begin_source_evaluation() noexcept {
+    reset_projection();
+    named_entry_cancel_tokens_.clear();
+    pending_same_bar_close_qty_ = 0.0;
+    source_batch_mutated_ = false;
+}
+
+void PineExecutionAdapter::begin_history_evaluation(std::uint64_t ordinal) {
+    if (ordinal == 0 || history_evaluation_ != 0)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                      "overlapping history executions");
+    history_evaluation_ = ordinal;
+}
+
+void PineExecutionAdapter::end_history_evaluation() noexcept {
+    // Expire statement order only. An accepted close, its ledger reservation
+    // and a WaitForApplied dependency continue to belong to their handles.
+    history_evaluation_ = 0;
+    entry_attempt_bar_ = -1;
+    entry_attempts_on_bar_ = 0;
+    close_all_pending_script_bar_ = std::numeric_limits<std::int64_t>::min();
+    close_batch_bar_ = -1;
+    close_batch_callsites_.clear();
+    close_batch_queue_sequence_ = 0;
+    close_batch_pending_debt_ = close_batch_admitted_total_ = 0.0;
+    begin_source_evaluation();
+}
+
+
+void PineExecutionAdapter::set_begin_mode(bool is_stream, bool bar_magnifier) noexcept {
+    stream_mode_ = is_stream;
+    bar_magnifier_ = bar_magnifier;
+}
+
+const char* instrument_feed_field_name(NativeRunSpecField field) noexcept {
+    switch (field) {
+    case NativeRunSpecField::InstrumentFeedInstrument: return "instrument_feed_instrument";
+    case NativeRunSpecField::InstrumentFeedTimeframe: return "instrument_feed_timeframe";
+    case NativeRunSpecField::InstrumentFeedBars: return "instrument_feed_bars";
+    case NativeRunSpecField::InstrumentFeedClose: return "instrument_feed_close";
+    case NativeRunSpecField::InstrumentFeedColumns: return "instrument_feed_columns";
+    case NativeRunSpecField::SubscriptionInstrument: return "subscription_instrument";
+    default: return nullptr;
+    }
+}
+
+static RunFailureValue run_spec_field_failure(NativeRunSpecField field,
+                                              const char*& name) noexcept {
+    using F = NativeRunSpecField;
+    const char* symbol = nullptr;
+    const char* setting = nullptr;
+    const char* option = nullptr;
+    const char* feed = instrument_feed_field_name(field);
+    switch (field) {
+    case F::Ticker: symbol = "ticker"; break;
+    case F::TickerId: symbol = "ticker_id"; break;
+    case F::Type: symbol = "type"; break;
+    case F::Currency: symbol = "currency"; break;
+    case F::BaseCurrency: symbol = "base_currency"; break;
+    case F::Description: symbol = "description"; break;
+    case F::VolumeType: symbol = "volume_type"; break;
+    case F::Timezone: symbol = "timezone"; break;
+    case F::Session: symbol = "session"; break;
+    case F::ChartTimezone: symbol = "chart_timezone"; break;
+    case F::PointValue: symbol = "point_value"; break;
+    case F::AccountFx: symbol = "account_fx"; break;
+    case F::PriceTick: symbol = "price_tick"; break;
+    case F::QuantityGrid:
+        name = nullptr;
+        return make_run_failure(RunFailureCode::lot_grid_rejected, {});
+    case F::InitialCapital: setting = "initial_capital"; break;
+    case F::SlippageTicks: setting = "slippage_ticks"; break;
+    case F::FeeKind: setting = "fee_kind"; break;
+    case F::FeeValue: setting = "fee_value"; break;
+    case F::CloseExecution: setting = "close_execution"; break;
+    case F::MaxAbsUnits: setting = "max_abs_units"; break;
+    case F::MaxOpenLots: setting = "max_open_lots"; break;
+    case F::AllowedOpenDirections: setting = "allowed_open_directions"; break;
+    case F::InitialMarginFraction: setting = "initial_margin_fraction"; break;
+    case F::PriceGrid: setting = "price_grid"; break;
+    case F::GridRounding: setting = "grid_rounding"; break;
+    case F::MarginModel: setting = "margin_model"; break;
+    case F::MarginInitial: setting = "margin_initial"; break;
+    case F::MarginMaintenance: setting = "margin_maintenance"; break;
+    case F::MarginSizing: setting = "margin_sizing"; break;
+    case F::MarginShortfallMultiple: setting = "margin_shortfall_multiple"; break;
+    case F::MarginMinUnits: setting = "margin_min_units"; break;
+    case F::MarginCheck: setting = "margin_check"; break;
+    case F::MarginEquityBasis: setting = "margin_equity_basis"; break;
+    case F::MarginLevelBase: setting = "margin_level_base"; break;
+    case F::Calculation: setting = "calculation"; break;
+    case F::OpenBarView: setting = "open_bar_view"; break;
+    case F::RiskLimits: setting = "risk_limits"; break;
+    case F::RiskDrawdown: setting = "risk_drawdown"; break;
+    case F::RiskIntradayLoss: setting = "risk_intraday_loss"; break;
+    case F::RiskLossDays: setting = "risk_loss_days"; break;
+    case F::RiskFillsPerDay: setting = "risk_fills_per_day"; break;
+    case F::RiskDayBasis: setting = "risk_day_basis"; break;
+    case F::RiskAction: setting = "risk_action"; break;
+    case F::QuantityTolerance: setting = "quantity_tolerance"; break;
+    case F::InputTimeframe: option = "input_timeframe"; break;
+    case F::ScriptTimeframe: option = "script_timeframe"; break;
+    case F::IntrabarTimeframe: option = "intrabar_timeframe"; break;
+    case F::IntrabarSamples: option = "intrabar_samples"; break;
+    case F::IntrabarDistribution: option = "intrabar_distribution"; break;
+    case F::IntrabarVolumeSamples: option = "intrabar_volume_samples"; break;
+    case F::IntrabarSampleEligibility: option = "intrabar_sample_eligibility"; break;
+    case F::PathOrder: option = "path_order"; break;
+    // The other symbols' feeds the harness installed (strategy_set_symbol_feed):
+    // symbol_feeds_refused, named by instrument_feed_field_name above.
+    case F::InstrumentFeedInstrument:
+    case F::InstrumentFeedTimeframe:
+    case F::InstrumentFeedBars:
+    case F::InstrumentFeedClose:
+    case F::InstrumentFeedColumns:
+    case F::SubscriptionInstrument:
+        break;
+    // The fields the adapter builds itself: a refusal there is our bug.
+    case F::None:
+    case F::SessionKey:
+    case F::RunNumber:
+    case F::AbortReporting:
+    case F::TimeframeUndetected:
+    case F::SlotLabelPolicy:
+    case F::LegacyTolerance:
+    case F::ReportPolicy:
+    case F::SubscriptionTimeframe:
+    case F::SubscriptionBars:
+    case F::AuxiliaryFeedTimeframe:
+    case F::AuxiliaryFeedBars:
+    case F::SubscriptionSource:
+    case F::EventRetention:
+        break;
+    }
+    name = symbol ? symbol : setting ? setting : option ? option : feed;
+    try {
+        if (symbol) {
+            return make_run_failure(RunFailureCode::symbol_metadata_rejected,
+                                    {{"field", symbol}});
+        }
+        if (setting) {
+            return make_run_failure(RunFailureCode::strategy_settings_rejected,
+                                    {{"field", setting}});
+        }
+        if (option) {
+            return make_run_failure(RunFailureCode::run_options_rejected,
+                                    {{"option", option}});
+        }
+        if (feed) {
+            return make_run_failure(RunFailureCode::symbol_feeds_refused,
+                                    {{"reason", "kernel_refused_series"}, {"field", feed}});
+        }
+    } catch (const std::bad_alloc&) {
+        return RunFailureValue{RunFailureCode::out_of_memory, nullptr};
+    }
+    return make_run_failure(RunFailureCode::engine_invariant, {});
+}
+
+RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept {
+    const char* name = nullptr;
+    return run_spec_field_failure(field, name);
+}
+
+NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
+                                             const StagedConfiguration& staged,
+                                             const NativeBeginArgs& args,
+                                             NativePathOrder path_order,
+                                             std::vector<NativeInstrumentFeed>* instrument_feeds) const {
+    NativeRunSpec spec;
+    history_coverage_.clear();
+    if (run_counter_ == std::numeric_limits<std::uint64_t>::max()) {
+        throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {},
+                                         "Pine native run counter exhausted");
+    }
+    const std::string timezone = staged.syminfo.timezone.empty() ? "UTC" : staged.syminfo.timezone;
+    const std::string session = staged.syminfo.session.empty() ? "24x7" : staged.syminfo.session;
+    // Bind a stable identity only to staged session/timezone facts; labels and
+    // source ids never cross this generic identity boundary.
+    spec.identity = {session + "@" + timezone, ++run_counter_};
+
+    // Preserve explicit labels even on a single bar. An unlabelled batch
+    // needs two stamps to infer an interval.
+    spec.timeframe_undetected = args.n < 2 && !args.is_stream
+        && args.input_tf.empty() && args.script_tf.empty();
+    if (!spec.timeframe_undetected) {
+        std::string effective_input = args.input_tf;
+        if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {
+            effective_input = detect_timeframe(args.bars, args.n);
+        }
+        spec.input_tf = std::move(effective_input);
+        spec.script_tf = args.script_tf.empty() ? spec.input_tf : args.script_tf;
+    }
+    spec.ticker = staged.syminfo.ticker;
+    spec.tickerid = staged.syminfo.tickerid;
+    spec.type = staged.syminfo.type;
+    spec.currency = staged.syminfo.currency;
+    spec.basecurrency = staged.syminfo.basecurrency;
+    spec.description = staged.syminfo.description;
+    spec.volumetype = staged.syminfo.volumetype;
+    spec.timezone = timezone;
+    spec.session = session;
+    spec.chart_timezone = staged.chart_timezone;
+    spec.initial_capital = config.initial_capital;
+    spec.point_value = staged.syminfo.pointvalue;
+    spec.account_fx = staged.account_fx;
+    // The run and the order book count every distance in the declared tick.
+    spec.price_tick = staged.syminfo.mintick;
+    // A negative declaration lies above the run spec's signed
+    // tick limit after conversion, so the normal range check rejects it.
+    spec.slippage_ticks = static_cast<std::uint32_t>(config.slippage);
+    if (config.backtest_fill_limits_assumption > 0) {
+        spec.limit_fill_penetration_ticks =
+            static_cast<std::uint32_t>(config.backtest_fill_limits_assumption);
+    }
+    spec.fee_kind = fee_kind_for(config.commission_type);
+    spec.fee_value = config.commission_value;
+    spec.quantity_grid = staged.quantity_grid;
+    // Lane XSYM-D: another symbol's bars a request site reads are the
+    // kernel's instrument feeds, merged by interval there. A run that
+    // installs none leaves the field empty, which folds nothing. They are the
+    // host's own, moved in rather than copied (AR-R4); a throw below, the
+    // validation at the end included, moves them back.
+    struct FeedsBack {
+        std::vector<NativeInstrumentFeed>* home;
+        NativeRunSpec& spec;
+        int pending = std::uncaught_exceptions();
+        ~FeedsBack() {
+            if (home != nullptr && std::uncaught_exceptions() > pending)
+                *home = std::exchange(spec.instrument_feeds, {});
+        }
+    } feeds_back{instrument_feeds, spec};
+    if (instrument_feeds != nullptr) spec.instrument_feeds = std::exchange(*instrument_feeds, {});
+    // A13: source hosts opt into the generic tolerant batch ingress.
+    // Native-only hosts retain the strict Canonical/None defaults.
+    spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
+    spec.legacy_tolerance = NativeFeedTolerance::BatchStructuralBars;
+    if (args.is_stream) {
+        // A36: legacy stream warmups permit zero-valued interim OHLC bars;
+        // the final close is checked by the stream preflight boundary.
+        spec.legacy_tolerance = static_cast<NativeFeedTolerance>(
+            static_cast<std::uint32_t>(spec.legacy_tolerance)
+            | static_cast<std::uint32_t>(NativeFeedTolerance::WarmupNonNegativeOHLC));
+    }
+    spec.path_order = path_order;
+    // The link runs both the fill calculations and the orders at the close.
+    spec.close_execution = NativeCloseExecution::NextEligiblePoint;
+    ChartLookup chart_lookup;
+    if (host_ != nullptr) {
+        auto& consumer = NativeExecutionConsumer::bound(*host_);
+        consumer.stage_lower_path_source(nullptr);
+        // Only a shifted daily stamp needs a translation. All other
+        // rows, including raw passthrough labels, keep their own key.
+        NativeExecutionConsumer::DayLabels labels;
+        const auto* pine = pine_view_of(host_);
+        if (pine && args.bars && args.n > 0 && pine->recorded_series_.count("chart.open")) {
+            const auto& rows = pine->recorded_series_.at("chart.open").rows;
+            const auto chart = native_calendar::parse_timeframe(spec.script_tf);
+            const auto input = native_calendar::parse_timeframe(spec.input_tf);
+            if (chart && input && input->is_fixed()
+                && internal::native_feed_period(*chart) == internal::daily_feed_period) {
+                const auto cal = native_calendar::parse_session(session, timezone);
+                if (cal) labels = NativeExecutionConsumer::resolve_day_labels(
+                    *cal, *chart, args.bars, args.n, rows.size(),
+                    [&rows](std::size_t i) { return rows[i].open_ms; });
+            }
+            chart_lookup = [pine, labels](std::int64_t open) {
+                return pine->recorded_chart_bar(NativeExecutionConsumer::chart_label(labels, open));
+            };
+        }
+        consumer.stage_chart_labels(std::move(labels));
+    }
+    if (args.bar_magnifier) {
+        // A lower path requires a clock. With no pair of stamps to
+        // measure, use the detector's short-input default for both labels.
+        if (spec.timeframe_undetected) {
+            spec.input_tf = spec.script_tf = detect_timeframe(nullptr, args.n);
+            spec.timeframe_undetected = false;
+        }
+        // The source returns the input itself when it cannot build finer
+        // bars. With no lower interval the chart bar supplies the one piece.
+        IntrabarPath::lower_tf path;
+        if (host_ != nullptr) {
+            auto& consumer = NativeExecutionConsumer::bound(*host_);
+            consumer.stage_lower_path_source(
+                make_magnifier_path_source(args.bars, args.n, spec.input_tf,
+                                           spec.script_tf, spec.session, spec.timezone,
+                                           chart_lookup));
+        } else if (args.bars && args.n > 0) {
+            path.bars = tradingview_magnifier_bars(
+                args.bars, args.n, spec.input_tf, spec.script_tf, spec.session,
+                spec.timezone);
+        }
+        path.tf = spec.input_tf;
+        // Keep the public arguments for validation. The continuous path
+        // crosses working prices between the bar's literal corners.
+        path.samples = args.magnifier_samples;
+        path.distribution = args.magnifier_distribution;
+        spec.intrabar.value = std::move(path);
+        spec.exact_waypoint_execution = true;
+    } else if (!config.calc_on_every_history_tick && !spec.timeframe_undetected
+               && (args.magnifier_samples != 4
+                   || args.magnifier_distribution != MagnifierDistribution::ENDPOINTS)) {
+        // The timeframe entry point requires a path for nondefault
+        // arguments even when inactive. An empty feed walks the chart.
+        IntrabarPath::lower_tf inert;
+        inert.tf = spec.input_tf;
+        spec.intrabar.value = std::move(inert);
+    }
+    // The chart walk supplies each calculation. The script
+    // owns its checkpoint and the storage of values that survive it.
+    if (config.calc_on_every_history_tick) {
+        if (args.is_stream)
+            throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
+                {{"feature", "calc_on_every_history_tick"}},
+                "close-only stream cannot honour compiled declaration: calc_on_every_history_tick");
+        // The bound host already captured this begin. Standalone projections
+        // have the same borrowed input lifetime and use the same admission.
+        std::optional<PineScheduler> standalone;
+        const auto* pine = pine_view_of(host_);
+        const bool retained = pine && &pine->adapter_ == this;
+        if (!retained) standalone.emplace().capture_begin(args);
+        auto input = (retained ? pine->scheduler_ : *standalone).retained_input();
+        history_coverage_ = history_tick_window(input.data(), static_cast<int>(input.size()),
+            spec.input_tf, spec.script_tf, session, timezone,
+            spec.intrabar.lower() && spec.input_tf != spec.script_tf,
+            chart_lookup);
+        // The driver's daily labels date its history even when no
+        // separate chart supplies prices. Resolve the preview on the
+        // same input before any calculations, leaving the check at
+        // each calculation independent of this preview.
+        if (pine) {
+            const auto chart = native_calendar::parse_timeframe(spec.script_tf);
+            const auto source = native_calendar::parse_timeframe(spec.input_tf);
+            const auto cal = native_calendar::parse_session(session, timezone);
+            if (cal && chart && source && source->is_fixed()
+                && internal::native_feed_period(*chart) == internal::daily_feed_period) {
+                const auto labels = NativeExecutionConsumer::resolve_day_labels(
+                    *pine, *cal, *chart, input.data(), static_cast<int>(input.size()));
+                for (auto& row : history_coverage_)
+                    if (row.chart_open_ms && !pine->recorded_chart_bar(*row.chart_open_ms))
+                        row.chart_open_ms = NativeExecutionConsumer::chart_label(labels, *row.chart_open_ms);
+            }
+        }
+        for (const auto& row : history_coverage_) {
+            if (row.reason.empty()) continue;
+            RunFailureArgs facts{{"option", "calc_on_every_history_tick"},
+                                 {"chart_interval", spec.script_tf},
+                                 {"lower_clock", row.lower_clock}, {"phase", row.phase}};
+            if (row.chart_open_ms) facts.emplace_back("chart_open_ms", *row.chart_open_ms);
+            for (auto& other : history_coverage_)
+                if (other.reason.empty()) other.reason = "run refused before execution";
+            facts.emplace_back("history_tick_coverage", history_tick_coverage_json(history_coverage_));
+            throw coded<std::runtime_error>(RunFailureCode::run_options_rejected,
+                                             std::move(facts), row.reason);
+        }
+        spec.calculation = NativeCalculationTrigger::EveryModeledPoint;
+        spec.max_recalculations_per_point = 0;
+        spec.exact_waypoint_execution = true;
+    }
+    // Pine's request_abort surface reports a cooperative cancellation through
+    // status, not through last_error(). Native-only hosts retain Error.
+    spec.abort_reporting = NativeAbortReporting::Quiet;
+    // The host chooses when to mark the curve. At range end it asks the
+    // kernel for the sale rows and refolds the last point. The rows quote
+    // both fees; equity values the units still held with only paid fees.
+    spec.report_policy = NativeReportPolicy::KernelRecordedAtHostMarks;
+    // The link supplies the entry limits and allowed direction to the machine.
+    spec.allowed_open_directions = NativeOpenDirections::Both;
+    // Use the kernel's default journal window.
+    spec.event_retention = NativeEventRetention::Window;
+    const auto validation = host_ != nullptr
+        ? NativeExecutionConsumer::bound(*host_).normalize_projected_spec(spec)
+        : native_bar_views_v1::normalize_native_run_spec(spec, {});
+    if (!validation) {
+        throw_timeframe_refusal(spec, validation);
+        const char* name = nullptr;
+        auto failure = run_spec_field_failure(validation.field, name);
+        const auto label = name ? name : std::to_string(static_cast<unsigned>(validation.field));
+        throw coded<std::logic_error>(
+            std::move(failure), "Pine adapter produced invalid native run spec field " + label);
+    }
+    // Projection owns only the standalone exit service. Trade and dependency
+    // workspaces are installed once by the admitted run's consumer/host setup.
+    const CacheDefaults defaults;
+    const auto& cache_policy = host_ ? host_->cache_policy_for_run() : defaults;
+    auto exit_scratch = detail::make_exit_scratch(spec.identity, cache_policy.projection_exit_pages);
+    if (host_) {
+        const auto& core = NativeExecutionConsumer::bound(*host_).request_core();
+        core.stage_close_order(lot_close_order(config));
+        core.stage_whole_tick_fills();
+        if (spec.limit_fill_penetration_ticks != 0u && finite_positive(spec.price_tick))
+            native_order::stage_limit_penetration_policy(core, {true, nullptr,
+                [](const void*, const native_order::RequestHandle&) noexcept { return true; }});
+    }
+    exit_scratch_ = std::move(exit_scratch);
+    return spec;
+}
+
+std::uint64_t PineExecutionAdapter::key_for(const SourceId& left, const SourceId& right) const noexcept {
+    return source_key(left, right);
+}
+
+// The order link supplies the same margin ceiling and fee schedule for a quote.
+double PineExecutionAdapter::default_sizing_quotient(
+        const PineSizingSnapshot& sizing, const pine::orders::Settings& settings) const {
+    if (!std::isfinite(sizing.price) || !std::isfinite(sizing.fx)) {
+        engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
+                                             EngineValueReason::nonfinite);
+        return 0.0;
+    }
+    if (settings.size_kind == ::pine::orders::SizeKind::PercentOfEquity && !std::isfinite(sizing.equity)) {
+        engine_command_value_invalid_or_count("sizing.basis", EngineValueStage::sizing,
+                                             EngineValueReason::nonfinite);
+        return 0.0;
+    }
+    const auto from_cash = [](double cash, order_action::UnitCost cost) {
+        if (!std::isfinite(cash) || !std::isfinite(cost.total)) {
+            engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
+                                                 EngineValueReason::nonfinite);
+            return 0.0;
+        }
+        const double units = cost.units(cash);
+        if (std::isinf(units)) {
+            engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
+                                                 EngineValueReason::numeric_overflow);
+            return 0.0;
+        }
+        return units;
+    };
+    return ::pine::orders::money_quotient(settings, sizing.price, sizing.equity, sizing.fx,
+                                          from_cash);
+}
+
+double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizing) const {
+    const auto* host = pine_view_of(&require_host());
+    if (!host) return 0.0;
+    const auto& settings = host->link_.sizing_settings();
+    const double quantity = settings.size_kind == ::pine::orders::SizeKind::Units
+        ? settings.size : default_sizing_quotient(sizing, settings);
+    return ::pine::orders::cut_units(quantity, settings.step);
+}
+
+bool PineExecutionAdapter::charges_cash_fee() const noexcept {
+    return (config_.commission_type == static_cast<int>(CommissionType::CASH_PER_ORDER)
+            || config_.commission_type == static_cast<int>(CommissionType::CASH_PER_CONTRACT))
+        && config_.commission_value > 0.0;
+}
+
+bool PineExecutionAdapter::default_sizing_reserves_cash_fee() const noexcept {
+    return config_.default_qty_type == static_cast<int>(QtyType::PERCENT_OF_EQUITY)
+        && charges_cash_fee();
+}
+
+namespace detail {
+namespace {
+// Process-wide, not thread_local: a strategy module is dlopen'd, and every
+// thread_local it reads per bar is a dynamic TLS lookup.
+std::atomic<bool> retain_rows{false};
+std::atomic<std::uint64_t> rows_erased{0};
+} // namespace
+void set_retain_retired_rows(bool retain) noexcept {
+    retain_rows.store(retain, std::memory_order_relaxed);
+}
+bool retain_retired_rows() noexcept { return retain_rows.load(std::memory_order_relaxed); }
+std::uint64_t retired_rows_erased() noexcept { return rows_erased.load(std::memory_order_relaxed); }
+} // namespace detail
+
+
+// The retired-row compaction: which placement rows can go.
+//
+// retire() takes a request out of the live collections when it stops
+// working; its row used to stay for the rest of the run. Here, at every bar
+// open -- the start of an outermost native callback, after
+// observe_terminal_receipts() has consumed every command event up to the
+// high water (so the terminal receipt of every retired request has been
+// observed, and no applied notification is still queued: the kernel drains
+// them when the callback that caused them returns) -- each row whose request
+// is not live is erased unless some reader can still reach it. The readers,
+// by how they reach a row:
+//   - by a live handle (live_handles_, live_by_source_key_,
+//     first_open_newborns_, the precommit/terms target, a list the same call
+//     built from those): a live row is never erased;
+//   - by a kernel event (on_applied, observe_terminal_receipts, the commands
+//     visited after the receipt cursor): consumed before the sweep;
+//   - by a handle another collection holds: the roots below keep the row;
+//   - by a whole-table scan: a row is kept while some scan could still accept
+//     it (the pins below), or the scan reads a compact record instead
+//     (PlacementTable: the per-id sequence minima, the non-margin source
+//     ids; BracketRoster: the consumed legs; CohortFacts: the sides of the
+//     erased openings; PlacementSnapshot::chain_origin_sequence).
+// Roots: the cohorts' opened lists and the host's open lots (an opening
+// while it holds units); every handle a queued command's snapshot or request
+// names (bracket origin, paired reversal parent, close-all preservation,
+// predecessor, lifecycle target, reservation owner, wait/bind owner); the
+// anchored relative legs and the parent being materialized; the short-seed
+// plans.
+// The machine keeps the call, the lot's exits and what
+// has filled. A retired request cannot revive an exit. A pending command
+// which still needs a placement names it directly, like any other reader.
+// Other scans keep:
+//   K4 an immediate strategy.close placed on this bar or later
+//      (immediate_close_placed_on asks about the current bar);
+//   K5 an entry or raw order placed on the previous bar or later (the open
+//      admission counts the previous bar's entry commands);
+//   K7 an entry of a sequential group that still has a live or queued member
+//      (resolve_terms pairs the group's ranks);
+//   K8 an opening flat stop entry whose placement bar a live or queued entry
+//      shares, or placed on this bar or later (the flat dual-stop test of
+//      resolve_terms and on_applied).
+//
+// The machine records spent exit ids on each lot. Retiring a placement
+// does not decide whether that lot can receive another claim.
+void PineExecutionAdapter::sweep_retired_rows(const NativeDecisionContext& context, RetirementWork& work) {
+    // The previous bars' trades are final: their exit phases fold once.
+    const std::size_t phase_base = detail::run_consumer(require_host()).closed_trade_prefix().base;
+    if (exit_phase_final_ < phase_base)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "exit-phase fold precedes the sealed prefix");
+    const auto finish_phases = [&] {
+        for (; exit_phase_final_ < phase_base + trade_exit_phase_.size(); ++exit_phase_final_) {
+            exit_phase_digest_ = fold_exit_phase(exit_phase_digest_,
+                                                 trade_exit_phase_.at(exit_phase_final_ - phase_base));
+        }
+        detail::run_consumer(require_host()).finish_exit_phase_restart();
+    };
+    const bool retain_rows = detail::retain_retired_rows(); RetirementObservation observation(*this, work);
+    // Every live handle has a row; nothing beyond them means nothing retired.
+    if (placement_.size() <= live_handles_.size()) { finish_phases(); return; }
+    const int interval = context.coordinate.interval_index;
+    ++work.placement_sweeps;
+    auto& sweep = retired_row_scratch_;
+    sweep.clear();
+    const auto contains = [](const std::vector<std::uint64_t>& sorted, std::uint64_t value) {
+        return std::binary_search(sorted.begin(), sorted.end(), value);
+    };
+    const auto exit_family = [](PineOrderFamily family) {
+        return family == PineOrderFamily::ExitLimit || family == PineOrderFamily::ExitStop
+            || family == PineOrderFamily::ExitTrail;
+    };
+    // The origins a live leg or an opened entry can still name.
+    auto& askable_origins = sweep.askable_origins;
+    for (const auto& handle : live_handles_) askable_origins.push_back(handle.incarnation);
+    for (const auto& cohort : cohorts_by_id_.held_rows()) {
+        for (const auto& opening : cohort.second.opened)
+            askable_origins.push_back(opening.incarnation);
+    }
+    std::sort(askable_origins.begin(), askable_origins.end());
+    askable_origins.erase(std::unique(askable_origins.begin(), askable_origins.end()),
+                          askable_origins.end());
+    const auto pinned_by_age = [&](const PlacementSnapshot& value) {
+        // K4
+        if (value.family == PineOrderFamily::Close && value.immediately
+            && value.projection_created_bar >= interval) {
+            return true;
+        }
+        // K5: last_broker_open_ms_ is still the prior script bar's open (on_bar_open updates it after this sweep).
+        return (value.family == PineOrderFamily::Entry || value.family == PineOrderFamily::Order)
+            && value.placement_script_open_ms >= last_broker_open_ms_;
+    };
+    bool unpinned = false;
+    // K5 ages in script-bar space even when a chart gathers finer input;
+    // only the current and previous script bars keep their retired commands.
+    auto askable_cursor = askable_origins.begin();
+    placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& value) { ++work.row_visits; ++work.gate_rows;
+        observe_retirement_expiry(value, interval);
+        if (unpinned || pinned_by_age(value)) return false;
+        while (askable_cursor != askable_origins.end() && *askable_cursor < incarnation)
+            ++askable_cursor;
+        if (askable_cursor != askable_origins.end() && *askable_cursor == incarnation)
+            return false;
+        unpinned = true;
+        return false; // later rows can still set the next expiry
+    });
+    // Quiet bars stop before gathering roots. Market-add marks still need
+    // the full pass to prune them against the roots.
+    if (market_pyramid_adds_.empty() && !unpinned) { finish_phases(); return; }
+    // Only a host whose kernel can say what it still works erases a row.
+    IExecutionConsumer* consumer = bound_consumer();
+    if (!consumer) { finish_phases(); return; }
+    const auto& core = as_native_consumer(*consumer).request_core();
+
+    auto& roots = sweep.roots;
+    const auto root = [&](std::uint64_t incarnation) {
+        ++work.root_visits; if (incarnation != 0) roots.push_back(incarnation);
+    };
+    // Live handles and cohort openings are already in askable_origins.
+    // A request the kernel still works may still be matched, filled or
+    // refused, and every such event reads its row: the kernel liquidation the
+    // adapter adopted on its first fill (on_applied) is one that is never a
+    // live handle of the adapter's own.
+    for (const auto& working : core.live()) root(working.definition->handle.incarnation);
+    // Commands above receipt_cursor_ are unobserved; even cancels issued
+    // during receipt observation name rows still needed at the next read.
+    // V19-B retires only acknowledged events. The adapter acknowledges no
+    // further than its monotone cursor, so the window includes every root.
+    assert(as_native_consumer(*consumer).event_window_start() <= receipt_cursor_ + 1);
+    as_native_consumer(*consumer).visit_commands_after(receipt_cursor_,
+        [&](const native_order::CommandEvent& command) {
+            std::visit([&](const auto& event) {
+                using Event = std::decay_t<decltype(event)>;
+                if constexpr (std::is_same_v<Event, native_order::RejectedEvent>) {
+                    // No request exists.
+                } else if constexpr (std::is_same_v<Event, native_order::ReplacedEvent>) {
+                    root(event.predecessor().incarnation);
+                    root(event.successor().incarnation);
+                } else if constexpr (std::is_same_v<Event, native_order::ReplaceRejectedEvent>) {
+                    root(event.target().incarnation);
+                } else if constexpr (std::is_same_v<Event, native_order::NotWorkingEvent>
+                                     || std::is_same_v<Event, native_order::InvalidHandleEvent>) {
+                    root(event.target.incarnation);
+                } else if constexpr (std::is_same_v<Event, native_order::NativeRiskEvent>) {
+                    // An account fact; it names no request.
+                } else {
+                    if (event.definition) root(event.definition->handle.incarnation);
+                    if constexpr (std::is_same_v<Event, native_order::ReservationReducedEvent>
+                                  || std::is_same_v<Event,
+                                                    native_order::DeferredGroupAdjustmentEvent>) {
+                        root(event.recipient.incarnation);
+                    }
+                }
+            }, command);
+            return false;
+        });
+    if (auto* pine = pine_view_of(host_)) {
+        for (const auto& lot : pine->pyramid_entries_) root(lot.entry_incarnation);
+    }
+    for (const auto& handle : first_open_newborns_) root(handle.incarnation);
+    for (const auto& row : live_by_source_key_) {
+#ifdef PINEFORGE_TEST_SOURCE_KEY_MASK
+        // The strict fixture checks the identities already held by the adapter.
+        if (row.second.identity.shape == detail::LiveSourceIdentity::Shape::Unverified) {
+            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                          "Pine live source key spelling is not represented");
+        }
+#endif
+        root(row.second.incarnation);
+    }
+    auto& live_groups = sweep.live_groups;
+    auto& source_bars = sweep.source_bars;
+    const auto queued_snapshot = [&](const PlacementSnapshot& snapshot) {
+        root(snapshot.bracket_origin.incarnation);
+        root(snapshot.paired_reversal_parent.incarnation);
+        root(snapshot.preserved_by_close_all.incarnation);
+        root(snapshot.projection_predecessor);
+        root(snapshot.legs.target().incarnation);
+        root(snapshot.reservation_growth_owner_incarnation);
+        if (snapshot.sequential_group != 0) live_groups.push_back(snapshot.sequential_group);
+        if (snapshot.projection_created_bar_pinned)
+            source_bars.push_back(snapshot.projection_created_bar);
+    };
+    const auto queued_request = [&](const native_order::Request& request) {
+        if (const auto* wait = std::get_if<native_order::WaitForApplied>(&request.owner)) {
+            root(wait->parent.incarnation);
+        } else if (const auto* opening = std::get_if<native_order::BindOpening>(&request.owner)) {
+            root(opening->opening.incarnation);
+        } else if (const auto* openings
+                   = std::get_if<native_order::BindOpenings>(&request.owner)) {
+            visit_bound_openings(*openings, root);
+        }
+    };
+    for (const auto& leg : pending_bracket_legs_) {
+        queued_snapshot(leg.snapshot);
+        queued_request(leg.request);
+    }
+    for (const auto& entry : pending_entries_) {
+        queued_snapshot(entry.snapshot);
+        queued_request(entry.request);
+    }
+    for (const auto& order : delayed_market_orders_) {
+        queued_snapshot(order.snapshot);
+        queued_request(order.request);
+    }
+    for (const auto& command : pending_same_bar_commands_) {
+        queued_snapshot(command.snapshot);
+        queued_request(command.request);
+    }
+    for (const auto& shadow : source_shadow_pending_) queued_snapshot(shadow.snapshot);
+    for (const auto& pending : pending_coof_requests_) {
+        queued_snapshot(pending.snapshot);
+        queued_request(pending.request);
+    }
+    for (const auto& revival : pending_margin_revivals_) queued_snapshot(revival.snapshot);
+    for (const auto& leg : anchored_relative_legs_) {
+        root(leg.handle.incarnation);
+        root(leg.parent.incarnation);
+        queued_request(leg.request);
+    }
+    root(materializing_parent_.incarnation);
+    for (const ShortSeedPlan* plan : {&short_seed_, &pending_short_seed_.plan}) {
+        root(plan->long_entry.incarnation);
+        root(plan->materialize_long.incarnation);
+        root(plan->final_short.incarnation);
+    }
+    root(short_seed_long_candidate_.incarnation);
+    std::sort(roots.begin(), roots.end());
+    roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+    // Live rows supply the group and bar references for K7 and K8.
+    for (const auto& handle : live_handles_) {
+        const auto found = placement_.find(handle.incarnation);
+        if (found == placement_.end()) continue;
+        if (found->second.sequential_group != 0)
+            live_groups.push_back(found->second.sequential_group);
+        if (found->second.family == PineOrderFamily::Entry)
+            source_bars.push_back(found->second.projection_created_bar);
+    }
+    std::sort(live_groups.begin(), live_groups.end());
+    std::sort(source_bars.begin(), source_bars.end());
+    // Keep the comparison with the former full walk visible. No retired
+    // row supplies a revival candidate or a reissue to the machine.
+    PINEFORGE_RETIREMENT_OBSERVE(placement_, NativeExecutionConsumer::last_opened_cycle(require_host()),
+                                askable_origins, roots, sweep.candidates, sweep.first_reissues);
+    auto& doomed = sweep.doomed;
+    auto candidate_origin_cursor = askable_origins.begin();
+    auto root_cursor = roots.begin();
+    placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& value) { ++work.row_visits; ++work.final_rows;
+        if (pinned_by_age(value)) return false;
+        while (candidate_origin_cursor != askable_origins.end()
+               && *candidate_origin_cursor < incarnation) ++candidate_origin_cursor;
+        const bool askable = candidate_origin_cursor != askable_origins.end()
+            && *candidate_origin_cursor == incarnation;
+        if (askable) return false;
+        while (root_cursor != roots.end() && *root_cursor < incarnation) ++root_cursor;
+        if (root_cursor != roots.end() && *root_cursor == incarnation) return false;
+        // K7
+        if (value.family == PineOrderFamily::Entry && value.sequential_group != 0
+            && value.sequential_rank != 0
+            && std::binary_search(live_groups.begin(), live_groups.end(),
+                                  value.sequential_group)) {
+            return false;
+        }
+        // K8
+        if (value.opening && value.family == PineOrderFamily::Entry
+            && value.projection_position_side == static_cast<std::int32_t>(PositionSide::FLAT)
+            && finite_positive(value.exit_levels.stop) && !finite_positive(value.exit_levels.limit)
+            && (value.projection_created_bar >= interval
+                || std::binary_search(source_bars.begin(), source_bars.end(),
+                                      value.projection_created_bar))) {
+            return false;
+        }
+        doomed.push_back(incarnation);
+        return false;
+    });
+    // The entire retirement workset, before phase/digest publication, mark
+    // pruning, bracket consumed facts, cohort sides or the first row removal.
+    // The workset contains handles only; the ticket borrows the retained rows.
+    if (!retain_rows) {
+        placement_.preflight_erased_rows([&](const auto& emit) {
+            for (const auto incarnation : doomed) emit(placement_.at(incarnation));
+        });
+    }
+    finish_phases();
+    // Only an open lot or working request can still ask for a market-add mark.
+    for (auto mark = market_pyramid_adds_.begin(); mark != market_pyramid_adds_.end();) {
+        if (contains(askable_origins, *mark) || contains(roots, *mark)) ++mark;
+        else mark = market_pyramid_adds_.erase(mark);
+    }
+    if (doomed.empty()) return;
+
+    for (const auto incarnation : doomed) {
+        const auto& value = placement_.at(incarnation);
+        // Only taking units consumes an exit on its lot.
+        if (value.filled_exit && exit_family(value.family)) {
+            const auto record = [&](BracketRoster& family) {
+                if (family.count(incarnation) == 0) return false;
+                family.record_consumed(static_cast<std::uint8_t>(value.family),
+                                       value.bracket_origin.incarnation);
+                return true;
+            };
+            const auto keyed = bracket_families_.find(key_for(value.source_id, value.from_entry));
+            if (keyed == bracket_families_.end() || !record(keyed->second)) {
+                for (auto& family : bracket_families_) record(family.second);
+            }
+        }
+        // An opening of a cohort's roster leaves its side behind.
+        if (value.opening) {
+            const auto cohort = cohorts_by_id_.find(value.source_id);
+            if (cohort != cohorts_by_id_.end()
+                && cohort->second.origins.positions_of(incarnation) != nullptr) {
+                cohort->second.erased_opening_sides |= value.is_long ? 1U : 2U;
+            }
+        }
+    }
+    // Settle while the doomed rows still identify their owners.
+    // A family that nothing but its fill facts kept ends with the last of
+    // them; it has no prefix to archive.
+    for (auto family = bracket_families_.begin(); family != bracket_families_.end();) {
+        ++work.family_visits; PINEFORGE_TAIL_WORK("settle_families", 1);
+        family->second.settle([&](std::uint64_t incarnation) {
+            return contains(doomed, incarnation);
+        });
+        const bool kept_by_fill_facts = family->second.size() == 0 && !family->second.empty();
+        family->second.prune_consumed([&](std::uint64_t origin) {
+            return contains(askable_origins, origin);
+        });
+        if (kept_by_fill_facts && family->second.empty()) family = bracket_families_.erase(family);
+        else ++family;
+    }
+    // The existing every-row-retained reference also keeps family records
+    // in their old table; normal runs archive only immutable prefixes.
+    if (!retain_rows) {
+        for (const auto incarnation : doomed) {
+            erase_placement(incarnation);
+            detail::rows_erased.fetch_add(1, std::memory_order_relaxed);
+        }
+        archive_settled_bracket_families();
+        placement_.compact();
+    }
+}
+
+
+void PineExecutionAdapter::archive_settled_bracket_families() {
+    for (auto at = bracket_families_.begin(); at != bracket_families_.end();) {
+        if (!at->second.wholly_settled()) {
+            ++at;
+            continue;
+        }
+        const auto value = at->second.settled_record();
+        [[maybe_unused]] const auto inserted = settled_bracket_families_.emplace(at->first, value);
+        assert(inserted.second);
+        settled_bracket_digest_ ^= settled_bracket_hash(at->first, value);
+        at = bracket_families_.erase(at);
+    }
+}
+
+void PineExecutionAdapter::clear_bracket_families() noexcept {
+    bracket_families_.clear();
+    settled_bracket_families_.clear();
+    settled_bracket_digest_ = 0;
+}
+
+
+double PineExecutionAdapter::cohort_exposure_for(const SourceId& id) const noexcept {
+    const auto found = cohorts_by_id_.find_resident(id);
+    return found == cohorts_by_id_.end() ? 0.0 : cohort_exposure_for(found->second);
+}
+
+double PineExecutionAdapter::cohort_exposure_for(const CohortFacts& facts) const noexcept {
+    PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_call", this, run_counter_, 1);
+    // Quantities follow source insertion order, never the lookup table's
+    // hash buckets. Each retained position contributes separately.
+    // Repeated incarnations contribute once per occurrence, in that order.
+    // Allocation-free: pending-order readback calls this const noexcept member.
+    // Finite/positive filtering and the final clamp preserve overflow to zero.
+    // Reordering, regrouping or multiplying repeated units changes bits.
+    // Diagnostic work belongs to the returned value, never adapter state.
+    // The seam receives the original roster and map by const reference.
+    // Global positions keep their order after prefix retirement.
+    // A unit row without a retained position contributes no term.
+    const auto folded = detail::fold_cohort_exposure(facts.origins,
+                                                    facts.live_units_by_origin);
+    PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_step", this, run_counter_, folded.steps);
+    PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_window", this, run_counter_,
+                               facts.origins.members().size());
+    PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_rows", this, run_counter_,
+                               facts.live_units_by_origin.size());
+    if (folded.path == 2)
+        PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_path_b", this, run_counter_, 1);
+    if (folded.path == 3)
+        PINEFORGE_LOOKUP_INDEX_WORK("cohort_exposure_b_abandoned", this, run_counter_, 1);
+#ifdef PINEFORGE_COHORT_EXPOSURE_FIXTURES
+    detail::verify_cohort_exposure(facts.origins, facts.live_units_by_origin,
+                                  folded.total);
+#endif
+    // The fixture oracle is independent of the selected production path.
+    // It checks every call, including both empty-state early returns.
+    // No aggregate or reservation state is updated by this read.
+    // Callers receive only the clamped exposure value.
+    return folded.total;
+}
+
+int PineExecutionAdapter::source_entry_slot_count() const noexcept {
+    assert(cohorts_by_id_.resident_opened_slot_count() == cohort_opened_slot_count_);
+    if (fixture_verify_source_entry_slots_) {
+        std::size_t direct = 0;
+        for (const auto& row : cohorts_by_id_.resident_rows()) direct += row.second.opened.size();
+        if (direct != cohort_opened_slot_count_) std::abort();
+    }
+    return cohort_opened_slot_count_ > static_cast<std::size_t>(std::numeric_limits<int>::max())
+        ? std::numeric_limits<int>::max()
+        : static_cast<int>(cohort_opened_slot_count_);
+}
+
+PineExecutionAdapter::CohortHeapEstimate
+PineExecutionAdapter::cohort_heap_estimate() const noexcept {
+    // bytes_per_row counts PHYSICAL resident rows; deferred empty rows inflate
+    // the estimate even though they carry no live cohort members.
+    CohortHeapEstimate result;
+    result.resident_rows = cohorts_by_id_.resident_size();
+    result.row_bytes = result.resident_rows * CohortTable::resident_row_bytes();
+    result.directory_bytes = cohorts_by_id_.resident_directory_heap_estimate();
+    for (const auto& row : cohorts_by_id_.resident_rows()) {
+        result.key_bytes += row.first.capacity() + 1;
+        const auto& facts = row.second;
+        result.origin_bytes += facts.origins.heap_bytes_estimate();
+        result.opened_bytes += facts.opened.capacity() * sizeof(native_order::RequestHandle);
+        // Session keys inside handles are shared run-level objects: not counted.
+        result.live_unit_bytes += facts.live_units_by_origin.bucket_count() * sizeof(void*)
+            + facts.live_units_by_origin.size()
+                * (sizeof(decltype(facts.live_units_by_origin)::value_type) + 2 * sizeof(void*));
+    }
+    result.total_bytes = result.row_bytes + result.key_bytes + result.origin_bytes
+        + result.opened_bytes + result.live_unit_bytes + result.directory_bytes;
+    result.bytes_per_row = result.resident_rows == 0 ? 0 : result.total_bytes / result.resident_rows;
+    return result;
+}
+
+// R4-D L10z review fix 6: the exit's placement row is selected by the
+// (exit id, from_entry) pair, so two exits sharing a source id over different
+// entries no longer tie-break on the wrong command sequence.  The pair-less
+// minimum is kept as a documented fallback for a re-issued exit whose row was
+// bound to no entry (it preserves the historical ordering of those rows);
+// UINT64_MAX is returned only when the exit id has no placement row at all.
+// ab9714be pine_fills.cpp:664-670: candidate exit fills tie-break by order creation sequence created_seq
+std::uint64_t PineExecutionAdapter::command_sequence_for_exit(
+        const SourceId& exit_id, const SourceId& from_entry) const {
+    return placement_.command_sequence_for(exit_id, from_entry);
+}
+
+std::optional<std::uint8_t> PineExecutionAdapter::recorded_exit_phase(
+        std::size_t trade_index) const {
+    const std::size_t base = host_ ? detail::run_consumer(*host_).closed_trade_prefix().base : 0;
+    if (trade_index < base)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "exit-phase read precedes the sealed prefix");
+    const auto offset = trade_index - base;
+    if (offset >= trade_exit_phase_.size()) return std::nullopt;
+    return trade_exit_phase_[offset];
+}
+
+bool PineExecutionAdapter::is_open_phase_exit(std::size_t trade_index) const {
+    return recorded_exit_phase(trade_index) == static_cast<std::uint8_t>(NativePathPhase::Open);
+}
+
+std::uint8_t PineExecutionAdapter::exit_phase_value(std::size_t trade_index) const {
+    return recorded_exit_phase(trade_index).value_or(static_cast<std::uint8_t>(NativePathPhase::None));
+}
+
+void PineExecutionAdapter::permute_exit_phases(std::size_t start,
+                                               const std::vector<std::size_t>& indices) {
+    permute_exit_phase_rows(start, indices.size(),
+                           [&](std::size_t i) { return indices[i]; });
+}
+
+void PineExecutionAdapter::permute_exit_phase_rows(
+        std::size_t start, std::size_t count,
+        const std::function<std::size_t(std::size_t)>& source_at) {
+    // A permutation moves bytes, including gaps in the sparse tail.
+    if (position_tail_summary_)
+        position_tail_summary_->invalidate(PositionTailGuard::Amendment,
+                                           PINEFORGE_POSITION_TAIL_DIAGNOSTICS{});
+    const auto none = static_cast<std::uint8_t>(NativePathPhase::None);
+    const std::size_t base = host_ ? detail::run_consumer(*host_).closed_trade_prefix().base : 0;
+    if (start < base)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "exit-phase permutation precedes the sealed prefix");
+    ::pineforge::detail::ScratchSequence<std::uint8_t> permuted;
+    if (host_)
+        permuted.set_directory(detail::run_consumer(*host_).report_scratch_directory(*host_));
+    for (std::size_t i = 0; i < count; ++i)
+        permuted.push_back(exit_phase_value(source_at(i)));
+    for (std::size_t i = 0; i < permuted.size(); ++i) {
+        const std::size_t target = start + i;
+        if (target - base >= trade_exit_phase_.size() && permuted[i] == none) continue;
+        set_exit_phase(target, permuted[i]);
+    }
+}
+
+void PineExecutionAdapter::set_exit_phase(std::size_t trade_index, std::uint8_t phase) {
+    const auto prefix = host_ ? detail::run_consumer(*host_).closed_trade_prefix()
+                             : NativeExecutionConsumer::ClosedTradePrefix{};
+    if (trade_index < prefix.base)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "exit-phase write precedes the sealed prefix");
+    const std::size_t offset = trade_index - prefix.base;
+    if (trade_exit_phase_.empty() && host_)
+        trade_exit_phase_.set_directory(detail::run_consumer(*host_).report_scratch_directory(*host_));
+    if (offset >= trade_exit_phase_.size())
+        trade_exit_phase_.resize(offset + 1, static_cast<std::uint8_t>(NativePathPhase::None));
+    if (trade_index < exit_phase_final_ && trade_exit_phase_[offset] != phase) {
+        // A final phase rewritten: fold the prefix afresh at the next mark.
+        exit_phase_final_ = prefix.base;
+        exit_phase_digest_ = prefix.exit_phase_digest;
+        if (host_) detail::run_consumer(*host_).restart_exit_phases();
+    }
+    trade_exit_phase_.set(offset, phase);
+}
+
+
+namespace {
+bool utc_day_zone(const std::string& tz) { return tz.empty() || tz == "UTC" || tz == "Etc/UTC"; }
+constexpr std::int64_t kChartDayCivilSpan = std::int64_t{1} << 40;
+
+// chart_day_key on a UTC chart for a second `secs` inside the arithmetic's
+// span: gmtime_r's day and month, the kernel's civil date of the floor day
+// (native_calendar::native_civil_date). Everything below reads the floor day
+// alone, so the day's seconds all answer its key, and `index` (when there is
+// one) keeps them with it.
+[[gnu::noinline]] std::int64_t civil_chart_day_key(AdapterLookupIndex* index,
+                                                   std::int64_t secs) noexcept {
+    const std::int64_t days = secs / 86400 - (secs % 86400 < 0 ? 1 : 0);
+    const native_calendar::NativeCivilDate date = native_calendar::native_civil_date(days);
+    const std::int64_t key = std::int64_t{date.day} * 100 + date.month;
+    if (index != nullptr) {
+        index->day_lo = std::max(days * 86400, -kChartDayCivilSpan + 1);
+        index->day_hi = std::min(days * 86400 + 86400, kChartDayCivilSpan);
+        index->day_key = key;
+    }
+    return key;
+}
+
+// Decompose on the exchange or chart clock, with a UTC fallback.
+enum class DayFields { Unavailable, Utc, Local };
+
+[[gnu::noinline]] DayFields libc_day_fields(const std::string& timezone, bool utc_chart,
+                                           std::time_t seconds, std::tm& fields) {
+    const auto utc = [&]() {
+        return ::gmtime_r(&seconds, &fields) ? DayFields::Utc : DayFields::Unavailable;
+    };
+    if (utc_chart) return utc();
+    bool local = false;
+    try {
+        tz_util::ScopedTimezone guard(timezone);
+        local = ::localtime_r(&seconds, &fields) != nullptr;
+    } catch (const std::exception& error) {
+        if (tz_util::timezone_failure_is_resource(error)) throw;
+    } catch (...) {  // Other conversion failures retain the UTC fallback.
+    }
+    return local ? DayFields::Local : utc();
+}
+
+std::int64_t libc_chart_day_key(const std::string& timezone, bool utc_chart,
+                               std::time_t seconds) {
+    std::tm fields{};
+    if (libc_day_fields(timezone, utc_chart, seconds, fields) == DayFields::Unavailable)
+        return std::numeric_limits<std::int64_t>::min();
+    return static_cast<std::int64_t>(fields.tm_mday) * 100
+        + static_cast<std::int64_t>(fields.tm_mon + 1);
+}
+
+}  // namespace
+
+PineStrategyHost::BarTime PineStrategyHost::fixture_chart_time(std::int64_t timestamp_ms) const {
+    const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);
+    std::tm fields{};
+    tz_util::ScopedTimezone guard(chart_timezone_);
+    ::localtime_r(&seconds, &fields);
+    return BarTime::from_tm(fields);
+}
+
+std::int64_t PineExecutionAdapter::chart_day_key(std::int64_t timestamp_ms) const {
+    const std::time_t seconds = static_cast<std::time_t>(timestamp_ms / 1000);
+    const std::string& timezone = staged_.chart_timezone;
+    const bool utc_chart = utc_day_zone(timezone);
+    if (utc_chart) {
+        // gmtime_r's day and month without the libc call every bar paid:
+        // civil arithmetic on the floor day, exact for every second within
+        // +/-2^40 of the epoch. gmtime_r keeps the rest.
+        const std::int64_t secs = static_cast<std::int64_t>(seconds);
+        if (secs > -kChartDayCivilSpan && secs < kChartDayCivilSpan) {
+            // A second of the day last read here answers that day's key: the
+            // day is kept with the consumer that keeps this adapter's lookup
+            // state for the run (the UTC chart-day memo). An unbound adapter, or a
+            // consumer that holds no cache, computes every read as it always did.
+            AdapterLookupIndex* index = parked_lookup_index(host_, this, run_counter_);
+            if (index != nullptr && index->day_lo <= secs && secs < index->day_hi)
+                return index->day_key;
+            return civil_chart_day_key(index, secs);
+        }
+    }
+    return libc_chart_day_key(timezone, utc_chart, seconds);
+}
+
+compat::pine::CapClock PineExecutionAdapter::cap_clock(
+        const NativeDecisionContext& context) const {
+    const auto& tz = staged_.syminfo.timezone;
+    return {context.sub_bar_open_ms,
+            staged_.syminfo.session.empty() ? "24x7" : staged_.syminfo.session,
+            tz.empty() ? "UTC" : tz};
+}
+
+compat::pine::Calculation PineExecutionAdapter::cap_calculation(
+        const NativeDecisionContext& context) const {
+    const auto state = detail::run_state(require_host());
+    const auto* pine_host = pine_view_of(&require_host());
+    const bool magnifier = pine_host
+        ? pine_host->scheduler_.bar_magnifier_enabled()
+        : context.sub_count > 1;
+    return {config_.process_orders_on_close, config_.calc_on_order_fills,
+            coof_recalc_active_, magnifier,
+            !modeled_input() && state.phase == NativeRunPhase::Warmup,
+            modeled_input(),
+            !config_.close_entries_rule_any,
+            context.coordinate.interval_index};
+}
+
+
+std::vector<PineExecutionAdapter::FixturePendingSnapshot>
+PineExecutionAdapter::fixture_pending_snapshots() const {
+    std::vector<FixturePendingSnapshot> rows;
+    rows.reserve(live_handles_.size() + pending_entries_.size()
+                 + pending_bracket_legs_.size()
+                 + pending_same_bar_commands_.size()
+                 + pending_coof_requests_.size()
+                 + source_shadow_pending_.size());
+    // One above every incarnation a row was ever remembered under, erased
+    // rows included (the retired-row compaction).
+    std::uint64_t next_incarnation = std::max<std::uint64_t>(1, placement_.high_water() + 1);
+    struct StagedParentProjection {
+        SourceId id;
+        std::uint64_t command_sequence = 0;
+        std::uint64_t incarnation = 0;
+    };
+    std::vector<StagedParentProjection> staged_parents;
+    for (const auto& handle : live_handles_) {
+        const auto found = placement_.find(handle.incarnation);
+        if (found != placement_.end()) rows.push_back({handle.incarnation, found->second, false});
+    }
+    for (const auto& pending : pending_entries_) {
+        const std::uint64_t incarnation = next_incarnation++;
+        rows.push_back({incarnation, pending.snapshot, true});
+        staged_parents.push_back({pending.snapshot.source_id,
+                                  pending.snapshot.command_sequence,
+                                  incarnation});
+    }
+    std::vector<std::uint64_t> pending_bracket_families;
+    for (const auto& pending : pending_bracket_legs_) {
+        if (std::find(pending_bracket_families.begin(), pending_bracket_families.end(),
+                      pending.family_key) != pending_bracket_families.end()) {
+            continue;
+        }
+        pending_bracket_families.push_back(pending.family_key);
+        std::uint64_t incarnation = 0;
+        if (pending.snapshot.defer_until_post_parent_calculation
+            && pending.snapshot.legs.target().incarnation != 0) {
+            incarnation = pending.snapshot.legs.target().incarnation;
+        } else {
+            const auto parent = std::find_if(
+                staged_parents.begin(), staged_parents.end(),
+                [&](const StagedParentProjection& row) {
+                    return row.id == pending.snapshot.from_entry
+                        && pending.snapshot.command_sequence >= row.command_sequence;
+                });
+            if (parent != staged_parents.end()) {
+                incarnation = parent->incarnation
+                    + (pending.snapshot.command_sequence - parent->command_sequence);
+                next_incarnation = std::max(next_incarnation, incarnation + 1);
+            } else {
+                incarnation = next_incarnation++;
+            }
+        }
+        rows.push_back({incarnation, pending.snapshot, true});
+    }
+    for (const auto& pending : pending_same_bar_commands_)
+        rows.push_back({0, pending.snapshot, true});
+    for (const auto& pending : pending_coof_requests_)
+        rows.push_back({0, pending.snapshot, true});
+    for (const auto& shadow : source_shadow_pending_)
+        rows.push_back({0, shadow.snapshot, true});
+    return rows;
+}
+
+double PineExecutionAdapter::fixture_close_logical_units(
+        const SourceId& id) const noexcept {
+    const auto found = close_logical_units_.find(id);
+    return found == close_logical_units_.end() ? 0.0 : found->second;
+}
+
+std::vector<PineExecutionAdapter::FixtureCloseCallsite>
+PineExecutionAdapter::fixture_close_callsites() const {
+    std::vector<FixtureCloseCallsite> result;
+    result.reserve(close_batch_callsites_.size());
+    for (const auto& row : close_batch_callsites_) {
+        const auto& site = row.second;
+        // Its place among the batch's waiting closes; the first one is 1.
+        const auto place = std::count_if(
+            close_batch_callsites_.begin(), close_batch_callsites_.end(),
+            [&](const auto& other) {
+                return other.second.active
+                    && other.second.queue_sequence <= site.queue_sequence;
+            });
+        result.push_back({site.token, site.active, site.target, site.calls,
+                          site.id, site.comment, static_cast<std::uint64_t>(place)});
+    }
+    return result;
+}
+
+PineCancellationReceipt*
+PineExecutionAdapter::fixture_mutable_cancellation(int index) noexcept try {
+    auto* host = dynamic_cast<PineStrategyHost*>(host_);
+    OrderLink::StandingOrder row;
+    if (!host || !pending_view_.at(index, row) || !row.place) return nullptr;
+    return host->link_.mutable_cancellation(row.place);
+} catch (const std::bad_alloc&) {
+    return nullptr;
+}
+
+
+void PineExecutionAdapter::set_risk_direction(int direction) noexcept { risk_.direction = direction; }
+void PineExecutionAdapter::set_risk_max_cons_loss_days(int value) noexcept { risk_.max_cons_loss_days = value; }
+void PineExecutionAdapter::set_risk_max_drawdown(double value, bool percent) noexcept {
+    risk_.drawdown.amounts[percent] = value;
+}
+void PineExecutionAdapter::set_risk_max_intraday_loss(double value, bool percent) noexcept {
+    risk_.intraday_loss.amounts[percent] = value;
+}
+void PineExecutionAdapter::set_risk_max_position_size(double value) noexcept { risk_.max_position_size = value; }
+PineReplayRiskConfig PineExecutionAdapter::capture_replay_risk_config() const noexcept {
+    PineReplayRiskConfig snapshot;
+    snapshot.direction = risk_.direction;
+    snapshot.max_cons_loss_days = risk_.max_cons_loss_days;
+    snapshot.drawdown = risk_.drawdown;
+    snapshot.intraday_loss = risk_.intraday_loss;
+    snapshot.max_drawdown = risk_.drawdown.amount();
+    snapshot.max_drawdown_percent = risk_.drawdown.amounts[1].value_or(0.0);
+    snapshot.max_intraday_loss = risk_.intraday_loss.amount();
+    snapshot.max_intraday_loss_percent = risk_.intraday_loss.amounts[1].value_or(0.0);
+    snapshot.max_position_size = risk_.max_position_size;
+    snapshot.cap_attachment = cap.attachment();
+    snapshot.cap_configuration = cap.configuration();
+    snapshot.cap_declared = cap.declared();
+    return snapshot;
+}
+void PineExecutionAdapter::restore_replay_risk_config(
+    const PineReplayRiskConfig& snapshot) noexcept {
+    risk_.direction = snapshot.direction;
+    risk_.max_cons_loss_days = snapshot.max_cons_loss_days;
+    risk_.drawdown = snapshot.drawdown;
+    risk_.intraday_loss = snapshot.intraday_loss;
+    risk_.max_position_size = snapshot.max_position_size;
+    cap.restore_replay_configuration(snapshot.cap_attachment, snapshot.cap_configuration,
+                                     snapshot.cap_declared);
+}
+void PineExecutionAdapter::set_margin_call_enabled(bool enabled) noexcept {
+    source_margin_call_enabled_ = enabled;
+}
+void PineExecutionAdapter::enable_intraday_cap() noexcept { cap.attach(); }
+void PineExecutionAdapter::attach_execution_adapter() noexcept { priority.attach(); }
+
+
+void PineExecutionAdapter::refresh_pending_view() noexcept {
+    ++pending_projection_version_;
+    projected_pending_valid_ = false;
+    std::vector<int>{}.swap(projected_pending_indexes_);
+    std::vector<int>{}.swap(projected_pending_next_);
+}
+
+int PineExecutionAdapter::projected_raw_pending_size() const noexcept {
+    const std::size_t total = live_handles_.size()
+        + pending_same_bar_commands_.size() + pending_entries_.size()
+        + pending_bracket_legs_.size() + pending_coof_requests_.size()
+        + source_shadow_pending_.size();
+    return total > static_cast<std::size_t>(std::numeric_limits<int>::max())
+        ? std::numeric_limits<int>::max() : static_cast<int>(total);
+}
+
+bool PineExecutionAdapter::projected_raw_pending_at(
+        int index, const PlacementSnapshot*& snapshot,
+        native_order::RequestHandle& handle) const noexcept {
+    ++projected_raw_pending_calls_; snapshot = nullptr;
+    handle = {};
+    if (index < 0) return false;
+    std::size_t offset = static_cast<std::size_t>(index);
+    if (offset < live_handles_.size()) {
+        handle = live_handles_[offset];
+        const auto found = placement_.find(handle.incarnation);
+        if (found == placement_.end()) return false;
+        snapshot = &found->second;
+        return true;
+    }
+    offset -= live_handles_.size();
+    const auto locate = [&](const auto& rows, auto read) {
+        if (offset >= rows.size()) {
+            offset -= rows.size();
+            return false;
+        }
+        snapshot = &read(rows[offset]);
+        return true;
+    };
+    if (locate(pending_same_bar_commands_,
+               [](const PendingSameBarCommand& row) -> const PlacementSnapshot& {
+                   return row.snapshot;
+               })) return true;
+    if (locate(pending_entries_,
+               [](const PendingEntry& row) -> const PlacementSnapshot& {
+                   return row.snapshot;
+               })) return true;
+    if (locate(pending_bracket_legs_,
+               [](const PendingBracketLeg& row) -> const PlacementSnapshot& {
+                   return row.snapshot;
+               })) return true;
+    if (locate(pending_coof_requests_,
+               [](const PendingCoofRequest& row) -> const PlacementSnapshot& {
+                   return row.snapshot;
+               })) return true;
+    return locate(source_shadow_pending_,
+                  [](const SourceShadowPending& row) -> const PlacementSnapshot& {
+                      return row.snapshot;
+                  });
+}
+
+bool PineExecutionAdapter::same_projected_order(
+        const PlacementSnapshot& left,
+        const PlacementSnapshot& right) noexcept {
+    const auto is_exit = [](PineOrderFamily family) {
+        return family == PineOrderFamily::ExitLimit
+            || family == PineOrderFamily::ExitStop
+            || family == PineOrderFamily::ExitTrail;
+    };
+    if (!is_exit(left.family) || !is_exit(right.family)) return false;
+    return left.source_id == right.source_id
+        && left.from_entry == right.from_entry
+        && left.bracket_origin == right.bracket_origin;
+}
+
+bool PineExecutionAdapter::ensure_projected_pending_index() const try {
+    const auto placements_version = placement_.pending_observer_version_;
+    if (projected_pending_valid_
+        && projected_pending_version_ == pending_projection_version_
+        && projected_placement_version_ == placements_version) return true;
+    struct Key {
+        std::string_view source, from, session;
+        std::uint64_t run, origin;
+        bool operator==(const Key& other) const noexcept {
+            return source == other.source && from == other.from
+                && session == other.session && run == other.run
+                && origin == other.origin;
+        }
+    };
+    struct Hash {
+        std::size_t operator()(const Key& key) const noexcept {
+            std::size_t hash = 0;
+            const auto add = [&](std::size_t value) {
+                hash ^= value + 0x9e3779b9U + (hash << 6U) + (hash >> 2U);
+            };
+            const std::hash<std::string_view> text;
+            add(text(key.source)); add(text(key.from)); add(text(key.session));
+            add(std::hash<std::uint64_t>{}(key.run));
+            add(std::hash<std::uint64_t>{}(key.origin));
+            return hash;
+        }
+    };
+    const int raw_count = projected_raw_pending_size();
+    std::vector<int> indexes;
+    std::vector<int> next(static_cast<std::size_t>(raw_count), -1);
+    std::unordered_map<Key, int, Hash> exits;
+    indexes.reserve(static_cast<std::size_t>(raw_count));
+    exits.reserve(static_cast<std::size_t>(raw_count));
+    // A group's first raw slot survives; later slots form an ordered chain.
+    for (int raw = 0; raw < raw_count; ++raw) {
+        const PlacementSnapshot* row = nullptr;
+        native_order::RequestHandle handle;
+        if (!projected_raw_pending_at(raw, row, handle) || !row) continue;
+        const bool exit = row->family == PineOrderFamily::ExitLimit
+            || row->family == PineOrderFamily::ExitStop
+            || row->family == PineOrderFamily::ExitTrail;
+        if (exit) {
+            const auto& origin = row->bracket_origin;
+            const Key key{row->source_id, row->from_entry, std::string_view(origin.run.session_key.string()),
+                          origin.run.run_number, origin.incarnation};
+            auto inserted = exits.emplace(key, raw);
+            if (!inserted.second) {
+                next[static_cast<std::size_t>(inserted.first->second)] = raw;
+                inserted.first->second = raw;
+                continue;
+            }
+        }
+        indexes.push_back(raw);
+    }
+    // Publish complete integer indexes only; failed allocation leaves exact scans in charge.
+    projected_pending_indexes_.swap(indexes);
+    projected_pending_next_.swap(next);
+    projected_pending_version_ = pending_projection_version_;
+    projected_placement_version_ = placements_version;
+    projected_pending_valid_ = true; return true;
+} catch (const std::bad_alloc&) { projected_pending_valid_ = false; return false; }
+
+const OrderLink* PendingIntentView::link() const noexcept {
+    const auto* host = owner_ ? dynamic_cast<const PineStrategyHost*>(owner_->host_) : nullptr;
+    return host ? &host->link_ : nullptr;
+}
+
+int PendingIntentView::size() const noexcept {
+    const auto* orders = link();
+    return orders ? orders->standing_orders({}) : 0;
+}
+
+bool PendingIntentView::at(int index, OrderLink::StandingOrder& row) const noexcept {
+    const auto* orders = link();
+    if (!orders || index < 0) return false;
+    const auto select = [&](const auto& current) {
+        if (index-- != 0) return true;
+        row = current;
+        return false;
+    };
+    orders->standing_orders(std::cref(select));
+    return index < 0;
+}
+
+int PendingIntentView::probe_fill_qty(int index, double, double* qty,
+                                      int* close_only, int* partition) const noexcept {
+    OrderLink::StandingOrder row;
+    if (!qty || !close_only || !partition || !at(index, row)) return -1;
+    // The machine fixed the transaction at the call. A quote cannot
+    // resize it. Exits have no opening quantity or sizing partition.
+    *qty = row.opening;
+    *close_only = row.opening == 0.0;
+    *partition = row.partition;
+    return std::isnan(row.opening) ? 1 : 0;
+}
+
+int PendingIntentView::level_resolved(int index) const noexcept {
+    OrderLink::StandingOrder row;
+    if (!at(index, row)) return -1;
+    return std::isfinite(row.units);
+}
+
+int PendingIntentView::effective_levels(int index, double* stop, double* limit,
+                                        double* trail_activation) const noexcept {
+    OrderLink::StandingOrder row;
+    if (!stop || !limit || !trail_activation || !at(index, row)) return -1;
+    *stop = row.stop;
+    *limit = row.limit;
+    *trail_activation = row.activation;
+    return 0;
+}
+
+int PendingIntentView::copy_v1(int index, pf_pending_order_v1_t* out) const noexcept {
+    OrderLink::StandingOrder row;
+    if (!out || !at(index, row)) return -1;
+    std::memset(out, 0, sizeof(*out));
+    out->struct_version = PF_PENDING_ORDER_STRUCT_VERSION;
+    out->size = sizeof(*out);
+    copy_pending_prefixed_string(row.prefix, row.id, out->id,
+                                 &out->id_truncated, &out->id_hash64);
+    copy_pending_string(row.from_entry, out->from_entry, &out->from_entry_truncated,
+                        &out->from_entry_hash64);
+    copy_pending_string(row.group, out->oca_name, &out->oca_name_truncated, &out->oca_name_hash64);
+    copy_pending_string(row.comment, out->comment, &out->comment_truncated, &out->comment_hash64);
+    out->type = mirror_order_type(row.family);
+    out->is_long = row.buy;
+    out->oca_type = row.group_kind;
+    out->stop_limit_activated = row.armed;
+    out->limit_price = row.limit;
+    out->stop_price = row.stop;
+    out->profit_ticks = row.profit_ticks;
+    out->loss_ticks = row.loss_ticks;
+    out->trail_points = row.trail_points;
+    out->trail_price = row.trail_price;
+    out->trail_offset = row.trail_offset;
+    out->qty = row.units;
+    out->qty_type = -1;
+    out->qty_percent = row.percent;
+    // A group can reduce one price without changing the exit's plan.
+    // A waiting call only has its request, not a lot to compare it with.
+    out->requested_partial = std::isfinite(row.basis)
+        ? row.plan < row.basis : row.percent < 100.0;
+    if (row.wish) {
+        using Kind = QuantityIntent::Kind;
+        switch (row.wish->kind()) {
+        case Kind::All:
+            out->quantity_intent_kind = 1;
+            out->full_percent_exit_request = 1;
+            break;
+        case Kind::Units:
+            out->quantity_intent_kind = 2;
+            out->quantity_intent_units = row.wish->units();
+            break;
+        case Kind::Fraction:
+            out->quantity_intent_kind = 3;
+            out->quantity_intent_numerator = row.wish->numerator();
+            out->quantity_intent_denominator = row.wish->denominator();
+            out->full_percent_exit_request = row.wish->numerator() == row.wish->denominator();
+            break;
+        }
+    }
+
+    // A working market transaction and a close target survive the call.
+    // Its original own amount, before a possible turn, does not.
+    const bool targeted = row.family == PineOrderFamily::Close;
+    out->pine_frozen_market_instruction_kind = targeted ? 2U : std::isfinite(row.market_units);
+    out->pine_frozen_market_instruction_transaction_units = row.market_units;
+    out->sbmt_tx_qty = row.market_units;
+    out->sbmt_close_qty = targeted ? row.units : kNaN;
+    out->sbmt_close_buy = targeted && row.buy;
+    copy_pending_string(targeted ? row.from_entry : std::string_view{},
+                        out->pine_frozen_market_instruction_target_id,
+                        &out->pine_frozen_market_instruction_target_id_truncated,
+                        &out->pine_frozen_market_instruction_target_id_hash64);
+
+    // Queue places move. They cannot stand in for a birth, a source
+    // sequence or an incarnation. Leave receipt presence bits clear.
+    out->created_bar = out->birth_bar = out->birth_cursor_index = -1;
+    out->coof_cascade_seg_i = out->same_id_stop_deferred_close_all_bar = -1;
+    out->signal_close_mc_bar = out->dormant_hold_bar = out->dormant_reversal_kill_bar = -1;
+    out->birth_cursor_price = out->signal_close_mc_remaining_qty = kNaN;
+    out->frozen_default_qty = out->default_stop_placement_qty = kNaN;
+    out->default_stop_placement_equity = out->default_stop_placement_signal_close = kNaN;
+    out->default_stop_sizing_price = out->sizing_price = out->sizing_equity = kNaN;
+    out->sizing_mark = out->sizing_fx = out->tv_carry_qty = kNaN;
+    out->explicit_placement_equity = out->explicit_slipped_signal_close = kNaN;
+    out->affordability_placement_equity = out->affordability_signal_price = kNaN;
+    out->affordability_held_qty = out->pine_frozen_market_instruction_own_units = kNaN;
+    out->sbmt_own_qty = out->paired_flat_market_transaction_qty = kNaN;
+    out->paired_flat_market_own_qty = out->paired_flat_market_signal_close = kNaN;
+    out->paired_flat_market_signal_equity = out->paired_flat_market_signal_margin_pct = kNaN;
+    out->paired_flat_market_signal_pointvalue = out->paired_flat_market_signal_fx = kNaN;
+    out->dormant_original_stop_price = out->dormant_trail_best = out->dormant_trail_best_start = kNaN;
+    out->suppressed_close_consumed_ledger_qty = out->suppressed_close_retired_ledger_qty = kNaN;
+    const PineCancellationReceipt empty{};
+    const auto& receipt = row.cancellation ? *row.cancellation : empty;
+    out->cancellation_cause = static_cast<std::int32_t>(receipt.cause);
+    out->cancellation_state = receipt.state;
+    out->cancellation_close_claim_release = receipt.close_claim_release;
+    out->cancellation_source_incarnation = receipt.source_incarnation;
+    out->cancellation_source_sequence = receipt.source_sequence;
+    out->cancellation_target_incarnation = receipt.target_incarnation;
+    out->cancellation_target_owner = receipt.target_owner;
+    out->cancellation_target_revision = receipt.target_revision;
+    out->cancellation_close_claim_consumed = receipt.close_claim_consumed;
+    out->cancellation_close_claim_retired = receipt.close_claim_retired;
+    // Preserve the mirror's empty price and leg slots even for callers
+    // that read the values before checking the presence bits.
+    out->legs_definition_limit_price = out->legs_definition_stop_price = kNaN;
+    out->legs_definition_trail_points = out->legs_definition_trail_price = kNaN;
+    out->legs_definition_trail_offset = kNaN;
+    out->legs_definition_profit_ticks = out->legs_definition_loss_ticks = kNaN;
+    out->legs_suspension_revival_definition_limit_price = kNaN;
+    out->legs_suspension_revival_definition_stop_price = kNaN;
+    out->legs_suspension_revival_definition_trail_points = kNaN;
+    out->legs_suspension_revival_definition_trail_price = kNaN;
+    out->legs_suspension_revival_definition_trail_offset = kNaN;
+    out->legs_suspension_revival_definition_profit_ticks = kNaN;
+    out->legs_suspension_revival_definition_loss_ticks = kNaN;
+    out->legs_suspension_replacement_revival_definition_limit_price = kNaN;
+    out->legs_suspension_replacement_revival_definition_stop_price = kNaN;
+    out->legs_suspension_replacement_revival_definition_trail_points = kNaN;
+    out->legs_suspension_replacement_revival_definition_trail_price = kNaN;
+    out->legs_suspension_replacement_revival_definition_trail_offset = kNaN;
+    out->legs_suspension_replacement_revival_definition_profit_ticks = kNaN;
+    out->legs_suspension_replacement_revival_definition_loss_ticks = kNaN;
+    out->legs_last_stage_revival_definition_limit_price = kNaN;
+    out->legs_last_stage_revival_definition_stop_price = kNaN;
+    out->legs_last_stage_revival_definition_trail_points = kNaN;
+    out->legs_last_stage_revival_definition_trail_price = kNaN;
+    out->legs_last_stage_revival_definition_trail_offset = kNaN;
+    out->legs_last_stage_revival_definition_profit_ticks = kNaN;
+    out->legs_last_stage_revival_definition_loss_ticks = kNaN;
+    out->legs_suspension_window_best = out->legs_suspension_window_prefix = kNaN;
+    out->legs_last_suspend_window_best = out->legs_last_suspend_window_prefix = kNaN;
+    out->legs_last_observe_high = out->legs_last_observe_low = kNaN;
+    out->legs_suspension_legs_item0 = out->legs_suspension_legs_item1 =
+        out->legs_suspension_legs_item2 = UINT32_MAX;
+    out->legs_last_suspend_legs_item0 = out->legs_last_suspend_legs_item1 =
+        out->legs_last_suspend_legs_item2 = UINT32_MAX;
+    out->legs_last_suspend_retire_item0 = out->legs_last_suspend_retire_item1 =
+        out->legs_last_suspend_retire_item2 = UINT32_MAX;
+    out->legs_last_restore_legs_item0 = out->legs_last_restore_legs_item1 =
+        out->legs_last_restore_legs_item2 = UINT32_MAX;
+    out->legs_last_cancel_legs_item0 = out->legs_last_cancel_legs_item1 =
+        out->legs_last_cancel_legs_item2 = UINT32_MAX;
+    return 0;
+}
+
+int PendingIntentView::last_bar_dual_entry_path() const noexcept { return 0; }
+
+double PendingIntentView::trail_best_price() const noexcept {
+    double best = kNaN;
+    if (const auto* orders = link()) {
+        const auto read = [&](const auto& row) {
+            if (std::isnan(row.best)) return true;
+            // One scalar cannot report two different lot extremes.
+            if (std::isfinite(best) && best != row.best) {
+                best = kNaN;
+                return false;
+            }
+            best = row.best;
+            return true;
+        };
+        orders->standing_orders(std::cref(read));
+    }
+    return best;
+}
+
+
+// L18 dependency adapter. L8c supplies the approved global prefix end and
+// L6b-4 supplies the bound scratch directory. No sink text/curve API is
+// involved: DESIGN 3.8 permits a second private unlinked scratch file.
+void PineExecutionAdapter::preserve_position_tail_before_seal(
+        std::size_t global_end, const std::string& scratch_directory) {
+    auto* pine = pine_view_of(host_);
+    if (!pine || global_end < pine->trades_.base() || global_end > pine->trades_.size()) {
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                      "invalid Pine position-tail seal prefix");
+    }
+    observe_position_tail_rows(); // never miss a row retired by the row source
+    detail::PositionTailBinding::preserve(position_tail_spill_, pine->trades_, global_end,
+        position_open_script_bar_, scratch_directory,
+        pine->cache_policy_for_run().position_tail_pages);
+}
+
+void PineExecutionAdapter::observe_position_tail_rows() {
+    if (!position_tail_summary_) return;
+    auto* pine = pine_view_of(host_);
+    // Non-Pine hosts can amend rows without the Pine permutation seam.
+    if (!pine) {
+        position_tail_summary_->invalidate(PositionTailGuard::NonPineHost,
+                                           PINEFORGE_POSITION_TAIL_DIAGNOSTICS{});
+        return;
+    }
+    const auto& host = require_host();
+    position_tail_summary_->observe(pine->trades_.base(), host.closed_trade_count(),
+        [&](std::size_t index) -> Trade { return host.get_trade(static_cast<int>(index)); },
+        PINEFORGE_POSITION_TAIL_DIAGNOSTICS{});
+}
+
+double PineStrategyHost::default_entry_qty(double fill_price) const {
+    // TradingView does not validate this query's hypothetical price before
+    // applying the declared sizing mode: fixed sizing ignores it, while
+    // money sizing returns zero for NaN/zero and a signed grid quantity for
+    // a negative price. Observation only: no order or driver state changes.
+    if (adapter_.config_.default_qty_type == static_cast<int>(QtyType::FIXED)) {
+        return ::pine::orders::cut_units(adapter_.config_.default_qty_value, link_.sizing_settings().step);
+    }
+    PineSizingSnapshot sizing;
+    sizing.placement_evaluation = adapter_.history_evaluation_;
+    sizing.fx = adapter_.staged_.account_fx;
+    if (const auto point = detail::callback_point(*this)) {
+        // Mark the account once at the tick-rounded signal. Use the chart
+        // opening rate for both the equity budget and the cost per unit.
+        sizing.mark = nearest_tick(point->price, adapter_.staged_.syminfo.mintick);
+        sizing.fx = account_currency_fx_at(point->decision.script_bar_open_ms);
+        sizing.strategy_equity = marked_equity_at(sizing.mark, sizing.fx);
+        sizing.equity = sizing.strategy_equity;
+    }
+    if (!std::isfinite(fill_price)) return 0.0;
+    const double rounded_price =
+        nearest_tick(std::abs(fill_price), adapter_.staged_.syminfo.mintick);
+    sizing.price = std::copysign(rounded_price, fill_price);
+    return adapter_.default_sizing_units(sizing);
+}
+
+} // namespace pineforge::source
+
+#include "exit_payload_codec.inc"
+
+namespace pineforge::source {
+
+// These definitions are appended so existing source citations
+// keep their line numbers. Only the retained window is addressable; the
+// original count and append digest remain the source hash's logical words.
+const native_order::RequestHandle& OriginRoster::operator[](std::size_t global) const {
+    if (global < base_ || global >= size()) {
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                      "origin roster read outside retained window");
+    }
+    return items_[global - base_];
+}
+
+void OriginRoster::append_positions_of(const native_order::RequestHandle& handle,
+                                       std::vector<std::size_t>& out) const {
+    const auto found = positions_.find(handle.incarnation);
+    if (found == positions_.end()) return;
+    for (const auto position : found->second)
+        if ((*this)[position] == handle) out.push_back(position);
+}
+
+void OriginRoster::retire_before(std::size_t global) {
+    if (global < base_ || global > size()) {
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                      "origin roster retirement outside retained window");
+    }
+    if (global == base_) return;
+    // Commit the non-allocating edits first. A compaction allocation failure
+    // may abort the run, but cannot leave the index using the previous base.
+    for (auto at = positions_.begin(); at != positions_.end();) {
+        auto& positions = at->second;
+        const auto kept = std::lower_bound(positions.begin(), positions.end(), global);
+        positions.erase(positions.begin(), kept);
+        if (positions.empty()) at = positions_.erase(at);
+        else ++at;
+    }
+    items_.erase(items_.begin(), items_.begin() + static_cast<std::ptrdiff_t>(global - base_));
+    base_ = global;
+    if (items_.empty()) {
+        decltype(items_){}.swap(items_);
+        decltype(positions_){}.swap(positions_);
+        return;
+    }
+    // An old peak must not leave a historical vector, inner vector or bucket
+    // allocation resident. Slack is bounded by the current retained window.
+    if (items_.capacity() / 4 > items_.size())
+        decltype(items_)(items_).swap(items_);
+    for (auto& row : positions_) {
+        auto& positions = row.second;
+        if (positions.capacity() / 4 > positions.size())
+            std::vector<std::size_t>(positions).swap(positions);
+    }
+    if (positions_.bucket_count() / 4 > positions_.size())
+        positions_.rehash(positions_.size());
+}
+
+// Called at an outermost bar open, after terminal receipts, placement-row
+// erasure and cohort_remove. Keeping an origin's own retained row is more
+// conservative than keeping only live placements, and preserves every old
+// row reader. Explicit names in live/queued placements also pin an origin
+// whose own row has gone. No persistent release bitmap or lookup is added.
+void PineExecutionAdapter::retire_origin_prefixes() {
+    RetirementObservation observation(*this);
+    auto& work = retirement_work_;
+    ++work.prefix_sweeps;
+    cohorts_by_id_.spill_implicitly();
+    if (detail::retain_retired_rows()) return;
+    // Skip prefix retirement while every nonempty front still has a placement;
+    // later name and ownership checks cannot release such a front. Erasure
+    // invalidates this fact; new/restored cohorts are empty and origins append
+    // after remember. Without that guarantee, run the full retirement walk.
+    if (retired_row_scratch_.origin_fronts_pinned) return;
+    // The front row alone can pin each retained window. Check before building
+    // named, so a resting bracket/stop pair allocates no retirement scratch.
+    if (std::all_of(cohorts_by_id_.begin(), cohorts_by_id_.end(), [this](const auto& row) {
+            auto& counters = retirement_work_;
+            ++counters.cohort_rows;
+            ++counters.certificate_rows;
+            const auto& members = row.second.origins.members();
+            if (members.empty()) return true;
+            ++counters.fronts_tested;
+            const bool present = placement_.contains(members.front().incarnation);
+            if (!present) ++counters.missing_fronts;
+            return present;
+        })) { retired_row_scratch_.origin_fronts_pinned = true; return; }
+    IExecutionConsumer* consumer = bound_consumer();
+    if (!consumer) return;
+    const auto& core = as_native_consumer(*consumer).request_core();
+    std::vector<std::uint64_t> named;
+    const auto name = [&](std::uint64_t incarnation) {
+        if (incarnation != 0) named.push_back(incarnation);
+    };
+    const auto snapshot_names = [&](const PlacementSnapshot& row) {
+        name(row.bracket_origin.incarnation);
+        name(row.paired_reversal_parent.incarnation);
+        name(row.preserved_by_close_all.incarnation);
+        name(row.projection_predecessor);
+        name(row.legs.target().incarnation);
+        name(row.reservation_growth_owner_incarnation);
+    };
+    const auto request_names = [&](const native_order::Request& request) {
+        if (const auto* wait = std::get_if<native_order::WaitForApplied>(&request.owner)) {
+            name(wait->parent.incarnation);
+        } else if (const auto* opening = std::get_if<native_order::BindOpening>(&request.owner)) {
+            name(opening->opening.incarnation);
+        } else if (const auto* openings = std::get_if<native_order::BindOpenings>(&request.owner)) {
+            visit_bound_openings(*openings, name);
+        }
+    };
+    const auto live_names = [&](const native_order::RequestHandle& handle) {
+        name(handle.incarnation);
+        const auto at = placement_.find(handle.incarnation);
+        if (at != placement_.end()) snapshot_names(at->second);
+    };
+    for (const auto& handle : live_handles_) live_names(handle);
+    for (const auto& live : core.live()) {
+        live_names(live.handle());
+        request_names(live.definition->request);
+        if (live.definition->root) name(live.definition->root->incarnation);
+    }
+    for (const auto& leg : pending_bracket_legs_) {
+        snapshot_names(leg.snapshot); request_names(leg.request);
+    }
+    for (const auto& entry : pending_entries_) {
+        snapshot_names(entry.snapshot); request_names(entry.request);
+    }
+    for (const auto& order : delayed_market_orders_) {
+        snapshot_names(order.snapshot); request_names(order.request);
+    }
+    for (const auto& command : pending_same_bar_commands_) {
+        snapshot_names(command.snapshot); request_names(command.request);
+    }
+    for (const auto& shadow : source_shadow_pending_) snapshot_names(shadow.snapshot);
+    for (const auto& pending : pending_coof_requests_) {
+        snapshot_names(pending.snapshot); request_names(pending.request);
+    }
+    for (const auto& revival : pending_margin_revivals_) snapshot_names(revival.snapshot);
+    for (const auto& leg : anchored_relative_legs_) {
+        name(leg.handle.incarnation); name(leg.parent.incarnation); request_names(leg.request);
+    }
+    std::sort(named.begin(), named.end());
+    named.erase(std::unique(named.begin(), named.end()), named.end());
+    for (auto& row : cohorts_by_id_) {
+        ++work.cohort_rows;
+        auto& facts = row.second;
+        auto& origins = facts.origins;
+        std::size_t through = origins.base();
+        for (const auto& origin : origins) {
+            ++work.fronts_tested;
+            const bool present = placement_.contains(origin.incarnation);
+            if (present
+                || std::binary_search(named.begin(), named.end(), origin.incarnation)
+                || facts.live_units_by_origin.find(origin.incarnation)
+                    != facts.live_units_by_origin.end()
+                || std::find(facts.opened.begin(), facts.opened.end(), origin) != facts.opened.end()
+                || core.cohort_contains(facts.handle, origin)) {
+                if (!present && through == origins.base()) ++work.missing_fronts_pinned;
+                break;
+            }
+            ++through;
+        }
+        const auto old_base = origins.base();
+        origins.retire_before(through);
+        work.origins_retired += through - old_base;
+        if (origins.members().empty()) {
+            if (auto* index = adapter_lookup_index(consumer, this, run_counter_, false))
+                index->cohort_sides.erase(facts.handle.value);
+        }
+    }
+    cohorts_by_id_.spill_implicitly();
+    if (auto* index = adapter_lookup_index(consumer, this, run_counter_, false)) {
+        auto& sides = index->cohort_sides;
+        if (sides.bucket_count() / 4 > sides.size()) sides.rehash(sides.size());
+    }
+}
+
+PineExecutionAdapter::RetirementPopulation
+PineExecutionAdapter::retirement_population() const {
+    RetirementPopulation result;
+    result.live = live_handles_.size();
+    result.pending = pending_bracket_legs_.size() + pending_entries_.size()
+        + delayed_market_orders_.size() + pending_same_bar_commands_.size()
+        + source_shadow_pending_.size() + pending_coof_requests_.size()
+        + pending_margin_revivals_.size() + anchored_relative_legs_.size();
+    const auto owners = [&](const native_order::Request& request) {
+        if (const auto* wait = std::get_if<native_order::WaitForApplied>(&request.owner))
+            result.owners += wait->parent.incarnation != 0;
+        else if (const auto* opening = std::get_if<native_order::BindOpening>(&request.owner))
+            result.owners += opening->opening.incarnation != 0;
+        else if (const auto* openings = std::get_if<native_order::BindOpenings>(&request.owner))
+            visit_bound_openings(*openings,
+                [&](std::uint64_t incarnation) { result.owners += incarnation != 0; });
+    };
+    for (const auto& leg : pending_bracket_legs_) owners(leg.request);
+    for (const auto& entry : pending_entries_) owners(entry.request);
+    for (const auto& order : delayed_market_orders_) owners(order.request);
+    for (const auto& command : pending_same_bar_commands_) owners(command.request);
+    for (const auto& request : pending_coof_requests_) owners(request.request);
+    for (const auto& leg : anchored_relative_legs_) owners(leg.request);
+    result.opened = cohort_opened_slot_count_;
+    result.m = result.live + result.pending + result.owners + result.opened;
+    result.R = placement_.size() - result.live;
+    result.C = cohorts_by_id_.size();
+    placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& row) {
+        if (row.family == PineOrderFamily::ExitLimit || row.family == PineOrderFamily::ExitStop
+            || row.family == PineOrderFamily::ExitTrail) {
+            const bool live = std::any_of(live_handles_.begin(), live_handles_.end(),
+                [&](const auto& handle) { return handle.incarnation == incarnation; });
+            if (!live) ++result.retired_exit_rows;
+        }
+        return false;
+    });
+    return result;
+}
+
+} // namespace pineforge::source
+
+namespace pineforge::source {
+
+OriginRoster OriginRoster::from_retired(std::size_t count, std::uint64_t digest) {
+    OriginRoster result;
+    result.base_ = count;
+    result.digest_ = digest;
+    return result;
+}
+
+PineExecutionAdapter::CohortFacts::Record
+PineExecutionAdapter::CohortFacts::retired_record() const noexcept {
+    static_assert(sizeof(Record) == 40, "retired cohort scratch record");
+    return {handle.value, cycle, origins.size(), origins.digest(), erased_opening_sides};
+}
+
+PineExecutionAdapter::CohortFacts
+PineExecutionAdapter::CohortFacts::restore_record(const Record& row, bool /*arena_backed*/) {
+    if (row.handle == 0 || static_cast<std::uint64_t>(
+            static_cast<std::size_t>(row.origin_count)) != row.origin_count
+        || row.erased_sides > 3) {
+        ::pineforge::detail::raise_scratch_io_error(EIO, "scratch cohort invalid record");
+    }
+    CohortFacts facts;
+    facts.handle.value = row.handle;
+    facts.cycle = row.cycle;
+    facts.origins = OriginRoster::from_retired(
+        static_cast<std::size_t>(row.origin_count), row.origin_digest);
+    facts.erased_opening_sides = static_cast<std::uint8_t>(row.erased_sides);
+    return facts;
+}
+
+bool PineExecutionAdapter::CohortFacts::spillable() const noexcept {
+    return origins.members().empty() && opened.empty() && live_units_by_origin.empty();
+}
+
+bool PineExecutionAdapter::CohortFacts::held() const noexcept {
+    // Predicate and held-walk design credited to the contributor of external PR #458.
+    return !opened.empty() || !live_units_by_origin.empty();
+}
+
+// The one place that binds the scratch
+// directory of every adapter-owned L19l table -- part A's cohort and
+// entry-rank tables, part C's placement-minima and consumed-cycle tables --
+// the way set_successor_roots_directory binds every table of the kernel core.
+// ScratchFile and IdPairStore accept the directory they already hold, so
+// calling both public names (this and set_auxiliary_tables_directory) with
+// one directory is harmless. A different directory once a table's file is
+// open throws std::logic_error from that table: bind after reset_for_run and
+// before the first id, as the declaration says.
+void PineExecutionAdapter::set_id_tables_directory(const std::string& directory) {
+    cohorts_by_id_.set_directory(directory);
+    exit_rank_keys_.set_directory(directory);
+    placement_.set_auxiliary_tables_directory(directory);
+    consumed_partial_exit_cycles_.set_directory(directory);
+    if (!position_tail_summary_)
+        position_tail_summary_ = std::make_shared<detail::AdapterPositionTailSummary>();
+    position_tail_summary_->set_directory(directory);
+}
+
+void PineExecutionAdapter::set_cache_policy_for_run(const CacheDefaults& policy) {
+    cohorts_by_id_.set_cache_capacity(policy.cohort_id_pages);
+    exit_rank_keys_.set_cache_capacity(policy.exit_rank_pages);
+    placement_.set_cache_capacity(policy.erased_minima_pages, policy.retained_sequence_pages);
+    consumed_partial_exit_cycles_.set_cache_capacity(policy.consumed_cycle_pages);
+}
+
+} // namespace pineforge::source
+
+// Keep the new storage wiring together, away from part A's
+// cohort / entry-id changes in this translation unit. These paths and file
+// offsets describe storage of existing state, not additional broker state.
+namespace pineforge::source {
+
+void PlacementTable::set_auxiliary_tables_directory(const std::string& directory) {
+    erased_minima_.set_directory(directory); sequence_index_.reset();
+}
+
+void PlacementTable::bind_auxiliary_scratch_tables(const std::shared_ptr<::pineforge::detail::ScratchSlab>& slab) {
+    erased_minima_.bind_scratch_tables(slab, ::pineforge::detail::ScratchResource::erased_data,
+                                      ::pineforge::detail::ScratchResource::erased_index);
+    sequence_index_.reset();
+}
+
+void PlacementTable::fixture_use_memory_auxiliary_tables() {
+    if (high_water_ != 0)
+        throw coded<std::logic_error>(
+            RunFailureCode::engine_invariant, {},
+            "placement auxiliary fixture backend changed after use");
+    erased_minima_.fixture_use_memory_reference(); sequence_index_.reset();
+}
+
+std::uint64_t PlacementTable::auxiliary_disk_bytes() const noexcept {
+    return erased_minima_.disk_bytes();
+}
+
+// Part C's name for the merged binding: set_id_tables_directory above binds
+// the placement minima and consumed-cycle tables together with part A's tables.
+void PineExecutionAdapter::set_auxiliary_tables_directory(const std::string& directory) {
+    set_id_tables_directory(directory);
+}
+
+void PineExecutionAdapter::fixture_use_memory_auxiliary_tables() {
+    placement_.fixture_use_memory_auxiliary_tables();
+    consumed_partial_exit_cycles_.fixture_use_memory_reference();
+}
+
+std::uint64_t PineExecutionAdapter::fixture_auxiliary_disk_bytes() const noexcept {
+    return placement_.auxiliary_disk_bytes() + consumed_partial_exit_cycles_.disk_bytes();
+}
+
+} // namespace pineforge::source
+
+#include "../scratch_table_binders.hpp"
+#include <pineforge/run_failure.hpp>
+
+namespace pineforge::detail {
+
+// The tree and IdPair lanes fill their respective backend-owned seams;
+// the foundation's begin calls and binder declarations remain unchanged.
+void bind_tree_scratch_tables(source::PineExecutionAdapter& adapter,
+                              const std::shared_ptr<ScratchSlab>& slab) {
+    // Refuse a late rebind before either table can change backing/bytes.
+    if (adapter.cohorts_by_id_.size() != 0 || adapter.exit_rank_keys_.size() != 0)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+            "tree scratch backend changed after use");
+    adapter.cohorts_by_id_.bind_scratch(slab, ScratchResource::cohort);
+    adapter.exit_rank_keys_.bind_scratch(slab, ScratchResource::exit_rank);
+}
+
+void bind_id_pair_scratch_tables(source::PineExecutionAdapter& adapter,
+                                 const std::shared_ptr<ScratchSlab>& slab) {
+    adapter.placement_.bind_auxiliary_scratch_tables(slab);
+    adapter.consumed_partial_exit_cycles_.bind_scratch_tables(
+        slab, ScratchResource::consumed_data, ScratchResource::consumed_index);
+}
+
+} // namespace pineforge::detail
+
+namespace pineforge::source {
+
+void PineExecutionAdapter::clear_live() noexcept {
+    pending_write(live_handles_).clear();
+    for (auto& count : retired_row_scratch_.live_families) count = 0;
+    retired_row_scratch_.origin_fronts_pinned = true;
+}
+
+void PineExecutionAdapter::erase_placement(std::uint64_t incarnation) {
+    assert(std::none_of(live_handles_.begin(), live_handles_.end(),
+        [&](const auto& handle) { return handle.incarnation == incarnation; }));
+    // A retained front might now be unpinned. Until a complete all-of proves
+    // otherwise, run the original retirement algorithm on every call: queued
+    // references, owners, opened lots and kernel membership can all change.
+    retired_row_scratch_.origin_fronts_pinned = false;
+    invalidate_retirement();
+    if (placement_.erase(incarnation)) ++retirement_work_.rows_erased;
+}
+
+void PineExecutionAdapter::count_live(const PlacementSnapshot& row, bool adding) noexcept {
+    const auto change = [&](std::size_t slot) {
+        auto& count = retired_row_scratch_.live_families[slot];
+        if (adding) ++count;
+        else { assert(count != 0); --count; }
+    };
+    change(static_cast<std::size_t>(row.family));
+    if (row.family == PineOrderFamily::Order
+        && !finite_positive(row.exit_levels.limit) && !finite_positive(row.exit_levels.stop))
+        change(RetiredRowScratch::market_order_slot);
+    // submit_or_replace initializes dynamic quantity only for !opening;
+    // initialize_l4c_policy captures expansion only for an exit family.
+    // A replacement may carry an immutable capture into any family. Include
+    // it too: close_population never erases a capture; any later creation is
+    // on an exit-family row, which already belongs to this policy population.
+    if (!row.opening || row.family == PineOrderFamily::ExitLimit
+        || row.family == PineOrderFamily::ExitStop || row.family == PineOrderFamily::ExitTrail
+        || row.reservation_expansion.capture().has_value())
+        change(RetiredRowScratch::exit_policy_slot);
+}
+
+void PineExecutionAdapter::assert_live_counts() const noexcept {
+#ifndef NDEBUG
+    std::size_t actual[RetiredRowScratch::family_count + 2]{};
+    for (const auto& handle : live_handles_) {
+        const auto found = placement_.find(handle.incarnation);
+        assert(found != placement_.end());
+        if (found == placement_.end()) continue;
+        const auto& row = found->second;
+        ++actual[static_cast<std::size_t>(row.family)];
+        if (row.family == PineOrderFamily::Order
+            && !finite_positive(row.exit_levels.limit)
+            && !finite_positive(row.exit_levels.stop))
+            ++actual[RetiredRowScratch::market_order_slot];
+        if (!row.opening || row.family == PineOrderFamily::ExitLimit
+            || row.family == PineOrderFamily::ExitStop || row.family == PineOrderFamily::ExitTrail
+            || row.reservation_expansion.capture().has_value())
+            ++actual[RetiredRowScratch::exit_policy_slot];
+    }
+    for (std::size_t i = 0; i < RetiredRowScratch::family_count + 2; ++i)
+        assert(actual[i] == retired_row_scratch_.live_families[i]);
+#endif
+}
+
+bool PineExecutionAdapter::has_live_family(PineOrderFamily family) const noexcept {
+    assert_live_counts();
+    return retired_row_scratch_.live_families[static_cast<std::size_t>(family)] != 0;
+}
+
+bool PineExecutionAdapter::has_live_exit_policy() const noexcept {
+    assert_live_counts();
+    return retired_row_scratch_.live_families[RetiredRowScratch::exit_policy_slot] != 0;
+}
+
+bool PineExecutionAdapter::has_live_trail_policy() const noexcept {
+    assert_live_counts();
+    const auto& counts = retired_row_scratch_.live_families;
+    return counts[static_cast<std::size_t>(PineOrderFamily::Entry)] != 0
+        || counts[static_cast<std::size_t>(PineOrderFamily::ExitStop)] != 0
+        || counts[static_cast<std::size_t>(PineOrderFamily::ExitTrail)] != 0;
+}
+
+// Original exact scans serve allocation failures and independent Debug checks.
+int PineExecutionAdapter::scan_projected_pending_size(
+        const PineExecutionAdapter& owner) noexcept {
+    const int raw_count = owner.projected_raw_pending_size();
+    int count = 0;
+    for (int index = 0; index < raw_count; ++index) {
+        const PlacementSnapshot* candidate = nullptr;
+        native_order::RequestHandle handle;
+        if (!owner.projected_raw_pending_at(index, candidate, handle) || !candidate) continue;
+        bool duplicate = false;
+        if (candidate->family == PineOrderFamily::ExitLimit
+            || candidate->family == PineOrderFamily::ExitStop
+            || candidate->family == PineOrderFamily::ExitTrail) {
+            for (int prior = 0; prior < index; ++prior) {
+                const PlacementSnapshot* earlier = nullptr;
+                native_order::RequestHandle earlier_handle;
+                if (owner.projected_raw_pending_at(prior, earlier, earlier_handle) && earlier
+                    && same_projected_order(*candidate, *earlier)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+        }
+        if (!duplicate && count != std::numeric_limits<int>::max()) ++count;
+    }
+    return count;
+}
+
+bool PineExecutionAdapter::scan_projected_pending_at(
+        const PineExecutionAdapter& owner, int index, const PlacementSnapshot*& snapshot,
+        native_order::RequestHandle& handle, int* raw_index) noexcept {
+    snapshot = nullptr;
+    handle = {};
+    if (raw_index) *raw_index = -1;
+    if (index < 0) return false;
+    const int raw_count = owner.projected_raw_pending_size();
+    int projected = 0;
+    for (int raw = 0; raw < raw_count; ++raw) {
+        const PlacementSnapshot* candidate = nullptr;
+        native_order::RequestHandle candidate_handle;
+        if (!owner.projected_raw_pending_at(raw, candidate, candidate_handle) || !candidate) continue;
+        bool duplicate = false;
+        if (candidate->family == PineOrderFamily::ExitLimit
+            || candidate->family == PineOrderFamily::ExitStop
+            || candidate->family == PineOrderFamily::ExitTrail) {
+            for (int prior = 0; prior < raw; ++prior) {
+                const PlacementSnapshot* earlier = nullptr;
+                native_order::RequestHandle earlier_handle;
+                if (owner.projected_raw_pending_at(prior, earlier, earlier_handle) && earlier
+                    && same_projected_order(*candidate, *earlier)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+        }
+        if (duplicate) continue;
+        if (projected++ == index) {
+            snapshot = candidate;
+            handle = candidate_handle;
+            if (raw_index) *raw_index = raw;
+            return true;
+        }
+    }
+    return false;
+}
+
+int PineExecutionAdapter::projected_pending_size() const noexcept {
+    if (!ensure_projected_pending_index()) return scan_projected_pending_size(*this);
+    const int count = static_cast<int>(projected_pending_indexes_.size());
+#ifndef NDEBUG
+    if (projected_raw_pending_size() <= 256)
+        assert(count == scan_projected_pending_size(*this));
+#endif
+    return count;
+}
+
+bool PineExecutionAdapter::projected_pending_at(
+        int index, const PlacementSnapshot*& snapshot,
+        native_order::RequestHandle& handle) const noexcept {
+    snapshot = nullptr;
+    handle = {};
+    bool found = false;
+    if (index >= 0) {
+        if (!ensure_projected_pending_index())
+            return scan_projected_pending_at(*this, index, snapshot, handle);
+        if (static_cast<std::size_t>(index) < projected_pending_indexes_.size())
+            found = projected_raw_pending_at(
+                projected_pending_indexes_[static_cast<std::size_t>(index)], snapshot, handle);
+    }
+#ifndef NDEBUG
+    if (projected_raw_pending_size() <= 256) {
+        const PlacementSnapshot* expected_snapshot = nullptr;
+        native_order::RequestHandle expected_handle;
+        const bool expected_found = scan_projected_pending_at(
+            *this, index, expected_snapshot, expected_handle);
+        assert(found == expected_found);
+        assert(snapshot == expected_snapshot);
+        assert(handle == expected_handle);
+    }
+#endif
+    return found;
+}
+
+int PineExecutionAdapter::projected_pending_next(int index) const noexcept {
+    if (!projected_pending_valid_) {
+        const PlacementSnapshot* snapshot = nullptr;
+        native_order::RequestHandle handle;
+        int raw = -1;
+        if (!scan_projected_pending_at(*this, index, snapshot, handle, &raw)) return -1;
+        return projected_raw_pending_next(raw);
+    }
+    return projected_raw_pending_next(
+        projected_pending_indexes_[static_cast<std::size_t>(index)]);
+}
+
+int PineExecutionAdapter::projected_raw_pending_next(int raw) const noexcept {
+    // Stay on the scan for the whole observer call, including sibling merges.
+    // The next independent accessor retries the index build.
+    if (raw < 0) return -1;
+    if (!projected_pending_valid_)
+        return raw < projected_raw_pending_size() - 1 ? raw + 1 : -1;
+    return projected_pending_next_[static_cast<std::size_t>(raw)];
+}
+
+} // namespace pineforge::source
+
+namespace pineforge::source {
+
+struct PlacementTable::SequenceIndex {
+    using Status = ::pineforge::detail::ScratchStatus;
+    using Handle = ::pineforge::detail::ScratchHandle;
+    using Buffer = ::pineforge::detail::ScratchBuffer;
+    using Bytes = ::pineforge::detail::ScratchBytes;
+    using Field = ::pineforge::detail::ScratchField;
+    static constexpr auto absent = std::numeric_limits<std::uint64_t>::max();
+
+    // A length-delimited exact identity, followed by big-endian sequence and
+    // incarnation words. Domains 0 and 1 index retained singles and pairs.
+    class Key final : public ::pineforge::detail::ScratchByteSource {
+    public:
+        Key(unsigned domain, std::string_view id,
+            std::optional<std::string_view> from = std::nullopt,
+            std::uint64_t sequence = 0, std::uint64_t incarnation = 0)
+            : domain_(domain), id_(id), from_(from),
+              sequence_(sequence), incarnation_(incarnation) {
+            if (id.size() > absent - 33
+                || (from && from->size() > absent - 33 - id.size()))
+                throw std::length_error("retained identity key is too long");
+        }
+        std::uint64_t prefix_size() const noexcept {
+            return 9 + id_.size() + (from_ ? 8 + from_->size() : 0);
+        }
+        std::uint64_t size() const noexcept override { return prefix_size() + 16; }
+        Status read(std::uint64_t offset, Buffer destination) const noexcept override {
+            if (offset > size() || destination.size > size() - offset
+                || (destination.size && !destination.data)) return Status::programming_error;
+            for (std::size_t index = 0; index < destination.size; ++index)
+                destination.data[index] = static_cast<std::byte>(byte(offset + index));
+            return Status::ok;
+        }
+    private:
+        static unsigned char word(std::uint64_t value, std::uint64_t at) noexcept {
+            return static_cast<unsigned char>(value >> (8 * (7 - at)));
+        }
+        unsigned char byte(std::uint64_t at) const noexcept {
+            if (at == 0) return static_cast<unsigned char>(domain_);
+            --at;
+            if (at < 8) return word(id_.size(), at);
+            at -= 8;
+            if (at < id_.size()) return static_cast<unsigned char>(id_[at]);
+            at -= id_.size();
+            if (from_) {
+                if (at < 8) return word(from_->size(), at);
+                at -= 8;
+                if (at < from_->size()) return static_cast<unsigned char>((*from_)[at]);
+                at -= from_->size();
+            }
+            return at < 8 ? word(sequence_, at) : word(incarnation_, at - 8);
+        }
+        unsigned domain_;
+        std::string_view id_;
+        std::optional<std::string_view> from_;
+        std::uint64_t sequence_, incarnation_;
+    };
+
+    static Status compare(void* context, const ::pineforge::detail::ScratchByteSource& a,
+                          const ::pineforge::detail::ScratchByteSource& b, int& order) noexcept {
+        ++static_cast<SequenceIndex*>(context)->operations;
+        std::array<std::byte, 128> left{}, right{};
+        const auto common = std::min(a.size(), b.size());
+        for (std::uint64_t offset = 0; offset < common;) {
+            const auto count = static_cast<std::size_t>(
+                std::min<std::uint64_t>(left.size(), common - offset));
+            auto status = a.read(offset, {left.data(), count});
+            if (status != Status::ok) return status;
+            status = b.read(offset, {right.data(), count});
+            if (status != Status::ok) return status;
+            const int compared = std::memcmp(left.data(), right.data(), count);
+            if (compared != 0) { order = compared; return Status::ok; }
+            offset += count;
+        }
+        order = a.size() < b.size() ? -1 : b.size() < a.size() ? 1 : 0;
+        return Status::ok;
+    }
+
+    static std::unique_ptr<::pineforge::detail::ScratchBacking> make_backing(
+            CacheCapacity capacity) {
+        // Derived identities are not command scopes. The factory snapshots
+        // the observer, so isolate their accounting without changing the
+        // backing selection, shared byte budget or failure propagation.
+        struct RestoreObserver {
+            ::pineforge::detail::ScratchIoObserver previous =
+                detail::set_command_scratch_io_observer({});
+            ~RestoreObserver() { detail::set_command_scratch_io_observer(previous); }
+        } restore;
+        // One allowance sizes the shared slab in both prefix and read phases.
+        auto backing = ::pineforge::detail::make_command_scratch_backing(512, capacity);
+        const auto observer = detail::sequence_cache_observer;
+        if (observer.created) observer.created(observer.context, *backing);
+        return backing;
+    }
+
+    mutable std::uint64_t operations = 0;
+    std::unique_ptr<::pineforge::detail::ScratchBacking> backing;
+    std::unique_ptr<::pineforge::detail::CommandScratchStore> store;
+    SequenceIndex(SequenceIndex&&) = delete;
+    SequenceIndex& operator=(SequenceIndex&&) = delete;
+    explicit SequenceIndex(CacheCapacity capacity)
+        : backing(make_backing(capacity)),
+          store(std::make_unique<::pineforge::detail::CommandScratchStore>(
+              ::pineforge::detail::ScratchStoreConfig{
+                  2, 512, 1, 1, {0x6578697473657131ULL, this, compare},
+                  ::pineforge::detail::ScratchOpenMode::create_empty}, backing.get())) {
+        require(store->status());
+    }
+    void require(Status status) const {
+        if (status == Status::ok) return;
+        if (status == Status::io_error)
+            ::pineforge::detail::rethrow_carried_scratch_failure(store->carried_failure());
+        throw coded<std::logic_error>(
+            status == Status::io_error ? RunFailureCode::scratch_io_failed
+                                       : RunFailureCode::engine_invariant,
+            {}, "retained sequence index operation failed");
+    }
+    struct Transaction {
+        SequenceIndex& index;
+        explicit Transaction(SequenceIndex& value) : index(value) {
+            ++index.operations;
+            index.require(index.store->begin());
+        }
+        ~Transaction() {
+            if (index.store->transaction_active()) (void)index.store->rollback();
+        }
+        void commit() {
+            ++index.operations;
+            index.require(index.store->commit(::pineforge::detail::ScratchDurability::buffered));
+        }
+    };
+    Handle seek(const Key& key) const {
+        ++operations;
+        Handle handle = ::pineforge::detail::scratch_no_handle;
+        const auto status = store->lower_bound(key, handle);
+        if (status != Status::end) require(status);
+        return handle;
+    }
+    bool matches(Handle handle, const Key& key, std::uint64_t bytes) const {
+        if (handle == ::pineforge::detail::scratch_no_handle) return false;
+        ::pineforge::detail::ScratchRecordInfo info{};
+        ++operations;
+        require(store->point(handle, info));
+        if (info.key_bytes < bytes || (bytes == key.size() && info.key_bytes != bytes))
+            return false;
+        std::array<std::byte, 128> left{}, right{};
+        for (std::uint64_t offset = 0; offset < bytes;) {
+            const auto count = static_cast<std::size_t>(
+                std::min<std::uint64_t>(left.size(), bytes - offset));
+            ++operations;
+            require(store->read(handle, Field::key, offset, {left.data(), count}));
+            require(key.read(offset, {right.data(), count}));
+            if (std::memcmp(left.data(), right.data(), count) != 0) return false;
+            offset += count;
+        }
+        return true;
+    }
+    Handle find(const Key& key) const {
+        const auto handle = seek(key);
+        return matches(handle, key, key.size()) ? handle : ::pineforge::detail::scratch_no_handle;
+    }
+    std::uint64_t minimum(unsigned domain, std::string_view id,
+                          std::optional<std::string_view> from = std::nullopt) const {
+        const Key probe(domain, id, from);
+        const auto handle = seek(probe);
+        if (!matches(handle, probe, probe.prefix_size())) return absent;
+        std::array<std::byte, 8> bytes{};
+        ++operations;
+        require(store->read(handle, Field::key, probe.prefix_size(), {bytes.data(), bytes.size()}));
+        std::uint64_t result = 0;
+        for (const auto byte : bytes)
+            result = (result << 8) | std::to_integer<unsigned char>(byte);
+        return result;
+    }
+    void put(const Key& key, Bytes bytes = {}) {
+        ::pineforge::detail::ScratchSpanSource value(bytes);
+        Handle handle = ::pineforge::detail::scratch_no_handle;
+        ++operations;
+        require(store->put(key, value, handle));
+    }
+    void erase(const Key& key) {
+        const auto handle = find(key);
+        if (handle == ::pineforge::detail::scratch_no_handle)
+            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                          "retained sequence identity is absent");
+        ++operations;
+        require(store->erase(handle));
+    }
+    void insert(std::uint64_t incarnation, const PlacementSnapshot& row) {
+        put(Key(0, row.source_id, std::nullopt, row.command_sequence, incarnation));
+        put(Key(1, row.source_id, row.from_entry, row.command_sequence, incarnation));
+    }
+    void remove(std::uint64_t incarnation, const PlacementSnapshot& row) {
+        erase(Key(0, row.source_id, std::nullopt, row.command_sequence, incarnation));
+        erase(Key(1, row.source_id, row.from_entry, row.command_sequence, incarnation));
+    }
+};
+
+PlacementTable::SequenceIndex& PlacementTable::sequence_index() const {
+    if (!sequence_index_) {
+        auto next = std::make_shared<SequenceIndex>(sequence_cache_capacity_);
+        SequenceIndex::Transaction transaction(*next);
+        // Appends and erasures can precede the first sequence reader.
+        // Build from the current retained rows, also on replacement or recovery.
+        visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& row) {
+            ++sequence_rows_;
+            next->insert(incarnation, row);
+            return false;
+        });
+        transaction.commit();
+        sequence_index_ = std::move(next);
+    }
+    return *sequence_index_;
+}
+
+void PlacementTable::prepare_place(std::uint64_t incarnation) {
+    // All allocation precedes the backed update. place() then only moves an
+    // owning pointer into reserved storage, so it cannot fail after commit.
+    const auto reserve = [](auto& rows, std::size_t required) {
+        if (required <= rows.capacity()) return;
+        const auto grown = rows.capacity()
+            + std::min(rows.capacity(), rows.max_size() - rows.capacity());
+        rows.reserve(std::max(required, grown));
+    };
+    if (old_only_) {
+        reserve(old_, old_.size() + 1U);
+        return;
+    }
+    if (window_rows_ == 0 && (old_.empty() || incarnation > old_.back().first)) {
+        reserve(window_, 1);
+    } else if (incarnation < base_) {
+        reserve(old_, old_.size() + 1);
+    } else {
+        const auto index = head_ + static_cast<std::size_t>(incarnation - base_);
+        constexpr std::size_t kDenseFloor = 64;
+        const auto span = std::max(window_.size() - head_,
+                                   static_cast<std::size_t>(incarnation - base_) + 1U);
+        const bool dense = span <= kDenseFloor || span <= 4U * window_rows_;
+        if (window_rows_ != 0 && !dense) {
+            reserve(old_, old_.size() + window_rows_ + 1U);
+            for (std::size_t slot = head_; slot < window_.size(); ++slot) {
+                if (!window_[slot]) continue;
+                old_.emplace_back(
+                    base_ + static_cast<std::uint64_t>(slot - head_),
+                    std::move(window_[slot]));
+                ++placement_work_;
+            }
+            window_.clear();
+            head_ = 0;
+            window_rows_ = 0;
+            base_ = std::numeric_limits<std::uint64_t>::max();
+            old_only_ = true;
+            return;
+        }
+        if (index >= window_.size()) reserve(window_, index + 1);
+    }
+}
+
+void PlacementTable::change_sequences(std::uint64_t incarnation,
+                                     const PlacementSnapshot* before,
+                                     const PlacementSnapshot* after) {
+    static_assert(std::is_nothrow_move_assignable_v<PlacementSnapshot>,
+                  "placement publication must not fail after its identity update");
+    // Appends and erasures need no index until a sequence reader asks for it:
+    // retained placements and erased minima remain authoritative. Keep the
+    // transactional identity replacement even before the first read, so a
+    // failed backed publication cannot change a retained row.
+    if (!sequence_index_ && (!before || !after)) return;
+    if (before && after && before->source_id == after->source_id
+        && before->from_entry == after->from_entry
+        && before->command_sequence == after->command_sequence) return;
+    try {
+        auto& index = sequence_index();
+        SequenceIndex::Transaction transaction(index);
+        if (before) index.remove(incarnation, *before);
+        if (after) index.insert(incarnation, *after);
+        transaction.commit();
+    } catch (...) {
+        // Placements are still unchanged. Discard all possibly stale derived
+        // handles; the next use reconstructs from the authoritative rows.
+        sequence_index_.reset();
+        throw;
+    }
+}
+
+std::array<std::uint64_t, 2> PlacementTable::retained_sequences(
+        const SourceId& id, const SourceId& from) const {
+    constexpr auto absent = SequenceIndex::absent;
+    if (!sequence_index_ && size_ <= kWindowReserve) {
+        // Bound the direct read by the existing window reservation size.
+        // These are authoritative rows, so identity rewrites and duplicate
+        // minima need neither a second durable container nor speculative keys.
+        std::array<std::uint64_t, 2> result{absent, absent};
+        visit_rows([&](std::uint64_t, const PlacementSnapshot& row) {
+            ++sequence_rows_;
+            if (row.source_id == id) {
+                result[0] = std::min(result[0], row.command_sequence);
+                if (row.from_entry == from)
+                    result[1] = std::min(result[1], row.command_sequence);
+            }
+            return false;
+        });
+        return result;
+    }
+    const auto& index = sequence_index();
+    return {index.minimum(0, id), index.minimum(1, id, from)};
+}
+
+std::array<std::uint64_t, 5> PlacementTable::sequence_work() const noexcept {
+    if (!sequence_index_) return {sequence_queries_, sequence_rows_, 0, 0, 0};
+    const auto stats = sequence_index_->store->stats();
+    return {sequence_queries_, sequence_rows_, sequence_index_->operations,
+            stats.page_reads + stats.page_writes + stats.syncs,
+            stats.resident_bytes + sizeof(SequenceIndex)};
+}
+
+} // namespace pineforge::source
+
+namespace pineforge::source {
+namespace {
+template<class T>
+bool retirement_capacity_excessive(const std::vector<T>& values) {
+    // Express size * 4 < capacity without overflowing the size type.
+    return values.capacity() != 0 && values.size() <= (values.capacity() - 1) / 4;
+}
+
+template<class T>
+void compact_retirement_set(std::vector<T>& values) {
+    if (retirement_capacity_excessive(values)) std::vector<T>(values).swap(values);
+}
+
+template<class T>
+void canonical_retirement_set(std::vector<T>& values, bool compact) {
+    // Refill includes duplicate references. Keep room for them after the
+    // distinct set is formed, so an unchanged refill never has to regrow.
+    if (compact) compact_retirement_set(values);
+    std::sort(values.begin(), values.end());
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+}
+} // namespace
+
+bool PineExecutionAdapter::capture_retirement_inputs(RetirementInputs& inputs) const {
+    inputs.roots.clear();
+    inputs.askable.clear();
+    inputs.groups.clear();
+    inputs.bar_numbers.clear();
+    inputs.marks.clear();
+    const auto root = [&](std::uint64_t value) {
+        if (value != 0) inputs.roots.push_back(value);
+    };
+    const auto snapshot = [&](const PlacementSnapshot& value) {
+        root(value.bracket_origin.incarnation);
+        root(value.paired_reversal_parent.incarnation);
+        root(value.preserved_by_close_all.incarnation);
+        root(value.projection_predecessor);
+        root(value.legs.target().incarnation);
+        root(value.reservation_growth_owner_incarnation);
+        if (value.sequential_group != 0) inputs.groups.push_back(value.sequential_group);
+        if (value.projection_created_bar_pinned)
+            inputs.bar_numbers.push_back(value.projection_created_bar);
+    };
+    const auto request = [&](const native_order::Request& value) {
+        if (const auto* wait = std::get_if<native_order::WaitForApplied>(&value.owner)) {
+            root(wait->parent.incarnation);
+        } else if (const auto* opening = std::get_if<native_order::BindOpening>(&value.owner)) {
+            root(opening->opening.incarnation);
+        } else if (const auto* openings = std::get_if<native_order::BindOpenings>(&value.owner)) {
+            visit_bound_openings(*openings, root);
+        }
+    };
+    for (const auto& handle : live_handles_) {
+        root(handle.incarnation);
+        inputs.askable.push_back(handle.incarnation);
+        const auto row = placement_.find(handle.incarnation);
+        if (row == placement_.end()) continue;
+        if (row->second.sequential_group != 0)
+            inputs.groups.push_back(row->second.sequential_group);
+        if (row->second.family == PineOrderFamily::Entry)
+            inputs.bar_numbers.push_back(row->second.projection_created_bar);
+    }
+    for (const auto& cohort : cohorts_by_id_.held_rows()) {
+        for (const auto& opening : cohort.second.opened) {
+            root(opening.incarnation);
+            inputs.askable.push_back(opening.incarnation);
+        }
+    }
+    if (auto* pine = pine_view_of(host_))
+        for (const auto& lot : pine->pyramid_entries_) root(lot.entry_incarnation);
+    for (const auto& handle : first_open_newborns_) root(handle.incarnation);
+    for (const auto& entry : live_by_source_key_) root(entry.second.incarnation);
+    for (const auto& leg : pending_bracket_legs_) { snapshot(leg.snapshot); request(leg.request); }
+    for (const auto& entry : pending_entries_) { snapshot(entry.snapshot); request(entry.request); }
+    for (const auto& order : delayed_market_orders_) { snapshot(order.snapshot); request(order.request); }
+    for (const auto& command : pending_same_bar_commands_) { snapshot(command.snapshot); request(command.request); }
+    for (const auto& shadow : source_shadow_pending_) snapshot(shadow.snapshot);
+    for (const auto& pending : pending_coof_requests_) { snapshot(pending.snapshot); request(pending.request); }
+    for (const auto& revival : pending_margin_revivals_) snapshot(revival.snapshot);
+    for (const auto& leg : anchored_relative_legs_) {
+        root(leg.handle.incarnation); root(leg.parent.incarnation); request(leg.request);
+    }
+    root(materializing_parent_.incarnation);
+    for (const auto* plan : {&short_seed_, &pending_short_seed_.plan}) {
+        root(plan->long_entry.incarnation);
+        root(plan->materialize_long.incarnation);
+        root(plan->final_short.incarnation);
+    }
+    root(short_seed_long_candidate_.incarnation);
+    for (const auto mark : market_pyramid_adds_) inputs.marks.push_back(mark);
+    if (auto* consumer = bound_consumer()) {
+        const auto& native = as_native_consumer(*consumer);
+        for (const auto& working : native.request_core().live())
+            root(working.definition->handle.incarnation);
+        assert(native.event_window_start() <= receipt_cursor_ + 1);
+        native.visit_commands_after(receipt_cursor_, [&](const native_order::CommandEvent& command) {
+            std::visit([&](const auto& event) {
+                using Event = std::decay_t<decltype(event)>;
+                if constexpr (std::is_same_v<Event, native_order::RejectedEvent>
+                              || std::is_same_v<Event, native_order::NativeRiskEvent>) {
+                    // These events name no request.
+                } else if constexpr (std::is_same_v<Event, native_order::ReplacedEvent>) {
+                    root(event.predecessor().incarnation); root(event.successor().incarnation);
+                } else if constexpr (std::is_same_v<Event, native_order::ReplaceRejectedEvent>) {
+                    root(event.target().incarnation);
+                } else if constexpr (std::is_same_v<Event, native_order::NotWorkingEvent>
+                                     || std::is_same_v<Event, native_order::InvalidHandleEvent>) {
+                    root(event.target.incarnation);
+                } else {
+                    if (event.definition) root(event.definition->handle.incarnation);
+                    if constexpr (std::is_same_v<Event, native_order::ReservationReducedEvent>
+                                  || std::is_same_v<Event, native_order::DeferredGroupAdjustmentEvent>)
+                        root(event.recipient.incarnation);
+                }
+            }, command);
+            return false;
+        });
+    }
+    // Multiplicity can fall while the distinct sets stay equal. Report that
+    // capacity debt before canonicalization so it can invalidate the gate.
+    const bool excess_capacity = retirement_capacity_excessive(inputs.roots)
+        || retirement_capacity_excessive(inputs.askable)
+        || retirement_capacity_excessive(inputs.groups)
+        || retirement_capacity_excessive(inputs.bar_numbers)
+        || retirement_capacity_excessive(inputs.marks);
+    const bool compact = !retirement_gate_.certified;
+    canonical_retirement_set(inputs.roots, compact);
+    canonical_retirement_set(inputs.askable, compact);
+    canonical_retirement_set(inputs.groups, compact);
+    canonical_retirement_set(inputs.bar_numbers, compact);
+    canonical_retirement_set(inputs.marks, compact);
+    return excess_capacity;
+}
+
+void PineExecutionAdapter::observe_retirement_expiry(
+        const PlacementSnapshot& value, std::int64_t interval) noexcept {
+    auto& gate = retirement_gate_;
+    const bool close_age = value.family == PineOrderFamily::Close && value.immediately;
+    const bool stop_age = value.opening && value.family == PineOrderFamily::Entry
+        && value.projection_position_side == static_cast<std::int32_t>(PositionSide::FLAT)
+        && finite_positive(value.exit_levels.stop) && !finite_positive(value.exit_levels.limit);
+    if ((close_age || stop_age) && value.projection_created_bar >= interval)
+        gate.interval_expiry = std::min(gate.interval_expiry,
+            static_cast<std::int64_t>(value.projection_created_bar) + 1);
+    if ((value.family == PineOrderFamily::Entry || value.family == PineOrderFamily::Order)
+        && value.placement_script_open_ms >= last_broker_open_ms_)
+        gate.broker_expiry = std::min(gate.broker_expiry, value.placement_script_open_ms);
+}
+
+void PineExecutionAdapter::finish_retirement_phases() {
+    const std::size_t base = detail::run_consumer(require_host()).closed_trade_prefix().base;
+    if (exit_phase_final_ < base)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                       "exit-phase fold precedes the sealed prefix");
+    for (; exit_phase_final_ < base + trade_exit_phase_.size(); ++exit_phase_final_)
+        exit_phase_digest_ = fold_exit_phase(exit_phase_digest_,
+                                             trade_exit_phase_.at(exit_phase_final_ - base));
+    detail::run_consumer(require_host()).finish_exit_phase_restart();
+}
+
+void PineExecutionAdapter::erase_retired_rows(const NativeDecisionContext& context) {
+    auto& gate = retirement_gate_;
+    if (detail::retain_retired_rows() || !bound_consumer()
+        || placement_.size() <= live_handles_.size()) {
+        gate = {};
+        sweep_retired_rows(context, retirement_work_);
+        return;
+    }
+    const bool excess_capacity = capture_retirement_inputs(gate.current);
+    const auto interval = static_cast<std::int64_t>(context.coordinate.interval_index);
+    const auto cycle = NativeExecutionConsumer::last_opened_cycle(require_host());
+    const bool unchanged = gate.certified && gate.cycle == cycle
+        && interval >= gate.interval && interval < gate.interval_expiry
+        && last_broker_open_ms_ >= gate.broker_open && last_broker_open_ms_ <= gate.broker_expiry
+        && gate.current == gate.saved;
+    if (unchanged && !excess_capacity) {
+#ifndef NDEBUG
+        // Use the original reader on these very inputs, including its phase
+        // publication. Only retirement state must remain unchanged.
+        const auto count = placement_.size();
+        const auto erased = placement_.erased_rows();
+        const auto digest = placement_.erased_digest();
+        const auto before = retirement_validation_state();
+        RetirementWork validation;
+        sweep_retired_rows(context, validation);
+        assert(placement_.size() == count && placement_.erased_rows() == erased
+            && placement_.erased_digest() == digest
+            && "unchanged retirement sweep erased a placement");
+        assert(retired_row_scratch_.doomed.empty()
+            && "unchanged retirement sweep found an erasable placement");
+        assert(retirement_validation_state() == before
+            && "unchanged retirement sweep changed placement, pin or cohort state");
+        retirement_work_.validation_sweeps += validation.placement_sweeps;
+        retirement_work_.validation_row_visits += validation.row_visits;
+#else
+        finish_retirement_phases();
+#endif
+        return;
+    }
+    gate.certified = false;
+    std::swap(gate.saved, gate.current);
+    // Saved inputs are only compared, so only their distinct values need
+    // space. The refill buffer is compacted at its raw size during capture.
+    compact_retirement_set(gate.saved.roots);
+    compact_retirement_set(gate.saved.askable);
+    compact_retirement_set(gate.saved.groups);
+    compact_retirement_set(gate.saved.bar_numbers);
+    compact_retirement_set(gate.saved.marks);
+    gate.interval_expiry = gate.broker_expiry = std::numeric_limits<std::int64_t>::max();
+    const auto erased = placement_.erased_rows();
+    sweep_retired_rows(context, retirement_work_);
+    // Refresh both buffers even after a removal, releasing obsolete capacity
+    // while uncertified and warming the next refill before certification.
+    capture_retirement_inputs(gate.current);
+    // Certify only a sweep which had no rows to remove.
+    if (placement_.erased_rows() != erased || !retired_row_scratch_.doomed.empty()) return;
+    if (!(gate.current == gate.saved)) return;
+    gate.cycle = cycle;
+    gate.interval = interval;
+    gate.broker_open = last_broker_open_ms_;
+    gate.certified = true;
+}
+
+#ifndef NDEBUG
+std::array<std::uint64_t, 3> PineExecutionAdapter::retirement_validation_state() const {
+    // Bounded workspace: stream the same objects before and after, including
+    // object bytes, owned names and lifecycle payloads. No historical copy.
+    BrokerStateHashSink placements;
+    placements.u(placement_.size());
+    placements.u(placement_.high_water());
+    placements.u(placement_.erased_rows());
+    placements.u(placement_.erased_digest());
+    placement_.visit_rows([&](std::uint64_t incarnation, const PlacementSnapshot& row) {
+        placements.u(incarnation);
+        placements.bytes(&row, sizeof(row));
+        placements.s(row.source_id); placements.s(row.from_entry);
+        placements.s(row.comment); placements.s(row.oca_name); placements.s(row.close_first_id);
+        row.legs.visit(placements);
+        return false;
+    });
+    std::uint64_t pins = 0, cohorts = 0;
+    for (const auto& entry : bracket_families_) {
+        BrokerStateHashSink row;
+        row.u(entry.first); row.u(entry.second.settled_count()); row.u(entry.second.settled_digest());
+        for (const auto& handle : entry.second.working_tail()) row.u(handle.incarnation);
+        for (const auto& fact : entry.second.consumed_facts()) { row.u(fact.first); row.u(fact.second); }
+        pins ^= row.h;
+    }
+    for (const auto mark : market_pyramid_adds_) {
+        BrokerStateHashSink row;
+        row.u(mark);
+        pins ^= row.h;
+    }
+    BrokerStateHashSink witnesses;
+    const auto& sweep = retired_row_scratch_;
+    for (const auto* names : {&sweep.roots, &sweep.askable_origins}) {
+        witnesses.u(names->size());
+        for (const auto value : *names) witnesses.u(value);
+    }
+    pins ^= witnesses.h;
+    for (const auto& entry : cohorts_by_id_.resident_rows()) {
+        const auto& facts = entry.second;
+        BrokerStateHashSink row;
+        row.s(entry.first); row.u(facts.handle.value); row.i(facts.cycle);
+        row.u(facts.origins.base()); row.u(facts.origins.size()); row.u(facts.origins.digest());
+        row.u(facts.origins.members().size());
+        if (!facts.origins.members().empty()) row.u(facts.origins.members().front().incarnation);
+        row.u(facts.erased_opening_sides);
+        for (const auto& opening : facts.opened) row.u(opening.incarnation);
+        std::uint64_t units = 0;
+        for (const auto& value : facts.live_units_by_origin) {
+            BrokerStateHashSink unit;
+            unit.u(value.first); unit.d(value.second);
+            units ^= unit.h;
+        }
+        row.u(units);
+        cohorts ^= row.h;
+    }
+    BrokerStateHashSink summary;
+    summary.u(cohorts_by_id_.size()); summary.u(cohorts);
+    summary.u(settled_bracket_digest_); summary.u(settled_bracket_families_.size());
+    summary.b(retired_row_scratch_.origin_fronts_pinned);
+    return {placements.h, pins, summary.h};
+}
+#endif
+} // namespace pineforge::source
+
+#include "pine_adapter_probe.hpp"
+
+namespace pineforge::source::detail {
+
+CohortExposureFold fold_cohort_exposure(
+        const OriginRoster& origins,
+        const std::unordered_map<std::uint64_t, double>& live_units_by_origin) noexcept {
+    if (live_units_by_origin.empty() || origins.members().empty()) return {0.0, 0, 0};
+    std::uint64_t steps = 0;
+    std::uint8_t path = 1;
+    double total = 0.0;
+    const auto add = [&](double units) {
+        if (std::isfinite(units) && units > 0.0) total += units;
+    };
+    const auto result = [&]() -> CohortExposureFold {
+        return {std::isfinite(total) ? total : 0.0, steps, path};
+    };
+    if (origins.members().size() > 4 * live_units_by_origin.size() + 16) {
+        // Positions are disjoint across incarnations and ascending within
+        // each row. Sorting all occurrences restores the roster's order.
+        struct Term { std::size_t position; double units; };
+        Term buf[kCohortFoldStack];
+        std::size_t n = 0;
+        std::size_t mapped = 0;
+        bool abandoned = false;
+        for (const auto& unit : live_units_by_origin) {
+            ++steps;
+            const auto* positions = origins.positions_of(unit.first);
+            if (!positions) continue;
+            for (const auto position : *positions) {
+                ++steps;
+                ++mapped;
+                if (n == kCohortFoldStack) {
+                    abandoned = true;
+                    continue;
+                }
+                buf[n++] = {position, unit.second};
+            }
+        }
+        if (!abandoned) {
+            std::sort(buf, buf + n, [](const Term& a, const Term& b) noexcept {
+                return a.position < b.position;
+            });
+            // Deterministic sort charge: P * ceil(log2 P), zero for P <= 1.
+            std::uint64_t levels = 0;
+            for (auto remaining = n > 0 ? n - 1 : 0; remaining; remaining >>= 1)
+                ++levels;
+            steps += static_cast<std::uint64_t>(n) * levels;
+            for (std::size_t i = 0; i < n; ++i) {
+                ++steps;
+                add(buf[i].units);
+            }
+            path = 2;
+            return result();
+        }
+        // The partial stack gather is discarded. Comparing this charge with
+        // M keeps either overflow completion bounded by the frozen selector.
+        const auto mapped_count = static_cast<std::uint64_t>(mapped);
+        const auto row_count =
+            static_cast<std::uint64_t>(live_units_by_origin.size());
+        // The selector has P + 1 passes. Each pass can inspect all R rows
+        // and all P positions, including positions in exhausted rows.
+        const auto charge_max = std::numeric_limits<std::uint64_t>::max();
+        const auto charge_add = [charge_max](std::uint64_t left,
+                                             std::uint64_t right) noexcept {
+            return right > charge_max - left ? charge_max : left + right;
+        };
+        const auto charge_mul = [charge_max](std::uint64_t left,
+                                             std::uint64_t right) noexcept {
+            return left != 0 && right > charge_max / left
+                ? charge_max : left * right;
+        };
+        const auto pass_count = mapped_count == charge_max
+            ? charge_max : mapped_count + 1;
+        const auto selector_charge =
+            charge_mul(pass_count, charge_add(row_count, mapped_count));
+        path = 3;
+        if (static_cast<std::uint64_t>(origins.members().size()) >= selector_charge) {
+            // Frozen selector, kept term-for-term so its acceptance-ordered
+            // floating-point additions remain the old fold's additions.
+            bool have_previous = false;
+            std::size_t previous = 0;
+            for (;;) {
+                bool have_next = false;
+                std::size_t next = 0;
+                double units = 0.0;
+                for (const auto& unit : live_units_by_origin) {
+                    ++steps;
+                    const auto* positions = origins.positions_of(unit.first);
+                    if (!positions) continue;
+                    for (const auto position : *positions) {
+                        ++steps;
+                        if (have_previous && position <= previous) continue;
+                        if (!have_next || position < next) {
+                            have_next = true;
+                            next = position;
+                            units = unit.second;
+                        }
+                        break;
+                    }
+                }
+                if (!have_next) break;
+                add(units);
+                have_previous = true;
+                previous = next;
+            }
+            return result();
+        }
+    }
+    for (const auto& origin : origins) {
+        ++steps;
+        const auto unit = live_units_by_origin.find(origin.incarnation);
+        if (unit == live_units_by_origin.end()) continue;
+        add(unit->second);
+    }
+    return result();
+}
+
+#ifdef PINEFORGE_COHORT_EXPOSURE_FIXTURES
+void verify_cohort_exposure(
+        const OriginRoster& origins,
+        const std::unordered_map<std::uint64_t, double>& live_units_by_origin,
+        double actual) noexcept {
+    // Frozen selector: deliberately independent of the production fold.
+    double total = 0.0;
+    // `live_units_by_origin` is a lookup table.  Quantities must follow the
+    // cohort's deterministic source insertion order, never its hash buckets.
+    // Only roster positions whose incarnation has a unit row can contribute:
+    // step through just those, ascending, rather than the id's whole entry
+    // history. Allocation-free (the pending-order readback calls this).
+    bool have_previous = false;
+    std::size_t previous = 0;
+    for (;;) {
+        bool have_next = false;
+        std::size_t next = 0;
+        double units = 0.0;
+        for (const auto& unit : live_units_by_origin) {
+            const auto* positions = origins.positions_of(unit.first);
+            if (!positions) continue;
+            for (const auto position : *positions) {
+                if (have_previous && position <= previous) continue;
+                if (!have_next || position < next) {
+                    have_next = true;
+                    next = position;
+                    units = unit.second;
+                }
+                break;
+            }
+        }
+        if (!have_next) break;
+        if (std::isfinite(units) && units > 0.0) total += units;
+        have_previous = true;
+        previous = next;
+    }
+    const double expected = std::isfinite(total) && total > 0.0 ? total : 0.0;
+    if (std::memcmp(&actual, &expected, sizeof expected) != 0) std::abort();
+}
+#endif
+
+LookupIndexCounts probe_lookup_index(const NativeHostCache* cache) noexcept {
+    if (cache == nullptr || typeid(*cache) != typeid(AdapterLookupIndex)) return {};
+    const auto& index = static_cast<const AdapterLookupIndex&>(*cache);
+    LookupIndexCounts counts{true, index.cohort_sides.size(), index.unbound.size()};
+    std::size_t kind = 0;
+    for (const auto& by_origin : index.legs_by_origin) {
+        counts.legs_by_origin_keys[kind] = by_origin.size();
+        for (const auto& row : by_origin)
+            counts.legs_by_origin_ids[kind] += row.second.size();
+        ++kind;
+    }
+    counts.immediate_closes_keys = index.immediate_closes_by_bar.size();
+    for (const auto& row : index.immediate_closes_by_bar)
+        counts.immediate_closes_ids += row.second.size();
+    return counts;
+}
+
+} // namespace pineforge::source::detail
+
+namespace pineforge::source {
+
+// Storage policy and work counters are derived observers, outside broker
+// state. Keep these bodies after the adapter's cited implementation regions.
+void PlacementTable::reset_storage_work() noexcept {
+    old_only_ = false;
+    placement_work_ = 0;
+    lookup_work_ = 0;
+    removal_work_ = 0;
+}
+
+void PlacementTable::grow_window(std::size_t index) {
+    placement_work_ += static_cast<std::uint64_t>(index + 1U - window_.size());
+    window_.resize(index + 1U);
+}
+
+void PlacementTable::place_old(std::uint64_t incarnation,
+                               std::unique_ptr<PlacementSnapshot> node) {
+    // Monotone incarnations append; an earlier incarnation still uses the
+    // same sorted representation and shifts only the rows above it.
+    const auto at = old_.empty() || incarnation > old_.back().first
+        ? old_.end()
+        : std::lower_bound(old_.begin(), old_.end(), incarnation,
+            [this](const auto& entry, std::uint64_t key) {
+                ++lookup_work_;
+                return entry.first < key;
+            });
+    placement_work_ += static_cast<std::uint64_t>(old_.end() - at) + 1U;
+    old_.emplace(at, incarnation, std::move(node));
+}
+
+bool PlacementTable::compact_old() noexcept {
+    if (!old_only_) return false;
+    if (old_.empty()) {
+        old_only_ = false;
+        base_ = high_water_ + 1U;
+    }
+    return true;
+}
+
+
+namespace {
+
+void throw_timeframe_refusal(const NativeRunSpec& spec,
+                             NativeRunSpecValidation validation) {
+    using E = NativeRunSpecError;
+    using F = NativeRunSpecField;
+    using P = native_calendar::TimeframePairing;
+    const bool intrabar_failure = validation.error == E::InvalidIntrabarPath
+        && validation.field == F::IntrabarTimeframe;
+    const bool pairing_failure = validation.error == E::IncompatibleTimeframes
+        && (validation.field == F::ScriptTimeframe
+            || validation.field == F::IntrabarTimeframe);
+    if (!intrabar_failure && !pairing_failure) return;
+
+    const auto* lower = spec.intrabar.lower();
+    if (intrabar_failure && lower == nullptr) return;
+    const auto script = native_calendar::parse_timeframe(spec.script_tf);
+    if (!script) return;
+    const std::string& source_tf = intrabar_failure ? lower->tf : spec.input_tf;
+    const auto source = native_calendar::parse_timeframe(source_tf);
+    if (!source) return;
+    const char* reason = nullptr;
+    std::string rule;
+    // Describe the validator's own calendar pairing, including calendar
+    // counts and second/minute pairs, without changing its admission.
+    switch (native_calendar::compatibility(*source, *script).pairing) {
+    case P::ScriptFiner:
+        reason = intrabar_failure ? "script_finer_than_intrabar" : "script_finer_than_input";
+        rule = "script timeframe '" + spec.script_tf + "' is finer than "
+            + (intrabar_failure ? "intrabar" : "input") + " timeframe '" + source_tf + "'";
+        break;
+    case P::IndivisibleFixed:
+        reason = intrabar_failure ? "intrabar_not_divisible" : "not_divisible";
+        rule = spec.script_tf + " is not a multiple of " + source_tf;
+        break;
+    default:
+        return;
+    }
+
+    RunFailureArgs args{
+        {"option", validation.field == F::IntrabarTimeframe
+            ? "intrabar_timeframe" : "script_timeframe"},
+        {"input_tf", spec.input_tf}, {"script_tf", spec.script_tf}, {"reason", reason}};
+    std::string text = "input timeframe '" + spec.input_tf
+        + "' cannot build script timeframe '" + spec.script_tf + "'";
+    if (lower != nullptr) {
+        args.emplace_back("intrabar_tf", lower->tf);
+        text += " using intrabar timeframe '" + lower->tf + "'";
+    }
+    text += " (" + rule + "); pass bars whose timeframe divides the script timeframe '"
+        + spec.script_tf + "'";
+    text += script->unit() == native_calendar::TimeframeUnit::Second
+        ? ", for example 1-second bars." : ", for example 1-minute bars.";
+    throw coded<std::logic_error>(RunFailureCode::run_options_rejected, args, text);
+}
+
+template<class Visit>
+void visit_bound_openings(const native_order::BindOpenings& owner, const Visit& visit) {
+    const auto* external = owner.external_openings.get();
+    const auto count = native_order::opening_count(owner.openings, external);
+    for (std::uint64_t i = 0; i < count; ++i) {
+        native_order::RequestHandle member;
+        detail::exit_scratch_check(native_order::opening_at(owner.openings, external, i, member));
+        visit(member.incarnation);
+    }
+}
+
+} // namespace
+
+} // namespace pineforge::source
+
+namespace pineforge::compat::pine {
+
+namespace {
+const native_calendar::SessionCalendar* timed_session(const std::string& session) {
+    if (session.empty() || session == "24x7") return nullptr;
+    const auto* calendar = native_calendar::kept_calendar(session, "UTC");
+    return calendar && !calendar->all_day() ? calendar : nullptr;
+}
+} // namespace
+
+bool IntradayCap::has_timed_session(const std::string& session) {
+    return timed_session(session) != nullptr;
+}
+
+std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::string& session,
+                                         const std::string& timezone) {
+    const auto* calendar = timed_session(session);
+    if (!calendar) return exchange_day_key(timestamp, timezone);
+    // The cycle locates the opens on the wall clock. The calendar assigns
+    // an overnight cycle to the next listed trading date, even when its
+    // evening and morning belong to different civil cycles.
+    const auto cycle = internal::session_trading_day_index(timestamp, timezone, session);
+    auto day = cycle;
+    if (const auto* zoned = native_calendar::window_mask_calendar(session, timezone);
+        zoned && native_calendar::extends_past_midnight(*zoned)) {
+        auto& memo = native_calendar::window_calendar_memo(*zoned);
+        if (const auto resolved = native_calendar::session_day_at(*zoned, timestamp, memo))
+            day = resolved->ordinal;
+    }
+    // A comma starts another session on that date. U continues the same one.
+    const auto& windows = calendar->windows();
+    std::int64_t key = day;
+    for (std::size_t i = 1; i < windows.size(); ++i) {
+        if (windows[i].separator_before() != ',') continue;
+        const int start = windows[i].start_minutes();
+        const auto date = cycle + (start < calendar->origin_minutes());
+        const auto open = wall_minute_ms(date * (kSecPerDay / 60) + start, timezone);
+        key += day - (timestamp < open);
+    }
+    return key;
+}
+
+std::int64_t IntradayCap::exchange_day_key(std::int64_t timestamp_ms, const std::string& timezone) {
+    const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);
+    if (source::utc_day_zone(timezone)) {
+        const auto secs = static_cast<std::int64_t>(seconds);
+        return secs / 86400 - (secs % 86400 < 0);
+    }
+    // Several risk checks use the same bar open. Reuse that second's date
+    // without extending it across an offset change or a midnight boundary.
+    const std::string_view zone(timezone);
+    thread_local std::array<char, 64> zone_bytes{};
+    thread_local std::string_view previous_zone;
+    thread_local std::optional<std::pair<std::time_t, std::int64_t>> previous_day;
+    if (previous_day && previous_day->first == seconds && previous_zone == zone)
+        return previous_day->second;
+
+    std::tm fields{};
+    const auto converted = source::libc_day_fields(timezone, false, seconds, fields);
+    if (converted == source::DayFields::Unavailable) return std::numeric_limits<std::int64_t>::min();
+    const auto day = native_calendar::native_civil_days(fields.tm_year + 1900, fields.tm_mon + 1,
+                                                       fields.tm_mday);
+    if (converted == source::DayFields::Local && zone.size() <= zone_bytes.size()) {
+        if (previous_zone != zone) {
+            std::copy(zone.begin(), zone.end(), zone_bytes.begin());
+            previous_zone = {zone_bytes.data(), zone.size()};
+        }
+        previous_day.emplace(seconds, day);
+    }
+    return day;
+}
+
+} // namespace pineforge::compat::pine

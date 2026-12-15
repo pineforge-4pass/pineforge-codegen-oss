@@ -5,7 +5,7 @@
 // begins with a source command in on_source_bar; all observations come from
 // closed trades, the physical-position projection, or the restored generated
 // margin_liquidation_price surface.  Deliberately synthetic owner snapshots
-// from the retired route are documented separately.
+// from the retired route are itemized in DELETION-LEDGER.md instead.
 
 #include <cmath>
 #include <cstdio>
@@ -94,16 +94,16 @@ public:
 
 class StreamShortHost final : public MarginHost {
 public:
+    static constexpr double kQtyStep = 0.0001;
     StreamShortHost() {
         initial_capital_ = 1000.0;
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = 10.0;
         margin_short_ = 100.0;
         process_orders_on_close_ = true;
-        qty_step_ = 0.0001;
+        syminfo_.qty_step = qty_step_ = kQtyStep;
         syminfo_mintick_ = 0.01;
     }
-
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) strategy_entry("S", false, kNaN, kNaN, 10.0);
     }
@@ -235,7 +235,8 @@ void test_leveraged_long_adverse_low() {
 }
 
 void test_stream_tick_margin_checkpoint() {
-    // Read the account immediately after the adverse print.
+    // The first print of the next minute opens the bar. Read the account
+    // before another print or the close can move the walk forward.
     const Bar warmup[] = {
         bar(0, 100.0, 100.0, 100.0, 100.0),
         bar(60000, 100.0, 100.0, 100.0, 100.0),
@@ -245,22 +246,24 @@ void test_stream_tick_margin_checkpoint() {
     CHECK(near(host.position(), -10.0));
     const TradeTick adverse{120000, 1, 105.0, 1.0};
     CHECK(host.stream_push_tick(adverse));
-    // Kept at the earlier value: no TradingView reading yet.
-    // PROBE P-LiveMargin: is the closed trade visible immediately after the print at 105?
+    // Recorded on TradingView (2026-12-15): without a calculation the
+    // next print trades the units counted at the shortfall.
+    CHECK(host.trade_count() == 0);
+    CHECK(host.position() == -10.0);
+    CHECK(host.stream_push_tick({120001, 2, 104.0, 1.0}));
     CHECK(host.trade_count() == 1);
     if (host.trade_count() == 1) {
         CHECK(host.row(0).exit_id == "__margin_call__");
         CHECK(host.row(0).exit_comment == "Margin call");
-        CHECK(near(host.row(0).exit_price, 105.0));
-        // Derived from rule 17, rule 18 and rule 21 (machine play); no TradingView reading
-        // expectation corrected: 3.80952381 -> 3.8092, because the
-        // deficit buys 9,523 whole steps before the fourfold cut.
-        CHECK(host.trade_size(0) == 4 * 9523 * 0.0001);
+        CHECK(host.row(0).exit_price == 104.0);
+        // "If something is missing, the call is for `4 × floor(missing / (price × rate) / step)` steps; if that is zero, for one whole unit."
+        // At 105 the deficit is 1050 - 950 = 100.
+        CHECK(host.trade_size(0) == 4 * 9523 * StreamShortHost::kQtyStep);
     } else {
         std::fprintf(stderr, "NOT COMPARED adverse print: expected one trade, got %d\n",
                      host.trade_count());
     }
-    CHECK(host.position() < 0.0);
+    CHECK(host.position() == -(100000 - 4 * 9523) * StreamShortHost::kQtyStep);
     CHECK(host.stream_end(false));
 }
 

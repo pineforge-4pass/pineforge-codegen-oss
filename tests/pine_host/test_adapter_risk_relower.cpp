@@ -1,7 +1,7 @@
 #include "l4a_native_route_guard.hpp"
 #include "oracle_fixture_config_shim.hpp"
 
-// The adapter's TradingView strategy.risk.* rules measured
+// R5 audit lane N12 — the adapter's TradingView strategy.risk.* rules measured
 // against the kernel's generic risk limits (L9, NativeRunSpec::risk).
 //
 // Two halves, one tape per scenario:
@@ -16,9 +16,9 @@
 //   * KERNEL: a bare NativeStrategyHost driving the kernel through the
 //     closest NativeRiskLimits declaration on the same tape. Its outcome is
 //     pinned too, and each scenario asserts the exact way the two differ.
-//     The differences document which risk rules the adapter supplies
-//     and which outcomes a native strategy gets by declaring the
-//     closest kernel limit.
+//     Those differences are the measurement behind every "retained, why"
+//     entry of docs/design/native-feature-parity.md §3.6 and the "Risk
+//     limits" section of docs/pages/native-engine.md.
 //
 // Scenario keys name the §1.4 rows: MG10 drawdown, MG11 consecutive loss
 // days, MG12 intraday loss, MG13 filled orders per day, MG14 the risk day,
@@ -130,8 +130,8 @@ public:
 // MG10-a. TradingView tests drawdown only at fills that close units, so
 // neither the dip without a fill nor the same-side add halts this strategy.
 // Bar 1 opens 6 points under the entry (600 against 500) and closes 1 under it.
-// The open crosses the threshold. At the close the position
-// is back inside the limit.
+// Tape d1 SHA-256: 5beeac719db4c7b6d84c31bf94f8bd9ac80cecaac8483e9900ec0b9532f36fd5
+// Tape d4b SHA-256: 0acb1158cea715b0e6cb5c6a838d997c6baf358c79df2433ad21a12fece399ac
 class DrawdownCadence final : public Probe {
 public:
     DrawdownCadence() { pyramiding_ = 2; }
@@ -148,8 +148,8 @@ Tape drawdown_cadence_tape() { return Tape(4).at(1, 94.0, 100.0, 94.0, 99.0).at(
 // entry at bar 3's close stays blocked.
 // Add1, drawdown point 2 (inp51, inp52): a close order broke the limit.
 // Applying that timing to a reversal is derived, not measured.
-// The measured example used orders filled
-// at the next open.
+// Tape d4a was recorded with orders at the next open.
+// Tape d4a SHA-256: 8a5bd165a195e74ecf72ce6336a369b7892828acef6ee5dccf662be38440dc4a
 class DrawdownReversal final : public Probe {
 public:
     void on_source_bar(const Bar&) override {
@@ -190,7 +190,7 @@ Tape loss_days_ordered_tape() {
 
 // CL-b: the mirror image. Each day loses (-100) then wins by less (+50) for
 // net -50. Two netted losing days make the streak 2 = the limit at day 3's
-// open, so both the adapter and the kernel block day 3's entry.
+// open, so both the adapter (#1178) and the kernel block day 3's entry.
 class LossDaysNetted final : public Probe {
 public:
     void on_source_bar(const Bar&) override {
@@ -255,8 +255,8 @@ Tape intraday_open_tape() {
 // MG13. Two filled orders per day, then the forced close. Two one-unit
 // entries fill at the closes of bars 0 and 1; the second reaches the limit.
 // TradingView takes the cap's close for that same-bar MARKET fill at the next
-// open, on bar 2. The earlier implementation booked it at
-// bar 1's high, while
+// open, bar 2's (lane W10-DIAG-UNKNOWN rule CAP-ON,
+// tests/fixtures/intraday_cap_tv; the base booked it at bar 1's high), while
 // the kernel books its own flatten at the point it evaluated, the close. A
 // third entry on the same day is refused by both; day 2 is open again for
 // both.
@@ -483,7 +483,7 @@ int main() {
             // fills in the last round of bar 2.
             // expectation corrected: 3 -> 2 rows, because the drawdown
             // close flattens the reversal and blocks the later long.
-            // The short closes the original long.
+            // Tape d4a SHA-256: 8a5bd165a195e74ecf72ce6336a369b7892828acef6ee5dccf662be38440dc4a
             CHECK(std::count(adapter.begin(), adapter.end(), '|') == 2);
             CHECK(adapter.find("L 100 @0:100->2:94 pnl=-600 id='S' c='' cause=1") != std::string::npos);
             CHECK(adapter.find("S 100 @2:94->3:94 pnl=0 id='' c='Close Position (Max Drawdown)' cause=4") != std::string::npos);
@@ -507,7 +507,7 @@ int main() {
         if (!dumping) {
             // expectation corrected: 5 -> 6 rows, because the adapter now
             // settles max_cons_loss_days on each day's net realized result
-            // Day 2 nets +100 (reset) and day 3 nets -200 (streak 1),
+            // (#1178): day 2 nets +100 (reset) and day 3 nets -200 (streak 1),
             // so day 4 is admitted and both adapter and kernel book all six.
             CHECK(std::count(adapter.begin(), adapter.end(), '|') == 6);
             CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 6);
@@ -529,7 +529,7 @@ int main() {
         if (!dumping) {
             // expectation corrected: 5 -> 4 rows, because the adapter now
             // settles max_cons_loss_days on each day's net realized result
-            // Two netted -50 days halt both adapter and kernel at
+            // (#1178): two netted -50 days halt both adapter and kernel at
             // day 3's open, so day 3's entry is refused and both book four.
             CHECK(std::count(adapter.begin(), adapter.end(), '|') == 4);
             CHECK(std::count(kernel.outcome.begin(), kernel.outcome.end(), '|') == 4);

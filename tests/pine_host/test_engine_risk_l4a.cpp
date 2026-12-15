@@ -126,13 +126,13 @@ void test_drawdown_tests_at_closing_fills_and_blocks_later_entries() {
     CHECK(host.last_error().empty());
     // The drawdown is tested at the fills that close units, never between
     // fills, so the three later same-side openings D1--D3 all fill although the
-    // marks fell past the limit. TradingView fills a same-side entry
-    // after an untested breach.
-    // The close_all then
+    // marks fell past the limit (TradingView tape
+    // sha256:0acb1158cea715b0e6cb5c6a838d997c6baf358c79df2433ad21a12fece399ac:
+    // a same-side entry fills after an untested breach). The close_all then
     // closes the four lots, one trade each.
     // The entry of bar 5 is placed after that breaching closing fill and is
-    // refused. TradingView does not accept later entries after a breach
-    // at a closing fill.
+    // refused (TradingView tape sha256:ee278ee1d5069aae226c93ae9287f1b1129a9e6ddb1d8e528f378e9b98260009:
+    // later entries do not happen after a breach at a closing fill).
     CHECK(host.trade_count() == 4);
     CHECK(near(host.position(), 0.0));
     CHECK(host.lots() == 0);
@@ -330,7 +330,7 @@ void test_intraday_loss_short_close_bar() {
     };
 
     run_mirror(/*is_long=*/true);   // control
-    run_mirror(/*is_long=*/false);  // Short close bar
+    run_mirror(/*is_long=*/false);  // #1176 short close bar
 }
 
 void test_intraday_loss_no_resting_close_cancel_at_flat() {
@@ -456,7 +456,7 @@ void test_intraday_loss_flat_entry_bar_closes_at_entry() {
     }
 }
 
-// max_intraday_filled_orders closes on the fill bar that
+// ── 8. #1177: max_intraday_filled_orders closes on the fill bar that
 //        reaches the cap and admits no further fill that day (long/short) ──
 void test_intraday_filled_orders_cap_close_bar_and_block() {
     std::printf("test_intraday_filled_orders_cap_close_bar_and_block\n");
@@ -598,7 +598,7 @@ void test_intraday_filled_orders_cap_counts_close_all_at_open() {
     }
 }
 
-// max_cons_loss_days counts a losing day when that day ends.
+// ── 7a. #1178: max_cons_loss_days counts a losing day when that day ends ─
 void test_pine_max_cons_loss_days_counts_at_day_end() {
     std::printf("test_pine_max_cons_loss_days_counts_at_day_end\n");
 
@@ -748,7 +748,7 @@ void test_pine_max_cons_loss_days_includes_open_profit() {
     CHECK(near(s.position(), 0.0));
 }
 
-// A profitable first day ending in a loss admits day 3.
+// ── 7a.1. #1178 (R): positive-net day 1 ending in a loss admits day 3 ────
 void test_pine_max_cons_loss_days_positive_net_day_admits_day3() {
     std::printf("test_pine_max_cons_loss_days_positive_net_day_admits_day3\n");
 
@@ -831,7 +831,7 @@ void test_pine_max_cons_loss_days_positive_net_day_admits_day3() {
     run_side(false);
 }
 
-// An unprofitable first day ending in a loss refuses day 3.
+// ── 7a.2. #1178 (P): negative-net day 1 ending in a loss refuses day 3 ───
 void test_pine_max_cons_loss_days_negative_net_day_refuses_day3() {
     std::printf("test_pine_max_cons_loss_days_negative_net_day_refuses_day3\n");
 
@@ -1210,7 +1210,7 @@ void test_pine_max_cons_loss_days_counts_adjacent_timed_sessions() {
     }
 }
 
-// The session rows use a two-leg session in Asia/Taipei (UTC+8).
+// The session-leg rows (#1382) use a two-leg session in Asia/Taipei (UTC+8).
 // The first trading day has a night leg and a day leg; the next night leg
 // starts the second trading day. Each leg of the first trading day closes one
 // losing trade, N1 and D1; a consecutive-loss cap of 2 decides the entry N2.
@@ -1253,7 +1253,7 @@ void check_session_leg_halt(RiskBoundaryStrat& s, bool is_long) {
     CHECK(near(s.position(), 0.0));
 }
 
-// TradingView counts max_cons_loss_days per session leg. The rule was
+// #1382: TradingView counts max_cons_loss_days per session leg. The rule was
 // measured on TradingView with an owned script (2026-12-06). The record and its values are
 // kept in the private fixtures. The bars and inputs here are invented.
 // Recorded on TradingView: the exchange session's comma splits legs, U joins them.
@@ -1268,7 +1268,7 @@ void test_pine_max_cons_loss_days_counts_each_session_leg() {
     }
 }
 
-// With the default settings, TradingView
+// #1382: With the default settings, TradingView
 // halted after the losing night and day legs of the same trading day, long and short.
 void test_pine_max_cons_loss_days_counts_legs_without_metadata() {
     std::printf("test_pine_max_cons_loss_days_counts_legs_without_metadata\n");
@@ -1279,7 +1279,7 @@ void test_pine_max_cons_loss_days_counts_legs_without_metadata() {
     }
 }
 
-// Each losing leg counted toward the halt.
+// #1382: Each losing leg counted toward the halt.
 // The engine's day and unknown metadata cases must keep that measured risk count.
 void test_pine_max_cons_loss_days_counts_legs_with_day_or_unknown_metadata() {
     std::printf("test_pine_max_cons_loss_days_counts_legs_with_day_or_unknown_metadata\n");
@@ -1416,7 +1416,7 @@ void test_continuous_risk_day_rolls_at_new_york_midnight() {
     }
 }
 
-// max_position_size cuts an entry to the room left.
+// ── 7b. #1179: max_position_size cuts an entry to the room left ──────────
 void test_pine_max_position_size_cuts_to_room_left() {
     std::printf("test_pine_max_position_size_cuts_to_room_left\n");
 
@@ -1477,7 +1477,7 @@ void test_pine_max_position_size_cuts_to_room_left() {
     run_side(false);
 }
 
-// An entry with no room left under max_position_size.
+// ── 7c. #1179 pin: an entry with no room left under max_position_size ────
 void test_pine_max_position_size_no_room_left_refused() {
     std::printf("test_pine_max_position_size_no_room_left_refused\n");
 
@@ -1535,7 +1535,7 @@ void test_pine_max_position_size_no_room_left_refused() {
     run_side(false);
 }
 
-// A non-binding max_position_size keeps a fixed-quantity pair.
+// ── 7d. #1179: non-binding max_position_size keeps a fixed-qty pair ──────
 void test_pine_max_position_size_nonbinding_same_bar_pair() {
     std::printf("test_pine_max_position_size_nonbinding_same_bar_pair\n");
 
@@ -2240,21 +2240,21 @@ double intraday_loss_exit_price(bool is_long, double extreme) {
     return trade.exit_price;
 }
 
-// Measured on TradingView with owned scripts (2026-12-03).
+// T1: measured on TradingView with owned scripts (2026-12-03), issue #1238.
 void test_intraday_loss_short_high_rounds_down() {
     constexpr double lower_tick = 106.0;
     const double high = lower_tick + 0.3 * kRiskCloseTick;
     CHECK(intraday_loss_exit_price(false, high) == lower_tick);
 }
 
-// Measured on TradingView with owned scripts (2026-12-03).
+// T2: measured on TradingView with owned scripts (2026-12-03), issue #1238.
 void test_intraday_loss_short_high_rounds_up() {
     constexpr double lower_tick = 106.0;
     const double high = lower_tick + 0.7 * kRiskCloseTick;
     CHECK(intraday_loss_exit_price(false, high) == lower_tick + kRiskCloseTick);
 }
 
-// Measured on TradingView with owned scripts (2026-12-03).
+// T3: measured on TradingView with owned scripts (2026-12-03), issue #1238.
 void test_intraday_loss_short_keeps_on_grid_high() {
     const double high = 10'607 * kRiskCloseTick;
     CHECK(intraday_loss_exit_price(false, high) == high);

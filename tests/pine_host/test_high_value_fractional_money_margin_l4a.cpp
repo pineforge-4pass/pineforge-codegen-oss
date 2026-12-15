@@ -3,7 +3,7 @@
 
 // R21 covered TV capital controls: fractional lots worth more than one unit
 // still receive rounded-money margin calls. Synthetic three-bar fixtures pin
-// the low of one symbol and the opening value of another without a corpus run.
+// the BTC low waypoint and XAU opening valuation without any corpus execution.
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <cmath>

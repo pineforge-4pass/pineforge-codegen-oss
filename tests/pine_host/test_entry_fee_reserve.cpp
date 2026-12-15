@@ -34,17 +34,17 @@ constexpr std::int64_t steps(std::int64_t budget, std::int64_t cost_per_unit) {
 }
 
 constexpr Entry entries[]{
-    // 150% gives 1498057.836. The sell uses
+    // order_link_margin.inc:295. 150% gives 1498057.836. The sell uses
     // 3356.88 at the call, or 3357.215688 including 0.01 percent.
     {"C", false, 998705.2242285, 150, 50, 50, 1, CommissionType::PERCENT, 0.01,
      {bar(334961, 335949, 334917, 335689, 60000), bar(335689, 336802, 335456, 336181, 120000)},
      335688, steps(1'498'057'836'000, 3'357'215'688), steps(1'498'057'836'000, 3'356'880'000)},
-    // 99% gives 991921.9989. The buy uses
+    // order_link_margin.inc:179. 99% gives 991921.9989. The buy uses
     // 3345.86 (one tick above the fill) plus 0.50 per contract.
     {"B", true, 1001941.41306, 99, 100, 100, 1, CommissionType::CASH_PER_CONTRACT, 0.5,
      {bar(333993, 334700, 333913, 334585, 60000), bar(334584, 335020, 334419, 334889, 120000)},
      334585, steps(991'921'998'900, 3'346'360'000), steps(991'921'998'900, 3'345'860'000)},
-    // 100% less one fee of 2.50 gives
+    // order_link_margin.inc:225. 100% less one fee of 2.50 gives
     // 1007654.567. Both budgets use 3668.02 per unit.
     {"C", true, 1007657.0672719998, 100, 40, 70, 2, CommissionType::CASH_PER_ORDER, 2.5,
      {bar(367182, 367558, 366618, 366800, 60000), bar(366800, 368964, 366760, 368734, 120000)},

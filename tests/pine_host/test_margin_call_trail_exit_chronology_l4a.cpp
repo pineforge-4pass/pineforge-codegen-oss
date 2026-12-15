@@ -2,8 +2,8 @@
 #include "oracle_fixture_config_shim.hpp"
 
 /*
- * Forced liquidation and trailing exits on the same
- * intrabar path.
+ * test_margin_call_trail_exit_chronology.cpp — finding-308 extended to TRAIL
+ * exits.
  *
  * The chronological pre-exit forced-liquidation slice was gated on
  * `exit_path_fill = !exit_fill.is_trail`: a TRAIL fill was excluded because
@@ -17,7 +17,7 @@
  * chronology is exact for every intrabar path fill and the trail leg no
  * longer needs excluding.
  *
- * Example (15-minute chart,
+ * Exemplar (boztilkiserhan serhan1 WMA/RSI trailing scalp, ETHUSDT.P 15m,
  * 2025-10-19 08:15 UTC — bar O 3886.31 / H 3960 / L 3810 / C 3873.57, short
  * 2.119 @ 3879.36 carried in):
  *
@@ -33,8 +33,8 @@
  *      is preserved, the hook is not simply switched on for trails).
  *   C. At zero margin the trail takes the full short.
  *   D. Arming pin: an EXPLICIT trail_offset=0 arms from the placement close
- *      exactly like an omitted trail_offset. Restarting at the command
- *      layer prevents retroactive arming.
+ *      exactly like an OMITTED trail_offset (round 10 family AC); the #148
+ *      retro-arm is closed by the family-Z restart at the command layer.
  */
 
 #include <cassert>
@@ -222,11 +222,11 @@ static void test_trail_chronology_disabled_emulator_stays_quiet() {
 // 3810 (the running extreme restarts there — round 9 family Z), already past
 // the 3821.06 activation for a short, and bar 2 opens ABOVE that level and
 // never trades down to it. Only a carried armed state can fill there — and
-// TradingView fills a zero-offset trail armed at placement at the open
-// that gaps through its level. An explicit zero carries the state
-// exactly as the omitted offset does. Restarting at the command
-// layer prevents retroactive arming. There is no need to discard
-// the previously
+// since round 10 family AC (test_zero_offset_trail_rides: TV fills the
+// placement-armed zero-offset trail at the open that gaps through its
+// level, f-gapdown-0404-1600-tp4 / 0423-1345-tp7b) the explicit zero carries
+// it exactly as the omitted offset does. The #148 retro-arm (a6e46ca) is
+// closed by the family-Z restart at the command layer, not by refusing the
 // carried best here.
 static void test_zero_offset_arms_from_the_placement_close_like_omitted() {
     std::printf("test_zero_offset_arms_from_the_placement_close_like_omitted\n");
