@@ -49,6 +49,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
 from tests._e2e import Build, skip_unless_e2e_env
+from tests._private_fixtures import private_fixture
 from tests._security_tapes import TAPE_TZ, replay, source, tape_exits
 from tests._tail_e_tapes import BAR_MS, DAY_MS, START_MS, build, engine_rows, feed, mismatches
 
@@ -65,7 +66,7 @@ def _rows(name: str) -> dict[tuple[str, int], str]:
     """``(kind, fill instant UTC ms) -> Signal`` of every row of a tape,
     ``kind`` "E" for an entry and "X" for a close."""
     rows = {}
-    with (FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    with private_fixture(f"{FIXTURES.name}/{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             if not row["Signal"]:
                 continue  # the range-end close of a position left open

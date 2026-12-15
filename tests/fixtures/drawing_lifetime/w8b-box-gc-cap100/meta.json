@@ -2,7 +2,7 @@
   "title": "W8B readout: array-held boxes on a 100-box chart",
   "slug": "w8b-box-gc-cap100",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-27T16:04:09.106Z",
   "chart": {
     "symbol": "BINANCE:ETHUSDT.P",

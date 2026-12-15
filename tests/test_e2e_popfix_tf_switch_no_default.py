@@ -35,6 +35,7 @@ from tests._e2e import (
     Build, assert_same_runs, chart_feed_head, closed_trades, derive_chart_feed,
     execute_all, ok, skip_unless_e2e_env,
 )
+from tests._private_fixtures import private_fixture
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "popfix_tv"
@@ -62,7 +63,7 @@ tf = pick == "1H" ? "60" : pick == "4H" ? "240" : timeframe.period
 
 
 def _tape(name: str) -> list[dict]:
-    with (FIXTURES / name).open(encoding="utf-8-sig") as fh:
+    with private_fixture(f"{FIXTURES.name}/{name}").open(encoding="utf-8-sig") as fh:
         return list(csv.DictReader(fh))
 
 

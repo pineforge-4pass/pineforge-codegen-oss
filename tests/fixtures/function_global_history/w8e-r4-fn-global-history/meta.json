@@ -2,7 +2,7 @@
   "title": "w8e-r4-fn-global-history",
   "slug": "r4-fn-global-history",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-27T15:34:06.523Z",
   "chart": {
     "symbol": "BINANCE:ETHUSDT.P",

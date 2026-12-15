@@ -5,7 +5,7 @@ trade export. It contains no closed or scraped source. It was exported on
 2026-09-28 from TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart,
 `2025-04-01` through `2025-04-08`).
 
-TradingView ran it from 2025-04-01 00:00 UTC (`rangeProof: covered`). The
+The TradingView strategy export covers the dates above. The
 probe enters on the bars at minute 0 and 30 and closes on the bars at minute
 15 and 45; each close's comment spells the values it reads on that bar
 (265 trades). The `Date and time` column is Asia/Taipei (UTC+8).

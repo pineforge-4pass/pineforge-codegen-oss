@@ -7,7 +7,7 @@ carries the level value while the Signal column carries the type and level.
 The first completed period is also exported as `Period-O/H/L/C` and the open of
 the next period as `Anchor-O`.
 
-Export parameters (via maintainers' TradingView export tooling):
+TradingView strategy export:
 
 - probe: `tests/fixtures/c7_tv_evidence/pivot_levels_probe.pine`
 - slug: `c7-pivot-levels-formula-4`
@@ -121,10 +121,5 @@ The codegen E2E reproduces the same bar positions on the engine feed. The
 explicit daily forms therefore use the anchored shim; only omitted-anchor VWAP
 and its band form retain `ta::VWAP` / `ta::VWAPBands`.
 
-### Private VWAP first-value tape
-
-TradingView trade list for forex, kept in a private repository and overlaid by
-the lab onto the paired engine tree at `tests/codegen-fixtures/c7_tv_evidence/`.
-The source is read by the private fixture battery in
-`tests/test_host_member_names.py`. `tests/test_e2e_vwap_anchor.py` checks the
+`tests/test_e2e_vwap_anchor.py` checks the
 first-value rule on the public engine feed.

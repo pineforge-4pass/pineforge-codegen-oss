@@ -42,6 +42,7 @@ import pytest
 from tests._e2e import (
     Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env,
 )
+from tests._private_fixtures import private_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ta_dynamic_length"
 PROBES = ("series_extremes", "supertrend_factor", "simple_length", "simple_window",
@@ -58,7 +59,7 @@ def _report_cell(text):
 
 def tv_signals(probe: str) -> dict[int, str]:
     """TradingView's entry Signal per recorded bar (the id's first field)."""
-    with (FIXTURES / probe / "tv_trades.csv").open(encoding="utf-8-sig") as file:
+    with private_fixture(f"{FIXTURES.name}/{probe}/tv_trades.csv").open(encoding="utf-8-sig") as file:
         rows = [row for row in csv.DictReader(file) if row["Type"].startswith("Entry")]
     return {int(row["Signal"].split("|")[0]): row["Signal"] for row in rows}
 

@@ -1,8 +1,8 @@
 # Bar-magnifier declaration tapes
 
 Does TradingView run a strategy on its bar magnifier because the script
-declares `use_bar_magnifier = true`? Each directory is one TradingView export
-(channel `ws-report-v1`, `rangeProof: covered`, BINANCE:ETHUSDT.P 15,
+declares `use_bar_magnifier = true`? Each directory contains a TradingView
+strategy export (BINANCE:ETHUSDT.P 15,
 2026-01-29 .. 2026-02-01): `strategy.pine` and `tv_trades.csv` (times at UTC+8)
 byte for byte, alongside `metrics.json` and `meta.json`. Both scripts are synthetic: a
 market long every other chart bar while flat inside a 12-hour window,
@@ -27,6 +27,5 @@ of its own tape. The pre-change baseline (before bar-magnifier export was
 added; originally checked against `d7e095f`, matching PR #145) exports nothing,
 so the declaring script runs on the chart path and misses those 7 exits.
 
-Export parameters for `w9mag-fx-eth-15-off`: `BINANCE:ETHUSDT.P`, 15-minute
-chart, `2026-01-29` through `2026-02-01` (via maintainers' TradingView export
-tooling).
+TradingView strategy export for `w9mag-fx-eth-15-off`: `BINANCE:ETHUSDT.P`,
+15-minute chart, `2026-01-29` through `2026-02-01`.

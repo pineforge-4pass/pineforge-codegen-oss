@@ -8,7 +8,7 @@ BINANCE:BTCUSDT; `w9sec_epoch_security` spells the values. Each was exported
 on 2026-09-28 from TradingView (`BINANCE:ETHUSDT.P`, 15-minute chart,
 `2025-04-01` through `2025-04-08`).
 
-TradingView ran each from 2025-04-01 00:00 UTC (`rangeProof: covered`). The
+Each TradingView strategy export covers the dates above. The
 `Date and time` column is Asia/Taipei (UTC+8); an exit with no `Signal` is
 TradingView closing the open trade at the range's end.
 

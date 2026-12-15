@@ -23,6 +23,7 @@ from tests import _compile as compile_env
 from tests._e2e import (
     build_strategy_library, engine_root, run_strategy, transpile_json,
 )
+from tests._private_fixtures import private_fixture
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "series_timeframe"
@@ -129,7 +130,10 @@ def _insert(entries: dict[int, Decimal], stamp: int, quantity: str) -> None:
 
 
 def _tape_rows(case: Case) -> list[dict[str, str]]:
-    with (FIXTURES / case.tape).open(encoding="utf-8", newline="") as stream:
+    path = FIXTURES / case.tape
+    if case.tape == "tv_state_entries.tsv":
+        path = private_fixture(f"{FIXTURES.name}/{case.tape}")
+    with path.open(encoding="utf-8", newline="") as stream:
         return list(csv.DictReader(stream, delimiter="\t"))
 
 

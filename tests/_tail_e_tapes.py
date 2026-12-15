@@ -18,9 +18,14 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from tests._e2e import build_strategy_library, closed_trades, derive_chart_feed, transpile_json
+from tests._private_fixtures import private_fixture
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "tail_e_tv"
+_PRIVATE_TAPES = {
+    "te_lazy_if_source_eth15", "te_nested_untyped_eth15",
+    "te_sec_loop_helper_eth15", "te_sec_loop_ltf_eth15",
+}
 TAPE_TZ = ZoneInfo("Asia/Taipei")  # the exporting account's chart timezone
 START_MS = 1743465600000  # 2025-04-01 00:00 UTC, every tape's first chart bar
 DAY_MS = 86_400_000
@@ -35,7 +40,9 @@ def tape_rows(tape: str, by_comment: bool = False) -> dict[tuple[str, int], str]
     """``(kind, fill instant UTC ms) -> Signal`` of every tape row, ``kind``
     "E" for an entry and "X" for a close."""
     rows = {}
-    with (FIXTURES / f"{tape}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    filename = f"{tape}_tv_trades.csv"
+    path = private_fixture(f"{FIXTURES.name}/{filename}") if tape in _PRIVATE_TAPES else FIXTURES / filename
+    with path.open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             if not row["Signal"]:
                 continue  # the range-end close of a position left open

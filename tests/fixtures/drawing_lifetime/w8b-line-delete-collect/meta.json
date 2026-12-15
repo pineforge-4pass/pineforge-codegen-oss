@@ -2,7 +2,7 @@
   "title": "W8B readout: deleted and collected lines",
   "slug": "w8b-line-delete-collect",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-27T16:23:46.027Z",
   "chart": {
     "symbol": "BINANCE:ETHUSDT.P",

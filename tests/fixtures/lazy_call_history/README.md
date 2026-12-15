@@ -11,8 +11,8 @@ the first bar of every session.
 requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
 for byte, alongside `metrics.json` and `meta.json`. `metrics.json` `tvTradesCsvHash` is
 the sha256 of `tv_trades.csv`. The probe is synthetic; no closed
-or scraped strategy is involved. Export parameters (via maintainers'
-TradingView export tooling): `BINANCE:BTCUSDT`, 15-minute chart, `2025-04-07`
+or scraped strategy is involved. TradingView strategy export:
+`BINANCE:BTCUSDT`, 15-minute chart, `2025-04-07`
 through `2025-04-10`.
 
 | tape | trades | tv_trades.csv sha256 |
