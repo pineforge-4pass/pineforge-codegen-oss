@@ -227,12 +227,21 @@ def _missing_wide_integer(value):
     return type(value) is int and value == _INT64_MIN
 
 
+def _missing_operand(value):
+    return value is None or value is MISSING_INT64 or _missing_wide_integer(value)
+
+
+def _truth_cast(value):
+    """Check the original number for missingness before testing it against zero."""
+    if _missing_operand(value) or (type(value) is float and math.isnan(value)):
+        return False
+    return value != 0
+
+
 def _compare(expr, left, right, result_type, emits_double):
     # Keep this in step with _emit_float_relational and the engine's
     # ta_compare_band.hpp. Missing operands make even != false.
-    if (left is None or right is None
-            or left is MISSING_INT64 or right is MISSING_INT64
-            or _missing_wide_integer(left) or _missing_wide_integer(right)):
+    if _missing_operand(left) or _missing_operand(right):
         return False
     op = expr.op
     if any(isinstance(v, float) and not math.isfinite(v) for v in (left, right)):
@@ -271,7 +280,7 @@ _ROUNDING_FUNCTIONS = {
     "math.floor": lambda value: _integral_double(math.floor, value),
 }
 _DECLARATION_FUNCTIONS = {
-    "int": int, "float": float, "bool": bool,
+    "int": int, "float": float, "bool": _truth_cast,
     "math.min": min, "math.max": max,
     "math.sqrt": math.sqrt,
     "math.sign": lambda value: (value > 0) - (value < 0),
@@ -541,11 +550,11 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
                 return _ROUNDING_FUNCTIONS[spelling](*args)
             if spelling == "bool" and len(values) == 1:
                 value, = values
-                if value is None or value is MISSING_INT64:
-                    return False
-                if comparison_operand and type(value) is float:
-                    return not math.isnan(value) and value != 0
-                return bool(_numeric(value))
+                # Only comparison operands admit nonfinite intermediate floats.
+                if value is not None and value is not MISSING_INT64 and not (
+                        comparison_operand and type(value) is float):
+                    _numeric(value)
+                return _truth_cast(value)
             if any(value is None for value in values):
                 return None
             if (comparison_operand and spelling == "float" and len(values) == 1
