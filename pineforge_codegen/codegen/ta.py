@@ -1568,16 +1568,16 @@ class TaSiteHelper:
                 scan(expr.object, under_lazy, local_calls)
                 # The new admission never moves a producer written in the offset.
                 scan(expr.index, under_lazy, False)
-                # Like a named series assigned before the lazy operator,
-                # sample the scalar after its nested histories. Leave the
-                # offset and any observable side effects behind the guard.
+                # Only pure operators can be sampled like a named series.
+                # Moving a nested call or subscript would change when it runs,
+                # even if it has no externally visible side effects.
                 if (under_lazy and local_calls and not handle
                         and isinstance(call, (BinOp, UnaryOp, Ternary))
                         and history_annotation(expr) is None
                         and ("hist_call", id(expr), self._current_instance_name)
                         in self._inline_history_member_by_key
                         and self._is_compound_history_object(call)
-                        and not self._expr_has_ordered_effect(call)):
+                        and self._lazy_call_history_pure_expr(call, None)):
                     units.append(expr)
             elif isinstance(expr, FuncCall):
                 # An every-bar ta.* hoist evaluates its arguments on every

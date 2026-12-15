@@ -81,6 +81,26 @@ sell = not buy
     _assert_trades(runs, "or", "named_or")
 
 
+def test_both_ternary_histories_trade_like_named_series(chart, tmp_path):
+    """#723: both arms read the preceding bar even when the selection flips."""
+    engine, feed = chart
+    prefix = HEADER + "ma = ta.sma(close, 20)\n"
+    orders = """sell = not buy
+if buy
+    strategy.entry("Long", strategy.long)
+if sell
+    strategy.close("Long")
+"""
+    runs = execute_all(engine, feed, tmp_path, {
+        "both_arms": Build(prefix + "buy = close > ma ? (close < ma)[1] : (open < ma)[1]\n" + orders),
+        "named_arms": Build(prefix + """below = close < ma
+obelow = open < ma
+buy = close > ma ? below[1] : obelow[1]
+""" + orders),
+    })
+    _assert_trades(runs, "both_arms", "named_arms")
+
+
 def test_shadowing_selection_trades_match_bare_branches(chart, tmp_path):
     """#724: a branch-local level must reach the outer price used by the orders."""
     engine, feed = chart

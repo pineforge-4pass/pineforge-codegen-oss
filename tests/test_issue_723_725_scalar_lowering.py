@@ -3,6 +3,8 @@
 import re
 from textwrap import indent
 
+import pytest
+
 from pineforge_codegen import transpile
 
 
@@ -16,27 +18,28 @@ if sell
 """
 
 
+def _samples_before(cpp, signal):
+    """Return the values written before the signal, in history read order."""
+    assignment = re.search(rf"^ +{signal} = (.+);$", cpp, re.M)
+    assert assignment, signal
+    members = re.findall(r"\b(\w+)\[(?:1|\(int\)\(1\))\]", assignment[1])
+    assert members, assignment[1]
+    before = cpp[:assignment.start()]
+    values = []
+    for member in members:
+        write = re.search(
+            rf"if \(history_advances_new_bar\(\)\) {member}\.push\((.+)\);",
+            before,
+        )
+        assert write, assignment[1]
+        assert f"else {member}.update({write[1]});" in before
+        assert cpp.count(f"{member}.push(") == 1
+        values.append(write[1])
+    return values
+
+
 def test_compound_history_advances_before_lazy_operands():
     """#723: the same values as the named series must be written before use."""
-    def samples(cpp):
-        values = []
-        for signal in ("buy", "sell"):
-            assignment = re.search(rf"^ +{signal} = (.+);$", cpp, re.M)
-            assert assignment, signal
-            read = re.search(r"\b(\w+)\[(?:1|\(int\)\(1\))\]", assignment[1])
-            assert read, assignment[1]
-            member = read[1]
-            before = cpp[:assignment.start()]
-            write = re.search(
-                rf"if \(history_advances_new_bar\(\)\) {member}\.push\((.+)\);",
-                before,
-            )
-            assert write, assignment[1]
-            assert f"else {member}.update({write[1]});" in before
-            assert cpp.count(f"{member}.push(") == 1
-            values.append(write[1])
-        return values
-
     prefix = HEADER + "ma = ta.sma(close, 20)\n"
     for below, buy, sell in (
         ("close < ma", "close > ma and below[1]", "close < ma and above[1]"),
@@ -51,8 +54,51 @@ def test_compound_history_advances_before_lazy_operands():
         inline = signals.replace("below[1]", f"({below})[1]").replace(
             "above[1]", "(close > ma)[1]"
         )
-        expected = samples(transpile(control + ORDERS))
-        assert samples(transpile(prefix + inline + ORDERS)) == expected
+        expected = transpile(control + ORDERS)
+        actual = transpile(prefix + inline + ORDERS)
+        for signal in ("buy", "sell"):
+            assert _samples_before(actual, signal) == _samples_before(expected, signal)
+
+
+@pytest.mark.parametrize(("expression", "producer"), [
+    ("(f(close) > 0)[1]", r"\bf(?:_cs\d+)?\(current_bar_\.close\)"),
+    ("(close > ma[2])[1]", r"\bma\[2\]"),
+], ids=["local-state", "nested-history"])
+def test_nonpure_compound_history_stays_in_lazy_operand(expression, producer):
+    """#723: the comparison and its history write still run only on demand."""
+    cpp = transpile(HEADER + """f(float x) =>
+    var float total = 0.0
+    total += x
+    total
+ma = ta.sma(close, 20)
+take = close > open
+""" + f"buy = take and {expression}\nsell = not buy\n" + ORDERS)
+    body = cpp.split("void on_source_bar(", 1)[1]
+    before, result = body.split("buy = ", 1)
+    assert not re.search(r"_hist_call_\d+\.(?:push|update)\(", before)
+    assert not re.search(producer, before)
+    rhs = result.splitlines()[0].split(" && ", 1)[1]
+    assert re.search(producer, rhs)
+    assert re.search(
+        r"(_hist_call_\d+)\.push\(_hv\); else \1\.update\(_hv\); "
+        r".*return \1\[\(int\)\(1\)\];", rhs,
+    )
+
+
+def test_both_ternary_histories_advance_before_selection():
+    """#723: the two different comparisons must each be saved before buy."""
+    prefix = HEADER + "ma = ta.sma(close, 20)\n"
+    orders = "sell = not buy\n" + ORDERS
+    control = transpile(prefix + """below = close < ma
+obelow = open < ma
+buy = close > ma ? below[1] : obelow[1]
+""" + orders)
+    inline = transpile(prefix + "buy = close > ma ? (close < ma)[1] : (open < ma)[1]\n" + orders)
+    expected = _samples_before(control, "buy")
+    assert len(expected) == 2 and expected[0] != expected[1], (
+        f"NOT COMPARED: expected two distinct comparisons, found {expected}"
+    )
+    assert _samples_before(inline, "buy") == expected
 
 
 def test_shadowing_branch_declaration_sets_outer_scalar():
