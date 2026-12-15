@@ -217,7 +217,7 @@ plot(v)
     assert caught.value.diagnostics[0].code == "PF-E3018"
 
 
-def test_helper_while_rejects_condition_locals():
+def test_helper_while_rejects_user_function_call_in_condition():
     source = """//@version=6
 strategy("Requested loop")
 below(float x) =>
@@ -232,4 +232,4 @@ plot(request.security(syminfo.tickerid, "60", steps()))
 """
     with pytest.raises(CompileError) as caught:
         transpile(source)
-    assert caught.value.diagnostics[0].code == "PF-E3020"
+    assert caught.value.diagnostics[0].code == "PF-E3032"
