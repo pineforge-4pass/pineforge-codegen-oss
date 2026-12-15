@@ -220,10 +220,11 @@ def test_block_locals_of_different_types_are_their_own_variables():
     compile_cpp(cpp, label="block locals")
 
 
-def test_block_locals_one_member_holds_keep_their_names():
+@pytest.mark.parametrize(("value", "shared"), [("1", True), ("1.5", False)])
+def test_block_locals_keep_their_names_for_equal_storage_types(value, shared):
     cpp = transpile(HEAD + 'float x = 0.0\nif close > open\n    k = 0\n    x += k\n'
-                    'if close < open\n    k = 1.5\n    x += k\n' + TAIL)
-    assert "__pfblk" not in cpp
+                    f'if close < open\n    k = {value}\n    x += k\n' + TAIL)
+    assert ("__pfblk" not in cpp) is shared
 
 
 def test_a_nested_declaration_shadows_a_renamed_block_local():

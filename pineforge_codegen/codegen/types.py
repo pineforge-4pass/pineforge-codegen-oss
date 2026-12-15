@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+from dataclasses import dataclass
 from functools import partial
 
 from . import graph_journal
@@ -52,7 +53,7 @@ from ..collection_history import has_history_concat, history_annotation
 from ..cpp_names import cpp_identifier_fragment
 from ..errors import CodegenInvariantError, Phase
 from ..external_requests import UNPINNED_ANNOTATION
-from ..limits import iter_ast_nodes
+from ..limits import iter_ast_nodes, syntax_children
 from ..builtin_constants import BUILTIN_ENUM_STORAGE, builtin_constant, is_builtin_enum
 from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type
 from ..matrix_overloads import matrix_sum_has_rhs
@@ -97,6 +98,20 @@ from .tables import (
     ARRAY_JOURNAL_FULL_METHODS,
     journal_array_method,
 )
+
+
+@dataclass(frozen=True)
+class _Int32Counter:
+    """Literal resets and additive writes to one persistent integer."""
+
+    seed_bound: int
+    bound: int | None
+    steps: dict[int, int]  # RHS identity -> signed displacement
+
+    def update_limit(self, rhs) -> int:
+        """Largest operand magnitude with a guaranteed finite int result."""
+        return (1 << 31) - 1 - abs(self.steps[id(rhs)])
+
 
 # Collection (array / map / matrix) methods that MUTATE the receiver in place.
 # Used by the BUG-2 collection-lvalue-alias path to decide whether a local
@@ -738,9 +753,8 @@ class TypeInferer:
         reassigned or not. Only that slot: the width is not a provenance
         that travels by spelling through copies, parameters, arrays and
         helper state (``_wide_int_provenance``), whose consumers keep their
-        types; a callable's or a block's declaration keeps its type too, and
-        so does a callable's local or parameter of that name where it is in
-        scope. With ``decl``, only when ``decl`` is that declaration."""
+        types. A callable's or block's local gets its width from its own
+        initializer. With ``decl``, only when ``decl`` is that declaration."""
         widths = getattr(self, "_top_level_constant_widths", None)
         if widths is None:
             widths = self._top_level_constant_widths = {}
@@ -822,9 +836,8 @@ class TypeInferer:
             return None
         return f"static_cast<int64_t>({result}LL)"
 
-    # A runtime integer the C++ holds in 32 bits (bar_index, a counter, a loop
-    # binder, an input without a declared range) is taken to stay within 2**24
-    # (16 777 216: more bars than thirty years of one-minute data).
+    # Legacy operand estimate for e.g. bar_index, loop binders and inputs
+    # without a declared range. This is not a bound on chart executions.
     _RUNTIME_INT_BOUND = 1 << 24
 
     def _int_arith_leaves_int32(self, node, owner_info=None) -> bool:
@@ -848,21 +861,21 @@ class TypeInferer:
         """The bound on ``|value|`` of a ``+ - *`` over two 32-bit integer
         operands, uncapped; None when an operand is not one."""
         binding_bounds = {} if binding_bounds is None else binding_bounds
-        left = self._narrow_int_bound(node.left, owner_info, binding_bounds)
+        left = self._narrow_int_bound(node.left, owner_info, binding_bounds, node)
         if left is None:
             return None
-        right = self._narrow_int_bound(node.right, owner_info, binding_bounds)
+        right = self._narrow_int_bound(node.right, owner_info, binding_bounds, node)
         if right is None:
             return None
         return left * right if node.op == "*" else left + right
 
     def _narrow_int_bound(self, node, owner_info=None,
-                          binding_bounds=None) -> int | None:
+                          binding_bounds=None, operation=None) -> int | None:
         """A bound on ``|value|`` of an integer expression the C++ holds in a
         32-bit ``int``, else None (a double, a 64-bit integer, or a shape this
         does not know). Literals and inlined constants are exact, an
         ``input.int`` is its declared range (its default and 2**24 without
-        one), and any other runtime integer is ``_RUNTIME_INT_BOUND``."""
+        one). A persistent counter has its own binding-specific range."""
         binding_bounds = {} if binding_bounds is None else binding_bounds
         if isinstance(node, NumberLiteral):
             value = node.value
@@ -884,6 +897,18 @@ class TypeInferer:
                     for arm in (node.true_val, node.false_val)]
             return None if None in arms else max(arms)
         if isinstance(node, Identifier):
+            key = self.ctx.identifier_decl_bindings.get(id(node))
+            counter = self._int32_counter(key)
+            if counter is not None:
+                # The direct update is guarded by |value| <= INT_MAX - |step|.
+                # Widen the slot if even a seed/reset exceeds that limit.
+                if id(operation) in counter.steps:
+                    return max(counter.seed_bound, counter.update_limit(operation))
+                # Without an execution bound a changing counter may hold
+                # any finite int. Use that range for the consumer, not the
+                # generic runtime estimate or the size of the increment.
+                limit = counter.bound
+                return (1 << 31) - 1 if limit is None else limit
             bound = self._narrow_int_name_bound(node.name, owner_info)
             if bound is not None:
                 return bound
@@ -1209,7 +1234,7 @@ class TypeInferer:
         Follow declaration identities and every write, rather than treating a
         mutable name as nullable merely because it is mutable. Pine-value
         presence alone cannot prove a narrowing int32 store safe: every write
-        to such a slot must also have a constant range proof excluding INT_MIN.
+        to such a slot must also have a range proof excluding INT_MIN.
         A visited dependency closes only the presence walk, never that range
         proof. History, unknown calls and unproved parameters remain nullable.
         An element read follows the values its array was given only for a
@@ -1384,13 +1409,16 @@ class TypeInferer:
                         # Division/remainder can create NaN even with a
                         # present RHS, regardless of the destination width.
                         return False
-                    if (cpp_type == "int"
-                            and (operations
-                                 or any(self._integer_presence_int32_constant(source) is None
-                                        for source, _owner in binding[1]))):
-                        # Neither an initializer nor a cycle of present
-                        # dependencies bounds a mutable int32 slot.
-                        return False
+                    if cpp_type == "int":
+                        if operations:
+                            return False
+                        counter = self._int32_counter(binding[0])
+                        if counter is not None:
+                            if counter.bound is None:
+                                return False
+                        elif any(self._integer_presence_int32_constant(source) is None
+                                 for source, _owner in binding[1]):
+                            return False
                     pending.extend(binding[1])
                     continue
                 if self._int_operand_may_be_na(value, lexical_owner):
@@ -1427,6 +1455,37 @@ class TypeInferer:
             if self._int_operand_may_be_na(value, lexical_owner):
                 return False
         return True
+
+    def _int32_counter(self, key) -> _Int32Counter | None:
+        if key is None or key[0] not in self.ctx.var_member_metadata_by_node:
+            return None
+        return self._int_binding_inventory()[2].get(key)
+
+    def _counter_range(self, key, sources) -> _Int32Counter | None:
+        """A reset replaces the value; a self-step uses that exact binding."""
+        largest_seed = 0
+        steps = {}
+        for index, (source, _owner) in enumerate(sources):
+            literal = self._integer_presence_int32_constant(source)
+            if literal is not None:
+                largest_seed = max(largest_seed, abs(literal))
+                continue
+            if not index or not isinstance(source, BinOp) or source.op not in ("+", "-"):
+                return None
+            counter, delta = source.left, source.right
+            if source.op == "+" and isinstance(delta, Identifier):
+                counter, delta = delta, counter
+            if (not isinstance(counter, Identifier)
+                    or self.ctx.identifier_decl_bindings.get(id(counter)) != key):
+                return None
+            step = self._integer_presence_int32_constant(delta)
+            if step is None:
+                return None
+            steps[id(source)] = step if source.op == "+" else -step
+        # M + N*S has no finite bound for a nonzero step when the number
+        # of executions is unknown. Zero displacements leave M exact.
+        bound = None if any(steps.values()) else largest_seed
+        return _Int32Counter(largest_seed, bound, steps)
 
     def _integer_presence_int32_constant(self, node) -> int | None:
         """A literal expression whose every intermediate avoids int32 na.
@@ -2673,7 +2732,18 @@ class TypeInferer:
             return (self._is_color_value(node.true_val, _depth + 1)
                     or self._is_color_value(node.false_val, _depth + 1))
         if isinstance(node, Identifier):
-            if self._slot_scalar_cpp_type(node.name) != "int64_t":
+            slot = self._slot_scalar_cpp_type(node.name)
+            if slot is not None and slot != "int64_t":
+                return False
+            # array.from is typed during aggregate registration, before
+            # member layout. Follow the bound declaration, never the last
+            # initializer of another block with the same spelling.
+            decl = self.ctx.identifier_binding_nodes.get(id(node))
+            if isinstance(decl, VarDecl):
+                if decl.type_hint:
+                    return decl.type_hint == "color"
+                return self._is_color_value(decl.value, _depth + 1)
+            if slot is None:
                 return False
             sym = self._variable_symbol(node.name)
             if sym is not None and sym.pine_type == PineType.COLOR:
@@ -4380,30 +4450,37 @@ class TypeInferer:
         "/", "==", "!=", "<", ">", "<=", ">=", "and", "or",
     })
 
-    def _int_value_binding(self, expr, owner, decl=None):
-        """The declaration and writes of this value, in their lexical owners.
+    def _assignment_binding(self, target: Identifier) -> tuple[int, str] | None:
+        # Assignment destinations need not have been visited as reads.
+        return (self.ctx.identifier_decl_bindings.get(id(target))
+                or ValueBindings.write_declaration(target))
 
-        Authored identifiers use the analyzer's declaration identity. A
-        synthetic member/local read may use an unambiguous name within its
-        owner, but never a different callable's declaration of that name.
-        """
+    def _int_binding_inventory(self):
+        """Collect sources, scoped names and counter ranges in one pass."""
         cached = getattr(self, "_int_value_bindings_cache", None)
         if cached is None:
             values, names, writes = {}, {}, []
+            plain = set()
+            counters = set()
             bodies = [(None, [stmt for stmt in self.ctx.ast.body
                               if not isinstance(stmt, (FuncDef, MethodDef))])]
             bodies.extend((info, info.node.body) for info in self.ctx.func_infos
                           if info.node is not None)
             for lexical_owner, body in bodies:
                 scope = lexical_owner.name if lexical_owner is not None else ""
-                for node in self._walk_ast_list(body):
+                for node in (part for stmt in body for part, _ in iter_ast_nodes(stmt)):
                     if isinstance(node, VarDecl):
                         key = (id(node), node.name)
                         values[key] = [(node.value, lexical_owner)]
                         names.setdefault((scope, node.name), set()).add(key)
+                        if not (node.is_var or node.is_varip):
+                            plain.add(key)
                         meta = self.ctx.var_member_metadata_by_node.get(id(node))
                         if meta is not None:
                             names.setdefault(("", meta[1]), set()).add(key)
+                            if (meta[2] == PineType.INT and not node.is_varip
+                                    and not self._decl_binding_is_series(*key)):
+                                counters.add(key)
                     elif isinstance(node, TupleAssign):
                         for index, name in enumerate(node.names):
                             if not name or name == "_":
@@ -4412,12 +4489,13 @@ class TypeInferer:
                                 node.value, index, lexical_owner)
                             key = (id(node), name)
                             values[key] = [value] if value is not None else []
+                            plain.add(key)
                             names.setdefault((scope, name), set()).add(key)
                     elif (isinstance(node, Assignment)
                           and isinstance(node.target, Identifier)):
                         writes.append((node, lexical_owner))
             for node, lexical_owner in writes:
-                key = self.ctx.identifier_decl_bindings.get(id(node.target))
+                key = self._assignment_binding(node.target)
                 if key is None:
                     scope = lexical_owner.name if lexical_owner is not None else ""
                     if (lexical_owner is not None
@@ -4429,8 +4507,26 @@ class TypeInferer:
                     key = next(iter(candidates)) if len(candidates) == 1 else None
                 if key in values:
                     values[key].append((node.value, lexical_owner))
-            cached = self._int_value_bindings_cache = (values, names)
-        values, names = cached
+                    if node.op != ":=":
+                        counters.discard(key)
+            # Compute width after attaching writes. A later literal belongs
+            # to exactly the same binding as its scalar or tuple initializer.
+            self._wide_constant_bindings = {
+                key for key in plain
+                if any(self._holds_wide_int_constant(value) for value, _ in values[key])
+            }
+            ranges = {key: self._counter_range(key, values[key]) for key in counters}
+            cached = self._int_value_bindings_cache = (values, names, ranges)
+        return cached
+
+    def _int_value_binding(self, expr, owner, decl=None):
+        """The declaration and writes of this value, in their lexical owners.
+
+        Authored identifiers use the analyzer's declaration identity. A
+        synthetic member/local read may use an unambiguous name within its
+        owner, but never a different callable's declaration of that name.
+        """
+        values, names, _ = self._int_binding_inventory()
         key = ((id(decl), expr.name) if decl is not None
                else self.ctx.identifier_decl_bindings.get(id(expr)))
         if key is not None:
@@ -4501,8 +4597,8 @@ class TypeInferer:
                 if (not getattr(self, "_wide_int_epoch_only", False)
                         and tuple_binding is not None
                         and declaration == (id(tuple_binding[0]), expr.name)
-                        and self._ordinary_global_tuple_cpp_type(expr.name)
-                        == "int64_t"):
+                        and (self._plain_member_types.get(declaration)
+                             or self._tuple_member_source_type(*tuple_binding)) == "int64_t"):
                     # A later Pine consumer reads this exact member's width,
                     # including a selected tuple or a typed method result.
                     # Width alone does not prove epoch provenance for arrays.
@@ -4962,18 +5058,17 @@ class TypeInferer:
         if binding is not None:
             key, values = binding
             seen = {("binding", key, None)}
-            return (self._literal_wide_global(name, decl)
+            # A literal widens only the declaration that owns it. A hoisted
+            # block member and a lexical local use the same binding key.
+            return (key in self._wide_constant_bindings
+                    or self._literal_wide_global(name, decl)
                     or any(self._expr_returns_wide_int(
                         value, lexical_owner, seen, None)
                         for value, lexical_owner in values))
         if owner is not None and name in owner.node.params:
             return (owner.name, owner.node.params.index(name)) in (
                 self._wide_int_provenance()[1])
-        expr = (
-            self.ctx.global_expr_map.get(name)
-            or self.ctx.var_member_init_exprs.get(name)
-        )
-        if self._expr_is_int64_builtin(expr):
+        if self._expr_is_int64_builtin(self.ctx.var_member_init_exprs.get(name)):
             return True
         # A script-level int constant past int32 (``_literal_wide_global``;
         # ``decl`` restricts it to that declaration).
@@ -5345,19 +5440,12 @@ class TypeInferer:
         finally:
             active.remove(declaration)
 
-    def _ordinary_global_tuple_cpp_type(self, name: str) -> str | None:
-        """The declared element type of an ordinary Program-global tuple.
+    def _tuple_member_source_type(self, node: TupleAssign, index: int) -> str | None:
+        """Element type supplied to the planner by a direct tuple producer.
 
-        Infer the element, rather than the whole tuple-returning call. This
-        shares the helper/selection tuple contract, including wide-int
-        provenance, with both member layout and later scalar writes.
         Requested arrays use the payload element's storage. Requested
-        scalars and TA tuples retain their existing storage contracts.
+        scalars and TA tuples use the analyzer's member family instead.
         """
-        binding = self._direct_program_tuple_bindings.get(name)
-        if binding is None:
-            return None
-        node, index = binding
         if self._get_ta_site(node.value) is not None:
             return None
         if (isinstance(node.value, FuncCall)
@@ -5389,24 +5477,13 @@ class TypeInferer:
             active.remove(id(node))
 
     def _slot_scalar_cpp_type(self, name: str) -> str | None:
-        """The C++ type of the storage a write to the scalar ``name`` lands in.
-
-        Reads the declaration sites in the order the emitter itself uses:
-        function-local, parameter, ``var`` member, then hoisted global member.
-        Unlike ``_na_reassign_cpp_type`` the global case mirrors
-        ``base.generate``'s member layout (``_infer_type`` of the initializer)
-        rather than the analyzer's ``PineType``: the two disagree for
-        e.g. ``x = math.round(...)``, and the declaration is the real storage.
-        """
+        """Resolve a lexical scalar, persistent member or planned plain slot."""
         local = getattr(self, "_current_func_local_types", {}).get(name)
         if local is not None:
             return local
         param = getattr(self, "_current_func_param_types", {}).get(name)
         if param is not None:
             return param
-        primitive_global = self._primitive_block_shadow_globals.get(name)
-        if primitive_global is not None:
-            return self._type_for_decl(primitive_global)
         drawing_cpp_type = self._drawing_target_cpp_type(name, None)
         if drawing_cpp_type is not None:
             # The coarse PineType of an ID is not numeric storage. In
@@ -5415,39 +5492,21 @@ class TypeInferer:
             return drawing_cpp_type
         for vname, ptype, _init in self.ctx.var_members:
             if vname == name:
+                # The arithmetic bound walk itself calls this lookup. Do
+                # not traverse a persistent variable's writes again here.
                 if self._numeric_na_member(name):
                     return "int64_t"
                 return PINE_TYPE_TO_CPP.get(ptype, "double")
-        for gname, gptype in self.ctx.global_var_decls:
-            if gname != name:
-                continue
-            tuple_cpp_type = self._ordinary_global_tuple_cpp_type(name)
-            if tuple_cpp_type is not None:
-                return tuple_cpp_type
-            if self._global_color_hint(name):
-                return "int64_t"
-            if self._global_bool_hint(name):
-                return "bool"
-            if self._global_string_hint(name):
-                return "std::string"
-            if self._global_float_na_selection(name, gptype):
-                return "double"
-            if (name in getattr(self, "_direct_program_tuple_binding_names", ())
-                    and gptype == PineType.BOOL):
-                return "bool"
-            if (gptype == PineType.STRING
-                    and name in self._security_tuple_binding_names()):
-                return "std::string"
-            if name in self._nonfinite_int_names():
-                return "double"
-            if (gptype == PineType.INT and name in self.ctx.series_vars
-                    and self._numeric_na_global(name)):
-                return "int64_t"
-            expr = getattr(self.ctx, "global_expr_map", {}).get(name)
-            if expr is not None:
-                return self._infer_type(expr)
-            return PINE_TYPE_TO_CPP.get(gptype, "double")
-        return None
+        return self._plain_member_types.get((None, name))
+
+    def _scalar_store_cpp_type(self, name: str) -> str | None:
+        """Plain slots already include width; persistent slots have a separate layout."""
+        cpp = self._slot_scalar_cpp_type(name)
+        if (cpp == "int" and name in self._var_names
+                and name not in self._current_func_local_types
+                and name not in self._current_func_param_types):
+            return self._persistent_scalar_cpp_type(name, PineType.INT)
+        return cpp
 
     # ------------------------------------------------------------------
     # A Pine int TradingView holds as +-Infinity
@@ -5456,152 +5515,107 @@ class TypeInferer:
     _NONFINITE_INT_READ_OPS = frozenset({"<", ">", "<=", ">=", "==", "!="})
     NONFINITE_INT_ORDERING_OPS = frozenset({"<", ">", "<=", ">="})
 
-    def _nonfinite_int_names(self) -> frozenset[str]:
-        """Plain global ``int`` names stored as ``double`` to keep an infinity.
+    def _plan_nonfinite_int_reads(self, members) -> dict[tuple[int, str], set[int]]:
+        """Map each infinity-preserving chart binding to its ordered reads.
 
         ``math.floor(100 / 0)`` is +Infinity in TradingView, even in an ``int``
         variable: ``>``/``>=`` against any number hold and ``<``/``<=`` do not,
         while ``na()`` reads it as na, ``==``/``!=`` are false, ``str.tostring``
         prints NaN and ``strategy.entry(qty = ...)`` trades the default quantity
         (TradingView nonfinite-int probes; the nonfinite-int case). A C++ ``int`` narrows it to
-        ``na<int>()``, which orders as na. So a name is stored as the ``double``
-        its value already is when every binding of it -- a global declaration
+        ``na<int>()``, which orders as na. So a binding keeps the ``double``
+        its value already is when every write to it -- a global declaration
         or ``:=`` -- is a one-argument ``math.floor``/``math.ceil``/
         ``math.round``, some read of it is an ordering comparison's operand --
         the one read whose answer an infinity changes -- and every read of it
         is an operand of a comparison, the argument of ``na``/``nz``/
         ``str.tostring`` or the quantity of ``strategy.entry``/
-        ``strategy.order``. Its reads keep the int's old answers
-        (``_nonfinite_int_read``): an infinity reads na, except as the operand
+        ``strategy.order``. Its reads keep the int's old answers:
+        an infinity reads na, except as the operand
         of an ordering comparison, which reads it as the number.
         """
-        cached = getattr(self, "_nonfinite_int_names_cache", None)
-        if cached is not None:
-            return cached
-        self._nonfinite_int_names_cache = frozenset()
-        ast = getattr(self.ctx, "ast", None)
-        if ast is None:
-            return self._nonfinite_int_names_cache
-        # Read off the program and the analyzer alone, so every pass of the
-        # emitter, the first included, gets the same answer.
+        ordered: dict[tuple[int, str], set[int]] = {}
+        rejected: set[tuple[int, str]] = set()
+
+        # Eligibility belongs to one declaration. A parameter, local or
+        # sibling of the same spelling neither qualifies nor vetoes it.
         candidates = {
-            name for name, _ptype in self.ctx.global_var_decls
-            if name not in self.ctx.series_vars
+            (key, name)
+            for name, bindings in members.items()
+            for key, decl in bindings.items()
+            if isinstance(decl, VarDecl) and self._writes_plain_member(key, name)
+            and decl.type_hint in (None, "int") and self._is_int_valued_math_call(decl.value)
+            and not self._decl_binding_is_series(key, name)
         }
         if not candidates:
-            return self._nonfinite_int_names_cache
-        bound: set[str] = set()
-        rejected: set[str] = set()
-        ordered: set[str] = set()
+            return ordered
 
-        def floor_call(value) -> bool:
-            if not isinstance(value, FuncCall) or value.kwargs or len(value.args) != 1:
-                return False
-            func_name, namespace = self._resolve_callee(value.callee)
-            return (namespace, func_name) in self._DOUBLE_EMITTING_INT_CALLS
-
-        def allowed_read(parent, slot: str, index: int) -> bool:
+        def allowed_read(parent, child) -> bool:
             if isinstance(parent, BinOp):
                 return parent.op in self._NONFINITE_INT_READ_OPS
             if not isinstance(parent, FuncCall):
                 return False
             func_name, namespace = self._resolve_callee(parent.callee)
-            if slot == "args" and index == 0 and (
+            if parent.args and parent.args[0] is child and (
                     (namespace is None and func_name in ("na", "nz"))
                     or (namespace, func_name) == ("str", "tostring")):
                 return True
             return (namespace == "strategy" and func_name in ("entry", "order")
-                    and (slot == "kwargs:qty" or (slot == "args" and index == 2)))
+                    and (parent.kwargs.get("qty") is child
+                         or (len(parent.args) > 2 and parent.args[2] is child)))
 
-        def children(node):
-            for slot, value in vars(node).items():
-                if isinstance(value, ASTNode):
-                    yield slot, 0, value
-                elif isinstance(value, dict):
-                    for key, item in value.items():
-                        if isinstance(item, ASTNode):
-                            yield f"{slot}:{key}", 0, item
-                elif isinstance(value, (list, tuple)):
-                    for index, item in enumerate(value):
-                        if isinstance(item, ASTNode):
-                            yield slot, index, item
-                        elif isinstance(item, (list, tuple)):
-                            for inner in item:
-                                if isinstance(inner, ASTNode):
-                                    yield slot, index, inner
-                                elif isinstance(inner, list):
-                                    for leaf in inner:
-                                        if isinstance(leaf, ASTNode):
-                                            yield slot, index, leaf
-
-        pending = [(ast, False)]
+        pending = [self.ctx.ast]
         while pending:
-            node, in_callable = pending.pop()
-            if isinstance(node, (FuncDef, MethodDef)):
-                # A parameter or a local of that spelling would read through
-                # the global's rule.
-                rejected.update(set(getattr(node, "params", None) or ()) & candidates)
-                in_callable = True
-            if isinstance(node, VarDecl) and node.name in candidates:
-                if (in_callable or node.is_var or node.is_varip
-                        or node.type_hint not in (None, "int")
-                        or not floor_call(node.value)):
-                    rejected.add(node.name)
-                bound.add(node.name)
-            elif isinstance(node, TupleAssign):
-                rejected.update(set(node.names) & candidates)
-            elif (isinstance(node, Assignment) and isinstance(node.target, Identifier)
-                    and node.target.name in candidates):
-                if node.op != ":=" or not floor_call(node.value):
-                    rejected.add(node.target.name)
-                bound.add(node.target.name)
-            for slot, index, child in children(node):
-                if isinstance(child, Identifier) and child.name in candidates:
-                    binding_target = (isinstance(node, Assignment) and slot == "target")
-                    if not binding_target and not allowed_read(node, slot, index):
-                        rejected.add(child.name)
-                    if (isinstance(node, BinOp)
-                            and node.op in self.NONFINITE_INT_ORDERING_OPS):
-                        ordered.add(child.name)
-                pending.append((child, in_callable))
-        self._nonfinite_int_names_cache = frozenset((bound & ordered) - rejected)
-        return self._nonfinite_int_names_cache
+            node = pending.pop()
+            for child in syntax_children(node):
+                if not isinstance(child, Identifier):
+                    pending.append(child)
+                    continue
+                if isinstance(node, Assignment) and node.target is child:
+                    key = self._assignment_binding(child)
+                    if key in candidates and (
+                            node.op != ":=" or not self._is_int_valued_math_call(node.value)):
+                        rejected.add(key)
+                    continue
+                key = self.ctx.identifier_decl_bindings.get(id(child))
+                if key not in candidates:
+                    continue
+                if not allowed_read(node, child):
+                    rejected.add(key)
+                elif isinstance(node, BinOp) and node.op in self.NONFINITE_INT_ORDERING_OPS:
+                    ordered.setdefault(key, set()).add(id(child))
+        for key in rejected:
+            ordered.pop(key, None)
+        return ordered
 
-    def _global_hint_names(self) -> dict[str, frozenset[str]]:
-        """Index explicit top-level scalar hints once per TypeInferer pass."""
-        cached = getattr(self, "_global_hint_names_cache", None)
-        if cached is not None:
-            return cached
-        names = {"color": set(), "bool": set(), "string": set(), "float": set()}
-        for stmt in self.ctx.ast.body:
-            if isinstance(stmt, VarDecl) and stmt.type_hint in names:
-                names[stmt.type_hint].add(stmt.name)
-        cached = {kind: frozenset(values) for kind, values in names.items()}
-        self._global_hint_names_cache = cached
-        return cached
+    def _global_hint_names(self) -> dict[str, str]:
+        """Index direct declarations once; a block hint belongs only to its binding."""
+        hints = getattr(self, "_global_hint_names_cache", None)
+        if hints is None:
+            hints = self._global_hint_names_cache = {
+                stmt.name: stmt.type_hint for stmt in self.ctx.ast.body
+                if isinstance(stmt, VarDecl) and stmt.type_hint
+            }
+        return hints
 
     def _global_color_hint(self, name: str) -> bool:
-        """A top-level ``color`` declaration must keep its 64-bit na sentinel."""
-        return name in self._global_hint_names()["color"]
+        return self._global_hint_names().get(name) == "color"
 
     def _global_bool_hint(self, name: str) -> bool:
-        """A top-level declared bool keeps its type when initialized by na."""
-        return name in self._global_hint_names()["bool"]
+        return self._global_hint_names().get(name) == "bool"
 
     def _global_string_hint(self, name: str) -> bool:
-        """An explicit string declaration keeps string storage for bare na."""
-        return name in self._global_hint_names()["string"]
+        return self._global_hint_names().get(name) == "string"
 
-    def _global_float_na_selection(self, name: str, ptype: PineType) -> bool:
+    def _global_float_na_selection(
+        self, name: str, ptype: PineType, decl: VarDecl | None = None,
+    ) -> bool:
         """Explicit floats and nullable float selections retain double storage."""
-        expr = getattr(self.ctx, "global_expr_map", {}).get(name)
-        return (
-            ptype == PineType.FLOAT
-            and (
-                (isinstance(expr, Ternary) and self._selection_contains_na(expr))
-                or name in self._global_hint_names()["float"]
-            )
-        )
+        expr = (decl.value if decl is not None
+                else getattr(self.ctx, "global_expr_map", {}).get(name))
+        return (ptype == PineType.FLOAT
+                and (self._global_hint_names().get(name) == "float"
+                     or (isinstance(expr, Ternary) and self._selection_contains_na(expr))))
 
     def _int_slot_cpp_type(self, name: str | None,
                            declared: str | None = None) -> str | None:
@@ -5615,12 +5629,7 @@ class TypeInferer:
         elif name is None:
             return None
         else:
-            resolved = self._slot_scalar_cpp_type(name)
-            if (resolved == "int" and name is not None
-                    and name not in getattr(self, "_current_func_local_types", {})
-                    and name not in getattr(self, "_current_func_param_types", {})
-                    and self._is_int64_builtin_init(name)):
-                resolved = "int64_t"
+            resolved = self._scalar_store_cpp_type(name)
         return resolved if resolved in (*NA_PRESERVING_INT_TYPES, "bool", "double") else None
 
     def _func_param_int_cpp_type(self, fi, index: int,
@@ -6073,12 +6082,8 @@ class TypeInferer:
 
         Assigning a double quiet-NaN into an ``int``/``int64_t``/``bool`` member is
         undefined behaviour (NaN->int is unspecified; on ARM64 it saturates to 0,
-        which is not the ``na<T>()`` sentinel) and defeats ``is_na<T>()``. Mirrors
-        the member-declaration type logic (``base._emit_class_members`` /
-        ``_typed_na_init``): ``PINE_TYPE_TO_CPP`` plus the int->int64_t epoch
-        promotion. Returns ``None`` for collections / UDT / drawing handles and
-        for ``double`` (already the default lowering), so those paths are
-        unchanged.
+        which is not the ``na<T>()`` sentinel) and defeats ``is_na<T>()``.
+        Use the same storage lookup as a present value.
         """
         # Maps and matrices use their default-constructed null ID for Pine
         # ``na``. Arrays still lack a nullable runtime representation.
@@ -6090,36 +6095,7 @@ class TypeInferer:
                 and collection_spec.kind == "array")
                 or self._identifier_udt_type(name) is not None):
             return None
-        cpp_type: str | None = None
-        # 1. ``var`` member (class-scope OR function-local: both are recorded in
-        #    ctx.var_members). This is the authoritative declaration source.
-        for vname, ptype, _init in self.ctx.var_members:
-            if vname == name:
-                cpp_type = self._persistent_scalar_cpp_type(name, ptype)
-                break
-        # 2. Function-local plain (non-``var``) scalar: its declared type was
-        #    remembered at the VarDecl (``_type_for_decl``).
-        if cpp_type is None:
-            cpp_type = getattr(self, "_current_func_local_types", {}).get(name)
-        # 3. Function parameter.
-        if cpp_type is None:
-            cpp_type = getattr(self, "_current_func_param_types", {}).get(name)
-        # 4. Global-scope non-``var`` class member.
-        if cpp_type is None:
-            for gname, gptype in self.ctx.global_var_decls:
-                if gname == name:
-                    cpp_type = (
-                        "int64_t" if self._global_color_hint(name)
-                        else "bool" if self._global_bool_hint(name)
-                        else PINE_TYPE_TO_CPP.get(gptype, "double")
-                    )
-                    break
-        if cpp_type is None:
-            return None
-        # int -> int64_t promotion for epoch-ms builtins, mirroring the member
-        # declaration so the na sentinel width matches the storage width.
-        if cpp_type == "int" and self._is_int64_builtin_init(name):
-            cpp_type = "int64_t"
+        cpp_type = self._scalar_store_cpp_type(name)
         # Only the retypeable scalar types are meaningful; ``double`` already
         # lowers to ``na<double>()`` and everything else is left untouched.
         if cpp_type in ("int", "int64_t", "bool", "std::string"):

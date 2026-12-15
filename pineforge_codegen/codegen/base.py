@@ -408,6 +408,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                  loop_timeout_ms: int | None = None) -> None:
         validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, ctx.filename)
         self.ctx = ctx
+        # During emission (declaration id, name) identifies a writer and
+        # (None, name) the corresponding class member.
+        self._plain_member_types: dict[tuple[int | None, str], str] = {}
+        self._nonfinite_int_reads: dict[tuple[int, str], set[int]] = {}
         self._body_ops = ctx.ast.dialect.grammar.operations
         self._history_capacity = history_capacity
         self._drawing_capacity = drawing_capacity
@@ -496,12 +500,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             id(stmt)
             for stmt in ctx.ast.body
             if isinstance(stmt, VarDecl)
-        }
-        self._primitive_block_shadow_globals: dict[str, VarDecl] = {
-            stmt.name: stmt
-            for stmt in ctx.ast.body
-            if isinstance(stmt, VarDecl)
-            and id(stmt) in ctx.primitive_block_shadow_types
         }
         self._direct_program_tuple_decl_nodes: set[int] = {
             id(stmt)
@@ -2000,6 +1998,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._global_drawing_cpp_types[stmt.name] = (
                     DRAWING_TYPE_TO_CPP[spec.name]
                 )
+
+        # Direct statement emission and full generation both prepare the
+        # bindings here. Even a remapped accumulator writes its original slot.
+        self.block_locals_needing_names = self._plan_plain_members()
 
     # ------------------------------------------------------------------
     # Context-sensitive (call-path) instance machinery
@@ -5218,47 +5220,126 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._udt_arena_member_names[type_name] = allocated
             self._all_member_names.add(allocated)
 
-    # C++ types one member holds for every declaration of a name.
-    _SHARED_MEMBER_TYPES = frozenset({"int", "int64_t", "double", "bool"})
+    def _writes_plain_member(self, key: int, name: str) -> bool:
+        """Whether a chart declaration writes shared storage rather than a local."""
+        return (name in self._global_member_vars
+                and (key in self._ordinary_global_var_decl_nodes
+                     or key in self._direct_program_tuple_decl_nodes
+                     or (name not in self._direct_program_binding_names
+                         and name not in self._callable_state_raw_names)))
 
-    def _block_locals_needing_names(self) -> frozenset:
-        """Block declarations needing distinct storage (``block_locals``).
+    def _plan_plain_members(self) -> frozenset:
+        """Plan the physical slot of each binding, including its later writes.
 
-        A persistent declaration cannot share a plain sibling's member.
-        Otherwise the member has the type of the name's direct top-level
-        declaration, else of its first declaration; incompatible types get
-        separate names. Numbers and bools share one member, as before.
+        Only direct Program declarations keep a fixed spelling. Selection
+        expressions introduce blocks just like standalone statements. A
+        block tuple, unlike a direct tuple, creates C++ locals.
         """
-        from ..block_locals import persistent_plain_block_keys
+        from ..block_locals import overlapping_member_keys, persistent_plain_block_keys
 
-        decls = [(decl, nested) for decl, nested in block_declarations(self.ctx.ast.body)
-                 if not decl.is_var and not decl.is_varip and decl.value is not None]
-        member: dict[str, str | None] = {}
-        for decl, nested in decls:
-            if not nested:
-                member.setdefault(decl.name, self._declared_cpp_type(decl))
-        needing: set = set(persistent_plain_block_keys(self.ctx.ast.body))
-        for decl, nested in decls:
-            if nested and id(decl) in self.ctx.primitive_block_shadow_types:
-                # This declaration has ordinary lexical C++ storage already.
+        members: dict[str, dict[int, VarDecl | TupleAssign]] = {}
+        movable: dict[int, tuple] = {}
+        for root in self.ctx.ast.body:
+            if isinstance(root, (FuncDef, MethodDef)):
                 continue
-            cpp = self._declared_cpp_type(decl)
-            first = member.setdefault(decl.name, cpp)
-            if (nested and first is not None and cpp is not None and first != cpp
-                    and not {first, cpp} <= self._SHARED_MEMBER_TYPES
-                    and decl_key(decl) is not None):
-                needing.add(decl_key(decl))
+            if isinstance(root, TupleAssign):
+                for name in root.names:
+                    if name != "_" and name in self._global_member_vars:
+                        members.setdefault(name, {})[id(root)] = root
+            for decl, _ in iter_ast_nodes(root):
+                if (not isinstance(decl, VarDecl) or decl.is_var or decl.is_varip
+                        or decl.name not in self._global_member_vars):
+                    continue
+                if decl is not root:
+                    if id(decl) in self.ctx.primitive_block_shadow_types:
+                        continue
+                    if (location := decl_key(decl)) is not None:
+                        movable[id(decl)] = location
+                members.setdefault(decl.name, {})[id(decl)] = decl
+
+        self._nonfinite_int_reads = self._plan_nonfinite_int_reads(members)
+        families: dict[str, set[PineType]] = {}
+        for name, ptype in self.ctx.global_var_decls:
+            families.setdefault(name, set()).add(ptype)
+        needing = set(persistent_plain_block_keys(self.ctx.ast.body))
+        shared_writers = set()
+        for name, bindings in members.items():
+            # Name-only analyzer metadata is usable only when unambiguous.
+            kinds = families[name]
+            ptype = next(iter(kinds)) if len(kinds) == 1 else PineType.UNKNOWN
+            types: dict[int, str] = {}
+            for key, decl in bindings.items():
+                if self._budget is not None:
+                    self._budget.check(decl.loc, Phase.CODEGEN)
+                if self._writes_plain_member(key, name):
+                    cpp = self._plain_binding_cpp_type(name, decl, ptype)
+                    self._plain_member_types[key, name] = cpp
+                else:
+                    # A lexical shadow is emitted as a local declaration.
+                    # Compare its actual storage, not the expression type
+                    # (e.g. integer arithmetic can be rendered as a double).
+                    cpp = self._type_for_decl(decl)
+                types[key] = cpp
+
+            # When all bindings can move, type order only chooses which
+            # spelling to keep. It never changes any binding's storage.
+            fixed = {cpp for key, cpp in types.items() if key not in movable}
+            keep = min(fixed or types.values())
+            self._plain_member_types[None, name] = keep
+            # Both reasons to rename apply only to block declarations.
+            # Splitting a repeated direct declaration would hide its
+            # ambiguity from spelling-based analyses on the next pass.
+            for key, cpp in types.items():
+                if key not in movable:
+                    continue
+                if cpp != keep:
+                    needing.add(movable[key])
+                elif len(bindings) > 1 and (key, name) in self._plain_member_types:
+                    shared_writers.add(key)
+        if shared_writers:
+            needing.update(overlapping_member_keys(self.ctx.ast.body, shared_writers))
         return frozenset(needing)
 
-    def _declared_cpp_type(self, decl: VarDecl) -> str | None:
-        """The C++ type of a declaration's value (its hint's, when typed)."""
-        if decl.type_hint:
-            spec = self._type_spec_from_hint_name(decl.type_hint)
-            return self._type_spec_to_cpp(spec) if spec is not None else None
-        try:
-            return self._infer_type(decl.value)
-        except Exception:
-            return None
+    def _plain_binding_cpp_type(
+        self, name: str, decl: VarDecl | TupleAssign, ptype: PineType,
+    ) -> str:
+        """Apply the member storage rules to this declaration's own source."""
+        if id(decl) in self._ordinary_global_var_decl_nodes:
+            if self._global_color_hint(name):
+                return "int64_t"
+            if self._global_bool_hint(name):
+                return "bool"
+            if self._global_string_hint(name):
+                return "std::string"
+            if self._global_float_na_selection(name, ptype, decl):
+                return "double"
+        if isinstance(decl, TupleAssign):
+            index = self._direct_program_tuple_bindings[name][1]
+            cpp = self._tuple_member_source_type(decl, index)
+            if cpp is None:
+                # Requested scalar and TA tuples use the analyzer's exact
+                # bool/string family or the request's numeric representation.
+                if (ptype == PineType.BOOL
+                        or (ptype == PineType.STRING
+                            and name in self._security_tuple_binding_names())):
+                    return PINE_TYPE_TO_CPP[ptype]
+                cpp = self._infer_type(decl.value)
+        elif (id(decl) in self.ctx.primitive_block_shadow_types
+              or (decl.type_hint and decl.type_hint != "int")):
+            cpp = self._type_for_decl(decl)
+        elif (decl.value is None
+              or (name in self._global_mutable_infos and ptype != PineType.UNKNOWN)):
+            cpp = PINE_TYPE_TO_CPP.get(ptype, "double")
+        elif (ptype == PineType.FLOAT and isinstance(decl.value, Ternary)
+              and self._selection_contains_na(decl.value)):
+            cpp = "double"
+        else:
+            cpp = self._infer_type(decl.value)
+        if cpp in ("int", "int64_t") and (id(decl), name) in self._nonfinite_int_reads:
+            return "double"
+        if cpp == "int" and self._is_int64_builtin_init(name, decl):
+            return "int64_t"
+        return cpp
 
     def _prepare_array_journal(self) -> None:
         self._plan_array_mutations()
@@ -5536,6 +5617,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 raise self._deferred_settings_errors[0]
             return ascii_cpp(cpp, reserved=self._safe_name_occupied)
         finally:
+            self._plain_member_types.clear()
             self._deferred_settings_errors = None
 
     def _defer_settings_error(self, error: CompileError) -> None:
@@ -5573,9 +5655,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         loops[id(child)] = child
 
         special_storage = set(self.ctx.series_vars) | self._var_names
-        excluded_accumulators = (
-            special_storage | set(self._known_vars) | self._nonfinite_int_names()
-        )
+        excluded_accumulators = special_storage | set(self._known_vars) | {
+            name for key, name in self._nonfinite_int_reads
+            if key in self._ordinary_global_var_decl_nodes
+        }
         excluded_locals = special_storage | self._global_member_vars
         for plan in plans:
             node = loops.get(plan.for_node_id)
@@ -5642,7 +5725,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_bar_index_secs: set[int] = set()
         self._prepare_lazy_source_clock_sites()
         self._prepare_history_capacities()
-        self.block_locals_needing_names = self._block_locals_needing_names()
 
         from .order_shapes import HostReadLines
         lines: list[str] = HostReadLines(self._order_shape_host_reads, self._qualified_engine_calls)
@@ -6387,7 +6469,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # 8b. Global-scope non-var declarations as class members
         #     (so user-defined functions can reference them)
         seen_global = set()
-        for name, ptype in self.ctx.global_var_decls:
+        for name, _ in self.ctx.global_var_decls:
             if name in self._security_selection_local_members:
                 continue
             exact_scalar_override = (
@@ -6426,65 +6508,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     udt_cpp = self._udt_handle_cpp_type(udt_t)
                     lines.append(f"    {udt_cpp} {safe} = {udt_cpp}{{}};")
             else:
-                expr = self.ctx.global_expr_map.get(name) if hasattr(self.ctx, "global_expr_map") else None
-                if name in self._primitive_block_shadow_globals:
-                    cpp_type = self._type_for_decl(
-                        self._primitive_block_shadow_globals[name]
-                    )
-                elif (
-                    tuple_cpp_type := self._ordinary_global_tuple_cpp_type(name)
-                ) is not None:
-                    cpp_type = tuple_cpp_type
-                elif self._global_color_hint(name):
-                    cpp_type = "int64_t"
-                elif self._global_bool_hint(name):
-                    cpp_type = "bool"
-                elif self._global_string_hint(name):
-                    cpp_type = "std::string"
-                elif self._global_float_na_selection(name, ptype):
-                    cpp_type = "double"
-                elif (
-                    name in self._direct_program_tuple_binding_names
-                    and ptype == PineType.BOOL
-                ):
-                    # request.security homogeneous-bool helper tuples carry
-                    # their exact element family in analyzer metadata. The
-                    # coarse request.security call expression itself still
-                    # reports FLOAT, so prefer that exact binding type here.
-                    cpp_type = "bool"
-                elif (
-                    ptype == PineType.STRING
-                    and name in self._security_tuple_binding_names()
-                ):
-                    # A string element of a request.security helper tuple.
-                    cpp_type = "std::string"
-                elif (
-                    ptype == PineType.STRING
-                    and isinstance(expr, (IfStmt, SwitchStmt))
-                ):
-                    # A string element of an if/switch selection tuple
-                    # (``[a, b] = if c ... f() else [string(na), string(na)]``):
-                    # the whole selection infers as double, which a
-                    # std::string element could not be assigned to.
-                    cpp_type = "std::string"
-                else:
-                    cpp_type = (
-                        self._infer_type(expr)
-                        if expr is not None
-                        else PINE_TYPE_TO_CPP.get(ptype, "double")
-                    )
-                    # The var-member rule: a plain global an epoch reaches
-                    # (``_wide_int_provenance``) is stored in 64 bits too.
-                    if cpp_type == "int" and self._is_int64_builtin_init(name):
-                        cpp_type = "int64_t"
-                    # An int that can hold TradingView's infinity
-                    # (``_nonfinite_int_names``) keeps its double, whether the
-                    # integer family inferred for it is 32 or 64 bits: a stored
-                    # ``math.floor`` is ``int64_t`` and a 64-bit slot would turn
-                    # the infinity into na, which orders as na.
-                    elif (cpp_type in ("int", "int64_t")
-                          and name in self._nonfinite_int_names()):
-                        cpp_type = "double"
+                cpp_type = self._plain_member_types[None, name]
                 default = self._default_for_type(cpp_type)
                 lines.append(f"    {cpp_type} {safe} = {default};")
 

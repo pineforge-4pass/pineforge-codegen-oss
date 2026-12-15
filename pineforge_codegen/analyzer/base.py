@@ -9951,6 +9951,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             for val in node.kwargs.values():
                 self._visit(val)
 
+            # Unlike time and time_close, timestamp has no variable symbol.
+            # Preserve its integer result through function return inference
+            # so the emitter can follow the epoch across the call boundary.
+            if func_name == "timestamp":
+                return sigs.get_return_type(None, func_name, len(node.args) + len(node.kwargs))
+
             # Check if it's a known symbol
             sym = self._symbols.resolve(func_name)
             if sym is not None:
