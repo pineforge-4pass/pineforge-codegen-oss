@@ -1352,17 +1352,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 tf_str, tf_expr = self._resolve_security_tf(
                     tf_node, item.get("containing_func", ""))
 
-            is_lookahead_on = False
-            if lookahead_node is not None:
-                if isinstance(lookahead_node, MemberAccess) and lookahead_node.member == "lookahead_on":
-                    is_lookahead_on = True
-            lookahead_value = (
-                None if item.get("dead") else self._security_lookahead_value(lookahead_node))
-
-            is_gaps_on = False
-            if gaps_node is not None:
-                if isinstance(gaps_node, MemberAccess) and gaps_node.member == "gaps_on":
-                    is_gaps_on = True
+            lookahead_value = gaps_value = None
+            if not item.get("dead"):
+                lookahead_value = self._security_barmerge_value(lookahead_node, "lookahead")
+                gaps_value = self._security_barmerge_value(gaps_node, "gaps")
 
             # A request in an unreachable helper has no payload arguments to
             # bind and needs no requested-context TA buffers or constructors.
@@ -1416,9 +1409,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "tf": tf_str,
                 "tf_expr": tf_expr,
                 "tf_node": tf_node,
-                "gaps_on": is_gaps_on,
-                "lookahead_on": is_lookahead_on,
-                "lookahead_expr": self._security_lookahead_expr(lookahead_value),
+                "gaps_on": getattr(gaps_value, "member", None) == "gaps_on",
+                "gaps_expr": self._security_barmerge_expr(gaps_value),
+                "gaps_value": gaps_value,
+                "lookahead_on": getattr(lookahead_value, "member", None) == "lookahead_on",
+                "lookahead_expr": self._security_barmerge_expr(lookahead_value),
                 "lookahead_value": lookahead_value,
                 "heikinashi": bool(item.get("heikinashi", False)),
                 "ta_range": ta_range,

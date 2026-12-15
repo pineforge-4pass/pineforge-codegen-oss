@@ -87,6 +87,7 @@ from __future__ import annotations
 
 from . import constant_fold
 from .constant_fold import NON_CONSTANT, fold_constant_expression
+from .constant_values import constant_number
 from .run_stops import checked_history_offset, history_offset_guard, request_stop
 from .capacities import literal_history_offset
 
@@ -2322,7 +2323,7 @@ class ExprVisitor:
         analyzer registered no history for it here, while TradingView reads
         the reference the variable held k bars back (fixtures/
         udt_history_tv)."""
-        if isinstance(node.index, NumberLiteral) and node.index.value == 0:
+        if constant_number(self, self.ctx.ast, node.index) == 0:
             return
         spec = self._type_spec_from_expr(node.object)
         if spec is not None and spec.kind in ("array", "matrix"):
@@ -2371,12 +2372,12 @@ class ExprVisitor:
         as a value, so its history would read a changed point's old value,
         and the field write on its history did not compile. A point no field
         write changes reads alike either way."""
-        if isinstance(node.index, NumberLiteral) and node.index.value == 0:
-            return
         if not (isinstance(node.object, Identifier)
                 and node.object.name in self._chart_point_field_written_names()
                 and self._type_spec_from_expr(node.object)
                 == TypeSpec.udt("chart.point")):
+            return
+        if constant_number(self, self.ctx.ast, node.index) == 0:
             return
         self._codegen_error(
             node,
