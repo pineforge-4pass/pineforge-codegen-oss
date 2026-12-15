@@ -144,7 +144,7 @@ def declaration_only_constants(program):
     return {id(candidates[name]) for name in allowed - escapes}
 
 
-def resolve_strategy_declarations(ctx, reassigned_names, filename, budget=None):
+def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, budget=None):
     """Resolve only preceding, nonpersistent, never-reassigned declarations.
 
     Analysis supplies lexical reassignment information after visiting the
@@ -154,13 +154,18 @@ def resolve_strategy_declarations(ctx, reassigned_names, filename, budget=None):
     from .base import DeclarationReads
 
     program = ctx.ast
-    reads = DeclarationReads(ctx, budget)
+    reads = DeclarationReads(ctx, bindings, budget)
     known_values = {}
     parameters = {}
     declaration_only = declaration_only_constants(program)
     last_declaration = max(
         (index for index, node in enumerate(program.body) if isinstance(node, StrategyDecl)),
         default=-1,
+    )
+    # A setting can order the original number without changing chart storage.
+    # Its other uses cannot narrow a double the chart already keeps.
+    ordered = reads._ordered_int_reads(
+        program.body, (node for node in program.body if isinstance(node, StrategyDecl)),
     )
     for index, statement in enumerate(program.body):
         if index > last_declaration:
@@ -170,7 +175,7 @@ def resolve_strategy_declarations(ctx, reassigned_names, filename, budget=None):
         if isinstance(statement, VarDecl):
             binding = fold_constant_binding(
                 statement.value, known_values, _NAMED_CONSTANTS,
-                storage_type=reads.member_type(statement), reads=reads,
+                storage_type=reads.member_type(statement, ordered), reads=reads,
             )
             if (binding is None or statement.is_var or statement.is_varip
                     or statement.name in reassigned_names

@@ -144,6 +144,26 @@ def test_order_timing_ignores_a_parameter_named_like_the_ordered_global():
     )
 
 
+def test_header_comparison_does_not_widen_an_integer_used_for_equality():
+    cpp = transpile('''//@version=6
+int n = math.floor(9223372036854775808.0)
+strategy("A", process_orders_on_close=n > 0)
+plot(n == n ? 1 : 0)
+''')
+    assert "int64_t n = 0;" in cpp
+    assert "cfg.process_orders_on_close = true;" in cpp
+
+
+def test_header_arithmetic_keeps_the_double_used_for_ordering():
+    cpp = transpile('''//@version=6
+int n = math.floor(9223372036854775808.0)
+strategy("B", process_orders_on_close=(n + 0) > 0)
+plot(n > 0 ? 1 : 0)
+''')
+    assert "double n = 0.0;" in cpp
+    assert "cfg.process_orders_on_close = true;" in cpp
+
+
 _SHADOW_BLOCK = 'if close > open\n    string n = "s"\n'
 _GLOBAL_SELECTION = "(true ? 9007199254740993 : n) == 9007199254740992"
 

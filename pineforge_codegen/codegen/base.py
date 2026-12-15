@@ -7,8 +7,8 @@ results from AnalyzerContext instead of walking the AST to collect info.
 from __future__ import annotations
 import re
 
-from dataclasses import dataclass
-from functools import cached_property
+from dataclasses import dataclass, replace
+from functools import cache
 
 from ..ast_nodes import (
     ASTNode, Program, StrategyDecl, VarDecl, Assignment, IfStmt, ForStmt, ForInStmt,
@@ -5098,8 +5098,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             cpp = "double"
         else:
             cpp = self._infer_type(decl.value)
-        if cpp in ("int", "int64_t") and (id(decl), name) in self._nonfinite_int_reads:
-            return "double"
+        cpp = self._ordered_int_type(cpp, (id(decl), name), self._nonfinite_int_reads)
         if cpp == "int" and self._is_int64_builtin_init(name, decl):
             return "int64_t"
         return cpp
@@ -7336,23 +7335,25 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 class DeclarationReads(CodeGen):
     """Use chart storage, but expose constants only in declaration order."""
 
-    def __init__(self, ctx: AnalyzerContext, budget: TimeBudget | None = None):
-        self.ctx = ctx
+    def __init__(self, ctx: AnalyzerContext, bindings, budget: TimeBudget | None = None):
+        self.ctx = replace(ctx, identifier_decl_bindings=bindings)
         self._budget = budget
         self._init_scalar_reads()
         self._var_names = set()
         self._outer_var_init_reads = set()
 
-    @cached_property
-    def _chart(self):
-        # Later reads can affect storage even though they cannot supply a
-        # header value. Plan once, only when the header needs a chart slot.
-        chart = CodeGen(self.ctx, self._budget)
-        chart._prepare_runtime_scalar_var_initializers()
-        return chart
+        @cache
+        def chart():
+            # Only the constant reader sees the header bindings.
+            generator = CodeGen(ctx, budget)
+            generator._prepare_runtime_scalar_var_initializers()
+            return generator
 
-    def member_type(self, declaration: VarDecl) -> str | None:
-        return self._chart._plain_member_types.get((id(declaration), declaration.name))
+        self._chart = chart
+
+    def member_type(self, declaration: VarDecl, ordered) -> str | None:
+        key = (id(declaration), declaration.name)
+        return self._ordered_int_type(self._chart()._plain_member_types.get(key), key, ordered)
 
     def read_binding(self, node, known_values):
         """Ask the chart's inline lookup about the actual bound read."""
@@ -7362,4 +7363,4 @@ class DeclarationReads(CodeGen):
         return known_values[node.name]
 
     def _arithmetic_checks_integer_na(self, node):
-        return self._chart._arithmetic_checks_integer_na(node)
+        return self._chart()._arithmetic_checks_integer_na(node)

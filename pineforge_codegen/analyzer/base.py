@@ -855,7 +855,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             global_expr_map=pure_global_expr_map,
             requested_string_history_globals=self._requested_string_history_globals,
             identifier_binding_scopes=dict(self._identifier_binding_scopes),
-            identifier_decl_bindings=dict(self._identifier_decl_bindings),
+            # Only identifiers visited as values are chart reads. The header
+            # also resolves names, but never visits them as chart expressions.
+            identifier_decl_bindings={
+                read: self._identifier_decl_bindings[read] for read in self._identifier_binding_nodes
+            },
             primitive_block_shadow_types=dict(self._primitive_block_shadow_types),
             for_counter_types=dict(self._for_counter_types),
             identifier_binding_nodes=dict(self._identifier_binding_nodes),
@@ -963,10 +967,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             udt_field_type_specs=dict(self._udt_field_type_specs),
             block_var_renames=dict(self._block_var_renames),
         )
-        # Header reads need the same completed binding and shadow maps as the chart.
+        # Settings use their source bindings after block shadows are known.
         from ..codegen.strategy_declaration import resolve_strategy_declarations
         ctx.strategy_params.update(resolve_strategy_declarations(
-            ctx, self._global_reassigned_names, self._filename, self._budget,
+            ctx, self._identifier_decl_bindings, self._global_reassigned_names,
+            self._filename, self._budget,
         ))
         return ctx
 

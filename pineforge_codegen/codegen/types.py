@@ -5595,8 +5595,19 @@ class TypeInferer:
     _NONFINITE_INT_READ_OPS = frozenset({"<", ">", "<=", ">=", "==", "!="})
     NONFINITE_INT_ORDERING_OPS = frozenset({"<", ">", "<=", ">="})
 
+    @staticmethod
+    def _ordered_int_type(cpp, binding, ordered):
+        return "double" if cpp in ("int", "int64_t") and binding in ordered else cpp
+
     def _plan_nonfinite_int_reads(self, members) -> dict[tuple[int, str], set[int]]:
-        """Map each infinity-preserving chart binding to its ordered reads.
+        writers = (
+            decl for name, bindings in members.items() for key, decl in bindings.items()
+            if self._writes_plain_member(key, name)
+        )
+        return self._ordered_int_reads(writers, (self.ctx.ast,))
+
+    def _ordered_int_reads(self, declarations, roots) -> dict[tuple[int, str], set[int]]:
+        """Map each infinity-preserving binding to its ordered reads.
 
         ``math.floor(100 / 0)`` is +Infinity in TradingView, even in an ``int``
         variable: ``>``/``>=`` against any number hold and ``<``/``<=`` do not,
@@ -5620,12 +5631,10 @@ class TypeInferer:
         # Eligibility belongs to one declaration. A parameter, local or
         # sibling of the same spelling neither qualifies nor vetoes it.
         candidates = {
-            (key, name)
-            for name, bindings in members.items()
-            for key, decl in bindings.items()
-            if isinstance(decl, VarDecl) and self._writes_plain_member(key, name)
+            (id(decl), decl.name)
+            for decl in declarations if isinstance(decl, VarDecl)
             and decl.type_hint in (None, "int") and self._is_int_valued_math_call(decl.value)
-            and not self._decl_binding_is_series(key, name)
+            and not self._decl_binding_is_series(id(decl), decl.name)
         }
         if not candidates:
             return ordered
@@ -5644,7 +5653,7 @@ class TypeInferer:
                     and (parent.kwargs.get("qty") is child
                          or (len(parent.args) > 2 and parent.args[2] is child)))
 
-        pending = [self.ctx.ast]
+        pending = list(roots)
         while pending:
             node = pending.pop()
             for child in syntax_children(node):
