@@ -694,8 +694,10 @@ class TopLevelEmitter:
         lines.extend((ROUND_STEPS_MARKER, ""))
         lines.extend((TIMEFRAME_FROM_SECONDS_MARKER, ""))
         # Syminfo derivation helpers (_pf_derive_main_tickerid, _pf_derive_country)
-        from .helpers_syminfo import emit_syminfo_helpers
+        from .helpers_syminfo import REQUEST_MAIN_TICKERID_CPP, emit_syminfo_helpers
         lines.extend(emit_syminfo_helpers())
+        if self._chart_tickerid_member:
+            lines.extend((REQUEST_MAIN_TICKERID_CPP, ""))
 
     def _loop_timeout_constant(self) -> str:
         return f"inline constexpr int kLoopTimeLimitMs = {self._loop_timeout_ms};"

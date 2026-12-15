@@ -4,6 +4,7 @@ import re
 
 from pineforge_codegen import transpile
 from tests.test_strategy_capabilities import emitted_confirmed_receipt
+from tests.test_syminfo_prefix import _requested_main_ids
 
 
 PRELUDE = '//@version=6\nstrategy("symbol equivalence")\n'
@@ -33,8 +34,24 @@ def test_main_tickerid_keeps_the_chart_id_inside_a_foreign_request():
     (direct,) = re.findall(r"^\s+chartId = (.*);$", chart, re.MULTILINE)
     setup = requested.split("void configure_security_evaluators() override {")[1].split("\n    }")[0]
     evaluator = requested.split("void _eval_security_1(")[1].split("\n    }")[0]
-    (saved,) = re.findall(r"_req_sec_1 = (this->\w+);", evaluator)
-    assert f"{saved} = {direct};" in setup
+    (saved,) = re.findall(rf"(this->\w+) = {re.escape(direct)};", setup)
+    (read,) = re.findall(r"_req_sec_1 = (.*);", evaluator)
+    assert read == f"_pf_derive_main_tickerid({saved}, {direct})"
+
+
+def test_main_tickerid_on_modified_chart_keeps_main_request_result(tmp_path):
+    # 6bdbf0ab: codegen/tables.py:651 uses the active ID; codegen/helpers_syminfo.py:72-80
+    # removes the numbered suffix only after a nonempty symbol stem.
+    chart = '={"session":"extended","symbol":"XEX:ABC12!"}'
+    wrapped = r'={"symbol":"XEX:ABC,\"x:y\"12!"}'
+    assert _requested_main_ids(tmp_path, [
+        (chart, chart),
+        (chart, "OTHER:XYZ3!"),
+        ('={"symbol":"XEX:ABC12!","adjustment":"dividends"}', "OTHER:XYZ"),
+        ('={"type":"HeikinAshi","symbol":{"symbol":"XEX:ABC12!"}}', "OTHER:XYZ3!"),
+        ("XEX:ABC12!", "OTHER:XYZ3!"),
+        (wrapped, "OTHER:XYZ3!"),
+    ]) == [chart, "OTHER:XYZ", "OTHER:XYZ", "OTHER:XYZ", "XEX:ABC12!", wrapped]
 
 
 def test_main_tickerid_registers_the_chart_symbol():

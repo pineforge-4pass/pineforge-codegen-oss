@@ -1398,7 +1398,7 @@ class ExprVisitor:
                 return "false"
             if ns == "syminfo":
                 if node.member == "main_tickerid" and self._chart_tickerid_member:
-                    return f"this->{self._chart_tickerid_member}"
+                    return f"_pf_derive_main_tickerid(this->{self._chart_tickerid_member}, syminfo_.tickerid)"
                 _syminfo = SYMINFO_MEMBER_MAP.get(node.member)
                 if _syminfo is not None:
                     return _syminfo
