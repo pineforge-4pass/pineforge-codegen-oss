@@ -533,17 +533,18 @@ def test_every_probe_tradingview_refused_is_refused(name):
     'symbol = "NASDAQ:AAPL", timeframe = "D"',
 ])
 def test_a_request_requires_an_expression(arguments):
-    # TradingView rejects the call before evaluating any requested bars.
+    # TradingView requires the expression argument (CE10165).
     error = _refusal(
         "//@version=6\n"
         'strategy("s", overlay = true)\n'
         f'r = request.security({arguments})\n'
         "if close > open\n"
         '    strategy.entry("L", strategy.long)\n')
-    diagnostic, = error.diagnostics
-    assert diagnostic.phase == Phase.ANALYZER
-    assert diagnostic.location.line == 3
-    assert "request.security requires an expression argument" in diagnostic.message
+    [diag] = error.diagnostics
+    assert diag.phase is Phase.ANALYZER
+    assert diag.code == "PF-E2025"
+    assert "request.security" in diag.message and "expression" in diag.message
+    assert (diag.location.line, diag.location.col) == (3, 5)
 
 
 def test_a_receivers_call_site_copies_hold_its_handles():

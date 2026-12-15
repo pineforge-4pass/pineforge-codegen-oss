@@ -4,6 +4,10 @@
     "block_scope/accept_outer_restore": {
       "source_sha256": "8d80534a63f495c5dd52b12087b436538b8f5cbd3f85975976650094d5bcf99a",
       "cpp_sha256": "b590d6351be9f24b948e482a2baf5917d64eade877106558c010ded4c7da0f5d"
+    },
+    "name_resolution/accept_payload_global": {
+      "source_sha256": "9a0721d268412430c0431afe788e902aaf38bba9b81517b2d76f0a81feb1be51",
+      "cpp_sha256": "abbfbca76a11103a76065ac66793a13323d62ace2680c8bc945da3da7d89f7d7"
     }
   }
 }

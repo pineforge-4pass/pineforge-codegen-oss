@@ -72,11 +72,13 @@ def test_zero_offset_and_timezone_forms_compile():
     compile_cpp(cpp, label="time offset 0")
 
 
-def test_an_offset_inside_a_security_payload_is_refused():
+@pytest.mark.parametrize("offset", ["-1", "input.int(0)"])
+def test_an_offset_inside_a_security_payload_is_refused(offset):
     with pytest.raises(CompileError, match=r"time\(\) with bars_back / timeframe_bars_back "
-                                           r"inside request.security"):
-        transpile(HEAD + 'x = request.security(syminfo.tickerid, "60", time("", -1))\n'
+                                           r"inside request.security") as caught:
+        transpile(HEAD + f'x = request.security(syminfo.tickerid, "60", time("", {offset}))\n'
                   'if x > 0\n    strategy.entry("L", strategy.long)\n')
+    assert caught.value.diagnostics[0].code == "PF-E5014"
 
 
 # time_tradingday's lowering before the class-scope helper; the helper's
