@@ -67,13 +67,17 @@ def write_suite(directory, name, source):
 def run_pytest(directory, shard, *arguments):
     """Run pytest in a directory with PF_TEST_SHARD set to shard, or removed for None.
 
-    The environment is a copy of the current one, so this gives the same result
-    when the outer run is itself sharded: PF_TEST_SHARD is set or removed
-    explicitly, and no PYTEST_* variable of the outer run (options, plugins,
-    xdist worker names) reaches the inner run.
+    Copy the outer environment without PYTEST_* variables (options, plugins,
+    xdist worker names), PF_TEST_SHARD, PINEFORGE_REFERENCE_ENGINE and
+    PINEFORGE_REQUIRE_NATIVE so the child uses the ordinary shard selector.
     """
-    environment = {name: value for name, value in os.environ.items()
-                   if not name.startswith("PYTEST_") and name != "PF_TEST_SHARD"}
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("PYTEST_") and name not in {
+            "PF_TEST_SHARD", "PINEFORGE_REFERENCE_ENGINE", "PINEFORGE_REQUIRE_NATIVE",
+        }
+    }
     if shard is not None:
         environment["PF_TEST_SHARD"] = shard
     return subprocess.run(
@@ -181,6 +185,17 @@ def test_hook_collects_all_without_the_variable_and_one_part_with_it(tmp_path):
     for first, second in itertools.combinations(parts, 2):
         assert set(first).isdisjoint(second)
     assert sorted(itertools.chain.from_iterable(parts)) == sorted(everything)
+
+
+def test_a_child_run_ignores_the_native_run_variables(tmp_path, monkeypatch):
+    monkeypatch.setenv("PINEFORGE_REFERENCE_ENGINE", "1")
+    monkeypatch.setenv("PINEFORGE_REQUIRE_NATIVE", "1")
+    selector = load_selector()
+    write_suite(tmp_path, "test_generated.py", generated_module())
+    unsharded = collected(tmp_path, None)
+    for index in range(1, 5):
+        part = collected(tmp_path, str(index) + "/4")
+        assert part == [nodeid for nodeid in unsharded if selector.part_of(nodeid, 4) == index]
 
 
 def test_hook_runs_each_part_and_only_its_tests(tmp_path):

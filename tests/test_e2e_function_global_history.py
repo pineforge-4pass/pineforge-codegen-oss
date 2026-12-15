@@ -25,13 +25,12 @@ from __future__ import annotations
 
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._legacy_cpp import legacy_close_sites, legacy_cpp, legacy_tickerid_cpp
-from tests._numeric_expected import (
-    integer_arithmetic, integer_to_double, require_numeric_hunk,
-)
+from tests._numeric_expected import integer_arithmetic, require_numeric_hunk
 import concurrent.futures
 import csv
 import datetime as dt
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -187,18 +186,26 @@ def test_the_pre_lane_build_read_the_charts_history(outcomes, tape):
 def test_chart_builtins_keep_the_pre_lane_lowering(outcomes):
     current = legacy_cpp(legacy_tickerid_cpp(_outcome(outcomes, BUILTINS, BUILDS[0]).cpp))
     # derived from the rule; the old value had no TradingView reading
-    current = legacy_close_sites(current, (FIXTURES / BUILTINS / "strategy.pine").read_text(encoding="utf-8"))
+    source = (FIXTURES / BUILTINS / "strategy.pine").read_text(encoding="utf-8")
+    current = legacy_close_sites(current, source)
     previous = legacy_cpp(_outcome(outcomes, BUILTINS, "legacy").cpp)
-    # The calendar wrapper returns its integer timestamp into a double. Its
-    # parameters are nullable integers, so require that one complete adapter.
-    signature = "    double T("
-    start = previous.index(signature)
-    end = previous.index("\n    }\n", start)
-    body = previous[start:end]
-    value = body.split("        return ", 1)[1].removesuffix(";")
-    current = require_numeric_hunk(
-        current, f"return {value};", f"return {integer_to_double(value)};",
+    # #725: T now returns the calendar lambda's int64_t directly. Require
+    # exact integer equality at every time == T(h, m) before comparing the
+    # rest (including the lambda body) with the historical translation.
+    current = require_numeric_hunk(current, "    double T(", "    int64_t T(")
+    old_equality = (
+        "double _pfc_l = static_cast<double>(_pna_l); "
+        "double _pfc_r = static_cast<double>(_pna_r); "
+        "bool _pfc_eq = (_pfc_l == _pfc_r) || (std::isfinite(_pfc_l) && "
+        "std::isfinite(_pfc_r) && std::fabs(_pfc_l - _pfc_r) <= 1e-10); "
+        "return !is_na(_pna_l) && !is_na(_pna_r) && (_pfc_eq);"
     )
+    equality = "return !is_na(_pna_l) && !is_na(_pna_r) && (_pna_l == _pna_r);"
+    calls = re.findall(r"\btime == (T\(\d+, \d+\))", source)
+    assert len(calls) == 14, f"NOT COMPARED: expected 14 time comparisons, found {len(calls)}"
+    for call in calls:
+        rhs = f"auto _pna_r = ({call}); "
+        current = require_numeric_hunk(current, rhs + old_equality, rhs + equality)
     # Chart timestamp history is int64_t and can be missing before bar one.
     # Its difference must stay missing before conversion to floating division.
     # A scalar builtin uses its own series member; price fields use _s_*.

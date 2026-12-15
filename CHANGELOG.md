@@ -24,6 +24,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- History reads such as `(close < ma)[1]` now count bars skipped by `and`, `or`, or `?:` ([#723](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/723)).
+- An `if` or `switch` expression now sets the outer variable even when a branch declares a local with the same name ([#724](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/724)).
+- Functions returning `timestamp()` and local `int` variables holding large integers now keep all 64 bits, so millisecond timestamps no longer turn into `na` ([#725](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/725)).
 - `strategy()` now rejects negative `margin_long` and `margin_short` constants
   at compile time with `PF-E5104` (TradingView `CE10039`). Zero remains valid.
 - Functions and methods can now test an array passed from history with
