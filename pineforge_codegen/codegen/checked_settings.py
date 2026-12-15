@@ -365,10 +365,17 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         for index, option in enumerate(options):
             lines.append(f'        if (_pf_value == {index}) return "{option}";')
         lines.extend(['        return "invalid";', '    }'])
+    # Qualify the host call so a script member cannot hide it. Record the
+    # read explicitly because qualified names need no script-name reservation.
+    emitter._order_shape_host_reads.add("settings_in_use")
+    require_idle = (
+        '        ::pineforge::checked_settings::require(!pineforge::source::PineStrategyHost::settings_in_use(), '
+        '"settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);'
+    )
     lines.extend([
         "    void _pf_set_input_checked(const std::string& _pf_key, const std::string& _pf_value) {",
         "        if (_pf_refuse_failed_setting(nullptr)) throw ::pineforge::checked_settings::Error{PF_SETTINGS_RUN_FAILED, last_error_.c_str()};",
-        '        ::pineforge::checked_settings::require(script_bars_processed() == 0 && stream_phase_ == StreamPhase::IDLE, "settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);',
+        require_idle,
         "        const auto _pf_inputs = _pf_settings_inputs();",
         "        const ::pineforge::checked_settings::Setting* _pf_match = nullptr;",
         "        for (const auto& _pf_input : _pf_inputs) {",
@@ -383,7 +390,7 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         "    }",
         "    void _pf_set_override_checked(const std::string& _pf_key, const std::string& _pf_value) {",
         "        if (_pf_refuse_failed_setting(nullptr)) throw ::pineforge::checked_settings::Error{PF_SETTINGS_RUN_FAILED, last_error_.c_str()};",
-        '        ::pineforge::checked_settings::require(script_bars_processed() == 0 && stream_phase_ == StreamPhase::IDLE, "settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);',
+        require_idle,
         "        for (const auto& _pf_override : _pf_settings_overrides()) {",
         "            if (_pf_override.name != _pf_key) continue;",
         "            auto _pf_alias = _pf_value;",

@@ -123,6 +123,83 @@ int main() {
     assert {entry["name"]: entry for entry in receipt["overrides"]}["default_qty_type"]["effective_value"] == "cash"
 
 
+def _checked_writes_at_run_edge(driver, label):
+    cpp = transpile(SOURCE)
+    for kind in ("input", "override"):
+        setter = cpp.split(f"void _pf_set_{kind}_checked(", 1)[1].split("\n    }", 1)[0]
+        assert "require(!pineforge::source::PineStrategyHost::settings_in_use()," in setter
+        assert "script_bars_processed" not in setter and "stream_phase_" not in setter
+
+    support = r'''
+#include <cassert>
+#include <iostream>
+Bar bars[]{{100, 101, 99, 100, 1000, 1577836800000LL}};
+void print_settings(GeneratedStrategy& strategy) {
+    char error[256]{};
+    size_t required = 0;
+    assert(strategy_get_effective_settings(&strategy, nullptr, 0, &required,
+                                           error, sizeof(error)) == PF_SETTINGS_BUFFER_TOO_SMALL);
+    std::vector<char> receipt(required);
+    assert(strategy_get_effective_settings(&strategy, receipt.data(), receipt.size(), &required,
+                                           error, sizeof(error)) == PF_SETTINGS_OK);
+    std::cout << receipt.data();
+}
+'''
+    receipt = json.loads(run_emitted_tu(cpp, support + driver, opt="-O0", label=label))
+    return {row["name"]: row["effective_value"]
+            for row in receipt["inputs"] + receipt["overrides"]}
+
+
+def test_checked_writes_are_refused_before_first_calculation():
+    driver = r'''
+struct WritingStrategy : GeneratedStrategy {
+    bool attempted = false;
+    void prepare_script_run(const Bar* bars, int n, bool allow) override {
+        GeneratedStrategy::prepare_script_run(bars, n, allow);
+        assert(settings_in_use() && script_bars_processed() == 0);
+        attempted = true;
+        char error[256]{};
+        GeneratedStrategy* strategy = this;
+        assert(strategy_set_override_checked(strategy, "default_qty_value", "200",
+                                             error, sizeof(error)) == PF_SETTINGS_UNSUPPORTED);
+        assert(strategy_set_input_checked(strategy, "Length", "5",
+                                          error, sizeof(error)) == PF_SETTINGS_UNSUPPORTED);
+    }
+};
+int main() {
+    WritingStrategy strategy;
+    strategy.run(bars, 1);
+    assert(strategy.attempted && strategy.last_run_status() == 0);
+    // A refused write must not have been queued for the next run.
+    print_settings(strategy);
+}
+'''
+    settings = _checked_writes_at_run_edge(driver, "checked writes before first calculation")
+    assert settings["Length"] == "3"
+    assert settings["default_qty_value"] == "1"
+
+
+def test_checked_writes_apply_after_finished_run():
+    driver = r'''
+int main() {
+    GeneratedStrategy strategy;
+    strategy.run(bars, 1);
+    assert(strategy.last_run_status() == 0 && strategy.script_bars_processed() == 1);
+    assert(!strategy.settings_in_use() && strategy.length == 3);
+    char error[256]{};
+    assert(strategy_set_input_checked(&strategy, "Length", "5", error, sizeof(error)) == PF_SETTINGS_OK);
+    assert(strategy_set_override_checked(&strategy, "default_qty_value", "200",
+                                         error, sizeof(error)) == PF_SETTINGS_OK);
+    strategy.run(bars, 1);
+    assert(strategy.last_run_status() == 0 && strategy.length == 5);
+    print_settings(strategy);
+}
+'''
+    settings = _checked_writes_at_run_edge(driver, "checked writes after finished run")
+    assert settings["Length"] == "5"
+    assert settings["default_qty_value"] == "200"
+
+
 def test_duplicate_input_titles_have_independent_checked_keys():
     source = '''//@version=6
 strategy("duplicate settings")
@@ -187,7 +264,7 @@ int main() {
 
 SETTINGS_MEMBER_NAMES = (
     "StreamPhase", "config_", "inputs_", "last_error", "last_error_", "override_",
-    "script_bars_processed", "stream_phase_", "_pf_record_failure",
+    "script_bars_processed", "stream_phase_", "settings_in_use", "_pf_record_failure",
     "_pf_record_setting_failure", "_pf_require_settings_ok",
     "_pf_setting_failed_", "_pf_setting_failure_",
     "_pf_refuse_failed_setting", "_pf_settings_declared_config", "_pf_settings_inputs",

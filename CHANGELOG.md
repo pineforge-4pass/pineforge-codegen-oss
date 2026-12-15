@@ -24,6 +24,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- Checked input and override changes are now blocked as soon as a run starts and accepted again when it ends. Requires the engine release that adds `settings_in_use()` ([#728](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/728)).
 - `strategy()` now rejects negative `margin_long` and `margin_short` constants
   at compile time with `PF-E5104` (TradingView `CE10039`). Zero remains valid.
 - Functions and methods can now test an array passed from history with

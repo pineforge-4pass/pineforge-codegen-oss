@@ -20,8 +20,36 @@ _CURRENT_TICKERID = _MAIN_TICKERID_CPP.split("\n\n", 1)[1]
 _UNITS_START = "\n".join(TV_STRING_UNITS_CPP.splitlines()[:2])
 
 
+def legacy_settings_cpp(cpp: str) -> str:
+    """Restore the two pre-#728 guards and their entries in the order-shapes receipt."""
+    guard = (
+        '        ::pineforge::checked_settings::require(!pineforge::source::PineStrategyHost::settings_in_use(), '
+        '"settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);\n'
+    )
+    count = cpp.count(guard)
+    assert count == 2, f"NOT COMPARED: expected two checked setter guards, got {count}"
+    cpp = cpp.replace(guard, guard.replace(
+        "!pineforge::source::PineStrategyHost::settings_in_use()",
+        "script_bars_processed() == 0 && stream_phase_ == StreamPhase::IDLE",
+    ))
+    receipts = list(re.finditer(r'\\"host_reads\\":\[\\"(.*?)\\"\]', cpp))
+    assert len(receipts) == 1, f"NOT COMPARED: expected one host_reads list, got {len(receipts)}"
+    reads = receipts[0]
+    separator = r'\",\"'
+    names = reads[1].split(separator)
+    current = "settings_in_use"
+    previous = ["StreamPhase", "script_bars_processed", "stream_phase_"]
+    assert names == sorted(set(names)) and current in names and not set(previous).intersection(names), (
+        f"NOT COMPARED: expected sorted unique host reads with {current}, without {previous}, got {names}"
+    )
+    names.remove(current)
+    return cpp[:reads.start(1)] + separator.join(sorted(names + previous)) + cpp[reads.end(1):]
+
+
 def legacy_tickerid_cpp(cpp: str) -> str:
-    """Restore just the ticker helper and the include before the string units."""
+    """The pre-ticker-helper snapshots also predate the host settings check."""
+    if "    void _pf_set_input_checked(" in cpp:
+        cpp = legacy_settings_cpp(cpp)
     cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKERID, cpp, flags=re.M)
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 
