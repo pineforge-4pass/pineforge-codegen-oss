@@ -5,9 +5,9 @@
 
 // A carried short's completed adverse-path liquidation is visible to the
 // process_orders_on_close script, before a close or reversal sizes its order.
-// Compact command fixtures use synthetic timestamps, with quantities/prices
-// independently pinned by the R26 bare, reversal, half, funded and trail TV
-// controls. The original historical probe remains unchanged.
+// These fixtures use synthetic timestamps. Separate TradingView runs provide
+// the expected quantities and prices for holding, reversing, closing half,
+// adding capital and using a trailing stop.
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <cmath>
@@ -107,21 +107,18 @@ void test_funded_and_competing_order_controls() {
     CHECK(funded.second_closed == 0);
     CHECK(funded.rows().size() == 2);
     CHECK(near(funded.final_view, 2.0));
-    // A competing pending ENTRY beside the short changes nothing: the bar-2
-    // call is taken on the path before the script reads the book, as without
-    // it (lab tv tape tests/fixtures/margin_residual w5b-pc-seen-size-parked,
-    // lane W5B-ENG-MARGIN-RESIDUAL; ab9714be took no path slice beside a
-    // competing entry and read -12.44432 here).
+    // A recorded TradingView run in tests/fixtures/margin_residual shows
+    // that a pending entry does not delay the margin call on bar 2.
+    // The script sees the reduced short position before it reverses.
+    // Check that it reads the same size as it does without the pending entry.
     CarriedShort competing(Action::REVERSE);
     competing.parked_entry = true;
     competing.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(near(competing.second_view, -12.33168));
-    // The same command topology with prices and capital rescaled together
-    // enters the broker's rounded-margin financial class: its calls are taken
-    // before the script too (lab tv tape tests/fixtures/margin_residual
-    // w5b-pc-seen-size, a rounded-money short whose script reads the called
-    // size; ab9714be deferred them until after the script: -12.60172 and one
-    // row closed).
+    // Scaling prices and capital together makes the broker round the margin.
+    // In the recorded TradingView run in tests/fixtures/margin_residual,
+    // the script still sees each margin call as soon as it runs on that bar.
+    // Check the size after the first call and the closed trades after the next.
     std::vector<Bar> smaller = bars;
     for (auto& bar : smaller) {
         bar.open *= 0.00001; bar.high *= 0.00001;

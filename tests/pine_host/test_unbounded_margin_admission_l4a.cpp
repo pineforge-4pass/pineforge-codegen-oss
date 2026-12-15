@@ -65,10 +65,10 @@ int main() {
             CHECK(a.pending() == 0);
             CHECK(a.physical_book_empty());
         }
-        // An infinite quantity trades the strategy's default quantity, as na
-        // does: TradingView enters every +Infinity and -Infinity leg at the
-        // default (lab tv tailc-a-qty-nonfinite2,
-        // tests/fixtures/nonfinite_entry_qty; R5 lane TAIL-C).
+        // In the recorded runs in tests/fixtures/nonfinite_entry_qty,
+        // TradingView used the strategy's default quantity for both positive
+        // and negative infinity, just as it did for na. Check that the broker
+        // accepts the order in both directions.
         for (double units : {std::numeric_limits<double>::infinity(),
                              -std::numeric_limits<double>::infinity()}) {
             Account infinite;

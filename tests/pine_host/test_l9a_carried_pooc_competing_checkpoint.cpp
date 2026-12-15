@@ -3,21 +3,14 @@
 
 #define pending_orders_ source_pending_view()
 
-// A carried POOC short beside a competing pending entry-like order: once the
-// Fable delta-2 P0-A witness (A42 corrected), whose literals were the
-// ab9714be output of the probe (EV tasks/r4-d/fable-delta3-probes/mc,
-// probe_base) -- no open/path margin slice on that bar, the close checkpoint
-// after the bar's market fills (ab9714be pine_fills.cpp:1172-1230,
-// :2462-2523; pine_scheduler.cpp:260-278). TradingView takes the short's
-// calls on the bar's path before the script whether an entry is parked beside
-// it or not (lab tv tape tests/fixtures/margin_residual
-// w5b-pc-seen-size-parked, lane W5B-ENG-MARGIN-RESIDUAL): every parked
-// variant below books the rows of its unparked control.
-// A carried short's completed adverse-path liquidation is visible to the
-// process_orders_on_close script, before a close or reversal sizes its order.
-// Compact command fixtures use synthetic timestamps, with quantities/prices
-// independently pinned by the R26 bare, reversal, half, funded and trail TV
-// controls. The original historical probe remains unchanged.
+// Recorded TradingView runs in tests/fixtures/margin_residual show that a
+// pending entry does not delay a margin call on a short held from a prior bar.
+// TradingView reduces the short during the bar, before the script runs at
+// the close. The script uses the reduced size to close or reverse the position.
+//
+// These tests compare the position sizes and trades with and without a
+// pending entry, including when the script cancels it. The fixtures use
+// synthetic timestamps and the quantities and prices from TradingView.
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <cmath>

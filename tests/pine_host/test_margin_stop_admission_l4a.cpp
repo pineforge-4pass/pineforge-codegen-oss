@@ -2,25 +2,25 @@
 #include "oracle_fixture_config_shim.hpp"
 
 /*
- * test_margin_stop_admission.cpp — margin admission of STOP-ENTRY fills
- * (stage 3, margin-deferral; re-based in round 7 on
- * the 22 lab tv pins of ledger note log-20260905t053924z-15615295, see
- * test_stop_entry_admission.cpp for the tapes).
+ * These tests check when a stop entry meets the margin requirement.
+ * Recorded TradingView runs show how the broker checks the order at
+ * placement and again at the fill. See test_stop_entry_admission.cpp
+ * for the recorded examples.
  *
  * Under margin simulation (margin_long_/margin_short_ > 0) a stop entry is
  * admitted twice: at PLACEMENT — floored qty * tick(close of the call bar) *
  * margin% <= strategy.equity, a rejected call is dropped and never rests —
  * and at the FILL — the same qty * tick(fill price) <= realized equity,
- * where the fill price is the LEVEL on an intrabar touch and the rounded
- * OPEN on a gap-through (the original "costs the bar open on a touch"
- * premise was refuted by fresh-touch-once: TV fills 890 x 11.23 with the
- * open at 11.29). A declined fill is CANCELLED (not parked) — an arm-once
+ * where the fill price is the stop level on an intrabar touch and the
+ * rounded opening price when the bar gaps through the stop. TradingView
+ * filled a single order at the stop level even though the bar opened
+ * at a different price. A declined fill is CANCELLED (not parked) — an arm-once
  * entry silently dies; a Pine-level reissue re-posts and fills at the first
  * admissible bar. Under-margined ADMITTED fills are margin-called at bar end
  * by the existing cascade (unchanged). margin=0 is byte-identical.
  *
- * The scenarios below keep their original final-state assertions; the
- * per-bar mechanics noted in each case are the round-7 rule's.
+ * Each test checks the final position. The comments trace the broker's
+ * decisions on each bar that lead to that position.
  */
 
 #include <cmath>
@@ -119,8 +119,8 @@ void test_marginal_short_stop_declined_then_gap_fill() {
 }
 
 // A2. ARM-ONCE marginal short stop: rejected at placement (100*110 > 10000)
-// and DROPPED -> never reissued -> stays FLAT forever (the SAO NOFILL
-// signature; flatten-stop-once / fresh-0919-once pin the drop).
+// and dropped. As in the recorded TradingView runs, the position stays
+// flat when the price crosses the stop because the script never reissues it.
 void test_arm_once_declined_stop_nofill() {
     std::printf("-- A2: arm-once declined stop is cancelled (NOFILL) --\n");
     StopProbe eng(10000.0, 100.0, 100.0, false);
@@ -137,8 +137,8 @@ void test_arm_once_declined_stop_nofill() {
 }
 
 // A3. SIDE-SYMMETRIC long stop: a gap-UP open past the buy-stop is DECLINED
-// at the fill (100*105 = 10500 > 10000, costed at the rounded open — the
-// fresh-gap-once shape) and the order is dropped; the same-bar reissue at
+// at the fill because the cost at the rounded open exceeds the budget.
+// The broker drops the order. The script's new order on the same bar at
 // close 105 is rejected at placement; the bar2 reissue at close 99 is
 // accepted and bar3 opens at the level: 100*100 = 10000 <= 10000 -> fill @100.
 //   long qty 100 @ stop 100. bar0 close 90: placement 9000 -> accepted.
