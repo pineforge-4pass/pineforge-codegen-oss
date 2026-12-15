@@ -202,3 +202,77 @@ result = keep(amount)
     unfolded = transpile(HEADER + body + "amount := 7\n")
     assert "int amount = 0;" in unfolded
     assert "keep(amount)" in unfolded
+
+
+def _member_for_store(cpp, value):
+    """Follow a literal store in the bar body to the member it writes."""
+    members, body = cpp.split("void on_source_bar(", 1)
+    store = re.search(rf"^ +(\w+) = {re.escape(value)};$", body, re.M)
+    assert store, value
+    declaration = re.search(rf"^    (int64_t|int|double|bool) {store[1]} = ", members, re.M)
+    assert declaration, (value, store[1])
+    return store[1], declaration[1]
+
+
+@pytest.mark.parametrize(("body", "first_value", "first_type"), [
+    pytest.param("""if bar_index == 0
+    int {first} = 1
+    if {first} > 0
+        strategy.close("A")
+bool take = if bar_index == 1
+    int {second} = 3000000000
+    {second} > 0
+else
+    false
+if take
+    strategy.entry("A", strategy.long)
+""", "1", "int", id="selection-initializer"),
+    pytest.param("""if bar_index == 0
+    {first} = #336699
+if bar_index == 1
+    int {second} = 3000000000
+    if {second} > 0
+        strategy.entry("A", strategy.long)
+""", "0xff336699LL", "int64_t", id="packed-color"),
+])
+def test_block_member_width_matches_distinct_bindings(body, first_value, first_type):
+    """#725: a later wide store must survive even when the first binding is unrelated."""
+    def widths(first, second):
+        cpp = transpile(HEADER + body.format(first=first, second=second))
+        return tuple(_member_for_store(cpp, value)[1] for value in (first_value, "3000000000"))
+
+    control = widths("earlier", "later")
+    assert control == (first_type, "int64_t")
+    assert widths("n", "n") == control
+
+
+@pytest.mark.parametrize(("first", "second", "stores", "types", "shared"), [
+    ("int n = 3000000000", "int n = 1", ("3000000000", "1"), ("int64_t", "int"), False),
+    ("n = #336699", "float n = 1.5", ("0xff336699LL", "1.5"), ("double", "double"), True),
+    ("n = #336699", "bool n = true", ("0xff336699LL", "true"), ("int64_t", "bool"), False),
+])
+def test_block_members_share_only_when_both_values_fit(first, second, stores, types, shared):
+    cpp = transpile(HEADER + f"if close > open\n    {first}\nif close < open\n    {second}\n")
+    left, right = (_member_for_store(cpp, value) for value in stores)
+    assert (left[1], right[1]) == types
+    assert (left[0] == right[0]) == shared
+
+
+def test_wide_store_in_selection_survives_another_selection():
+    """Neither declaration is reached by the statement-block renamer."""
+    cpp = transpile(HEADER + """bool take = if close > open
+    int n = 3000000000
+    n > 0
+else
+    false
+bool exitNow = if close < open
+    int n = 1
+    n > 0
+else
+    false
+if take
+    strategy.entry("A", strategy.long)
+if exitNow
+    strategy.close("A")
+""")
+    assert _member_for_store(cpp, "3000000000")[1] == "int64_t"

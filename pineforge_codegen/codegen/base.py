@@ -5221,41 +5221,61 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     # A wide integer needs its own storage and missing-value sentinel.
     _SHARED_MEMBER_TYPES = frozenset({"int", "double", "bool"})
 
-    def _block_locals_needing_names(self) -> frozenset:
-        """Block declarations needing distinct storage (``block_locals``).
+    def _plan_plain_members(self) -> tuple[frozenset, dict[str, dict[int, VarDecl]]]:
+        """Group the declarations writing each plain member by binding identity.
 
-        A persistent declaration cannot share a plain sibling's member.
-        Otherwise the member has the type of the name's direct top-level
-        declaration, else of its first declaration; incompatible types get
-        separate names. Resolve integer widths before deciding compatibility.
+        The statement walk identifies blocks the renamer can separate. The
+        syntax walk also finds declarations in selection expressions, which
+        can write a member even though the statement walk stops at their parent.
         """
         from ..block_locals import persistent_plain_block_keys
 
-        decls = [(decl, nested) for decl, nested in block_declarations(self.ctx.ast.body)
-                 if not decl.is_var and not decl.is_varip and decl.value is not None]
-        members = {decl.name: decl for decl, nested in decls if not nested}
-        member_types: dict[str, str | None] = {}
+        movable = {id(decl) for decl, nested in block_declarations(self.ctx.ast.body)
+                   if nested and decl_key(decl) is not None}
+        members: dict[str, dict[int, VarDecl]] = {}
+        for root in self.ctx.ast.body:
+            if isinstance(root, (FuncDef, MethodDef)):
+                continue
+            for decl, _ in iter_ast_nodes(root):
+                if (not isinstance(decl, VarDecl) or decl.is_var or decl.is_varip
+                        or decl.value is None):
+                    continue
+                if decl is not root:
+                    if id(decl) in self.ctx.primitive_block_shadow_types:
+                        continue
+                    if (id(decl) not in movable
+                            and (decl.name not in self._global_member_vars
+                                 or decl.name in self._direct_program_binding_names
+                                 or decl.name in self._callable_state_raw_names)):
+                        # A lexical selection local has no class member.
+                        continue
+                members.setdefault(decl.name, {})[id(decl)] = decl
+
         needing: set = set(persistent_plain_block_keys(self.ctx.ast.body))
-        for decl, nested in decls:
-            # Direct declarations are already recorded; primitive shadows
-            # have their own lexical C++ storage.
-            if not nested or id(decl) in self.ctx.primitive_block_shadow_types:
+        for name, bindings in members.items():
+            if len(bindings) < 2:
                 continue
-            original = members.setdefault(decl.name, decl)
-            if original is decl:
+            types = {key: self._declared_cpp_type(decl) for key, decl in bindings.items()}
+            families = set(types.values()) - {None}
+            if len(families) < 2 or families <= self._SHARED_MEMBER_TYPES:
                 continue
-            if decl.name not in member_types:
-                member_types[decl.name] = self._declared_cpp_type(original)
-            first = member_types[decl.name]
-            cpp = self._declared_cpp_type(decl)
-            if (first is not None and cpp is not None and first != cpp
-                    and not {first, cpp} <= self._SHARED_MEMBER_TYPES
-                    and decl_key(decl) is not None):
-                needing.add(decl_key(decl))
-        # Only compatible declarations share this member after renaming.
-        # Retain its declaration for layout even when several writers remain.
-        self._plain_member_declarations = members
-        return frozenset(needing)
+            # Packed ARGB values occupy at most 32 bits. A floating slot
+            # can represent them exactly, unlike a general 64-bit integer.
+            if ("double" in families and self._slot_scalar_cpp_type(name) == "double"
+                    and all(cpp in self._SHARED_MEMBER_TYPES
+                            or (cpp == "int64_t" and self._is_color_value(bindings[key].value))
+                            for key, cpp in types.items())):
+                continue
+
+            # Direct and embedded declarations cannot be renamed here. When
+            # every writer can move, keep the ordinary scalar group together
+            # and give the incompatible bindings their own names.
+            fixed = {cpp for key, cpp in types.items() if key not in movable}
+            keep = fixed or self._SHARED_MEMBER_TYPES
+            for key, cpp in types.items():
+                if key in movable and cpp is not None and cpp not in keep:
+                    needing.add(decl_key(bindings[key]))
+        return frozenset(needing), members
 
     def _declared_cpp_type(self, decl: VarDecl) -> str | None:
         """The storage type required by this declaration and its own writes."""
@@ -5653,7 +5673,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_bar_index_secs: set[int] = set()
         self._prepare_lazy_source_clock_sites()
         self._prepare_history_capacities()
-        self.block_locals_needing_names = self._block_locals_needing_names()
+        self.block_locals_needing_names, plain_members = self._plan_plain_members()
 
         from .order_shapes import HostReadLines
         lines: list[str] = HostReadLines(self._order_shape_host_reads, self._qualified_engine_calls)
@@ -6484,10 +6504,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         if expr is not None
                         else PINE_TYPE_TO_CPP.get(ptype, "double")
                     )
-                    # The var-member rule: a plain global an epoch reaches
-                    # (``_wide_int_provenance``) is stored in 64 bits too.
-                    if cpp_type == "int" and self._is_int64_builtin_init(
-                            name, self._plain_member_declarations.get(name)):
+                    # Every declaration still writing this member contributes
+                    # its own width, including writes inside value expressions.
+                    bindings = plain_members.get(name, {})
+                    if len(bindings) > 1:
+                        needs_wide = any(
+                            self._declared_cpp_type(decl) == "int64_t"
+                            for decl in bindings.values()
+                        )
+                    else:
+                        needs_wide = cpp_type == "int" and self._is_int64_builtin_init(
+                            name, next(iter(bindings.values()), None))
+                    if cpp_type in ("int", "bool") and needs_wide:
                         cpp_type = "int64_t"
                     # An int that can hold TradingView's infinity
                     # (``_nonfinite_int_names``) keeps its double, whether the
