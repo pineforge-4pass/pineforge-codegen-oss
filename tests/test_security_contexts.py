@@ -470,11 +470,14 @@ def _plain_close_cpp(source, monkeypatch):
     'tf = "W"\n' + _close_request("tf"),
     'read_close(tf) => request.security(syminfo.tickerid, tf, close, lookahead = barmerge.lookahead_on)\n'
     'weekly_close = read_close("W")',
+    'sym = syminfo.tickerid\n' + _close_request(symbol="sym"),
+    _close_request(expression="high - low"),
     _close_request(expression="close[1]"),
     _close_request(expression="nz(close[1], close)"),
     "get_close() => close\n" + _close_request(expression="get_close()"),
     _close_request(expression="[close, open]", target="[weekly_close, _]"),
     _close_request(merge="gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on"),
+    _close_request(merge="gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on"),
     _close_request(merge="lookahead = barmerge.lookahead_off"),
     "mode = barmerge.lookahead_on\n" + _close_request(merge="lookahead = mode"),
     _close_request(symbol="ticker.heikinashi(syminfo.tickerid)"),
@@ -487,6 +490,38 @@ def test_other_close_requests_keep_plain_cpp(request_body, monkeypatch):
     assert actual == _plain_close_cpp(source, monkeypatch)
     assert _registrations(actual)
     assert "PineSecurityChartPublisher" not in actual
+
+
+def test_selected_timeframes_keep_plain_evaluators(monkeypatch):
+    source = _weekly_close_source(
+        'period = close > open ? "D" : "W"\n' + _close_request("period", "close + 0"))
+    cpp = transpile(source)
+    assert cpp == _plain_close_cpp(source, monkeypatch)
+    assert len(_registrations(cpp)) == 2
+    for site in (0, 1):
+        assert f"return _req_sec_{site};" in cpp
+    compile_cpp(cpp, label="selected chart expression")
+
+
+def test_helper_locals_keep_plain_evaluators(monkeypatch):
+    source = (
+        '//@version=6\nstrategy("Requested values")\n'
+        'price = close\n'
+        'distance(float value) =>\n'
+        '    delta = value - open\n'
+        '    math.abs(delta)\n'
+        'prior = close[1]\n'
+        + _close_request('"D"', "distance(price)", target="current") + "\n"
+        + _close_request('"D"', "distance(prior)", target="previous") + "\n"
+        'plot(current - previous)\n'
+    )
+    cpp = transpile(source)
+    assert cpp == _plain_close_cpp(source, monkeypatch)
+    assert _registrations(cpp) == [
+        '0, "D", input_tf_, true, false',
+        '1, "D", input_tf_, true, false',
+    ]
+    compile_cpp(cpp, label="requested helper dependencies")
 
 
 def test_other_symbol_close_request_keeps_plain_cpp(monkeypatch):

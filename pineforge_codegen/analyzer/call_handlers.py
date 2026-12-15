@@ -85,6 +85,7 @@ from ..diagnostic_codes import render_diagnostic
 from ..errors import Phase, SourceLocation
 from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
+from ..pine_spelling import expr_start
 from ..security_contexts import CONTEXT_ANNOTATION, DEAD_ANNOTATION, security_arguments
 from ..symbols import PineType, unify_pine_types
 from .. import signatures as sigs
@@ -1042,7 +1043,9 @@ class CallHandlers:
 
     def _require_request_expression(self, node: FuncCall, expression) -> None:
         if expression is None:
-            self._error(f"request.{node.callee.member} requires an expression argument", node.loc)
+            message, _ = render_diagnostic(
+                "PF-E2025", {"key": f"request.{node.callee.member}", "name": "expression"})
+            self._error(message, expr_start(node).loc)
 
     def _handle_request_call(self, func_name: str, node: FuncCall) -> PineType:
         """Handle request.* function calls."""
