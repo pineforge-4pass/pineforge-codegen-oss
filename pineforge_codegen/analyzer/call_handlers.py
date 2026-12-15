@@ -671,16 +671,17 @@ class CallHandlers:
     def _mark_execution_window_sites(self) -> None:
         """Mark the chart sites whose window counts their own executions.
 
-        #458 measured direct stores, including highestbars with a simple
-        or series length. The 2026-12-07 measurements for lowest/highest
-        identify the block executions in ``_conditional_call_ids``. Use
-        that same clock for equivalent nested calls. The site already
-        carries the effective source (including defaults) and bound length.
+        Only the explicit-source overload uses the execution window.
+        The length-only overload keeps the chart window even though the
+        site has a default source after binding. For highestbars the bound
+        length must also be simple or series. The same selection applies
+        to direct and nested calls in ``_conditional_call_ids``.
         """
         sites = [
             site for site in self._ta_call_sites
             if site.owner_func is None and isinstance(site.node, FuncCall)
             and site.class_name in ("ta::Lowest", "ta::Highest", "ta::HighestBars")
+            and len(site.node.args) + len(site.node.kwargs) == 2
             and site.compute_args and site.ctor_nodes
         ]
         fixed_sites = [

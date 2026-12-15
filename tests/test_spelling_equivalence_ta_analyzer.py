@@ -1,4 +1,4 @@
-"""Equivalent Pine spellings must produce the same TA plan (#735, F5a)."""
+"""TA argument equivalence and the chart window of length-only overloads."""
 
 from pineforge_codegen import _generate, transpile
 from tests.test_codegen_ta_finite_choice_length import _member_periods
@@ -26,7 +26,8 @@ def test_row_232_highestbars_implicit_source_in_then_store():
     prefix = "simple int span = 5\nvar int result = na\nif close > open\n    result := "
     explicit = _window(prefix + "ta.highestbars(high, span)")
     implicit = _window(prefix + "ta.highestbars(span)")
-    assert explicit == implicit == ("high", ["span"], True)
+    assert explicit == ("high", ["span"], True)
+    assert implicit == ("high", ["span"], False)
 
 
 def test_row_234_highestbars_nested_in_conditional_block():
@@ -42,7 +43,8 @@ def test_row_235_conditional_extreme_named_default_source():
     suffix = "\n    result := sample"
     explicit = _window(prefix + "ta.lowest(source=low, length=5)" + suffix)
     implicit = _window(prefix + "ta.lowest(length=5)" + suffix)
-    assert explicit == implicit == ("low", ["5"], True)
+    assert explicit == ("low", ["5"], True)
+    assert implicit == ("low", ["5"], False)
 
 
 def test_row_9_pivot_constant_expressions():
