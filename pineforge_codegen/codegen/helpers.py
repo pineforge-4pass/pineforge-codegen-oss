@@ -493,7 +493,7 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_recorded _pf_symbol_is_chart _pf_symbol_data_installed _pf_symbol_column
     _pf_run_backtest_full_impl _pf_array_id
     _pf_insert_concat_range
-    _pf_derive_prefix _pf_derive_main_tickerid _pf_derive_country
+    _pf_derive_prefix _pf_derive_main_tickerid
     _pf_tv_trim _pf_tv_increment_digits _pf_tv_decimal _pf_tv_pattern
     _pf_tv_number_style
     _pf_u16_length _pf_u16_pos _pf_u16_decode _pf_u16_encode _pf_u16_substr

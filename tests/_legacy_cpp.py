@@ -15,14 +15,15 @@ from tests._cpp_tokens import code_only, regions
 _WIRE_FIXTURE = Path(__file__).parent / "fixtures/diagnostic_notes/product.before.json"
 _FROZEN_CPP = json.loads(json.loads(_WIRE_FIXTURE.read_text())["wire"]["chart_ema"])["cpp"]
 _TICKERID_START = _FROZEN_CPP.index("static inline std::string _pf_derive_main_tickerid(")
-_OLD_TICKERID = _FROZEN_CPP[_TICKERID_START:_FROZEN_CPP.index("\n}", _TICKERID_START) + 2]
+_HELPERS_END = _FROZEN_CPP.index("\n// --- end syminfo derivation helpers ---", _TICKERID_START)
+_OLD_TICKER_HELPERS = _FROZEN_CPP[_TICKERID_START:_HELPERS_END]
 _CURRENT_TICKERID = _MAIN_TICKERID_CPP.split("\n\n", 1)[1]
 _UNITS_START = "\n".join(TV_STRING_UNITS_CPP.splitlines()[:2])
 
 
 def legacy_tickerid_cpp(cpp: str) -> str:
-    """Restore just the ticker helper and the include before the string units."""
-    cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKERID, cpp, flags=re.M)
+    """Restore the frozen ticker and country helpers for historical comparisons."""
+    cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKER_HELPERS, cpp, flags=re.M)
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 
 

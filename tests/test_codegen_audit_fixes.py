@@ -238,19 +238,12 @@ def test_openprofit_percent_divides_even_at_zero_equity():
     assert "= ((open_profit(current_bar_.close) / current_equity()) * 100.0);" in cpp
 
 
-# ---------------------------------------------------------------------------
-# B13 — syminfo.country ISO codes
-# ---------------------------------------------------------------------------
-
-def test_country_lookup_is_iso():
+def test_country_emits_no_prefix_lookup():
     cpp = _gen("c = syminfo.country\nplot(close)\n")
-    assert '{"LSE", "GB"}' in cpp
-    assert '{"AQUIS", "GB"}' in cpp
-    assert '"UK"' not in cpp
-    # Non-ISO pseudo-codes removed: pan-EU / global crypto venues return na.
-    assert '"GLOBAL"' not in cpp
-    assert '"EURONEXT"' not in cpp
-    assert '"BINANCE"' not in cpp
+    assert "std::unordered_map<std::string, std::string>" not in cpp
+    assert "_tbl.find(prefix)" not in cpp
+    assert "_pf_derive_country" not in cpp
+    assert "_pf_derive_prefix(syminfo_.tickerid)" not in cpp
 
 
 # ---------------------------------------------------------------------------

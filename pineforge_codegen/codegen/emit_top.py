@@ -693,7 +693,7 @@ class TopLevelEmitter:
         lines.append("")
         lines.extend((ROUND_STEPS_MARKER, ""))
         lines.extend((TIMEFRAME_FROM_SECONDS_MARKER, ""))
-        # Syminfo derivation helpers (_pf_derive_main_tickerid, _pf_derive_country)
+        # Derive the prefix and main ticker ID from the symbol's ticker ID.
         from .helpers_syminfo import emit_syminfo_helpers
         lines.extend(emit_syminfo_helpers())
 
