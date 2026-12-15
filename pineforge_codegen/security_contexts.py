@@ -183,18 +183,18 @@ def _is_feed(request) -> bool:
     return (request.annotations or {}).get(_LOWERING_ANNOTATION) == _FEED_LOWERING
 
 
-def dynamic_requests_enabled(program: Program) -> bool:
+def dynamic_requests_enabled(program: Program, reassigned_names=frozenset()) -> bool:
     """Whether a request's timeframe may be a series string.
 
     Pine v6, the only version PineForge translates (a version 5 script is
-    refused at its first line), has dynamic requests on; a literal
+    refused at its first line), has dynamic requests on; a constant
     ``dynamic_requests = false`` in the ``strategy()`` declaration turns them
     off. Without them the timeframe is registered before the first bar and a
     series timeframe is refused."""
     for stmt in program.body:
         if isinstance(stmt, StrategyDecl):
-            declared = stmt.kwargs.get("dynamic_requests")
-            return not (isinstance(declared, BoolLiteral) and declared.value is False)
+            from .codegen.strategy_declaration import strategy_setting
+            return strategy_setting(program, stmt, "dynamic_requests", reassigned_names) is not False
     return True
 
 
@@ -278,6 +278,8 @@ def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
     persistent initializers have no admission here. Return None when the
     proof fails. The checker and emitter share the rule.
     """
+    from .codegen.constant_fold import fold_constant_expression
+
     # Successes are independent of seen; failed or seen-blocked walks are not cached.
     memo: dict[tuple[int, bool], ASTNode] = {}
 
@@ -306,11 +308,16 @@ def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
             return memo[key]
         if isinstance(node, Identifier):
             binding = prog.refs.get(id(node))
-            decl = prog.decls.get(binding)
-            if (binding in seen or binding in prog.reassigned
-                    or decl is None or decl.value is None):
+            if binding is None or binding in seen or binding in prog.reassigned:
                 raise _Unresolvable()
-            result = walk(decl.value, enum, seen | {binding})
+            if binding[0] == "param":
+                source = prog.immutable_source(node)
+            else:
+                decl = prog.decls.get(binding)
+                source = decl.value if decl is not None else None
+            if source is None:
+                raise _Unresolvable()
+            result = walk(source, enum, seen | {binding})
             # Only a scalar input initialization path may cross persistent
             # storage. The recursive proof has checked the scoped aliases,
             # all writes and the input default before this admission.
@@ -372,6 +379,14 @@ def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
                 result = node
         else:
             raise _Unresolvable()
+        if enum and isinstance(result, Ternary):
+            choice, proven = fold_constant_expression(result.condition, {}, {})
+            if proven and isinstance(choice, bool):
+                result = result.true_val if choice else result.false_val
+            elif (isinstance(result.true_val, MemberAccess)
+                  and isinstance(result.false_val, MemberAccess)
+                  and result.true_val.member == result.false_val.member):
+                result = result.true_val
         memo[key] = result
         return result
 
@@ -494,7 +509,6 @@ class ScriptIndex:
 
     def __init__(self, program: Program, method_bindings: dict | None = None) -> None:
         self.program = program
-        self.dynamic_requests = dynamic_requests_enabled(program)
         self.method_bindings = method_bindings or {}
         targets: dict[int, set[str]] = {}
         for node_id, key in self.method_bindings:
@@ -537,6 +551,8 @@ class ScriptIndex:
         self.requests: dict[str | None, list[FuncCall]] = {}
         self.request_scopes: dict[int, tuple] = {}
         self._index()
+        self.dynamic_requests = dynamic_requests_enabled(
+            program, {key[1] for key in self.reassigned if key[0] == "global"})
         # Global input call id -> the declaration naming it (its key when
         # untitled).
         self.input_names = input_binding_names(program.body)
@@ -734,6 +750,40 @@ class ScriptIndex:
         return context_key(expr), tuple(
             (self.refs.get(id(node)), self.input_names.get(id(node)))
             for node in _walk(expr) if isinstance(node, (Identifier, FuncCall)))
+
+    def immutable_source(self, expr):
+        """Follow aliases and parameters only when every caller supplies one value."""
+        memo = {}
+
+        def source(value, active):
+            if not isinstance(value, Identifier):
+                return value
+            binding = self.refs.get(id(value))
+            if binding is None:
+                return value
+            if binding in self.unstable or binding in active:
+                return None
+            if binding in memo:
+                return memo[binding]
+            active = active | {binding}
+            if binding[0] == "param":
+                _, func, param = binding
+                if func in self.overloaded:
+                    return None
+                result = None
+                for call in self.calls.get(func, ()):
+                    arg = source(self.param_arg(func, call, param), active)
+                    if arg is None or (result is not None
+                                       and self.argument_key(result) != self.argument_key(arg)):
+                        return None
+                    result = arg
+            else:
+                decl = self.decls.get(binding)
+                result = source(decl.value, active) if decl is not None else None
+            memo[binding] = result
+            return result
+
+        return source(expr, frozenset())
 
     def resolve(self, expr, env: dict | None, seen: frozenset = frozenset(), *,
                 per_bar_timeframe: bool = False):

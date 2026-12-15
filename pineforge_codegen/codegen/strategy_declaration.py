@@ -141,6 +141,42 @@ def declaration_only_constants(program):
     return {id(candidates[name]) for name in allowed - escapes}
 
 
+def _binding_value(statement, known_values, reassigned_names):
+    """A preceding name's value for both specialization and declaration analysis."""
+    if (not isinstance(statement, VarDecl) or statement.is_var or statement.is_varip
+            or statement.name in reassigned_names
+            or (statement.annotations or {}).get("qualifier") in ("series", "simple")):
+        return NON_CONSTANT
+    value, proven = fold_constant_expression(statement.value, known_values, _NAMED_CONSTANTS)
+    if not proven:
+        return NON_CONSTANT
+    if statement.type_hint == "float" and type(value) is int:
+        return float(value)
+    return value
+
+
+def strategy_setting(program, statement, name, reassigned_names):
+    """Read one setting during request specialization, before analysis."""
+    values = (statement.annotations or {}).get(DECLARATION_VALUES)
+    if values is not None:
+        return values.get(name)
+    try:
+        argument = strategy_arguments(statement).get(name)
+    except CompileError:
+        # Analysis owns the located declaration diagnostic.
+        return None
+    if argument is None:
+        return None
+    known_values = {}
+    for prior in program.body:
+        if prior is statement:
+            break
+        if isinstance(prior, (VarDecl, FuncDef, EnumDecl, TypeDecl)):
+            known_values[prior.name] = _binding_value(prior, known_values, reassigned_names)
+    value, proven = fold_constant_expression(argument, known_values, _NAMED_CONSTANTS)
+    return value if proven else None
+
+
 def resolve_strategy_declarations(program, reassigned_names, filename, budget=None):
     """Resolve only preceding, nonpersistent, never-reassigned declarations.
 
@@ -160,22 +196,14 @@ def resolve_strategy_declarations(program, reassigned_names, filename, budget=No
             break
         if budget is not None and index % 128 == 0:
             budget.check(statement.loc, Phase.ANALYZER)
-        if isinstance(statement, VarDecl):
-            value, proven = fold_constant_expression(statement.value, known_values, _NAMED_CONSTANTS)
-            if (not proven or statement.is_var or statement.is_varip
-                    or statement.name in reassigned_names
-                    or (statement.annotations or {}).get("qualifier") in ("series", "simple")):
-                value = NON_CONSTANT
-            elif statement.type_hint == "float" and type(value) is int:
-                value = float(value)
+        if isinstance(statement, (VarDecl, FuncDef, EnumDecl, TypeDecl)):
+            value = _binding_value(statement, known_values, reassigned_names)
             if (id(statement) in declaration_only and isinstance(value, NamedConstant)
                     and value.spelling.startswith("scale.")):
                 statement.annotations = {
                     **(statement.annotations or {}), DECLARATION_ONLY_CONSTANT: True,
                 }
             known_values[statement.name] = value
-        elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
-            known_values[statement.name] = NON_CONSTANT
         elif isinstance(statement, StrategyDecl):
             values = {}
             constants = {}

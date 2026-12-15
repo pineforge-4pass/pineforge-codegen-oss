@@ -1352,17 +1352,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 tf_str, tf_expr = self._resolve_security_tf(
                     tf_node, item.get("containing_func", ""))
 
-            is_lookahead_on = False
-            if lookahead_node is not None:
-                if isinstance(lookahead_node, MemberAccess) and lookahead_node.member == "lookahead_on":
-                    is_lookahead_on = True
-            lookahead_value = (
-                None if item.get("dead") else self._security_lookahead_value(lookahead_node))
-
-            is_gaps_on = False
-            if gaps_node is not None:
-                if isinstance(gaps_node, MemberAccess) and gaps_node.member == "gaps_on":
-                    is_gaps_on = True
+            if item.get("dead"):
+                lookahead_node = gaps_node = None
+            else:
+                lookahead_node = self._security_merge_value(lookahead_node, "lookahead", "PF-E1085")
+                gaps_node = self._security_merge_value(gaps_node, "gaps", "PF-E1084")
+            is_lookahead_on = (isinstance(lookahead_node, MemberAccess)
+                               and lookahead_node.member == "lookahead_on")
+            lookahead_value = lookahead_node if isinstance(lookahead_node, Ternary) else None
+            is_gaps_on = isinstance(gaps_node, MemberAccess) and gaps_node.member == "gaps_on"
 
             # A request in an unreachable helper has no payload arguments to
             # bind and needs no requested-context TA buffers or constructors.
@@ -1409,7 +1407,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     )
                     self._security_ta_variant_names[(sec_id, idx, signature)] = member_name
                 ta_variants[idx] = variants
-            chart_publication = self._security_chart_publication_eligible(item, tf_str)
+            chart_publication = (is_lookahead_on and not is_gaps_on
+                                 and self._security_chart_publication_eligible(item))
             item["chart_publication"] = chart_publication
             self._security_eval_info.append({
                 "sec_id": sec_id,

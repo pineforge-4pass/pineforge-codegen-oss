@@ -1220,92 +1220,57 @@ class SecurityEmitter:
 
     def _check_security_tf_arms(self, node, resolving: set[str], *,
                                 validate_literals: bool = True) -> None:
-        """Refuse an invalid timeframe string a registration-time timeframe
-        expression can select: the expression itself, a ternary or switch
-        arm, read through the constants and globals it names.
+        """Validate the result leaves after expanding globals and arm-local lets.
 
-        If/switch arms known to be empty need a measured chart-timeframe
-        value before admission. Scalar ternaries keep their existing route.
+        Empty strings denote the chart timeframe in every selection. Input
+        defaults and the literals in selectors are not result values.
         """
-        def check_empty_selection(value, selection_arm=False) -> None:
-            if isinstance(value, StringLiteral):
-                if selection_arm and value.value == "":
-                    from ..diagnostic_codes import render_diagnostic
+        substituted = self._substitute_tf_input_reads(node, resolving)
+        if not validate_literals:
+            return
 
-                    message, hint = render_diagnostic("PF-E3105", {})
-                    self._codegen_error(value, message, hint=hint)
+        def check(value) -> None:
+            if isinstance(value, StringLiteral):
+                self._refuse_invalid_security_tf(value.value, value)
             elif isinstance(value, Ternary):
-                check_empty_selection(value.true_val, selection_arm)
-                check_empty_selection(value.false_val, selection_arm)
+                check(value.true_val)
+                check(value.false_val)
             elif (isinstance(value, FuncCall) and isinstance(value.callee, Identifier)
-                  and value.callee.name == "string" and len(value.args) == 1
-                  and not value.kwargs):
-                # A typed arm-local string let retains its identity cast.
-                check_empty_selection(value.args[0], selection_arm)
+                  and value.callee.name == "string" and len(value.args) == 1):
+                # bind_builtin_keywords puts string(x=...) in the same slot.
+                check(value.args[0])
             elif isinstance(value, (IfStmt, SwitchStmt)):
                 arms = ((value.body, value.else_body) if isinstance(value, IfStmt)
                         else [body for _, body in value.cases] + [value.default_body])
                 for body in arms:
                     if body:
-                        terminal = body[-1]
-                        check_empty_selection(
-                            terminal.expr if isinstance(terminal, ExprStmt) else terminal,
-                            True,
-                        )
+                        last = body[-1]
+                        check(last.expr if isinstance(last, ExprStmt) else last)
 
-        # Both scalar and block selections reach registration here. Existing
-        # substitution follows constants/globals and resolves block-local lets,
-        # retaining the empty literal's location. Input defaults are not values.
-        substituted = self._substitute_tf_input_reads(node, resolving)
-        check_empty_selection(substituted)
-
-        def check(value) -> None:
-            if isinstance(value, StringLiteral):
-                if validate_literals:
-                    self._refuse_invalid_security_tf(value.value, value)
-            elif isinstance(value, Ternary):
-                check(value.true_val)
-                check(value.false_val)
-            elif isinstance(value, SwitchStmt):
-                arms = [body for _case, body in value.cases]
-                for body in arms + ([value.default_body] if value.default_body else []):
-                    if len(body) == 1 and isinstance(body[0], ExprStmt):
-                        check(self._substitute_tf_input_reads(body[0].expr, resolving))
-
-        if self._security_selection_has_block_arms(node):
-            check(substituted)
-            return
-        check(node if isinstance(node, SwitchStmt)
-              else substituted)
+        check(substituted)
 
     def _security_tf_literal(self, tf: str) -> str:
         """A timeframe string as the C++ string literal registration and the
         evaluator's ``timeframe.*`` reads spell it."""
-        return f'"{self._cpp_string_escape(tf)}"'
+        from ..support_checker import request_timeframe
+        return f'"{self._cpp_string_escape(request_timeframe(tf))}"'
 
-    def _security_lookahead_value(self, node):
-        """A computed lookahead's value before on_bar initializes its aliases."""
-        if node is None or isinstance(node, MemberAccess):
+    def _security_merge_value(self, node, family, error_code):
+        """Resolve the same fixed enum arguments as the support checker."""
+        if node is None:
             return None
-        from ..security_contexts import ScriptIndex, resolve_barmerge_value
-
-        index = getattr(self, "_security_barmerge_index", None)
-        if index is None:
-            index = self._security_barmerge_index = ScriptIndex(self.ctx.ast)
-        value = resolve_barmerge_value(index, node, "lookahead_on", "lookahead_off")
-        if value is None:
-            self._codegen_error(
-                node,
-                "request.security lookahead must be barmerge.lookahead_on or barmerge.lookahead_off.",
-                hint="Use barmerge.lookahead_* constants selected by values fixed before the first bar.",
-            )
+        from ..security_contexts import resolve_barmerge_value
+        on, off = f"{family}_on", f"{family}_off"
+        value = resolve_barmerge_value(self._security_tf_values.index, node, on, off)
+        if value is None and not isinstance(node, MemberAccess):
+            from ..diagnostic_codes import render_diagnostic
+            message, hint = render_diagnostic(error_code, {})
+            self._codegen_error(node, message, hint=hint)
         return value
 
     def _security_lookahead_expr(self, value) -> str | None:
         if value is None:
             return None
-        if isinstance(value, MemberAccess):
-            return "true" if value.member == "lookahead_on" else "false"
         return f"static_cast<bool>({self._security_tf_runtime_expr(value)})"
 
     def _security_tf_unresolved(self, tf_node, what: str) -> None:
@@ -2605,15 +2570,11 @@ class SecurityEmitter:
             "currency_node": None,
         }
 
-    def _security_chart_publication_eligible(
-        self, item: dict, resolved_tf: str | None,
-    ) -> bool:
-        """Select the chart symbol's bare built-in ``close`` for two literal requests.
+    def _security_chart_publication_eligible(self, item: dict) -> bool:
+        """The publisher projects the chart symbol's unshifted close.
 
-        Both require literal ``barmerge.lookahead_on`` and omitted gaps.
-        For ``D`` or ``1D``, the engine decides whether the request is higher
-        than the chart. For ``W`` or ``1W``, only a daily chart registers for
-        publication; other chart timeframes register the plain evaluator.
+        Registration receives both periods. The engine decides whether the
+        requested period is higher, including periods computed at setup.
         """
         if (
             item.get("dead")
@@ -2623,50 +2584,17 @@ class SecurityEmitter:
             or item.get("runtime_context")
             or item.get("series_tf_extra")
             or item.get("series_tf_sites")
-            or item.get("gaps_node") is not None
-            or resolved_tf not in {"D", "1D", "W", "1W"}
         ):
             return False
-        expression = item.get("expr_node")
-        if not (
-            isinstance(expression, Identifier)
-            and expression.name == "close"
-            and self.ctx.identifier_binding_nodes.get(id(expression)) is None
-        ):
+        index = self._security_tf_values.index
+        expression = index.immutable_source(item["expr_node"])
+        if ValueBindings.namespace_name(expression) != "close":
             return False
-        if resolved_tf in {"W", "1W"}:
-            # A helper's registration can already hold its caller's literal
-            # timeframe. Check the arguments written at the request itself.
-            requests = getattr(self, "_weekly_close_requests", None)
-            if requests is None:
-                requests = self._weekly_close_requests = {
-                    id(node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")): node
-                    for node, _ in iter_ast_nodes(self.ctx.ast)
-                    if isinstance(node, FuncCall)
-                    and self._resolve_callee(node.callee) == ("security", "request")
-                }
-            call = requests.get(id(expression))
-            if call is None:
-                return False
-            symbol = call.args[0] if call.args else call.kwargs.get("symbol")
-            timeframe = call.args[1] if len(call.args) > 1 else call.kwargs.get("timeframe")
-            lookahead = call.kwargs.get("lookahead")
-        else:
-            symbol = item.get("symbol_node")
-            timeframe = item.get("tf_node")
-            lookahead = item.get("lookahead_node")
-        return (
-            isinstance(symbol, MemberAccess)
-            and isinstance(symbol.object, Identifier)
-            and symbol.object.name == "syminfo"
-            and symbol.member in {"tickerid", "ticker"}
-            and isinstance(timeframe, StringLiteral)
-            and timeframe.value == resolved_tf
-            and isinstance(lookahead, MemberAccess)
-            and isinstance(lookahead.object, Identifier)
-            and lookahead.object.name == "barmerge"
-            and lookahead.member == "lookahead_on"
-        )
+        symbol = index.immutable_source(item.get("symbol_node"))
+        from ..support_checker import SECURITY_CURRENT_SYMBOL_NAMES
+        return (isinstance(symbol, MemberAccess)
+                and f"{ValueBindings.namespace_name(symbol.object)}.{symbol.member}"
+                in SECURITY_CURRENT_SYMBOL_NAMES)
 
     def _security_ta_tuple_element_field(self, name: str) -> str | None:
         """The result field a global names when a top-level tuple declaration
@@ -3011,16 +2939,11 @@ class SecurityEmitter:
             return None
         return None
 
-    # Narrow approximations used only while resolving a request.security()
-    # history index to a literal. This is not chart-scope barstate lowering:
-    # visit_expr emits runtime state for islast/islastconfirmedhistory, whereas
-    # this security-index folder currently treats them as false. Other flags
-    # (isfirst/isnew/isconfirmed) remain unknown and are deliberately absent.
+    # Only batch invariants can select a history offset at translation time.
+    # Other flags use the same runtime reads as ordinary expressions.
     _SECURITY_CONST_BARSTATE = {
         "isrealtime": False,
-        "islast": False,
         "ishistory": True,
-        "islastconfirmedhistory": False,
     }
 
     def _fold_security_const_bool(
@@ -3031,19 +2954,15 @@ class SecurityEmitter:
     ) -> bool | None:
         """Fold a boolean expression to a compile-time constant, or None.
 
-        Only reduces expressions whose non-literal leaves have a narrow
-        request.security history-index approximation above; anything else
-        returns None. Used to resolve a request.security history index
+        Only reduces expressions whose non-literal leaves are fixed in
+        batch mode. Used to resolve a request.security history index
         expressed as ``barstate.isrealtime ? 1 : 0`` and friends."""
         if resolving is None:
             resolving = set()
         if isinstance(node, BoolLiteral):
             return bool(node.value)
-        if (
-            isinstance(node, MemberAccess)
-            and isinstance(node.object, Identifier)
-            and node.object.name == "barstate"
-        ):
+        if (isinstance(node, MemberAccess)
+                and ValueBindings.namespace_name(node.object) == "barstate"):
             return self._SECURITY_CONST_BARSTATE.get(node.member)
         if isinstance(node, UnaryOp) and node.op == "not":
             inner = self._fold_security_const_bool(
@@ -3103,11 +3022,11 @@ class SecurityEmitter:
 
         Extends ``_literal_int_for_security_index`` by also resolving the index
         through helper-parameter bindings and global aliases and constant-folding
-        a ternary whose condition has a security-index barstate approximation
+        a ternary whose condition has a constant batch value
         (e.g. ``idxHigher = barstate.isrealtime ? 1 : 0`` -> 0). A literal index
         short-circuits on the first line, so behaviour is unchanged for every
         already-literal index. Returns None when the index cannot be reduced to
-        a compile-time literal, so the caller keeps its existing rejection."""
+        a compile-time literal, so the caller can emit a dynamic offset."""
         direct = self._literal_int_for_security_index(node)
         if direct is not None:
             return direct

@@ -52,6 +52,7 @@ from .security_contexts import (
 )
 from .signatures import INPUT_FUNCTIONS
 from .symbols import PineType
+from .support_checker import PINE_TF_SUFFIXES, request_timeframe
 
 # A deferred refusal's lowering (``support_checker._lower_no_data_request``,
 # ``external_requests.unpin_requests``).
@@ -273,19 +274,18 @@ def _timeframe(gen, node, expand: bool = True) -> dict:
     if _is_timeframe_period(resolved):
         return {"kind": "chart"}
     if _is_registered_input(resolved):
-        return _input(gen, resolved)
+        entry = _input(gen, resolved)
+        if isinstance(entry["default"], str):
+            entry["default"] = request_timeframe(entry["default"])
+        return entry
     if not expand:
         return {"kind": "computed", "expr": _spell(node)}
     return _computed(gen, node, resolved, timeframe=True)
 
 
 def canonical_timeframe(tf: str) -> str:
-    """The engine's spelling of a feed's timeframe
-    (``canonical_symbol_timeframe``): Pine's bare ``D`` / ``W`` / ``M`` /
-    ``S`` folded to ``1D`` / ``1W`` / ``1M`` / ``1S``, any other text kept
-    as it is (whole minutes ``"240"``, ``<n>D|W|M|S``; a feed matches no
-    other spelling)."""
-    return "1" + tf if tf in ("D", "W", "M", "S") else tf
+    """Feed keys use minutes for hours and explicit multipliers for other units."""
+    return request_timeframe("1" + tf if tf in PINE_TF_SUFFIXES else tf)
 
 
 def _input(gen, call: FuncCall) -> dict:
