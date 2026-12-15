@@ -1403,15 +1403,21 @@ class CallHandlers:
         """Report all calls for each literal ID used with both entry scopes."""
         if not self._exit_calls:
             return
-        params = sigs.STRATEGY_FUNCTIONS["exit"].param_names
+        from ..codegen.constant_values import ConstantResolver
+
+        signature = sigs.STRATEGY_FUNCTIONS["exit"]
+        params = signature.param_names
+        default_scope = signature.primary.params[params.index("from_entry")].default
         by_id: dict[str, list[tuple[SourceLocation, bool]]] = {}
         for call in self._exit_calls.values():
             exit_id, from_entry = self._bind_callable_args(call, params)[:2]
             if not isinstance(exit_id, StringLiteral):
                 continue
-            has_entry = from_entry is not None and not (
-                isinstance(from_entry, StringLiteral) and from_entry.value == ""
-            )
+            scope = default_scope
+            if from_entry is not None:
+                values = ConstantResolver.for_program(self, self._ast)
+                scope = values.plain_string_default(values.immutable_source(from_entry))
+            has_entry = scope != default_scope
             by_id.setdefault(exit_id.value, []).append((call.loc, has_entry))
 
         for exit_id, calls in by_id.items():
