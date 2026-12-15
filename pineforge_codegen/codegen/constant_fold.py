@@ -487,7 +487,8 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
             if reads is not None:
                 literal = reads._rewritten_int_literal(expr)
                 if literal is not None:
-                    return literal
+                    # The replacement is int64_t before any comparison promotes it.
+                    return missing_int if literal == _INT64_MIN else literal
             if expr.op == "and":
                 return boolean(expr.left) and boolean(expr.right)
             if expr.op == "or":

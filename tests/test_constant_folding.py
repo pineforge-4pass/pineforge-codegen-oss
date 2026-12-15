@@ -145,7 +145,9 @@ _GLOBAL_SELECTION = "(true ? 9007199254740993 : n) == 9007199254740992"
     (_SHADOW_BLOCK, _GLOBAL_SELECTION, True),
     # The whole subtraction becomes an exact integer before either operand is read.
     (_SHADOW_BLOCK, "(9007199254740993 - n) == 9007199254740992", True),
-], ids=["inlined-float", "shadowed-float", "shadowed-subtraction"])
+    # The product is the missing integer minimum; the double on the right is finite.
+    (_SHADOW_BLOCK, "((9007199254740993 - n) * -1024) == -9223372036854775808.0", False),
+], ids=["inlined-float", "shadowed-float", "shadowed-subtraction", "missing-product"])
 def test_order_timing_follows_the_bound_global_read(block, condition, expected):
     _check_order_timing("float n = 1 + 0\n", condition, expected, block)
 
