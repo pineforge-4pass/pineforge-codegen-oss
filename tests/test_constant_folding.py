@@ -125,8 +125,13 @@ def test_comparison_settings_match_live_bar_expressions():
     ("int k = math.floor(9223372036854775808.0)\n",
      "(true ? 9007199254740993 : k) == 9007199254740992", False),
     ("", "(true ? 9007199254740993 : 1 + 0) == 9007199254740992", True),
+    ("int n = 1 + 0\n", "(true ? 9007199254740993 : n) == 9007199254740992", False),
+    ("int n = 1 + 0\n", "(9007199254740993 - n) == 9007199254740992", True),
+    ("int k = math.floor(9223372036854775808.0)\n", "k > 0", True),
+    ("", "math.round(9007199254740992.0) == 9007199254740993", True),
 ], ids=["negated-global", "missing-arm", "integer-arithmetic",
-        "float-member", "missing-integer-member", "float-comparison"])
+        "float-member", "missing-integer-member", "float-comparison",
+        "inlined-arm", "inlined-subtraction", "ordered-member", "native-comparison"])
 def test_order_timing_uses_the_emitted_comparison(declaration, condition, expected):
     source = (
         f'//@version=6\n{declaration}strategy("F", process_orders_on_close={condition})\n'

@@ -747,7 +747,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         # Reassignments anywhere in the program prevent const qualification.
         from ..codegen.strategy_declaration import resolve_strategy_declarations
         self._strategy_params = resolve_strategy_declarations(
-            self._ast, self._global_reassigned_names, self._filename, self._budget,
+            AnalyzerContext(
+                ast=self._ast, symbols=self._symbols,
+                global_var_decls=self._global_var_decls,
+                series_vars=self._series_vars,
+                series_decl_nodes=self._series_decl_nodes,
+                series_decl_bindings=self._series_decl_bindings,
+            ),
+            self._global_reassigned_names, self._filename, self._budget,
         )
         collection_history = self._check_collection_history()
         self._check_direct_terminal_array_temporary_cycles()

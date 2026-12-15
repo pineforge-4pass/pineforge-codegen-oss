@@ -317,13 +317,13 @@ from .helpers import (
     CPP_RESERVED, INLINE_HISTORY_KINDS, SESSION_FLAG_MEMBERS, NamingHelper,
     cpp_code_only, na_preserving_int_cast, pine_truth_cast,
 )
-from .constant_fold import fold_numeric_expression
+from .constant_fold import FoldedBinding, fold_numeric_expression
 from .session_market import SESSION_MARKET_CPP, SESSION_MARKET_MEMBER
 from .for_loops import TV_FLOAT_STEP_END_CPP
 
 # TypeInferer mixin owns the ~15 type-spec / C++-type inference helpers
 # previously scattered across this module; see ``codegen/types.py``.
-from .types import TypeInferer, scalar_member_cpp_type
+from .types import TypeInferer, known_scalar_cpp_type, scalar_member_cpp_type
 
 # TaSiteHelper owns site lookup, .compute() arg construction, and the TA
 # call-site machinery. The runtime-reset chain (_resolve_known and friends)
@@ -950,38 +950,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         ) or {}
         # Contextual var name for input title fallback (set during _visit_var_decl)
         self._current_input_var_name: str | None = None
-        # Build known_vars for constant propagation
-        self._known_vars: dict[str, int | float | bool | str] = {}
-        # Source-ordered lexical declarations can shadow a same-named direct
-        # compile-time global.  Constant folding is raw-name keyed, so every
-        # fold path must consult this COW tombstone set before substituting a
-        # global literal inside the nested lexical scope.
-        self._lexical_known_var_tombstones: set[str] = set()
-        # Subset of _known_vars whose value came from an input.*() call. These
-        # MUST NOT be inlined at identifier use sites because strategy_set_input()
-        # can override them at runtime. Ctor-time uses (TA buffer sizing,
-        # request.security TF) use the Pine default at construction but then get
-        # rebuilt on first on_bar via _emit_ta_runtime_reset().
-        self._input_backed_vars: set[str] = set()
-        # Map input-backed var name -> its input.*() FuncCall node so we can
-        # later emit a runtime get_input_*() read with the same title/default.
-        self._input_var_to_call: dict[str, FuncCall] = {}
-        # Class-scope arithmetic-over-input vars (e.g. ``wilderLen = rsiLen*2-1``).
-        # Maps the derived var name -> its raw RHS expression string. When such a
-        # var feeds a TA ctor length, the runtime-reset path expands it so input
-        # overrides propagate (``(get_input_int("RSI Length",14) * 2 - 1)``); the
-        # ctor-init list still folds to the Pine-default literal via _resolve_known.
-        self._derived_input_expr: dict[str, str] = {}
-        self._timeframe_period_vars: set[str] = set()
-        # Names of class-scope vars whose value is a bar-invariant scalar —
-        # i.e. derived only from inputs, literals, ``timeframe.*`` members,
-        # ``math.*`` over stable args, and ternaries/casts/arithmetic over
-        # any of those. Such vars are safe to embed in a TA ctor runtime
-        # reset expression (they do not depend on per-bar series). Vars
-        # referencing series / ta.* results / history subscripts / strategy
-        # state are NOT here, so a TA length fed by them is still rejected
-        # by the constructor guard.
-        self._stable_runtime_vars: set[str] = set()
+        self._init_scalar_reads()
         # An unwritten persistent integer literal can size a TA constructor
         # if the declaration has no history storage.
         # Keep this separate from ``_known_vars`` so ordinary identifier use
@@ -3284,6 +3253,40 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             all_args = [Identifier(name=default_source), all_args[-1]]
 
         return all_args
+
+    def _init_scalar_reads(self):
+        # Build known_vars for constant propagation
+        self._known_vars: dict[str, int | float | bool | str] = {}
+        # Source-ordered lexical declarations can shadow a same-named direct
+        # compile-time global.  Constant folding is raw-name keyed, so every
+        # fold path must consult this COW tombstone set before substituting a
+        # global literal inside the nested lexical scope.
+        self._lexical_known_var_tombstones: set[str] = set()
+        # Subset of _known_vars whose value came from an input.*() call. These
+        # MUST NOT be inlined at identifier use sites because strategy_set_input()
+        # can override them at runtime. Ctor-time uses (TA buffer sizing,
+        # request.security TF) use the Pine default at construction but then get
+        # rebuilt on first on_bar via _emit_ta_runtime_reset().
+        self._input_backed_vars: set[str] = set()
+        # Map input-backed var name -> its input.*() FuncCall node so we can
+        # later emit a runtime get_input_*() read with the same title/default.
+        self._input_var_to_call: dict[str, FuncCall] = {}
+        # Class-scope arithmetic-over-input vars (e.g. ``wilderLen = rsiLen*2-1``).
+        # Maps the derived var name -> its raw RHS expression string. When such a
+        # var feeds a TA ctor length, the runtime-reset path expands it so input
+        # overrides propagate (``(get_input_int("RSI Length",14) * 2 - 1)``); the
+        # ctor-init list still folds to the Pine-default literal via _resolve_known.
+        self._derived_input_expr: dict[str, str] = {}
+        self._timeframe_period_vars: set[str] = set()
+        # Names of class-scope vars whose value is a bar-invariant scalar —
+        # i.e. derived only from inputs, literals, ``timeframe.*`` members,
+        # ``math.*`` over stable args, and ternaries/casts/arithmetic over
+        # any of those. Such vars are safe to embed in a TA ctor runtime
+        # reset expression (they do not depend on per-bar series). Vars
+        # referencing series / ta.* results / history subscripts / strategy
+        # state are NOT here, so a TA length fed by them is still rejected
+        # by the constructor guard.
+        self._stable_runtime_vars: set[str] = set()
 
     def _collect_known_vars(self) -> None:
         """Collect known constant values from the AST for constant propagation."""
@@ -6212,19 +6215,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     # std::string element could not be assigned to.
                     cpp_type = "std::string"
                 else:
-                    cpp_type = scalar_member_cpp_type(expr, self._infer_type, ptype)
-                    # The var-member rule: a plain global an epoch reaches
-                    # (``_wide_int_provenance``) is stored in 64 bits too.
-                    if cpp_type == "int" and self._is_int64_builtin_init(name):
-                        cpp_type = "int64_t"
-                    # An int that can hold TradingView's infinity
-                    # (``_nonfinite_int_names``) keeps its double, whether the
-                    # integer family inferred for it is 32 or 64 bits: a stored
-                    # ``math.floor`` is ``int64_t`` and a 64-bit slot would turn
-                    # the infinity into na, which orders as na.
-                    elif (cpp_type in ("int", "int64_t")
-                          and name in self._nonfinite_int_names()):
-                        cpp_type = "double"
+                    cpp_type = scalar_member_cpp_type(
+                        expr, self._infer_type, ptype, name=name,
+                        wide_names=self._is_int64_builtin_init,
+                        double_names=self._nonfinite_int_names(),
+                    )
                 default = self._default_for_type(cpp_type)
                 lines.append(f"    {cpp_type} {safe} = {default};")
 
@@ -7293,3 +7288,25 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         lines.append(f"{pad}    _ta_initialized_ = true;")
         lines.append(f"{pad}}}")
         return instance_resets
+
+
+class DeclarationReads(CodeGen):
+    """Run the emitter's scalar prescan on the proven prefix before a header.
+
+    The analyzer has bound the program, but the header settings needed to
+    construct a full generator do not exist yet. Only immutable constant
+    declarations enter this pass; no input or callable body is evaluated.
+    """
+
+    def __init__(self, ctx: AnalyzerContext):
+        self.ctx = ctx
+        self._init_scalar_reads()
+        self._var_names = set()
+        self._outer_var_init_reads = set()
+
+    def read_binding(self, declaration, binding):
+        self._collect_known_var(declaration)
+        value = self._inline_scalar_value(Identifier(name=declaration.name))
+        if value is not None:
+            return FoldedBinding(value, known_scalar_cpp_type(value))
+        return binding

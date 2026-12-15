@@ -165,13 +165,18 @@ def float_member_storage(initializer, hint, family=None):
              and TypeInferer._selection_contains_na(initializer)))
 
 
-def scalar_member_cpp_type(initializer, infer_type, fallback=None, *, hint=None):
+def scalar_member_cpp_type(initializer, infer_type, fallback=None, *, hint=None,
+                           name=None, wide_names=None, double_names=()):
     """Resolve the storage of a hoisted scalar before converting its initializer."""
     if float_member_storage(initializer, hint, fallback):
         return "double"
-    if initializer is not None:
-        return infer_type(initializer)
-    return PINE_TYPE_TO_CPP.get(fallback, "double")
+    cpp_type = (infer_type(initializer) if initializer is not None
+                else PINE_TYPE_TO_CPP.get(fallback, "double"))
+    if cpp_type == "int" and wide_names is not None and wide_names(name):
+        return "int64_t"
+    if cpp_type in NA_PRESERVING_INT_TYPES and name in double_names:
+        return "double"
+    return cpp_type
 
 
 def ternary_target_cpp_type(links, infer_type, emits_double):
@@ -184,7 +189,7 @@ def ternary_target_cpp_type(links, infer_type, emits_double):
     return None
 
 
-def emitted_operator_is_double(node, emits_double):
+def emitted_operator_is_double(node, emits_double, infer_type):
     """Follow native operand types when the operator needs no wide lowering."""
     if isinstance(node, UnaryOp):
         return node.op not in ("not", "!") and emits_double(node.operand)
@@ -194,7 +199,8 @@ def emitted_operator_is_double(node, emits_double):
         if node.op in ("/", "%"):
             return True
         return emits_double(node.left) or emits_double(node.right)
-    return emits_double(node.true_val) or emits_double(node.false_val)
+    # A conditional can narrow a double arm before an enclosing operator reads it.
+    return ternary_target_cpp_type((node,), infer_type, emits_double) == "double"
 
 
 def intrinsic_cpp_types(namespace, name, arity):
@@ -213,6 +219,11 @@ def uses_float_comparator(left_type, right_type):
     """Choose the double comparison after the operands have been evaluated."""
     return (left_type in NA_SCALAR_CPP and right_type in NA_SCALAR_CPP
             and "double" in (left_type, right_type))
+
+
+def comparison_has_double_operand(left, right, emits_double):
+    """A native C++ comparison promotes the other number to double as well."""
+    return emits_double(left) or emits_double(right)
 
 
 class TypeInferer:
@@ -5292,7 +5303,7 @@ class TypeInferer:
             if self._na_aware_wide_is_double(node, _memo=_memo):
                 return True
             return emitted_operator_is_double(
-                node, partial(self._emitted_value_is_double, _memo=_memo))
+                node, partial(self._emitted_value_is_double, _memo=_memo), self._infer_type)
         if isinstance(node, Identifier):
             name = node.name
             tuple_type = (

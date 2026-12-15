@@ -24,7 +24,7 @@ from .helpers import (
     NA_PRESERVING_INT_TYPES, NUMERIC_OPERATOR_CPP_TYPE, operator_cpp_type, ternary_cpp_type,
 )
 from .types import (
-    emitted_operator_is_double, intrinsic_cpp_types, known_scalar_cpp_type,
+    comparison_has_double_operand, emitted_operator_is_double, intrinsic_cpp_types, known_scalar_cpp_type,
     scalar_literal_cpp_type, scalar_member_cpp_type, ternary_target_cpp_type,
     uses_float_comparator,
 )
@@ -222,18 +222,20 @@ _INT64_MIN = -(1 << 63)
 _INT_LIMITS = {"int": _INT32_MIN, "int64_t": _INT64_MIN}
 
 
-def _compare(op, left, right, left_type, right_type):
+def _compare(expr, left, right, result_type, emits_double):
     # Keep this in step with _emit_float_relational and the engine's
     # ta_compare_band.hpp. Missing operands make even != false.
     if (left is None or right is None
             or left is MISSING_INT64 or right is MISSING_INT64):
         return False
+    op = expr.op
     if any(isinstance(v, float) and not math.isfinite(v) for v in (left, right)):
         # IEEE orders infinities by sign and makes every NaN order false.
         return op not in ("==", "!=") and _COMPARISONS[op](left, right)
-    if uses_float_comparator(left_type, right_type):
+    band = uses_float_comparator(result_type(expr.left), result_type(expr.right))
+    if band or comparison_has_double_operand(expr.left, expr.right, emits_double):
         left, right = float(left), float(right)
-        if abs(left - right) <= PINE_FLOAT_COMPARISON_BAND:
+        if band and abs(left - right) <= PINE_FLOAT_COMPARISON_BAND:
             return op in ("==", "<=", ">=")
     return _COMPARISONS[op](left, right)
 
@@ -333,7 +335,8 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
 
 def fold_constant_binding(node, known_values: Mapping[str, object],
                           named_constants: Mapping[str, object], *,
-                          for_input_default: bool = False, declaration=None):
+                          for_input_default: bool = False, declaration=None,
+                          double_names=()):
     """Fold a constant, retaining the member type for subsequent reads.
 
     All dependencies must be constant, even in an unselected arm. Evaluation
@@ -438,7 +441,7 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
 
     def emits_double(expr):
         if isinstance(expr, (UnaryOp, BinOp, Ternary)):
-            return emitted_operator_is_double(expr, emits_double)
+            return emitted_operator_is_double(expr, emits_double, result_type)
         if isinstance(expr, FuncCall):
             return _call_cpp_types(expr)[1] == "double"
         return result_type(expr) == "double"
@@ -490,8 +493,7 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
                         raise ValueError("comparison operand types are not proven")
                     if isinstance(left, str) and expr.op not in ("==", "!="):
                         raise ValueError("string order is not proven")
-                return _compare(
-                    expr.op, left, right, result_type(expr.left), result_type(expr.right))
+                return _compare(expr, left, right, result_type, emits_double)
             if for_input_default and (left is MISSING_INT64 or right is MISSING_INT64):
                 raise ValueError("arithmetic on a missing integer")
             if left is None or right is None:
@@ -556,7 +558,10 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
         if constant(node):
             value = visit(node)
             hint = declaration.type_hint if declaration is not None else None
-            target = scalar_member_cpp_type(node, result_type, hint=hint)
+            target = scalar_member_cpp_type(
+                node, result_type, hint=hint, name=getattr(declaration, "name", None),
+                double_names=double_names,
+            )
             if type(value) is float:
                 _numeric(value)
                 value = _stored_value(value, target, missing_int)

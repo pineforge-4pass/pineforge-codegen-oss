@@ -130,7 +130,7 @@ from .helpers import (
     na_preserving_int_cast, pine_index_int_cast, requested_string_global, unary_sign_cpp,
 )
 from .types import (
-    COLLECTION_MUTATING_METHODS, NA_SCALAR_CPP, ternary_target_cpp_type,
+    COLLECTION_MUTATING_METHODS, NA_SCALAR_CPP, comparison_has_double_operand, ternary_target_cpp_type,
     uses_float_comparator,
 )
 from .tables import (
@@ -840,21 +840,12 @@ class ExprVisitor:
             return BAR_FIELDS[name]
         if self._reads_builtin_variable(node):
             return BAR_BUILTINS[name]
-        binding = self.ctx.identifier_decl_bindings.get(id(node))
-        primitive_shadow_read = (
-            binding is not None
-            and binding[0] in self.ctx.primitive_block_shadow_types
-        )
         # Inline known constants (literals). Input-backed names are NOT inlined
         # because strategy_set_input() can override them at runtime; emit the
         # variable name and let get_input_*() produce the current value. Each
         # callable clone also initializes from the outer storage it captures.
-        if (name in self._known_vars
-                and name not in self._input_backed_vars
-                and not primitive_shadow_read
-                and not self._known_var_is_lexically_shadowed(name)
-                and id(node) not in self._outer_var_init_reads):
-            val = self._known_vars[name]
+        val = self._inline_scalar_value(node)
+        if val is not None:
             if isinstance(val, bool):
                 return "true" if val else "false"
             if isinstance(val, (int, float)):
@@ -1533,6 +1524,18 @@ class ExprVisitor:
             f"{full}(...) is not implemented in PineForge runtime.",
         )
 
+    def _inline_scalar_value(self, node):
+        """The literal used for a scalar read, or None for a storage read."""
+        name = node.name
+        binding = self.ctx.identifier_decl_bindings.get(id(node))
+        if (name in self._known_vars
+                and name not in self._input_backed_vars
+                and not (binding is not None and binding[0] in self.ctx.primitive_block_shadow_types)
+                and not self._known_var_is_lexically_shadowed(name)
+                and id(node) not in self._outer_var_init_reads):
+            return self._known_vars[name]
+        return None
+
     def _operand_na_kind(self, node, cpp_type: str) -> str | None:
         """Classify a relational operand by the ``na`` sentinel it can carry.
 
@@ -1656,7 +1659,7 @@ class ExprVisitor:
         if op in self.NONFINITE_INT_ORDERING_OPS:
             # A requested evaluator may substitute a value of a different C++ type.
             is_double = operand_is_double or self._emitted_value_is_double
-            if is_double(left_node) or is_double(right_node):
+            if comparison_has_double_operand(left_node, right_node, is_double):
                 ordered_na = self._ordered_na_predicate()
         if wrapper == "float":
             return self._emit_float_relational(op, left_cpp, right_cpp, ordered_na)

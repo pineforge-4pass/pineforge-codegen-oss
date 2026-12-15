@@ -144,13 +144,17 @@ def declaration_only_constants(program):
     return {id(candidates[name]) for name in allowed - escapes}
 
 
-def resolve_strategy_declarations(program, reassigned_names, filename, budget=None):
+def resolve_strategy_declarations(ctx, reassigned_names, filename, budget=None):
     """Resolve only preceding, nonpersistent, never-reassigned declarations.
 
     Analysis supplies lexical reassignment information after visiting the
     program. Folding still proceeds in source order so a later declaration
     cannot supply a value to an earlier strategy setting.
     """
+    from .base import DeclarationReads
+
+    program = ctx.ast
+    reads = DeclarationReads(ctx)
     known_values = {}
     parameters = {}
     declaration_only = declaration_only_constants(program)
@@ -165,7 +169,9 @@ def resolve_strategy_declarations(program, reassigned_names, filename, budget=No
             budget.check(statement.loc, Phase.ANALYZER)
         if isinstance(statement, VarDecl):
             binding = fold_constant_binding(
-                statement.value, known_values, _NAMED_CONSTANTS, declaration=statement)
+                statement.value, known_values, _NAMED_CONSTANTS, declaration=statement,
+                double_names=reads._nonfinite_int_names(),
+            )
             if (binding is None or statement.is_var or statement.is_varip
                     or statement.name in reassigned_names
                     or (statement.annotations or {}).get("qualifier") in ("series", "simple")):
@@ -177,7 +183,7 @@ def resolve_strategy_declarations(program, reassigned_names, filename, budget=No
                 statement.annotations = {
                     **(statement.annotations or {}), DECLARATION_ONLY_CONSTANT: True,
                 }
-            known_values[statement.name] = binding
+            known_values[statement.name] = reads.read_binding(statement, binding)
         elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
             known_values[statement.name] = NON_CONSTANT
         elif isinstance(statement, StrategyDecl):
