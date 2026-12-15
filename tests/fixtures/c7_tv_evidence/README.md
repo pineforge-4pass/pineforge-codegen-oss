@@ -28,7 +28,7 @@ to four decimals by the CSV quantity field.
 | Camarilla | P, R1, S1, R2, S2, R3, S3, R4, S4, R5, S5 | previous HLC formulas | standard Camarilla formulas over anchored H/L/C | all 11 values match |
 
 The tape therefore witnesses the new form for every finite level TradingView
-exports. It also confirms the engine-lane finding: the existing free function
+exports. It also confirms that the engine's existing free function
 must be changed for Woodie and DM, and its Traditional high levels need the
 same operation order as TradingView if bitwise parity is required. This C7
 change leaves the free function untouched and routes those spellings through

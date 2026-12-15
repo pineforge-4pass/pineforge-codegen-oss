@@ -37,7 +37,7 @@ On all 95 `bar_index % 3 == 0` readings TradingView reads `1001` in functions
 and `01` at the top level: `t(bar_index)[1]` is `bar_index - 1`, never na and
 never the previous time the operand ran (`bar_index - 3`). `isNew` is true on
 the first bar of every session of the range (04-07 08:00, 04-08 00:00, 04-08
-08:00, 04-09 00:00, 04-09 08:00 UTC). Before this lane the codegen pushed the
+08:00, 04-09 00:00, 04-09 08:00 UTC). Earlier versions of the codegen pushed the
 call's history only where the operand ran, reading `0103` and `03` there, and
 `isNew` true once in a whole run.
 

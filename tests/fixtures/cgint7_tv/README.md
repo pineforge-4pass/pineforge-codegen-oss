@@ -5,7 +5,7 @@ unedited TradingView trade exports. They contain no closed or scraped source.
 Each was exported on 2026-09-29 from TradingView (`BINANCE:ETHUSDT.P`,
 15-minute chart, starting `2025-04-01` through the probe's end date below).
 
-Each TradingView strategy export ends on the date listed for its probe.
+Each TradingView strategy export starts at 2025-04-01 00:00 UTC.
 Every probe trades a fixed quantity
 of 1. The tapes' `Date and time` column is the exporting account's chart
 timezone, Asia/Taipei (UTC+8).

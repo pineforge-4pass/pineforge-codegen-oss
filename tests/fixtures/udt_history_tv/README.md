@@ -5,7 +5,7 @@ operator `[]` on a user-defined object or a drawing reference. They contain no
 closed or scraped source. The twelve tapes were exported on 2026-10-01 from TradingView
 (`BINANCE:ETHUSDT.P`, 15-minute chart, `2025-04-01` through `2025-04-08`).
 
-Each TradingView strategy export covers the dates above.
+Each TradingView strategy export starts at 2025-04-01 00:00 UTC.
 Every probe trades a fixed quantity
 of 1, enters on the bars at minute 0 and 30 and closes on the bars at minute
 15 and 45; each close's comment spells the values the probe reads on that
@@ -119,8 +119,8 @@ probes' `-1` / `x` placeholders):
   receiver built at the call is pushed once per call, and on every call bar
   from bar 7 on the engine reads `udth_clock_method`'s `d` three bars
   further back (bar 1's call on bar 7), on 111 of its 336 closes, while a
-  variable receiver reads that variable's own history. A known gap, older
-  than this lane, which `tests/test_e2e_udt_history.py` pins.
+  variable receiver reads that variable's own history.
+  `tests/test_e2e_udt_history.py` checks this known difference.
 - `udth_fn2`: in a function too: a `var` object read through `s[1]` is the
   object itself at each of two call sites (`k1`: `bar_index`, `k2`:
   `bar_index * 100`, the field set before the read), a typed parameter's

@@ -6,7 +6,7 @@ field of a user-defined object. They contain no closed or scraped source.
 The ten tapes were exported on 2026-10-01 from TradingView
 (`BINANCE:ETHUSDT.P`, 15-minute chart, `2025-04-01` through `2025-04-08`).
 
-Each TradingView strategy export covers the dates above.
+Each TradingView strategy export starts at 2025-04-01 00:00 UTC.
 Every probe trades a fixed quantity
 of 1, enters on the bars at minute 0 and 30 and closes on the bars at minute
 15 and 45; each close's comment spells the values the probe reads on that

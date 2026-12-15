@@ -41,3 +41,10 @@ def private_fixture(rel: str) -> Path:
             f"the private fixtures are overlaid (PINEFORGE_PRIVATE_FIXTURES is set) but {rel} is missing from "
             f"{FOLDER} in the engine tree")
     pytest.skip(f"private fixtures not present: {rel}")
+
+
+def fixture_path(public: Path) -> Path:
+    """Use the public fixture when present, otherwise look up the same relative path privately."""
+    if public.is_file():
+        return public
+    return private_fixture(public.relative_to(Path(__file__).parent / "fixtures").as_posix())

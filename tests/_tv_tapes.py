@@ -19,15 +19,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from tests._e2e import closed_trades, derive_chart_feed
-from tests._private_fixtures import private_fixture
+from tests._private_fixtures import fixture_path
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "open_items_tv"
-_PRIVATE_PROBES = {
-    "dyn_hist_index", "func_local_name", "if_tail_na", "kw_names", "kw_order",
-    "sec_global_builtin", "sec_helper_body_hist", "sec_var_input_len", "tails_b",
-    "temp_names", "temp_names_array", "untyped_collections",
-}
 TAPE_TZ = ZoneInfo("Asia/Taipei")  # the exporting account's chart timezone
 WINDOW_START_MS = int(dt.datetime(2025, 4, 1, tzinfo=dt.timezone.utc).timestamp() * 1000)
 WINDOW_END_MS = int(dt.datetime(2025, 4, 4, tzinfo=dt.timezone.utc).timestamp() * 1000)
@@ -36,9 +31,7 @@ WINDOW_END_MS = int(dt.datetime(2025, 4, 4, tzinfo=dt.timezone.utc).timestamp() 
 def tape(name: str) -> list[dict]:
     """``{"entry": (ms, signal), "exit": (ms, signal)}`` per tape trade."""
     trades: dict[str, dict] = {}
-    filename = f"{name}_tv_trades.csv"
-    path = private_fixture(f"{FIXTURES.name}/{filename}") if name in _PRIVATE_PROBES else FIXTURES / filename
-    with path.open(encoding="utf-8-sig") as fh:
+    with fixture_path(FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             side = "entry" if row["Type"].startswith("Entry") else "exit"
             when = dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
