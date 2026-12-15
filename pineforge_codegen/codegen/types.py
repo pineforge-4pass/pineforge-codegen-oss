@@ -1208,7 +1208,7 @@ class TypeInferer:
         Follow declaration identities and every write, rather than treating a
         mutable name as nullable merely because it is mutable. Pine-value
         presence alone cannot prove a narrowing int32 store safe: every write
-        to such a slot must also have a constant range proof excluding INT_MIN.
+        to such a slot must also have a range proof excluding INT_MIN.
         A visited dependency closes only the presence walk, never that range
         proof. History, unknown calls and unproved parameters remain nullable.
         An element read follows the values its array was given only for a
@@ -1383,12 +1383,9 @@ class TypeInferer:
                         # Division/remainder can create NaN even with a
                         # present RHS, regardless of the destination width.
                         return False
-                    if (cpp_type == "int"
-                            and (operations
-                                 or any(self._integer_presence_int32_constant(source) is None
-                                        for source, _owner in binding[1]))):
-                        # Neither an initializer nor a cycle of present
-                        # dependencies bounds a mutable int32 slot.
+                    if cpp_type == "int" and (
+                            operations or not self._int32_writes_in_range(
+                                declaration, binding[1])):
                         return False
                     pending.extend(binding[1])
                     continue
@@ -1426,6 +1423,53 @@ class TypeInferer:
             if self._int_operand_may_be_na(value, lexical_owner):
                 return False
         return True
+
+    def _int32_writes_in_range(self, decl: VarDecl, values) -> bool:
+        """Require a present seed and bound every store to this declaration.
+
+        For a chart counter updated at most once per site per bar, bound
+        the accumulated displacement over the same bar-index range as
+        _narrow_int_name_info. Count both arms even if mutually exclusive.
+        """
+        largest_seed = total_step = 0
+        key = (id(decl), decl.name)
+        for source, _owner in values:
+            literal = self._integer_presence_int32_constant(source)
+            if literal is not None:
+                largest_seed = max(largest_seed, abs(literal))
+                continue
+            if (source is decl.value or not decl.is_var or decl.is_varip
+                    or not isinstance(source, BinOp) or source.op not in ("+", "-")):
+                return False
+            counter, delta = source.left, source.right
+            if source.op == "+" and isinstance(delta, Identifier):
+                counter, delta = delta, counter
+            if (not isinstance(counter, Identifier)
+                    or self.ctx.identifier_decl_bindings.get(id(counter)) != key):
+                return False
+            step = self._integer_presence_int32_constant(delta)
+            if step is None:
+                return False
+            total_step += abs(step)
+        if not total_step:
+            return True
+        if (self.ctx.strategy_params.get("calc_on_order_fills")
+                or self.ctx.strategy_params.get("calc_on_every_tick")):
+            return False
+        writes = self._writes_by_decl.get(key, set())
+        if len(writes) != len(values) - 1:
+            return False
+        # A loop, callable or embedded expression need not execute just
+        # once per bar. Only chart statements outside loops prove this.
+        if not hasattr(self, "_single_bar_write_sites"):
+            self._single_bar_write_sites = {
+                id(stmt) for stmt, in_loop in self._walk_global_scope_with_loopflag(
+                    self.ctx.ast.body, False)
+                if not in_loop and isinstance(stmt, Assignment) and stmt.op == ":="
+            }
+        return (writes <= self._single_bar_write_sites
+                and self._int_fits_int32(
+                    largest_seed + (self._RUNTIME_INT_BOUND + 1) * total_step))
 
     def _integer_presence_int32_constant(self, node) -> int | None:
         """A literal expression whose every intermediate avoids int32 na.
@@ -2672,7 +2716,18 @@ class TypeInferer:
             return (self._is_color_value(node.true_val, _depth + 1)
                     or self._is_color_value(node.false_val, _depth + 1))
         if isinstance(node, Identifier):
-            if self._slot_scalar_cpp_type(node.name) != "int64_t":
+            slot = self._slot_scalar_cpp_type(node.name)
+            if slot is not None and slot != "int64_t":
+                return False
+            # array.from is typed during aggregate registration, before
+            # member layout. Follow the bound declaration, never the last
+            # initializer of another block with the same spelling.
+            decl = self.ctx.identifier_binding_nodes.get(id(node))
+            if isinstance(decl, VarDecl):
+                if decl.type_hint:
+                    return decl.type_hint == "color"
+                return self._is_color_value(decl.value, _depth + 1)
+            if slot is None:
                 return False
             sym = self._variable_symbol(node.name)
             if sym is not None and sym.pine_type == PineType.COLOR:
@@ -5544,22 +5599,34 @@ class TypeInferer:
         self._nonfinite_int_names_cache = frozenset((bound & ordered) - rejected)
         return self._nonfinite_int_names_cache
 
-    def _global_float_na_selection(self, name: str, ptype: PineType) -> bool:
-        """Explicit floats and nullable float selections retain double storage."""
-        hints = getattr(self, "_global_float_hints", None)
+    def _global_hint_names(self) -> dict[str, str]:
+        """Index direct declarations once; a block hint belongs only to its binding."""
+        hints = getattr(self, "_global_hint_names_cache", None)
         if hints is None:
-            hints = self._global_float_hints = frozenset(
-                stmt.name for stmt in self.ctx.ast.body
-                if isinstance(stmt, VarDecl) and stmt.type_hint == "float"
-            )
-        expr = getattr(self.ctx, "global_expr_map", {}).get(name)
-        return (
-            ptype == PineType.FLOAT
-            and (
-                (isinstance(expr, Ternary) and self._selection_contains_na(expr))
-                or name in hints
-            )
-        )
+            hints = self._global_hint_names_cache = {
+                stmt.name: stmt.type_hint for stmt in self.ctx.ast.body
+                if isinstance(stmt, VarDecl) and stmt.type_hint
+            }
+        return hints
+
+    def _global_color_hint(self, name: str) -> bool:
+        return self._global_hint_names().get(name) == "color"
+
+    def _global_bool_hint(self, name: str) -> bool:
+        return self._global_hint_names().get(name) == "bool"
+
+    def _global_string_hint(self, name: str) -> bool:
+        return self._global_hint_names().get(name) == "string"
+
+    def _global_float_na_selection(
+        self, name: str, ptype: PineType, decl: VarDecl | None = None,
+    ) -> bool:
+        """Explicit floats and nullable float selections retain double storage."""
+        expr = (decl.value if decl is not None
+                else getattr(self.ctx, "global_expr_map", {}).get(name))
+        return (ptype == PineType.FLOAT
+                and (self._global_hint_names().get(name) == "float"
+                     or (isinstance(expr, Ternary) and self._selection_contains_na(expr))))
 
     def _int_slot_cpp_type(self, name: str | None,
                            declared: str | None = None) -> str | None:

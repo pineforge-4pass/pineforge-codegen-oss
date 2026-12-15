@@ -1998,6 +1998,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     DRAWING_TYPE_TO_CPP[spec.name]
                 )
 
+        # Direct statement emission and full generation both prepare the
+        # bindings here. Even a remapped accumulator writes its original slot.
+        self.block_locals_needing_names = self._plan_plain_members()
+
     # ------------------------------------------------------------------
     # Context-sensitive (call-path) instance machinery
     # ------------------------------------------------------------------
@@ -5256,15 +5260,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             for key, decl in bindings.items():
                 if self._budget is not None:
                     self._budget.check(decl.loc, Phase.CODEGEN)
-                cpp = self._plain_binding_cpp_type(name, decl, ptype)
-                types[key] = cpp
-                # A shadow of a direct declaration or callable state has
-                # lexical storage until it acquires a separate spelling.
                 if (key in self._ordinary_global_var_decl_nodes
                         or key in self._direct_program_tuple_decl_nodes
                         or (name not in self._direct_program_binding_names
                             and name not in self._callable_state_raw_names)):
+                    cpp = self._plain_binding_cpp_type(name, decl, ptype)
                     self._plain_member_types[key, name] = cpp
+                else:
+                    # A lexical shadow is emitted as a local declaration.
+                    # Compare its actual storage, not the expression type
+                    # (e.g. integer arithmetic can be rendered as a double).
+                    cpp = self._type_for_decl(decl)
+                types[key] = cpp
 
             # When all bindings can move, type order only chooses which
             # spelling to keep. It never changes any binding's storage.
@@ -5279,6 +5286,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self, name: str, decl: VarDecl | TupleAssign, ptype: PineType,
     ) -> str:
         """Apply the member storage rules to this declaration's own source."""
+        if id(decl) in self._ordinary_global_var_decl_nodes:
+            if self._global_color_hint(name):
+                return "int64_t"
+            if self._global_bool_hint(name):
+                return "bool"
+            if self._global_string_hint(name):
+                return "std::string"
+            if self._global_float_na_selection(name, ptype, decl):
+                return "double"
         if isinstance(decl, TupleAssign):
             index = self._direct_program_tuple_bindings[name][1]
             cpp = self._tuple_member_source_type(decl, index)
@@ -5690,7 +5706,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_bar_index_secs: set[int] = set()
         self._prepare_lazy_source_clock_sites()
         self._prepare_history_capacities()
-        self.block_locals_needing_names = self._plan_plain_members()
 
         from .order_shapes import HostReadLines
         lines: list[str] = HostReadLines(self._order_shape_host_reads, self._qualified_engine_calls)
