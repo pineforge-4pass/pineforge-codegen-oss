@@ -52,6 +52,9 @@ pip-wheel-metadata/
 # Cython artifacts (kept out — built inside Docker for the hosted image)
 pineforge_codegen/**/*.c
 pineforge_codegen/**/*.cpp
+# The Pine layer is C++ source data; only its per-engine builds are local.
+!pineforge_codegen/script_types/pine/src/**/*.cpp
+/pineforge_codegen/script_types/_build/
 
 # ─── Node / TypeScript ─────────────────────────────────────────────────────
 node_modules/

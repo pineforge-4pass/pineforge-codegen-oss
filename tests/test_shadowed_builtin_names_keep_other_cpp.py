@@ -20,6 +20,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
+from tests._cpp_tokens import with_engine_includes
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp
 
@@ -107,5 +108,6 @@ def test_cpp_is_the_base_commits(source, base, tmp_path):
     before = transpile_json(pine, root=base)
     assert before["ok"], before
     assert before["cpp"].strip()
-    actual = without_ordered_na_predicate(legacy_tickerid_cpp(transpile(source)))
+    actual = legacy_tickerid_cpp(with_engine_includes(transpile(source)))
+    actual = without_ordered_na_predicate(actual)
     assert without_nonfinite_float_forms(actual) == before["cpp"]

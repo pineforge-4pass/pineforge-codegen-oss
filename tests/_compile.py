@@ -37,9 +37,12 @@ import os
 import shutil
 import subprocess
 import tempfile
+from functools import cache
 from pathlib import Path
 
 import pytest
+
+from pineforge_codegen import pine_library
 
 
 def _resolve_engine_include() -> Path | None:
@@ -216,7 +219,8 @@ def skip_if_no_compile_env() -> None:
 
 
 def compile_cpp(cpp_source: str, *, label: str = "snippet",
-                standard: str = "c++17", extra_flags: tuple[str, ...] = ()) -> None:
+                standard: str = "c++17", extra_flags: tuple[str, ...] = (),
+                engine_include: Path | None = None) -> None:
     """Run ``-fsyntax-only`` on ``cpp_source``; raise AssertionError on failure.
 
     This intentionally does NOT link or run anything. The single failure
@@ -229,7 +233,8 @@ def compile_cpp(cpp_source: str, *, label: str = "snippet",
     ``pineforge-engine/CMakeLists.txt``): C++17, -fno-exceptions disabled
     (the runtime throws std::runtime_error from a few hot paths), warnings
     promoted to errors so a malformed emit cannot quietly succeed.
-    ``extra_flags`` go on the command line before the source.
+    ``extra_flags`` go on the command line before the source. ``engine_include``
+    replaces the engine header tree; the original is not a fallback.
     """
     skip_if_no_compile_env()
 
@@ -243,13 +248,8 @@ def compile_cpp(cpp_source: str, *, label: str = "snippet",
             _COMPILER,
             f"-std={standard}",
             "-fsyntax-only",
-            "-I", str(_ENGINE_INC),
-            "-I", str(_EIGEN_INC),
+            *_include_flags(isolate_headers=False, engine_include=engine_include),
         ]
-        if _GENERATED_INC is not None:
-            # Supplies the CMake-generated <pineforge/version.h> (absent from a
-            # fresh source checkout's include/).
-            cmd += ["-I", str(_GENERATED_INC)]
         cmd += list(extra_flags)
         cmd.append(cpp_path)
         result = subprocess.run(
@@ -276,7 +276,39 @@ def compile_cpp(cpp_source: str, *, label: str = "snippet",
             pass
 
 
-def _include_flags(*, isolate_headers: bool) -> list[str]:
+@cache
+def _packaged_host(engine: Path, generated: Path | None) -> tempfile.TemporaryDirectory:
+    """Keep the complete include layout alive for this test process."""
+    work = tempfile.TemporaryDirectory(prefix="pineforge_host_")
+    package = pine_library._EnginePackage(
+        engine, engine, generated.parent / "pine-internal" if generated else None,
+    )
+    pine_library._source_tree(Path(work.name), package)
+    return work
+
+
+def _host_include() -> Path:
+    """Use the headers that own the linked Pine host."""
+    assert _ENGINE_INC is not None
+    if (_ENGINE_INC / "pineforge/source/pine_strategy_host.hpp").is_file():
+        return _ENGINE_INC
+    work = _packaged_host(_ENGINE_INC.parent, _GENERATED_INC)
+    return Path(work.name) / "pine/include"
+
+
+@cache
+def _pine_libraries() -> tuple[Path, ...]:
+    """Supply the Pine archive only when the engine no longer contains the host."""
+    assert _ENGINE_INC is not None
+    if _host_include() == _ENGINE_INC:
+        return ()
+    archive = pine_library.build(
+        _ENGINE_INC.parent, generated=_GENERATED_INC, jobs=min(8, os.cpu_count() or 1),
+    )
+    return (archive,)
+
+
+def _include_flags(*, isolate_headers: bool, engine_include: Path | None = None) -> list[str]:
     """``-I`` / ``-isystem`` flags for the engine, Eigen and version.h trees.
 
     ``isolate_headers`` switches to ``-isystem`` so warnings raised *inside*
@@ -285,7 +317,9 @@ def _include_flags(*, isolate_headers: bool) -> list[str]:
     """
     assert _ENGINE_INC is not None and _EIGEN_INC is not None
     inc = "-isystem" if isolate_headers else "-I"
-    flags = [inc, str(_ENGINE_INC), inc, str(_EIGEN_INC)]
+    flags = [inc, str(engine_include or _ENGINE_INC), inc, str(_EIGEN_INC)]
+    if engine_include is None and (host := _host_include()) != _ENGINE_INC:
+        flags += [inc, str(host)]
     if _GENERATED_INC is not None:
         flags += [inc, str(_GENERATED_INC)]
     return flags
@@ -378,7 +412,7 @@ def historical_security_lookahead_projection_setup(
 
 
 def run_emitted_tu(cpp_source: str, driver_main: str, *, opt: str,
-                   label: str = "snippet") -> str:
+                   label: str = "snippet", engine_include: Path | None = None) -> str:
     """Compile the emitted TU together with ``driver_main`` at ``opt`` and run it.
 
     The generated source is included verbatim — this exercises the translation
@@ -401,8 +435,8 @@ def run_emitted_tu(cpp_source: str, driver_main: str, *, opt: str,
         exe = Path(tmpdir) / "driver"
         cmd = [
             _COMPILER, "-std=c++17", opt, *STRATEGY_FP_FLAGS,
-            *_include_flags(isolate_headers=True),
-            "-I", tmpdir, str(drv), str(_ENGINE_LIB), "-o", str(exe),
+            *_include_flags(isolate_headers=True, engine_include=engine_include),
+            "-I", tmpdir, str(drv), *_pine_libraries(), str(_ENGINE_LIB), "-o", str(exe),
         ]
         build = subprocess.run(cmd, capture_output=True, text=True)
         if build.returncode != 0:

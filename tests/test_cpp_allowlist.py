@@ -22,7 +22,7 @@ from pineforge_codegen.cpp_allowlist import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMITTED_GENERATED_CPP = sorted((ROOT / "tests").rglob("*.cpp"))
+COMMITTED_GENERATED_CPP = sorted((ROOT / "tests" / "golden").rglob("*.cpp"))
 
 # The committed golden is normalised by ``tests/_legacy_cpp.legacy_cpp`` and
 # predates the unconditional settings and run-stop blocks, so it cannot show

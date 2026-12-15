@@ -171,17 +171,17 @@ def build_strategy_library(cpp: str, workdir: Path, *,
                            reference_host: Path | None = None) -> None:
     (workdir / "generated.cpp").write_text(cpp)
     if reference_host is None:
-        lib = str(compile_env._ENGINE_LIB)
+        libraries = [*compile_env._pine_libraries(), compile_env._ENGINE_LIB]
         includes = compile_env._include_flags(isolate_headers=True)
     else:
-        lib = str(reference_host / "build/lib/libpineforge.a")
+        libraries = [reference_host / "build/lib/libpineforge.a"]
         includes = ["-isystem", str(reference_host / "include"),
                     "-isystem", str(reference_host / "build/include"),
                     "-isystem", str(compile_env._EIGEN_INC)]
     if sys.platform == "darwin":
-        link = [f"-Wl,-force_load,{lib}"]
+        link = [f"-Wl,-force_load,{lib}" for lib in libraries]
     else:
-        link = ["-Wl,--whole-archive", lib, "-Wl,--no-whole-archive"]
+        link = ["-Wl,--whole-archive", *libraries, "-Wl,--no-whole-archive"]
     cmd = [compile_env._COMPILER, "-std=c++17", "-O2", *compile_env.STRATEGY_FP_FLAGS,
            *extra_flags,
            "-fPIC", "-shared", *includes,

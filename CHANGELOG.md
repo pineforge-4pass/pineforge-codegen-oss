@@ -34,6 +34,13 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Nullable integer state and history retain integer `na` and wide values.
   `request.security()` helpers can now keep a 64-bit integer across requested
   bars and update it with compound assignments.
+- The Python package now includes the Pine runtime sources and a record of
+  the engine revision they came from.
+- Strategies that use maps now carry the C++ map and capacity definitions.
+  The compiler still uses the engine's headers when available.
+- Strategies that use drawings or non-float matrices now contain the C++
+  definitions they need if the engine no longer supplies those headers.
+  When the headers are present, the compiler still uses them.
 - `strategy()` now rejects constant `slippage` outside 0 through 1000000
   ticks with `PF-E5103`, and `strategy.exit()` rejects a single trailing
   argument (`trail_points`, `trail_price` or `trail_offset`) without

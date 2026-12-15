@@ -8,7 +8,7 @@ from pineforge_codegen.codegen.run_stops import (
     RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP,
 )
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
-from tests._cpp_tokens import code_only, regions
+from tests._cpp_tokens import code_only, regions, with_engine_includes
 
 
 # Literal from a89a1fd2:pineforge_codegen/codegen/helpers_syminfo.py, preserved in the wire fixture.
@@ -261,7 +261,8 @@ _EMITTER_SOURCE_SPELLINGS = (
 
 def assert_source_rename_complete(raw_cpp: str) -> None:
     """Refuse a mixed rename before projecting it onto historical bytes."""
-    code = code_only(raw_cpp)
+    # The engine's map has its own C++ parameters named source.
+    code = code_only(with_engine_includes(raw_cpp))
     if not re.search(r"\bpf_safe_source\b", code):
         return
     for spelling in _EMITTER_SOURCE_SPELLINGS:
@@ -399,6 +400,8 @@ def without_restore_script_state(cpp: str) -> str:
 
 
 def legacy_cpp(cpp: str) -> str:
+    # Frozen units used engine includes for the script types.
+    cpp = with_engine_includes(cpp)
     # Coded-stop ABIs are additive; retain their actual call-site changes.
     cpp = _without_run_failure_scaffold(cpp)
     # The trade-history policy and per-strategy reader export are also

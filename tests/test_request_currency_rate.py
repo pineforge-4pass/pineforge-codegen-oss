@@ -302,7 +302,8 @@ def _compile_and_run(source: str, driver: str, directory: Path,
         compile_env._COMPILER, "-std=c++17", "-O0",
         *compile_env.STRATEGY_FP_FLAGS,
         *compile_env._include_flags(isolate_headers=False),
-        str(path), str(compile_env._ENGINE_LIB), "-pthread", "-o", str(executable),
+        str(path), *compile_env._pine_libraries(), str(compile_env._ENGINE_LIB),
+        "-pthread", "-o", str(executable),
     ]
     built = subprocess.run(command, capture_output=True, text=True)
     assert built.returncode == 0, built.stderr or built.stdout

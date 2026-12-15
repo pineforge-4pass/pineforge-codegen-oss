@@ -69,7 +69,7 @@ int main() {{
         compile_env._COMPILER, "-std=c++17", "-O2",
         *compile_env.STRATEGY_FP_FLAGS,
         *compile_env._include_flags(isolate_headers=True),
-        str(cpp_path), str(compile_env._ENGINE_LIB), "-pthread",
+        str(cpp_path), *compile_env._pine_libraries(), str(compile_env._ENGINE_LIB), "-pthread",
         "-o", str(executable),
     ]
     built = subprocess.run(command, capture_output=True, text=True)

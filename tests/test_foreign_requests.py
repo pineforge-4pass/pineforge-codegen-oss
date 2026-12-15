@@ -36,7 +36,7 @@ import pytest
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError, Level
 from tests._checked_ta_cpp import without_ordered_na_predicate
-from tests._compile import _ENGINE_INC, compile_cpp
+from tests._compile import _ENGINE_INC, _host_include, compile_cpp
 from tests._e2e import chart_feed_head, reference_codegen, skip_unless_e2e_env, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp
 from tests._requests import FACTS, build, hourly, run, same, write_root
@@ -628,7 +628,7 @@ def test_reassigned_tuple_request_stops_where_it_is_evaluated(tmp_path_factory):
 def _lower_tf_registration_lacks_symbol() -> bool:
     if _ENGINE_INC is None:
         return False
-    header = _ENGINE_INC / "pineforge/source/pine_strategy_host.hpp"
+    header = _host_include() / "pineforge/source/pine_strategy_host.hpp"
     if not header.is_file():
         return False
     source = re.sub(r"//[^\n]*|/\*.*?\*/", " ", header.read_text(encoding="utf-8"), flags=re.S)

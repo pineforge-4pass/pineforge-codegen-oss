@@ -18,6 +18,17 @@ _RAW_START = re.compile(r'(?:u8|u|U|L)?R"([^ ()\\\t\r\n]{0,16})\(')
 _QUOTED_START = re.compile(r'''(?:u8|u|U|L)?(["'])''')
 
 
+def with_engine_includes(cpp: str) -> str:
+    """Restore only complete script type blocks to their original includes."""
+    from pineforge_codegen.script_types import SCRIPT_TYPE_HEADERS, script_type_header
+
+    for name in SCRIPT_TYPE_HEADERS:
+        if f"#if __has_include(<pineforge/{name}>)" in cpp:
+            cpp = cpp.replace(
+                f"\n{script_type_header(name)}\n", f"\n#include <pineforge/{name}>\n", 1)
+    return cpp
+
+
 def is_allowlist_refusal(error: CompileError) -> bool:
     """True when ``error`` is the translation pipeline refusing generated C++
     for allowlist findings and nothing else: every diagnostic is a code-phase
