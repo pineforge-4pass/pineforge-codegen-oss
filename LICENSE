@@ -201,6 +201,8 @@ obtain one, contact: enterprise@pineforge.dev
 code it generates from PineScript, and any program or library built from that
 code. Backtest results, charts, reports and trade signals are not Output.
 
+The library that ships in this package under its own LICENSE file stays under the Apache License, Version 2.0, also when it is embedded in or linked into Output; these terms do not apply to it.
+
 
 ## Fair Use
 
