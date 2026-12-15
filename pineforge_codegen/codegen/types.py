@@ -738,9 +738,8 @@ class TypeInferer:
         reassigned or not. Only that slot: the width is not a provenance
         that travels by spelling through copies, parameters, arrays and
         helper state (``_wide_int_provenance``), whose consumers keep their
-        types; a callable's or a block's declaration keeps its type too, and
-        so does a callable's local or parameter of that name where it is in
-        scope. With ``decl``, only when ``decl`` is that declaration."""
+        types. A callable's or block's local gets its width from its own
+        initializer. With ``decl``, only when ``decl`` is that declaration."""
         widths = getattr(self, "_top_level_constant_widths", None)
         if widths is None:
             widths = self._top_level_constant_widths = {}
@@ -4957,6 +4956,16 @@ class TypeInferer:
         owner = (self._func_info_map.get(
             getattr(self, "_active_func_name", "") or "")
             if not getattr(self, "_int_width_scan_depth", 0) else None)
+        # A plain block declaration can be a lexical local (for, function)
+        # or a hoisted member (top-level if). Give its own initializer the
+        # same constant-width check as a parameter or return, without adding
+        # the name to the script-wide epoch set.
+        if isinstance(decl, VarDecl) and not (decl.is_var or decl.is_varip):
+            if self._holds_wide_int_constant(decl.value):
+                return True
+        elif decl is None and owner is None:
+            if self._holds_wide_int_constant(self.ctx.global_expr_map.get(name)):
+                return True
         read = Identifier(name=name)
         binding = self._int_value_binding(read, owner, decl)
         if binding is not None:

@@ -2033,6 +2033,18 @@ class StmtVisitor:
                 self._security_scope_path = scope
             self._pop_block_var_remap(saved)
 
+    def _block_shadows_target(self, body: list, target: str) -> bool:
+        """Only declarations in this lexical block can hide its destination."""
+        for stmt in body:
+            if isinstance(stmt, VarDecl):
+                safe = self._safe_name(stmt.name)
+                if self._active_var_remap.get(safe, safe) == target:
+                    return True
+            elif isinstance(stmt, TupleAssign):
+                if any(self._safe_name(name) == target for name in stmt.names if name != "_"):
+                    return True
+        return False
+
     def _emit_block_with_assign(
         self,
         body: list,
@@ -2045,7 +2057,24 @@ class StmtVisitor:
         saved = self._push_block_var_remap(body)
         scope = (self._security_open_scope()
                  if getattr(self, "_security_selection_context", None) is not None else None)
+        unmatched = getattr(self, "_unmatched_value_na", None)
+        series = getattr(self, "_selection_series_target", None)
         try:
+            # Bind the destination while it still names the outer slot. A
+            # declaration can hide it at the tail or before a nested selection.
+            if ((target_cpp_type is None or target_cpp_type in self._UNMATCHED_NA_SLOTS)
+                    and self._block_shadows_target(body, target)):
+                alias = self._generated_helper_name(
+                    ("selection-target", id(body)),
+                    f"_pf_selection_target_{self._switch_counter}",
+                )
+                self._switch_counter += 1
+                lines.append(f"{'    ' * indent}auto& {alias} = {target};")
+                if unmatched is not None and unmatched[0] == target:
+                    self._unmatched_value_na = (alias, unmatched[1])
+                if series == target:
+                    self._selection_series_target = alias
+                target = alias
             self._emit_body_with_assign(
                 body,
                 target,
@@ -2054,6 +2083,8 @@ class StmtVisitor:
                 target_cpp_type=target_cpp_type,
             )
         finally:
+            self._unmatched_value_na = unmatched
+            self._selection_series_target = series
             if scope is not None:
                 self._security_scope_path = scope
             self._pop_block_var_remap(saved)
@@ -3182,24 +3213,16 @@ class StmtVisitor:
                     )
                     lines.append(f"{pad}}}")
             if node.default_body:
-                if node.cases:
-                    lines.append(f"{pad}else {{")
-                    self._emit_block_with_assign(
-                        node.default_body,
-                        target,
-                        lines,
-                        indent + 1,
-                        target_cpp_type=target_cpp_type,
-                    )
-                    lines.append(f"{pad}}}")
-                else:
-                    self._emit_block_with_assign(
-                        node.default_body,
-                        target,
-                        lines,
-                        indent,
-                        target_cpp_type=target_cpp_type,
-                    )
+                # The default has its own lexical scope even with no cases.
+                lines.append(f"{pad}else {{" if node.cases else f"{pad}{{")
+                self._emit_block_with_assign(
+                    node.default_body,
+                    target,
+                    lines,
+                    indent + 1,
+                    target_cpp_type=target_cpp_type,
+                )
+                lines.append(f"{pad}}}")
             elif nullable_collection_target:
                 if node.cases:
                     emit_implicit_na_fallback()
