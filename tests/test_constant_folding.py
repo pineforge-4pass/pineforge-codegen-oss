@@ -117,8 +117,24 @@ def test_comparison_settings_match_live_bar_expressions():
         assert _fold(constant) == (expected, True), constant
 
 
-def test_missing_arm_does_not_widen_an_integer():
-    assert _fold("(true ? 9007199254740993 : na) == 9007199254740992") == (False, True)
+@pytest.mark.parametrize("declaration, condition, expected", [
+    ("int n = -math.floor(9223372036854775808.0)\n", "n == n", True),
+    ("", "(true ? 9007199254740993 : na) == 9007199254740992", True),
+    ("", "((true ? 9007199254740993 : 1 + 0) - 9007199254740992) == 0", False),
+], ids=["negated-global", "missing-arm", "integer-arithmetic"])
+def test_order_timing_uses_the_emitted_comparison(declaration, condition, expected):
+    source = (
+        f'//@version=6\n{declaration}strategy("F", process_orders_on_close={condition})\n'
+        f'plot({condition} ? 1 : 0)\n'
+    )
+    result = transpile_full(source)
+    assert result["strategyParams"]["process_orders_on_close"] is expected
+    assert ("cfg.process_orders_on_close = true;" in result["cpp"]) is expected
+
+
+def test_missing_arm_uses_a_double_for_an_integer():
+    # Derived from the rule; the old value had no TradingView reading.
+    assert _fold("(true ? 9007199254740993 : na) == 9007199254740992") == (True, True)
 
 
 def test_integer_selection_keeps_the_selected_integer_exact():
@@ -143,22 +159,24 @@ def test_numeric_expression_arm_gives_the_conditional_a_double_destination():
     assert _fold(condition, for_input_default=True) == (True, True)
 
 
-@pytest.mark.parametrize("kind, present", [("int", False), ("float", True)])
-def test_declaration_destination_controls_narrowing_after_negation(kind, present):
-    # The minimum integer is missing. The same number is a finite double.
+@pytest.mark.parametrize("kind", ["int", "float"])
+def test_negated_floor_uses_the_global_member_type(kind):
     source = f'''//@version=6
 {kind} n = -math.floor(9223372036854775808.0)
 strategy("Negated floor", overlay=n == n)
 plot(n == n ? 1 : 0)
 '''
-    assert transpile_full(source)["strategyParams"]["overlay"] is present
+    # Derived from the rule; the old value had no TradingView reading.
+    assert transpile_full(source)["strategyParams"]["overlay"] is True
 
 
-def test_negated_missing_integer_is_not_a_constructor_or_input_literal():
+def test_negated_round_keeps_its_finite_constructor_and_input_value():
     expression = "-math.round(9223372036854775808.0)"
     gen = _generator(f'amount = input.int({expression}, "Amount")\n')
-    assert gen._resolve_known(expression) == expression
-    assert "amount" not in gen._known_vars
+    # Derived from the rule; the old value had no TradingView reading.
+    assert gen._resolve_known(expression) == "-9223372036854775808"
+    # Derived from the rule; the old value had no TradingView reading.
+    assert gen._known_vars["amount"] == -9223372036854775808.0
 
 
 @pytest.mark.parametrize("number, present", [

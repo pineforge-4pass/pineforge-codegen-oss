@@ -129,7 +129,7 @@ from .color_constants import color_literal_to_int64 as _color_literal_to_int64
 from .helpers import (
     na_preserving_int_cast, pine_index_int_cast, requested_string_global, unary_sign_cpp,
 )
-from .types import COLLECTION_MUTATING_METHODS
+from .types import COLLECTION_MUTATING_METHODS, ternary_target_cpp_type
 from .tables import (
     ADJUSTMENT_MAP,
     ALERT_FREQ_VALUES,
@@ -410,13 +410,8 @@ class ExprVisitor:
         while isinstance(links[-1].false_val, Ternary):
             links.append(links[-1].false_val)
         string_na = self._ternary_string_na(links)
-        ternary_cpp_type = integer_target or (
-            self._infer_type(node)
-            if (self._selection_contains_na(node)
-                or any(self._emitted_value_is_double(arm)
-                       for link in links
-                       for arm in (link.true_val, link.false_val)))
-            else None
+        ternary_cpp_type = integer_target or ternary_target_cpp_type(
+            links, self._infer_type, self._emitted_value_is_double,
         )
         array_history_type = self._array_history_value_expr_cpp_type(node)
         widen = set() if integer_target else self._ternary_wide_arm_ids(links)

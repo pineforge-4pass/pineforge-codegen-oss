@@ -35,6 +35,10 @@ _INT_LITERAL_TEXT = re.compile(
 )
 
 
+# Both the numeric constructor grammar and the chart use this member type.
+NUMERIC_OPERATOR_CPP_TYPE = "double"
+
+
 def operator_cpp_type(node, infer_type) -> str:
     """The type used for an operator when inferring a destination."""
     if isinstance(node, BinOp):
@@ -44,7 +48,7 @@ def operator_cpp_type(node, infer_type) -> str:
             return "std::string"
     elif node.op == "not":
         return "bool"
-    return "double"
+    return NUMERIC_OPERATOR_CPP_TYPE
 
 
 def ternary_cpp_type(tt: str, ft: str) -> str:

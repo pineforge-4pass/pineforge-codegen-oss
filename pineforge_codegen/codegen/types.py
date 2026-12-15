@@ -126,6 +126,60 @@ _BOOL_RESULT_BINOPS = frozenset({
 })
 
 
+def scalar_literal_cpp_type(node):
+    """C++ type of a literal, including the double used for a bare na."""
+    if isinstance(node, NumberLiteral):
+        return "double" if isinstance(node.value, float) else "int"
+    if isinstance(node, BoolLiteral):
+        return "bool"
+    if isinstance(node, ColorLiteral):
+        return "int64_t"
+    if isinstance(node, StringLiteral):
+        return "std::string"
+    if isinstance(node, NaLiteral):
+        return "double"
+    return None
+
+
+def scalar_member_cpp_type(initializer, infer_type, fallback=None):
+    """A hoisted scalar with an initializer takes its slot from that expression."""
+    if initializer is not None:
+        return infer_type(initializer)
+    return PINE_TYPE_TO_CPP.get(fallback, "double")
+
+
+def ternary_target_cpp_type(links, infer_type, emits_double):
+    """Return the arm conversion the visitor emits, or None for native operands."""
+    node = links[0]
+    if (TypeInferer._selection_contains_na(node)
+            or any(emits_double(arm) for link in links
+                   for arm in (link.true_val, link.false_val))):
+        return infer_type(node)
+    return None
+
+
+def emitted_operator_is_double(node, emits_double):
+    """Follow native operand types when the operator needs no wide lowering."""
+    if isinstance(node, UnaryOp):
+        return node.op not in ("not", "!") and emits_double(node.operand)
+    if isinstance(node, BinOp):
+        if node.op in _BOOL_RESULT_BINOPS:
+            return False
+        if node.op in ("/", "%"):
+            return True
+        return emits_double(node.left) or emits_double(node.right)
+    return emits_double(node.true_val) or emits_double(node.false_val)
+
+
+def intrinsic_cpp_types(namespace, name, arity):
+    """The intrinsic's member type and the type of its inline expression."""
+    declared = sigs.get_return_type(namespace, name, arity)
+    cpp_type = PINE_TYPE_TO_CPP.get(declared, "double")
+    if (namespace, name) in TypeInferer._DOUBLE_EMITTING_INT_CALLS:
+        return ("int64_t" if declared == PineType.INT else cpp_type), "double"
+    return cpp_type, cpp_type
+
+
 class TypeInferer:
     """Type-spec / C++-type inference helpers shared across visitor mixins.
 
@@ -5015,7 +5069,7 @@ class TypeInferer:
         if not isinstance(node, FuncCall):
             return False
         func_name, namespace = self._resolve_callee(node.callee)
-        return (namespace == "math" and func_name in ("floor", "ceil", "round")
+        return ((namespace, func_name) in self._DOUBLE_EMITTING_INT_CALLS
                 and len(node.args) == 1 and not node.kwargs)
 
     _FLOAT_RESULT_TA = frozenset({
@@ -5172,11 +5226,9 @@ class TypeInferer:
             _memo = {}
         if node is None:
             return False
-        if isinstance(node, NumberLiteral):
-            return isinstance(node.value, float)
-        if isinstance(node, (BoolLiteral, StringLiteral, ColorLiteral)):
-            # A colour literal lowers to a packed-ARGB ``int64_t`` literal.
-            return False
+        literal = scalar_literal_cpp_type(node)
+        if literal is not None:
+            return literal == "double"
         if isinstance(node, Subscript) and isinstance(node.object, Identifier):
             # A history read keeps the series' element type.
             base = node.object.name
@@ -5201,29 +5253,11 @@ class TypeInferer:
             if (namespace == "strategy"
                     and node.member in self._INTEGRAL_STRATEGY_MEMBERS):
                 return False
-        if isinstance(node, NaLiteral):
-            return True
-        if isinstance(node, UnaryOp):
-            if node.op in ("not", "!"):
-                return False
-            return self._emitted_value_is_double(node.operand, _memo=_memo)
-        if isinstance(node, BinOp):
-            if node.op in _BOOL_RESULT_BINOPS:
-                return False
-            if node.op in ("/", "%"):
-                # Both lower through an explicit double form
-                # (``(double)a / (double)b`` / ``std::fmod``).
-                return True
+        if isinstance(node, (UnaryOp, BinOp, Ternary)):
             if self._na_aware_wide_is_double(node, _memo=_memo):
-                # ``_wide_int_arith_cpp``'s na-aware form.
                 return True
-            return (self._emitted_value_is_double(node.left, _memo=_memo)
-                    or self._emitted_value_is_double(node.right, _memo=_memo))
-        if isinstance(node, Ternary):
-            # C++ gives a mixed int/double conditional the common type
-            # ``double``, so one double arm narrows the whole expression.
-            return (self._emitted_value_is_double(node.true_val, _memo=_memo)
-                    or self._emitted_value_is_double(node.false_val, _memo=_memo))
+            return emitted_operator_is_double(
+                node, partial(self._emitted_value_is_double, _memo=_memo))
         if isinstance(node, Identifier):
             name = node.name
             tuple_type = (
@@ -5272,10 +5306,8 @@ class TypeInferer:
                     # The empty-array arm of these templates is na<double>().
                     return True
             if (namespace, func_name) in self._DOUBLE_EMITTING_INT_CALLS:
-                # The one-argument forms compute doubles even for Pine ints.
-                # The precision overload already returns a Pine float.
                 arity = len(node.args) + len(node.kwargs or {})
-                return arity == 1 or sigs.get_return_type(namespace, func_name, arity) == PineType.FLOAT
+                return intrinsic_cpp_types(namespace, func_name, arity)[1] == "double"
             if namespace is None and func_name in ("int", "bool"):
                 # Already spelled as an explicit, na-preserving cast.
                 return False
@@ -5446,9 +5478,7 @@ class TypeInferer:
                     and self._numeric_na_global(name)):
                 return "int64_t"
             expr = getattr(self.ctx, "global_expr_map", {}).get(name)
-            if expr is not None:
-                return self._infer_type(expr)
-            return PINE_TYPE_TO_CPP.get(gptype, "double")
+            return scalar_member_cpp_type(expr, self._infer_type, gptype)
         return None
 
     # ------------------------------------------------------------------
@@ -6428,16 +6458,9 @@ class TypeInferer:
             # A callable-result history read keeps the callable's scalar
             # family. Collection subscripts follow separate element-type paths.
             return self._infer_type(node.object)
-        if isinstance(node, NumberLiteral):
-            return "double" if isinstance(node.value, float) else "int"
-        if isinstance(node, BoolLiteral):
-            return "bool"
-        if isinstance(node, ColorLiteral):
-            return "int64_t"
-        if isinstance(node, StringLiteral):
-            return "std::string"
-        if isinstance(node, NaLiteral):
-            return "double"
+        literal = scalar_literal_cpp_type(node)
+        if literal is not None:
+            return literal
         if isinstance(node, Identifier):
             lexical_tuple_type = self._lexical_tuple_cpp_type(node)
             if lexical_tuple_type is not None:
@@ -6554,7 +6577,7 @@ class TypeInferer:
                 # ``math.floor(x)`` and its kin are 64-bit ints in Pine: the
                 # slot that stores one is ``int64_t``, narrowed from the
                 # ``double`` the lowering computes with the range-checked cast.
-                return "int64_t"
+                return intrinsic_cpp_types(namespace, func_name, len(node.args))[0]
             if (func_name == "int" and namespace is None and node.args
                     and self._int_cast_arg_is_floating(
                         node.args[0],

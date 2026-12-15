@@ -103,8 +103,7 @@ def declaration_only_constants(program):
     known_values, candidates = {}, {}
     for statement in program.body:
         if isinstance(statement, VarDecl):
-            value, proven = fold_constant_expression(
-                statement.value, known_values, _NAMED_CONSTANTS, destination=statement.type_hint)
+            value, proven = fold_constant_expression(statement.value, known_values, _NAMED_CONSTANTS)
             if (proven and counts[statement.name] == 1
                     and not statement.is_var and not statement.is_varip
                     and (statement.annotations or {}).get("qualifier") not in ("series", "simple")):
@@ -162,8 +161,7 @@ def resolve_strategy_declarations(program, reassigned_names, filename, budget=No
         if budget is not None and index % 128 == 0:
             budget.check(statement.loc, Phase.ANALYZER)
         if isinstance(statement, VarDecl):
-            value, proven = fold_constant_expression(
-                statement.value, known_values, _NAMED_CONSTANTS, destination=statement.type_hint)
+            value, proven = fold_constant_expression(statement.value, known_values, _NAMED_CONSTANTS)
             if (not proven or statement.is_var or statement.is_varip
                     or statement.name in reassigned_names
                     or (statement.annotations or {}).get("qualifier") in ("series", "simple")):

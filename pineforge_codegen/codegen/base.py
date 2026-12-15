@@ -323,7 +323,7 @@ from .for_loops import TV_FLOAT_STEP_END_CPP
 
 # TypeInferer mixin owns the ~15 type-spec / C++-type inference helpers
 # previously scattered across this module; see ``codegen/types.py``.
-from .types import TypeInferer
+from .types import TypeInferer, scalar_member_cpp_type
 
 # TaSiteHelper owns site lookup, .compute() arg construction, and the TA
 # call-site machinery. The runtime-reset chain (_resolve_known and friends)
@@ -3506,7 +3506,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # Fold to a compile-time literal when possible (so the ctor-init
             # list can use it directly); otherwise record the raw expression
             # for the runtime reset path to expand.
-            folded = self._resolve_known_through_inputs(final, decl.type_hint)
+            folded = self._resolve_known_through_inputs(final)
             if self._is_compile_time_value(folded):
                 try:
                     num = float(folded)
@@ -3996,7 +3996,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # stable exprs (and the TA reset path) can reference / expand
                 # it — e.g. ``pi = math.asin(1) * 2`` feeds ``beta`` feeds
                 # ``alpha`` feeds a function-local ``filterLen``.
-                folded = self._resolve_known_through_inputs(expr_str, node.type_hint)
+                folded = self._resolve_known_through_inputs(expr_str)
                 if self._is_compile_time_value(folded):
                     try:
                         num = float(folded)
@@ -6211,11 +6211,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     # std::string element could not be assigned to.
                     cpp_type = "std::string"
                 else:
-                    cpp_type = (
-                        self._infer_type(expr)
-                        if expr is not None
-                        else PINE_TYPE_TO_CPP.get(ptype, "double")
-                    )
+                    cpp_type = scalar_member_cpp_type(expr, self._infer_type, ptype)
                     # The var-member rule: a plain global an epoch reaches
                     # (``_wide_int_provenance``) is stored in 64 bits too.
                     if cpp_type == "int" and self._is_int64_builtin_init(name):
@@ -6706,7 +6702,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         reads, namespaces = self._ctor_dependencies(self._parse_ctor_expr(expr))
         return "input" in namespaces or any(read.name in self._input_backed_vars for read in reads)
 
-    def _fold_inline_input_defaults(self, expr: str, destination=None) -> str | None:
+    def _fold_inline_input_defaults(self, expr: str) -> str | None:
         """``expr`` const-folded with each inline input call read as its
         defval; None when it has none or one is not a stable inline input."""
         calls = self._inline_input_calls(expr)
@@ -6721,12 +6717,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             else:
                 literal = str(value)
             expr = expr[:start] + literal + expr[end:]
-        return self._resolve_known(expr, destination)
+        return self._resolve_known(expr)
 
-    def _resolve_known_through_inputs(self, expr: str, destination=None) -> str:
+    def _resolve_known_through_inputs(self, expr: str) -> str:
         """``_resolve_known``, reading each inline input call as its defval."""
-        folded = self._fold_inline_input_defaults(expr, destination)
-        return folded if folded is not None else self._resolve_known(expr, destination)
+        folded = self._fold_inline_input_defaults(expr)
+        return folded if folded is not None else self._resolve_known(expr)
 
     def _resolve_known(self, arg_str: str, destination=None) -> str:
         """Resolve a string arg, replacing known var names with their values.
