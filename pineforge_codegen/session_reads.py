@@ -3,16 +3,16 @@
 ``session.ismarket[1]`` and the other ``session.<flag>[k]`` reads need state:
 a Series per flag at the top level, one per call site inside a function
 (codegen). A read the codegen never emits needs none: it sits in a call the
-codegen skips with all its arguments (``plot``, ``alert``, the ``table.*``
-namespace, ...: codegen/tables.py ``SKIP_FUNC_NAMES`` / ``SKIP_NAMESPACES``,
+codegen skips with all its arguments (the ``table.*`` namespace, ...:
+codegen/tables.py ``SKIP_NAMESPACES``,
 and ``max_bars_back``) or in a ``strategy.*`` parameter it drops
 (support_checker.py ``STRATEGY_UNSUPPORTED_PARAMS``, e.g. ``alert_message``).
 The analyzer (which functions may be emitted once per call site) and the
 codegen (which reads get a Series) ask this module the same question. The
 C++ decides which of those functions get clones: ``pineforge_codegen._generate``
 clones only the functions whose reads a pass's C++ holds, so a read it
-counts that the codegen leaves out some other way (it renders the argument,
-then drops it: ``color.from_gradient``, a drawing's xloc) costs nothing, or an
+counts that the codegen leaves out some other way (for instance, in an
+unread local gradient) costs nothing, or an
 unused Series in a function cloned for another read. One it leaves out that
 the codegen does emit finds no Series and is refused, never given shared
 state.
@@ -21,7 +21,7 @@ state.
 from __future__ import annotations
 
 from .ast_nodes import FuncCall, Identifier, MemberAccess, Subscript
-from .limits import syntax_children
+from .limits import iter_ast_nodes, syntax_children
 from .signatures import SESSION_FLAG_MEMBERS, get_param_names
 
 
@@ -46,8 +46,13 @@ def _dropped_arguments(call: FuncCall) -> list:
     callee = call.callee
     everything = [*call.args, *call.kwargs.values()]
     if isinstance(callee, Identifier):
-        if callee.name in SKIP_FUNC_NAMES or callee.name == "max_bars_back":
+        if callee.name == "max_bars_back":
             return everything
+        if callee.name in SKIP_FUNC_NAMES and "bound_user_function" not in (call.annotations or {}):
+            # History planning precedes the emitter's callable effect analysis.
+            # Keep possible calls, including their conditions and arguments.
+            return [arg for arg in everything
+                    if not any(isinstance(part, FuncCall) for part, _ in iter_ast_nodes(arg))]
         return []
     if not (isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier)):
         return []

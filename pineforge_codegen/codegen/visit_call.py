@@ -174,12 +174,14 @@ from ..symbols import (
 from ..analyzer.value_bindings import ValueBindings
 from ..method_binding import (
     MethodBindError,
+    _written_actuals,
     bind_function_defaults,
     bind_method_call,
     signature_from_callable,
 )
 from .. import signatures as sigs
-from .color_constants import COLOR_PARAMETERS, color_arguments
+from .color_constants import COLOR_PARAMETERS, color_arguments, literal_color_value
+from .constant_values import ConstantResolver
 from .drawing import ALL_DRAWING_METHODS
 from .helpers import (
     color_alpha_cast, cpp_is_plain_read, evaluate_args_once,
@@ -376,14 +378,6 @@ def _timestamp_calendar_lambda(tz: str, yr: str, mo: str, dy: str,
         f"int _hr = ({hr}); int _min = ({mn}); int _sc = ({sc}); "
         + TIMESTAMP_CALENDAR_BODY
     )
-
-
-def _whole_transparency(node) -> bool:
-    """A color's transparency written as an integer literal from 0 to 100,
-    which the historic ``(int)`` conversion leaves as it is
-    (``color_alpha_cast``'s ``whole``)."""
-    return (isinstance(node, NumberLiteral) and isinstance(node.value, int)
-            and 0 <= node.value <= 100)
 
 
 # The `why` argument of PF-E5048 for a session flag read reached through a method
@@ -1992,8 +1986,7 @@ class CallVisitor:
             if (recv_spec is not None and recv_spec.kind == "udt"
                     and recv_spec.name in DRAWING_TYPE_TO_CPP):
                 return self._emit_drawing_method(
-                    recv_spec.name, callee.member, callee.object,
-                    list(node.args), node,
+                    recv_spec.name, callee.member, node, receiver=callee.object,
                 )
 
         # Array method on an arbitrary expression receiver, e.g.
@@ -2690,6 +2683,12 @@ class CallVisitor:
         if func_name in SKIP_FUNC_NAMES and namespace is None:
             if "bound_user_function" in (node.annotations or {}):
                 return self._emit_function_call(node, func_name, namespace)
+            effects = self._visual_effect_args(node)
+            if effects:
+                # Sequence the evaluations even when the inert plot handle
+                # is assigned or passed to another visual call.
+                evaluations = [f"static_cast<void>({self._visit_expr(arg)})" for arg in effects]
+                return f"({', '.join(evaluations)}, 0)"
             return "0"
         # max_bars_back(var, num): a history-depth DIRECTIVE, not a value.
         # Its effect is captured in CodeGen._compute_max_bars_back_cap (which
@@ -3710,7 +3709,7 @@ class CallVisitor:
         else:
             ordered_arg_nodes = list(node.args)
             all_args = [_visit_arg_for_series(a, i) for i, a in enumerate(node.args)]
-        # Drawing-style/visual CONSTANT passed positionally into a user function's
+        # Drawing-style/visual CONSTANT bound to a user function's
         # ``string`` parameter: ``label.style_*`` / ``size.*`` / other
         # DRAWING_STYLE_NS members lower to the bare token ``"0"`` (they only ever
         # feed dropped visual kwargs). Bound to a ``std::string`` parameter, that
@@ -3720,7 +3719,7 @@ class CallVisitor:
         # string. Only touches user functions with a known string param and an
         # arg that is exactly such a drawing-style constant read.
         if namespace is None and func_name in self._func_names:
-            self._coerce_drawing_style_string_args(func_name, node.args, all_args)
+            self._coerce_drawing_style_string_args(func_name, ordered_arg_nodes, all_args)
             fi = self._func_info_map[func_name]
             call_site_idx = self._callable_target_callsite_idx(fi, node)
             # A double-valued argument bound to an integer parameter narrows at
@@ -3832,7 +3831,7 @@ class CallVisitor:
                 all_args[i] = self._coerce_bool_expr(all_args[i], arg)
 
     def _coerce_drawing_style_string_args(self, func_name, arg_nodes, all_args) -> None:
-        """In-place coerce positional args bound to a ``std::string`` user-function
+        """In-place coerce arguments bound to a ``std::string`` user-function
         parameter that lowered to the bare token ``"0"`` from a drawing-style /
         visual constant (``label.style_*`` etc.). Such a literal ``0`` binds as
         ``std::string((char const*)0)`` and segfaults on first use. Replace with
@@ -4307,10 +4306,44 @@ class CallVisitor:
         index = node.args[0]
         return self._coerce_int_slot(self._visit_expr(index), index, "int")
 
-    # TradingView's parameter order of color.from_gradient.
-    _FROM_GRADIENT_PARAMS = (
-        "value", "bottom_value", "top_value", "bottom_color", "top_color",
-    )
+    def _visual_constants(self) -> ConstantResolver:
+        resolver = getattr(self, "_constant_default_resolver", None)
+        if resolver is None:
+            resolver = self._constant_default_resolver = ConstantResolver(
+                self.ctx.ast, getattr(self, "_budget", None))
+        return resolver
+
+    def _color_transparency(self, node, cpp: str) -> tuple[str, bool]:
+        """Only a proven whole percentage can take the exact integer path."""
+        resolver = self._visual_constants()
+        source = resolver.stable_source(node)
+        proof = resolver.expression(source)
+        if (proof is not None and proof.pine_type in (PineType.INT, PineType.FLOAT)
+                and 0 <= proof.value <= 100 and int(proof.value) == proof.value
+                and not self._may_have_effects(source)):
+            return str(int(proof.value)), True
+        return cpp, False
+
+    def _visual_effect_args(self, node: FuncCall) -> list:
+        """A renderer consumes no slots, but its observable arguments still run."""
+        return [arg for arg in _written_actuals(node) if self._expr_has_ordered_effect(arg)]
+
+    @cached_property
+    def _unread_local_initializers(self) -> set[int]:
+        """A nonterminal helper local with no references cannot supply a result.
+
+        Keeping a pure history read alive here would clone otherwise stateless
+        helpers at every call site. Exclude final statements (implicit returns).
+        """
+        index = self._visual_constants().index
+        unused = set(index.decls).difference(index.refs.values(), index.unstable)
+        return {
+            id(stmt.value)
+            for info in self.ctx.func_infos if info.node is not None
+            for stmt in info.node.body[:-1] if isinstance(stmt, VarDecl)
+            if index.decl_binding.get((id(stmt), stmt.name)) in unused
+        }
+
     def _color_arg_nodes(self, func_name: str, node) -> list:
         """The argument nodes of a ``color.*`` call in parameter order: the
         positional ones, then each keyword in its parameter's slot, up to the
@@ -4344,32 +4377,51 @@ class CallVisitor:
                 self._codegen_error(expr_start(node), *render_diagnostic(
                     "PF-E2025", {"key": key, "name": parameter}))
 
+    def _gradient_color(self, nodes, args) -> str:
+        """Interpolate the four packed ARGB bytes, sampling each input once."""
+        resolver = self._visual_constants()
+        bottom, top = (resolver.expression(resolver.stable_source(arg)) for arg in nodes[3:5])
+        # A constant ramp doesn't need its position. Only elide evaluations
+        # when the endpoints agree by packed value and all inputs are pure.
+        if (bottom is not None and bottom.pine_type == PineType.COLOR and bottom == top
+                and not any(self._may_have_effects(arg) for arg in nodes)):
+            return args[3]
+
+        value, lo, hi, first, last = (
+            self._coerce_int_slot(cpp, arg, target)
+            for cpp, arg, target in zip(args, nodes, ("double", "double", "double", "int64_t", "int64_t"))
+        )
+        # Clamp at the endpoints. A missing endpoint fades the other colour
+        # to transparent, without introducing a black tint in the interior.
+        return (
+            f"([&]() -> int64_t {{ const double _pf_gradient_v = ({value}); "
+            f"const double _pf_gradient_lo = ({lo}); const double _pf_gradient_hi = ({hi}); "
+            f"int64_t _pf_gradient_a = ({first}); int64_t _pf_gradient_b = ({last}); "
+            "if (_pf_gradient_a == _pf_gradient_b) return _pf_gradient_a; "
+            "if (is_na(_pf_gradient_v) || is_na(_pf_gradient_lo) || is_na(_pf_gradient_hi)) "
+            "return na<int64_t>(); "
+            "if (_pf_gradient_v <= _pf_gradient_lo) return _pf_gradient_a; "
+            "if (_pf_gradient_v >= _pf_gradient_hi) return _pf_gradient_b; "
+            "if (is_na(_pf_gradient_a)) _pf_gradient_a = _pf_gradient_b & 0xFFFFFF; "
+            "if (is_na(_pf_gradient_b)) _pf_gradient_b = _pf_gradient_a & 0xFFFFFF; "
+            "const double _pf_fraction = (_pf_gradient_v - _pf_gradient_lo) / "
+            "(_pf_gradient_hi - _pf_gradient_lo); "
+            "if (!std::isfinite(_pf_fraction)) return na<int64_t>(); "
+            "int64_t _pf_packed = 0; "
+            "for (int _pf_shift = 0; _pf_shift < 32; _pf_shift += 8) { "
+            "const double _pf_from = (_pf_gradient_a >> _pf_shift) & 255; "
+            "const double _pf_to = (_pf_gradient_b >> _pf_shift) & 255; "
+            "_pf_packed |= static_cast<int64_t>(_pf_from + (_pf_to - _pf_from) * "
+            "_pf_fraction + 0.5) << _pf_shift; } return _pf_packed; }())"
+        )
+
     def _visit_color_call(self, func_name: str, node) -> str:
         """Emit color.* calls as integer representations."""
-        if func_name != "from_gradient" and func_name not in COLOR_PARAMETERS:
+        if func_name not in COLOR_PARAMETERS:
             # The support checker refuses another color.* function, but only
             # warns inside a switch arm; refuse it here the same way.
             self._codegen_error(expr_start(node), *render_diagnostic(
                 "PF-E1053", {"name": func_name}))
-        if func_name == "from_gradient":
-            aligned = _bind_kwargs_aligned(
-                node.args, node.kwargs, list(self._FROM_GRADIENT_PARAMS))
-            self._require_arguments(
-                f"color.{func_name}", node, self._FROM_GRADIENT_PARAMS, aligned)
-            # Interpolation is approximated by transparent black (0), distinct
-            # from a missing color. Stateful arguments still run once each,
-            # in parameter order, so their histories and effects advance.
-            arguments = [argument for argument in aligned if argument is not None]
-            effects = []
-            for argument in arguments:
-                cpp = self._visit_expr(argument)
-                if self._may_have_effects(argument) and not cpp_is_plain_read(cpp):
-                    effects.append(cpp)
-            if not effects:
-                return "0"
-            return ("([&]() -> int64_t { "
-                    + " ".join(f"(void)({cpp});" for cpp in effects)
-                    + " return 0; }())")
         # Keyword arguments take their parameter's slot; TradingView evaluates
         # the arguments in parameter order, as the lowerings below do.
         arg_nodes = self._color_arg_nodes(func_name, node)
@@ -4384,26 +4436,34 @@ class CallVisitor:
             required = required[:1]
         self._require_arguments(f"color.{func_name}", node, required, arg_nodes)
         args = [self._visit_expr(a) for a in arg_nodes]
+        if func_name == "from_gradient":
+            # Do not materialize an unused helper-local colour's history.
+            # Calls with state or observable effects still run in slot order.
+            if id(node) in self._unread_local_initializers:
+                effects = [cpp for arg, cpp in zip(arg_nodes, args)
+                           if self._may_have_effects(arg) and not cpp_is_plain_read(cpp)]
+                if not effects:
+                    return "0"
+                return ("([&]() -> int64_t { "
+                        + " ".join(f"(void)({cpp});" for cpp in effects)
+                        + " return 0; }())")
+            return self._gradient_color(arg_nodes, args)
         if func_name == "new":
             if len(args) >= 2:
-                base = self._coerce_int_slot(
-                    args[0], arg_nodes[0], "int64_t",
-                )
-                whole = _whole_transparency(arg_nodes[1])
-                alpha = color_alpha_cast(args[1], whole)
-                base_node = arg_nodes[0]
-                if (isinstance(base_node, ColorLiteral)
-                        or (isinstance(base_node, MemberAccess)
-                            and ValueBindings.namespace_name(base_node.object) == "color")):
-                    # A literal color is never na; preserve the compact
-                    # historical spelling (including input.color defaults).
-                    return f"pine_color::new_color({base}, {alpha})"
+                transparency, whole = self._color_transparency(arg_nodes[1], args[1])
+                source = self._visual_constants().stable_source(arg_nodes[0])
+                # A proven packed value cannot be na. Only inline a closed
+                # colour expression, never a read from another lexical scope.
+                if literal_color_value(source, is_bound=ValueBindings.has_value_binding) is not None:
+                    base = args[0] if source is arg_nodes[0] else self._visit_expr(source)
+                    return f"pine_color::new_color({base}, {color_alpha_cast(transparency, whole)})"
+                base = self._coerce_int_slot(args[0], arg_nodes[0], "int64_t")
                 # A color variable or ``na`` may carry the integer sentinel.
                 # Evaluate both authored arguments once, then preserve that
                 # sentinel instead of letting new_color mask it into a value.
                 return (
                     f"[&]() -> int64_t {{ auto _pf_color_base = ({base}); "
-                    f"auto _pf_color_alpha = ({args[1]}); "
+                    f"auto _pf_color_alpha = ({transparency}); "
                     f"if (is_na(_pf_color_base)) return na<int64_t>(); "
                     f"return pine_color::new_color(_pf_color_base, "
                     f"{color_alpha_cast('_pf_color_alpha', whole)}); }}()"
@@ -4419,7 +4479,7 @@ class CallVisitor:
                 self._coerce_int_slot(args[i], arg_nodes[i], "int64_t")
                 for i in range(3)
             ]
-            alpha = color_alpha_cast(args[3], _whole_transparency(arg_nodes[3]))
+            alpha = color_alpha_cast(*self._color_transparency(arg_nodes[3], args[3]))
             return (
                 "pine_color::new_color(static_cast<int64_t>("
                 f"(static_cast<uint64_t>({channels[0]}) & 0xFFULL) << 16 | "
