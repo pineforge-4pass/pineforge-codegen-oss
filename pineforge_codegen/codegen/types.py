@@ -1322,6 +1322,10 @@ class TypeInferer:
                 and not self._integer_slot_value_is_present(node)
                 and self._int_operand_may_be_na(node))
 
+    def _arithmetic_checks_integer_na(self, node: BinOp) -> bool:
+        """A guard selected by either operand checks both original values."""
+        return any(self._integer_na_operand(side) for side in (node.left, node.right))
+
     def _integer_slot_value_is_present(self, node) -> bool:
         """Prove integer presence without losing the physical slot's sentinel.
 

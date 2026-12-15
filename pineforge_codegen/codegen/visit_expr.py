@@ -2050,8 +2050,7 @@ class ExprVisitor:
                     f"({_as_string(left, lt)} + {_as_string(right, rt)})")
         if (node.op in ("+", "-", "*", "/", "%")
                 and not widened and not na_checked
-                and any(self._integer_na_operand(side)
-                        for side in (node.left, node.right))):
+                and self._arithmetic_checks_integer_na(node)):
             return self._na_arithmetic_cpp(
                 node, left, right,
                 lambda a, b: self._lower_binop(

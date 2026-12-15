@@ -7310,3 +7310,8 @@ class DeclarationReads(CodeGen):
         if value is not None:
             return FoldedBinding(value, known_scalar_cpp_type(value))
         return known_values[node.name]
+
+    def _arithmetic_checks_integer_na(self, node):
+        # The scalar prescan lacks the chart's slot and alias inventories.
+        # Only a raw integer sentinel needs this query during header folding.
+        return CodeGen(self.ctx)._arithmetic_checks_integer_na(node)

@@ -222,11 +222,17 @@ _INT64_MIN = -(1 << 63)
 _INT_LIMITS = {"int": _INT32_MIN, "int64_t": _INT64_MIN}
 
 
+def _missing_wide_integer(value):
+    """The int64 minimum is missing only while the operand is an integer."""
+    return type(value) is int and value == _INT64_MIN
+
+
 def _compare(expr, left, right, result_type, emits_double):
     # Keep this in step with _emit_float_relational and the engine's
     # ta_compare_band.hpp. Missing operands make even != false.
     if (left is None or right is None
-            or left is MISSING_INT64 or right is MISSING_INT64):
+            or left is MISSING_INT64 or right is MISSING_INT64
+            or _missing_wide_integer(left) or _missing_wide_integer(right)):
         return False
     op = expr.op
     if any(isinstance(v, float) and not math.isfinite(v) for v in (left, right)):
@@ -487,8 +493,7 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
             if reads is not None:
                 literal = reads._rewritten_int_literal(expr)
                 if literal is not None:
-                    # The replacement is int64_t before any comparison promotes it.
-                    return missing_int if literal == _INT64_MIN else literal
+                    return literal
             if expr.op == "and":
                 return boolean(expr.left) and boolean(expr.right)
             if expr.op == "or":
@@ -510,6 +515,10 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
                 raise ValueError("arithmetic on a missing integer")
             if left is None or right is None:
                 return None
+            if (reads is not None
+                    and (_missing_wide_integer(left) or _missing_wide_integer(right))
+                    and reads._arithmetic_checks_integer_na(expr)):
+                return missing_int
             if expr.op == "+" and isinstance(left, str) and isinstance(right, str):
                 return left + right
             left, right = numeric(left), numeric(right)

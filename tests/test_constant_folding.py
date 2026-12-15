@@ -152,6 +152,15 @@ def test_order_timing_follows_the_bound_global_read(block, condition, expected):
     _check_order_timing("float n = 1 + 0\n", condition, expected, block)
 
 
+@pytest.mark.parametrize("condition, expected", [
+    ("(-4611686018427387904 * 2) == -9223372036854775808.0", False),
+    ("((-4611686018427387904 * 2) + 0.0) == -9223372036854775808.0", True),
+], ids=["direct-comparison", "floating-addition"])
+def test_order_timing_checks_missingness_at_the_consumer(condition, expected):
+    # The comparison checks its original operands. Adding zero first gives it a double.
+    _check_order_timing("", condition, expected)
+
+
 def _check_order_timing(declaration, condition, expected, block=""):
     source = (
         f'//@version=6\n{declaration}strategy("F", process_orders_on_close={condition})\n'
