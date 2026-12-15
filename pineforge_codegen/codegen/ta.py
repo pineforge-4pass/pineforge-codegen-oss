@@ -1516,9 +1516,8 @@ class TaSiteHelper:
         return self._visit_expr(obj)
 
     def _lazy_call_history_units(self, stmt) -> list:
-        """The eligible user-call history reads below a lazy edge of ``stmt``'s
-        roots (``_lazy_edge_statement_roots``), in evaluation order, whose
-        arguments are ``_lazy_call_history_pure_expr``. A
+        """The eligible call, reference and scalar history reads below a lazy
+        edge of ``stmt``'s roots, in evaluation order. A
         ``request.security*`` payload, which its own evaluator runs, is not
         walked."""
         cache = getattr(self, "_lazy_call_history_units_cache", None)
@@ -1556,8 +1555,8 @@ class TaSiteHelper:
                                 for arg in call.args)):
                     units.append(expr)
                     return
-                if (under_lazy and self._registered_history_handle(expr) is not None
-                        and self._lazy_reference_history_object(call)):
+                handle = under_lazy and self._registered_history_handle(expr) is not None
+                if handle and self._lazy_reference_history_object(call):
                     units.append(expr)
                     return
                 if (under_lazy and local_calls and history_annotation(expr) is None
@@ -1569,6 +1568,17 @@ class TaSiteHelper:
                 scan(expr.object, under_lazy, local_calls)
                 # The new admission never moves a producer written in the offset.
                 scan(expr.index, under_lazy, False)
+                # Only pure operators can be sampled like a named series.
+                # Moving a nested call or subscript would change when it runs,
+                # even if it has no externally visible side effects.
+                if (under_lazy and local_calls and not handle
+                        and isinstance(call, (BinOp, UnaryOp, Ternary))
+                        and history_annotation(expr) is None
+                        and ("hist_call", id(expr), self._current_instance_name)
+                        in self._inline_history_member_by_key
+                        and self._is_compound_history_object(call)
+                        and self._lazy_call_history_pure_expr(call, None)):
+                    units.append(expr)
             elif isinstance(expr, FuncCall):
                 # An every-bar ta.* hoist evaluates its arguments on every
                 # bar, so a read inside one already pushes on every bar.
@@ -1626,7 +1636,7 @@ class TaSiteHelper:
         return units
 
     def _emit_lazy_call_history_hoists(self, stmt, lines: list[str], indent: int) -> list[int]:
-        """Push each ``_lazy_call_history_units`` read's call once, before
+        """Push each ``_lazy_call_history_units`` read's value once, before
         ``stmt``, and make the read return its Series. Returns the reads to
         hand ``_clear_lazy_call_history_hoists`` once ``stmt`` is lowered."""
         units = self._lazy_call_history_units(stmt)
