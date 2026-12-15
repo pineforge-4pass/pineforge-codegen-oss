@@ -21,6 +21,8 @@ from ..intrinsic_binding import validate_intrinsic_keywords
 from ..limits import MAX_NESTING_DEPTH
 from ..signatures import get_intrinsic, get_param_names, resolve_overload
 from ..symbols import PineType
+from .helpers import NA_PRESERVING_INT_TYPES, operator_cpp_type, ternary_cpp_type
+from .tables import PINE_TYPE_TO_CPP
 
 
 _BINARY = {
@@ -130,7 +132,7 @@ def _spelling(node: ast.AST) -> str:
 
 
 def fold_numeric_expression(
-    expression: str, known_values: Mapping[str, object],
+    expression: str, known_values: Mapping[str, object], *, destination=None,
 ) -> int | float | bool | None:
     """Return a numeric constant, or None when the syntax cannot be folded.
 
@@ -142,33 +144,37 @@ def fold_numeric_expression(
     if len(expression) > _MAX_SOURCE_LENGTH:
         return None
 
-    def visit(node: ast.AST, depth: int = 0) -> int | float | bool:
+    def visit(node: ast.AST, depth: int = 0):
+        # Carry the result type separately. Arithmetic reads the original double.
         if depth > _MAX_DEPTH:
             raise ValueError("numeric expression is too deep")
         if isinstance(node, ast.Constant):
-            return _numeric(node.value)
+            return _numeric(node.value), _VALUE_TYPES[type(node.value)]
         if isinstance(node, ast.Name):
-            return _numeric(known_values[node.id])
+            value = _numeric(known_values[node.id])
+            return value, _VALUE_TYPES[type(value)]
         if isinstance(node, ast.Attribute):
-            return _CONSTANTS[_spelling(node)]
+            return _CONSTANTS[_spelling(node)], "double"
         if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY:
-            return _numeric(_UNARY[type(node.op)](visit(node.operand, depth + 1)))
+            value, result_type = visit(node.operand, depth + 1)
+            return _numeric(_UNARY[type(node.op)](value)), result_type
         if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
-            return _numeric(_BINARY[type(node.op)](
-                visit(node.left, depth + 1), visit(node.right, depth + 1),
-            ))
+            left, _ = visit(node.left, depth + 1)
+            right, _ = visit(node.right, depth + 1)
+            return _numeric(_BINARY[type(node.op)](left, right)), "double"
         if isinstance(node, ast.Call) and not node.keywords:
             spelling = _spelling(node.func)
             function = _FUNCTIONS[spelling]
-            args = [visit(arg, depth + 1) for arg in node.args]
-            return _numeric(function(*args))
+            args = [visit(arg, depth + 1)[0] for arg in node.args]
+            return _numeric(function(*args)), PINE_TYPE_TO_CPP[_call_result_type(node)]
         raise ValueError("not numeric expression syntax")
 
     try:
         tree = ast.parse(expression, mode="eval")
         if sum(1 for _ in ast.walk(tree)) > _MAX_NODES:
             return None
-        return _folded_result(tree.body, visit(tree.body))
+        value, result_type = visit(tree.body)
+        return _stored_value(value, PINE_TYPE_TO_CPP.get(destination, result_type))
     except (SyntaxError, ValueError, TypeError, KeyError, ArithmeticError,
             RecursionError):
         return None
@@ -193,6 +199,7 @@ PINE_FLOAT_COMPARISON_BAND = 1e-10
 MISSING_INT64 = object()
 _INT32_MIN = -(1 << 31)
 _INT64_MIN = -(1 << 63)
+_VALUE_TYPES = {int: "int", float: "double", bool: "bool", str: "std::string"}
 
 
 def _compare(op, left, right):
@@ -269,21 +276,11 @@ def _call_result_type(node) -> PineType:
     return resolve_overload(intrinsic, arity).return_type
 
 
-def _integer_slot(value, missing):
-    """Narrow a double as the wide store does. Its minimum represents na."""
-    if type(value) is not float:
+def _stored_value(value, cpp_type, missing=None):
+    """Only an integer destination narrows a double. Its minimum represents na."""
+    if type(value) is not float or cpp_type not in NA_PRESERVING_INT_TYPES:
         return value
     return int(value) if _INT64_MIN < value < -_INT64_MIN else missing
-
-
-def _folded_result(node, value, missing=None):
-    """Keep the emitted double until the complete call reaches its Pine slot."""
-    if type(value) is not float:
-        return value
-    _numeric(value)
-    if isinstance(node, (ast.Call, FuncCall)) and _call_result_type(node) == PineType.INT:
-        return _integer_slot(value, missing)
-    return value
 
 
 def _constant_arguments(call):
@@ -307,7 +304,7 @@ def _constant_arguments(call):
 
 def fold_constant_expression(node, known_values: Mapping[str, object],
                              named_constants: Mapping[str, object], *,
-                             for_input_default: bool = False):
+                             for_input_default: bool = False, destination=None):
     """Fold a Pine constant, returning (value, proven).
 
     All dependencies must be constant, even in an unselected arm. Evaluation
@@ -385,29 +382,24 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
     # Keep type inspection separate from evaluation so an unselected arm
     # contributes its numeric type without being evaluated. Memoize by
     # syntax identity so a chain of nested selections is still linear.
-    float_types = {}
+    result_types = {}
 
-    def has_float_type(expr):
+    def result_type(expr):
         key = id(expr)
-        if key not in float_types:
-            float_types[key] = infer_float_type(expr)
-        return float_types[key]
+        if key not in result_types:
+            result_types[key] = infer_type(expr)
+        return result_types[key]
 
-    def infer_float_type(expr):
-        if isinstance(expr, NumberLiteral):
-            return type(expr.value) is float
-        if isinstance(expr, (Identifier, MemberAccess)):
-            return type(primitive(visit(expr))) is float
-        if isinstance(expr, UnaryOp):
-            return expr.op in ("+", "-") and has_float_type(expr.operand)
-        if isinstance(expr, BinOp):
-            return expr.op in ("/", "%") or (expr.op in ("+", "-", "*") and (
-                has_float_type(expr.left) or has_float_type(expr.right)))
+    def infer_type(expr):
+        if isinstance(expr, (BinOp, UnaryOp)):
+            return operator_cpp_type(expr, result_type)
         if isinstance(expr, Ternary):
-            return has_float_type(expr.true_val) or has_float_type(expr.false_val)
+            left, right = result_type(expr.true_val), result_type(expr.false_val)
+            # A bare missing value contributes no type of its own.
+            return ternary_cpp_type(left or right, right or left)
         if isinstance(expr, FuncCall):
-            return _call_result_type(expr) == PineType.FLOAT
-        return False
+            return PINE_TYPE_TO_CPP[_call_result_type(expr)]
+        return _VALUE_TYPES.get(type(primitive(visit(expr))), "")
 
     def visit(expr, *, comparison_operand=False):
         if isinstance(expr, (NumberLiteral, StringLiteral, BoolLiteral)):
@@ -430,8 +422,9 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
         elif isinstance(expr, Ternary):
             arm = expr.true_val if boolean(expr.condition) else expr.false_val
             value = visit(arm, comparison_operand=comparison_operand)
-            if not has_float_type(expr):
-                return _integer_slot(value, missing_int)
+            target = result_type(expr)
+            if target != "double":
+                return _stored_value(value, target, missing_int)
             if value is MISSING_INT64:
                 # The selected carrier changes here. Its missingness
                 # depends on the coercion performed at this emission site.
@@ -474,7 +467,7 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
                 for arg in _constant_arguments(expr)
             ]
             if spelling == "int" and len(values) == 1 and type(values[0]) is float:
-                return _integer_slot(values[0], missing_int)
+                return _stored_value(values[0], "int64_t", missing_int)
             if spelling in _ROUNDING_FUNCTIONS:
                 args = [math.nan if value is None or value is MISSING_INT64 else float(numeric(value))
                         for value in values]
@@ -517,7 +510,12 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
 
     try:
         if constant(node):
-            return _folded_result(node, visit(node), missing_int), True
+            value = visit(node)
+            if type(value) is float:
+                _numeric(value)
+                target = PINE_TYPE_TO_CPP.get(destination) or result_type(node)
+                value = _stored_value(value, target, missing_int)
+            return value, True
     except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
         pass
     return None, False

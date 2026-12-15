@@ -68,8 +68,10 @@ from .helpers import (
     NA_PRESERVING_INT_TYPES,
     evaluate_args_once,
     na_preserving_int_cast,
+    operator_cpp_type,
     pine_truth_cast,
     requested_string_global,
+    ternary_cpp_type,
 )
 from .. import signatures as sigs
 from ..array_binding import ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_result_spec
@@ -6653,16 +6655,8 @@ class TypeInferer:
             if func_name and sigs.is_intrinsic_function(namespace, func_name):
                 ret = sigs.get_return_type(namespace, func_name, len(node.args))
                 return PINE_TYPE_TO_CPP.get(ret, "double")
-        if isinstance(node, BinOp):
-            if node.op in ("==", "!=", ">", "<", ">=", "<=", "and", "or"):
-                return "bool"
-            lt = self._infer_type(node.left)
-            rt = self._infer_type(node.right)
-            if lt == "std::string" or rt == "std::string":
-                return "std::string"
-            return "double"
-        if isinstance(node, UnaryOp) and node.op == "not":
-            return "bool"
+        if isinstance(node, (BinOp, UnaryOp)):
+            return operator_cpp_type(node, self._infer_type)
         if isinstance(node, MemberAccess):
             owner = self._type_spec_from_expr(node.object)
             ename = ValueBindings.namespace_name(node.object, owner_spec=owner)
@@ -6745,17 +6739,7 @@ class TypeInferer:
             ft = self._infer_type(
                 node.false_val, _ternary_types=_ternary_types,
             )
-            if tt.startswith("std::vector") or ft.startswith("std::vector"):
-                return tt if tt.startswith("std::vector") else ft
-            if tt == "std::string" or ft == "std::string":
-                return "std::string"
-            if tt == "double" or ft == "double":
-                return "double"
-            if tt == "int64_t" or ft == "int64_t":
-                return "int64_t"
-            if tt == "bool" and ft == "bool":
-                return "bool"
-            return tt
+            return ternary_cpp_type(tt, ft)
         # Block-as-expression cases: read the type of the last statement of
         # the first branch / case; matches Pine semantics for ``x = if...``.
         if isinstance(node, IfStmt):

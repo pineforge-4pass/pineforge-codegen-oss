@@ -160,7 +160,7 @@ class ConstantResolver:
         if not any(isinstance(node, Identifier) and id(node) in self.index.refs
                    for node, _ in iter_ast_nodes(default)):
             return None
-        proof = self.expression(default)
+        proof = self.expression(default, destination=contract.pine_type)
         return proof if proof is not None and proof.pine_type == contract.pine_type else None
 
     def _binding(self, read, depth, *, allow_inferred=False):
@@ -183,8 +183,10 @@ class ConstantResolver:
         if key not in cache:
             self.active.add(binding)
             try:
-                value = (self._scalar(declaration.value, depth + 1, allow_inferred=True)
-                         if allow_inferred else self.expression(declaration.value, depth + 1))
+                value = (self._scalar(declaration.value, depth + 1, allow_inferred=True,
+                                      destination=declaration.type_hint)
+                         if allow_inferred else self.expression(
+                             declaration.value, depth + 1, destination=declaration.type_hint))
                 if (allow_inferred and value is not None
                         and value.pine_type in (PineType.INT, PineType.FLOAT)
                         and (binding[0] != "global"
@@ -226,7 +228,7 @@ class ConstantResolver:
                 and isinstance(initializer.callee, Identifier)
                 and initializer.callee.name == "int")
 
-    def _scalar(self, expr, depth, *, allow_inferred=False):
+    def _scalar(self, expr, depth, *, allow_inferred=False, destination=None):
         if expr is None or depth > MAX_NESTING_DEPTH:
             return None
         known = {}
@@ -246,14 +248,14 @@ class ConstantResolver:
                 known[node.name] = value.value
         constants = _PLAIN_STRING_CONSTANTS if allow_inferred else _SCALAR_CONSTANTS
         value, proven = fold_constant_expression(
-            expr, known, constants, for_input_default=allow_inferred)
+            expr, known, constants, for_input_default=allow_inferred, destination=destination)
         if allow_inferred and proven and value is MISSING_INT64:
             return ConstantValue(PineType.INT, value)
         kind = {bool: PineType.BOOL, int: PineType.INT, float: PineType.FLOAT,
                 str: PineType.STRING}.get(type(value))
         return ConstantValue(kind, value) if proven and kind is not None else None
 
-    def expression(self, expr, depth=0):
+    def expression(self, expr, depth=0, *, destination=None):
         if depth > MAX_NESTING_DEPTH or expr is None:
             return None
         self.budget.check(expr.loc)
@@ -314,4 +316,4 @@ class ConstantResolver:
                     folded.append(NumberLiteral(value=proof.value))
             value = literal_color_value(replace(expr, args=folded, kwargs={}))
             return ConstantValue(PineType.COLOR, value) if value is not None else None
-        return self._scalar(expr, depth)
+        return self._scalar(expr, depth, destination=destination)

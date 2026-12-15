@@ -135,6 +135,32 @@ def test_integer_selection_stores_only_the_chosen_arm():
     assert _fold("false ? math.floor(1.0 / 0.0) : 7") == (7, True)
 
 
+def test_numeric_expression_arm_gives_the_conditional_a_double_destination():
+    # The sum makes the conditional a double even when the other arm is chosen.
+    condition = "(true ? math.ceil(9223372036854775808.0) : 1 + 0) > 0"
+    source = f'//@version=6\nstrategy("Conditional", overlay={condition})\nplot(close)\n'
+    assert transpile_full(source)["strategyParams"]["overlay"] is True
+    assert _fold(condition, for_input_default=True) == (True, True)
+
+
+@pytest.mark.parametrize("kind, present", [("int", False), ("float", True)])
+def test_declaration_destination_controls_narrowing_after_negation(kind, present):
+    # The minimum integer is missing. The same number is a finite double.
+    source = f'''//@version=6
+{kind} n = -math.floor(9223372036854775808.0)
+strategy("Negated floor", overlay=n == n)
+plot(n == n ? 1 : 0)
+'''
+    assert transpile_full(source)["strategyParams"]["overlay"] is present
+
+
+def test_negated_missing_integer_is_not_a_constructor_or_input_literal():
+    expression = "-math.round(9223372036854775808.0)"
+    gen = _generator(f'amount = input.int({expression}, "Amount")\n')
+    assert gen._resolve_known(expression) == expression
+    assert "amount" not in gen._known_vars
+
+
 @pytest.mark.parametrize("number, present", [
     ("9223372036854775808.0", False),
     ("-9223372036854775808.0", False),

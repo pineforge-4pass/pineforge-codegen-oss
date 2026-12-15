@@ -151,7 +151,9 @@ class InputHelper:
         if resolver is None:
             resolver = self._constant_default_resolver = ConstantResolver(
                 self.ctx.ast, getattr(self, "_budget", None))
-        proof = resolver.expression(default)
+        func_name, namespace = self._resolve_callee(node.callee)
+        family = self._input_scalar_family(node, func_name, namespace)
+        proof = resolver.expression(default, destination=family)
         if proof is not None and proof.pine_type in (
                 PineType.INT, PineType.FLOAT, PineType.BOOL, PineType.STRING):
             return True, proof.value

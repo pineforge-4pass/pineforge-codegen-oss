@@ -1520,7 +1520,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     return True
         return False
 
-    def _series_var_init_keeps_preamble(self, init_str: str, init_ast,
+    def _series_var_init_keeps_preamble(self, init_str: str, init_ast, destination,
                                         top_level: bool = True) -> bool:
         """Whether a history-read ``var``'s first value can be pushed in the
         first-bar preamble, ahead of the script body: a top-level declaration
@@ -1543,7 +1543,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return True
         if isinstance(init_ast, Identifier) and init_ast.name in BAR_FIELDS:
             return True
-        return self._is_compile_time_value(self._resolve_known(init_str))
+        return self._is_compile_time_value(self._resolve_known(init_str, destination))
 
     def _is_default_drawing_initializer(self, node) -> bool:
         """Whether a drawing RHS is the constant missing handle."""
@@ -1580,7 +1580,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 is_series
                 or not self._is_default_drawing_initializer(init_ast)
             )
-        if is_series and self._series_var_init_keeps_preamble(init_str, init_ast, top_level):
+        if is_series and self._series_var_init_keeps_preamble(init_str, init_ast, ptype, top_level):
             return False
         udt_type = self._member_udt_type(name)
         if udt_type in self._udt_defs:
@@ -1600,7 +1600,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             for read in self._walk_ast(init_ast)
         ):
             return True
-        ctor_val = self._resolve_known(init_str)
+        ctor_val = self._resolve_known(init_str, ptype)
         ctor_val = self._typed_na_init(ctor_val, name, ptype)
         return (
             not self._is_compile_time_value(ctor_val)
@@ -3506,7 +3506,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # Fold to a compile-time literal when possible (so the ctor-init
             # list can use it directly); otherwise record the raw expression
             # for the runtime reset path to expand.
-            folded = self._resolve_known_through_inputs(final)
+            folded = self._resolve_known_through_inputs(final, decl.type_hint)
             if self._is_compile_time_value(folded):
                 try:
                     num = float(folded)
@@ -3996,7 +3996,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # stable exprs (and the TA reset path) can reference / expand
                 # it — e.g. ``pi = math.asin(1) * 2`` feeds ``beta`` feeds
                 # ``alpha`` feeds a function-local ``filterLen``.
-                folded = self._resolve_known_through_inputs(expr_str)
+                folded = self._resolve_known_through_inputs(expr_str, node.type_hint)
                 if self._is_compile_time_value(folded):
                     try:
                         num = float(folded)
@@ -6706,7 +6706,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         reads, namespaces = self._ctor_dependencies(self._parse_ctor_expr(expr))
         return "input" in namespaces or any(read.name in self._input_backed_vars for read in reads)
 
-    def _fold_inline_input_defaults(self, expr: str) -> str | None:
+    def _fold_inline_input_defaults(self, expr: str, destination=None) -> str | None:
         """``expr`` const-folded with each inline input call read as its
         defval; None when it has none or one is not a stable inline input."""
         calls = self._inline_input_calls(expr)
@@ -6721,14 +6721,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             else:
                 literal = str(value)
             expr = expr[:start] + literal + expr[end:]
-        return self._resolve_known(expr)
+        return self._resolve_known(expr, destination)
 
-    def _resolve_known_through_inputs(self, expr: str) -> str:
+    def _resolve_known_through_inputs(self, expr: str, destination=None) -> str:
         """``_resolve_known``, reading each inline input call as its defval."""
-        folded = self._fold_inline_input_defaults(expr)
-        return folded if folded is not None else self._resolve_known(expr)
+        folded = self._fold_inline_input_defaults(expr, destination)
+        return folded if folded is not None else self._resolve_known(expr, destination)
 
-    def _resolve_known(self, arg_str: str) -> str:
+    def _resolve_known(self, arg_str: str, destination=None) -> str:
         """Resolve a string arg, replacing known var names with their values.
 
         Handles simple variable names and arithmetic expressions containing
@@ -6756,7 +6756,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 name: value for name, value in self._known_vars.items()
                 if not self._known_var_is_lexically_shadowed(name)
             }
-            result = fold_numeric_expression(arg_str, values)
+            result = fold_numeric_expression(arg_str, values, destination=destination)
             if result is not None:
                 if isinstance(result, float) and result == int(result):
                     return str(int(result))
