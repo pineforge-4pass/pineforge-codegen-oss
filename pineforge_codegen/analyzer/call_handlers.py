@@ -519,33 +519,20 @@ class CallHandlers:
             merged.pop()
         return merged
 
-    def _is_constant_bool_literal(self, node, value: bool, _seen=frozenset()) -> bool:
-        """Small analyzer-side counterpart of the support checker's constant
-        bool test. The analyzer already records global expression bindings and
-        global reassignments; use those records so a one-time alias of true or
-        false follows the same route as the literal spelling."""
-        if isinstance(node, BoolLiteral):
-            return node.value is value
-        if isinstance(node, Identifier) and node.name not in _seen:
-            if node.name in getattr(self, "_global_reassigned_names", set()):
-                return False
-            expr = self._global_expr_map.get(node.name)
-            return expr is not None and self._is_constant_bool_literal(
-                expr, value, _seen | {node.name}
-            )
-        return False
+    def _constant_resolver(self):
+        """Share the lexical constant index across input and TA arguments."""
+        resolver = getattr(self, "_constant_default_resolver", None)
+        if resolver is None:
+            from ..codegen.constant_values import ConstantResolver
+            resolver = self._constant_default_resolver = ConstantResolver(
+                self._ast, self._budget)
+        return resolver
 
-    def _constant_string_literal(self, node, _seen=frozenset()) -> str | None:
-        """Resolve a never-reassigned global string literal for pivot routing."""
-        if isinstance(node, StringLiteral):
-            return node.value
-        if isinstance(node, Identifier) and node.name not in _seen:
-            if node.name in getattr(self, "_global_reassigned_names", set()):
-                return None
-            expr = self._global_expr_map.get(node.name)
-            if expr is not None:
-                return self._constant_string_literal(expr, _seen | {node.name})
-        return None
+    def _constant_argument_value(self, node):
+        resolver = self._constant_resolver()
+        # Also admit immutable inferred globals, never an input's default.
+        proof = resolver.expression(node) or resolver._scalar(node, 0, allow_inferred=True)
+        return proof.value if proof is not None else None
 
     def _is_daily_vwap_anchor(self, node, _seen=frozenset()) -> bool:
         """Recognize PineForge's established default VWAP anchor."""
@@ -684,36 +671,18 @@ class CallHandlers:
     def _mark_execution_window_sites(self) -> None:
         """Mark the chart sites whose window counts their own executions.
 
-        The class is the execution window of a conditional extreme:
-        TradingView takes a ``ta.lowest`` / ``ta.highest`` that runs on some
-        bars only over the call's own last ``length`` executions, and a bar
-        on which the call does not run is not a slot of the window. Two
-        measurements name the sites.
-
-        * #458: a direct ``x := ta.func(src, length)`` in the then-body of a
-          top-level ``if``, for ``ta.lowest``, ``ta.highest`` and (a simple
-          or series length only) ``ta.highestbars``. The first loop below,
-          unchanged.
-        * The same rule for ``ta.lowest`` and ``ta.highest`` in every other
-          place where an ``if`` / ``else`` block decides when the call runs,
-          an arm of ``?:`` in the block included
-          (``_conditional_call_ids``), measured on TradingView with owned
-          scripts (2026-12-07): an ``else`` body, an ``else if`` body, a
-          nested ``if`` body and an operand there, the value form of ``if``,
-          an argument, a declaration, a tuple declaration, a compound store,
-          and an arm of ``?:`` in a block. The condition of an ``if`` is
-          held, and so is an arm of ``?:`` outside every block: no reading
-          covers it. ``ta.highestbars`` keeps the direct form only, the one
-          form #458 read for it.
-
-        Both keep the explicit-source overload, the one every measurement
-        used. Every other site keeps the engine's fixed-length class, a ring
-        of ``length + 1`` slots addressed by ``bar_index``."""
-        sites = {
-            id(site.node): site for site in self._ta_call_sites
+        #458 measured direct stores, including highestbars with a simple
+        or series length. The 2026-12-07 measurements for lowest/highest
+        identify the block executions in ``_conditional_call_ids``. Use
+        that same clock for equivalent nested calls. The site already
+        carries the effective source (including defaults) and bound length.
+        """
+        sites = [
+            site for site in self._ta_call_sites
             if site.owner_func is None and isinstance(site.node, FuncCall)
             and site.class_name in ("ta::Lowest", "ta::Highest", "ta::HighestBars")
-        }
+            and site.compute_args and site.ctor_nodes
+        ]
         fixed_sites = [
             site for site in self._ta_call_sites
             if site.owner_func is None and isinstance(site.node, FuncCall)
@@ -721,38 +690,21 @@ class CallHandlers:
         ]
         if not sites and not fixed_sites:
             return
-        qualifiers = None
-        for statement in self._ast.body:
-            if not isinstance(statement, IfStmt):
-                continue
-            for store in statement.body:
-                if not (isinstance(store, Assignment) and store.op == ":="
-                        and isinstance(store.target, Identifier)):
-                    continue
-                call = store.value
-                site = sites.get(id(call))
-                # Both probes used the explicit-source overload.
-                if site is None or len(call.args) + len(call.kwargs) != 2:
-                    continue
-                if site.class_name == "ta::HighestBars":
-                    # SW3 used simple and series lengths. A fixed constructor
-                    # can also hold a simple length; it does not prove const/input.
-                    if qualifiers is None:
-                        from .qualifiers import ParameterQualifiers
-                        qualifiers = ParameterQualifiers(
-                            self._ast, self._value_bindings.declaration_bindings,
-                            self._filename, self._budget, infer_only=True,
-                        )
-                    if not (site.ctor_nodes and qualifiers.is_simple_or_series(site.ctor_nodes[0])):
-                        continue
-                site.uses_execution_window = True
         conditional_calls = self._conditional_call_ids()
-        for site in sites.values():
-            call = site.node
-            if (site.class_name in ("ta::Lowest", "ta::Highest")
-                    and id(call) in conditional_calls
-                    and len(call.args) + len(call.kwargs) == 2):
-                site.uses_execution_window = True
+        qualifiers = None
+        for site in sites:
+            if id(site.node) not in conditional_calls:
+                continue
+            if site.class_name == "ta::HighestBars":
+                if qualifiers is None:
+                    from .qualifiers import ParameterQualifiers
+                    qualifiers = ParameterQualifiers(
+                        self._ast, self._value_bindings.declaration_bindings,
+                        self._filename, self._budget, infer_only=True,
+                    )
+                if not qualifiers.is_simple_or_series(site.ctor_nodes[0]):
+                    continue
+            site.uses_execution_window = True
 
         for site in fixed_sites:
             if id(site.node) not in conditional_calls:
@@ -833,21 +785,21 @@ class CallHandlers:
             all_args = [default_src]
 
         # ``pivot_point_levels(type, anchor, developing)`` retains the
-        # historical free-function lowering only for the exact spelling the
+        # historical free-function lowering only for the constant values the
         # free function computes: anchor=true on every bar and
         # developing=false for the Fibonacci, Classic, and Camarilla types.
         # The public TradingView pivot tape pins Traditional, Woodie, and DM
         # to the TA1 formulas, including the high Traditional levels.
         if func_name == "pivot_point_levels":
             self._series_bar_fields.update(("high", "low", "close"))
-            all_args = self._merge_ta_args(func_name, node)
-            if len(all_args) >= 2 and len(all_args) < 3:
-                all_args.append(BoolLiteral(value=False))
+            if len(all_args) == 2:
+                developing = sigs.TA_FUNCTIONS[func_name].primary.params[2]
+                all_args.append(BoolLiteral(value=developing.default, loc=node.loc))
             exact = (
                 len(all_args) >= 3
-                and self._is_constant_bool_literal(all_args[1], True)
-                and self._is_constant_bool_literal(all_args[2], False)
-                and self._constant_string_literal(all_args[0]) in {
+                and self._constant_argument_value(all_args[1]) is True
+                and self._constant_argument_value(all_args[2]) is False
+                and self._constant_argument_value(all_args[0]) in {
                     "Fibonacci", "Classic", "Camarilla"
                 }
             )
@@ -1438,12 +1390,7 @@ class CallHandlers:
             # A const string read has the same overload as a written literal.
             # Prove the value by lexical binding before the native input
             # preamble, which can run before declarations in the body.
-            resolver = getattr(self, "_constant_default_resolver", None)
-            if resolver is None:
-                from ..codegen.constant_values import ConstantResolver
-                resolver = self._constant_default_resolver = ConstantResolver(
-                    self._ast, self._budget)
-            value = resolver.plain_string_default(defval)
+            value = self._constant_resolver().plain_string_default(defval)
             if value is not None:
                 node.annotations = {**(node.annotations or {}),
                                     PLAIN_INPUT_STRING_DEFAULT: value}

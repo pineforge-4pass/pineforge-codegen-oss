@@ -6133,22 +6133,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             return True
 
         if isinstance(node, Identifier):
-            if node.name in ("open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "time", "time_close"):
-                return True
-            if node.name in self._static_vars:
-                return True
-            sym = self._symbols.resolve(node.name)
-            if sym is not None:
-                if sym.is_const or node.name.startswith("input"):
-                    return True
-                if getattr(sym, "is_static_series", False):
-                    return True
-            return False
+            sym = self._identifier_symbol(node)
+            if sym is None:
+                return False
+            if getattr(sym, "_pf_builtin_condition_type", None) is not None:
+                return sym.name in BAR_FIELDS or sym.name in ("time", "time_close")
+            # Input and enum declarations carry is_const. Other bindings
+            # carry the static proof of their own initializer or last write.
+            return sym.is_const or getattr(sym, "is_static_series", False)
 
         if isinstance(node, MemberAccess):
-            if isinstance(node.object, Identifier):
-                if node.object.name.startswith("input") or node.object.name in self._enum_defs:
-                    return True
             return self._is_static_expression(node.object)
 
         if isinstance(node, BinOp):
@@ -6170,9 +6164,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
         if isinstance(node, FuncCall):
             if isinstance(node.callee, MemberAccess) and isinstance(node.callee.object, Identifier):
-                ns = node.callee.object.name
+                owner = node.callee.object
+                ns = ValueBindings.namespace_name(owner, symbol=self._identifier_symbol(owner))
                 if ns in ("math", "str", "color"):
-                    return all(self._is_static_expression(arg) for arg in node.args)
+                    # Every supplied operand must be static, independent of slot order.
+                    return all(self._is_static_expression(arg)
+                               for arg in (*node.args, *node.kwargs.values()))
             return False
 
         return False
