@@ -5286,13 +5286,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             fixed = {cpp for key, cpp in types.items() if key not in movable}
             keep = min(fixed or types.values())
             self._plain_member_types[None, name] = keep
-            needing.update(movable[key] for key, cpp in types.items()
-                           if key in movable and cpp != keep)
-            if len(bindings) > 1:
-                shared_writers.update(
-                    key for key, cpp in types.items()
-                    if cpp == keep and (key, name) in self._plain_member_types
-                )
+            # Both reasons to rename apply only to block declarations.
+            # Splitting a repeated direct declaration would hide its
+            # ambiguity from spelling-based analyses on the next pass.
+            for key, cpp in types.items():
+                if key not in movable:
+                    continue
+                if cpp != keep:
+                    needing.add(movable[key])
+                elif len(bindings) > 1 and (key, name) in self._plain_member_types:
+                    shared_writers.add(key)
         if shared_writers:
             needing.update(overlapping_member_keys(self.ctx.ast.body, shared_writers))
         return frozenset(needing)
