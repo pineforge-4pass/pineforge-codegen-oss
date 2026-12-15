@@ -6,8 +6,8 @@ exports. They contain no closed or scraped source. Each was exported on
 in the table below.
 
 TradingView ran each from the `from` date at 00:00 UTC (the export's
-in its row. The `Date and time` column uses the chart's time zone,
-Asia/Taipei (UTC+8).
+requested and returned range, `rangeProof: covered`). The tapes' `Date and
+time` column is the exporting account's chart timezone, Asia/Taipei (UTC+8).
 A probe spells the values under test in its orders: most send an entry named
 by the text on a flat bar and close the position with the text as the comment
 on the next, so every chart bar's values are on the tape (`tests/_tail_e_tapes.py`

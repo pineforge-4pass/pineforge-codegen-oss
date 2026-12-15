@@ -8,7 +8,7 @@ trade exports. They contain no closed or scraped source. Each was exported on
 (the follow-up probes `cgs2_int64_followup`, `cgs2_int64_followup2`,
 `cgs2_float_time_method` and `cgs2_array_loop_bool_copy` on 2026-09-29).
 TradingView ran each from 2025-04-01 00:00 UTC (the export's requested and
-Every probe trades a fixed quantity
+returned range, `rangeProof: covered`). Every probe trades a fixed quantity
 of 1, enters on the bars at minute 0 and 30 and closes on the bars at minute
 15 and 45; each close's comment spells the values the probe reads on that
 bar, so a tape's exit `Signal`s are TradingView's values, one sample per

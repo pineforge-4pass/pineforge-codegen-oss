@@ -8,8 +8,8 @@ exports. They contain no closed or scraped source. Each was exported on
 `2025-04-01` through `2025-04-08`).
 
 TradingView ran each from 2025-04-01 00:00 UTC to 2025-04-08 00:00 UTC (the
-
-The `Date and time` column uses the chart's time zone,
+export's requested and returned range, `rangeProof: covered`). The tapes'
+`Date and time` column is the exporting account's chart timezone,
 Asia/Taipei (UTC+8). Each probe opens a position on every bar and closes the
 previous one with process_orders_on_close, so every chart bar but the first
 books an exit whose `Signal` spells what the requests read on that bar:

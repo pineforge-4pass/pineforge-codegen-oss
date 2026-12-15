@@ -6,7 +6,7 @@ TradingView trade exports. They contain no closed or scraped source. Each was ex
 15-minute chart, `2025-04-01` through `2025-04-08`).
 
 TradingView ran each from 2025-04-01 00:00 UTC (the export's requested and
-The tapes' `Date and time` column is
+returned range, `rangeProof: covered`). The tapes' `Date and time` column is
 the exporting account's chart timezone, Asia/Taipei (UTC+8). A probe that
 reads values enters on the bars at minute 0 and 30 and closes on the bars at
 minute 15 and 45, each close's comment spelling the values it reads on that

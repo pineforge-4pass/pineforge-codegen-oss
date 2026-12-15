@@ -8,8 +8,8 @@ third-party source. Each was exported on 2026-09-29 from TradingView (`BINANCE:E
 15-minute chart, `2025-04-01` through `2025-04-03`).
 
 TradingView ran each from 2025-04-01 00:00 UTC to 2025-04-03 00:00 UTC (the
-
-The `Date and time` column uses the chart's time zone,
+export's requested and returned range, `rangeProof: covered`). The tapes'
+`Date and time` column is the exporting account's chart timezone,
 Asia/Taipei (UTC+8). A probe enters on each :00 bar and closes on the :15
 bar, the close's comment spelling the values it reads on that bar, so a
 tape's exit `Signal`s are TradingView's values.
