@@ -32,11 +32,11 @@ def decl_key(node: VarDecl) -> tuple | None:
 
 
 def block_declarations(body: list):
-    """(declaration, in a block) for every declaration the codegen holds in a
-    class member of the script's top level, in source order: the direct ones
-    and those in its statement blocks (``if`` / loop / ``switch``, nested
-    too), as ``CodeGen`` hoists them. An ``if`` or ``switch`` value's block
-    keeps its declarations to itself."""
+    """Direct declarations and those in statement blocks, in source order.
+
+    This walk stops at initializers. The member planner and renamer also
+    descend into expressions, whose blocks can write members of their own.
+    """
     for decl, block in _block_declarations(body):
         yield decl, block is not None
 
@@ -171,9 +171,11 @@ class _Renamer:
             self.block(node.default_body, names)
 
     def expr(self, node, names: dict) -> None:
-        if not names or node is None:
+        # A selection can introduce the first binding that needs a new name
+        # even when there is no renamed variable visible on entry.
+        if node is None:
             return
-        if isinstance(node, list):
+        if isinstance(node, (list, tuple)):
             for item in node:
                 self.expr(item, names)
             return
@@ -192,7 +194,7 @@ class _Renamer:
                 continue  # a function's name, not a variable's
             if isinstance(value, dict):
                 self.expr(list(value.values()), names)
-            elif isinstance(value, (ASTNode, list)):
+            elif isinstance(value, (ASTNode, list, tuple)):
                 self.expr(value, names)
 
 

@@ -204,10 +204,11 @@ result = keep(amount)
     assert "keep(amount)" in unfolded
 
 
-def _member_for_store(cpp, value):
-    """Follow a literal store in the bar body to the member it writes."""
+def _member_for_store(cpp, value, *, pattern=False):
+    """Follow a store in the bar body to the member it writes."""
     members, body = cpp.split("void on_source_bar(", 1)
-    store = re.search(rf"^ +(\w+) = {re.escape(value)};$", body, re.M)
+    rhs = value if pattern else re.escape(value)
+    store = re.search(rf"^ +(\w+) = {rhs};$", body, re.M)
     assert store, value
     declaration = re.search(rf"^    (int64_t|int|double|bool) {store[1]} = ", members, re.M)
     assert declaration, (value, store[1])
@@ -248,10 +249,13 @@ def test_block_member_width_matches_distinct_bindings(body, first_value, first_t
 
 @pytest.mark.parametrize(("first", "second", "stores", "types", "shared"), [
     ("int n = 3000000000", "int n = 1", ("3000000000", "1"), ("int64_t", "int"), False),
-    ("n = #336699", "float n = 1.5", ("0xff336699LL", "1.5"), ("double", "double"), True),
+    ("n = #336699", "float n = 1.5", ("0xff336699LL", "1.5"), ("int64_t", "double"), False),
     ("n = #336699", "bool n = true", ("0xff336699LL", "true"), ("int64_t", "bool"), False),
+    ("n = #336699", "int n = 3000000000", ("0xff336699LL", "3000000000"),
+     ("int64_t", "int64_t"), True),
 ])
 def test_block_members_share_only_when_both_values_fit(first, second, stores, types, shared):
+    """Sharing requires the same physical type, even for exactly representable values."""
     cpp = transpile(HEADER + f"if close > open\n    {first}\nif close < open\n    {second}\n")
     left, right = (_member_for_store(cpp, value) for value in stores)
     assert (left[1], right[1]) == types
@@ -259,7 +263,7 @@ def test_block_members_share_only_when_both_values_fit(first, second, stores, ty
 
 
 def test_wide_store_in_selection_survives_another_selection():
-    """Neither declaration is reached by the statement-block renamer."""
+    """Both declarations are inside values, with no renamed outer variable."""
     cpp = transpile(HEADER + """bool take = if close > open
     int n = 3000000000
     n > 0
@@ -275,4 +279,112 @@ if take
 if exitNow
     strategy.close("A")
 """)
-    assert _member_for_store(cpp, "3000000000")[1] == "int64_t"
+    wide, narrow = (_member_for_store(cpp, value) for value in ("3000000000", "1"))
+    assert wide[0] != narrow[0]
+    assert (wide[1], narrow[1]) == ("int64_t", "int")
+
+
+def test_nested_float_cannot_replace_missing_color():
+    def storage(inner):
+        cpp = transpile(HEADER + f"""if close > open
+    color n = bar_index == 0 ? na : #336699
+    if bar_index == 0
+        float {inner} = 1.5
+    if na(n)
+        strategy.entry("A", strategy.long)
+""")
+        color = _member_for_store(cpp, r".*0xff336699LL.*", pattern=True)
+        price = _member_for_store(cpp, "1.5")
+        assert color[0] != price[0]
+        assert re.search(rf"^ +{color[0]} = .*na<int64_t>\(\).*0xff336699LL", cpp, re.M)
+        assert f"is_na({color[0]})" in cpp.split(f"{price[0]} = 1.5;", 1)[1]
+        return color[1], price[1]
+
+    control = storage("inner")
+    assert control == ("int64_t", "double")
+    assert storage("n") == control
+
+
+@pytest.mark.parametrize(("body", "value", "threshold", "rhs", "types"), [
+    pytest.param("""if close > open
+    int n = 7
+    if n > 1
+        strategy.entry("A", strategy.long)
+if close < open
+    bool {sibling} = true
+    if {sibling}
+        strategy.close("A")
+""", "7", "1", "true", ("int", "bool"), id="int-bool"),
+    pytest.param("""bool take = if close > open
+    int n = 9007199254740993
+    n > 9007199254740992
+else
+    false
+bool exitNow = if close < open
+    float {sibling} = 1.5
+    {sibling} > 0
+else
+    false
+if take
+    strategy.entry("A", strategy.long)
+if exitNow
+    strategy.close("A")
+""", "9007199254740993", "9007199254740992", "1.5",
+                 ("int64_t", "double"), id="above-binary64-precision"),
+])
+def test_sibling_cannot_change_integer_comparison(body, value, threshold, rhs, types):
+    def storage(sibling):
+        cpp = transpile(HEADER + body.format(sibling=sibling))
+        left, right = (_member_for_store(cpp, literal) for literal in (value, rhs))
+        assert left[0] != right[0]
+        # Check the integer comparison itself: converting the operands to
+        # double here would also lose the one-unit difference above 2**53.
+        assert re.search(
+            rf"auto _pna_l = \({left[0]}\); auto _pna_r = \({threshold}\);"
+            r".*\(_pna_l > _pna_r\)", cpp,
+        )
+        return left[1], right[1]
+
+    control = storage("sibling")
+    assert control == types
+    assert storage("n") == control
+
+
+def test_wide_reassignment_belongs_to_its_block_declaration():
+    cpp = transpile(HEADER + """if close > open
+    int n = 7
+    n := 3000000000
+    if n > 0
+        strategy.entry("A", strategy.long)
+    n := na
+if close < open
+    int n = 1
+    if n > 0
+        strategy.close("A")
+""")
+    initial, updated, sibling = (
+        _member_for_store(cpp, value) for value in ("7", "3000000000", "1")
+    )
+    assert initial == updated
+    assert re.search(rf"^ +{updated[0]} = na<int64_t>\(\);$", cpp, re.M)
+    assert initial[0] != sibling[0]
+    assert (updated[1], sibling[1]) == ("int64_t", "int")
+
+
+def test_wide_tuple_target_and_narrow_block_have_distinct_members():
+    cpp = transpile(HEADER + """f() => [0, 3000000000]
+[a, n] = f()
+if n > 0
+    strategy.entry("A", strategy.long)
+if close < open
+    int n = 7
+    if n > 1
+        strategy.close("A")
+""")
+    body = cpp.split("void on_source_bar(", 1)[1]
+    elements = re.search(r"auto& \[(\w+), (\w+)\] = \w+;", body)
+    assert elements
+    first, wide = (_member_for_store(cpp, element) for element in elements.groups())
+    narrow = _member_for_store(cpp, "7")
+    assert (first[1], wide[1], narrow[1]) == ("int", "int64_t", "int")
+    assert wide[0] != narrow[0]

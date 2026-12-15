@@ -4379,6 +4379,11 @@ class TypeInferer:
         "/", "==", "!=", "<", ">", "<=", ">=", "and", "or",
     })
 
+    def _assignment_binding(self, target: Identifier) -> tuple[int, str] | None:
+        # Assignment destinations need not have been visited as reads.
+        return (self.ctx.identifier_decl_bindings.get(id(target))
+                or ValueBindings.write_declaration(target))
+
     def _int_value_binding(self, expr, owner, decl=None):
         """The declaration and writes of this value, in their lexical owners.
 
@@ -4389,21 +4394,20 @@ class TypeInferer:
         cached = getattr(self, "_int_value_bindings_cache", None)
         if cached is None:
             values, names, writes = {}, {}, []
-            wide_constants = set()
+            plain = set()
             bodies = [(None, [stmt for stmt in self.ctx.ast.body
                               if not isinstance(stmt, (FuncDef, MethodDef))])]
             bodies.extend((info, info.node.body) for info in self.ctx.func_infos
                           if info.node is not None)
             for lexical_owner, body in bodies:
                 scope = lexical_owner.name if lexical_owner is not None else ""
-                for node in self._walk_ast_list(body):
+                for node in (part for stmt in body for part, _ in iter_ast_nodes(stmt)):
                     if isinstance(node, VarDecl):
                         key = (id(node), node.name)
                         values[key] = [(node.value, lexical_owner)]
                         names.setdefault((scope, node.name), set()).add(key)
-                        if (not (node.is_var or node.is_varip)
-                                and self._holds_wide_int_constant(node.value)):
-                            wide_constants.add(key)
+                        if not (node.is_var or node.is_varip):
+                            plain.add(key)
                         meta = self.ctx.var_member_metadata_by_node.get(id(node))
                         if meta is not None:
                             names.setdefault(("", meta[1]), set()).add(key)
@@ -4415,12 +4419,13 @@ class TypeInferer:
                                 node.value, index, lexical_owner)
                             key = (id(node), name)
                             values[key] = [value] if value is not None else []
+                            plain.add(key)
                             names.setdefault((scope, name), set()).add(key)
                     elif (isinstance(node, Assignment)
                           and isinstance(node.target, Identifier)):
                         writes.append((node, lexical_owner))
             for node, lexical_owner in writes:
-                key = self.ctx.identifier_decl_bindings.get(id(node.target))
+                key = self._assignment_binding(node.target)
                 if key is None:
                     scope = lexical_owner.name if lexical_owner is not None else ""
                     if (lexical_owner is not None
@@ -4432,7 +4437,12 @@ class TypeInferer:
                     key = next(iter(candidates)) if len(candidates) == 1 else None
                 if key in values:
                     values[key].append((node.value, lexical_owner))
-            self._wide_constant_bindings = wide_constants
+            # Compute width after attaching writes. A later literal belongs
+            # to exactly the same binding as its scalar or tuple initializer.
+            self._wide_constant_bindings = {
+                key for key in plain
+                if any(self._holds_wide_int_constant(value) for value, _ in values[key])
+            }
             cached = self._int_value_bindings_cache = (values, names)
         values, names = cached
         key = ((id(decl), expr.name) if decl is not None
@@ -4505,8 +4515,8 @@ class TypeInferer:
                 if (not getattr(self, "_wide_int_epoch_only", False)
                         and tuple_binding is not None
                         and declaration == (id(tuple_binding[0]), expr.name)
-                        and self._ordinary_global_tuple_cpp_type(expr.name)
-                        == "int64_t"):
+                        and (self._plain_member_types.get(declaration)
+                             or self._tuple_member_source_type(*tuple_binding)) == "int64_t"):
                     # A later Pine consumer reads this exact member's width,
                     # including a selected tuple or a typed method result.
                     # Width alone does not prove epoch provenance for arrays.
@@ -5348,19 +5358,12 @@ class TypeInferer:
         finally:
             active.remove(declaration)
 
-    def _ordinary_global_tuple_cpp_type(self, name: str) -> str | None:
-        """The declared element type of an ordinary Program-global tuple.
+    def _tuple_member_source_type(self, node: TupleAssign, index: int) -> str | None:
+        """Element type supplied to the planner by a direct tuple producer.
 
-        Infer the element, rather than the whole tuple-returning call. This
-        shares the helper/selection tuple contract, including wide-int
-        provenance, with both member layout and later scalar writes.
         Requested arrays use the payload element's storage. Requested
-        scalars and TA tuples retain their existing storage contracts.
+        scalars and TA tuples use the analyzer's member family instead.
         """
-        binding = self._direct_program_tuple_bindings.get(name)
-        if binding is None:
-            return None
-        node, index = binding
         if self._get_ta_site(node.value) is not None:
             return None
         if (isinstance(node.value, FuncCall)
@@ -5392,24 +5395,13 @@ class TypeInferer:
             active.remove(id(node))
 
     def _slot_scalar_cpp_type(self, name: str) -> str | None:
-        """The C++ type of the storage a write to the scalar ``name`` lands in.
-
-        Reads the declaration sites in the order the emitter itself uses:
-        function-local, parameter, ``var`` member, then hoisted global member.
-        Unlike ``_na_reassign_cpp_type`` the global case mirrors
-        ``base.generate``'s member layout (``_infer_type`` of the initializer)
-        rather than the analyzer's ``PineType``: the two disagree for
-        e.g. ``x = math.round(...)``, and the declaration is the real storage.
-        """
+        """Resolve a lexical scalar, persistent member or planned plain slot."""
         local = getattr(self, "_current_func_local_types", {}).get(name)
         if local is not None:
             return local
         param = getattr(self, "_current_func_param_types", {}).get(name)
         if param is not None:
             return param
-        primitive_global = self._primitive_block_shadow_globals.get(name)
-        if primitive_global is not None:
-            return self._type_for_decl(primitive_global)
         drawing_cpp_type = self._drawing_target_cpp_type(name, None)
         if drawing_cpp_type is not None:
             # The coarse PineType of an ID is not numeric storage. In
@@ -5418,39 +5410,21 @@ class TypeInferer:
             return drawing_cpp_type
         for vname, ptype, _init in self.ctx.var_members:
             if vname == name:
+                # The arithmetic bound walk itself calls this lookup. Do
+                # not traverse a persistent variable's writes again here.
                 if self._numeric_na_member(name):
                     return "int64_t"
                 return PINE_TYPE_TO_CPP.get(ptype, "double")
-        for gname, gptype in self.ctx.global_var_decls:
-            if gname != name:
-                continue
-            tuple_cpp_type = self._ordinary_global_tuple_cpp_type(name)
-            if tuple_cpp_type is not None:
-                return tuple_cpp_type
-            if self._global_color_hint(name):
-                return "int64_t"
-            if self._global_bool_hint(name):
-                return "bool"
-            if self._global_string_hint(name):
-                return "std::string"
-            if self._global_float_na_selection(name, gptype):
-                return "double"
-            if (name in getattr(self, "_direct_program_tuple_binding_names", ())
-                    and gptype == PineType.BOOL):
-                return "bool"
-            if (gptype == PineType.STRING
-                    and name in self._security_tuple_binding_names()):
-                return "std::string"
-            if name in self._nonfinite_int_names():
-                return "double"
-            if (gptype == PineType.INT and name in self.ctx.series_vars
-                    and self._numeric_na_global(name)):
-                return "int64_t"
-            expr = getattr(self.ctx, "global_expr_map", {}).get(name)
-            if expr is not None:
-                return self._infer_type(expr)
-            return PINE_TYPE_TO_CPP.get(gptype, "double")
-        return None
+        return self._plain_member_types.get((None, name))
+
+    def _scalar_store_cpp_type(self, name: str) -> str | None:
+        """Plain slots already include width; persistent slots have a separate layout."""
+        cpp = self._slot_scalar_cpp_type(name)
+        if (cpp == "int" and name in self._var_names
+                and name not in self._current_func_local_types
+                and name not in self._current_func_param_types):
+            return self._persistent_scalar_cpp_type(name, PineType.INT)
+        return cpp
 
     # ------------------------------------------------------------------
     # A Pine int TradingView holds as +-Infinity
@@ -5570,39 +5544,20 @@ class TypeInferer:
         self._nonfinite_int_names_cache = frozenset((bound & ordered) - rejected)
         return self._nonfinite_int_names_cache
 
-    def _global_hint_names(self) -> dict[str, frozenset[str]]:
-        """Index explicit top-level scalar hints once per TypeInferer pass."""
-        cached = getattr(self, "_global_hint_names_cache", None)
-        if cached is not None:
-            return cached
-        names = {"color": set(), "bool": set(), "string": set(), "float": set()}
-        for stmt in self.ctx.ast.body:
-            if isinstance(stmt, VarDecl) and stmt.type_hint in names:
-                names[stmt.type_hint].add(stmt.name)
-        cached = {kind: frozenset(values) for kind, values in names.items()}
-        self._global_hint_names_cache = cached
-        return cached
-
-    def _global_color_hint(self, name: str) -> bool:
-        """A top-level ``color`` declaration must keep its 64-bit na sentinel."""
-        return name in self._global_hint_names()["color"]
-
-    def _global_bool_hint(self, name: str) -> bool:
-        """A top-level declared bool keeps its type when initialized by na."""
-        return name in self._global_hint_names()["bool"]
-
-    def _global_string_hint(self, name: str) -> bool:
-        """An explicit string declaration keeps string storage for bare na."""
-        return name in self._global_hint_names()["string"]
-
     def _global_float_na_selection(self, name: str, ptype: PineType) -> bool:
         """Explicit floats and nullable float selections retain double storage."""
+        hints = getattr(self, "_global_float_hints", None)
+        if hints is None:
+            hints = self._global_float_hints = frozenset(
+                stmt.name for stmt in self.ctx.ast.body
+                if isinstance(stmt, VarDecl) and stmt.type_hint == "float"
+            )
         expr = getattr(self.ctx, "global_expr_map", {}).get(name)
         return (
             ptype == PineType.FLOAT
             and (
                 (isinstance(expr, Ternary) and self._selection_contains_na(expr))
-                or name in self._global_hint_names()["float"]
+                or name in hints
             )
         )
 
@@ -5618,12 +5573,7 @@ class TypeInferer:
         elif name is None:
             return None
         else:
-            resolved = self._slot_scalar_cpp_type(name)
-            if (resolved == "int" and name is not None
-                    and name not in getattr(self, "_current_func_local_types", {})
-                    and name not in getattr(self, "_current_func_param_types", {})
-                    and self._is_int64_builtin_init(name)):
-                resolved = "int64_t"
+            resolved = self._scalar_store_cpp_type(name)
         return resolved if resolved in (*NA_PRESERVING_INT_TYPES, "bool", "double") else None
 
     def _func_param_int_cpp_type(self, fi, index: int,
@@ -6076,12 +6026,8 @@ class TypeInferer:
 
         Assigning a double quiet-NaN into an ``int``/``int64_t``/``bool`` member is
         undefined behaviour (NaN->int is unspecified; on ARM64 it saturates to 0,
-        which is not the ``na<T>()`` sentinel) and defeats ``is_na<T>()``. Mirrors
-        the member-declaration type logic (``base._emit_class_members`` /
-        ``_typed_na_init``): ``PINE_TYPE_TO_CPP`` plus the int->int64_t epoch
-        promotion. Returns ``None`` for collections / UDT / drawing handles and
-        for ``double`` (already the default lowering), so those paths are
-        unchanged.
+        which is not the ``na<T>()`` sentinel) and defeats ``is_na<T>()``.
+        Use the same storage lookup as a present value.
         """
         # Maps and matrices use their default-constructed null ID for Pine
         # ``na``. Arrays still lack a nullable runtime representation.
@@ -6093,36 +6039,7 @@ class TypeInferer:
                 and collection_spec.kind == "array")
                 or self._identifier_udt_type(name) is not None):
             return None
-        cpp_type: str | None = None
-        # 1. ``var`` member (class-scope OR function-local: both are recorded in
-        #    ctx.var_members). This is the authoritative declaration source.
-        for vname, ptype, _init in self.ctx.var_members:
-            if vname == name:
-                cpp_type = self._persistent_scalar_cpp_type(name, ptype)
-                break
-        # 2. Function-local plain (non-``var``) scalar: its declared type was
-        #    remembered at the VarDecl (``_type_for_decl``).
-        if cpp_type is None:
-            cpp_type = getattr(self, "_current_func_local_types", {}).get(name)
-        # 3. Function parameter.
-        if cpp_type is None:
-            cpp_type = getattr(self, "_current_func_param_types", {}).get(name)
-        # 4. Global-scope non-``var`` class member.
-        if cpp_type is None:
-            for gname, gptype in self.ctx.global_var_decls:
-                if gname == name:
-                    cpp_type = (
-                        "int64_t" if self._global_color_hint(name)
-                        else "bool" if self._global_bool_hint(name)
-                        else PINE_TYPE_TO_CPP.get(gptype, "double")
-                    )
-                    break
-        if cpp_type is None:
-            return None
-        # int -> int64_t promotion for epoch-ms builtins, mirroring the member
-        # declaration so the na sentinel width matches the storage width.
-        if cpp_type == "int" and self._is_int64_builtin_init(name):
-            cpp_type = "int64_t"
+        cpp_type = self._scalar_store_cpp_type(name)
         # Only the retypeable scalar types are meaningful; ``double`` already
         # lowers to ``na<double>()`` and everything else is left untouched.
         if cpp_type in ("int", "int64_t", "bool", "std::string"):
