@@ -97,26 +97,53 @@ def test_symbol_literal_expressions_return_the_expected_parts(function, opt, tmp
     assert run.stdout.splitlines() == expected
 
 
-# In prefix:symbol, strip digits plus '!' only after a nonempty stem; keep every other form unchanged.
-def test_main_tickerid_requires_a_numbered_suffix(tmp_path):
+def _requested_main_ids(tmp_path, contexts):
+    """Run the emitted setup and request read with distinct chart and feed IDs."""
     if _COMPILER is None:
         pytest.skip("C++ compiler unavailable")
-    cpp = transpile(PRELUDE + "mainId = syminfo.main_tickerid\n")
-    helper = re.search(r"static inline std::string _pf_derive_main_tickerid\(.*?\n\}", cpp, re.DOTALL)
-    assert helper is not None
+    cpp = transpile(PRELUDE + (
+        'mainId = request.security("PF:A", "60", syminfo.main_tickerid)\n'
+        'if mainId == syminfo.tickerid\n    strategy.entry("L", strategy.long)\n'
+    ))
+    setup = cpp.split("void configure_security_evaluators() override {")[1].split("\n    }")[0]
+    evaluator = cpp.split("void _eval_security_0(")[1].split("\n    }")[0]
+    (member,) = re.findall(r"this->(\w+) = syminfo_\.tickerid;", setup)
+    (expression,) = re.findall(r"_req_sec_0 = (.*);", evaluator)
+    helpers = re.findall(r"static inline std::string _pf_derive_main_tickerid\(.*?\n\}", cpp, re.DOTALL)
+    assert helpers
     source = tmp_path / "main_id.cpp"
     executable = tmp_path / "main_id"
     source.write_text(
-        "#include <cctype>\n#include <iostream>\n#include <string>\n" + helper.group()
-        + r'''
-int main() {
-    for (auto id : {"XEX:4321", "ABC9", "XEX:ABC12!", "ABC!", "XEX:12!"})
-        std::cout << _pf_derive_main_tickerid(id) << '\n';
-}
-''', encoding="utf-8")
+        "#include <cctype>\n#include <iostream>\n#include <string>\n"
+        + "\n".join(helpers) + "\n"
+        "struct Request {\n"
+        "    struct { std::string tickerid; } syminfo_;\n"
+        f"    std::string {member};\n"
+        "    std::string read(std::string chart, std::string active) {\n"
+        "        syminfo_.tickerid = chart;\n"
+        f"        this->{member} = syminfo_.tickerid;\n"
+        "        syminfo_.tickerid = active;\n"
+        f"        return {expression};\n"
+        "    }\n};\n"
+        "int main() {\n"
+        "    std::string chart, active;\n"
+        "    while (std::getline(std::cin, chart) && std::getline(std::cin, active))\n"
+        "        std::cout << Request{}.read(chart, active) << '\\n';\n"
+        "}\n", encoding="utf-8")
     subprocess.run([_COMPILER, "-std=c++17", str(source), "-o", str(executable)], check=True)
-    run = subprocess.run([str(executable)], capture_output=True, text=True, check=True)
-    assert run.stdout.splitlines() == ["XEX:4321", "ABC9", "XEX:ABC", "ABC!", "XEX:12!"]
+    inputs = "".join(f"{chart}\n{active}\n" for chart, active in contexts)
+    run = subprocess.run([str(executable)], input=inputs, capture_output=True, text=True, check=True)
+    return run.stdout.splitlines()
+
+
+def test_main_tickerid_preserves_numbered_suffixes(tmp_path):
+    ids = ["XEX:4321", "ABC9", "XEX:ABC12!", "ABC!", "XEX:12!"]
+    modified = '={"symbol":"XEX:ABC12!","session":"extended"}'
+    plain = [(ticker, ticker) for ticker in ids]
+    requested = [(modified, ticker) for ticker in ids]
+    assert _requested_main_ids(tmp_path, plain + requested) == ids + [
+        "XEX:4321", "ABC9", "XEX:ABC", "ABC!", "XEX:12!",
+    ]
 
 
 @pytest.mark.parametrize("function", ["prefix", "ticker"])

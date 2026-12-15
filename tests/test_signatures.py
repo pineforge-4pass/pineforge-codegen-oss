@@ -1096,9 +1096,9 @@ class TestG2CodegenHelpers:
         cpp = self._generate('x = syminfo.target_price_average\n')
         assert 'get_syminfo_metadata("target_price_average")' in cpp
 
-    def test_syminfo_main_tickerid_emits_derivation(self):
+    def test_syminfo_main_tickerid_reads_chart_metadata(self):
         cpp = self._generate('x = syminfo.main_tickerid\n')
-        assert '_pf_derive_main_tickerid' in cpp
+        assert 'x = syminfo_.tickerid;' in cpp
 
     def test_syminfo_country_emits_derivation(self):
         cpp = self._generate('x = syminfo.country\n')
