@@ -133,23 +133,38 @@ def test_1738_registration_uses_selected_gaps_value(selection):
         assert emitted == literal
 
 
-@pytest.mark.parametrize("call, code", [
-    ('strategy.entry("L", strategy.long, qty = {})', "PF-E2098"),
-    ("strategy.risk.max_position_size({})", "PF-E2099"),
+@pytest.mark.parametrize("call, code, prefix", [
+    ('if false\n    strategy.entry("L", strategy.long, qty = {})', "PF-E2098",
+     'strategy_entry(std::string("L"), true, na<double>(), na<double>(), '),
+    ("strategy.risk.max_position_size({})", "PF-E2099",
+     "set_pine_risk_max_position_size((double)("),
 ])
-@pytest.mark.parametrize("equivalent", ["amount - 3", "cap"])
-def test_1680_nonnegative_strategy_argument(call, code, equivalent):
-    def diagnostic(argument):
-        source = HEAD + "const int amount = 2\ncap = -1\n" + call.format(argument) + "\n"
-        with pytest.raises(CompileError) as caught:
-            transpile(source)
-        error, = caught.value.diagnostics
-        assert error.code == code
-        loc = error.location
-        assert source.splitlines()[loc.line - 1][loc.col - 1:loc.end_col - 1] == argument
-        return error.code, error.message
+def test_1680_nonnegative_strategy_argument(call, code, prefix):
+    def source(argument):
+        return HEAD + 'provided = input.int(-1, "Size")\ncap = -1\n' + call.format(argument) + "\n"
 
-    assert diagnostic("-1") == diagnostic(equivalent)
+    # The host sees the supplied value only when execution reaches the call.
+    def runtime_call(argument):
+        lines = transpile(source(argument)).splitlines()
+        index, = [i for i, line in enumerate(lines) if line.strip().startswith(prefix)]
+        if call.startswith("if false"):
+            assert lines[index - 1].strip() == "if (false) {"
+            assert lines[index + 1].strip() == "}"
+        return lines[index].strip()
+
+    literal = source("-1")
+    with pytest.raises(CompileError) as caught:
+        transpile(literal)
+    error, = caught.value.diagnostics
+    assert error.code == code
+    loc = error.location
+    assert loc.line == len(literal.splitlines())
+    assert literal.splitlines()[-1][loc.col - 1:loc.end_col - 1] == "-1"
+
+    control = runtime_call("provided")
+    assert control.startswith(prefix + "provided")
+    assert runtime_call("2 - 3") == control.replace("provided", "(2 - 3)")
+    assert runtime_call("cap") == control.replace("provided", "-1")
 
 
 def test_1730_bare_string_input_with_embedded_nul():

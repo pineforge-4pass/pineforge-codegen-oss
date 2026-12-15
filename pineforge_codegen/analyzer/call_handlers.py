@@ -83,7 +83,7 @@ from ..loop_types import (
 )
 from ..diagnostic_codes import render_diagnostic
 from ..errors import Phase, SourceLocation
-from ..limits import MAX_NESTING_DEPTH, iter_ast_nodes, limit_error, syntax_children
+from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
 from ..pine_spelling import expr_start
 from ..security_contexts import CONTEXT_ANNOTATION, DEAD_ANNOTATION, security_arguments
@@ -112,8 +112,8 @@ _HINT_TYPES = {
     "string": PineType.STRING,
 }
 
-# Check the argument only when its numeric value is known before execution.
-_NONNEGATIVE_ARGUMENTS = {
+# TradingView CE10039 applies to numeric literals, not computed values.
+_NONNEGATIVE_LITERAL_ARGUMENTS = {
     "strategy.entry": ("qty", "PF-E2098"),
     "strategy.risk.max_position_size": ("contracts", "PF-E2099"),
 }
@@ -1341,28 +1341,29 @@ class CallHandlers:
         bound = self._bind_callable_args(node, params)
         return {name: arg for name, arg in zip(params, bound) if arg is not None}
 
-    def _check_nonnegative_argument(self, node: FuncCall) -> None:
+    def _check_nonnegative_literal_argument(self, node: FuncCall) -> None:
         if not isinstance(node.callee, MemberAccess):
             return
         name = self._parameter_qualifiers.builtin_name(node)
-        if name is None or name not in _NONNEGATIVE_ARGUMENTS:
+        if name is None or name not in _NONNEGATIVE_LITERAL_ARGUMENTS:
             return
-        from ..codegen.constant_values import constant_number
-
-        parameter, code = _NONNEGATIVE_ARGUMENTS[name]
+        parameter, code = _NONNEGATIVE_LITERAL_ARGUMENTS[name]
         namespace, _, member = name.rpartition(".")
         # The single-argument risk setter has no registered signature.
         params = sigs.get_param_names(namespace, member) or [parameter]
         bound = self._bind_callable_args(node, params)
         argument = dict(zip(params, bound)).get(parameter)
-        value = constant_number(self, self._ast, argument)
-        if value is not None and value < 0:
-            # Highlight the expression at the call, not an alias's initializer.
-            loc = expr_start(argument).loc
-            if loc is not None:
-                end = max(part.loc.end_col for part, _ in iter_ast_nodes(argument)
-                          if part.loc is not None and part.loc.line == loc.line)
-                loc = replace(loc, end_col=end)
+        match argument:
+            case NumberLiteral() as number:
+                value = number.value
+            case UnaryOp(op="-", operand=NumberLiteral() as number):
+                value = -number.value
+            case _:
+                return
+        if value < 0:
+            loc = argument.loc
+            if loc is not None and number.loc is not None:
+                loc = replace(loc, end_col=number.loc.end_col)
             message, _ = render_diagnostic(code, {})
             self._error(message, loc)
 

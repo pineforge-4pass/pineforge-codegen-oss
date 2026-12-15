@@ -89,7 +89,7 @@ def test_negative_literal_contracts_are_refused_at_literal(argument, literal):
 ])
 def test_nonnegative_or_variable_contracts_compile(argument):
     source = ('//@version=6\nstrategy("Position size")\n'
-              'cap = input.int(-1)\n'
+              'cap = -1\n'
               f'strategy.risk.max_position_size({argument})\n')
     result = transpile_full(source)
     assert result["cpp"]
