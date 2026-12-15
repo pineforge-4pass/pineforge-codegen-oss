@@ -134,18 +134,20 @@ plot(mode)
     assert float(setting["default"]) == float(setting["effective_value"]) == float(effective) == 0.0
 
 
-def test_alias_with_embedded_nul_keeps_the_unproven_default():
-    # Pins today's declined default: the historical numeric getter, which
-    # does not build for a string. A change that selects the string overload
-    # for this shape must update this row.
+def test_alias_with_embedded_nul_uses_the_string_settings_boundary():
     full = transpile_full(
         '//@version=6\nstrategy("String default")\n'
         'const string seed = "A\0B"\nmode = input(seed, "Mode")\n'
         'plot(str.length(mode))\n'
     )
-    assert full["inputs"][0]["default"] is None
-    with pytest.raises(AssertionError, match=r"error:[^\n]*number"):
-        run_emitted_tu(full["cpp"], DRIVER, opt="-O0", label="unproved string input")
+    # The getter and receipt both take C strings, including for a folded default.
+    receipt, effective = run_emitted_tu(
+        full["cpp"], DRIVER, opt="-O0", label="embedded NUL string input"
+    ).splitlines()
+    setting, = json.loads(receipt)["inputs"]
+    assert setting["type"] == "string"
+    assert full["inputs"][0]["default"] == setting["default"] == "A"
+    assert setting["effective_value"] == effective == "A"
 
 
 def test_fold_and_emission_read_the_same_comparison_band(monkeypatch):
