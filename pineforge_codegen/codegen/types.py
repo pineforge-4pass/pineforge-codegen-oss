@@ -727,38 +727,18 @@ class TypeInferer:
         value = self._pure_int_literal_value(node, names)
         return value is not None and not self._int_fits_int32(value)
 
-    def _literal_wide_global(self, name: str, decl=None) -> bool:
-        """Whether the top-level declaration of ``name`` gives it an int
-        constant past int32 -- a literal (``g = 3000000000``) or constant
-        arithmetic (``var int e = 300 * MS``): its slot is ``int64_t``,
-        reassigned or not. Only that slot: the width is not a provenance
-        that travels by spelling through copies, parameters, arrays and
-        helper state (``_wide_int_provenance``), whose consumers keep their
-        types; a callable's or a block's declaration keeps its type too, and
-        so does a callable's local or parameter of that name where it is in
-        scope. With ``decl``, only when ``decl`` is that declaration."""
-        widths = getattr(self, "_top_level_constant_widths", None)
-        if widths is None:
-            widths = self._top_level_constant_widths = {}
-            ast = getattr(self.ctx, "ast", None)
-            for stmt in getattr(ast, "body", None) or ():
-                if (isinstance(stmt, VarDecl) and stmt.value is not None
-                        and stmt.name not in widths):
-                    value = self._pure_int_literal_value(stmt.value, global_scope=True)
-                    widths[stmt.name] = (
-                        stmt, value is not None and not self._int_fits_int32(value))
-        top = widths.get(name)
-        if top is None or not top[1]:
-            return False
-        if decl is not None:
-            return decl is top[0]
-        return not (
-            self._known_var_is_lexically_shadowed(name)
-            or name in getattr(self, "_current_func_param_types", ())
-            or name in getattr(self, "_current_func_series_params", ())
-            or name in getattr(self, "_current_func_locals", ())
-            or name in getattr(self, "_current_func_local_types", {})
-        )
+    def _visible_global_int_binding(self, name: str):
+        """Resolve a synthetic read of a script member past sibling blocks."""
+        if (self._known_var_is_lexically_shadowed(name)
+                or name in getattr(self, "_current_func_param_types", ())
+                or name in getattr(self, "_current_func_series_params", ())
+                or name in getattr(self, "_current_func_locals", ())
+                or name in getattr(self, "_current_func_local_types", {})):
+            return None
+        decl = getattr(self.ctx.symbols.resolve(name), "_pf_decl_node", None)
+        if id(decl) not in self._direct_program_var_decl_nodes:
+            return None
+        return self._int_value_binding(Identifier(name=name), None, decl)
 
     # C++ text of an ``int`` expression built from decimal literals only.
     _INT_LITERAL_CPP = re.compile(r"[\s()0-9+\-*]+")
@@ -1032,14 +1012,13 @@ class TypeInferer:
             return None
         if name in self._wide_int_provenance()[0]:
             return None
-        if (getattr(self, "_int_width_scan_depth", 0) == 0
-                and self._literal_wide_global(name)):
-            # A top-level int constant past int32 initializes an int64_t
-            # slot, reassigned or not: where it is emitted it is no
-            # 32-bit operand. A width scan keeps it one: it cannot tell the
-            # block local that may shadow it there (``int g = bar_index``),
-            # and a product it reads is 64-bit either way.
-            return None
+        if getattr(self, "_int_width_scan_depth", 0) == 0:
+            # A later write can widen storage without making the initial
+            # operand a wide constant. A scan may see a shadowing local.
+            binding = self._visible_global_int_binding(name)
+            if (binding is not None
+                    and self._wide_constant_bindings.get(binding[0]) is not None):
+                return None
         return ((runtime, True)
                 if self._slot_scalar_cpp_type(name) == "int" else None)
 
@@ -1842,8 +1821,7 @@ class TypeInferer:
                     return False
                 decl = self.ctx.identifier_binding_nodes.get(id(expr))
                 return not (
-                    (isinstance(decl, VarDecl)
-                     and self._literal_wide_global(expr.name, decl))
+                    self._wide_constant_bindings.get(binding[0]) is not None
                     or (isinstance(decl, VarDecl)
                         and self.ctx.identifier_binding_scopes.get(id(expr)) == "global"
                         and not (decl.is_var or decl.is_varip)
@@ -4425,6 +4403,19 @@ class TypeInferer:
                     key = next(iter(candidates)) if len(candidates) == 1 else None
                 if key in values:
                     values[key].append((node.value, lexical_owner))
+            # Membership means a constant write needs a wide slot. Keep the
+            # exact global initializer only when it was itself that constant.
+            self._wide_constant_bindings = {}
+            for key, sources in values.items():
+                for index, (value, _) in enumerate(sources):
+                    initial = (self._pure_int_literal_value(value, global_scope=True)
+                               if index == 0 and key[0] in self._direct_program_var_decl_nodes
+                               else None)
+                    wide = (not self._int_fits_int32(initial) if initial is not None
+                            else self._holds_wide_int_constant(value))
+                    if wide:
+                        self._wide_constant_bindings[key] = initial
+                        break
             cached = self._int_value_bindings_cache = (values, names)
         values, names = cached
         key = ((id(decl), expr.name) if decl is not None
@@ -4955,28 +4946,23 @@ class TypeInferer:
             if not getattr(self, "_int_width_scan_depth", 0) else None)
         read = Identifier(name=name)
         binding = self._int_value_binding(read, owner, decl)
+        if binding is None:
+            if owner is not None and name in owner.node.params:
+                return (owner.name, owner.node.params.index(name)) in (
+                    self._wide_int_provenance()[1])
+            binding = self._visible_global_int_binding(name)
         if binding is not None:
             key, values = binding
             seen = {("binding", key, None)}
-            # Each write must fit its scalar slot. A later constant does
-            # not make the initializer a literal for earlier arithmetic.
-            return (self._literal_wide_global(name, decl)
-                    or any(self._holds_wide_int_constant(value)
-                           or self._expr_returns_wide_int(
-                               value, lexical_owner, seen, None)
-                           for value, lexical_owner in values))
-        if owner is not None and name in owner.node.params:
-            return (owner.name, owner.node.params.index(name)) in (
-                self._wide_int_provenance()[1])
-        expr = (
-            self.ctx.global_expr_map.get(name)
-            or self.ctx.var_member_init_exprs.get(name)
-        )
-        if self._expr_is_int64_builtin(expr):
-            return True
-        # A script-level int constant past int32 (``_literal_wide_global``;
-        # ``decl`` restricts it to that declaration).
-        if self._literal_wide_global(name, decl):
+            # A request helper keeps its state in the typed series map. A
+            # literal alone must not widen its pending chart member.
+            if (key in self._wide_constant_bindings
+                    and key[0] not in self._security_series_tf_local_decls):
+                return True
+            return any(self._expr_returns_wide_int(
+                value, lexical_owner, seen, None)
+                for value, lexical_owner in values)
+        if self._expr_is_int64_builtin(self.ctx.var_member_init_exprs.get(name)):
             return True
         return name in self._wide_int_provenance()[0]
 
