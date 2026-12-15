@@ -12798,6 +12798,8 @@ class SecurityEmitter:
 
     def _security_selection_local_member_names(self) -> set[str]:
         """Arm-only ordinary declarations need no chart member storage."""
+        from ..block_locals import decl_key
+
         expressions = getattr(self.ctx, "global_expr_map", {}) or {}
         pending = [node for info in self._security_eval_info
                    for node in (info.get("expr_node"), info.get("tf_node"),
@@ -12805,6 +12807,7 @@ class SecurityEmitter:
         # The evaluator records keep the original payload in the call table.
         pending.extend(item.get("expr_node") for item in self._security_calls)
         seen = set()
+        local_decls = set()
         names = set()
         while pending:
             root = pending.pop()
@@ -12813,11 +12816,22 @@ class SecurityEmitter:
             seen.add(id(root))
             for node, _ in iter_ast_nodes(root):
                 if isinstance(node, (IfStmt, SwitchStmt)):
-                    names.update(child.name for child, _ in iter_ast_nodes(node)
-                                 if isinstance(child, VarDecl)
-                                 and not child.is_var and not child.is_varip)
-                elif isinstance(node, Identifier) and node.name in expressions:
+                    for child, _ in iter_ast_nodes(node):
+                        if isinstance(child, VarDecl) and not child.is_var and not child.is_varip:
+                            local_decls.add(decl_key(child) or id(child))
+                            names.add(child.name)
+                elif (isinstance(node, Identifier) and node.name in expressions
+                      and self._security_identifier_is_global_binding(node)):
                     pending.append(expressions[node.name])
+        # An evaluator may use a copy of the original arm. Keep a chart
+        # member if any other declaration owns the same spelling.
+        if names:
+            for statement in self.ctx.ast.body:
+                if isinstance(statement, (FuncDef, MethodDef)):
+                    continue
+                for decl, _ in iter_ast_nodes(statement):
+                    if isinstance(decl, VarDecl) and (decl_key(decl) or id(decl)) not in local_decls:
+                        names.discard(decl.name)
         return names - self._direct_program_binding_names - set(self.ctx.series_vars)
 
     def _security_root_chart_read(

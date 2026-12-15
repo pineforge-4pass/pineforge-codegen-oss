@@ -76,3 +76,15 @@ def test_var_array_reading_an_input_the_script_keeps_stays_in_the_preamble():
     )
     assert "_pf_var_init_arr" not in cpp
     assert "arr = [&](auto _pf_array_new_size" in _preamble(cpp)
+
+
+def test_local_write_does_not_delay_an_array_reading_the_global_input():
+    cpp = transpile(HEADER + '''n = input.int(3, "Length")
+if close > open
+    int n = 4
+    n += 1
+var samples = array.new_float(n, 0.0)
+plot(samples.size())
+''')
+    assert "samples = " in _preamble(cpp)
+    assert "_pf_var_init_samples" not in cpp

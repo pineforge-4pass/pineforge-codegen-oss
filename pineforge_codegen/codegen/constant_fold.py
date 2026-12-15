@@ -12,27 +12,22 @@ import math
 import operator
 from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 from ..ast_nodes import (
     BinOp, BoolLiteral, FuncCall, Identifier, MemberAccess, NaLiteral,
     NumberLiteral, StringLiteral, Ternary, UnaryOp,
 )
 from ..intrinsic_binding import validate_intrinsic_keywords
-from ..limits import MAX_NESTING_DEPTH, MAX_SOURCE_CHARS
+from ..limits import MAX_NESTING_DEPTH
 from ..signatures import get_intrinsic, get_param_names
-
-
-def _pine_remainder(left: int | float | bool, right: int | float | bool):
-    """Return Pine's remainder, whose sign follows the dividend."""
-    if type(left) in (int, bool) and type(right) in (int, bool):
-        dividend = int(left)
-        divisor = int(right)
-        if divisor == 0:
-            raise ZeroDivisionError("integer modulo by zero")
-        remainder = abs(dividend) % abs(divisor)
-        return -remainder if dividend < 0 else remainder
-    return math.fmod(float(left), float(right))
+from .helpers import (
+    NA_PRESERVING_INT_TYPES, NUMERIC_OPERATOR_CPP_TYPE, operator_cpp_type, ternary_cpp_type,
+)
+from .types import (
+    comparison_has_double_operand, emitted_operator_is_double, intrinsic_cpp_types, known_scalar_cpp_type,
+    scalar_literal_cpp_type, ternary_target_cpp_type,
+    uses_float_comparator,
+)
 
 
 _BINARY = {
@@ -40,31 +35,56 @@ _BINARY = {
     ast.Sub: operator.sub,
     ast.Mult: operator.mul,
     ast.Div: operator.truediv,
-    ast.Mod: _pine_remainder,
+    ast.Mod: math.fmod,
 }
 _UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 
 
-def _pine_round(value: int | float | bool, precision: int | bool | None = None):
-    """Round like Pine, using decimal half-away-from-zero ties."""
-    # An integral float's shortest repr can omit significant integer digits.
-    if type(value) is float and value.is_integer():
-        decimal_value = Decimal(value)
-    else:
-        decimal_value = Decimal(repr(int(value) if type(value) is bool else value))
-    exponent = 0 if precision is None else -int(precision)
-    quantum = Decimal(1).scaleb(exponent)
-    # quantize needs enough precision for the complete result, including
-    # trailing decimal places and large integral values.
-    result_digits = max(
-        len(decimal_value.as_tuple().digits),
-        decimal_value.adjusted() - quantum.as_tuple().exponent + 1,
-        1,
+def _round_whole(value: float) -> float:
+    """Match std::round without adding half to a value just below a tie."""
+    fraction, whole = math.modf(value)
+    if abs(fraction) >= 0.5:
+        return whole + math.copysign(1.0, value)
+    return whole
+
+
+def _integral_double(operation, value: float) -> float:
+    # Python floor and ceil return integers, losing the sign of zero.
+    return math.copysign(operation(value), value) if math.isfinite(value) else value
+
+
+def _whole_steps(value: float, step: float) -> float:
+    if step == _integral_double(math.floor, step):
+        return _round_whole(_float_arithmetic("/", value, step))
+
+    # Divide only the remainder, in the same order as the generated helper.
+    magnitude = abs(value)
+    steps_per_block = max(1.0, _integral_double(math.floor, 1.0 / step + 0.5))
+    block = steps_per_block * step
+    blocks = _integral_double(math.floor, magnitude / block)
+    remainder = magnitude - blocks * block
+    half_step_margin = 1e-10
+    steps = blocks * steps_per_block + _integral_double(
+        math.ceil, remainder / step - 0.5 + half_step_margin,
     )
-    with localcontext() as context:
-        context.prec = max(28, result_digits)
-        rounded = decimal_value.quantize(quantum, rounding=ROUND_HALF_UP)
-    return int(rounded) if precision is None else float(rounded)
+    return math.copysign(steps, value)
+
+
+def _pine_round(value: int | float, precision: int | float | None = None):
+    number = float(value)
+    if precision is None:
+        return _round_whole(number)
+    digits = float(precision)
+    if math.isnan(digits):
+        return digits
+    if not math.isfinite(number):
+        return number
+    try:
+        scale = math.pow(10.0, digits)
+    except OverflowError:
+        scale = math.inf
+    step = _float_arithmetic("/", 1.0, scale)
+    return _float_arithmetic("/", _whole_steps(number, step), scale)
 
 
 _FUNCTIONS = {
@@ -94,7 +114,6 @@ _MAX_SOURCE_LENGTH = 8192
 _MAX_NODES = 512
 _MAX_DEPTH = 64
 _MAX_INTEGER_BITS = 1024
-_MAX_ROUND_DIGITS = 1024
 
 
 def _numeric(value: object) -> int | float | bool:
@@ -118,7 +137,7 @@ def _spelling(node: ast.AST) -> str:
 
 
 def fold_numeric_expression(
-    expression: str, known_values: Mapping[str, object],
+    expression: str, known_values: Mapping[str, object], *, destination=None,
 ) -> int | float | bool | None:
     """Return a numeric constant, or None when the syntax cannot be folded.
 
@@ -130,46 +149,37 @@ def fold_numeric_expression(
     if len(expression) > _MAX_SOURCE_LENGTH:
         return None
 
-    def visit(node: ast.AST, depth: int = 0) -> int | float | bool:
+    def visit(node: ast.AST, depth: int = 0):
+        # Carry the result type separately. Arithmetic reads the original double.
         if depth > _MAX_DEPTH:
             raise ValueError("numeric expression is too deep")
         if isinstance(node, ast.Constant):
-            return _numeric(node.value)
+            return _numeric(node.value), known_scalar_cpp_type(node.value)
         if isinstance(node, ast.Name):
-            return _numeric(known_values[node.id])
+            value = _numeric(known_values[node.id])
+            return value, known_scalar_cpp_type(value)
         if isinstance(node, ast.Attribute):
-            return _CONSTANTS[_spelling(node)]
+            return _CONSTANTS[_spelling(node)], "double"
         if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY:
-            return _numeric(_UNARY[type(node.op)](visit(node.operand, depth + 1)))
+            value, _ = visit(node.operand, depth + 1)
+            return _numeric(_UNARY[type(node.op)](value)), NUMERIC_OPERATOR_CPP_TYPE
         if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
-            return _numeric(_BINARY[type(node.op)](
-                visit(node.left, depth + 1), visit(node.right, depth + 1),
-            ))
+            left, _ = visit(node.left, depth + 1)
+            right, _ = visit(node.right, depth + 1)
+            return _numeric(_BINARY[type(node.op)](left, right)), NUMERIC_OPERATOR_CPP_TYPE
         if isinstance(node, ast.Call) and not node.keywords:
             spelling = _spelling(node.func)
-            if spelling.split(".", 1)[0] in known_values:
-                raise ValueError("numeric function name is shadowed")
             function = _FUNCTIONS[spelling]
-            args = [visit(arg, depth + 1) for arg in node.args]
-            if spelling in ("round", "math.round"):
-                # CPython's integer round builds 10**(-ndigits). A small
-                # integer operand can still request enormous work, so bound
-                # this argument BEFORE dispatch, not only the returned value.
-                if not 1 <= len(args) <= 2:
-                    raise ValueError("unsupported round argument count")
-                if len(args) == 2 and (
-                    type(args[1]) not in (int, bool)
-                    or abs(args[1]) > _MAX_ROUND_DIGITS
-                ):
-                    raise ValueError("round precision is not bounded")
-            return _numeric(function(*args))
+            args = [visit(arg, depth + 1)[0] for arg in node.args]
+            return _numeric(function(*args)), _call_cpp_types(node)[0]
         raise ValueError("not numeric expression syntax")
 
     try:
         tree = ast.parse(expression, mode="eval")
         if sum(1 for _ in ast.walk(tree)) > _MAX_NODES:
             return None
-        return visit(tree.body)
+        value, result_type = visit(tree.body)
+        return _stored_value(value, destination or result_type)
     except (SyntaxError, ValueError, TypeError, KeyError, ArithmeticError,
             RecursionError):
         return None
@@ -183,6 +193,21 @@ class NamedConstant:
     value: str | int
 
 
+@dataclass(frozen=True)
+class FoldedBinding:
+    """A missing member still has the type of its storage."""
+
+    value: object
+    cpp_type: str
+
+    def read(self):
+        return _promote_integer(self.value, self.cpp_type)
+
+
+def _promote_integer(value, cpp_type):
+    return float(value) if cpp_type == "double" and type(value) is int else value
+
+
 _COMPARISONS = {
     "==": operator.eq, "!=": operator.ne, "<": operator.lt,
     "<=": operator.le, ">": operator.gt, ">=": operator.ge,
@@ -194,22 +219,38 @@ PINE_FLOAT_COMPARISON_BAND = 1e-10
 MISSING_INT64 = object()
 _INT32_MIN = -(1 << 31)
 _INT64_MIN = -(1 << 63)
-_EXACT_DOUBLE_INT = 1 << 53
+_INT_LIMITS = {"int": _INT32_MIN, "int64_t": _INT64_MIN}
 
 
-def _compare(op, left, right):
+def _missing_wide_integer(value):
+    """The int64 minimum is missing only while the operand is an integer."""
+    return type(value) is int and value == _INT64_MIN
+
+
+def _missing_operand(value):
+    return value is None or value is MISSING_INT64 or _missing_wide_integer(value)
+
+
+def _truth_cast(value):
+    """Check the original number for missingness before testing it against zero."""
+    if _missing_operand(value) or (type(value) is float and math.isnan(value)):
+        return False
+    return value != 0
+
+
+def _compare(expr, left, right, result_type, emits_double):
     # Keep this in step with _emit_float_relational and the engine's
     # ta_compare_band.hpp. Missing operands make even != false.
-    if (left is None or right is None
-            or left is MISSING_INT64 or right is MISSING_INT64):
+    if _missing_operand(left) or _missing_operand(right):
         return False
-    if (type(left) in (int, float) and type(right) in (int, float)
-            and (type(left) is float or type(right) is float)):
+    op = expr.op
+    if any(isinstance(v, float) and not math.isfinite(v) for v in (left, right)):
+        # IEEE orders infinities by sign and makes every NaN order false.
+        return op not in ("==", "!=") and _COMPARISONS[op](left, right)
+    band = uses_float_comparator(result_type(expr.left), result_type(expr.right))
+    if band or comparison_has_double_operand(expr.left, expr.right, emits_double):
         left, right = float(left), float(right)
-        if not (math.isfinite(left) and math.isfinite(right)):
-            # IEEE orders infinities by sign and makes every NaN order false.
-            return op not in ("==", "!=") and _COMPARISONS[op](left, right)
-        if abs(left - right) <= PINE_FLOAT_COMPARISON_BAND:
+        if band and abs(left - right) <= PINE_FLOAT_COMPARISON_BAND:
             return op in ("==", "<=", ">=")
     return _COMPARISONS[op](left, right)
 
@@ -224,6 +265,7 @@ def _float_arithmetic(op, left, right):
         sign = math.copysign(1.0, left) * math.copysign(1.0, right)
         return math.copysign(math.inf, sign)
     if op == "%":
+        # Native fmod returns a missing number on a domain error.
         try:
             return math.fmod(left, right)
         except ValueError:
@@ -231,16 +273,22 @@ def _float_arithmetic(op, left, right):
     return _FLOAT_ARITHMETIC[op](left, right)
 
 
+_ROUNDING_FUNCTIONS = {
+    "round": _pine_round,
+    "math.round": _pine_round,
+    "math.ceil": lambda value: _integral_double(math.ceil, value),
+    "math.floor": lambda value: _integral_double(math.floor, value),
+}
 _DECLARATION_FUNCTIONS = {
-    "int": int, "float": float, "bool": bool,
+    "int": int, "float": float, "bool": _truth_cast,
     "math.min": min, "math.max": max,
-    "math.sqrt": math.sqrt, "math.ceil": math.ceil, "math.floor": math.floor,
+    "math.sqrt": math.sqrt,
     "math.sign": lambda value: (value > 0) - (value < 0),
     "math.avg": lambda values: sum(values) / len(values),
     "math.atan2": math.atan2,
     "math.todegrees": math.degrees, "math.toradians": math.radians,
 }
-_CONSTANT_CALLS = _FUNCTIONS.keys() | _DECLARATION_FUNCTIONS.keys()
+_CONSTANT_CALLS = _FUNCTIONS.keys() | _DECLARATION_FUNCTIONS.keys() | _ROUNDING_FUNCTIONS.keys()
 NON_CONSTANT = object()
 
 
@@ -250,6 +298,26 @@ def _pine_spelling(node) -> str:
     if isinstance(node, MemberAccess):
         return f"{_pine_spelling(node.object)}.{node.member}"
     raise ValueError("not a constant spelling")
+
+
+def _call_cpp_types(node):
+    """Resolve the constructor and Pine spellings to the same intrinsic."""
+    if isinstance(node, ast.Call):
+        spelling, arity = _spelling(node.func), len(node.args)
+    else:
+        spelling, arity = _pine_spelling(node.callee), len(node.args) + len(node.kwargs)
+    namespace, _, name = spelling.rpartition(".")
+    # Bare numeric aliases use the math registry; casts have their own entries.
+    namespace = namespace or (None if get_intrinsic(None, name) else "math")
+    return intrinsic_cpp_types(namespace, name, arity)
+
+
+def _stored_value(value, cpp_type, missing=None):
+    """Only an integer destination narrows a double. Its minimum represents na."""
+    if type(value) is not float or cpp_type not in NA_PRESERVING_INT_TYPES:
+        return value
+    minimum = _INT_LIMITS[cpp_type]
+    return int(value) if minimum < value < -minimum else missing
 
 
 def _constant_arguments(call):
@@ -273,52 +341,40 @@ def _constant_arguments(call):
 
 def fold_constant_expression(node, known_values: Mapping[str, object],
                              named_constants: Mapping[str, object], *,
-                             for_input_default: bool = False):
-    """Fold a Pine constant, returning (value, proven).
+                             for_input_default: bool = False, reads=None):
+    """Return the constant and its proof status to expression consumers."""
+    binding = fold_constant_binding(
+        node, known_values, named_constants, for_input_default=for_input_default,
+        reads=reads)
+    return (binding.value, True) if binding is not None else (None, False)
+
+
+def fold_constant_binding(node, known_values: Mapping[str, object],
+                          named_constants: Mapping[str, object], *,
+                          for_input_default: bool = False, declaration=None,
+                          storage_type=None, reads=None):
+    """Fold a constant, retaining the member type for subsequent reads.
 
     All dependencies must be constant, even in an unselected arm. Evaluation
-    then follows Pine's lazy boolean and conditional operators. Numeric
-    operators and the existing math whitelist use the bounded numeric folder;
-    declaration-only casts use their own whitelist and rounding uses the
-    shared Pine rounding helper.
+    then follows Pine's lazy boolean and conditional operators. Inputs and
+    declarations share argument binding and numeric evaluation. Keep IEEE
+    intermediates until the consuming operation decides their meaning. A
+    standalone floating result must still be finite.
     NON_CONSTANT bindings shadow builtins without becoming constant values.
 
     A bare input also needs the proof to agree with the emitted expression.
     Keep those restrictions local: other consumers use this folder for
     semantic constants and may not execute the expression at run time.
     """
+    # A typed input proof carries the integer's missingness across bindings.
+    missing_int = MISSING_INT64 if for_input_default else None
+
     def check_integer(value):
         # A raw minimum can be a sentinel or an ordinary integer depending
-        # on its C++ width. Only the explicit float narrowing below proves
-        # which width a minimum has.
-        if (type(value) is int
-                and (value <= _INT64_MIN or value >= -_INT64_MIN
-                     or value == _INT32_MIN)):
+        # on its C++ width. Narrowing a double proves the width of the slot.
+        if type(value) is int and (value == _INT32_MIN or not _INT64_MIN < value < -_INT64_MIN):
             raise ValueError("integer carrier is not proven")
         return value
-
-    def signed_float_literal(expr):
-        if isinstance(expr, UnaryOp) and expr.op in ("+", "-"):
-            expr = expr.operand
-        if isinstance(expr, NumberLiteral) and type(expr.value) is float:
-            return expr.value
-        return None
-
-    def input_call_is_proven(spelling, args):
-        if spelling == "int":
-            # The emitted cast is wide for a float literal (with or
-            # without a sign). Other sources need a separate width proof.
-            return len(args) == 1 and signed_float_literal(args[0]) is not None
-        if spelling in ("math.min", "math.max"):
-            return len(args) >= 2
-        if spelling == "math.round" and len(args) == 1:
-            # A float literal reaches std::round unchanged. Restrict its
-            # result to the common exact, nonmissing range of both carriers.
-            magnitude = signed_float_literal(args[0])
-            return magnitude is not None and abs(magnitude) < -_INT32_MIN - 1
-        # The remaining math calls can use a different libm result,
-        # evaluation order, or integer result carrier in emitted C++.
-        return spelling in ("math.sign", "float", "bool") and len(args) == 1
 
     def constant(expr, depth=0):
         if depth > MAX_NESTING_DEPTH:
@@ -327,11 +383,8 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
             if for_input_default:
                 check_integer(expr.value)
             return True
-        if isinstance(expr, (StringLiteral, BoolLiteral)):
+        if isinstance(expr, (StringLiteral, BoolLiteral, NaLiteral)):
             return True
-        if isinstance(expr, NaLiteral):
-            # Bare na has several destination-dependent representations.
-            return not for_input_default
         if isinstance(expr, Identifier):
             return known_values.get(expr.name, NON_CONSTANT) is not NON_CONSTANT
         if isinstance(expr, MemberAccess):
@@ -352,13 +405,18 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
             if spelling not in _CONSTANT_CALLS or spelling.split(".", 1)[0] in known_values:
                 return False
             args = _constant_arguments(expr)
-            return ((not for_input_default
-                     or (not expr.kwargs and input_call_is_proven(spelling, args)))
-                    and all(constant(arg, depth + 1) for arg in args))
+            if for_input_default and spelling in ("math.min", "math.max") and len(args) < 2:
+                return False
+            return all(constant(arg, depth + 1) for arg in args)
         return False
 
     def primitive(value):
         return value.value if isinstance(value, NamedConstant) else value
+
+    def read_binding(expr):
+        if reads is None:
+            return known_values[expr.name]
+        return reads.read_binding(expr, known_values)
 
     def boolean(expr):
         value = primitive(visit(expr))
@@ -368,50 +426,46 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
 
     def numeric(value):
         value = primitive(value)
-        if type(value) not in (int, float):
+        if type(value) is float:
+            return value
+        if type(value) is not int:
             raise ValueError("not a constant number")
         return _numeric(value)
-
-    def arithmetic_operand(value):
-        # The comparison path allows nonfinite floats but keeps the same
-        # integer size bound as other arithmetic.
-        return value if type(value) is float else numeric(value)
 
     # Keep type inspection separate from evaluation so an unselected arm
     # contributes its numeric type without being evaluated. Memoize by
     # syntax identity so a chain of nested selections is still linear.
-    float_types = {}
+    result_types = {}
 
-    def has_float_type(expr):
+    def result_type(expr):
         key = id(expr)
-        if key not in float_types:
-            float_types[key] = infer_float_type(expr)
-        return float_types[key]
+        if key not in result_types:
+            result_types[key] = infer_type(expr)
+        return result_types[key]
 
-    def infer_float_type(expr):
-        if isinstance(expr, NumberLiteral):
-            return type(expr.value) is float
-        if isinstance(expr, (Identifier, MemberAccess)):
-            return type(primitive(visit(expr))) is float
-        if isinstance(expr, NaLiteral):
-            return True
-        if isinstance(expr, UnaryOp):
-            return expr.op in ("+", "-") and has_float_type(expr.operand)
-        if isinstance(expr, BinOp):
-            return expr.op in ("/", "%") or (expr.op in ("+", "-", "*") and (
-                has_float_type(expr.left) or has_float_type(expr.right)))
+    def infer_type(expr):
+        literal = scalar_literal_cpp_type(expr)
+        if literal is not None:
+            return literal
+        if isinstance(expr, (BinOp, UnaryOp)):
+            return operator_cpp_type(expr, result_type)
         if isinstance(expr, Ternary):
-            return has_float_type(expr.true_val) or has_float_type(expr.false_val)
+            left, right = result_type(expr.true_val), result_type(expr.false_val)
+            return ternary_cpp_type(left, right)
         if isinstance(expr, FuncCall):
-            spelling = _pine_spelling(expr.callee)
-            if spelling in ("round", "math.round"):
-                if for_input_default:
-                    return True  # The admitted native call returns double.
-                return len(_constant_arguments(expr)) == 2
-            if spelling in ("abs", "math.abs"):
-                return any(has_float_type(arg) for arg in _constant_arguments(expr))
-            return spelling not in ("int", "bool", "math.ceil", "math.floor")
-        return False
+            return _call_cpp_types(expr)[0]
+        if isinstance(expr, Identifier):
+            binding = read_binding(expr)
+            if isinstance(binding, FoldedBinding):
+                return binding.cpp_type
+        return known_scalar_cpp_type(primitive(visit(expr)))
+
+    def emits_double(expr):
+        if isinstance(expr, (UnaryOp, BinOp, Ternary)):
+            return emitted_operator_is_double(expr, emits_double, result_type)
+        if isinstance(expr, FuncCall):
+            return _call_cpp_types(expr)[1] == "double"
+        return result_type(expr) == "double"
 
     def visit(expr, *, comparison_operand=False):
         if isinstance(expr, (NumberLiteral, StringLiteral, BoolLiteral)):
@@ -419,7 +473,8 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
         if isinstance(expr, NaLiteral):
             return None
         if isinstance(expr, Identifier):
-            return known_values[expr.name]
+            binding = read_binding(expr)
+            return binding.read() if isinstance(binding, FoldedBinding) else binding
         if isinstance(expr, MemberAccess):
             spelling = _pine_spelling(expr)
             return named_constants[spelling] if spelling in named_constants else _CONSTANTS[spelling]
@@ -429,29 +484,33 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
             operand = visit(expr.operand, comparison_operand=comparison_operand)
             if operand is None:
                 return None
-            if (comparison_operand or for_input_default) and type(operand) is float:
-                return operand if expr.op == "+" else -operand
-            result = fold_numeric_expression(f"{expr.op}value", {"value": numeric(operand)})
+            value = numeric(operand)
+            result = -value if expr.op == "-" else +value
         elif isinstance(expr, Ternary):
             arm = expr.true_val if boolean(expr.condition) else expr.false_val
             value = visit(arm, comparison_operand=comparison_operand)
-            if (comparison_operand or for_input_default) and has_float_type(expr):
-                if value is MISSING_INT64:
-                    # The selected carrier changes here. Its missingness
-                    # depends on the coercion performed at this emission site.
-                    raise ValueError("missing integer in a float selection")
-                if type(value) is int:
-                    return float(value)
-            return value
+            target = ternary_target_cpp_type((expr,), result_type, emits_double)
+            if target != "double":
+                return _stored_value(value, target, missing_int)
+            if value is MISSING_INT64:
+                # The selected carrier changes here. Its missingness
+                # depends on the coercion performed at this emission site.
+                raise ValueError("missing integer in a float selection")
+            return _promote_integer(value, target)
         elif isinstance(expr, BinOp):
+            # The chart can replace the complete tree before reading either operand.
+            if reads is not None:
+                literal = reads._rewritten_int_literal(expr)
+                if literal is not None:
+                    return literal
             if expr.op == "and":
                 return boolean(expr.left) and boolean(expr.right)
             if expr.op == "or":
                 return boolean(expr.left) or boolean(expr.right)
             comparing = expr.op in _COMPARISONS
-            ieee = comparing or comparison_operand
-            left = primitive(visit(expr.left, comparison_operand=ieee))
-            right = primitive(visit(expr.right, comparison_operand=ieee))
+            operand = comparing or comparison_operand
+            left = primitive(visit(expr.left, comparison_operand=operand))
+            right = primitive(visit(expr.right, comparison_operand=operand))
             if comparing:
                 if for_input_default:
                     lt = int if left is MISSING_INT64 else type(left)
@@ -460,77 +519,50 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
                         raise ValueError("comparison operand types are not proven")
                     if isinstance(left, str) and expr.op not in ("==", "!="):
                         raise ValueError("string order is not proven")
-                if (for_input_default and type(left) is type(right) is int
-                        and max(abs(left), abs(right)) > _EXACT_DOUBLE_INT
-                        and not all(isinstance(operand, (NumberLiteral, Identifier))
-                                    for operand in (expr.left, expr.right))):
-                    # A computed integer operand can select the double
-                    # wrapper, which can erase the difference between ints.
-                    raise ValueError("integer comparison carrier is not proven")
-                return _compare(expr.op, left, right)
+                return _compare(expr, left, right, result_type, emits_double)
             if for_input_default and (left is MISSING_INT64 or right is MISSING_INT64):
                 raise ValueError("arithmetic on a missing integer")
             if left is None or right is None:
                 return None
+            if (reads is not None
+                    and (_missing_wide_integer(left) or _missing_wide_integer(right))
+                    and reads._arithmetic_checks_integer_na(expr)):
+                return missing_int
             if expr.op == "+" and isinstance(left, str) and isinstance(right, str):
-                if len(left) + len(right) > MAX_SOURCE_CHARS:
-                    raise ValueError("constant string is too long")
                 return left + right
-            if (for_input_default and not comparison_operand and expr.op in ("/", "%")):
-                # The emitted / and % convert both operands to double first,
-                # so an exactly rounded integer quotient can differ past 2**53.
-                return _numeric(_float_arithmetic(expr.op, numeric(left), numeric(right)))
-            if (comparison_operand
-                    and type(left) in (int, float) and type(right) in (int, float)
-                    and (expr.op in ("/", "%") or float in (type(left), type(right)))):
-                # Comparisons consume IEEE values directly; the general
-                # numeric folder still only returns finite results.
-                return _float_arithmetic(
-                    expr.op, arithmetic_operand(left), arithmetic_operand(right),
-                )
             left, right = numeric(left), numeric(right)
+            # As in emitted arithmetic, promote before dividing or taking a
+            # remainder. A relation can observe the resulting infinity.
+            if expr.op in ("/", "%") or float in (type(left), type(right)):
+                return _float_arithmetic(expr.op, left, right)
             result = fold_numeric_expression(f"left {expr.op} right", {"left": left, "right": right})
-            if (for_input_default and type(result) is int
-                    and max(abs(left), abs(right), abs(result)) >= -_INT32_MIN):
-                # Beyond this range the emitter may widen, insert a
-                # missingness check, or perform binary64 arithmetic.
-                raise ValueError("integer arithmetic carrier is not proven")
         elif isinstance(expr, FuncCall):
             spelling = _pine_spelling(expr.callee)
             values = [
                 primitive(visit(arg, comparison_operand=comparison_operand))
                 for arg in _constant_arguments(expr)
             ]
-            if for_input_default and spelling == "int":
-                value, = values
-                if not _INT64_MIN < value < -_INT64_MIN:
-                    return MISSING_INT64
-                return int(value)
-            if for_input_default and spelling == "math.round":
-                # Keep the existing half-away tie rule. The literal and its
-                # rounded value are both in the admitted range above. The
-                # native call itself returns a double, including signed zero.
-                rounded = _pine_round(values[0])
-                return float(rounded) if rounded else math.copysign(0.0, values[0])
+            if spelling == "int" and len(values) == 1 and type(values[0]) is float:
+                return _stored_value(values[0], "int64_t", missing_int)
+            if spelling in _ROUNDING_FUNCTIONS:
+                args = [math.nan if value is None or value is MISSING_INT64 else float(numeric(value))
+                        for value in values]
+                return _ROUNDING_FUNCTIONS[spelling](*args)
             if spelling == "bool" and len(values) == 1:
-                if values[0] is not None and type(values[0]) not in (int, float, bool):
-                    raise ValueError("not a constant numeric cast")
-                if ((comparison_operand or for_input_default)
-                        and type(values[0]) is float and math.isnan(values[0])):
-                    return False
-                return bool(values[0])
+                value, = values
+                # Only comparison operands admit nonfinite intermediate floats.
+                if value is not None and value is not MISSING_INT64 and not (
+                        comparison_operand and type(value) is float):
+                    _numeric(value)
+                return _truth_cast(value)
             if any(value is None for value in values):
                 return None
-            if comparison_operand and len(values) == 1 and type(values[0]) is float:
-                if spelling == "float":
-                    return values[0]
-                # At the lower endpoint the cast succeeds but produces the
-                # sentinel that the relational wrapper also rejects.
-                if spelling == "int" and not -2**63 < values[0] < 2**63:
-                    return None
+            if (comparison_operand and spelling == "float" and len(values) == 1
+                    and type(values[0]) is float):
+                return values[0]
             if ((comparison_operand or for_input_default)
                     and values and spelling in ("math.min", "math.max", "math.sign")):
-                args = [float(arithmetic_operand(value)) for value in values]
+                args = [float(numeric(value)) for value in values]
                 if any(math.isnan(value) for value in args):
                     return math.nan
                 if spelling == "math.sign" and len(args) == 1:
@@ -538,13 +570,6 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
                 if spelling != "math.sign":
                     return _DECLARATION_FUNCTIONS[spelling](args)
             args = [numeric(value) for value in values]
-            if spelling in ("round", "math.round"):
-                if not 1 <= len(args) <= 2 or (
-                    len(args) == 2 and (type(args[1]) is not int
-                                       or abs(args[1]) > _MAX_ROUND_DIGITS)
-                ):
-                    raise ValueError("unsupported constant rounding precision")
-                return _numeric(_pine_round(*args))
             if spelling in _DECLARATION_FUNCTIONS:
                 if spelling in ("math.min", "math.max", "math.avg"):
                     if not args:
@@ -561,7 +586,16 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
 
     try:
         if constant(node):
-            return visit(node), True
+            value = visit(node)
+            # Header bindings supply their planned slot. Input and support
+            # proofs run before layout and can carry an explicit float type.
+            target = storage_type or (
+                "double" if getattr(declaration, "type_hint", None) == "float" else result_type(node)
+            )
+            if type(value) is float:
+                _numeric(value)
+                value = _stored_value(value, target, missing_int)
+            return FoldedBinding(value, target)
     except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
         pass
-    return None, False
+    return None

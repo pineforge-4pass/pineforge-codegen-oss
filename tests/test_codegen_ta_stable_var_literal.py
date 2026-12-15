@@ -14,8 +14,8 @@ import re
 
 import pytest
 
-from pineforge_codegen import transpile
-from pineforge_codegen.ast_nodes import MethodDef
+from pineforge_codegen import Analyzer, CodeGen, transpile
+from pineforge_codegen.ast_nodes import MethodDef, VarDecl
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
@@ -226,7 +226,7 @@ def test_literal_declaration_cannot_retroactively_authorize_earlier_use(
         "pf-trace-helper-transitive-history",
     ],
 )
-def test_any_hidden_history_use_fences_stable_literal_admission(
+def test_literal_admission_follows_the_declarations_history_storage(
     hidden_history: str,
 ) -> None:
     source = (
@@ -234,13 +234,19 @@ def test_any_hidden_history_use_fences_stable_literal_admission(
         + hidden_history
         + f"\n{_FENCED_CALL}\n"
     )
-    expected_line = source.splitlines().index(_FENCED_CALL) + 1
-
-    _assert_exact_ctor_rejection(
-        source,
-        filename="stable-var-hidden-history.pine",
-        expected_line=expected_line,
-    )
+    program = Parser(Lexer(source).tokenize(), source=source).parse()
+    ctx = Analyzer(program).analyze()
+    declaration, = [s for s in ctx.ast.body if isinstance(s, VarDecl) and s.name == "p"]
+    if (id(declaration), "p") in ctx.series_decl_bindings:
+        _assert_exact_ctor_rejection(
+            source,
+            filename="stable-var-hidden-history.pine",
+            expected_line=source.splitlines().index(_FENCED_CALL) + 1,
+        )
+    else:
+        # A history of a parameter or a name in metadata is not storage
+        # for the global. Its constructor can read the literal directly.
+        assert CodeGen(ctx)._resolve_ta_ctor_arg("p") == "5"
 
 
 @pytest.mark.parametrize(
@@ -252,7 +258,7 @@ def test_any_hidden_history_use_fences_stable_literal_admission(
     ],
     ids=["function", "type", "enum"],
 )
-def test_any_user_declaration_fences_narrow_literal_admission(
+def test_unrelated_declaration_keeps_the_literal_constructor(
     declaration: str,
 ) -> None:
     source = (
@@ -260,13 +266,7 @@ def test_any_user_declaration_fences_narrow_literal_admission(
         + declaration
         + f"\n{_FENCED_CALL}\n"
     )
-    expected_line = source.splitlines().index(_FENCED_CALL) + 1
-
-    _assert_exact_ctor_rejection(
-        source,
-        filename="stable-var-declaration-fence.pine",
-        expected_line=expected_line,
-    )
+    assert re.search(r"_ta_rma_\d+\(5\)", _constructor_initializers(transpile(source)))
 
 
 def test_primitive_method_declaration_does_not_fence_narrow_literal_admission() -> None:
@@ -366,7 +366,7 @@ z = ta.sma(close, p)
     compile_cpp(cpp, label=f"stable-var-array-{push_call.startswith('array.')}")
 
 
-def test_any_recursive_callable_invocation_fences_stable_literal() -> None:
+def test_recursive_callable_does_not_hide_the_global_literal() -> None:
     source = '''//@version=6
 strategy("recursive callable control")
 identity(q) => identity_next(q)
@@ -376,11 +376,11 @@ unused = identity(p)
 x = ta.sma(close, p)
 '''
 
-    with pytest.raises(CompileError, match="Unsupported TA constructor length"):
-        transpile(source)
+    program = Parser(Lexer(source).tokenize(), source=source).parse()
+    assert CodeGen(Analyzer(program).analyze())._resolve_ta_ctor_arg("p") == "5"
 
 
-def test_even_immutable_helper_boundary_fails_closed() -> None:
+def test_immutable_helper_gets_the_bound_length() -> None:
     source = '''//@version=6
 strategy("immutable helper parameter")
 requested(int q) => ta.sma(close, q)
@@ -388,8 +388,7 @@ var int p = 5
 observed = requested(p)
 '''
 
-    with pytest.raises(CompileError, match="Unsupported TA constructor length"):
-        transpile(source)
+    assert re.search(r"_ta_sma_\d+\(5\)", _constructor_initializers(transpile(source)))
 
 
 @pytest.mark.parametrize(
@@ -636,7 +635,7 @@ def test_requested_context_admits_only_proven_stable_var_literal_ctor(
     )
 
 
-def test_requested_helper_boundary_fails_closed() -> None:
+def test_requested_helper_gets_the_bound_length() -> None:
     source = '''//@version=6
 strategy("requested stable literal helper fence")
 requestedSma(src, length) => ta.sma(src, length)
@@ -645,8 +644,17 @@ requested = request.security(
     syminfo.tickerid, "60", requestedSma(close, L))
 '''
 
-    with pytest.raises(CompileError, match="Unsupported TA constructor length"):
-        transpile(source)
+    assert re.search(r"_ta_sma_\d+\(5\)", _constructor_initializers(transpile(source)))
+
+
+def test_requested_global_literal_is_not_a_functions_parameter() -> None:
+    source = '''//@version=6
+strategy("Requested global")
+shadow(int L) => L
+var int L = 5
+requested = request.security(syminfo.tickerid, "60", ta.sma(close, L))
+'''
+    assert re.search(r"_sec\d+__ta_sma_\d+\(5\)", _constructor_initializers(transpile(source)))
 
 
 @pytest.mark.parametrize(
@@ -654,9 +662,8 @@ requested = request.security(
     [
         "var int L = 5\nL := close > open ? 6 : 7",
         "var int L = 5\nprior = L[1]",
-        "shadow(int L) => L\nvar int L = 5",
     ],
-    ids=["reassigned", "history", "same-spelled-parameter"],
+    ids=["reassigned", "history"],
 )
 def test_requested_context_does_not_exempt_unadmitted_literal(boundary: str) -> None:
     source = f'''//@version=6

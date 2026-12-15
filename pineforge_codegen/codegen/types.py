@@ -69,8 +69,10 @@ from .helpers import (
     NA_PRESERVING_INT_TYPES,
     evaluate_args_once,
     na_preserving_int_cast,
+    operator_cpp_type,
     pine_truth_cast,
     requested_string_global,
+    ternary_cpp_type,
 )
 from .. import signatures as sigs
 from ..array_binding import ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_result_spec
@@ -137,6 +139,85 @@ COLLECTION_MUTATING_METHODS = frozenset({
 _BOOL_RESULT_BINOPS = frozenset({
     "==", "!=", "<", ">", "<=", ">=", "and", "or", "&&", "||",
 })
+
+
+def scalar_literal_cpp_type(node):
+    """C++ type of a literal, including the double used for a bare na."""
+    if isinstance(node, NumberLiteral):
+        return "double" if isinstance(node.value, float) else "int"
+    if isinstance(node, BoolLiteral):
+        return "bool"
+    if isinstance(node, ColorLiteral):
+        return "int64_t"
+    if isinstance(node, StringLiteral):
+        return "std::string"
+    if isinstance(node, NaLiteral):
+        return "double"
+    return None
+
+
+def known_scalar_pine_type(value):
+    """The primitive type of a literal substituted for a known scalar read."""
+    if isinstance(value, bool):
+        return PineType.BOOL
+    if isinstance(value, str):
+        return PineType.STRING
+    if isinstance(value, int):
+        return PineType.INT
+    if isinstance(value, float):
+        return PineType.FLOAT
+    return None
+
+
+def known_scalar_cpp_type(value):
+    return PINE_TYPE_TO_CPP.get(known_scalar_pine_type(value))
+
+
+def ternary_target_cpp_type(links, infer_type, emits_double):
+    """Return the arm conversion the visitor emits, or None for native operands."""
+    node = links[0]
+    if (TypeInferer._selection_contains_na(node)
+            or any(emits_double(arm) for link in links
+                   for arm in (link.true_val, link.false_val))):
+        return infer_type(node)
+    return None
+
+
+def emitted_operator_is_double(node, emits_double, infer_type):
+    """Follow native operand types when the operator needs no wide lowering."""
+    if isinstance(node, UnaryOp):
+        return node.op not in ("not", "!") and emits_double(node.operand)
+    if isinstance(node, BinOp):
+        if node.op in _BOOL_RESULT_BINOPS:
+            return False
+        if node.op in ("/", "%"):
+            return True
+        return emits_double(node.left) or emits_double(node.right)
+    # A conditional can narrow a double arm before an enclosing operator reads it.
+    return ternary_target_cpp_type((node,), infer_type, emits_double) == "double"
+
+
+def intrinsic_cpp_types(namespace, name, arity):
+    """The intrinsic's member type and the type of its inline expression."""
+    declared = sigs.get_return_type(namespace, name, arity)
+    cpp_type = PINE_TYPE_TO_CPP.get(declared, "double")
+    if (namespace, name) in TypeInferer._DOUBLE_EMITTING_INT_CALLS:
+        return ("int64_t" if declared == PineType.INT else cpp_type), "double"
+    return cpp_type, cpp_type
+
+
+NA_SCALAR_CPP = frozenset((*NA_PRESERVING_INT_TYPES, "double"))
+
+
+def uses_float_comparator(left_type, right_type):
+    """Choose the double comparison after the operands have been evaluated."""
+    return (left_type in NA_SCALAR_CPP and right_type in NA_SCALAR_CPP
+            and "double" in (left_type, right_type))
+
+
+def comparison_has_double_operand(left, right, emits_double):
+    """A native C++ comparison promotes the other number to double as well."""
+    return emits_double(left) or emits_double(right)
 
 
 class TypeInferer:
@@ -655,6 +736,14 @@ class TypeInferer:
     def _int_fits_int64(value: int) -> bool:
         return -(1 << 63) <= value < (1 << 63)
 
+    def _rewritten_int_literal(self, node: BinOp) -> int | None:
+        """The chart replaces a whole integer tree before visiting its operands."""
+        value = self._pure_int_literal_value(node)
+        if (value is not None and not self._int_fits_int32(value)
+                and self._int_fits_int64(value)):
+            return value
+        return None
+
     def _pure_int_literal_value(self, node, names: bool = True,
                                 global_scope: bool = False) -> int | None:
         """Exact value of an expression built only from int literals, the
@@ -699,14 +788,29 @@ class TypeInferer:
             return left * right
         return None
 
+    def _scalar_read_values(self, node: Identifier):
+        """Return the standalone literal and the operand for a whole integer tree.
+
+        A shadowed scalar reads its member. Only the bound outer declaration
+        can still supply the cached number for an exact integer expression.
+        """
+        name = node.name
+        known = getattr(self, "_known_vars", {})
+        if (name not in known
+                or name in getattr(self, "_input_backed_vars", ())
+                or self._known_var_is_lexically_shadowed(name)
+                or id(node) in getattr(self, "_outer_var_init_reads", ())):
+            return None, None
+        binding = self.ctx.identifier_decl_bindings.get(id(node))
+        outer = self._primitive_block_shadow_globals.get(name)
+        if outer is not None and binding != (id(outer), name):
+            return None, None
+        value = known[name]
+        shadowed = binding is not None and binding[0] in self.ctx.primitive_block_shadow_types
+        return (None if shadowed else value), value
+
     def _inlined_int_constant(self, node: Identifier) -> int | None:
-        """The int a name is emitted as when ``_visit_ident`` inlines it as a
-        literal (a never-reassigned constant: ``const int MS = 7200000``,
-        ``int step = 2 * 60 * 60 * 1000``), else None. Every read that
-        ``_visit_expr`` / ``_visit_ident`` renders otherwise is None: a
-        dropped no-data request, a ``request.security`` fallback frame, a
-        parameter, a bar field or built-in, an input, and a local that
-        shadows the constant."""
+        """The exact integer available to a literal tree in this scope."""
         if node.annotations and UNPINNED_ANNOTATION in node.annotations:
             return None
         if getattr(self, "_security_fallback_frame", None) is not None:
@@ -718,13 +822,7 @@ class TypeInferer:
                 or name in getattr(self, "_current_func_param_types", ())
                 or name in BAR_FIELDS or name in BAR_BUILTINS):
             return None
-        known = getattr(self, "_known_vars", {})
-        if (name not in known
-                or name in getattr(self, "_input_backed_vars", ())
-                or self._known_var_is_lexically_shadowed(name)
-                or id(node) in getattr(self, "_outer_var_init_reads", ())):
-            return None
-        value = known[name]
+        _, value = self._scalar_read_values(node)
         if isinstance(value, bool) or not isinstance(value, int):
             return None
         return value
@@ -1227,6 +1325,10 @@ class TypeInferer:
                 and self._infer_type(node) in ("int", "int64_t", "double")
                 and not self._integer_slot_value_is_present(node)
                 and self._int_operand_may_be_na(node))
+
+    def _arithmetic_checks_integer_na(self, node: BinOp) -> bool:
+        """A guard selected by either operand checks both original values."""
+        return any(self._integer_na_operand(side) for side in (node.left, node.right))
 
     def _integer_slot_value_is_present(self, node) -> bool:
         """Prove integer presence without losing the physical slot's sentinel.
@@ -5108,7 +5210,7 @@ class TypeInferer:
         if not isinstance(node, FuncCall):
             return False
         func_name, namespace = self._resolve_callee(node.callee)
-        return (namespace == "math" and func_name in ("floor", "ceil", "round")
+        return ((namespace, func_name) in self._DOUBLE_EMITTING_INT_CALLS
                 and len(node.args) == 1 and not node.kwargs)
 
     _FLOAT_RESULT_TA = frozenset({
@@ -5265,11 +5367,9 @@ class TypeInferer:
             _memo = {}
         if node is None:
             return False
-        if isinstance(node, NumberLiteral):
-            return isinstance(node.value, float)
-        if isinstance(node, (BoolLiteral, StringLiteral, ColorLiteral)):
-            # A colour literal lowers to a packed-ARGB ``int64_t`` literal.
-            return False
+        literal = scalar_literal_cpp_type(node)
+        if literal is not None:
+            return literal == "double"
         if isinstance(node, Subscript) and isinstance(node.object, Identifier):
             # A history read keeps the series' element type.
             base = node.object.name
@@ -5294,29 +5394,11 @@ class TypeInferer:
             if (namespace == "strategy"
                     and node.member in self._INTEGRAL_STRATEGY_MEMBERS):
                 return False
-        if isinstance(node, NaLiteral):
-            return True
-        if isinstance(node, UnaryOp):
-            if node.op in ("not", "!"):
-                return False
-            return self._emitted_value_is_double(node.operand, _memo=_memo)
-        if isinstance(node, BinOp):
-            if node.op in _BOOL_RESULT_BINOPS:
-                return False
-            if node.op in ("/", "%"):
-                # Both lower through an explicit double form
-                # (``(double)a / (double)b`` / ``std::fmod``).
-                return True
+        if isinstance(node, (UnaryOp, BinOp, Ternary)):
             if self._na_aware_wide_is_double(node, _memo=_memo):
-                # ``_wide_int_arith_cpp``'s na-aware form.
                 return True
-            return (self._emitted_value_is_double(node.left, _memo=_memo)
-                    or self._emitted_value_is_double(node.right, _memo=_memo))
-        if isinstance(node, Ternary):
-            # C++ gives a mixed int/double conditional the common type
-            # ``double``, so one double arm narrows the whole expression.
-            return (self._emitted_value_is_double(node.true_val, _memo=_memo)
-                    or self._emitted_value_is_double(node.false_val, _memo=_memo))
+            return emitted_operator_is_double(
+                node, partial(self._emitted_value_is_double, _memo=_memo), self._infer_type)
         if isinstance(node, Identifier):
             name = node.name
             tuple_type = (
@@ -5365,10 +5447,8 @@ class TypeInferer:
                     # The empty-array arm of these templates is na<double>().
                     return True
             if (namespace, func_name) in self._DOUBLE_EMITTING_INT_CALLS:
-                # The one-argument forms compute doubles even for Pine ints.
-                # The precision overload already returns a Pine float.
                 arity = len(node.args) + len(node.kwargs or {})
-                return arity == 1 or sigs.get_return_type(namespace, func_name, arity) == PineType.FLOAT
+                return intrinsic_cpp_types(namespace, func_name, arity)[1] == "double"
             if namespace is None and func_name in ("int", "bool"):
                 # Already spelled as an explicit, na-preserving cast.
                 return False
@@ -5515,8 +5595,19 @@ class TypeInferer:
     _NONFINITE_INT_READ_OPS = frozenset({"<", ">", "<=", ">=", "==", "!="})
     NONFINITE_INT_ORDERING_OPS = frozenset({"<", ">", "<=", ">="})
 
+    @staticmethod
+    def _ordered_int_type(cpp, binding, ordered):
+        return "double" if cpp in ("int", "int64_t") and binding in ordered else cpp
+
     def _plan_nonfinite_int_reads(self, members) -> dict[tuple[int, str], set[int]]:
-        """Map each infinity-preserving chart binding to its ordered reads.
+        writers = (
+            decl for name, bindings in members.items() for key, decl in bindings.items()
+            if self._writes_plain_member(key, name)
+        )
+        return self._ordered_int_reads(writers, (self.ctx.ast,))
+
+    def _ordered_int_reads(self, declarations, roots) -> dict[tuple[int, str], set[int]]:
+        """Map each infinity-preserving binding to its ordered reads.
 
         ``math.floor(100 / 0)`` is +Infinity in TradingView, even in an ``int``
         variable: ``>``/``>=`` against any number hold and ``<``/``<=`` do not,
@@ -5540,12 +5631,10 @@ class TypeInferer:
         # Eligibility belongs to one declaration. A parameter, local or
         # sibling of the same spelling neither qualifies nor vetoes it.
         candidates = {
-            (key, name)
-            for name, bindings in members.items()
-            for key, decl in bindings.items()
-            if isinstance(decl, VarDecl) and self._writes_plain_member(key, name)
+            (id(decl), decl.name)
+            for decl in declarations if isinstance(decl, VarDecl)
             and decl.type_hint in (None, "int") and self._is_int_valued_math_call(decl.value)
-            and not self._decl_binding_is_series(key, name)
+            and not self._decl_binding_is_series(id(decl), decl.name)
         }
         if not candidates:
             return ordered
@@ -5564,7 +5653,7 @@ class TypeInferer:
                     and (parent.kwargs.get("qty") is child
                          or (len(parent.args) > 2 and parent.args[2] is child)))
 
-        pending = [self.ctx.ast]
+        pending = list(roots)
         while pending:
             node = pending.pop()
             for child in syntax_children(node):
@@ -6402,16 +6491,9 @@ class TypeInferer:
             # A callable-result history read keeps the callable's scalar
             # family. Collection subscripts follow separate element-type paths.
             return self._infer_type(node.object)
-        if isinstance(node, NumberLiteral):
-            return "double" if isinstance(node.value, float) else "int"
-        if isinstance(node, BoolLiteral):
-            return "bool"
-        if isinstance(node, ColorLiteral):
-            return "int64_t"
-        if isinstance(node, StringLiteral):
-            return "std::string"
-        if isinstance(node, NaLiteral):
-            return "double"
+        literal = scalar_literal_cpp_type(node)
+        if literal is not None:
+            return literal
         if isinstance(node, Identifier):
             lexical_tuple_type = self._lexical_tuple_cpp_type(node)
             if lexical_tuple_type is not None:
@@ -6444,15 +6526,9 @@ class TypeInferer:
                 return "double"
             if (node.name in self._known_vars
                     and not self._known_var_is_lexically_shadowed(node.name)):
-                val = self._known_vars[node.name]
-                if isinstance(val, bool):
-                    return "bool"
-                if isinstance(val, str):
-                    return "std::string"
-                if isinstance(val, int):
-                    return "int"
-                if isinstance(val, float):
-                    return "double"
+                known_type = known_scalar_cpp_type(self._known_vars[node.name])
+                if known_type is not None:
+                    return known_type
             if node.name in getattr(
                 self, "_current_func_series_param_types", {}
             ):
@@ -6528,7 +6604,7 @@ class TypeInferer:
                 # ``math.floor(x)`` and its kin are 64-bit ints in Pine: the
                 # slot that stores one is ``int64_t``, narrowed from the
                 # ``double`` the lowering computes with the range-checked cast.
-                return "int64_t"
+                return intrinsic_cpp_types(namespace, func_name, len(node.args))[0]
             if (func_name == "int" and namespace is None and node.args
                     and self._int_cast_arg_is_floating(
                         node.args[0],
@@ -6629,16 +6705,8 @@ class TypeInferer:
             if func_name and sigs.is_intrinsic_function(namespace, func_name):
                 ret = sigs.get_return_type(namespace, func_name, len(node.args))
                 return PINE_TYPE_TO_CPP.get(ret, "double")
-        if isinstance(node, BinOp):
-            if node.op in ("==", "!=", ">", "<", ">=", "<=", "and", "or"):
-                return "bool"
-            lt = self._infer_type(node.left)
-            rt = self._infer_type(node.right)
-            if lt == "std::string" or rt == "std::string":
-                return "std::string"
-            return "double"
-        if isinstance(node, UnaryOp) and node.op == "not":
-            return "bool"
+        if isinstance(node, (BinOp, UnaryOp)):
+            return operator_cpp_type(node, self._infer_type)
         if isinstance(node, MemberAccess):
             owner = self._type_spec_from_expr(node.object)
             ename = ValueBindings.namespace_name(node.object, owner_spec=owner)
@@ -6721,17 +6789,7 @@ class TypeInferer:
             ft = self._infer_type(
                 node.false_val, _ternary_types=_ternary_types,
             )
-            if tt.startswith("std::vector") or ft.startswith("std::vector"):
-                return tt if tt.startswith("std::vector") else ft
-            if tt == "std::string" or ft == "std::string":
-                return "std::string"
-            if tt == "double" or ft == "double":
-                return "double"
-            if tt == "int64_t" or ft == "int64_t":
-                return "int64_t"
-            if tt == "bool" and ft == "bool":
-                return "bool"
-            return tt
+            return ternary_cpp_type(tt, ft)
         # Block-as-expression cases: read the type of the last statement of
         # the first branch / case; matches Pine semantics for ``x = if...``.
         if isinstance(node, IfStmt):

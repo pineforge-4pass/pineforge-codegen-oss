@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 
 from ..ast_nodes import (
-    Identifier, MemberAccess, TypeDecl, EnumDecl, FuncCall, FuncDef, MethodDef,
+    BinOp, Identifier, MemberAccess, TypeDecl, EnumDecl, FuncCall, FuncDef, MethodDef,
     VarDecl, Assignment, TupleAssign, ForStmt, ForInStmt,
 )
 from ..limits import iter_ast_nodes
@@ -33,6 +33,37 @@ NA_PRESERVING_INT_TYPES = ("int", "int64_t")
 _INT_LITERAL_TEXT = re.compile(
     r"^\s*\(?(?:[-+]?\d+)(?:LL|ULL|L|U)?\)?\s*$"
 )
+
+
+# Both the numeric constructor grammar and the chart use this member type.
+NUMERIC_OPERATOR_CPP_TYPE = "double"
+
+
+def operator_cpp_type(node, infer_type) -> str:
+    """The type used for an operator when inferring a destination."""
+    if isinstance(node, BinOp):
+        if node.op in ("==", "!=", ">", "<", ">=", "<=", "and", "or"):
+            return "bool"
+        if "std::string" in (infer_type(node.left), infer_type(node.right)):
+            return "std::string"
+    elif node.op == "not":
+        return "bool"
+    return NUMERIC_OPERATOR_CPP_TYPE
+
+
+def ternary_cpp_type(tt: str, ft: str) -> str:
+    """The common C++ destination for two typed value arms."""
+    if tt.startswith("std::vector") or ft.startswith("std::vector"):
+        return tt if tt.startswith("std::vector") else ft
+    if tt == "std::string" or ft == "std::string":
+        return "std::string"
+    if tt == "double" or ft == "double":
+        return "double"
+    if tt == "int64_t" or ft == "int64_t":
+        return "int64_t"
+    if tt == "bool" and ft == "bool":
+        return "bool"
+    return tt
 
 
 def requested_string_global(ctx, node) -> bool:

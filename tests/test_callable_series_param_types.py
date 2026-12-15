@@ -232,6 +232,22 @@ if bar_index == 0
         assert _compile_and_run(cpp + driver) == "1 19.75 1\n"
 
 
+def test_history_receiver_does_not_need_a_bridge_for_an_unrelated_local() -> None:
+    source = """//@version=6
+strategy("Method history")
+method previous(float self) => self[1]
+float sample = close
+prior = sample[1]
+if close > open
+    float sample = open
+    other = sample + 1
+observed = sample.previous()
+"""
+    cpp = transpile(source)
+    assert "Series<double> sample;" in cpp
+    assert "Series<double> _series_arg_" not in cpp
+
+
 def test_untyped_method_history_specializes_both_source_orders_natively() -> None:
     driver = r'''
 #include <iostream>

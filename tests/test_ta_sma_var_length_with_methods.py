@@ -3,8 +3,8 @@
 The stable literal proof is intentionally narrow: a direct, never-reassigned
 ``var int`` may size ``ta.sma`` once per run. A ``var`` the script reassigns
 from its own value varies by bar, so the call reads it on every call through
-the series class; a ``varip`` or a ``var`` that is not shown to vary by bar
-remains unsupported.
+the series class. An unwritten integer literal sizes the constructor for
+both ``var`` and ``varip``.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import re
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
 
 
@@ -148,16 +147,10 @@ def test_method_shapes_match_their_method_free_controls(method_prefix: str) -> N
         ),
     ],
 )
-def test_length_a_method_can_touch_stays_refused(source_tail: str) -> None:
-    # The method declaration no longer fences the whole script, so these two
-    # shapes are held by the receiver and binding-count checks: each must
-    # refuse the length itself, at the ta.sma call. Neither varies by bar.
-    with pytest.raises(CompileError) as caught:
-        transpile(HEADER + source_tail)
-
-    diagnostic, = caught.value.diagnostics
-    assert diagnostic.code == "PF-E5092"
-    assert "Unsupported TA constructor length 'p' for ta.sma" in str(caught.value)
+def test_receiver_and_method_parameter_leave_the_literal_length_bound(source_tail: str) -> None:
+    cpp = transpile(HEADER + source_tail)
+    assert re.search(r"_ta_sma_\d+\(5\)", cpp)
+    assert "_PFSeriesSma" not in cpp
 
 
 def test_length_a_method_assigns_is_read_on_each_call() -> None:
@@ -226,14 +219,9 @@ def test_reassigned_var_length_is_read_on_each_call(prefix: str, case: str) -> N
         pytest.param("", id="varip-without-method"),
     ],
 )
-def test_varip_length_stays_refused(prefix: str) -> None:
+def test_unwritten_varip_sizes_the_same_sma_as_var(prefix: str) -> None:
     source = _sma_source(prefix, length="varip int p = 5")
-
-    with pytest.raises(CompileError) as caught:
-        transpile(source)
-
-    diagnostic, = caught.value.diagnostics
-    assert diagnostic.code == "PF-E5092"
+    assert _run(source, "varip-length") == _run(_sma_source(prefix), "var-length")
 
 
 def test_literal_sma_length_is_unchanged_by_a_method() -> None:

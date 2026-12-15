@@ -123,7 +123,7 @@ from .unicode_case import CASE_MAPPING_CPP, CASE_MAPPING_MARKER
 
 # Keep the late-selected include beside the headers the C++ allowlist reads.
 ENUM_STRING_INCLUDE = '#include <pineforge/source/pine_policy_support.hpp>'
-LOOP_CLOCK_INCLUDE = '#include <chrono>'
+LOOP_CLOCK_INCLUDE = '#include <array>\n#include <chrono>'
 LOOP_WATCHDOG_CPP = """struct @TYPE@ {
     static constexpr unsigned interval = 256;
     struct State {
@@ -1823,7 +1823,7 @@ private:
                     or member_udt_type in DRAWING_TYPE_TO_CPP):
                 continue
             if safe not in self._series_var_member_names:
-                cpp_val = self._resolve_known(init_expr)
+                cpp_val = self._resolve_known(init_expr, self._persistent_scalar_cpp_type(name, ptype))
                 cpp_val = self._typed_na_init(cpp_val, name, ptype)
                 if self._is_compile_time_value(cpp_val):
                     init_parts.append(f"{safe}({cpp_val})")
@@ -2538,7 +2538,7 @@ private:
                             break
                     continue
                 if self._binding_is_series(name, safe):
-                    cpp_val = self._resolve_known(init_expr)
+                    cpp_val = self._resolve_known(init_expr, self._persistent_scalar_cpp_type(name, ptype))
                     cpp_val = self._typed_na_init(cpp_val, name, ptype)
                     nul_literal = self._first_bar_nul_literal(name)
                     if nul_literal is not None:
