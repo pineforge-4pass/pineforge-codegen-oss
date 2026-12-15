@@ -33,7 +33,7 @@ def _samples_before(cpp, signal):
         )
         assert write, assignment[1]
         assert f"else {member}.update({write[1]});" in before
-        assert cpp.count(f"{member}.push(") == 1
+        assert len(re.findall(rf"\b{member}\.push\(", cpp)) == 1
         values.append(write[1])
     return values
 
