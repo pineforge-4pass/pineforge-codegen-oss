@@ -19,6 +19,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from tests._e2e import closed_trades, derive_chart_feed
+from tests._private_fixtures import fixture_path
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "open_items_tv"
@@ -30,7 +31,7 @@ WINDOW_END_MS = int(dt.datetime(2025, 4, 4, tzinfo=dt.timezone.utc).timestamp() 
 def tape(name: str) -> list[dict]:
     """``{"entry": (ms, signal), "exit": (ms, signal)}`` per tape trade."""
     trades: dict[str, dict] = {}
-    with (FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    with fixture_path(FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             side = "entry" if row["Type"].startswith("Entry") else "exit"
             when = dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")

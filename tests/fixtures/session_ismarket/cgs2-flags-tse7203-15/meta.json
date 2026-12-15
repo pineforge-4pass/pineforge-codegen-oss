@@ -2,7 +2,7 @@
   "title": "Session flags probe",
   "slug": "cgs2-flags-tse7203-15",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-26T09:27:40.216Z",
   "chart": {
     "symbol": "TSE:7203",

@@ -2,7 +2,7 @@
   "title": "W8B readout: setters and getters on deleted and collected boxes",
   "slug": "w8b-box-delete-setter",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-27T16:23:20.887Z",
   "chart": {
     "symbol": "BINANCE:ETHUSDT.P",

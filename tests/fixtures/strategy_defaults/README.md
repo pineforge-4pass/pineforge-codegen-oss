@@ -19,11 +19,11 @@ Pine v6 strategy defaults study; these seven tapes are the rows this repository 
 Each directory is one TradingView export (the export covers the whole
 requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
 for byte, alongside `metrics.json` and `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
-of `tv_trades.csv`. The probes are synthetic, written for this lane; no closed
+of `tv_trades.csv`. The probes are synthetic examples of strategy defaults; no closed
 or scraped strategy is involved. Every probe trades the same signal (a
 10/30-bar SMA cross, long only, entered from flat and closed on the opposite
-cross), so the tapes differ only in how TradingView sized each entry. Export
-parameters (via maintainers' TradingView export tooling): `BINANCE:ETHUSDT.P`,
+cross), so the tapes differ only in how TradingView sized each entry.
+TradingView strategy exports: `BINANCE:ETHUSDT.P`,
 15-minute chart, `2025-04-01` through `2025-05-01`.
 
 | tape | trades | `strategy()` declares | first entry (2025-04-01 23:30 UTC+8, 1910) | tv_trades.csv sha256 |

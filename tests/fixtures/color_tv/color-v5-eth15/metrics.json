@@ -8,7 +8,7 @@
   "deepBacktesting": true,
   "trades": 576,
   "tvTradesCsv": "tv_trades.csv",
-  "tapeChannel": "ws-report-v1",
+  "tapeChannel": "TradingView strategy export",
   "sourceArtifactHash": "022c82b9a805c4943f47864283f0242d3bd0f497542a1edfc493b02e6b41e5a9",
   "tvTradesCsvHash": "6173b30fbb1a0f21ed49b98b1678b51ff8badf500cc171ec0ae3eadc13e5688c",
   "wsProvenance": {

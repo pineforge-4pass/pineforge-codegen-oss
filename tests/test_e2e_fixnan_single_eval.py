@@ -30,6 +30,7 @@ from tests._e2e import (
     Build, assert_same_runs, chart_feed_head, closed_trades, derive_chart_feed,
     execute_all, ok, skip_unless_e2e_env,
 )
+from tests._private_fixtures import fixture_path
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "w2_trio_tv"
@@ -98,7 +99,7 @@ def test_fixnan_traces_and_trades_like_a_spelled_out_fixnan(runs):
 
 def _tape(name: str) -> list[dict]:
     trades: dict[str, dict] = {}
-    with (FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    with fixture_path(FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             side = "entry" if row["Type"].startswith("Entry") else "exit"
             when = dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
