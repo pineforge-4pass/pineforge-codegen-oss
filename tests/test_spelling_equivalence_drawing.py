@@ -132,3 +132,21 @@ def test_1740_color_rgb_transparency():
     computed = _rhs("color.rgb(1, 2, 3, transp=10 + 30)")
     assert "pine_color::new_color(" in direct
     assert computed == direct
+
+
+def test_1460_gradient_na_endpoint_fades_the_other_colour():
+    # Pine manual: the gradient "starts with no color at all" with na as bottom_color.
+    # https://www.tradingview.com/pine-script-docs/visuals/colors/
+    literal = _rhs("color.from_gradient(5, 0, 10, na, color.red)")
+    held = _rhs("color.from_gradient(5, 0, 10, color.red, shade)", "color shade = na\n")
+    assert "_pf_gradient_a = (na<int64_t>());" in literal
+    assert "shade" in held
+    # At either midpoint, keep red's RGB and interpolate alpha from/to zero.
+    for rhs, missing, present in ((literal, "a", "b"), (held, "b", "a")):
+        fade = (f"if (is_na(_pf_gradient_{missing})) "
+                f"_pf_gradient_{missing} = _pf_gradient_{present} & 0xFFFFFF;")
+        assert "return 0;" not in rhs
+        assert rhs.index("if (_pf_gradient_v >=") < rhs.index(fade)
+        assert rhs.index(fade) < rhs.index("_pf_shift < 32")
+        assert "(_pf_to - _pf_from) * _pf_fraction" in rhs
+        assert "return _pf_packed;" in rhs
