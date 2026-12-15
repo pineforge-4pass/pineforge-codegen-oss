@@ -179,3 +179,26 @@ if close < open
         store = re.search(rf"^ +(\w+) = {value};$", cpp, re.M)
         assert store, value
         assert re.search(rf"^ +{width} {store[1]} = 0;$", cpp, re.M), (value, width, store[1])
+
+
+def test_block_timestamp_does_not_widen_outer_simple_argument():
+    """#725: the call outside the block uses the outer integer, not the epoch."""
+    body = """keep(simple int value) => value
+int amount = 7
+if close > open
+    int amount = time
+result = keep(amount)
+"""
+    cpp = transpile(HEADER + body)
+    assert "int amount = 0;" in cpp
+    assert re.search(r"^ +amount = 7;$", cpp, re.M)
+    store = re.search(r"^ +(\w+) = current_bar_\.timestamp;$", cpp, re.M)
+    assert store and store[1] != "amount"
+    assert re.search(rf"^ +int64_t {store[1]} = 0;$", cpp, re.M)
+    assert re.search(r"\bkeep\((?:amount|7)\)", cpp)
+
+    # The original literal can be inlined. A later write of the same value
+    # prevents folding so we can check which member the call actually reads.
+    unfolded = transpile(HEADER + body + "amount := 7\n")
+    assert "int amount = 0;" in unfolded
+    assert "keep(amount)" in unfolded
