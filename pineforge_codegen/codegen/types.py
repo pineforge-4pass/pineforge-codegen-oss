@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+from dataclasses import dataclass
 from functools import partial
 
 from . import graph_journal
@@ -52,7 +53,7 @@ from ..collection_history import has_history_concat, history_annotation
 from ..cpp_names import cpp_identifier_fragment
 from ..errors import CodegenInvariantError, Phase
 from ..external_requests import UNPINNED_ANNOTATION
-from ..limits import iter_ast_nodes
+from ..limits import iter_ast_nodes, syntax_children
 from ..builtin_constants import BUILTIN_ENUM_STORAGE, builtin_constant, is_builtin_enum
 from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type
 from ..matrix_overloads import matrix_sum_has_rhs
@@ -97,6 +98,20 @@ from .tables import (
     ARRAY_JOURNAL_FULL_METHODS,
     journal_array_method,
 )
+
+
+@dataclass(frozen=True)
+class _Int32Counter:
+    """Literal resets and additive writes to one persistent integer."""
+
+    seed_bound: int
+    bound: int | None
+    steps: dict[int, int]  # RHS identity -> signed displacement
+
+    def update_limit(self, rhs) -> int:
+        """Largest operand magnitude with a guaranteed finite int result."""
+        return (1 << 31) - 1 - abs(self.steps[id(rhs)])
+
 
 # Collection (array / map / matrix) methods that MUTATE the receiver in place.
 # Used by the BUG-2 collection-lvalue-alias path to decide whether a local
@@ -821,9 +836,8 @@ class TypeInferer:
             return None
         return f"static_cast<int64_t>({result}LL)"
 
-    # A runtime integer the C++ holds in 32 bits (bar_index, a counter, a loop
-    # binder, an input without a declared range) is taken to stay within 2**24
-    # (16 777 216: more bars than thirty years of one-minute data).
+    # Legacy operand estimate for e.g. bar_index, loop binders and inputs
+    # without a declared range. This is not a bound on chart executions.
     _RUNTIME_INT_BOUND = 1 << 24
 
     def _int_arith_leaves_int32(self, node, owner_info=None) -> bool:
@@ -847,21 +861,21 @@ class TypeInferer:
         """The bound on ``|value|`` of a ``+ - *`` over two 32-bit integer
         operands, uncapped; None when an operand is not one."""
         binding_bounds = {} if binding_bounds is None else binding_bounds
-        left = self._narrow_int_bound(node.left, owner_info, binding_bounds)
+        left = self._narrow_int_bound(node.left, owner_info, binding_bounds, node)
         if left is None:
             return None
-        right = self._narrow_int_bound(node.right, owner_info, binding_bounds)
+        right = self._narrow_int_bound(node.right, owner_info, binding_bounds, node)
         if right is None:
             return None
         return left * right if node.op == "*" else left + right
 
     def _narrow_int_bound(self, node, owner_info=None,
-                          binding_bounds=None) -> int | None:
+                          binding_bounds=None, operation=None) -> int | None:
         """A bound on ``|value|`` of an integer expression the C++ holds in a
         32-bit ``int``, else None (a double, a 64-bit integer, or a shape this
         does not know). Literals and inlined constants are exact, an
         ``input.int`` is its declared range (its default and 2**24 without
-        one), and any other runtime integer is ``_RUNTIME_INT_BOUND``."""
+        one). A persistent counter has its own binding-specific range."""
         binding_bounds = {} if binding_bounds is None else binding_bounds
         if isinstance(node, NumberLiteral):
             value = node.value
@@ -883,6 +897,18 @@ class TypeInferer:
                     for arm in (node.true_val, node.false_val)]
             return None if None in arms else max(arms)
         if isinstance(node, Identifier):
+            key = self.ctx.identifier_decl_bindings.get(id(node))
+            counter = self._int32_counter(key)
+            if counter is not None:
+                # The direct update is guarded by |value| <= INT_MAX - |step|.
+                # Widen the slot if even a seed/reset exceeds that limit.
+                if id(operation) in counter.steps:
+                    return max(counter.seed_bound, counter.update_limit(operation))
+                # Without an execution bound a changing counter may hold
+                # any finite int. Use that range for the consumer, not the
+                # generic runtime estimate or the size of the increment.
+                limit = counter.bound
+                return (1 << 31) - 1 if limit is None else limit
             bound = self._narrow_int_name_bound(node.name, owner_info)
             if bound is not None:
                 return bound
@@ -1383,10 +1409,16 @@ class TypeInferer:
                         # Division/remainder can create NaN even with a
                         # present RHS, regardless of the destination width.
                         return False
-                    if cpp_type == "int" and (
-                            operations or not self._int32_writes_in_range(
-                                declaration, binding[1])):
-                        return False
+                    if cpp_type == "int":
+                        if operations:
+                            return False
+                        counter = self._int32_counter(binding[0])
+                        if counter is not None:
+                            if counter.bound is None:
+                                return False
+                        elif any(self._integer_presence_int32_constant(source) is None
+                                 for source, _owner in binding[1]):
+                            return False
                     pending.extend(binding[1])
                     continue
                 if self._int_operand_may_be_na(value, lexical_owner):
@@ -1424,52 +1456,36 @@ class TypeInferer:
                 return False
         return True
 
-    def _int32_writes_in_range(self, decl: VarDecl, values) -> bool:
-        """Require a present seed and bound every store to this declaration.
+    def _int32_counter(self, key) -> _Int32Counter | None:
+        if key is None or key[0] not in self.ctx.var_member_metadata_by_node:
+            return None
+        return self._int_binding_inventory()[2].get(key)
 
-        For a chart counter updated at most once per site per bar, bound
-        the accumulated displacement over the same bar-index range as
-        _narrow_int_name_info. Count both arms even if mutually exclusive.
-        """
-        largest_seed = total_step = 0
-        key = (id(decl), decl.name)
-        for source, _owner in values:
+    def _counter_range(self, key, sources) -> _Int32Counter | None:
+        """A reset replaces the value; a self-step uses that exact binding."""
+        largest_seed = 0
+        steps = {}
+        for index, (source, _owner) in enumerate(sources):
             literal = self._integer_presence_int32_constant(source)
             if literal is not None:
                 largest_seed = max(largest_seed, abs(literal))
                 continue
-            if (source is decl.value or not decl.is_var or decl.is_varip
-                    or not isinstance(source, BinOp) or source.op not in ("+", "-")):
-                return False
+            if not index or not isinstance(source, BinOp) or source.op not in ("+", "-"):
+                return None
             counter, delta = source.left, source.right
             if source.op == "+" and isinstance(delta, Identifier):
                 counter, delta = delta, counter
             if (not isinstance(counter, Identifier)
                     or self.ctx.identifier_decl_bindings.get(id(counter)) != key):
-                return False
+                return None
             step = self._integer_presence_int32_constant(delta)
             if step is None:
-                return False
-            total_step += abs(step)
-        if not total_step:
-            return True
-        if (self.ctx.strategy_params.get("calc_on_order_fills")
-                or self.ctx.strategy_params.get("calc_on_every_tick")):
-            return False
-        writes = self._writes_by_decl.get(key, set())
-        if len(writes) != len(values) - 1:
-            return False
-        # A loop, callable or embedded expression need not execute just
-        # once per bar. Only chart statements outside loops prove this.
-        if not hasattr(self, "_single_bar_write_sites"):
-            self._single_bar_write_sites = {
-                id(stmt) for stmt, in_loop in self._walk_global_scope_with_loopflag(
-                    self.ctx.ast.body, False)
-                if not in_loop and isinstance(stmt, Assignment) and stmt.op == ":="
-            }
-        return (writes <= self._single_bar_write_sites
-                and self._int_fits_int32(
-                    largest_seed + (self._RUNTIME_INT_BOUND + 1) * total_step))
+                return None
+            steps[id(source)] = step if source.op == "+" else -step
+        # M + N*S has no finite bound for a nonzero step when the number
+        # of executions is unknown. Zero displacements leave M exact.
+        bound = None if any(steps.values()) else largest_seed
+        return _Int32Counter(largest_seed, bound, steps)
 
     def _integer_presence_int32_constant(self, node) -> int | None:
         """A literal expression whose every intermediate avoids int32 na.
@@ -4439,17 +4455,13 @@ class TypeInferer:
         return (self.ctx.identifier_decl_bindings.get(id(target))
                 or ValueBindings.write_declaration(target))
 
-    def _int_value_binding(self, expr, owner, decl=None):
-        """The declaration and writes of this value, in their lexical owners.
-
-        Authored identifiers use the analyzer's declaration identity. A
-        synthetic member/local read may use an unambiguous name within its
-        owner, but never a different callable's declaration of that name.
-        """
+    def _int_binding_inventory(self):
+        """Collect sources, scoped names and counter ranges in one pass."""
         cached = getattr(self, "_int_value_bindings_cache", None)
         if cached is None:
             values, names, writes = {}, {}, []
             plain = set()
+            counters = set()
             bodies = [(None, [stmt for stmt in self.ctx.ast.body
                               if not isinstance(stmt, (FuncDef, MethodDef))])]
             bodies.extend((info, info.node.body) for info in self.ctx.func_infos
@@ -4466,6 +4478,9 @@ class TypeInferer:
                         meta = self.ctx.var_member_metadata_by_node.get(id(node))
                         if meta is not None:
                             names.setdefault(("", meta[1]), set()).add(key)
+                            if (meta[2] == PineType.INT and not node.is_varip
+                                    and not self._decl_binding_is_series(*key)):
+                                counters.add(key)
                     elif isinstance(node, TupleAssign):
                         for index, name in enumerate(node.names):
                             if not name or name == "_":
@@ -4492,14 +4507,26 @@ class TypeInferer:
                     key = next(iter(candidates)) if len(candidates) == 1 else None
                 if key in values:
                     values[key].append((node.value, lexical_owner))
+                    if node.op != ":=":
+                        counters.discard(key)
             # Compute width after attaching writes. A later literal belongs
             # to exactly the same binding as its scalar or tuple initializer.
             self._wide_constant_bindings = {
                 key for key in plain
                 if any(self._holds_wide_int_constant(value) for value, _ in values[key])
             }
-            cached = self._int_value_bindings_cache = (values, names)
-        values, names = cached
+            ranges = {key: self._counter_range(key, values[key]) for key in counters}
+            cached = self._int_value_bindings_cache = (values, names, ranges)
+        return cached
+
+    def _int_value_binding(self, expr, owner, decl=None):
+        """The declaration and writes of this value, in their lexical owners.
+
+        Authored identifiers use the analyzer's declaration identity. A
+        synthetic member/local read may use an unambiguous name within its
+        owner, but never a different callable's declaration of that name.
+        """
+        values, names, _ = self._int_binding_inventory()
         key = ((id(decl), expr.name) if decl is not None
                else self.ctx.identifier_decl_bindings.get(id(expr)))
         if key is not None:
@@ -5488,116 +5515,78 @@ class TypeInferer:
     _NONFINITE_INT_READ_OPS = frozenset({"<", ">", "<=", ">=", "==", "!="})
     NONFINITE_INT_ORDERING_OPS = frozenset({"<", ">", "<=", ">="})
 
-    def _nonfinite_int_names(self) -> frozenset[str]:
-        """Plain global ``int`` names stored as ``double`` to keep an infinity.
+    def _plan_nonfinite_int_reads(self, members) -> dict[tuple[int, str], set[int]]:
+        """Map each infinity-preserving chart binding to its ordered reads.
 
         ``math.floor(100 / 0)`` is +Infinity in TradingView, even in an ``int``
         variable: ``>``/``>=`` against any number hold and ``<``/``<=`` do not,
         while ``na()`` reads it as na, ``==``/``!=`` are false, ``str.tostring``
         prints NaN and ``strategy.entry(qty = ...)`` trades the default quantity
         (TradingView nonfinite-int probes; the nonfinite-int case). A C++ ``int`` narrows it to
-        ``na<int>()``, which orders as na. So a name is stored as the ``double``
-        its value already is when every binding of it -- a global declaration
+        ``na<int>()``, which orders as na. So a binding keeps the ``double``
+        its value already is when every write to it -- a global declaration
         or ``:=`` -- is a one-argument ``math.floor``/``math.ceil``/
         ``math.round``, some read of it is an ordering comparison's operand --
         the one read whose answer an infinity changes -- and every read of it
         is an operand of a comparison, the argument of ``na``/``nz``/
         ``str.tostring`` or the quantity of ``strategy.entry``/
-        ``strategy.order``. Its reads keep the int's old answers
-        (``_nonfinite_int_read``): an infinity reads na, except as the operand
+        ``strategy.order``. Its reads keep the int's old answers:
+        an infinity reads na, except as the operand
         of an ordering comparison, which reads it as the number.
         """
-        cached = getattr(self, "_nonfinite_int_names_cache", None)
-        if cached is not None:
-            return cached
-        self._nonfinite_int_names_cache = frozenset()
-        ast = getattr(self.ctx, "ast", None)
-        if ast is None:
-            return self._nonfinite_int_names_cache
-        # Read off the program and the analyzer alone, so every pass of the
-        # emitter, the first included, gets the same answer.
+        ordered: dict[tuple[int, str], set[int]] = {}
+        rejected: set[tuple[int, str]] = set()
+
+        # Eligibility belongs to one declaration. A parameter, local or
+        # sibling of the same spelling neither qualifies nor vetoes it.
         candidates = {
-            name for name, _ptype in self.ctx.global_var_decls
-            if name not in self.ctx.series_vars
+            (key, name)
+            for name, bindings in members.items()
+            for key, decl in bindings.items()
+            if isinstance(decl, VarDecl) and self._writes_plain_member(key, name)
+            and decl.type_hint in (None, "int") and self._is_int_valued_math_call(decl.value)
+            and not self._decl_binding_is_series(key, name)
         }
         if not candidates:
-            return self._nonfinite_int_names_cache
-        bound: set[str] = set()
-        rejected: set[str] = set()
-        ordered: set[str] = set()
+            return ordered
 
-        def floor_call(value) -> bool:
-            if not isinstance(value, FuncCall) or value.kwargs or len(value.args) != 1:
-                return False
-            func_name, namespace = self._resolve_callee(value.callee)
-            return (namespace, func_name) in self._DOUBLE_EMITTING_INT_CALLS
-
-        def allowed_read(parent, slot: str, index: int) -> bool:
+        def allowed_read(parent, child) -> bool:
             if isinstance(parent, BinOp):
                 return parent.op in self._NONFINITE_INT_READ_OPS
             if not isinstance(parent, FuncCall):
                 return False
             func_name, namespace = self._resolve_callee(parent.callee)
-            if slot == "args" and index == 0 and (
+            if parent.args and parent.args[0] is child and (
                     (namespace is None and func_name in ("na", "nz"))
                     or (namespace, func_name) == ("str", "tostring")):
                 return True
             return (namespace == "strategy" and func_name in ("entry", "order")
-                    and (slot == "kwargs:qty" or (slot == "args" and index == 2)))
+                    and (parent.kwargs.get("qty") is child
+                         or (len(parent.args) > 2 and parent.args[2] is child)))
 
-        def children(node):
-            for slot, value in vars(node).items():
-                if isinstance(value, ASTNode):
-                    yield slot, 0, value
-                elif isinstance(value, dict):
-                    for key, item in value.items():
-                        if isinstance(item, ASTNode):
-                            yield f"{slot}:{key}", 0, item
-                elif isinstance(value, (list, tuple)):
-                    for index, item in enumerate(value):
-                        if isinstance(item, ASTNode):
-                            yield slot, index, item
-                        elif isinstance(item, (list, tuple)):
-                            for inner in item:
-                                if isinstance(inner, ASTNode):
-                                    yield slot, index, inner
-                                elif isinstance(inner, list):
-                                    for leaf in inner:
-                                        if isinstance(leaf, ASTNode):
-                                            yield slot, index, leaf
-
-        pending = [(ast, False)]
+        pending = [self.ctx.ast]
         while pending:
-            node, in_callable = pending.pop()
-            if isinstance(node, (FuncDef, MethodDef)):
-                # A parameter or a local of that spelling would read through
-                # the global's rule.
-                rejected.update(set(getattr(node, "params", None) or ()) & candidates)
-                in_callable = True
-            if isinstance(node, VarDecl) and node.name in candidates:
-                if (in_callable or node.is_var or node.is_varip
-                        or node.type_hint not in (None, "int")
-                        or not floor_call(node.value)):
-                    rejected.add(node.name)
-                bound.add(node.name)
-            elif isinstance(node, TupleAssign):
-                rejected.update(set(node.names) & candidates)
-            elif (isinstance(node, Assignment) and isinstance(node.target, Identifier)
-                    and node.target.name in candidates):
-                if node.op != ":=" or not floor_call(node.value):
-                    rejected.add(node.target.name)
-                bound.add(node.target.name)
-            for slot, index, child in children(node):
-                if isinstance(child, Identifier) and child.name in candidates:
-                    binding_target = (isinstance(node, Assignment) and slot == "target")
-                    if not binding_target and not allowed_read(node, slot, index):
-                        rejected.add(child.name)
-                    if (isinstance(node, BinOp)
-                            and node.op in self.NONFINITE_INT_ORDERING_OPS):
-                        ordered.add(child.name)
-                pending.append((child, in_callable))
-        self._nonfinite_int_names_cache = frozenset((bound & ordered) - rejected)
-        return self._nonfinite_int_names_cache
+            node = pending.pop()
+            for child in syntax_children(node):
+                if not isinstance(child, Identifier):
+                    pending.append(child)
+                    continue
+                if isinstance(node, Assignment) and node.target is child:
+                    key = self._assignment_binding(child)
+                    if key in candidates and (
+                            node.op != ":=" or not self._is_int_valued_math_call(node.value)):
+                        rejected.add(key)
+                    continue
+                key = self.ctx.identifier_decl_bindings.get(id(child))
+                if key not in candidates:
+                    continue
+                if not allowed_read(node, child):
+                    rejected.add(key)
+                elif isinstance(node, BinOp) and node.op in self.NONFINITE_INT_ORDERING_OPS:
+                    ordered.setdefault(key, set()).add(id(child))
+        for key in rejected:
+            ordered.pop(key, None)
+        return ordered
 
     def _global_hint_names(self) -> dict[str, str]:
         """Index direct declarations once; a block hint belongs only to its binding."""

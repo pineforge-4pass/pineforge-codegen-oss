@@ -388,3 +388,64 @@ if close < open
     narrow = _member_for_store(cpp, "7")
     assert (first[1], wide[1], narrow[1]) == ("int", "int64_t", "int")
     assert wide[0] != narrow[0]
+
+
+@pytest.mark.parametrize("update", ["c - 1", "c - 0"], ids=["decrement", "zero-step"])
+def test_counter_consumer_widens_before_testing_for_na(update):
+    """A present difference can equal the missing encoding of a narrow int."""
+    cpp = transpile(HEADER + f"""var int c = 1073741824
+if bar_index == 0 and na(-1073741824 - c)
+    strategy.entry("A", strategy.long)
+c := {update}
+""")
+    body = cpp.split("void on_source_bar(", 1)[1]
+    condition, = (line for line in body.splitlines()
+                  if line.lstrip().startswith("if (") and "-1073741824" in line)
+    # Check the operation before na observes it, not a cast of its result.
+    assert "auto _pf_wide_l = ((-1073741824)); auto _pf_wide_r = (c);" in condition
+    assert "static_cast<int64_t>(_pf_wide_l) - _pf_wide_r" in condition
+    if update == "c - 1":
+        # The direct narrow update needs a check of the actual operand;
+        # there is no engine limit on execution count proved by this test.
+        assert re.search(
+            r"if \(-2147483646 <= c && c <= 2147483646\) \{\s+c = \(c - 1\);", body,
+        )
+
+
+def test_nested_integer_cannot_overwrite_live_outer_integer():
+    def storage(inner):
+        cpp = transpile(HEADER + f"""if close > open
+    int n = 7
+    if bar_index == 0
+        int {inner} = 1
+    if n > 1
+        strategy.entry("A", strategy.long)
+""")
+        outer, nested = (_member_for_store(cpp, value) for value in ("7", "1"))
+        assert outer[0] != nested[0]
+        after = cpp.split(f"{nested[0]} = 1;", 1)[1]
+        assert f"auto _pna_l = ({outer[0]}); auto _pna_r = (1);" in after
+        return outer[1], nested[1]
+
+    control = storage("inner")
+    assert control == ("int", "int")
+    assert storage("n") == control
+
+
+def test_nonfinite_ordering_is_independent_of_parameter_spelling():
+    def ordering(parameter):
+        cpp = transpile(HEADER + f"""f(int {parameter}) => {parameter}
+int n = math.floor(100 / 0)
+if n > 0
+    strategy.entry("A", strategy.long)
+z = f(1)
+""")
+        name, storage = _member_for_store(cpp, r"std::floor\(.+\)", pattern=True)
+        assert re.search(
+            rf"auto _pna_l = \({name}\); auto _pna_r = \(0\);.*std::isnan\(_pf_v\)", cpp,
+        )
+        return storage
+
+    control = ordering("p")
+    assert control == "double"
+    assert ordering("n") == control

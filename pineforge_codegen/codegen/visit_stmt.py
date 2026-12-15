@@ -1474,6 +1474,7 @@ class StmtVisitor:
                     )
                     lines.append(f"{pad}{safe}.update({combined});")
         elif target_name in self._var_names:
+            int_slot = self._int_slot_cpp_type(target_name, scalar_type)
             # A bare-``na`` reassignment must adopt the target's declared scalar
             # type (``x := na`` -> ``na<int>()`` not ``na<double>()``); otherwise
             # a double NaN is stored into an int/int64_t/bool member (UB, defeats
@@ -1487,10 +1488,24 @@ class StmtVisitor:
             if tct is None and self._is_na_expr(node.value):
                 tct = self._na_reassign_cpp_type(target_name)
             val_cpp = self._visit_rhs_value(node.value, target_name, target_cpp_type=tct)
-            int_slot = self._int_slot_cpp_type(target_name, scalar_type)
             if node.op == ":=":
                 val_cpp = self._coerce_int_slot(val_cpp, node.value, int_slot)
-                lines.append(f"{pad}{self._array_journal_initializer(safe, val_cpp)}")
+                store = self._array_journal_initializer(safe, val_cpp)
+                counter = self._int32_counter(binding) if int_slot == "int" else None
+                step = counter.steps.get(id(node.value)) if counter is not None else None
+                if step:
+                    # Check the current operand, not a presumed number of
+                    # bars. Outside the finite int range use the ordinary
+                    # wide arithmetic and sentinel-preserving store above.
+                    limit = counter.update_limit(node.value)
+                    op = "+" if step > 0 else "-"
+                    lines.append(f"{pad}if ({-limit} <= {safe} && {safe} <= {limit}) {{")
+                    lines.append(f"{pad}    {safe} = ({safe} {op} {abs(step)});")
+                    lines.append(f"{pad}}} else {{")
+                    lines.append(f"{pad}    {store}")
+                    lines.append(f"{pad}}}")
+                else:
+                    lines.append(f"{pad}{store}")
             else:
                 rhs = self._compound_assign_rhs(
                     safe, node.op, val_cpp, node.target, node.value)

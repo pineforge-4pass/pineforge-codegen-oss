@@ -4,8 +4,10 @@ The codegen initially holds declarations of the script's top level -- direct
 ones and ones inside top-level ``if`` / loop / ``switch`` blocks -- in one
 class member per name. Pine scopes a block's declaration to its block, so two
 blocks may declare one name with types one member cannot hold: a counter
-``k = 0`` in one block and a string in another. A block's ``var`` / ``varip``
-also needs separate storage from a plain declaration in a sibling block,
+``k = 0`` in one block and a string in another. Even equal types need
+distinct members when an inner block can overwrite a live outer binding.
+A block's ``var`` / ``varip`` also needs separate storage from a plain
+declaration in a sibling block,
 which would overwrite its persistent value. The codegen selects declarations
 that need their own member
 (``CodeGen.block_locals_needing_names``, by ``decl_key``); ``transpile()``
@@ -64,6 +66,19 @@ def _declarations(node, block: int | None):
             yield from _declarations(stmt, owner)
 
 
+def overlapping_member_keys(body: list, writers: set[int]) -> set[tuple]:
+    """Separate a nested store while another binding of its member is live.
+
+    A declaration becomes live after its initializer. Each arm owns its
+    declarations, including when the selection itself occurs in a value.
+    Lexical C++ locals and loop binders do not touch the member or end
+    the enclosing member's lifetime.
+    """
+    walk = _MemberLifetimes(writers)
+    walk.block(body, {})
+    return walk.needing
+
+
 def persistent_plain_block_keys(body: list) -> frozenset:
     """Persistent declarations sharing a name with a plain sibling block.
 
@@ -103,38 +118,24 @@ def rename_block_locals(program: Program, keys: frozenset) -> None:
     renamer.block(program.body, {})
 
 
-class _Renamer:
-    def __init__(self, program: Program, keys: frozenset) -> None:
-        self._keys = keys
-        self._taken = _names(program)
-        self._next = 0
+class _BlockWalk:
+    """Visit declarations after their RHS and restore the parent at block exit."""
 
-    def _alloc(self, name: str) -> str:
-        while True:
-            self._next += 1
-            new = f"{name}__pfblk{self._next}"
-            if new not in self._taken:
-                self._taken.add(new)
-                return new
-
-    def block(self, stmts: list, visible: dict) -> None:
+    def block(self, stmts: list, visible: dict, binders=()) -> None:
         names = dict(visible)
+        for bound in binders:
+            self.hide(bound, names)
         for stmt in stmts:
             self.stmt(stmt, names)
 
     def stmt(self, stmt, names: dict) -> None:
         if isinstance(stmt, VarDecl):
             self.expr(stmt.value, names)
-            if decl_key(stmt) in self._keys:
-                new = self._alloc(stmt.name)
-                names[stmt.name] = new
-                stmt.name = new
-            else:
-                names.pop(stmt.name, None)
+            self.declare(stmt, names)
         elif isinstance(stmt, TupleAssign):
             self.expr(stmt.value, names)
             for bound in stmt.names:
-                names.pop(bound, None)
+                self.hide(bound, names)
         elif isinstance(stmt, Assignment):
             self.expr(stmt.target, names)
             self.expr(stmt.value, names)
@@ -151,15 +152,10 @@ class _Renamer:
         elif isinstance(node, ForStmt):
             for part in (node.start, node.end, node.step):
                 self.expr(part, names)
-            inner = dict(names)
-            inner.pop(node.var, None)
-            self.block(node.body, inner)
+            self.block(node.body, names, (node.var,))
         elif isinstance(node, ForInStmt):
             self.expr(node.iterable, names)
-            inner = dict(names)
-            for bound in [node.var, *(node.vars or ())]:
-                inner.pop(bound, None)
-            self.block(node.body, inner)
+            self.block(node.body, names, (node.var, *(node.vars or ())))
         elif isinstance(node, WhileStmt):
             self.expr(node.condition, names)
             self.block(node.body, names)
@@ -182,7 +178,7 @@ class _Renamer:
         if not isinstance(node, ASTNode):
             return
         if isinstance(node, Identifier):
-            node.name = names.get(node.name, node.name)
+            self.read(node, names)
             return
         if isinstance(node, _BLOCKS):
             self.block_node(node, names)
@@ -196,6 +192,55 @@ class _Renamer:
                 self.expr(list(value.values()), names)
             elif isinstance(value, (ASTNode, list, tuple)):
                 self.expr(value, names)
+
+
+class _MemberLifetimes(_BlockWalk):
+    def __init__(self, writers: set[int]) -> None:
+        self.writers = writers
+        self.needing: set[tuple] = set()
+
+    def declare(self, stmt, live):
+        if id(stmt) not in self.writers:
+            return
+        if stmt.name in live and (key := decl_key(stmt)) is not None:
+            self.needing.add(key)
+        live[stmt.name] = stmt
+
+    def hide(self, name, live):
+        # A lexical binder hides the name but cannot free the member.
+        pass
+
+    def read(self, node, live):
+        pass
+
+
+class _Renamer(_BlockWalk):
+    def __init__(self, program: Program, keys: frozenset) -> None:
+        self._keys = keys
+        self._taken = _names(program)
+        self._next = 0
+
+    def _alloc(self, name: str) -> str:
+        while True:
+            self._next += 1
+            new = f"{name}__pfblk{self._next}"
+            if new not in self._taken:
+                self._taken.add(new)
+                return new
+
+    def declare(self, stmt, names):
+        if decl_key(stmt) in self._keys:
+            new = self._alloc(stmt.name)
+            names[stmt.name] = new
+            stmt.name = new
+        else:
+            self.hide(stmt.name, names)
+
+    def hide(self, name, names):
+        names.pop(name, None)
+
+    def read(self, node, names):
+        node.name = names.get(node.name, node.name)
 
 
 def _names(root) -> set[str]:

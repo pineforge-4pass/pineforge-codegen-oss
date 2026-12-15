@@ -411,6 +411,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # During emission (declaration id, name) identifies a writer and
         # (None, name) the corresponding class member.
         self._plain_member_types: dict[tuple[int | None, str], str] = {}
+        self._nonfinite_int_reads: dict[tuple[int, str], set[int]] = {}
         self._body_ops = ctx.ast.dialect.grammar.operations
         self._history_capacity = history_capacity
         self._drawing_capacity = drawing_capacity
@@ -5219,6 +5220,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._udt_arena_member_names[type_name] = allocated
             self._all_member_names.add(allocated)
 
+    def _writes_plain_member(self, key: int, name: str) -> bool:
+        """Whether a chart declaration writes shared storage rather than a local."""
+        return (name in self._global_member_vars
+                and (key in self._ordinary_global_var_decl_nodes
+                     or key in self._direct_program_tuple_decl_nodes
+                     or (name not in self._direct_program_binding_names
+                         and name not in self._callable_state_raw_names)))
+
     def _plan_plain_members(self) -> frozenset:
         """Plan the physical slot of each binding, including its later writes.
 
@@ -5226,7 +5235,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         expressions introduce blocks just like standalone statements. A
         block tuple, unlike a direct tuple, creates C++ locals.
         """
-        from ..block_locals import persistent_plain_block_keys
+        from ..block_locals import overlapping_member_keys, persistent_plain_block_keys
 
         members: dict[str, dict[int, VarDecl | TupleAssign]] = {}
         movable: dict[int, tuple] = {}
@@ -5248,10 +5257,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         movable[id(decl)] = location
                 members.setdefault(decl.name, {})[id(decl)] = decl
 
+        self._nonfinite_int_reads = self._plan_nonfinite_int_reads(members)
         families: dict[str, set[PineType]] = {}
         for name, ptype in self.ctx.global_var_decls:
             families.setdefault(name, set()).add(ptype)
         needing = set(persistent_plain_block_keys(self.ctx.ast.body))
+        shared_writers = set()
         for name, bindings in members.items():
             # Name-only analyzer metadata is usable only when unambiguous.
             kinds = families[name]
@@ -5260,10 +5271,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             for key, decl in bindings.items():
                 if self._budget is not None:
                     self._budget.check(decl.loc, Phase.CODEGEN)
-                if (key in self._ordinary_global_var_decl_nodes
-                        or key in self._direct_program_tuple_decl_nodes
-                        or (name not in self._direct_program_binding_names
-                            and name not in self._callable_state_raw_names)):
+                if self._writes_plain_member(key, name):
                     cpp = self._plain_binding_cpp_type(name, decl, ptype)
                     self._plain_member_types[key, name] = cpp
                 else:
@@ -5280,6 +5288,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._plain_member_types[None, name] = keep
             needing.update(movable[key] for key, cpp in types.items()
                            if key in movable and cpp != keep)
+            if len(bindings) > 1:
+                shared_writers.update(
+                    key for key, cpp in types.items()
+                    if cpp == keep and (key, name) in self._plain_member_types
+                )
+        if shared_writers:
+            needing.update(overlapping_member_keys(self.ctx.ast.body, shared_writers))
         return frozenset(needing)
 
     def _plain_binding_cpp_type(
@@ -5317,7 +5332,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             cpp = "double"
         else:
             cpp = self._infer_type(decl.value)
-        if cpp in ("int", "int64_t") and name in self._nonfinite_int_names():
+        if cpp in ("int", "int64_t") and (id(decl), name) in self._nonfinite_int_reads:
             return "double"
         if cpp == "int" and self._is_int64_builtin_init(name, decl):
             return "int64_t"
@@ -5637,9 +5652,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         loops[id(child)] = child
 
         special_storage = set(self.ctx.series_vars) | self._var_names
-        excluded_accumulators = (
-            special_storage | set(self._known_vars) | self._nonfinite_int_names()
-        )
+        excluded_accumulators = special_storage | set(self._known_vars) | {
+            name for key, name in self._nonfinite_int_reads
+            if key in self._ordinary_global_var_decl_nodes
+        }
         excluded_locals = special_storage | self._global_member_vars
         for plan in plans:
             node = loops.get(plan.for_node_id)
