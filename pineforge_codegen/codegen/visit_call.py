@@ -3911,9 +3911,10 @@ class CallVisitor:
             self._strategy_call_position(call) for call in self._strategy_calls(("close",))
         }
         positions.discard(None)
-        sites = {position: f", {k}ULL" for k, position in enumerate(sorted(positions), start=1)}
-        sites[None] = ""  # Omit the site; released engines treat zero as no site.
-        return sites
+        ordered = sorted(positions)
+        # Closes without a position share the last site so the others keep their numbers.
+        ordered.append(None)
+        return {position: f", {k}ULL" for k, position in enumerate(ordered, start=1)}
 
     def _strategy_close_site_suffix(self, node: FuncCall) -> str:
         return self._strategy_close_sites[self._strategy_call_position(node)]
