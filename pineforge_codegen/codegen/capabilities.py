@@ -187,8 +187,6 @@ def capabilities_documents(emitter) -> tuple[str, str]:
         symbol_node = site.get("symbol_node")
         if site.get("is_lower_tf_array"):
             symbol_node = lower_symbols.get(id(site.get("expr_node")), symbol_node)
-        if isinstance(symbol_node, FuncCall) and site.get("heikinashi") and symbol_node.args:
-            symbol_node = symbol_node.args[0]
         symbol = _expression(symbol_node) if symbol_node is not None else "syminfo.tickerid"
         timeframe = lowering.get("tf")
         if timeframe is None:

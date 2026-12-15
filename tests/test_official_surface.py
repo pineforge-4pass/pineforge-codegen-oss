@@ -194,10 +194,7 @@ OFFICIAL_FOOTPRINT = frozenset({"buy_volume", "delta", "poc", "sell_volume", "va
 SUPPORTED_FOOTPRINT = frozenset({"delta"})
 KNOWN_FOOTPRINT_OMISSIONS = frozenset({"buy_volume", "poc", "sell_volume", "vah", "val"})
 
-# color.from_gradient is a charting/plot helper; PineForge has no plotter so
-# it is a cosmetic no-op (warned via COSMETIC_COLOR_FUNC) — not in
-# SUPPORTED_COLOR_FUNC, hence still an "omission" from the supported set.
-KNOWN_COLOR_OMISSIONS = frozenset({"from_gradient"})
+KNOWN_COLOR_OMISSIONS = frozenset()
 
 
 # ---------------------------------------------------------------------------
@@ -254,16 +251,13 @@ def test_supported_array_matches_official_minus_visual_omissions():
     )
 
 
-def test_supported_color_matches_official_minus_from_gradient():
+def test_supported_color_matches_official():
     expected = OFFICIAL_COLOR - KNOWN_COLOR_OMISSIONS
     assert SUPPORTED_COLOR_FUNC == expected, (
         f"missing: {sorted(expected - SUPPORTED_COLOR_FUNC)}, "
         f"extra: {sorted(SUPPORTED_COLOR_FUNC - expected)}"
     )
-    assert "color.from_gradient" not in HARD_REJECT_FUNC, (
-        "color.from_gradient is now a cosmetic no-op (warned via "
-        "COSMETIC_COLOR_FUNC), not a hard reject."
-    )
+    assert "color.from_gradient" not in HARD_REJECT_FUNC
 
 
 def test_supported_timeframe_matches_official():
