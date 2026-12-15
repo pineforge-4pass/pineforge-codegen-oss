@@ -239,7 +239,7 @@ def test_fixed_timeframe_keeps_its_cpp_bytes_and_has_no_series_mark():
     assert legacy_tickerid_cpp(cpp).encode() == before["cpp"].encode()
 
 
-def test_lower_timeframe_arrays_have_no_series_mark_or_cursor_flag():
+def test_lower_timeframe_arrays_mark_each_selected_arm_and_runtime_cursor():
     pine = (HEADER
             + 'chosen_tf = close > open ? "1" : "5"\n'
             'parts_v = request.security_lower_tf(syminfo.tickerid, chosen_tf, close)\n'
@@ -247,12 +247,13 @@ def test_lower_timeframe_arrays_have_no_series_mark_or_cursor_flag():
             'more_v = request.security_lower_tf(syminfo.tickerid, open_tf, close)\n'
             'plot(array.size(parts_v) + array.size(more_v))\n')
     cpp = transpile(pine)
-    calls = cpp.count("register_security_lower_tf_eval(")
+    sites = re.findall(r"register_security_lower_tf_eval\((\d+),", cpp)
+    calls = len(sites)
     templates = cpp.count(" : pineforge::RuntimeContextEvaluator {")
     assert (calls, templates) == (2, 1), (
         f"NOT COMPARED: expected 2 array registrations and 1 template, got {calls} and {templates}")
-    assert "mark_security_series_selected(" not in cpp
-    assert "cursor.series_selected_timeframe" not in cpp
+    assert re.findall(r"mark_security_series_selected\((\d+)\);", cpp) == sites
+    assert cpp.count("cursor.series_selected_timeframe = true;") == templates
 
 
 def test_static_and_runtime_series_requests_compile_with_the_engine_members():
@@ -2046,12 +2047,12 @@ def test_pure_but_unevaluated_string_call_uses_authored_runtime_value():
     assert not registrations(cpp)
 
 
-@pytest.mark.parametrize("inner_tf", (
-    pytest.param('"15"', id="fixed"),
-    pytest.param('close > open ? "15" : "30"', id="two-choices"),
-    pytest.param('str.tostring(15 + bar_index)', id="open-set"),
+@pytest.mark.parametrize("inner_tf,selected", (
+    pytest.param('"15"', False, id="fixed"),
+    pytest.param('close > open ? "15" : "30"', True, id="two-choices"),
+    pytest.param('str.tostring(15 + bar_index)', True, id="open-set"),
 ))
-def test_nested_runtime_templates_retain_the_enclosing_context(inner_tf):
+def test_nested_runtime_templates_retain_the_enclosing_context(inner_tf, selected):
     pine = (HEADER
             + f"inner_value() => request.security(syminfo.tickerid, {inner_tf}, ta.cum(close))\n"
             + "chosen_tf = str.tostring(60 + bar_index)\n"
@@ -2060,7 +2061,7 @@ def test_nested_runtime_templates_retain_the_enclosing_context(inner_tf):
     cpp = transpile(pine)
     assert cpp.count(" : pineforge::RuntimeContextEvaluator {") == 2
     assert cpp.count("arguments, service.active_context()") == 2
-    if inner_tf == '"15"':
+    if not selected:
         assert not registrations(cpp)
     parents = re.findall(r"_runtime_request_(\d+)\(", chart_body(cpp))
     assert len(parents) == 1, f"NOT COMPARED: expected one runtime parent, got {parents}"
@@ -2068,8 +2069,9 @@ def test_nested_runtime_templates_retain_the_enclosing_context(inner_tf):
     assert len(children) == 1, f"NOT COMPARED: expected one promoted request, got {children}"
     (child,) = children
     template = member_body(cpp, f"struct _RuntimeSec{child} : pineforge::RuntimeContextEvaluator")
-    assert "series_selected_timeframe" not in template
-    assert "mark_security_series_selected(" not in cpp
+    assert ("cursor.series_selected_timeframe = true;" in template) == selected
+    arms = [args.split(",", 1)[0] for args in registrations(cpp)]
+    assert re.findall(r"mark_security_series_selected\((\d+)\);", cpp) == arms
 
 
 @pytest.mark.parametrize("name", (

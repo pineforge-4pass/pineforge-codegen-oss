@@ -202,8 +202,6 @@ plot(v)
     'h() => [close, close > open ? "up" : "dn"]\ng() => h()',
 ])
 def test_string_tuple_element_read_with_history_is_refused(helpers):
-    # A helper series holds doubles: a string element read with history is
-    # refused by name instead of reaching the C++ compile.
     call = "g(close > open ? \"up\" : \"dn\")" if "g(s)" in helpers else "g()"
     src = f"""//@version=6
 strategy("string element history")
@@ -214,5 +212,24 @@ f() =>
 v = request.security(syminfo.tickerid, "60", f())
 plot(v)
 """
-    with pytest.raises(CompileError, match="string element read with history"):
+    with pytest.raises(CompileError, match="string element read with history") as caught:
         transpile(src)
+    assert caught.value.diagnostics[0].code == "PF-E3018"
+
+
+def test_helper_while_rejects_condition_locals():
+    source = """//@version=6
+strategy("Requested loop")
+below(float x) =>
+    limit = high - low
+    x < limit
+steps() =>
+    float total = 0
+    while below(total)
+        total += 1
+    total
+plot(request.security(syminfo.tickerid, "60", steps()))
+"""
+    with pytest.raises(CompileError) as caught:
+        transpile(source)
+    assert caught.value.diagnostics[0].code == "PF-E3020"

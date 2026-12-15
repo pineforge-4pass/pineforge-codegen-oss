@@ -26,6 +26,26 @@ def legacy_tickerid_cpp(cpp: str) -> str:
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 
 
+def legacy_request_clears(cpp: str, reference: str) -> str:
+    """Restore only the history clears that used to follow a gap publication."""
+    cases = re.compile(
+        r"^(            case (\d+):\n)"
+        r"((?:                _req_sec_(?:lower_tf_)?\2(?:_\d+)?[ .][^\n]+\n)+)"
+        r"(?:                _sec\2_(?:hist_\w+|expr_hist_\d+|_ta_\w+_hist)\.clear\(\);\n)+"
+        r"                break;$", re.M)
+    for case in cases.finditer(reference):
+        label, site, result = case.groups()
+        # A scalar with no history clears uses the ordinary single-line case.
+        if result.startswith(f"                _req_sec_{site} = na<"):
+            publication = f"{label.rstrip()} {result.strip()} break;"
+        else:
+            publication = label + result + "                break;"
+        count = cpp.count(publication)
+        assert count == 1, f"NOT COMPARED: requested site {site} needs one publication, got {count}"
+        cpp = cpp.replace(publication, case[0], 1)
+    return cpp
+
+
 def legacy_close_sites(cpp: str, source: str) -> str:
     """Restore packed locations for the standalone closes in frozen C++ tests."""
     # These fixtures emit each written close once, in source order.
