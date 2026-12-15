@@ -2,7 +2,7 @@
   "title": "W9 readout: collection at the default drawing counts",
   "slug": "w9dg-default-cap",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-27T17:29:58.438Z",
   "chart": {
     "symbol": "BINANCE:ETHUSDT.P",

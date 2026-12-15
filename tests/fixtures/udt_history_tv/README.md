@@ -119,8 +119,8 @@ probes' `-1` / `x` placeholders):
   receiver built at the call is pushed once per call, and on every call bar
   from bar 7 on the engine reads `udth_clock_method`'s `d` three bars
   further back (bar 1's call on bar 7), on 111 of its 336 closes, while a
-  variable receiver reads that variable's own history. A known gap, older
-  than this lane, which `tests/test_e2e_udt_history.py` pins.
+  variable receiver reads that variable's own history. A known difference
+  from before this work, which `tests/test_e2e_udt_history.py` pins.
 - `udth_fn2`: in a function too: a `var` object read through `s[1]` is the
   object itself at each of two call sites (`k1`: `bar_index`, `k2`:
   `bar_index * 100`, the field set before the read), a typed parameter's

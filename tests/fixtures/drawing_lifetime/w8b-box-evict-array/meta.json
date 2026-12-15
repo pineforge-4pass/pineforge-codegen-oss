@@ -2,7 +2,7 @@
   "title": "W8B readout: array-held boxes max_boxes_count evicted",
   "slug": "w8b-box-evict-array",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-27T16:02:56.031Z",
   "chart": {
     "symbol": "BINANCE:ETHUSDT.P",

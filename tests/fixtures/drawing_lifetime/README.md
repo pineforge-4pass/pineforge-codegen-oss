@@ -9,7 +9,7 @@ scraped strategy is involved. Every readout is an entry whose comment carries
 the values the script read on its bar (the entry fills at the next bar's open).
 The `w8b-*` and `w9dg-*` tapes cover box, line and label eviction and collection.
 
-Export parameters (via maintainers' TradingView export tooling):
+TradingView strategy exports:
 `BINANCE:ETHUSDT.P`, 15-minute chart, `2025-04-01` through `2025-05-01`.
 
 The rules, and the tapes that pin them:

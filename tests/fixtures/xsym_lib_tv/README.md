@@ -5,8 +5,8 @@ time and their unedited TradingView trade exports. They contain no closed,
 scraped or third-party source. Each was exported on 2026-09-28 from TradingView (`BINANCE:ETHUSDT.P`,
 15-minute chart, starting `2025-04-01` through the end date listed below).
 
-`xc_v5_lib`'s daily tape (`xc_v5_lib_eth1d_tv_trades.csv`) was exported with
-`--slug pf-xc-v5-lib-eth1d --interval 1D`. TradingView ran each from
+The daily TradingView strategy export uses a 1D chart.
+TradingView ran each from
 2025-04-01 00:00 UTC (the export's requested and returned range). The tapes'
 `Date and time` column is the exporting account's chart timezone,
 Asia/Taipei (UTC+8). A probe enters on even bars and closes on odd bars, each

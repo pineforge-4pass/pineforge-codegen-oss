@@ -11,8 +11,8 @@ the first bar of every session.
 requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
 for byte, alongside `metrics.json` and `meta.json`. `metrics.json` `tvTradesCsvHash` is
 the sha256 of `tv_trades.csv`. The probe is synthetic; no closed
-or scraped strategy is involved. Export parameters (via maintainers'
-TradingView export tooling): `BINANCE:BTCUSDT`, 15-minute chart, `2025-04-07`
+or scraped strategy is involved. TradingView strategy export:
+`BINANCE:BTCUSDT`, 15-minute chart, `2025-04-07`
 through `2025-04-10`.
 
 | tape | trades | tv_trades.csv sha256 |
@@ -37,7 +37,7 @@ On all 95 `bar_index % 3 == 0` readings TradingView reads `1001` in functions
 and `01` at the top level: `t(bar_index)[1]` is `bar_index - 1`, never na and
 never the previous time the operand ran (`bar_index - 3`). `isNew` is true on
 the first bar of every session of the range (04-07 08:00, 04-08 00:00, 04-08
-08:00, 04-09 00:00, 04-09 08:00 UTC). Before this lane the codegen pushed the
+08:00, 04-09 00:00, 04-09 08:00 UTC). Earlier versions of the codegen pushed the
 call's history only where the operand ran, reading `0103` and `03` there, and
 `isNew` true once in a whole run.
 

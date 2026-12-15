@@ -13,6 +13,7 @@ from pineforge_codegen.codegen.timeframe_values import TimeframeValues
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.security_contexts import TIMEFRAME_SOURCES_ANNOTATION
 from tests._numeric_expected import int64_store, integer_arithmetic, integer_store, integer_to_double
+from tests._private_fixtures import fixture_path
 from tests._timeframe_value_cases import CASES as SCALAR_CASES
 
 
@@ -79,7 +80,7 @@ def assert_selection_tail(cpp, *branches):
 
 
 def export_rows(name):
-    with (FIXTURES / name).open(encoding="utf-8", newline="") as stream:
+    with fixture_path(FIXTURES / name).open(encoding="utf-8", newline="") as stream:
         return list(csv.DictReader(stream, delimiter="\t"))
 
 
