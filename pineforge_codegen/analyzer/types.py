@@ -813,7 +813,7 @@ class TypeHelper:
                 if udt_return in _DRAWING_TYPE_NAMES:
                     return TypeSpec.udt(udt_return)
         if isinstance(value, Identifier):
-            sym = self._symbols.resolve(value.name)
+            sym = self._identifier_symbol(value)
             if sym is not None:
                 if sym.type_spec is not None:
                     return sym.type_spec

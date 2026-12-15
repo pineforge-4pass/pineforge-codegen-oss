@@ -45,6 +45,31 @@ def _messages(src: str, level: Level) -> list[str]:
     return [d.message for d in _diagnostics(src) if d.level == level]
 
 
+@pytest.mark.parametrize("argument", ["gaps", "lookahead"])
+@pytest.mark.parametrize("use, note", [
+    ("plot(value)", "lowered to na"),
+    ('if value > close\n    strategy.entry("L", strategy.long)', DEFERRED),
+])
+def test_unused_merge_arguments_do_not_prevent_translation(argument, use, note):
+    src = PRELUDE + f'value = request.security("PF:A", "60", close, {argument} = 1)\n{use}\n'
+    result = transpile_full(src)
+    assert any(note in d.message for d in result["diagnostics"])
+    assert "register_security_eval(" not in result["cpp"]
+
+
+@pytest.mark.parametrize("body", [
+    'sym = syminfo.tickerid\nf(sym) => request.security(sym, "60", close)\n'
+    'plot(f("PF:A"))\n',
+    'g() =>\n    sym = syminfo.tickerid\n    sym\n'
+    'sym = "PF:A"\nplot(request.security(sym, "60", close))\n',
+])
+def test_an_unrelated_chart_alias_cannot_supply_a_foreign_symbol(body):
+    diagnostics = _diagnostics(PRELUDE + body)
+    notes = [d.message for d in diagnostics if d.level == Level.NOTE]
+    assert any("lowered to na" in message for message in notes), notes
+    assert not any(ALTERNATE in d.message for d in diagnostics if d.level == Level.WARNING)
+
+
 @pytest.mark.parametrize("body", [
     # The talaeaelhussein shape: the symbol reaches the request through two
     # helpers, the outer one passing syminfo.tickerid.

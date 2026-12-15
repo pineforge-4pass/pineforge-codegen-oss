@@ -99,10 +99,11 @@ from ..security_contexts import (
     GLOBAL_ANNOTATION, TIMEFRAME_SOURCES_ANNOTATION, UNREACHED_ANNOTATION,
     _FIXED_INPUT_KINDS, _request_name, _request_payload, plan_security_rebind_stmt,
 )
-from ..symbols import PineType, TypeSpec, method_receiver_type_name
+from ..symbols import PineType, TypeSpec
 from .tables import (
     ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS, MATRIX_VOID_METHODS,
-    BAR_BUILTINS, DRAWING_TYPE_TO_CPP, MATH_FUNC_MAP, PINE_TYPE_TO_CPP, SECURITY_BAR_FIELDS,
+    BAR_BUILTINS, BAR_FIELDS, CURRENT_BAR_BUILTINS, DRAWING_TYPE_TO_CPP,
+    MATH_FUNC_MAP, PINE_TYPE_TO_CPP, SECURITY_BAR_FIELDS,
     SECURITY_BAR_FIELD_EXPRS, SECURITY_BAR_FIELD_TYPES,
     TA_TUPLE_FIELDS, TIME_TRADINGDAY_CPP, TIME_TRADINGDAY_FREE, TIMEZONE_LAMBDA_BODIES,
     _math_minmax_na_expr, _math_round_digits_expr, _merge_kwargs,
@@ -150,8 +151,7 @@ _SECURITY_HELPER_STMTS = (VarDecl, Assignment, IfStmt, TupleAssign, ExprStmt)
 _SECURITY_BLOCK_VALUES = (Identifier, NumberLiteral, StringLiteral, BoolLiteral, NaLiteral)
 
 
-# C++ scalar types a request.security helper argument or method receiver may
-# have for the payload to inline the call.
+# Scalar types the requested evaluator can bind as arguments.
 _SECURITY_SCALAR_CPP = frozenset({"double", "int", "int64_t", "bool", "std::string"})
 # What a builtin wrapping a payload's user call (``nz(f())``) may read besides
 # what it hands back to the builder, for the call to be inlined on the
@@ -170,9 +170,7 @@ _SECURITY_PURE_MEMBER_NAMESPACES = frozenset({"math", "color", "syminfo", "forma
 _SECURITY_PURE_SESSION_MEMBERS = frozenset({
     "ismarket", "ispremarket", "ispostmarket", "regular", "extended",
 })
-_SECURITY_REQUESTED_NAMES = frozenset(
-    name for name, cpp in BAR_BUILTINS.items() if "current_bar_" in cpp
-) | {"open", "high", "low", "close", "volume"}
+_SECURITY_REQUESTED_NAMES = frozenset(CURRENT_BAR_BUILTINS) | frozenset(BAR_FIELDS)
 
 
 # The signature under which ``inline_helper_ta_indices`` records a global's
@@ -2844,7 +2842,6 @@ class SecurityEmitter:
                               TIME_TRADINGDAY_FREE.format(t="current_bar_.timestamp"))
         # The names below are C++ tokens of the rendered text: a string
         # literal's contents (``"bull"`` beside a helper local ``bull``) stay.
-        result = cpp.replace("current_bar_.", "bar.")
         # Fixed lambda return types and the exact emitted calendar suffixes
         # contain no Pine value reads. Protect them before rebinding values,
         # including in nested lambdas; argument initializers and other lambda
@@ -2852,14 +2849,14 @@ class SecurityEmitter:
         # signature-like text cannot hide a value read from substitution.
         parts: list[tuple[str, bool]] = []
         last = 0
-        for match in _SECURITY_CPP_SCOPES.finditer(result):
+        for match in _SECURITY_CPP_SCOPES.finditer(cpp):
             if (match.group("return_type") is None
                     and match.group(0) not in TIMEZONE_LAMBDA_BODIES):
                 continue
-            parts.append((result[last:match.start()], False))
+            parts.append((cpp[last:match.start()], False))
             parts.append((match.group(0), True))
             last = match.end()
-        parts.append((result[last:], False))
+        parts.append((cpp[last:], False))
 
         def protect_references() -> None:
             regions: list[tuple[str, bool]] = []
@@ -2895,6 +2892,7 @@ class SecurityEmitter:
             # not reinterpret as Pine value reads.
             protect_references()
 
+        sub(r"\bcurrent_bar_\.", "bar.")
         string_globals = getattr(getattr(self, "ctx", None), "requested_string_history_globals", {})
         for name in sorted(security_mutable_names, key=len, reverse=True):
             if name in string_globals:
@@ -7078,19 +7076,16 @@ class SecurityEmitter:
     def _security_method_inlinable(
         self, info: FuncInfo, node: FuncCall, replayed: frozenset[str] = frozenset()
     ) -> bool:
-        """Whether a payload inlines this typed method call on the requested
-        bar: a scalar receiver and scalar arguments, and a single-expression
-        body (``_security_body_is_expression``). Any other method keeps the
-        chart call it always had, with a warning (``_security_warn_chart_call``)."""
-        spec, _info = self._typed_user_method_info(node.callee.object, node.callee.member)
-        if method_receiver_type_name(spec) not in ("float", "int", "bool", "string"):
-            return False
+        """Check the bound arguments and body of a resolved method.
+
+        A receiver can select a method without supplying any of its reads.
+        The body determines whether those reads need the chart.
+        """
         try:
             binding = self._bind_typed_method_args(info, node)
         except CompileError:
             return False
-        args = [node.callee.object, *binding.args_by_param]
-        if any(self._infer_type(arg) not in _SECURITY_SCALAR_CPP for arg in args):
+        if any(self._infer_type(arg) not in _SECURITY_SCALAR_CPP for arg in binding.args_by_param):
             return False
         if not self._security_body_is_expression(info.node, replayed):
             return False
@@ -7496,8 +7491,9 @@ class SecurityEmitter:
         inlining the evaluator refused (``reason``)."""
         if not self._security_user_call_site(node):
             return
-        if reason is None and (not self._security_requested_calls
-                               or self._security_call_inlinable(node)):
+        # A retry discards the first attempt's diagnostics. Report the call
+        # that the final evaluator actually leaves on the chart.
+        if reason is None and self._security_call_inlinable(node):
             return
         warned = getattr(self, "_security_warned_calls", None)
         if warned is None:
@@ -10504,10 +10500,6 @@ class SecurityEmitter:
         such a history on the chart's bars only, and the payload read the
         chart's (it never compiled before: the history was a
         ``Series<double>``). Refused."""
-        if item["expr_node"] is None:
-            # ``request.security(sym, tf)`` with no expression: lowered to na
-            # as it always was (TradingView refuses it, CE10165).
-            return
         pending = [item["expr_node"]]
         seen: set[str] = set()
         while pending:
@@ -10805,27 +10797,28 @@ class SecurityEmitter:
     def _security_array_inputs_are_pure(self, nodes) -> bool:
         """Whether fresh array inputs can move together to the requested bar.
 
-        Expand immutable scalar globals, with a bounded expansion even for a
-        diamond of aliases. Stateful calls, history, collections and escaping
+        Visit each initializer once, including in a diamond of aliases.
+        Stateful calls, history, collections and escaping
         references keep their existing lowering.
         """
         expressions = getattr(self.ctx, "global_expr_map", {}) or {}
         scopes = getattr(self.ctx, "identifier_binding_scopes", {}) or {}
         pending = list(nodes)
-        remaining = 2048
+        seen: set[int] = set()
         while pending:
-            remaining -= 1
-            if remaining < 0:
-                return False
             node = pending.pop()
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
             if isinstance(node, (NumberLiteral, BoolLiteral, StringLiteral, NaLiteral)):
                 continue
             if isinstance(node, Identifier):
-                if not self._security_identifier_is_global_binding(node):
+                if (not self._security_identifier_is_global_binding(node)
+                        or node.name in self._global_mutable_infos):
                     return False
-                if node.name in _SECURITY_SHARED_BAR_FIELDS:
+                if node.name in _SECURITY_SHARED_BAR_FIELDS and node.name not in expressions:
                     continue
-                if node.name not in expressions or node.name in self._global_mutable_infos:
+                if node.name not in expressions:
                     return False
                 pending.append(expressions[node.name])
                 continue
@@ -10912,15 +10905,14 @@ class SecurityEmitter:
 
     def _security_chart_array_get(self, node, sec_id: int):
         """A proven fresh-array read owned by this requested evaluator."""
-        if (not self._security_requested_calls
-                or getattr(self, "_security_array_values", None) is None
-                or self._security_calls[sec_id].get("is_lower_tf_array")):
+        if not self._security_requested_calls or getattr(self, "_security_array_values", None) is None:
             return None
         pair = self._security_array_get_nodes(node)
         if pair is None:
             return None
         info = self._security_chart_arrays().get(pair[0].name)
-        if info is not None and self._security_array_inputs_are_pure([pair[1]]):
+        # Only the initializer moves. The index is evaluated at the get.
+        if info is not None:
             return (*pair, *info)
         return None
 
@@ -12952,19 +12944,18 @@ class SecurityEmitter:
                     )
                 )
                 if bound is None and (
-                    n.name in _SECURITY_REQUESTED_NAMES
+                    ValueBindings.namespace_name(n) in _SECURITY_REQUESTED_NAMES
                     or n.name in mutable_names
                     or (self._expr_is_stable(n)
                         and not self._security_global_reads_timeframe(n.name))
                 ):
                     continue
                 return f"'{n.name}'"
-            if isinstance(n, MemberAccess) and isinstance(n.object, Identifier) and (
-                n.object.name in _SECURITY_PURE_MEMBER_NAMESPACES
-                or (n.object.name == "session"
-                    and n.member in _SECURITY_PURE_SESSION_MEMBERS)
-            ):
-                continue
+            if isinstance(n, MemberAccess):
+                namespace = ValueBindings.namespace_name(n.object)
+                if (namespace in _SECURITY_PURE_MEMBER_NAMESPACES
+                        or (namespace == "session" and n.member in _SECURITY_PURE_SESSION_MEMBERS)):
+                    continue
             if isinstance(n, FuncCall) and not self._security_user_call_site(n):
                 func_name, namespace = self._resolve_callee(n.callee)
                 if (namespace, func_name) not in _SECURITY_IMPURE_CALLS and (
@@ -13210,8 +13201,7 @@ class SecurityEmitter:
                     or (self._security_identifier_is_global_binding(node)
                         and node.name in (getattr(self.ctx, "global_expr_map", {}) or {}))):
                 return True
-            if isinstance(node, Identifier) and node.name in (
-                    set(SECURITY_BAR_FIELD_EXPRS) | {"hl2", "hlc3", "ohlc4", "time_close"}):
+            if ValueBindings.namespace_name(node) in SECURITY_BAR_FIELDS:
                 return True
             if (isinstance(node, MemberAccess)
                     and ValueBindings.namespace_name(node.object) == "timeframe"):
@@ -13301,22 +13291,34 @@ class SecurityEmitter:
         node: Identifier,
         helper_binding_stack: tuple[dict[str, ASTNode], ...],
     ) -> bool:
-        """A name the builder resolves itself: a scalar helper binding, the
-        requested ``time_close``, a source input, and -- while a TA history
-        index is lowered -- an input, read through its getter."""
+        """Resolve the value behind a name before assigning it to the evaluator."""
         if not self._security_identifier_is_global_binding(node):
             binding = self._security_lookup_helper_binding_context(
                 node.name, helper_binding_stack
             )
             if binding is not None:
                 return self._security_bound_is_scalar(*binding)
-        if node.name == "time_close" or self._security_source_input_call(node) is not None:
-            return True
-        return (
-            self._security_index_inputs
-            and self._security_identifier_is_global_binding(node)
-            and node.name in self._input_backed_vars
-        )
+        # A wrapper may be evaluated before chart members are initialized.
+        # Follow immutable aliases to the same bar field or input as a bare read.
+        expressions = self.ctx.global_expr_map
+        value = node
+        seen = set()
+        while (isinstance(value, Identifier)
+               and self._security_identifier_is_global_binding(value)
+               and value.name in expressions
+               and value.name not in self._global_mutable_infos
+               and value.name not in self._direct_program_tuple_bindings
+               and value.name not in seen):
+            seen.add(value.name)
+            value = expressions[value.name]
+        if isinstance(value, FuncCall) and self._is_input_call(value):
+            callee = value.callee
+            return (not isinstance(callee, MemberAccess)
+                    or ValueBindings.namespace_name(callee.object) is not None)
+        return (ValueBindings.namespace_name(value) in SECURITY_BAR_FIELDS
+                or (self._security_index_inputs
+                    and self._security_identifier_is_global_binding(node)
+                    and node.name in self._input_backed_vars))
 
     def _security_fallback_delegate(self, node) -> str | None:
         """The builder's C++ for a node the expression visitor reached while
@@ -13467,7 +13469,6 @@ class SecurityEmitter:
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
         mutable_names = set(mutable_names or ())
         pre_call_names = set(pre_call_names or ())
-        func_names = getattr(self, "_func_names", None) or ()
         func_infos = getattr(self, "_func_info_map", None) or {}
         budget = getattr(self, "_budget", None)
         seen: set[tuple[str, str]] = set()
@@ -13493,11 +13494,10 @@ class SecurityEmitter:
                         )
                     elif node.name in global_expr_map:
                         pending.append(global_expr_map[node.name])
-            if (isinstance(node, FuncCall) and isinstance(node.callee, Identifier)
-                    and node.callee.name in func_names
-                    and ("func", node.callee.name) not in seen):
-                seen.add(("func", node.callee.name))
-                info = func_infos.get(node.callee.name)
+            callee = self._security_user_call_key(node)
+            if callee is not None and ("func", callee) not in seen:
+                seen.add(("func", callee))
+                info = func_infos.get(callee)
                 function = getattr(info, "node", None)
                 if function is not None:
                     pending.extend(function.body or ())
