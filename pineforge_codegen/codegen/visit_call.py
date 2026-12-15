@@ -209,8 +209,6 @@ from .tables import (
     MATRIX_OPTIONAL_PARAMS,
     MATRIX_RECEIVER_KEYWORD,
     SKIP_FUNC_NAMES,
-    SKIP_NAMESPACES,
-    SKIP_VAR_TYPES,
     STR_ARGS_READ_REPEATEDLY,
     STR_FUNC_MAP,
     TIME_FIELD_EXPRS,
@@ -2677,19 +2675,15 @@ class CallVisitor:
         if namespace == "polyline" and func_name in {"new", "delete"}:
             return self._emit_polyline_call(func_name, node)
 
-        # A bound variant must reach its selected signature even when a
-        # builtin has the same spelling.
-        if (namespace is None and "bound_user_function" in (node.annotations or {})
-                and (id(node) in self.ctx.func_call_cs_map
-                     or id(node) in self.ctx.func_inherited_call_names)):
+        # The analyzer binds ordinary calls as well as per-site variants.
+        # Neither is a visual, directive or unsupported bare builtin.
+        if namespace is None and "bound_user_function" in (node.annotations or {}):
             return self._emit_function_call(node, func_name, namespace)
 
         # Skip visual/unsupported namespace calls
-        if namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES:
+        if self._is_visual_receiver(callee):
             return "0"
         if func_name in SKIP_FUNC_NAMES and namespace is None:
-            if "bound_user_function" in (node.annotations or {}):
-                return self._emit_function_call(node, func_name, namespace)
             return "0"
         # max_bars_back(var, num): a history-depth DIRECTIVE, not a value.
         # Its effect is captured in CodeGen._compute_max_bars_back_cap (which

@@ -1275,29 +1275,22 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._map_vars.add(_name)
             elif _spec.kind == "udt" and _spec.name:
                 self._udt_var_types.setdefault(_name, _spec.name)
-        # Table variables and params have NO C++ representation
-        # (SKIP_VAR_TYPES). A *method* call on such a receiver
-        # (``panel.cell(...)``, ``dash.merge_cells(...)``) is a visual no-op
-        # that must be dropped — but unlike the namespace form
-        # (``table.cell(...)``) the receiver is a bare var/param the
-        # namespace-based skip cannot see. Collect those names so
-        # ``_is_skip_expr`` can drop their method calls.
-        _SKIP_DECL_TYPES = set(SKIP_VAR_TYPES)
-        self._visual_drop_vars: set[str] = set()
-        for _node in self._walk_ast(self.ctx.ast):
-            if isinstance(_node, VarDecl):
-                if _node.type_hint in _SKIP_DECL_TYPES:
-                    self._visual_drop_vars.add(_node.name)
-                elif isinstance(_node.value, FuncCall):
-                    _fn, _ns = self._resolve_callee(_node.value.callee)
-                    if _fn == "new" and _ns in _SKIP_DECL_TYPES:
-                        self._visual_drop_vars.add(_node.name)
-            elif isinstance(_node, (FuncDef, MethodDef)):
-                _hints = (getattr(_node, "annotations", None) or {}).get("param_type_hints") or []
-                for _i, _p in enumerate(getattr(_node, "params", []) or []):
-                    _h = _hints[_i] if _i < len(_hints) else None
-                    if _h and str(_h).replace(" ", "") in _SKIP_DECL_TYPES:
-                        self._visual_drop_vars.add(_p)
+        # Table values have no C++ representation. A formal belongs only
+        # to its callable; a local belongs only to its declaration.
+        self._visual_drop_bindings: set[tuple[int, str]] = set()
+        for decl in self._walk_ast(self.ctx.ast):
+            if isinstance(decl, VarDecl):
+                callee = decl.value.callee if isinstance(decl.value, FuncCall) else None
+                if decl.type_hint in SKIP_VAR_TYPES or (
+                    isinstance(callee, MemberAccess) and callee.member == "new"
+                    and ValueBindings.namespace_name(callee.object) in SKIP_VAR_TYPES
+                ):
+                    self._visual_drop_bindings.add((id(decl), decl.name))
+            elif isinstance(decl, (FuncDef, MethodDef)):
+                hints = (decl.annotations or {}).get("param_type_hints") or ()
+                for name, hint in zip(decl.params, hints):
+                    if hint and str(hint).replace(" ", "") in SKIP_VAR_TYPES:
+                        self._visual_drop_bindings.add((id(decl), name))
         # Build the authored/analyzer data-member inventory for callable name
         # collisions. It precedes the security metadata below: a timeframe
         # computed by a user function (``tf = tfFromLabel(choice)``) renders
@@ -1562,7 +1555,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         )
 
     def _is_runtime_scalar_var_initializer(
-            self, name: str, ptype, init_str: str, init_ast,
+            self, name: str, ptype, init_str: str, stmt: VarDecl,
             drawing_cpp: str | None = None,
             is_series: bool = False,
             top_level: bool = True) -> bool:
@@ -1573,9 +1566,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         rule below. This predicate identifies the remaining primitive global /
         on-bar-scope members that need declaration-site once guards.
         """
-        if init_ast is None:
-            return False
-        if name in self._visual_drop_vars:
+        init_ast = stmt.value
+        if init_ast is None or (id(stmt), stmt.name) in self._visual_drop_bindings:
             return False
         if name in self._array_vars or name in self._map_vars \
                 or name in self._matrix_specs:
@@ -1901,7 +1893,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     statement_ordered_aggregate
                     or nullable_collection_selection_decl_site
                     or self._is_runtime_scalar_var_initializer(
-                        member_name, ptype, init_str, stmt.value, drawing_cpp,
+                        member_name, ptype, init_str, stmt, drawing_cpp,
                         is_series, node_id in top_level_node_ids
                     )
                 )
@@ -2787,6 +2779,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 isinstance(node, FuncCall)
                 and isinstance(node.callee, Identifier)
                 and node.callee.name == "max_bars_back"
+                and "bound_user_function" not in (node.annotations or {})
             ):
                 # max_bars_back(var, num) — second positional arg, or the
                 # ``num=`` kwarg, is the depth.
@@ -7018,6 +7011,19 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     # _enforce_enum_declared_before_input_enum live on InputHelper
     # (codegen/input.py).
 
+    def _is_visual_receiver(self, callee) -> bool:
+        """Distinguish a visual namespace from a method on a script value."""
+        if not isinstance(callee, MemberAccess):
+            return False
+        receiver = callee.object
+        while isinstance(receiver, MemberAccess):
+            receiver = receiver.object
+        binding = self.ctx.value_declarations.get(id(receiver))
+        if binding is not None:
+            return binding in self._visual_drop_bindings
+        namespace = ValueBindings.namespace_name(receiver)
+        return namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES
+
     def _is_skip_expr(self, node) -> bool:
         """Check if an expression should be skipped (visual/unsupported)."""
         if isinstance(node, FuncCall):
@@ -7032,16 +7038,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 return False
             if namespace is None and func_name in SKIP_FUNC_NAMES:
                 return "bound_user_function" not in (node.annotations or {})
-            if namespace in SKIP_NAMESPACES:
-                return True
-            if namespace in SKIP_VAR_TYPES:
-                return True
-            # Method call on a table-typed receiver var/param
-            # (``panel.cell(...)``). These types have no C++ representation, so
-            # the call is a visual no-op — drop it (mirrors the namespace form).
-            if namespace in self._visual_drop_vars:
-                return True
-            # strategy.risk.* — handled in _visit_stmt, not skipped
+            return self._is_visual_receiver(node.callee)
         if isinstance(node, MemberAccess):
             if ValueBindings.namespace_name(node.object) in SKIP_NAMESPACES:
                 return True

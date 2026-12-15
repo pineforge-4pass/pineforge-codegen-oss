@@ -283,6 +283,9 @@ class AnalyzerContext:
     # First lexical resolution to an exact declaration binder. Scope names
     # such as "for" are shared by sibling and nested loops.
     identifier_decl_bindings: dict = field(default_factory=dict)  # id(Identifier) -> (id(declaration), name) | None
+    # ValueBindings also resolves formals and write targets that have no
+    # variable declaration in the visited-symbol snapshot above.
+    value_declarations: dict[int, tuple[int, str] | None] = field(default_factory=dict)
     # id(VarDecl) -> PineType for accepted differing primitive block shadows
     # and their direct script declarations. Other storage keeps its gates.
     primitive_block_shadow_types: dict = field(default_factory=dict)

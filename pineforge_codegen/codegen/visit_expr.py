@@ -96,6 +96,7 @@ from ..dialects import PeriodFormat
 from ..errors import CodegenInvariantError, Phase
 from ..parser import short_circuits
 from ..pine_spelling import expr_start
+from ..signatures import MATH_CONSTANTS
 from ..symbols import TypeSpec
 from ..builtin_constants import builtin_constant
 from ..external_requests import UNPINNED_ANNOTATION
@@ -1147,20 +1148,12 @@ class ExprVisitor:
                     return self._strategy_account_currency_expr()
                 # Sub-namespaces (oca, direction, risk, commission) handled below
             if ns == "math":
-                if node.member == "pi":
-                    return "M_PI"
-                if node.member == "e":
-                    return "M_E"
-                if node.member == "phi":
-                    return "1.618033988749895"
-                if node.member == "rphi":
-                    return "0.6180339887498949"
-                if node.member == "abs":
-                    return "std::abs"
-                if node.member == "max":
-                    return "std::max"
-                if node.member == "min":
-                    return "std::min"
+                # The rendering map also contains functions. Only a Pine
+                # constant can be read as a value without a call.
+                if node.member in MATH_CONSTANTS:
+                    return self._MATH_MEMBER_CPP.get(node.member, repr(MATH_CONSTANTS[node.member]))
+                if node.member not in self._enum_defs.get(ns, ()):
+                    self._refuse_unknown_member(node)
             if ns == "ta":
                 if node.member == "tr":
                     return ("(std::isnan(_s_close[1]) ? "
@@ -2345,24 +2338,68 @@ class ExprVisitor:
             "TradingView reads the reference it held that many bars back.",
         )
 
-    def _chart_point_field_written_names(self) -> set[str]:
-        """The chart.point variables a field of which the script assigns
-        (``p.price := x``). Cached."""
+    def _chart_point_field_writes(self) -> set[tuple[int, str]]:
+        """Declarations whose point can be changed by a field assignment."""
         cached = getattr(self, "_chart_point_writes_cache", None)
         if cached is not None:
             return cached
-        point = TypeSpec.udt("chart.point")
-        names: set[str] = set()
+        bindings = self.ctx.value_declarations
+        sources = {}
+        holders = {}
+        written = set()
+
+        def references(value):
+            if isinstance(value, Identifier):
+                binding = bindings.get(id(value))
+                if binding is not None:
+                    yield binding
+            elif isinstance(value, Subscript):
+                yield from references(value.object)
+            elif isinstance(value, Ternary):
+                yield from references(value.true_val)
+                yield from references(value.false_val)
+            elif isinstance(value, (IfStmt, SwitchStmt)):
+                arms = ((value.body, value.else_body) if isinstance(value, IfStmt)
+                        else [*(body for _, body in value.cases), value.default_body])
+                for arm in arms:
+                    yield from references(self._selection_terminal_expr(arm))
+
+        def bind(target, value):
+            for source in references(value):
+                sources.setdefault(target, set()).add(source)
+                holders.setdefault(source, set()).add(target)
+
         for node in self._walk_ast(self.ctx.ast):
-            if (isinstance(node, Assignment)
-                    and isinstance(node.target, MemberAccess)
-                    and isinstance(node.target.object, Identifier)
-                    and any(getattr(scope.symbols.get(node.target.object.name),
-                                    "type_spec", None) == point
-                            for scope in self.ctx.symbols.all_scopes)):
-                names.add(node.target.object.name)
-        self._chart_point_writes_cache = names
-        return names
+            if isinstance(node, VarDecl):
+                bind((id(node), node.name), node.value)
+            elif isinstance(node, Assignment):
+                if isinstance(node.target, MemberAccess):
+                    written.update(references(node.target.object))
+                elif isinstance(node.target, Identifier):
+                    target = bindings.get(id(node.target))
+                    if target is not None:
+                        bind(target, node.value)
+            elif isinstance(node, FuncCall) and (
+                "bound_user_function" in (node.annotations or {})
+                or id(node) in self._wide_method_call_bindings()
+            ):
+                for info, args in self._wide_callable_args(node):
+                    for index, actual in args:
+                        if index < len(info.node.params):
+                            bind((id(info.node), info.node.params[index]), actual)
+
+        # Follow writes back to their possible sources, then out to every
+        # holder. Two different points passed to a read-only formal do not
+        # become aliases of one another just because they share that formal.
+        for edges in (sources, holders):
+            pending = list(written)
+            while pending:
+                for other in edges.get(pending.pop(), ()):
+                    if other not in written:
+                        written.add(other)
+                        pending.append(other)
+        self._chart_point_writes_cache = written
+        return written
 
     def _refuse_mutable_chart_point_history(self, node: Subscript) -> None:
         """History of a chart.point variable the script changes a field of.
@@ -2373,10 +2410,11 @@ class ExprVisitor:
         write changes reads alike either way."""
         if isinstance(node.index, NumberLiteral) and node.index.value == 0:
             return
-        if not (isinstance(node.object, Identifier)
-                and node.object.name in self._chart_point_field_written_names()
-                and self._type_spec_from_expr(node.object)
-                == TypeSpec.udt("chart.point")):
+        if not isinstance(node.object, Identifier):
+            return
+        binding = self.ctx.value_declarations.get(id(node.object))
+        if (binding is None or self._type_spec_from_expr(node.object) != TypeSpec.udt("chart.point")
+                or binding not in self._chart_point_field_writes()):
             return
         self._codegen_error(
             node,

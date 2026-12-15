@@ -71,7 +71,7 @@ from .external_requests import _nodes as _walk_nodes
 from .security_contexts import _request_payload, ticker_symbol_arg
 from . import signatures as sigs
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
-from .analyzer import SKIP_FUNCS, TA_CLASS_MAP
+from .analyzer import TA_CLASS_MAP
 from .codegen import (
     MATH_FUNC_MAP, STR_FUNC_MAP,
     ARRAY_METHODS, ARRAY_NEW_CTORS, MAP_METHODS, MATRIX_METHODS,
@@ -392,6 +392,7 @@ _CONST_NAMESPACE_MEMBERS = {
     "alert": ALERT_FREQ_MEMBERS,
     "barmerge": BARMERGE_MEMBERS,
     "color": SUPPORTED_COLOR_CONST,
+    "math": sigs.MATH_CONSTANTS.keys(),
 }
 
 # Namespaces whose variable members have no batch-mode data source.
@@ -618,11 +619,11 @@ class SupportChecker:
         # until those containers have recursive checkpoint adapters.
         self._udt_field_type_names: dict[str, dict[str, str]] = {}
         self._map_bearing_udts: set[str] = set()
-        # Names (vars and function params) declared as a scalar visual-container
+        # Bindings (vars and function params) declared as a scalar visual-container
         # type (table/box/line/label/linefill). A method call on one of these
         # (``panel.cell(...)``) is a visual sink whose args may carry visual
         # constants, so it routes through ``_visit_children_const_ok``.
-        self._visual_container_vars: set[str] = set()
+        self._visual_container_bindings: set[object] = set()
         # User helpers whose body is only a visual sink (for example
         # ``cell(table t, ..., align) => t.cell(..., text_halign=align)``).
         # A call to such a helper is itself a visual context, so style
@@ -715,10 +716,10 @@ class SupportChecker:
         )
         for node, kind in refused:
             self._err(node, drawing_all_refusal(kind), allow_switch_warning=False)
+        self._index_security_symbol_bindings()
         self._collect_user_definitions(self._ast)
         self._collect_user_calls()
         self._collect_scalar_rebinds(self._ast)
-        self._index_security_symbol_bindings()
         self._count_bindings(self._ast)
         from .codegen.strategy_declaration import declaration_only_constants
         self._strategy_constant_decls = declaration_only_constants(self._ast)
@@ -810,8 +811,8 @@ class SupportChecker:
 
         Declarations in a function, branch or loop body shadow outer names;
         reassignments without a local declaration resolve outwards. The
-        whole-block index keeps later rebinds visible to an earlier security
-        call, matching the existing conservative check.
+        pre-pass keeps later rebinds visible to an earlier security call, but
+        a declaration cannot capture an earlier use or its own initializer.
         """
         def resolve(name: str, scopes: tuple[dict[str, object], ...]) -> object | None:
             for scope in reversed(scopes):
@@ -832,7 +833,9 @@ class SupportChecker:
         def block(statements: list, scopes: tuple[dict[str, object], ...],
                   binders: dict[str, object] | None = None) -> None:
             scope = dict(binders or {})
+            nested = (*scopes, scope)
             for stmt in statements:
+                walk_value(stmt, nested)
                 if isinstance(stmt, VarDecl) and stmt.name:
                     binding = id(stmt)
                     scope.setdefault(stmt.name, binding)
@@ -841,9 +844,6 @@ class SupportChecker:
                 elif isinstance(stmt, TupleAssign):
                     for name in stmt.names:
                         scope.setdefault(name, ("tuple", id(stmt), name))
-            nested = (*scopes, scope)
-            for stmt in statements:
-                walk_value(stmt, nested)
 
         def walk(node: ASTNode, scopes: tuple[dict[str, object], ...]) -> None:
             if isinstance(node, Identifier):
@@ -860,6 +860,7 @@ class SupportChecker:
                 walk_value(node.value, scopes)
                 return
             if isinstance(node, (FuncDef, MethodDef)):
+                walk_value((node.annotations or {}).get("param_defaults"), scopes)
                 params = {name: ("param", id(node), name) for name in node.params}
                 block(node.body, scopes, params)
                 return
@@ -869,9 +870,10 @@ class SupportChecker:
                 block(node.else_body, scopes)
                 return
             if isinstance(node, ForStmt):
-                for value in (node.start, node.end, node.step):
-                    walk_value(value, scopes)
-                block(node.body, scopes, {node.var: ("loop", id(node), node.var)})
+                walk_value(node.start, scopes)
+                counter = {node.var: ("loop", id(node), node.var)}
+                walk_value((node.end, node.step), (*scopes, counter))
+                block(node.body, scopes, counter)
                 return
             if isinstance(node, ForInStmt):
                 walk_value(node.iterable, scopes)
@@ -895,6 +897,15 @@ class SupportChecker:
                 walk_value(value, scopes)
 
         block(self._ast.body, ())
+
+    def _receiver_binding(self, member: ASTNode) -> object | None:
+        """The authored value at the root of a dotted read or call, if any."""
+        if not isinstance(member, MemberAccess):
+            return None
+        root = member.object
+        while isinstance(root, MemberAccess):
+            root = root.object
+        return self._security_symbol_refs.get(id(root))
 
     def _count_bindings(self, node) -> None:
         """Pre-pass: count every binding of every name (``_binding_counts``)."""
@@ -1116,26 +1127,20 @@ class SupportChecker:
         for i, pname in enumerate(getattr(fn, "params", []) or []):
             hint = hints[i] if i < len(hints) else None
             if hint and str(hint).replace(" ", "") in _VISUAL_CONTAINER_TYPES:
-                self._visual_container_vars.add(pname)
-
-    def _visual_name_binds_user_function(self, callee: ASTNode) -> bool:
-        # Analyzer._visit_FuncCall handles SKIP_FUNCS before looking up a
-        # bare name in the definitions visited so far.
-        return (isinstance(callee, Identifier)
-                and callee.name not in SKIP_FUNCS
-                and callee.name in self._user_funcs)
+                self._visual_container_bindings.add(("param", id(fn), pname))
 
     def _expr_is_visual_sink_call(self, expr: ASTNode | None) -> bool:
         if not isinstance(expr, FuncCall):
             return False
         ns, name = _qualified_name(expr.callee)
         if ns is None and name in SKIP_FUNC_NAMES:
-            return not self._visual_name_binds_user_function(expr.callee)
+            return name not in self._user_funcs
+        binding = self._receiver_binding(expr.callee)
+        if binding is not None:
+            return binding in self._visual_container_bindings
         if ns is not None and ns in SKIP_NAMESPACES:
             return True
-        if ns in _DRAWING_NOOP_BY_NS and name in _DRAWING_NOOP_BY_NS[ns]:
-            return True
-        return ns is not None and ns in self._visual_container_vars
+        return ns in _DRAWING_NOOP_BY_NS and name in _DRAWING_NOOP_BY_NS[ns]
 
     def _func_body_is_visual_sink(self, fn: FuncDef | MethodDef) -> bool:
         if not fn.body:
@@ -1427,11 +1432,12 @@ class SupportChecker:
                 context=f"variable '{node.name}'",
             )
         if decl_hint in _VISUAL_CONTAINER_TYPES:
-            self._visual_container_vars.add(node.name)
+            self._visual_container_bindings.add(id(node))
         elif isinstance(node.value, FuncCall):
             vns, vname = _qualified_name(node.value.callee)
-            if vname == "new" and vns in _VISUAL_CONTAINER_TYPES:
-                self._visual_container_vars.add(node.name)
+            if (vname == "new" and vns in _VISUAL_CONTAINER_TYPES
+                    and self._receiver_binding(node.value.callee) is None):
+                self._visual_container_bindings.add(id(node))
         # ``varip`` is supported: a historical bar executes once, so it keeps
         # its value like ``var``, and codegen leaves it out of the
         # calc_on_order_fills rollback (``_varip_state_member_names``).
@@ -1649,6 +1655,16 @@ class SupportChecker:
                 self._visit(arg)
             return
 
+        # A dotted spelling may be a method call on a script value. Keep
+        # walking its arguments, including any real builtins nested in them.
+        receiver = self._receiver_binding(node.callee)
+        if receiver is not None:
+            if receiver in self._visual_container_bindings:
+                self._visit_children_const_ok(node)
+            else:
+                self._visit_children(node)
+            return
+
         # Hard rejects by full name.
         if full in HARD_REJECT_FUNC:
             self._err(node, f"{full}(...) is not supported.", hint=HARD_REJECT_FUNC[full])
@@ -1743,7 +1759,6 @@ class SupportChecker:
         ):
             return
 
-        # Bare barssince() — codegen emits 0 (broken).
         if ns is None and name == "library":
             self._err(
                 node,
@@ -1753,8 +1768,7 @@ class SupportChecker:
             self._visit_children(node)
             return
 
-        # Bare barssince() — codegen emits 0 (broken).
-        if ns is None and name == "barssince":
+        if ns is None and name == "barssince" and name not in self._user_funcs:
             self._err(
                 node,
                 "Bare barssince(...) is broken in PineForge codegen.",
@@ -2044,8 +2058,7 @@ class SupportChecker:
         # Their argument subtrees legitimately carry constant-namespace
         # members (plot.style_*, text.align_*, alert.freq_*, ...), so visit
         # children with those reads allowed.
-        if (ns is None and name in SKIP_FUNC_NAMES
-                and not self._visual_name_binds_user_function(node.callee)):
+        if ns is None and name in SKIP_FUNC_NAMES and name not in self._user_funcs:
             self._note(
                 node,
                 f"{name}(...) has no effect in PineForge backtests (visual only).",
@@ -2057,17 +2070,6 @@ class SupportChecker:
                 node,
                 f"{full}(...) has no effect in PineForge backtests (visual only).",
             )
-            self._visit_children_const_ok(node)
-            return
-
-        # Method call on a scalar visual-container receiver (``panel.cell(...)``
-        # where ``panel`` is a ``table`` param, ``ln.set_xy1(...)`` on a ``line``
-        # var). ``ns`` is the receiver variable/param name, not a namespace, so
-        # the namespace-form drawing/table branches above did not fire. These are
-        # visual sinks whose args legitimately carry visual constants
-        # (``text.align_*``, ``size.*``), so visit children with const reads
-        # allowed instead of tripping the free-expression const-namespace reject.
-        if ns is not None and ns in self._visual_container_vars:
             self._visit_children_const_ok(node)
             return
 
@@ -2092,7 +2094,8 @@ class SupportChecker:
                      "code into the strategy script).",
             )
             return
-        if node.name in DIVERGENT_VARS and id(node) not in self._callee_node_ids:
+        if (node.name in DIVERGENT_VARS and id(node) not in self._callee_node_ids
+                and id(node) not in self._security_symbol_refs):
             emit = self._err if node.name in DIVERGENT_VARS_ERROR else self._warn
             emit(
                 node,
@@ -2182,6 +2185,9 @@ class SupportChecker:
             return
         if (node.annotations or {}).get(HISTORY_MEMBER_ANNOTATION):
             self._refuse_history_member(node)
+        if self._receiver_binding(node) is not None:
+            self._visit_children(node)
+            return
         chain = _resolve_member_chain(node)
         if (
             chain is not None

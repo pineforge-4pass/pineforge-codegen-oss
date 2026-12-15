@@ -861,6 +861,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             requested_string_history_globals=self._requested_string_history_globals,
             identifier_binding_scopes=dict(self._identifier_binding_scopes),
             identifier_decl_bindings=dict(self._identifier_decl_bindings),
+            value_declarations=self._value_bindings.declaration_bindings,
             primitive_block_shadow_types=dict(self._primitive_block_shadow_types),
             for_counter_types=dict(self._for_counter_types),
             identifier_binding_nodes=dict(self._identifier_binding_nodes),
@@ -9876,8 +9877,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         if isinstance(callee, Identifier):
             func_name = callee.name
 
-            # Skip functions (plot, etc.)
-            if func_name in SKIP_FUNCS:
+            # Only an unbound visual call is void. A visible definition
+            # takes the ordinary user-function path below.
+            if func_name in SKIP_FUNCS and func_name not in self._func_defs:
                 # Still visit args for side effects
                 for arg in node.args:
                     self._visit(arg)
