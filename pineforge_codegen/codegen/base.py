@@ -4994,8 +4994,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         (``session_functions_needing_clones``).
 
         Both follow the emitted code, not the rendered reads: a call can render
-        an argument and leave it out of the C++ (``color.from_gradient``'s
-        arguments, a drawing's xloc), and a read there refuses nothing and
+        an argument and leave it out of the C++ (an unread local gradient's
+        arguments), and a read there refuses nothing and
         needs no clone. Such a read renders as a stand-in name
         (``_refused_session_read``), which only that read can spell in code.
         """
@@ -7041,7 +7041,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # evaluations must still flow through declarations and calls.
                 return False
             if namespace is None and func_name in SKIP_FUNC_NAMES:
-                return "bound_user_function" not in (node.annotations or {})
+                return ("bound_user_function" not in (node.annotations or {})
+                        and not self._visual_effect_args(node))
             if namespace in SKIP_NAMESPACES:
                 return True
             if namespace in SKIP_VAR_TYPES:
