@@ -498,6 +498,7 @@ _map("put_all",  _sig([("id", F), ("id2", F)], ret=VOID))
 # retain their TypeSpec-aware dispatch; these signatures describe Pine values
 # independently of the historical C++ storage family.
 ARRAY_FUNCTIONS: dict[str, IntrinsicFunc] = {
+    "join": _func("array.join", _sig([("id", F), ("separator", S, ",")], ret=S)),
     "includes": _func("array.includes", _sig([("id", F), ("value", F)], ret=B)),
     "every": _func("array.every", _sig([("id", F)], ret=B)),
     "some": _func("array.some", _sig([("id", F)], ret=B)),
@@ -555,7 +556,6 @@ ARRAY_METHOD_PARAMETERS = {
                     ("id", "percentage")),
     **dict.fromkeys(("stdev", "variance"), ("id", "biased")),
     **dict.fromkeys(("max", "min"), ("id", "nth")),
-    "join": ("id", "separator"),
     "concat": ("id1", "id2"),
     "covariance": ("id1", "id2", "biased"),
 }

@@ -21,6 +21,8 @@ _ARRAY_SAME_TYPE_RESULTS = frozenset({"copy", "slice", "concat"})
 _ARRAY_ELEMENT_RESULTS = frozenset({"get", "first", "last", "pop", "shift", "remove"})
 ARRAY_TYPED_RESULTS = (
     _ARRAY_NEW_RESULT_ELEMENTS.keys() | _ARRAY_SAME_TYPE_RESULTS | _ARRAY_ELEMENT_RESULTS
+    | {name for name, function in sigs.ARRAY_FUNCTIONS.items()
+       if function.primary.return_type.value in SCALAR_TYPE_NAMES}
 )
 
 
@@ -75,6 +77,10 @@ def array_result_spec(method: str, receiver: TypeSpec | None) -> TypeSpec | None
         return receiver.element
     if element := _ARRAY_NEW_RESULT_ELEMENTS.get(method):
         return TypeSpec.array(TypeSpec.primitive(element))
+    # Structural results take precedence over a signature's coarse slots.
+    record = sigs.ARRAY_FUNCTIONS.get(method)
+    if record is not None and record.primary.return_type.value in SCALAR_TYPE_NAMES:
+        return TypeSpec.primitive(record.primary.return_type.value)
     return None
 
 

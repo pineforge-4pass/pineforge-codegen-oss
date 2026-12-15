@@ -232,12 +232,6 @@ PINEFORGE_MEMBER_NAMES = frozenset(
     ALL_DRAWING_METHODS
 )
 
-# The array.* functions TradingView declares that have no lowering yet (the
-# visual-only typed constructors): the support checker refuses them outside
-# a switch arm, and the emitter keeps them apart from names that are not
-# array functions at all, which it refuses.
-_UNLOWERED_ARRAY_FUNCTIONS = frozenset({"new_table"})
-
 
 def _spec_for_cpp_param(cpp: str | None):
     """A TypeSpec for an untyped parameter's emitted C++ type, if known.
@@ -1535,32 +1529,25 @@ class CallVisitor:
         if not isinstance(node, FuncCall) or depth > 8:
             return "keep"
         callee = node.callee
-        if isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier):
-            key = (callee.object.name, callee.member)
-            if (key == ("array", "slice")
-                    and getattr(self, "_uses_array_slice_views", False)
-                    and self._typed_user_method_info(callee.object, "slice")[1] is None):
-                # A returned view owns its backing lifetime. It can safely
-                # bind to a staged array parameter while retaining sharing.
-                return "fresh"
-            if key in self._FRESH_ARRAY_CALLS or (
-                    key[0] == "array" and key[1].startswith("new")):
-                return "fresh"
         info = None
         if isinstance(callee, Identifier):
             info = self._func_info_map.get(callee.name)
         elif isinstance(callee, MemberAccess):
-            spec = self._type_spec_from_expr(callee.object)
-            if (callee.member == "slice" and spec is not None
-                    and spec.kind == "array"
-                    and getattr(self, "_uses_array_slice_views", False)
-                    and self._typed_user_method_info(callee.object, "slice")[1] is None):
+            spec, info = self._typed_user_method_info(callee.object, callee.member)
+            if info is not None:
+                return self._returned_array_kind(info, depth + 1)
+            namespace = ValueBindings.namespace_name(callee.object)
+            if ((namespace, callee.member) in self._FRESH_ARRAY_CALLS
+                    or (namespace == "array" and callee.member in ARRAY_NEW_CTORS | {"new"})):
+                return "fresh"
+            if (callee.member == "slice"
+                    and (namespace == "array" or (spec is not None and spec.kind == "array"))
+                    and getattr(self, "_uses_array_slice_views", False)):
+                # A returned view owns its backing lifetime while retaining sharing.
                 return "fresh"
             fresh = self._FRESH_ARRAY_METHODS.get(spec.kind if spec is not None else "")
             if fresh is not None:
                 return "fresh" if callee.member in fresh else "keep"
-            receiver = method_receiver_type_name(spec) if spec is not None else None
-            info = self._func_info_map.get(f"{receiver}.{callee.member}") if receiver else None
         if info is None:
             return "keep"
         return self._returned_array_kind(info, depth + 1)
@@ -2639,12 +2626,8 @@ class CallVisitor:
                 receiver = "id1" if func_name in ("concat", "covariance") else "id"
                 self._codegen_error(expr_start(node), *render_diagnostic(
                     "PF-E2025", {"key": f"array.{func_name}", "name": receiver}))
-            if func_name in _UNLOWERED_ARRAY_FUNCTIONS:
-                # TradingView declares them; the support checker refuses
-                # them outside a switch arm, and they have no lowering yet.
-                return "0"
-            # Not an array function: the support checker refuses it but
-            # only warns inside a switch arm; refuse it here the same way.
+            # No registered constructor or method lowering, even if the
+            # caller bypassed the support pass.
             self._codegen_error(expr_start(node), *render_diagnostic(
                 "PF-E1056", {"name": func_name}))
 

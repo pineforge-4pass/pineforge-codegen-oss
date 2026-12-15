@@ -91,6 +91,7 @@ from .tables import (
     STRATEGY_DIRECTION_VALUES,
     TA_RETURNS_BOOL,
     _absolute_index,
+    _bind_kwargs_aligned,
     _end_relative_index,
     _matrix_functional_receiver,
     checked_array_slice,
@@ -5556,10 +5557,15 @@ class TypeInferer:
             if not isinstance(parent, FuncCall):
                 return False
             func_name, namespace = self._resolve_callee(parent.callee)
-            if parent.args and parent.args[0] is child and (
-                    (namespace is None and func_name in ("na", "nz"))
-                    or (namespace, func_name) == ("str", "tostring")):
-                return True
+            if (namespace, func_name) == ("str", "tostring"):
+                if ValueBindings.namespace_name(parent.callee.object) != namespace:
+                    return False
+                bound = _bind_kwargs_aligned(
+                    parent.args, parent.kwargs, sigs.get_param_names(namespace, func_name),
+                    intrinsic=sigs.get_intrinsic(namespace, func_name))
+                return bool(bound) and bound[0] is child
+            if namespace is None and func_name in ("na", "nz"):
+                return bool(parent.args) and parent.args[0] is child
             return (namespace == "strategy" and func_name in ("entry", "order")
                     and (parent.kwargs.get("qty") is child
                          or (len(parent.args) > 2 and parent.args[2] is child)))
@@ -6569,15 +6575,8 @@ class TypeInferer:
                 return "std::string"
             if namespace == "ta" and func_name == "pivot_point_levels":
                 return "std::vector<double>"
-            # array.join returns string in both the functional and the
-            # method-call forms.
-            if namespace == "array" and func_name == "join":
-                return "std::string"
             if isinstance(node.callee, MemberAccess):
                 member_name = func_name or node.callee.member
-                recv_spec = self._type_spec_from_expr(node.callee.object)
-                if recv_spec is not None and recv_spec.kind == "array" and member_name == "join":
-                    return "std::string"
                 # Keep expression storage aligned with call emission. The
                 # call visitor resolves scalar receivers through its fallback
                 # when a global binding's UDT tombstone hides its primitive.
