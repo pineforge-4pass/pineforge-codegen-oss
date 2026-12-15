@@ -5,7 +5,7 @@ exports. They contain no closed or scraped source. Each was exported on
 2026-09-28 / 09-29 (UTC) from TradingView on the chart and date range listed
 in the table below.
 
-Each TradingView strategy export starts at 00:00 UTC on the first date
+TradingView ran each from the `from` date at 00:00 UTC (the export's
 in its row. The `Date and time` column uses the chart's time zone,
 Asia/Taipei (UTC+8).
 A probe spells the values under test in its orders: most send an entry named

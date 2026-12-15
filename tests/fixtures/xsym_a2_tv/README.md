@@ -5,7 +5,7 @@ follow-up shapes and their unedited TradingView trade exports. They
 contain no closed or scraped source. Each was exported on 2026-09-28 from TradingView (`BINANCE:ETHUSDT.P`,
 15-minute chart, `2025-04-01` through `2025-04-08`).
 
-Each TradingView strategy export runs from 2025-04-01 00:00 UTC to 2025-04-08 00:00 UTC.
+TradingView ran each from 2025-04-01 00:00 UTC to 2025-04-08 00:00 UTC (the
 
 The `Date and time` column uses the chart's time zone,
 Asia/Taipei (UTC+8). Each probe enters on the bars at minute 0 and 30 and

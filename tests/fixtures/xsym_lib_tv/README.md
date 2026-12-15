@@ -6,7 +6,7 @@ scraped or third-party source. Each was exported on 2026-09-28 from TradingView 
 15-minute chart, starting `2025-04-01` through the end date listed below).
 
 The daily TradingView strategy export uses a 1D chart.
-Each export starts at 2025-04-01 00:00 UTC. The tapes'
+2025-04-01 00:00 UTC (the export's requested and returned range). The tapes'
 `Date and time` column is the exporting account's chart timezone,
 Asia/Taipei (UTC+8). A probe enters on even bars and closes on odd bars, each
 close's comment spelling the values it reads on that bar, so a tape's exit
