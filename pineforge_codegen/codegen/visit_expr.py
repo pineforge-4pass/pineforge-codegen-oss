@@ -878,8 +878,13 @@ class ExprVisitor:
         safe = self._call_site_var_name(node, self._safe_name(name))
         if self._binding_is_series(name, safe):
             return f"{safe}[0]"
-        if name in self._nonfinite_int_names() and name not in self._current_func_locals:
-            return self._nonfinite_int_read(safe)
+        binding = self.ctx.identifier_decl_bindings.get(id(node))
+        ordered = self._nonfinite_int_reads.get(binding)
+        if ordered is not None:
+            # Only an ordering comparison reads infinity as a number.
+            if id(node) in ordered:
+                return safe
+            return f"(std::isfinite({safe}) ? {safe} : na<double>())"
         # Safety net: by here the name resolved to none of the builtins,
         # constants, parameters, or declared variables handled above, so
         # ``return safe`` would emit a bare identifier that is an *undeclared
@@ -903,14 +908,6 @@ class ExprVisitor:
             f"declared variable.",
             hint=hint,
         )
-
-    def _nonfinite_int_read(self, safe: str) -> str:
-        """A read of a ``_nonfinite_int_names`` name: an infinity reads na, as
-        the int's ``na<int>()`` did, except as the operand of an ordering
-        comparison (``_visit_binop_operand``), which orders it as the number."""
-        if getattr(self, "_nonfinite_int_raw", False):
-            return safe
-        return f"(std::isfinite({safe}) ? {safe} : na<double>())"
 
     def _ident_is_resolvable(self, name: str) -> bool:
         """True when a bare identifier maps to a builtin, constant, parameter,
@@ -1098,12 +1095,8 @@ class ExprVisitor:
                 if node.member == "openprofit":
                     return "open_profit(current_bar_.close)"
                 if node.member == "openprofit_percent":
-                    # Pine: openPL / realizedEquity * 100. current_equity()
-                    # is the engine's realized equity (initial capital +
-                    # closed-trade net profit); guard the zero denominator
-                    # like the engine's *_percent accessors do.
-                    return ("((current_equity() != 0.0) ? "
-                            "((open_profit(current_bar_.close) / current_equity()) * 100.0) : 0.0)")
+                    # Realized equity is initial capital plus closed-trade net profit.
+                    return "((open_profit(current_bar_.close) / current_equity()) * 100.0)"
                 if node.member == "grossprofit":
                     return "gross_profit()"
                 if node.member == "grossloss":
@@ -1453,12 +1446,6 @@ class ExprVisitor:
                         if node.member == "cash_per_contract":
                             return "2"
                         return "0"
-                    # strategy.closedtrades.first_index, strategy.opentrades.capital_held
-                    if sub == "closedtrades" and node.member == "first_index":
-                        # Hardcoded 0 is correct until the engine implements
-                        # trade-list capping (Pine only advances first_index
-                        # when the 9000-trade cap drops old trades).
-                        return "0"
                     if sub == "opentrades" and node.member == "capital_held":
                         return "open_trades_capital_held()"
                     return "0"
@@ -1803,9 +1790,7 @@ class ExprVisitor:
         )
 
     def _visit_binop_operand(self, operand, op: str, other) -> str:
-        """An operand's C++. An ordering comparison reads a
-        ``_nonfinite_int_names`` name's infinity as the number TradingView
-        orders it by (``_nonfinite_int_read``)."""
+        """Render an operand, using its peer to type a missing value."""
         if self._is_na_expr(operand):
             other_cpp_type = self._infer_type(other)
             if op == "+" and other_cpp_type == "std::string":
@@ -1824,15 +1809,6 @@ class ExprVisitor:
                 and op in ("+", "-", "*", "/", "%")
                 and (op in ("/", "%") or self._infer_type(other) == "double")):
             return self._visit_rhs_value(operand, target_cpp_type="double")
-        if (op in self.NONFINITE_INT_ORDERING_OPS
-                and isinstance(operand, Identifier)
-                and operand.name in self._nonfinite_int_names()):
-            previous = getattr(self, "_nonfinite_int_raw", False)
-            self._nonfinite_int_raw = True
-            try:
-                return self._visit_expr(operand)
-            finally:
-                self._nonfinite_int_raw = previous
         return self._visit_expr(operand)
 
     def _left_operand_first(self, node: BinOp, left: str, right: str, lower) -> str:

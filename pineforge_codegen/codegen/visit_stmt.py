@@ -114,7 +114,7 @@ from ..symbols import PineType, TypeSpec, method_receiver_type_name
 from ..external_requests import UNPINNED_ANNOTATION
 from ..security_contexts import ScriptIndex
 from .for_loops import for_continuation
-from .helpers import cpp_code_only
+from .helpers import NA_PRESERVING_INT_TYPES, cpp_code_only, na_preserving_int_cast
 from .tables import (
     ARRAY_NEW_CTORS,
     DRAWING_TYPE_TO_CPP,
@@ -414,12 +414,13 @@ class StmtVisitor:
                     self._lexical_udt_types[name] = self._udt_names_by_cpp_type.get(
                         binding_cpp_type
                     )
-                    if (binding_cpp_type == "int64_t"
-                            and self._requested_tuple_epoch_value(node.value, index)):
-                        if self._decl_binding_is_series(id(node), name):
+                    if self._decl_binding_is_series(id(node), name):
+                        if (binding_cpp_type == "int64_t"
+                                and self._requested_tuple_epoch_value(node.value, index)):
                             binding_cpp_type = self._series_type_for(name)
-                        elif id(node) in self._direct_program_tuple_decl_nodes:
-                            binding_cpp_type = self._slot_scalar_cpp_type(name) or binding_cpp_type
+                    else:
+                        binding_cpp_type = self._plain_member_types.get(
+                            (id(node), name), binding_cpp_type)
                     self._tuple_binding_cpp_types_by_name[name] = binding_cpp_type
                     if (getattr(self, "_active_func_name", None) is not None
                             and not self._decl_binding_is_series(
@@ -825,22 +826,10 @@ class StmtVisitor:
         # Apply per-call-site var remap (for function-local vars)
         if self._active_var_remap and safe in self._active_var_remap:
             safe = self._active_var_remap[safe]
-        # Only a declaration in the script body can bind a hoisted global
-        # member.  A callable-local declaration may legally shadow that global
-        # with the same raw name; treating it as the member emits an assignment
-        # into unrelated storage (and can assign a scalar into Series<T> when
-        # the global was promoted for an indirect history call).
-        is_global_member = (
-            getattr(self, "_active_func_name", None) is None
-            and node.name in self._global_member_vars
-            and (
-                id(node) in self._ordinary_global_var_decl_nodes
-                or (
-                    node.name not in self._direct_program_binding_names
-                    and node.name not in self._callable_state_raw_names
-                )
-            )
-        )
+        # Only the declaration owning the member writes it. Callable and
+        # lexical shadows of the same spelling keep their C++ locals.
+        member_type = self._plain_member_types.get((id(node), node.name))
+        is_global_member = member_type is not None
 
         def remember_local_type(cpp_type: str | None) -> None:
             if cpp_type and not is_global_member:
@@ -1052,7 +1041,7 @@ class StmtVisitor:
                 ta_expr,
                 node.value,
                 self._int_slot_cpp_type(
-                    node.name, None if is_global_member else ret_type
+                    node.name, member_type if is_global_member else ret_type
                 ),
             )
             if declaration_is_series:
@@ -1085,7 +1074,7 @@ class StmtVisitor:
 
         # If/switch expression: x = if cond ... else ...
         if isinstance(node.value, (IfStmt, SwitchStmt)):
-            cpp_type = self._type_for_decl(node) if not is_global_member else None
+            cpp_type = member_type if is_global_member else self._type_for_decl(node)
             selection_cpp_type = (
                 cpp_type
                 if (cpp_type is not None
@@ -1123,10 +1112,7 @@ class StmtVisitor:
                 lines,
                 indent,
                 target_cpp_type=selection_cpp_type,
-                slot_cpp_type=(
-                    cpp_type if cpp_type is not None
-                    else self._infer_type(Identifier(name=node.name))
-                ),
+                slot_cpp_type=cpp_type,
             )
             return
 
@@ -1161,14 +1147,11 @@ class StmtVisitor:
                 return
 
         # General declaration
-        cpp_type = self._type_for_decl(node) if not is_global_member else None
-        target_cpp_type = cpp_type or self._nullable_collection_target_cpp_type(
+        cpp_type = member_type if is_global_member else self._type_for_decl(node)
+        target_cpp_type = self._nullable_collection_target_cpp_type(
             name=node.name,
             type_hint=node.type_hint,
-        )
-        if (target_cpp_type is None
-                and self._slot_scalar_cpp_type(node.name) == "std::string"):
-            target_cpp_type = "std::string"
+        ) if is_global_member else cpp_type
         if target_cpp_type is None:
             target_cpp_type = self._udt_target_cpp_type(
                 target_name=node.name,
@@ -1177,10 +1160,8 @@ class StmtVisitor:
         cpp_val = self._visit_rhs_value(
             node.value,
             node.name,
-            target_cpp_type=target_cpp_type,
+            target_cpp_type=target_cpp_type or cpp_type,
         )
-        # ``cpp_type`` is None for a hoisted global; the slot resolver then
-        # reads the member declaration instead.
         cpp_val = self._coerce_int_slot(
             cpp_val, node.value,
             self._int_slot_cpp_type(node.name, cpp_type),
@@ -1312,8 +1293,10 @@ class StmtVisitor:
         # targets otherwise bypass the ordinary identifier assignment path.
         target_name = self._get_target_name(node.target)
         self._validate_matrix_reassignment(node, target_name)
-        tuple_cpp_type = self._lexical_tuple_cpp_type(node.target)
-        binding_cpp_type = tuple_cpp_type or self._nullable_local_array_type(node.target)
+        binding = self._assignment_binding(node.target) if target_name is not None else None
+        tuple_type = self._lexical_tuple_cpp_type(node.target)
+        scalar_type = self._plain_member_types.get(binding) or tuple_type
+        binding_cpp_type = tuple_type or self._nullable_local_array_type(node.target)
 
         # If/switch expression in assignment: x := if cond ...
         if isinstance(node.value, (IfStmt, SwitchStmt)) and node.op == ":=":
@@ -1345,7 +1328,7 @@ class StmtVisitor:
                     target_node=node.target if target_name is None else None,
                 )
             if selection_cpp_type is None:
-                selection_cpp_type = self._int_slot_cpp_type(target_name)
+                selection_cpp_type = scalar_type or self._int_slot_cpp_type(target_name)
             indent = len(pad) // 4
             saved_target = getattr(self, "_selection_series_target", None)
             self._selection_series_target = safe if series_target else None
@@ -1361,7 +1344,7 @@ class StmtVisitor:
                     indent,
                     target_cpp_type=selection_cpp_type,
                     slot_cpp_type=(
-                        selection_cpp_type if series_target
+                        selection_cpp_type if series_target or scalar_type is not None
                         else self._infer_type(node.target)
                     ),
                 )
@@ -1491,6 +1474,7 @@ class StmtVisitor:
                     )
                     lines.append(f"{pad}{safe}.update({combined});")
         elif target_name in self._var_names:
+            int_slot = self._int_slot_cpp_type(target_name, scalar_type)
             # A bare-``na`` reassignment must adopt the target's declared scalar
             # type (``x := na`` -> ``na<int>()`` not ``na<double>()``); otherwise
             # a double NaN is stored into an int/int64_t/bool member (UB, defeats
@@ -1504,10 +1488,24 @@ class StmtVisitor:
             if tct is None and self._is_na_expr(node.value):
                 tct = self._na_reassign_cpp_type(target_name)
             val_cpp = self._visit_rhs_value(node.value, target_name, target_cpp_type=tct)
-            int_slot = self._int_slot_cpp_type(target_name, tuple_cpp_type)
             if node.op == ":=":
                 val_cpp = self._coerce_int_slot(val_cpp, node.value, int_slot)
-                lines.append(f"{pad}{self._array_journal_initializer(safe, val_cpp)}")
+                store = self._array_journal_initializer(safe, val_cpp)
+                counter = self._int32_counter(binding) if int_slot == "int" else None
+                step = counter.steps.get(id(node.value)) if counter is not None else None
+                if step:
+                    # Check the current operand, not a presumed number of
+                    # bars. Outside the finite int range use the ordinary
+                    # wide arithmetic and sentinel-preserving store above.
+                    limit = counter.update_limit(node.value)
+                    op = "+" if step > 0 else "-"
+                    lines.append(f"{pad}if ({-limit} <= {safe} && {safe} <= {limit}) {{")
+                    lines.append(f"{pad}    {safe} = ({safe} {op} {abs(step)});")
+                    lines.append(f"{pad}}} else {{")
+                    lines.append(f"{pad}    {store}")
+                    lines.append(f"{pad}}}")
+                else:
+                    lines.append(f"{pad}{store}")
             else:
                 rhs = self._compound_assign_rhs(
                     safe, node.op, val_cpp, node.target, node.value)
@@ -1535,10 +1533,12 @@ class StmtVisitor:
             )
             if tct is None:
                 tct = self._udt_target_cpp_type(target_name=target_name)
+            if tct is None:
+                tct = scalar_type
             if tct is None and self._is_na_expr(node.value):
                 tct = self._na_reassign_cpp_type(target_name)
             val_cpp = self._visit_rhs_value(node.value, target_name, target_cpp_type=tct)
-            int_slot = self._int_slot_cpp_type(target_name, tuple_cpp_type)
+            int_slot = self._int_slot_cpp_type(target_name, scalar_type)
             if node.op == ":=":
                 val_cpp = self._coerce_int_slot(val_cpp, node.value, int_slot)
                 lines.append(f"{pad}{safe} = {val_cpp};")
@@ -1571,11 +1571,10 @@ class StmtVisitor:
         for statement in self._collection_history_decl_statements(node):
             lines.append(f"{pad}{statement}")
         is_top_level = id(node) in self._direct_program_tuple_decl_nodes
-        global_targets = (
-            {name for name in node.names if name != "_"}
-            if is_top_level
-            else set()
-        )
+        global_targets = {
+            name: cpp for name in node.names
+            if (cpp := self._plain_member_types.get((id(node), name))) is not None
+        }
         security_result_fields: list[str] | None = None
 
         # Every direct Program tuple declaration writes authoritative member
@@ -1637,7 +1636,7 @@ class StmtVisitor:
                 if name != "_"
                 and self._decl_binding_is_series(id(node), name)
             }
-            if not series_names and not global_targets.intersection(node.names):
+            if not series_names and not global_targets:
                 binding_names = ", ".join(
                     self._tuple_placeholder_name() if name == "_"
                     else self._safe_name(name)
@@ -1656,6 +1655,7 @@ class StmtVisitor:
                 # result by reference, preserving either result's element
                 # types without calling the helper again.
                 lines.append(f"{pad}auto& [{', '.join(elements)}] = {temp};")
+            element_types = self._tuple_binding_cpp_types(node)
             for idx, name in enumerate(node.names):
                 if name == "_":
                     continue
@@ -1671,13 +1671,17 @@ class StmtVisitor:
                 safe = self._safe_name(name)
                 destination = (
                     self._series_type_for(name) if name in series_names
-                    else self._slot_scalar_cpp_type(name) if name in global_targets
-                    else None
+                    else global_targets.get(name)
                 )
-                element_types = self._tuple_binding_cpp_types(node)
+                element_type = element_types[idx] if idx < len(element_types) else None
                 source = self._tuple_element_value(node.value, idx, None)
-                if (destination == "double" and idx < len(element_types)
-                        and element_types[idx] in ("int", "int64_t")
+                if (destination in NA_PRESERVING_INT_TYPES
+                        and element_type in NA_PRESERVING_INT_TYPES
+                        and destination != element_type):
+                    # A later write can widen the member beyond the returned
+                    # element. Translate the sentinel before changing widths.
+                    value = na_preserving_int_cast(value, destination)
+                elif (destination == "double" and element_type in NA_PRESERVING_INT_TYPES
                         and (self._requested_tuple_epoch_value(node.value, idx)
                              or source is None
                              or self._int_operand_may_be_na(source[0], source[1]))):
@@ -2033,6 +2037,18 @@ class StmtVisitor:
                 self._security_scope_path = scope
             self._pop_block_var_remap(saved)
 
+    def _block_shadows_target(self, body: list, target: str) -> bool:
+        """Only declarations in this lexical block can hide its destination."""
+        for stmt in body:
+            if isinstance(stmt, VarDecl):
+                safe = self._safe_name(stmt.name)
+                if self._active_var_remap.get(safe, safe) == target:
+                    return True
+            elif isinstance(stmt, TupleAssign):
+                if any(self._safe_name(name) == target for name in stmt.names if name != "_"):
+                    return True
+        return False
+
     def _emit_block_with_assign(
         self,
         body: list,
@@ -2045,7 +2061,24 @@ class StmtVisitor:
         saved = self._push_block_var_remap(body)
         scope = (self._security_open_scope()
                  if getattr(self, "_security_selection_context", None) is not None else None)
+        unmatched = getattr(self, "_unmatched_value_na", None)
+        series = getattr(self, "_selection_series_target", None)
         try:
+            # Bind the destination while it still names the outer slot. A
+            # declaration can hide it at the tail or before a nested selection.
+            if ((target_cpp_type is None or target_cpp_type in self._UNMATCHED_NA_SLOTS)
+                    and self._block_shadows_target(body, target)):
+                alias = self._generated_helper_name(
+                    ("selection-target", id(body)),
+                    f"_pf_selection_target_{self._switch_counter}",
+                )
+                self._switch_counter += 1
+                lines.append(f"{'    ' * indent}auto& {alias} = {target};")
+                if unmatched is not None and unmatched[0] == target:
+                    self._unmatched_value_na = (alias, unmatched[1])
+                if series == target:
+                    self._selection_series_target = alias
+                target = alias
             self._emit_body_with_assign(
                 body,
                 target,
@@ -2054,6 +2087,8 @@ class StmtVisitor:
                 target_cpp_type=target_cpp_type,
             )
         finally:
+            self._unmatched_value_na = unmatched
+            self._selection_series_target = series
             if scope is not None:
                 self._security_scope_path = scope
             self._pop_block_var_remap(saved)
@@ -3182,24 +3217,16 @@ class StmtVisitor:
                     )
                     lines.append(f"{pad}}}")
             if node.default_body:
-                if node.cases:
-                    lines.append(f"{pad}else {{")
-                    self._emit_block_with_assign(
-                        node.default_body,
-                        target,
-                        lines,
-                        indent + 1,
-                        target_cpp_type=target_cpp_type,
-                    )
-                    lines.append(f"{pad}}}")
-                else:
-                    self._emit_block_with_assign(
-                        node.default_body,
-                        target,
-                        lines,
-                        indent,
-                        target_cpp_type=target_cpp_type,
-                    )
+                # The default has its own lexical scope even with no cases.
+                lines.append(f"{pad}else {{" if node.cases else f"{pad}{{")
+                self._emit_block_with_assign(
+                    node.default_body,
+                    target,
+                    lines,
+                    indent + 1,
+                    target_cpp_type=target_cpp_type,
+                )
+                lines.append(f"{pad}}}")
             elif nullable_collection_target:
                 if node.cases:
                     emit_implicit_na_fallback()

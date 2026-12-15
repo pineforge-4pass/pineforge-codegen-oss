@@ -2096,11 +2096,11 @@ private:
                             f"        {RUNTIME_REGISTER_SECURITY_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, "
                             f"input_tf_, {la}, {go}{ha_arg});")
-                        if info.get("series_selected_timeframe"):
-                            mark = SECURITY_SERIES_MARK
-                            if mark in self._qualified_engine_calls:
-                                mark = f"pineforge::source::PineStrategyHost::{mark}"
-                            lines.append(f"        {mark}({sec_id});")
+                    if info.get("series_selected_timeframe"):
+                        mark = SECURITY_SERIES_MARK
+                        if mark in self._qualified_engine_calls:
+                            mark = f"pineforge::source::PineStrategyHost::{mark}"
+                        lines.append(f"        {mark}({sec_id});")
             lines.append("    }")
 
     def _emit_foreign_security_lookups(self, lines: list[str]) -> None:

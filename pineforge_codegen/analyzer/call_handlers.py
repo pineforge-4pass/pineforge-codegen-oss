@@ -85,6 +85,7 @@ from ..diagnostic_codes import render_diagnostic
 from ..errors import Phase, SourceLocation
 from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
+from ..pine_spelling import expr_start
 from ..security_contexts import CONTEXT_ANNOTATION, DEAD_ANNOTATION, security_arguments
 from ..symbols import PineType, unify_pine_types
 from .. import signatures as sigs
@@ -1020,11 +1021,18 @@ class CallHandlers:
             refined.append(known)
         return tuple(refined)
 
+    def _require_request_expression(self, node: FuncCall, expression) -> None:
+        if expression is None:
+            message, _ = render_diagnostic(
+                "PF-E2025", {"key": f"request.{node.callee.member}", "name": "expression"})
+            self._error(message, expr_start(node).loc)
+
     def _handle_request_call(self, func_name: str, node: FuncCall) -> PineType:
         """Handle request.* function calls."""
         if func_name == "security":
             (symbol_node, tf_node, expr_node, gaps_node, lookahead_node,
              ignore, currency) = security_arguments(node)
+            self._require_request_expression(node, expr_node)
 
             # Visit non-expression args first (symbol, tf, gaps, lookahead)
             for arg in node.args:
@@ -1036,9 +1044,7 @@ class CallHandlers:
 
             # Track TA sites created by the expression
             ta_start = len(self._ta_call_sites)
-            expr_type = None
-            if expr_node is not None:
-                expr_type = self._visit(expr_node)
+            expr_type = self._visit(expr_node)
             ta_end = len(self._ta_call_sites)
             security_ta_range = (ta_start, ta_end) if ta_end > ta_start else None
 
@@ -1217,11 +1223,7 @@ class CallHandlers:
         tf_node = all_args[1] if len(all_args) > 1 else None
         expr_node = all_args[2] if len(all_args) > 2 else None
 
-        if expr_node is None:
-            self._error(
-                "request.security_lower_tf requires an expression argument",
-                node.loc,
-            )
+        self._require_request_expression(node, expr_node)
 
         for arg in node.args:
             if arg is not None and arg is not expr_node:
@@ -1231,9 +1233,7 @@ class CallHandlers:
                 self._visit(val)
 
         ta_start = len(self._ta_call_sites)
-        expr_pine_type = PineType.FLOAT
-        if expr_node is not None:
-            expr_pine_type = self._visit(expr_node)
+        expr_pine_type = self._visit(expr_node)
         ta_end = len(self._ta_call_sites)
         security_ta_range = (ta_start, ta_end) if ta_end > ta_start else None
 

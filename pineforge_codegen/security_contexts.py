@@ -104,6 +104,8 @@ from .errors import (
 )
 from .limits import iter_ast_nodes, syntax_children
 from .pine_spelling import input_binding_names
+from .signatures import BUILTIN_VARIABLES, INPUT_FUNCTIONS
+from .symbols import PineType
 
 
 CONTEXT_ANNOTATION = "pf_security_context"
@@ -128,9 +130,6 @@ GLOBAL_ANNOTATION = "pf_security_global"
 # sources only; the authored cell still executes in its callable.
 TIMEFRAME_SOURCES_ANNOTATION = "pf_security_timeframe_sources"
 _REQUEST_FUNCS = ("security", "security_lower_tf")
-# Instances (a helper under one set of parameter values) the pass may build
-# before it refuses the script: diamond-shaped helper graphs multiply paths.
-_MAX_INSTANCES = 512
 # Nodes a payload parameter's value may hold: a value doubling through nested
 # helpers (``h(x) => g(x + x)``) keeps the earlier lowering.
 _MAX_PAYLOAD_NODES = 256
@@ -141,7 +140,6 @@ _REGISTRATION_MEMBERS = frozenset({
     ("syminfo", "tickerid"), ("syminfo", "ticker"), ("syminfo", "prefix"),
     ("syminfo", "currency"), ("syminfo", "basecurrency"),
 })
-_REGISTRATION_INPUTS = frozenset({"symbol", "string", "bool"})
 # Primitive named inputs whose value is fixed for a run. Shared by the
 # barmerge proof and pre-bar input substitution; source/enum/color retain
 # their separate value domains and are not admitted by this policy.
@@ -198,6 +196,13 @@ def dynamic_requests_enabled(program: Program) -> bool:
             declared = stmt.kwargs.get("dynamic_requests")
             return not (isinstance(declared, BoolLiteral) and declared.value is False)
     return True
+
+
+def _fixed_input(member: str) -> bool:
+    """An input whose default is constant can be read before the first bar."""
+    intrinsic = INPUT_FUNCTIONS.get(member)
+    contract = intrinsic.default_contract if intrinsic is not None else None
+    return contract is not None and contract.qualifier == "const"
 
 
 def reads_bar_series(expr) -> str | None:
@@ -530,6 +535,7 @@ class ScriptIndex:
         self.calls: dict[str, list[FuncCall]] = {name: [] for name in self.funcs}
         self.call_ids: set[int] = set()  # the calls in ``calls``
         self.requests: dict[str | None, list[FuncCall]] = {}
+        self.request_scopes: dict[int, tuple] = {}
         self._index()
         # Global input call id -> the declaration naming it (its key when
         # untitled).
@@ -592,6 +598,7 @@ class ScriptIndex:
                     self.call_ids.add(id(node))
                 if _request_name(node):
                     self.requests.setdefault(owner, []).append(node)
+                    self.request_scopes[id(node)] = scopes[1:]
             if isinstance(node, Assignment):
                 if isinstance(node.target, Identifier):
                     binding = resolve(node.target.name, scopes)
@@ -721,6 +728,12 @@ class ScriptIndex:
         return defaults[index] if index < len(defaults) else None
 
     # -- values --------------------------------------------------------------
+
+    def argument_key(self, expr) -> tuple:
+        """Keep references to distinct declarations apart, including block locals."""
+        return context_key(expr), tuple(
+            (self.refs.get(id(node)), self.input_names.get(id(node)))
+            for node in _walk(expr) if isinstance(node, (Identifier, FuncCall)))
 
     def resolve(self, expr, env: dict | None, seen: frozenset = frozenset(), *,
                 per_bar_timeframe: bool = False):
@@ -884,12 +897,12 @@ class ScriptIndex:
         registration reads it, before the first bar: it reads no bar series,
         and no name the script reassigns or declares ``var`` (there it holds
         its type's default), through globals too."""
-        if reads_bar_series(expr) is not None:
-            return False
         for node in _walk(expr):
             if not isinstance(node, Identifier):
                 continue
             binding = self.refs.get(id(node))
+            if binding is None and BUILTIN_VARIABLES.get(node.name, PineType.NA) != PineType.NA:
+                return False
             if binding is None or binding in seen:
                 continue
             if binding[0] != "global" or binding in self.unstable:
@@ -927,17 +940,16 @@ class ScriptIndex:
                     and id(callee.object) not in self.refs):
                 return False
             if callee.object.name == "input":
-                return callee.member in _REGISTRATION_INPUTS
+                return _fixed_input(callee.member)
             if callee.object.name == "ticker" and callee.member in ("inherit", "standard"):
                 symbol = ticker_symbol_arg(expr)
                 return symbol is not None and self.registration_value(symbol, seen)
             return False
         if isinstance(expr, BinOp):
-            return (expr.op in ("+", "==", "!=", "and", "or")
-                    and self.registration_value(expr.left, seen)
+            return (self.registration_value(expr.left, seen)
                     and self.registration_value(expr.right, seen))
         if isinstance(expr, UnaryOp):
-            return expr.op == "not" and self.registration_value(expr.operand, seen)
+            return self.registration_value(expr.operand, seen)
         if isinstance(expr, Ternary):
             return all(self.registration_value(part, seen)
                        for part in (expr.condition, expr.true_val, expr.false_val))
@@ -1185,11 +1197,9 @@ def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
 
     instances: dict[str, list] = {}   # helper -> distinct signatures, first seen first
     detail: dict[tuple, dict] = {}    # signature -> contexts and child calls
-    budget = [0]
 
     def instantiate(func: str, env: dict, path: tuple) -> tuple:
-        budget[0] += 1
-        if budget[0] > _MAX_INSTANCES or func in {name for name, _ in path}:
+        if func in {name for name, _ in path}:
             raise _Unresolvable("the helpers reach it through too many call paths")
         here = path + ((func, env),)
         contexts = []
@@ -1239,15 +1249,22 @@ def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
                     raise _Fallback([id(request)]) from exc
             contexts.append((request, tuple(values), payload))
         kids = []
+        # Calls in this body share the caller's environment. Resolve each
+        # distinct set of bound arguments once, retaining every call site.
+        children = {}
         for call in _body_calls(prog, func, leads):
             callee = prog.call_target(call)
             callee_env = {p: (prog.param_arg(callee, call, p), env)
                           for p in prog.funcs[callee].params}
-            kids.append((call, instantiate(callee, callee_env, here)))
+            key = callee, tuple(prog.argument_key(arg) for arg, _ in callee_env.values())
+            if key not in children:
+                children[key] = instantiate(callee, callee_env, here)
+            kids.append((call, children[key]))
+        # Child ordinals avoid hashing a nested signature once per path.
         signature = (func, tuple(context_key((v, payload)) for _, v, payload in contexts),
-                     tuple(sig for _, sig in kids))
+                     tuple(detail[sig]["ordinal"] for _, sig in kids))
         if signature not in detail:
-            detail[signature] = {"contexts": contexts, "kids": kids}
+            detail[signature] = {"contexts": contexts, "kids": kids, "ordinal": len(detail)}
             instances.setdefault(func, []).append(signature)
         return signature
 
@@ -1358,7 +1375,7 @@ def _analyzer_binds_payload(prog: ScriptIndex, func: str, request: FuncCall,
         return False
     for param in {prog.refs[id(read)][2] for read in reads}:
         args = [prog.param_arg(func, call, param) for call in calls]
-        if len({context_key(arg) for arg in args}) > 1 or any(
+        if len({prog.argument_key(arg) for arg in args}) > 1 or any(
                 id(node) in prog.input_names for arg in args for node in _walk(arg)):
             return False
     return True
@@ -1686,12 +1703,10 @@ class _Lowered:
             return node.name in _VALUE_SERIES
         if isinstance(node, FuncCall):
             # An input's arguments are constants (TradingView takes const
-            # ones): its value is the same on every bar. ``nz`` and the casts
-            # render on the chart's terms: no global below them.
+            # ones): its value is the same on every bar.
             kind = self._call(node)
-            inner_ok = globals_ok and kind != "value"
             return kind in ("input", "source", "stop") or (kind is not None and all(
-                self.value(a, seen, inner_ok) for a in (*node.args, *node.kwargs.values())))
+                self.value(a, seen, globals_ok) for a in (*node.args, *node.kwargs.values())))
         if isinstance(node, BinOp):
             return self.value(node.left, seen, globals_ok) and self.value(
                 node.right, seen, globals_ok)
@@ -1764,18 +1779,8 @@ def _payload_values(prog: ScriptIndex, func: str, request: FuncCall, reads: list
     chart's terms (``nz(g)`` would read the chart's ``g``)."""
     objects, lengths, rendered = _payload_positions(prog, request)
     lowered = _Lowered(prog, func)
-    fdef = prog.funcs[func]
-    # A name the helper declares would capture a global of the same name.
-    shadowing = set(fdef.params)
-    for node in _walk(fdef.body):
-        if isinstance(node, VarDecl):
-            shadowing.add(node.name)
-        elif isinstance(node, TupleAssign):
-            shadowing.update(node.names)
-        elif isinstance(node, ForStmt):
-            shadowing.add(node.var)
-        elif isinstance(node, ForInStmt):
-            shadowing.update([node.var] if node.var else list(node.vars or ()))
+    # Only bindings visible at this request could capture a substituted read.
+    shadowing = set().union(*prog.request_scopes[id(request)])
     values = []
     for param in sorted({prog.refs[id(read)][2] for read in reads}):
         arg, caller_env = env.get(param, (None, None))

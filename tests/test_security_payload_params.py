@@ -121,9 +121,6 @@ def test_bare_reads_used_to_be_unknown_variables(payload, lowered):
     # put in: tests/test_security_global_history.py).
     'am = math.abs(close - open)\n'
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(am)\n',
-    # A global under a cast, which renders on the chart's terms.
-    's = close\n'
-    'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(ta.sma(float(s), 3))\n',
     # A value doubling through twenty nested helpers.
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\n'
     + "".join(f'h{i}(x) => {"g" if i == 1 else f"h{i - 1}"}(x + x)\n' for i in range(1, 21))
@@ -134,6 +131,26 @@ def test_value_not_recomputed_keeps_its_lowering_and_warns(body):
     assert _evaluators(result["cpp"]) == ["_req_sec_0 = _e[1];"]
     assert "__pfctx" not in result["cpp"]
     assert any(d.message.endswith(UNBOUND) for d in result["diagnostics"])
+
+
+@pytest.mark.parametrize("body", [
+    's = close\n'
+    'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(ta.sma(float(s), 3))\n',
+    'src = ta.sma(close, 5)\n'
+    'h(_v) => request.security(syminfo.tickerid, "60", _v)\nx = h(nz(src))\n',
+])
+def test_globals_in_value_arguments_use_requested_bars(body):
+    evaluator, = _evaluators(transpile(PRELUDE + body + TRADE))
+    assert "_sec0__ta_sma_" in evaluator and "bar.close" in evaluator
+
+
+def test_disjoint_block_does_not_capture_a_payload_argument():
+    cpp = transpile(PRELUDE + (
+        'src = ta.sma(close, 3)\n'
+        'f(p) =>\n    if close > open\n        src = high\n        log.info(str.tostring(src))\n'
+        '    request.security(syminfo.tickerid, "D", p[1])\nx = f(src)\n') + TRADE)
+    evaluator, = _evaluators(cpp)
+    assert "_sec0__ta_sma_" in evaluator
 
 
 def test_each_call_sites_length_under_differing_timeframes():
@@ -183,9 +200,6 @@ def test_heikin_ashi_alias_declared_after_the_helper(body):
     # A global under a builtin the builder renders on the chart's terms.
     'gs1 = ta.sma(close, 3)\n'
     'h(_v) => request.security(syminfo.tickerid, "60", nz(_v))\nx = h(gs1)\n',
-    # A global under nz, in the argument itself.
-    'src = ta.sma(close, 5)\n'
-    'h(_v) => request.security(syminfo.tickerid, "60", _v)\nx = h(nz(src))\n',
     # A tuple payload: a helper returning one does not compile.
     'h(_v) => request.security(syminfo.tickerid, "D", [_v, _v * 2])\n'
     '[p, q] = h(close)\nx = p - q\n',

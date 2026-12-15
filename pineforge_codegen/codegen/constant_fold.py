@@ -25,7 +25,7 @@ from .helpers import (
 )
 from .types import (
     comparison_has_double_operand, emitted_operator_is_double, intrinsic_cpp_types, known_scalar_cpp_type,
-    scalar_literal_cpp_type, scalar_member_cpp_type, ternary_target_cpp_type,
+    scalar_literal_cpp_type, ternary_target_cpp_type,
     uses_float_comparator,
 )
 
@@ -352,7 +352,7 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
 def fold_constant_binding(node, known_values: Mapping[str, object],
                           named_constants: Mapping[str, object], *,
                           for_input_default: bool = False, declaration=None,
-                          double_names=(), reads=None):
+                          storage_type=None, reads=None):
     """Fold a constant, retaining the member type for subsequent reads.
 
     All dependencies must be constant, even in an unselected arm. Evaluation
@@ -587,10 +587,10 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
     try:
         if constant(node):
             value = visit(node)
-            hint = declaration.type_hint if declaration is not None else None
-            target = scalar_member_cpp_type(
-                node, result_type, hint=hint, name=getattr(declaration, "name", None),
-                double_names=double_names,
+            # Header bindings supply their planned slot. Input and support
+            # proofs run before layout and can carry an explicit float type.
+            target = storage_type or (
+                "double" if getattr(declaration, "type_hint", None) == "float" else result_type(node)
             )
             if type(value) is float:
                 _numeric(value)

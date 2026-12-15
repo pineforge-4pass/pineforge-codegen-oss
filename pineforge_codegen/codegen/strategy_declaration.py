@@ -154,7 +154,7 @@ def resolve_strategy_declarations(ctx, reassigned_names, filename, budget=None):
     from .base import DeclarationReads
 
     program = ctx.ast
-    reads = DeclarationReads(ctx)
+    reads = DeclarationReads(ctx, budget)
     known_values = {}
     parameters = {}
     declaration_only = declaration_only_constants(program)
@@ -169,9 +169,8 @@ def resolve_strategy_declarations(ctx, reassigned_names, filename, budget=None):
             budget.check(statement.loc, Phase.ANALYZER)
         if isinstance(statement, VarDecl):
             binding = fold_constant_binding(
-                statement.value, known_values, _NAMED_CONSTANTS, declaration=statement,
-                double_names=reads._nonfinite_int_names(),
-                reads=reads,
+                statement.value, known_values, _NAMED_CONSTANTS,
+                storage_type=reads.member_type(statement), reads=reads,
             )
             if (binding is None or statement.is_var or statement.is_varip
                     or statement.name in reassigned_names

@@ -136,6 +136,14 @@ def test_order_timing_uses_the_emitted_comparison(declaration, condition, expect
     _check_order_timing(declaration, condition, expected)
 
 
+def test_order_timing_ignores_a_parameter_named_like_the_ordered_global():
+    # Only the global is ordered. Its double slot keeps 2**63 positive.
+    _check_order_timing(
+        "int n = math.floor(9223372036854775808.0)\n", "n > 0", True,
+        "identity(int n) => n\nplot(identity(1))\n",
+    )
+
+
 _SHADOW_BLOCK = 'if close > open\n    string n = "s"\n'
 _GLOBAL_SELECTION = "(true ? 9007199254740993 : n) == 9007199254740992"
 

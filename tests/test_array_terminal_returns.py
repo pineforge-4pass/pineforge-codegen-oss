@@ -481,8 +481,10 @@ blocked() =>
 observed = blocked()
 '''
     cpp = transpile(source)
-    assert "std::string blocked(" not in cpp
-    assert "double blocked(" in cpp
+    # The local map hides the array namespace, so copy and get follow the map's
+    # declared value type. The helper used to keep the unrefined double.
+    assert "std::string blocked(" in cpp
+    assert "double blocked(" not in cpp
 
 
 @pytest.mark.parametrize(

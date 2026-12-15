@@ -48,8 +48,10 @@ from .errors import CompileError, Phase
 from .external_requests import FEED_LOWERING, LOWERING_ANNOTATION, _nodes, security_request_key
 from .pine_spelling import is_input_call, pine_string_literal
 from .security_contexts import (
-    _REGISTRATION_INPUTS, ScriptIndex, _reached, context_key, security_arguments, ticker_symbol_arg,
+    ScriptIndex, _fixed_input, _reached, context_key, security_arguments, ticker_symbol_arg,
 )
+from .signatures import INPUT_FUNCTIONS
+from .symbols import PineType
 
 # A deferred refusal's lowering (``support_checker._lower_no_data_request``,
 # ``external_requests.unpin_requests``).
@@ -270,7 +272,7 @@ def _timeframe(gen, node, expand: bool = True) -> dict:
         return {"kind": "literal", "value": canonical_timeframe(resolved.value)}
     if _is_timeframe_period(resolved):
         return {"kind": "chart"}
-    if _is_registered_input(resolved, timeframe=True):
+    if _is_registered_input(resolved):
         return _input(gen, resolved)
     if not expand:
         return {"kind": "computed", "expr": _spell(node)}
@@ -337,16 +339,15 @@ def _passthrough(node):
     return node
 
 
-def _is_registered_input(node, timeframe: bool = False) -> bool:
-    """An input whose value registration reads: ``input.symbol`` /
-    ``string`` (``timeframe`` for a timeframe), or ``input()`` of a string."""
+def _is_registered_input(node) -> bool:
+    """A fixed string input that names a symbol or timeframe."""
     if not is_input_call(node):
         return False
     ns, name = _call_name(node)
     if ns is None:
         default = node.args[0] if node.args else node.kwargs.get("defval")
         return isinstance(default, StringLiteral)
-    return name in (_REGISTRATION_INPUTS - {"bool"}) or (timeframe and name == "timeframe")
+    return _fixed_input(name) and INPUT_FUNCTIONS[name].primary.return_type == PineType.STRING
 
 
 def _input_default(gen, call: FuncCall):
@@ -409,7 +410,7 @@ def _fold(state: _Fold, node, depth: int = 0):
     if isinstance(node, FuncCall):
         if is_input_call(node):
             ns, name = _call_name(node)
-            if ns is None or name in _REGISTRATION_INPUTS or name == "timeframe":
+            if ns is None or _fixed_input(name):
                 return _input_default(state.gen, node)
             return _UNKNOWN
         passed = _passthrough(node)

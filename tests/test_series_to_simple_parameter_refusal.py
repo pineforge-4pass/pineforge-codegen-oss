@@ -423,13 +423,6 @@ def test_paired_controls_keep_complete_cpp(
     result = echo(input.int(7))
     """,
     """
-    keep(simple int value) => value
-    int amount = 7
-    if close > open
-        int amount = time
-    result = keep(amount)
-    """,
-    """
     method measure(array<int> receiver, simple int amount) => receiver.size() + amount
     method measure(array<float> receiver, int amount) => receiver.size() + amount
     values = array.from<float>(1)

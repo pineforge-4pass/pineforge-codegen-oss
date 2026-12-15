@@ -65,6 +65,15 @@ def test_variants_follow_the_binding_positions():
         assert f"_sec0__ta_sma_1_v{i}.compute(bar.{field})" in body, (i, field)
 
 
+def test_shared_call_signatures_distinguish_replay_locals():
+    # The argument cache must distinguish the same written call in different
+    # replay scopes, even when the locals have the same Pine spelling.
+    signature = security_module.SecurityEmitter()._security_binding_stack_signature
+    first = signature(({"i": "_sec0_rebind_i_1"},))
+    second = signature(({"i": "_sec0_rebind_i_2"},))
+    assert len({signature(()), first, second}) == 3
+
+
 def test_variant_position_ties_preserve_traversal_order():
     emitter = security_module.SecurityEmitter()
     location = SourceLocation(file="<input>", line=3, col=5, end_col=10)
