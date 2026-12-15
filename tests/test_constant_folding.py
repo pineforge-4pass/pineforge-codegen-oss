@@ -121,6 +121,44 @@ def test_missing_arm_does_not_widen_an_integer():
     assert _fold("(true ? 9007199254740993 : na) == 9007199254740992") == (False, True)
 
 
+def test_integer_selection_keeps_the_selected_integer_exact():
+    condition = "(true ? 9007199254740993 : math.round(0.0)) == 9007199254740992"
+    assert _fold(condition) == (False, True)
+    assert _fold(condition, for_input_default=True) == (False, True)
+    assert _fold("true ? 9007199254740993 : math.round(0.0, 1)") == (9007199254740992.0, True)
+
+
+def test_integer_selection_stores_only_the_chosen_arm():
+    value, proven = _fold("false ? 1 : math.round(2.5)")
+    assert proven and type(value) is int and value == 3
+    assert _fold("(true ? math.ceil(9223372036854775808.0) : 1) > 0") == (False, True)
+    assert _fold("false ? math.floor(1.0 / 0.0) : 7") == (7, True)
+
+
+@pytest.mark.parametrize("number, present", [
+    ("9223372036854775808.0", False),
+    ("-9223372036854775808.0", False),
+    ("9223372036854774784.0", True),
+])
+def test_folded_integer_declaration_uses_the_stored_value(number, present):
+    source = f'''//@version=6
+int n = math.floor({number})
+strategy("Integer store", overlay=n == n)
+plot(n == n ? 1 : 0)
+'''
+    assert transpile_full(source)["strategyParams"]["overlay"] is present
+
+
+def test_constructor_keeps_only_representable_integer_results():
+    gen = _generator()
+    outside = "math.round(9223372036854775808.0)"
+    assert gen._resolve_known(outside) == outside
+    inside = "math.round(9223372036854774784.0)"
+    assert gen._resolve_known(inside) == "9223372036854774784"
+    value, proven = _fold(inside)
+    assert proven and type(value) is int and value == 9223372036854774784
+
+
 def test_selection_has_the_same_type_in_and_out_of_comparisons():
     value, proven = _fold("true ? 9007199254740993 : 0.0")
     assert proven and type(value) is float

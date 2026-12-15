@@ -19,7 +19,7 @@ from ..ast_nodes import (
 )
 from ..intrinsic_binding import validate_intrinsic_keywords
 from ..limits import MAX_NESTING_DEPTH
-from ..signatures import get_intrinsic, get_param_names, get_return_type
+from ..signatures import get_intrinsic, get_param_names, resolve_overload
 from ..symbols import PineType
 
 
@@ -257,20 +257,33 @@ def _pine_spelling(node) -> str:
     raise ValueError("not a constant spelling")
 
 
-def _folded_result(node, value):
+def _call_result_type(node) -> PineType:
+    """Use the same overload for a stored call and for a conditional arm."""
+    if isinstance(node, ast.Call):
+        spelling, arity = _spelling(node.func), len(node.args)
+    else:
+        spelling, arity = _pine_spelling(node.callee), len(node.args) + len(node.kwargs)
+    namespace, _, name = spelling.rpartition(".")
+    # Bare numeric aliases use the math registry; casts have their own entries.
+    intrinsic = get_intrinsic(namespace or None, name) or get_intrinsic("math", name)
+    return resolve_overload(intrinsic, arity).return_type
+
+
+def _integer_slot(value, missing):
+    """Narrow a double as the wide store does. Its minimum represents na."""
+    if type(value) is not float:
+        return value
+    return int(value) if _INT64_MIN < value < -_INT64_MIN else missing
+
+
+def _folded_result(node, value, missing=None):
     """Keep the emitted double until the complete call reaches its Pine slot."""
     if type(value) is not float:
         return value
     _numeric(value)
-    if isinstance(node, ast.Call):
-        spelling, arity = _spelling(node.func), len(node.args)
-    elif isinstance(node, FuncCall):
-        spelling, arity = _pine_spelling(node.callee), len(node.args) + len(node.kwargs)
-    else:
-        return value
-    namespace, _, name = spelling.rpartition(".")
-    declared = get_return_type(namespace or "math", name, arity)
-    return int(value) if declared == PineType.INT else value
+    if isinstance(node, (ast.Call, FuncCall)) and _call_result_type(node) == PineType.INT:
+        return _integer_slot(value, missing)
+    return value
 
 
 def _constant_arguments(call):
@@ -308,10 +321,12 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
     Keep those restrictions local: other consumers use this folder for
     semantic constants and may not execute the expression at run time.
     """
+    # A typed input proof carries the integer's missingness across bindings.
+    missing_int = MISSING_INT64 if for_input_default else None
+
     def check_integer(value):
         # A raw minimum can be a sentinel or an ordinary integer depending
-        # on its C++ width. Only the explicit float narrowing below proves
-        # which width a minimum has.
+        # on its C++ width. Narrowing a double proves the width of the slot.
         if type(value) is int and (value == _INT32_MIN or not _INT64_MIN < value < -_INT64_MIN):
             raise ValueError("integer carrier is not proven")
         return value
@@ -391,10 +406,7 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
         if isinstance(expr, Ternary):
             return has_float_type(expr.true_val) or has_float_type(expr.false_val)
         if isinstance(expr, FuncCall):
-            spelling = _pine_spelling(expr.callee)
-            if spelling in ("abs", "math.abs"):
-                return any(has_float_type(arg) for arg in _constant_arguments(expr))
-            return spelling not in ("int", "bool")
+            return _call_result_type(expr) == PineType.FLOAT
         return False
 
     def visit(expr, *, comparison_operand=False):
@@ -418,14 +430,13 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
         elif isinstance(expr, Ternary):
             arm = expr.true_val if boolean(expr.condition) else expr.false_val
             value = visit(arm, comparison_operand=comparison_operand)
-            if has_float_type(expr):
-                if value is MISSING_INT64:
-                    # The selected carrier changes here. Its missingness
-                    # depends on the coercion performed at this emission site.
-                    raise ValueError("missing integer in a float selection")
-                if type(value) is int:
-                    return float(value)
-            return value
+            if not has_float_type(expr):
+                return _integer_slot(value, missing_int)
+            if value is MISSING_INT64:
+                # The selected carrier changes here. Its missingness
+                # depends on the coercion performed at this emission site.
+                raise ValueError("missing integer in a float selection")
+            return float(value) if type(value) is int else value
         elif isinstance(expr, BinOp):
             if expr.op == "and":
                 return boolean(expr.left) and boolean(expr.right)
@@ -463,13 +474,7 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
                 for arg in _constant_arguments(expr)
             ]
             if spelling == "int" and len(values) == 1 and type(values[0]) is float:
-                value, = values
-                # The native wide cast returns missing outside its range.
-                if not _INT64_MIN < value < -_INT64_MIN:
-                    # Only the typed input resolver carries the missing
-                    # integer across a binding. Other consumers use Pine na.
-                    return MISSING_INT64 if for_input_default else None
-                return int(value)
+                return _integer_slot(values[0], missing_int)
             if spelling in _ROUNDING_FUNCTIONS:
                 args = [math.nan if value is None or value is MISSING_INT64 else float(numeric(value))
                         for value in values]
@@ -512,7 +517,7 @@ def fold_constant_expression(node, known_values: Mapping[str, object],
 
     try:
         if constant(node):
-            return _folded_result(node, visit(node)), True
+            return _folded_result(node, visit(node), missing_int), True
     except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
         pass
     return None, False
