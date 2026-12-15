@@ -52,7 +52,7 @@ from .security_contexts import (
 )
 from .signatures import INPUT_FUNCTIONS
 from .symbols import PineType
-from .support_checker import PINE_TF_SUFFIXES, request_timeframe
+from .support_checker import PINE_TF_SUFFIXES
 
 # A deferred refusal's lowering (``support_checker._lower_no_data_request``,
 # ``external_requests.unpin_requests``).
@@ -274,18 +274,15 @@ def _timeframe(gen, node, expand: bool = True) -> dict:
     if _is_timeframe_period(resolved):
         return {"kind": "chart"}
     if _is_registered_input(resolved):
-        entry = _input(gen, resolved)
-        if isinstance(entry["default"], str):
-            entry["default"] = request_timeframe(entry["default"])
-        return entry
+        return _input(gen, resolved)
     if not expand:
         return {"kind": "computed", "expr": _spell(node)}
     return _computed(gen, node, resolved, timeframe=True)
 
 
 def canonical_timeframe(tf: str) -> str:
-    """Feed keys use minutes for hours and explicit multipliers for other units."""
-    return request_timeframe("1" + tf if tf in PINE_TF_SUFFIXES else tf)
+    """Expand a bare Pine unit to its feed key; keep every other string."""
+    return "1" + tf if tf in PINE_TF_SUFFIXES else tf
 
 
 def _input(gen, call: FuncCall) -> dict:

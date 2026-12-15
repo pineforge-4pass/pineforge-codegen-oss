@@ -2098,10 +2098,8 @@ private:
         whether its symbol string is the chart's, and whether its data is
         installed (``strategy_set_symbol_feed`` / ``_facts``). An engine
         without the symbol-keyed registration has neither."""
-        from ..support_checker import PINE_TF_HOUR, PINE_TF_SUFFIXES
-        # Hour values have already become minute strings at registration.
-        bare_units = " || ".join(f"tf[0] == '{unit}'" for unit in PINE_TF_SUFFIXES
-                                if unit != PINE_TF_HOUR)
+        from ..support_checker import PINE_TF_SUFFIXES
+        bare_units = " || ".join(f"tf[0] == '{unit}'" for unit in PINE_TF_SUFFIXES)
         lines.extend([
             "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
             "    // A request of another symbol reads the chart when its symbol string is the",
@@ -2167,25 +2165,6 @@ private:
         symbol = self._security_tf_runtime_expr(info["symbol_node"])
         column = self._security_footprint_column(sec_id)
         column = f', "{self._cpp_string_escape(column)}"' if column else ""
-        setup = []
-        if info.get("tf") is None and tf_expr not in ("input_tf_", "script_tf_"):
-            # Inputs (including overrides) and computed periods are only
-            # known here. Use one minute key for both lookup and registration.
-            from ..support_checker import MINUTES_PER_HOUR, PINE_TF_HOUR
-            setup = [
-                "            const auto _pf_timeframe_arg = [](const std::string& _pf_raw) {",
-                f"                if (_pf_raw.empty() || _pf_raw.back() != '{PINE_TF_HOUR}') return _pf_raw;",
-                "                int64_t _pf_hours = _pf_raw.size() == 1 ? 1 : 0;",
-                "                for (size_t _pf_i = 0; _pf_i + 1 < _pf_raw.size(); ++_pf_i) {",
-                "                    const int _pf_digit = _pf_raw[_pf_i] - '0';",
-                "                    if (_pf_digit < 0 || _pf_digit > 9 ||",
-                f"                        _pf_hours > (INT64_MAX / {MINUTES_PER_HOUR} - _pf_digit) / 10) return _pf_raw;",
-                "                    _pf_hours = _pf_hours * 10 + _pf_digit;",
-                "                }",
-                f"                return _pf_hours ? std::to_string(_pf_hours * {MINUTES_PER_HOUR}) : _pf_raw;",
-                f"            }}({tf_expr});",
-            ]
-            tf_expr = "_pf_timeframe_arg"
         chart_args = f"{sec_id}, {tf_expr}, input_tf_"
         feed_args = f"{sec_id}, _pf_symbol, {tf_expr}, input_tf_"
         if info.get("is_lower_tf_array"):
@@ -2213,7 +2192,6 @@ private:
             "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
             "        {",
             f"            const std::string _pf_symbol = {symbol};",
-            *setup,
             *chart,
             ("            } else " if chart else "            ") + feed,
             f"                {register}({feed_args});",

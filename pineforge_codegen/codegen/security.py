@@ -1028,7 +1028,7 @@ class SecurityEmitter:
         bindings. Expanding its condition here would evaluate it twice
         when the script already bound the timeframe to a name.
         """
-        from ..support_checker import PINE_TF_SUFFIXES
+        from ..support_checker import REQUEST_TF_SUFFIXES
         if item.get("runtime_context"):
             args = [self._visit_expr(tf_node)]
             args.extend(self._visit_expr(item[key]) if item.get(key) is not None else "false"
@@ -1055,7 +1055,7 @@ class SecurityEmitter:
             target += "_"
         value = self._visit_expr(tf_node)
         lines = ["([&]() {", f"    const std::string {target} = {value};"]
-        suffixes = self._cpp_string_escape("".join(PINE_TF_SUFFIXES))
+        suffixes = self._cpp_string_escape("".join(REQUEST_TF_SUFFIXES))
         label = ("request.security_lower_tf" if item.get("is_lower_tf_array")
                  else "request.security")
         # A numeric family's finite remainder can also be na on a runtime
@@ -1252,8 +1252,7 @@ class SecurityEmitter:
     def _security_tf_literal(self, tf: str) -> str:
         """A timeframe string as the C++ string literal registration and the
         evaluator's ``timeframe.*`` reads spell it."""
-        from ..support_checker import request_timeframe
-        return f'"{self._cpp_string_escape(request_timeframe(tf))}"'
+        return f'"{self._cpp_string_escape(tf)}"'
 
     def _security_merge_value(self, node, family, error_code):
         """Resolve the same fixed enum arguments as the support checker."""
@@ -2590,8 +2589,15 @@ class SecurityEmitter:
         expression = index.immutable_source(item["expr_node"])
         if ValueBindings.namespace_name(expression) != "close":
             return False
+        from ..request_discovery import _Fold, _fold
+        from ..support_checker import SECURITY_CURRENT_SYMBOL_NAMES, timeframe_syntax_error
+
+        # Request syntax also passes through strings outside the Pine period
+        # grammar. Keep their ordinary registration and their original text.
+        period = _fold(_Fold(self), index.immutable_source(item["tf_node"]))
+        if isinstance(period, str) and period and timeframe_syntax_error(period):
+            return False
         symbol = index.immutable_source(item.get("symbol_node"))
-        from ..support_checker import SECURITY_CURRENT_SYMBOL_NAMES
         return (isinstance(symbol, MemberAccess)
                 and f"{ValueBindings.namespace_name(symbol.object)}.{symbol.member}"
                 in SECURITY_CURRENT_SYMBOL_NAMES)

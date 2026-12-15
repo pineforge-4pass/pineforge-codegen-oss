@@ -91,33 +91,29 @@ from .codegen.constant_values import ConstantResolver
 # Rule tables
 # ---------------------------------------------------------------------------
 
-# Shared by the token validator, request discovery and C++ registration.
-PINE_TF_HOUR = "H"
-PINE_TF_SUFFIXES = ("D", "W", "M", "S", PINE_TF_HOUR)
-MINUTES_PER_HOUR = 60
+# Only Pine units participate in feed normalization and chart publication.
+_CALENDAR_UNITS = ("D", "W", "M")
+_SECONDS_UNIT = "S"
+PINE_TF_SUFFIXES = (*_CALENDAR_UNITS, _SECONDS_UNIT)
+# Keep the historical request syntax check (including its emitted order).
+# It passes some strings through without assigning them a Pine unit.
+REQUEST_TF_SUFFIXES = (_SECONDS_UNIT, "H", *_CALENDAR_UNITS)
 
 
-def _timeframe_parts(text: str) -> tuple[str, str] | str:
-    """A positive multiplier and unit (empty for minutes), or the diagnostic."""
+def timeframe_syntax_error(text: str, suffixes: tuple[str, ...] = PINE_TF_SUFFIXES) -> str | None:
+    """Check a positive multiplier and optional unit. Bare units imply one."""
     if not text:
         return "empty timeframe literal"
     unit = text[-1] if text[-1].isalpha() else ""
-    if unit and unit not in PINE_TF_SUFFIXES:
+    if unit and unit not in suffixes:
         return f"unknown timeframe suffix '{unit}'"
     digits = (text[:-1] or "1") if unit else text
     if not digits.isdecimal():
         return f"non-integer timeframe magnitude '{digits}'"
     if not any(int(digit) for digit in digits):
         return "timeframe magnitude must be positive"
-    return digits, unit
+    return None
 
-
-def request_timeframe(text: str) -> str:
-    """Convert the hour unit to engine minutes; preserve other source units."""
-    parts = _timeframe_parts(text)
-    if isinstance(parts, tuple) and parts[1] == PINE_TF_HOUR:
-        return str(int(parts[0]) * MINUTES_PER_HOUR)
-    return text
 
 # `ta.sum` is exposed by TA_CLASS_MAP only as a backing implementation for
 # `math.sum`; it is not a real Pine identifier. Strip from supported set.
@@ -2959,16 +2955,8 @@ class SupportChecker:
 
     @staticmethod
     def _validate_pine_tf_literal(tf_str: str) -> str | None:
-        """Return None if ``tf_str`` is a well-formed Pine TF literal, else
-        a short reason string. Accepts:
-          - bare positive integer minutes: "1", "5", "60", "240", "1440"
-          - seconds suffix: "1S", "30S"
-          - hours / days / weeks / months suffix: "1H", "1D", "1W", "3M"
-        A bare suffix has multiplier one. Reject empty, zero, negative,
-        decimals and unknown suffixes.
-        """
-        parts = _timeframe_parts(tf_str)
-        return parts if isinstance(parts, str) else None
+        """Check request syntax without interpreting the supplied timeframe."""
+        return timeframe_syntax_error(tf_str, REQUEST_TF_SUFFIXES)
 
     def _check_tf_literal(self, tf_node: ASTNode | None, fn_label: str) -> None:
         """If ``tf_node`` is a string literal, validate its TF format.

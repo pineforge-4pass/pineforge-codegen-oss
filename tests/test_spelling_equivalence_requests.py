@@ -132,18 +132,34 @@ def test_8_chart_period_comparison_is_independent_of_day_spelling():
     assert dispatch('"1W"') == dispatch('"1" + "W"') == (True, False)
 
 
-@pytest.mark.parametrize("hours, minutes", [("H", "60"), ("1H", "60"), ("4H", "240")])
-@pytest.mark.parametrize("period", ['"{}"', 'input.timeframe("{}", "Interval")'])
-def test_149_hour_period_has_the_minute_feed_key(hours, minutes, period):
-    def keys(tf):
+@pytest.mark.parametrize("tf", ["H", "1H", "4H"])
+def test_149_hour_period_keeps_main_request_spelling(tf):
+    # 6bdbf0ab: support_checker.py:95,2951-2964 lets the string through.
+    # request_discovery.py:258,276,288 and codegen/security.py:1284 keep it;
+    # codegen/emit_top.py:2133-2136,2177 uses that exact feed key.
+    def foreign(period):
         result = transpile_with_request_inventory(
-            HEAD + f'c = request.security("NASDAQ:MSFT", {period.format(tf)}, close)\n'
+            HEAD + f'c = request.security("NASDAQ:MSFT", {period}, close)\n'
             'if c > 0\n    strategy.entry("L", strategy.long)\n')
         request, = result["requests"]
         entry, = result["request_feed_inventory"]["entries"]
-        return request["timeframe"], entry
+        return request["timeframe"], entry, _registration(result["cpp"])
 
-    assert keys(minutes) == keys(hours)
+    literal, feed, setup = foreign(f'"{tf}"')
+    assert literal == {"kind": "literal", "value": tf}
+    assert feed == {"kind": "unknown"}
+    assert f'register_security_eval(0, _pf_symbol, "{tf}", input_tf_' in setup
+
+    supplied, feed, setup = foreign(f'input.timeframe("{tf}", "Interval")')
+    assert supplied == {"kind": "input", "title": "Interval", "default": tf}
+    assert feed == {"kind": "input", "key": "Interval", "default": tf}
+    getter = f'get_input_string("Interval", std::string("{tf}"))'
+    assert f'register_security_eval(0, _pf_symbol, {getter}, input_tf_' in setup
+
+    # 6bdbf0ab codegen/security.py:2627 uses the plain evaluator for these periods.
+    assert f'register_security_eval(0, "{tf}", input_tf_, true, false);' in _close(f'"{tf}"')
+    chart = _close("period", prefix=f'period = input.timeframe("{tf}", "Interval")\n')
+    assert f'register_security_eval(0, {getter}, input_tf_, true, false);' in chart
 
 
 @pytest.mark.parametrize("option, member", [
