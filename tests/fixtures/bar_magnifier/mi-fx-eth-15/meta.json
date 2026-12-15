@@ -2,7 +2,7 @@
   "title": "mi-fx-eth-15",
   "slug": "mi-fx-eth-15",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-26T04:59:09.749Z",
   "chart": {
     "symbol": "BINANCE:ETHUSDT.P",

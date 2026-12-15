@@ -16,6 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok
+from tests._private_fixtures import fixture_path
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "security2_tv"
@@ -35,7 +36,8 @@ def tape_exits(name: str, fixtures: Path = FIXTURES,
     """Exit instant (UTC ms) -> Signal of every trade on a probe's tape:
     ``<name>_tv_trades.csv``, or the file ``tape`` of a probe that was
     recorded again on another week."""
-    with (fixtures / (tape or f"{name}_tv_trades.csv")).open(encoding="utf-8-sig") as fh:
+    path = fixture_path(fixtures / (tape or f"{name}_tv_trades.csv"))
+    with path.open(encoding="utf-8-sig") as fh:
         rows = list(csv.DictReader(fh))
     return {
         int(dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")

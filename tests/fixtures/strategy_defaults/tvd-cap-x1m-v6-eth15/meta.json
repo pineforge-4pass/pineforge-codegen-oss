@@ -2,7 +2,7 @@
   "title": "TVD cap x1m v6",
   "slug": "tvd-cap-x1m-v6-eth15",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-26T03:48:30.977Z",
   "chart": {
     "symbol": "BINANCE:ETHUSDT.P",

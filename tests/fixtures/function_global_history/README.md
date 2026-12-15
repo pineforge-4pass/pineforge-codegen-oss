@@ -12,8 +12,8 @@ requested range): `strategy.pine` and `tv_trades.csv` (times at UTC+8) byte
 for byte, alongside `metrics.json` and `meta.json`. `metrics.json` `tvTradesCsvHash` is the sha256
 of `tv_trades.csv`. The probes are synthetic; no closed or scraped strategy is
 involved. Every probe computes its values on 2025-04-01 and encodes each as
-one later trade: side = sign of the value, quantity = |value| + 1. Export
-parameters (via maintainers' TradingView export tooling): `BINANCE:ETHUSDT.P`,
+one later trade: side = sign of the value, quantity = |value| + 1.
+TradingView strategy exports: `BINANCE:ETHUSDT.P`,
 15-minute chart, `2025-04-01` through `2025-04-03`.
 
 | tape | group | trades | tv_trades.csv sha256 |

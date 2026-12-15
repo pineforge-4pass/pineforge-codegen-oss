@@ -2,7 +2,7 @@
   "title": "W8B readout: na() of deleted and collected drawings",
   "slug": "w8b-drawing-na-after-delete",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-27T16:24:10.862Z",
   "chart": {
     "symbol": "BINANCE:ETHUSDT.P",

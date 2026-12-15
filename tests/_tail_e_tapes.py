@@ -18,6 +18,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from tests._e2e import build_strategy_library, closed_trades, derive_chart_feed, transpile_json
+from tests._private_fixtures import fixture_path
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "tail_e_tv"
@@ -35,7 +36,7 @@ def tape_rows(tape: str, by_comment: bool = False) -> dict[tuple[str, int], str]
     """``(kind, fill instant UTC ms) -> Signal`` of every tape row, ``kind``
     "E" for an entry and "X" for a close."""
     rows = {}
-    with (FIXTURES / f"{tape}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    with fixture_path(FIXTURES / f"{tape}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             if not row["Signal"]:
                 continue  # the range-end close of a position left open

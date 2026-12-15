@@ -2,7 +2,7 @@
   "title": "tg lazy call history",
   "slug": "tg-lazyhist-btc15",
   "source": "TradingView export",
-  "channel": "ws-report-v1",
+  "channel": "TradingView strategy export",
   "exportedAt": "2026-09-29T00:26:18.463Z",
   "chart": {
     "symbol": "BINANCE:BTCUSDT",
