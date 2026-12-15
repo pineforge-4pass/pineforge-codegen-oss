@@ -4322,17 +4322,34 @@ class CallVisitor:
     _PURE_CALL_NAMESPACES = frozenset({"color", "math", "str"})
     _PURE_CALLS = frozenset({"na", "nz", "int", "float", "bool", "string"})
 
+    def _effect_builtin_callee(self, call: FuncCall) -> tuple[str | None, str | None]:
+        """Like _resolve_callee, but only builtins may inherit effect checks.
+
+        A value method has no bare-function fallback. Keep its receiver
+        visible to the caller's ordinary dependency walk.
+        """
+        callee = call.callee
+        if isinstance(callee, Identifier) and callee.name not in self._func_names:
+            return callee.name, None
+        if isinstance(callee, MemberAccess):
+            if id(call) in self._wide_method_call_bindings():
+                return None, None
+            binding = self.ctx.identifier_decl_bindings.get(id(callee.object))
+            namespace = ValueBindings.call_namespace(call, binding)
+            if namespace is not None:
+                return callee.member, namespace
+        return None, None
+
     def _may_have_effects(self, node) -> bool:
         """Whether evaluating ``node`` can change anything or keep state: it
         calls a user function, a ``ta.*`` / ``request.*`` builtin, an
         array or map method, ... -- anything but a pure builtin."""
         for sub in self._walk_ast(node):
             if isinstance(sub, FuncCall):
-                func_name, namespace = self._resolve_callee(sub.callee)
+                func_name, namespace = self._effect_builtin_callee(sub)
                 if namespace in self._PURE_CALL_NAMESPACES:
                     continue
-                if namespace is None and func_name in self._PURE_CALLS \
-                        and func_name not in self._func_names:
+                if namespace is None and func_name in self._PURE_CALLS:
                     continue
                 return True
         return False

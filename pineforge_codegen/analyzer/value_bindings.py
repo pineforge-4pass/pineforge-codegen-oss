@@ -167,6 +167,24 @@ class ValueBindings(DiagnosticsHelper):
         receiver.annotations = {**(receiver.annotations or {}), "fieldless_member_type": spec}
 
     @staticmethod
+    def bind_collection_method(call: FuncCall, namespace: str) -> None:
+        """Retain the intrinsic's owner after the receiver's scope ends."""
+        call.annotations = {**(call.annotations or {}), "collection_method_namespace": namespace}
+
+    @staticmethod
+    def call_namespace(call: FuncCall, binding=None) -> str | None:
+        """The builtin owner of a member call, in either calling convention."""
+        if not isinstance(call.callee, MemberAccess):
+            return None
+        namespace = (call.annotations or {}).get("collection_method_namespace")
+        if namespace is not None:
+            return namespace
+        receiver = call.callee.object
+        if binding is not None or (receiver.annotations or {}).get(GLOBAL_ANNOTATION):
+            return None
+        return ValueBindings.namespace_name(receiver)
+
+    @staticmethod
     def namespace_name(receiver, *, symbol=None, owner_spec=None) -> str | None:
         """Return the qualifier's spelling only if this read can name a namespace."""
         if not isinstance(receiver, Identifier):
