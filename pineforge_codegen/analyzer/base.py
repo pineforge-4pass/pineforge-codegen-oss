@@ -744,18 +744,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 f"The ?: operator requires a bool condition; found {condition_type}.",
                 location,
             )
-        # Reassignments anywhere in the program prevent const qualification.
-        from ..codegen.strategy_declaration import resolve_strategy_declarations
-        self._strategy_params = resolve_strategy_declarations(
-            AnalyzerContext(
-                ast=self._ast, symbols=self._symbols,
-                global_var_decls=self._global_var_decls,
-                series_vars=self._series_vars,
-                series_decl_nodes=self._series_decl_nodes,
-                series_decl_bindings=self._series_decl_bindings,
-            ),
-            self._global_reassigned_names, self._filename, self._budget,
-        )
         collection_history = self._check_collection_history()
         self._check_direct_terminal_array_temporary_cycles()
         self._register_resolved_direct_terminal_array_forward_calls()
@@ -845,7 +833,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         program = self._ast
         if self._trace_statements:
             program = replace(program, body=[*program.body, *self._trace_statements])
-        return AnalyzerContext(
+        ctx = AnalyzerContext(
             ast=program,
             pf_trace_pragmas=trace_pragmas or [],
             symbols=self._symbols,
@@ -975,6 +963,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             udt_field_type_specs=dict(self._udt_field_type_specs),
             block_var_renames=dict(self._block_var_renames),
         )
+        # Header reads need the same completed binding and shadow maps as the chart.
+        from ..codegen.strategy_declaration import resolve_strategy_declarations
+        ctx.strategy_params.update(resolve_strategy_declarations(
+            ctx, self._global_reassigned_names, self._filename, self._budget,
+        ))
+        return ctx
 
     def _check_forward_tuple_helper_wrappers(self) -> None:
         """Fail before codegen on a tuple wrapper calling a later definition.
@@ -6232,7 +6226,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         return PineType.VOID
 
     def _visit_StrategyDecl(self, node: StrategyDecl) -> PineType:
-        # Resolve settings after the program's lexical reassignments are known.
+        # Capture the visible declarations now. The header resolver owns the
+        # constant checks and diagnostics after the program has been visited.
+        for read, _ in iter_ast_nodes(node):
+            if isinstance(read, Identifier):
+                self._record_identifier_binding(read, self._symbols.resolve(read.name))
         return PineType.VOID
 
     def _visit_ImportStmt(self, node: ImportStmt) -> PineType:
@@ -10958,6 +10956,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             reads.append(name)
         self._func_global_history_nodes[id(node)] = (owner, name, node)
 
+    def _record_identifier_binding(self, node, sym):
+        # A later type query may revisit the read after its scope has unwound.
+        if id(node) not in self._identifier_decl_bindings:
+            declaration = getattr(sym, "_pf_decl_node_id", None)
+            self._identifier_decl_bindings[id(node)] = (
+                (declaration, getattr(sym, "_pf_decl_binding_name", node.name))
+                if declaration is not None else None
+            )
+
     def _visit_Identifier(self, node: Identifier) -> PineType:
         sym = self._symbols.resolve(node.name)
         if (node.name in _NAMESPACE_PREFIX_IDENTIFIERS
@@ -10969,14 +10976,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             and getattr(sym, "_pf_decl_node_id", None) is not None
         )
         block_owner = getattr(sym, "_pf_script_block_owner", None)
-        if id(node) not in self._identifier_decl_bindings:
-            # Later type queries can revisit this node after its source scope
-            # unwinds. Preserve the declaration resolved in that source scope.
-            declaration = getattr(sym, "_pf_decl_node_id", None)
-            self._identifier_decl_bindings[id(node)] = (
-                (declaration, getattr(sym, "_pf_decl_binding_name", node.name))
-                if declaration is not None else None
-            )
+        self._record_identifier_binding(node, sym)
         if (id(node) not in self._identifier_binding_scopes
                 and node.name in BUILTIN_VARS
                 and (node.name not in BAR_FIELDS or local_builtin)

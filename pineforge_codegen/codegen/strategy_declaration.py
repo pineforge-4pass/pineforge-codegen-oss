@@ -171,6 +171,7 @@ def resolve_strategy_declarations(ctx, reassigned_names, filename, budget=None):
             binding = fold_constant_binding(
                 statement.value, known_values, _NAMED_CONSTANTS, declaration=statement,
                 double_names=reads._nonfinite_int_names(),
+                read_binding=reads.read_binding,
             )
             if (binding is None or statement.is_var or statement.is_varip
                     or statement.name in reassigned_names
@@ -183,14 +184,16 @@ def resolve_strategy_declarations(ctx, reassigned_names, filename, budget=None):
                 statement.annotations = {
                     **(statement.annotations or {}), DECLARATION_ONLY_CONSTANT: True,
                 }
-            known_values[statement.name] = reads.read_binding(statement, binding)
+            reads._collect_known_var(statement)
+            known_values[statement.name] = binding
         elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
             known_values[statement.name] = NON_CONSTANT
         elif isinstance(statement, StrategyDecl):
             values = {}
             constants = {}
             for name, argument in strategy_arguments(statement, filename).items():
-                value, proven = fold_constant_expression(argument, known_values, _NAMED_CONSTANTS)
+                value, proven = fold_constant_expression(
+                    argument, known_values, _NAMED_CONSTANTS, read_binding=reads.read_binding)
                 if not proven:
                     _error(
                         argument,

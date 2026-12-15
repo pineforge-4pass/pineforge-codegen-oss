@@ -7304,9 +7304,9 @@ class DeclarationReads(CodeGen):
         self._var_names = set()
         self._outer_var_init_reads = set()
 
-    def read_binding(self, declaration, binding):
-        self._collect_known_var(declaration)
-        value = self._inline_scalar_value(Identifier(name=declaration.name))
+    def read_binding(self, node, known_values):
+        """Ask the chart's inline lookup about the actual bound read."""
+        value = self._inline_scalar_value(node)
         if value is not None:
             return FoldedBinding(value, known_scalar_cpp_type(value))
-        return binding
+        return known_values[node.name]

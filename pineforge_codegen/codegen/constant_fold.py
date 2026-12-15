@@ -324,19 +324,24 @@ def _constant_arguments(call):
     return [bound[name] for name in names[:last + 1]]
 
 
+def _stored_binding(node, known_values):
+    return known_values[node.name]
+
+
 def fold_constant_expression(node, known_values: Mapping[str, object],
                              named_constants: Mapping[str, object], *,
-                             for_input_default: bool = False):
+                             for_input_default: bool = False, read_binding=_stored_binding):
     """Return the constant and its proof status to expression consumers."""
     binding = fold_constant_binding(
-        node, known_values, named_constants, for_input_default=for_input_default)
+        node, known_values, named_constants, for_input_default=for_input_default,
+        read_binding=read_binding)
     return (binding.value, True) if binding is not None else (None, False)
 
 
 def fold_constant_binding(node, known_values: Mapping[str, object],
                           named_constants: Mapping[str, object], *,
                           for_input_default: bool = False, declaration=None,
-                          double_names=()):
+                          double_names=(), read_binding=_stored_binding):
     """Fold a constant, retaining the member type for subsequent reads.
 
     All dependencies must be constant, even in an unselected arm. Evaluation
@@ -434,7 +439,7 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
         if isinstance(expr, FuncCall):
             return _call_cpp_types(expr)[0]
         if isinstance(expr, Identifier):
-            binding = known_values[expr.name]
+            binding = read_binding(expr, known_values)
             if isinstance(binding, FoldedBinding):
                 return binding.cpp_type
         return known_scalar_cpp_type(primitive(visit(expr)))
@@ -452,7 +457,7 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
         if isinstance(expr, NaLiteral):
             return None
         if isinstance(expr, Identifier):
-            binding = known_values[expr.name]
+            binding = read_binding(expr, known_values)
             return binding.read() if isinstance(binding, FoldedBinding) else binding
         if isinstance(expr, MemberAccess):
             spelling = _pine_spelling(expr)

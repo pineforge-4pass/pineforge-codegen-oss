@@ -133,8 +133,26 @@ def test_comparison_settings_match_live_bar_expressions():
         "float-member", "missing-integer-member", "float-comparison",
         "inlined-arm", "inlined-subtraction", "ordered-member", "native-comparison"])
 def test_order_timing_uses_the_emitted_comparison(declaration, condition, expected):
+    _check_order_timing(declaration, condition, expected)
+
+
+@pytest.mark.parametrize("block, expected", [
+    ("", False),
+    ('if close > open\n    string n = "s"\n', True),
+], ids=["inlined-float", "shadowed-float"])
+def test_order_timing_follows_the_bound_global_read(block, expected):
+    # The shadow keeps the global double in the conditional instead of an integer literal.
+    _check_order_timing(
+        "float n = 1 + 0\n",
+        "(true ? 9007199254740993 : n) == 9007199254740992",
+        expected, block,
+    )
+
+
+def _check_order_timing(declaration, condition, expected, block=""):
     source = (
         f'//@version=6\n{declaration}strategy("F", process_orders_on_close={condition})\n'
+        f'{block}'
         f'plot({condition} ? 1 : 0)\n'
     )
     result = transpile_full(source)
