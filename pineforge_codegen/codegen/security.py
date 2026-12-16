@@ -8025,6 +8025,59 @@ class SecurityEmitter:
             if idx < len(all_args) and all_args[idx] is not None
         ]
 
+    def _security_ta_ctor_literals(self, item: dict, site: TACallSite,
+                                   stack: tuple) -> dict[int, str]:
+        """Literal constructor slots of a requested copy, before planning it.
+
+        A helper can bind the same slot differently in each request. Resolve
+        the declaration from the bound read, but place it where the request
+        runs. A chart call reached through a global is outside the payload.
+        """
+        if (not site.ctor_args or not self._writes_by_decl
+                or item.get("containing_func") or item.get("is_lower_tf_array")):
+            return {}
+        if not stack:
+            span = item.get("ta_range")
+            if not span or self._ta_index_by_site_id[id(site)] not in range(*span):
+                return {}
+        literals = {}
+        nodes = site.ctor_nodes or getattr(site, "_bound_ctor_nodes", ())
+        for pos, node in enumerate(nodes):
+            if not isinstance(node, Identifier):
+                continue
+            read = self._security_helper_bound_ast(node, stack) if stack else node
+            if not isinstance(read, Identifier):
+                continue
+            decl = self._ta_read_declaration(read)
+            binding = (id(decl), read.name)
+            if (binding not in self._writes_by_decl
+                    or id(decl) not in self._direct_program_var_decl_nodes
+                    or decl.is_var or decl.is_varip):
+                continue
+            placed = self._writes_around(item["expr_node"], binding, declaration=decl)
+            if placed is None:
+                continue
+            _, before, after = placed
+            # An input default is not a final literal. Keep its live reset.
+            final = (None if read.name in self._input_backed_vars
+                     else self._known_vars.get(read.name))
+            literal = self._ta_ctor_literal(placed, final)
+            if not before and isinstance(decl.value, BoolLiteral):
+                literal = "true" if decl.value.value else "false"
+            if literal:
+                literals[pos] = literal
+                if after and not stack:
+                    self._requested_ctor_reads[id(read)] = literal
+            elif after:
+                kind = "flag" if self._ta_ctor_arg_is_bool(site, pos) else "length"
+                self._codegen_error(
+                    read,
+                    f"Unsupported requested-context TA constructor {kind} '{read.name}' "
+                    f"for {site.class_name}: a later line writes '{read.name}', and "
+                    "its value where the request runs is not known.",
+                )
+        return literals
+
     def _security_ta_ctor_args_for_variant(
         self,
         sec_id: int,
@@ -8042,17 +8095,20 @@ class SecurityEmitter:
         must not share that first snapshot.  Re-lower the constructor AST
         through the exact helper binding stack used to key the variant.
 
-        Calls outside an inlined helper retain the established string path so
-        input-backed runtime resets and direct top-level TA sites stay
-        byte-compatible.  The optional boolean list records, per argument,
-        whether the source AST is a bar-invariant scalar after resolving its
-        exact helper bindings.  Runtime-reset collection uses that provenance
+        A literal at the request takes precedence over the final-value text
+        for both initialization and reset. The optional boolean list records
+        whether each argument is a bar-invariant scalar after resolving its
+        exact helper bindings. Runtime-reset collection uses that provenance
         to reuse trusted lowered C++ without allowing a mixed input + series
         expression merely because it contains a generated ``get_input_*`` call.
         """
         fallback = list(
             site.ctor_args if fallback_args is None else fallback_args
         )
+        signature = self._security_binding_stack_signature(helper_binding_stack)
+        literals = self._security_ta_literals.get((sec_id, id(site), signature), {})
+        for pos, literal in literals.items():
+            fallback[pos] = literal
         if not helper_binding_stack:
             return fallback, None
         arg_nodes = self._security_ta_ctor_arg_nodes(site)
@@ -8071,7 +8127,7 @@ class SecurityEmitter:
         self._security_index_inputs = True
         try:
             lowered = [
-                self._build_security_expr(
+                literals[pos] if pos in literals else self._build_security_expr(
                     sec_id,
                     arg,
                     None,
@@ -8081,7 +8137,7 @@ class SecurityEmitter:
                     helper_binding_stack=helper_binding_stack,
                     emitted_lines=None,
                 )
-                for arg in arg_nodes
+                for pos, arg in enumerate(arg_nodes)
             ]
             stability = [
                 self._security_ta_ctor_arg_is_stable(arg, helper_binding_stack)
@@ -8493,14 +8549,15 @@ class SecurityEmitter:
         self,
         site: TACallSite,
         security_mutable_names: set[str],
-        helper_binding_stack: tuple[dict[str, ASTNode], ...] | None = None,
+        variant: dict,
     ) -> bool:
         # A top-level ``var int L = 5`` is normally classified as mutable by
         # request.security because persistent state is rebound per requested
         # context.  The TA constructor does not read that mutable member when
         # ``L`` passed the declaration-exact stable-literal admission proof:
         # all main/requested-context buffers are sized directly from ``5``.
-        # Remove only those admitted names for this ctor-dependency query.
+        # A slot already sized at the request also needs no mutable read.
+        # Exempt that slot only: another argument can read the same name.
         # Compute arguments and every other security mutability path retain
         # the full set, and helper bindings still resolve transitively before
         # checking the reduced set.
@@ -8511,9 +8568,10 @@ class SecurityEmitter:
             self._expr_depends_on_security_mutables(
                 arg,
                 ctor_mutable_names,
-                helper_binding_stack=helper_binding_stack,
+                helper_binding_stack=variant["binding_stack"],
             )
-            for arg in self._security_ta_ctor_arg_nodes(site)
+            for pos, arg in enumerate(self._security_ta_ctor_arg_nodes(site))
+            if pos not in variant["ctor_literals"]
         )
 
     def _collect_security_ta_binding_stacks(
@@ -10186,26 +10244,15 @@ class SecurityEmitter:
             depends_on_mutables = False
             for variant in variants:
                 helper_binding_stack = variant.get("binding_stack", ())
-                if self._security_ta_ctor_depends_on_mutables(
-                    site,
-                    security_mutable_names,
-                    helper_binding_stack,
-                ) and self._ta_security_plan(
-                    sec_id, site, helper_binding_stack
-                ) is not None:
-                    # The lowered length is read per call (a series one
-                    # through the rebound value): run after the rebinds.
+                if self._security_ta_ctor_depends_on_mutables(site, security_mutable_names, variant):
+                    if self._ta_security_plan(sec_id, site, helper_binding_stack) is None:
+                        self._codegen_error(
+                            site.node or expr_node,
+                            "request.security does not support TA constructor args that depend on rebound mutable globals",
+                            hint="Keep TA constructor arguments immutable/simple inside request.security(), or hoist the TA call outside the security expression.",
+                        )
+                    # A per-call length can read the rebound value.
                     depends_on_mutables = True
-                elif self._security_ta_ctor_depends_on_mutables(
-                    site,
-                    security_mutable_names,
-                    helper_binding_stack,
-                ):
-                    self._codegen_error(
-                        site.node or expr_node,
-                        "request.security does not support TA constructor args that depend on rebound mutable globals",
-                        hint="Keep TA constructor arguments immutable/simple inside request.security(), or hoist the TA call outside the security expression.",
-                    )
                 if self._security_ta_depends_on_mutables(
                     site,
                     security_mutable_names,

@@ -850,11 +850,15 @@ class TypeInferer:
         a read after every write sees the final value when the last write is
         unconditional.
         """
-        from .constant_values import constant_number
-
         placed = self._writes_around(node, binding)
         if placed is None:
             return None
+        return self._value_between_writes(placed, final)
+
+    def _value_between_writes(self, placed, final):
+        """The value of a read already placed by ``_writes_around``."""
+        from .constant_values import constant_number
+
         declaration, before, after = placed
         if not before:
             if declaration.is_var or declaration.is_varip:
@@ -864,13 +868,15 @@ class TypeInferer:
             return final
         return None
 
-    def _writes_around(self, node, binding):
+    def _writes_around(self, node, binding, *, declaration=None):
         """The declaration of ``binding`` with its writes that run before the
         line of the top-level read ``node`` and those that run after it, each
         as ``(write, controls)`` in source order; None when the read or a
         write cannot be placed. A read in a callable runs where it is called,
-        so it is not placed."""
-        declaration = self.ctx.identifier_binding_nodes.get(id(node))
+        so it is not placed. A caller placing a bound argument at the
+        enclosing request supplies the argument's declaration separately."""
+        if declaration is None:
+            declaration = self.ctx.identifier_binding_nodes.get(id(node))
         if (not isinstance(declaration, VarDecl) or declaration.value is None
                 or getattr(node, "loc", None) is None):
             declaration = self._written_declaration(binding)

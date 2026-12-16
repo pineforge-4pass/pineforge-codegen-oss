@@ -2743,7 +2743,12 @@ class TaSiteHelper:
         key = (sec_id, id(site), self._security_binding_stack_signature(stack))
         cache = self.__dict__.setdefault("_ta_security_plan_cache", {})
         if key not in cache:
-            cache[key] = self._build_ta_security_plan(sec_id, site, stack)
+            plan = self._build_ta_security_plan(sec_id, site, stack)
+            if plan is not None and key in self._security_ta_literals:
+                # Another slot needs per-call evaluation. Keep the literals
+                # of this copy even when the chart has a different plan.
+                plan["ctor_literals"] = self._security_ta_literals[key]
+            cache[key] = plan
         return cache[key]
 
     def _build_ta_security_plan(self, sec_id: int, site: "TACallSite",
@@ -3371,7 +3376,9 @@ class TaSiteHelper:
         copy reached through a helper call takes the argument that call
         binds (``ctor_args`` holds the first call site's); any request.security
         copy reads ``timeframe.*`` in its requested context."""
-        if "bound_simple" in plan:
+        if position in plan.get("ctor_literals", {}):
+            value = plan["ctor_literals"][position]
+        elif "bound_simple" in plan:
             value = plan["bound_simple"].get(position)
         elif position in plan.get("refused", ()):
             # A refused position takes its context-free spelling, else (a

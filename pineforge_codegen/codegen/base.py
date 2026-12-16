@@ -1285,6 +1285,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._chart_tickerid_member = self._generated_helper_name(
                 ("syminfo", "main_tickerid"), "_pf_chart_tickerid")
         self._security_ta_variant_names: dict[tuple[int, int, tuple], str] = {}
+        self._security_ta_literals: dict[tuple[int, int, tuple], dict[int, str]] = {}
+        self._requested_ctor_reads: dict[int, str] = {}
         # Reassigned globals a timeframe reads (``_security_tf_replay_prologue``).
         self._security_tf_mutable_reads: set[str] = set()
         self._expand_security_series_timeframes()
@@ -1360,10 +1362,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         else f"_secval_{idx}_v{variant_idx}"
                     )
                     binding_stack = binding_map[signature]
+                    literals = self._security_ta_ctor_literals(item, site, binding_stack)
+                    if literals:
+                        self._security_ta_literals[sec_id, id(site), signature] = literals
                     variants.append(
                         {
                             "signature": signature,
                             "binding_stack": binding_stack,
+                            "ctor_literals": literals,
                             "member_name": member_name,
                             "result_name": result_name,
                         }
@@ -6684,6 +6690,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         """
         if not isinstance(node, Identifier):
             return None
+        # The chart member of a call inside a request has the same read,
+        # even when a later bar-dependent store prevents a final-value fold.
+        if id(node) in self._requested_ctor_reads:
+            return self._requested_ctor_reads[id(node)]
         binding = self.ctx.identifier_decl_bindings.get(id(node))
         if (binding not in getattr(self, "_writes_by_decl", ())
                 or node.name not in self._derived_input_expr
@@ -6695,7 +6705,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return self._ta_ctor_arg_at_calls(node, binding)
         if not placed[2]:
             return None
-        value = self._value_at_line(node, binding, self._known_vars.get(node.name))
+        return self._ta_ctor_literal(placed, self._known_vars.get(node.name))
+
+    def _ta_ctor_literal(self, placed, final) -> str:
+        """A literal shared by chart and requested constructors, or an unknown read."""
+        value = self._value_between_writes(placed, final)
         if isinstance(value, bool):
             return "true" if value else "false"
         if isinstance(value, (int, float)):
