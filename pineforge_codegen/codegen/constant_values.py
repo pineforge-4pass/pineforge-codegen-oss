@@ -90,6 +90,21 @@ class ConstantResolver:
         self.string_declarations = Counter(self.index.decl_binding.values())
         self.string_cache = {}
 
+    def stable_source(self, expr):
+        """Follow immutable aliases for a value proof, never for re-execution."""
+        seen = set()
+        while isinstance(expr, Identifier):
+            self.budget.check(expr.loc)
+            binding = self.index.refs.get(id(expr))
+            declaration = self.index.decls.get(binding)
+            if (declaration is None or binding in seen or binding in self.index.unstable
+                    or binding in self.ambiguous or declaration.value is None
+                    or self.order[id(declaration)] >= self.order[id(expr)]):
+                break
+            seen.add(binding)
+            expr = declaration.value
+        return expr
+
     def string_input_argument(self, read):
         """Prove a preceding, uniquely declared global's string literal or builtin."""
         self.budget.check(read.loc)

@@ -68,6 +68,7 @@ import re
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import cached_property
 
 from ..ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, BreakStmt, ColorLiteral, ContinueStmt, ExprStmt,
@@ -97,7 +98,8 @@ from .helpers import (
 )
 from ..security_contexts import (
     GLOBAL_ANNOTATION, TIMEFRAME_SOURCES_ANNOTATION, UNREACHED_ANNOTATION,
-    _FIXED_INPUT_KINDS, _request_name, _request_payload, plan_security_rebind_stmt,
+    _FIXED_INPUT_KINDS, _request_name, _request_payload, is_chart_symbol,
+    plan_security_rebind_stmt, resolve_ticker,
 )
 from ..symbols import PineType, TypeSpec
 from .tables import (
@@ -2569,6 +2571,27 @@ class SecurityEmitter:
             "currency_node": None,
         }
 
+    @cached_property
+    def _unread_security_payloads(self) -> set[int]:
+        """A request stored in an unread global needs no chart projection.
+
+        Keep evaluating the request. Only omit the extra published value.
+        A helper's final declaration can return implicitly, and trace reads
+        live outside the program body, so neither is an unused chart result.
+        """
+        index = self._security_tf_values.index
+        unused = set(index.decls).difference(index.refs.values(), index.unstable)
+        for pragma in self.ctx.pf_trace_pragmas or ():
+            for node, _ in iter_ast_nodes(pragma.expr_node):
+                if isinstance(node, Identifier):
+                    unused.discard(("global", node.name))
+        return {
+            id(_request_payload(stmt.value))
+            for stmt in self.ctx.ast.body
+            if isinstance(stmt, VarDecl) and _request_name(stmt.value)
+            and index.decl_binding.get((id(stmt), stmt.name)) in unused
+        }
+
     def _security_chart_publication_eligible(self, item: dict) -> bool:
         """The publisher projects the chart symbol's unshifted close.
 
@@ -2583,6 +2606,7 @@ class SecurityEmitter:
             or item.get("runtime_context")
             or item.get("series_tf_extra")
             or item.get("series_tf_sites")
+            or id(item["expr_node"]) in self._unread_security_payloads
         ):
             return False
         index = self._security_tf_values.index
@@ -2590,17 +2614,14 @@ class SecurityEmitter:
         if ValueBindings.namespace_name(expression) != "close":
             return False
         from ..request_discovery import _Fold, _fold
-        from ..support_checker import SECURITY_CURRENT_SYMBOL_NAMES, timeframe_syntax_error
+        from ..support_checker import timeframe_syntax_error
 
         # Request syntax also passes through strings outside the Pine period
         # grammar. Keep their ordinary registration and their original text.
         period = _fold(_Fold(self), index.immutable_source(item["tf_node"]))
         if isinstance(period, str) and period and timeframe_syntax_error(period):
             return False
-        symbol = index.immutable_source(item.get("symbol_node"))
-        return (isinstance(symbol, MemberAccess)
-                and f"{ValueBindings.namespace_name(symbol.object)}.{symbol.member}"
-                in SECURITY_CURRENT_SYMBOL_NAMES)
+        return is_chart_symbol(index.immutable_source(item.get("symbol_node")))
 
     def _security_ta_tuple_element_field(self, name: str) -> str | None:
         """The result field a global names when a top-level tuple declaration
@@ -5607,18 +5628,18 @@ class SecurityEmitter:
         return False
 
     def _security_nested_heikinashi_request(self, node) -> bool:
-        """Whether ``node``, met while lowering a request's payload, is a
-        ``request.security`` of Heikin-Ashi bars: a ``ticker.heikinashi(...)``
-        symbol, written in the call or held by a global."""
+        """Use the nested request's registered candle transform."""
         if not isinstance(node, FuncCall):
             return False
         if self._resolve_callee(node.callee) != ("security", "request"):
             return False
+        site = self._security_call_for_request(node)
+        if site is not None:
+            return site["heikinashi"]
+        # A payload copied into a helper need not share the original AST identity.
         symbol = node.args[0] if node.args else node.kwargs.get("symbol")
-        if isinstance(symbol, Identifier) and self._security_identifier_is_global_binding(symbol):
-            symbol = (getattr(self.ctx, "global_expr_map", {}) or {}).get(symbol.name, symbol)
-        return (isinstance(symbol, FuncCall)
-                and self._resolve_callee(symbol.callee) == ("heikinashi", "ticker"))
+        return resolve_ticker(symbol, lambda ref: self.ctx.global_expr_map.get(ref.name)
+                              if self._security_identifier_is_global_binding(ref) else None).heikinashi
 
     def _security_call_has_state(self, call) -> bool:
         """Whether lowering the user call ``call`` in a payload advances

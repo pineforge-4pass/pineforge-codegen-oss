@@ -6,7 +6,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full, transpile_with_request_inventory
 from pineforge_codegen.errors import CompileError
-from tests.test_security_series_timeframe import member_body
+from tests.test_security_series_timeframe import member_body, requested_body
 
 
 HEAD = '//@version=6\nstrategy("Request values")\n'
@@ -73,6 +73,18 @@ def test_4_close_alias_uses_the_same_publisher():
     assert "register_security_chart_eval(" in alias
 
 
+def test_chart_publication_follows_reads_of_the_request_result():
+    source = (HEAD + f'price = request.security(syminfo.tickerid, "240", close, lookahead={ON})\n'
+              'identity(float price) => price\n')
+    unused = _registration(transpile(source + "plot(identity(close))\n"))
+    plotted = _registration(transpile(source + "plot(identity(price))\n"))
+    traced = _registration(transpile(source + "// @pf-trace observed=price\n"))
+    assert 'register_security_eval(0, "240", input_tf_, true, false);' in unused
+    assert "register_security_chart_eval(" not in unused
+    assert plotted == traced
+    assert 'register_security_chart_eval(0, "240", input_tf_, true, false, false);' in plotted
+
+
 @pytest.mark.parametrize("call", ['readClose("W")', 'readClose(tf="W")'])
 def test_5_weekly_period_forwarded_by_a_helper(call):
     direct = _close('"W"')
@@ -108,10 +120,15 @@ def test_762_final_bar_history_offset_uses_runtime_state(flag):
 
 def test_1544_record_field_in_a_history_offset_survives_a_rename():
     def reads(name):
+        # A tuple can bind a record under a namespace name; a direct
+        # constructor declaration with that name is a Pine error.
         cpp = _request(
             f'syminfo.tickerid, "60", close[{name}.isrealtime ? 1 : 0]',
-            f"type Flags\n    bool isrealtime\n{name} = Flags.new(close > open)\n")
-        return "_sec0_hist_close" in cpp, ".isrealtime" in cpp
+            "type Flags\n    bool isrealtime\n"
+            "pair() =>\n    [Flags.new(close > open), open]\n"
+            f"[{name}, _] = pair()\n")
+        evaluator = requested_body(cpp, 0)
+        return "_sec0_hist_close" in evaluator, ".isrealtime" in evaluator
 
     assert reads("flags") == reads("barstate") == (True, True)
 
@@ -176,7 +193,8 @@ def test_192_record_ticker_does_not_become_the_chart_after_a_rename():
     def lowering(name):
         result = transpile_full(
             HEAD + 'type Instrument\n    string ticker\n'
-            f'{name} = Instrument.new("NASDAQ:MSFT")\n'
+            'pair() =>\n    [Instrument.new("NASDAQ:MSFT"), open]\n'
+            f'[{name}, _] = pair()\n'
             f'value = request.security({name}.ticker, "60", close)\nplot(value)\n')
         return [d.code for d in result["diagnostics"] if "display/alert sinks" in d.message]
 

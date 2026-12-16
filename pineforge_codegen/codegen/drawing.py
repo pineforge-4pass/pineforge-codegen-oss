@@ -23,8 +23,10 @@ import re
 
 from .. import signatures as sigs
 from ..ast_nodes import FuncCall, Identifier, MemberAccess
+from ..builtin_constants import STRING_CONSTANT_VALUES
 from ..errors import CodegenInvariantError
-from ..symbols import method_receiver_type_name
+from ..symbols import PineType, method_receiver_type_name
+from .helpers import evaluate_args_once
 from .tables import (
     ARRAY_VOID_METHODS as _ARRAY_VOID_METHODS,
     DRAWING_ARENA,
@@ -271,33 +273,58 @@ class DrawingVisitor:
     # ------------------------------------------------------------------
     # Enum / extend lowering helpers
     # ------------------------------------------------------------------
-    @staticmethod
-    def _lower_xloc(node) -> str:
-        if (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
-                and node.object.name == "xloc" and node.member == "bar_time"):
-            return "XLoc::bar_time"
-        return "XLoc::bar_index"
+    def _drawing_option(self, node, default):
+        if node is None:
+            return default
+        resolver = self._visual_constants()
+        source = resolver.stable_source(node)
+        proof = resolver.expression(source)
+        if proof is not None and proof.pine_type == PineType.STRING and not self._may_have_effects(source):
+            return proof.value
+        return None
 
-    @staticmethod
-    def _lower_yloc(node) -> str:
-        if isinstance(node, MemberAccess) and isinstance(node.object, Identifier) and node.object.name == "yloc":
-            if node.member == "abovebar":
-                return "YLoc::abovebar"
-            if node.member == "belowbar":
-                return "YLoc::belowbar"
-        return "YLoc::price"
+    def _lower_location(self, node, namespace, enum, default, cpp=None) -> str:
+        """Convert a string value to the arena enum at the point of use."""
+        values = STRING_CONSTANT_VALUES[namespace]
+        known = self._drawing_option(node, values[default])
+        if known is not None:
+            member = next((name for name, value in values.items() if value == known), default)
+            return f"{enum}::{member}"
 
-    @staticmethod
-    def _lower_extend(node) -> tuple[str, str]:
-        """Map ``extend.{none,left,right,both}`` -> (ext_left, ext_right)."""
-        if isinstance(node, MemberAccess) and isinstance(node.object, Identifier) and node.object.name == "extend":
-            return {
-                "both": ("true", "true"),
-                "left": ("true", "false"),
-                "right": ("false", "true"),
-                "none": ("false", "false"),
-            }.get(node.member, ("false", "false"))
-        return ("false", "false")
+        def convert(args):
+            result = f"{enum}::{default}"
+            for name, value in values.items():
+                if name != default:
+                    result = f'(({args[0]}) == "{value}" ? {enum}::{name} : {result})'
+            return result
+
+        return evaluate_args_once([cpp if cpp is not None else self._visit_expr(node)],
+                                  [0], convert, "_pf_str_a")
+
+    def _lower_xloc(self, node, cpp=None) -> str:
+        return self._lower_location(node, "xloc", "XLoc", "bar_index", cpp)
+
+    def _lower_yloc(self, node, cpp=None) -> str:
+        return self._lower_location(node, "yloc", "YLoc", "price", cpp)
+
+    def _lower_extend(self, node, arena, geometry) -> str:
+        """Split one extension value into the two flags of pf_line_new."""
+        values = STRING_CONSTANT_VALUES["extend"]
+        known = self._drawing_option(node, values["none"])
+
+        def allocate(args):
+            def enabled(side):
+                if known is not None:
+                    return str(known in (values[side], values["both"])).lower()
+                return f'({args[-1]} == "{values[side]}" || {args[-1]} == "{values["both"]}")'
+
+            return (f"pf_line_new({arena}, {', '.join(args[:len(geometry)])}, "
+                    f"{enabled('left')}, {enabled('right')})")
+
+        if known is not None:
+            return allocate(geometry)
+        return evaluate_args_once([*geometry, self._visit_expr(node)], [len(geometry)],
+                                  allocate, "_pf_str_a")
 
     @staticmethod
     def _is_chart_point_callee(callee) -> bool:
@@ -396,7 +423,6 @@ class DrawingVisitor:
                 p1 = self._visit_expr(vals.get("first_point"))
                 p2 = self._visit_expr(vals.get("second_point"))
                 return f"pf_line_new_pts({arena}, {p1}, {p2}, {xloc})"
-            el, er = self._lower_extend(vals.get("extend"))
             x1 = self._visit_expr(vals.get("x1"))
             y1 = self._visit_expr(vals.get("y1"))
             x2 = self._visit_expr(vals.get("x2"))
@@ -405,8 +431,9 @@ class DrawingVisitor:
             x2 = self._coerce_int_slot_with_cast(x2, vals.get("x2"), "int64_t")
             y1 = self._coerce_int_slot(y1, vals.get("y1"), "double")
             y2 = self._coerce_int_slot(y2, vals.get("y2"), "double")
-            return (f"pf_line_new({arena}, {x1}, (double)({y1}), "
-                    f"{x2}, (double)({y2}), {xloc}, {el}, {er})")
+            return self._lower_extend(vals.get("extend"), arena, [
+                x1, f"(double)({y1})", x2, f"(double)({y2})", xloc,
+            ])
 
         if dtype == "box":
             vals = self._merge_drawing_args(node, _BOX_CTOR_PTS if use_pts else _BOX_CTOR)
@@ -494,23 +521,34 @@ class DrawingVisitor:
         """``line.new(...)`` / ``line.get_y2(ln)`` / ``linefill.new(l1,l2,c)`` …"""
         if func_name == "new":
             return self._emit_drawing_ctor(namespace, node)
-        if not node.args:
-            return "0"
-        return self._emit_drawing_method(namespace, func_name, node.args[0], list(node.args[1:]), node)
+        return self._emit_drawing_method(namespace, func_name, node)
 
-    def _emit_drawing_method(self, dtype: str, method: str, recv_node, arg_nodes: list, node: FuncCall) -> str:
-        """Lower a drawing method onto its arena (or pf_noop for visual setters).
-
-        ``recv_node`` is the handle receiver; ``arg_nodes`` the remaining args.
-        """
+    def _emit_drawing_method(self, dtype: str, method: str, node: FuncCall, receiver=None) -> str:
+        """Bind the handle from the receiver or the namespace call's id slot."""
         if dtype == "polyline":
-            return self._emit_polyline_call(method, node, receiver=recv_node)
+            return self._emit_polyline_call(method, node, receiver=receiver)
         arena = DRAWING_ARENA[dtype]
-        recv = self._visit_expr(recv_node)
-        geometry, noop = DRAWING_METHODS_BY_TYPE[dtype]
+        _, noop = DRAWING_METHODS_BY_TYPE[dtype]
+        arg_nodes = node.args
         if method in noop:
-            extra = "".join(", " + self._visit_expr(a) for a in arg_nodes)
-            return f"pf_noop({recv}{extra})"
+            # Every visual setter has just one value after id. Once id is
+            # bound, the remaining keyword occupies that same value slot.
+            named = self._merge_drawing_args(node, ["id"] if receiver is None else [])
+            if receiver is None:
+                receiver = named.pop("id", None)
+                if receiver is None:
+                    self._require_arguments(f"{dtype}.{method}", node, ("id",), ())
+                arg_nodes = node.args[1:]
+            operands = [receiver, *arg_nodes, *named.values()]
+            return self._ordered_user_call_expr(
+                "pf_noop", operands, [self._visit_expr(arg) for arg in operands],
+                force_stage=self._may_have_effects(receiver),
+            )
+        if receiver is None:
+            if not node.args:
+                return "0"
+            receiver, *arg_nodes = node.args
+        recv = self._visit_expr(receiver)
         av = [self._visit_expr(a) for a in arg_nodes]
         if dtype == "line":
             return self._emit_line_method(method, arena, recv, av, arg_nodes)
@@ -552,7 +590,7 @@ class DrawingVisitor:
         if m in ("set_first_point", "set_second_point"):
             return put(f"pf_line_{m}", a, r, av[0])
         if m == "set_xloc":
-            return put("pf_line_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._coerce_int_slot_with_cast(av[1], raw[1], 'int64_t'), self._lower_xloc(raw[2]))
+            return put("pf_line_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._coerce_int_slot_with_cast(av[1], raw[1], 'int64_t'), self._lower_xloc(raw[2], av[2]))
         if m == "copy":
             return self._collected("line", f"pf_line_copy({a}, {r})")
         if m == "delete":
@@ -574,7 +612,7 @@ class DrawingVisitor:
         if m in ("set_top_left_point", "set_bottom_right_point"):
             return put(f"pf_box_{m}", a, r, av[0])
         if m == "set_xloc":
-            return put("pf_box_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._coerce_int_slot_with_cast(av[1], raw[1], 'int64_t'), self._lower_xloc(raw[2]))
+            return put("pf_box_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._coerce_int_slot_with_cast(av[1], raw[1], 'int64_t'), self._lower_xloc(raw[2], av[2]))
         if m == "copy":
             return self._collected("box", f"pf_box_copy({a}, {r})")
         if m == "delete":
@@ -596,9 +634,9 @@ class DrawingVisitor:
         if m == "set_point":
             return put("pf_label_set_point", a, r, av[0])
         if m == "set_xloc":
-            return put("pf_label_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._lower_xloc(raw[1]))
+            return put("pf_label_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._lower_xloc(raw[1], av[1]))
         if m == "set_yloc":
-            return put("pf_label_set_yloc", a, r, self._lower_yloc(raw[0]))
+            return put("pf_label_set_yloc", a, r, self._lower_yloc(raw[0], av[0]))
         if m == "set_text":
             return put("pf_label_set_text", a, r, av[0])
         if m == "copy":

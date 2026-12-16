@@ -1318,6 +1318,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._func_variant_name(fi.name, cs_idx)
         # Collect request.security metadata per call
         self._security_eval_info: list[dict] = []
+        # A foreign feed installs its own SymInfo while its payload runs.
+        # Keep the chart ID at setup for any code that can run in that scope.
+        self._chart_tickerid_member = None
+        if any(site.get("foreign") and not site.get("dead") for site in self._security_calls) and any(
+            isinstance(node, MemberAccess) and node.member == "main_tickerid"
+            and ValueBindings.namespace_name(node.object) == "syminfo"
+            for node, _ in iter_ast_nodes(ctx.ast)
+        ):
+            self._chart_tickerid_member = self._generated_helper_name(
+                ("syminfo", "main_tickerid"), "_pf_chart_tickerid")
         self._security_ta_variant_names: dict[tuple[int, int, tuple], str] = {}
         # Reassigned globals a timeframe reads (``_security_tf_replay_prologue``).
         self._security_tf_mutable_reads: set[str] = set()
@@ -4983,8 +4993,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         (``session_functions_needing_clones``).
 
         Both follow the emitted code, not the rendered reads: a call can render
-        an argument and leave it out of the C++ (``color.from_gradient``'s
-        arguments, a drawing's xloc), and a read there refuses nothing and
+        an argument and leave it out of the C++ (an unread local gradient's
+        arguments), and a read there refuses nothing and
         needs no clone. Such a read renders as a stand-in name
         (``_refused_session_read``), which only that read can spell in code.
         """
@@ -7030,7 +7040,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # evaluations must still flow through declarations and calls.
                 return False
             if namespace is None and func_name in SKIP_FUNC_NAMES:
-                return "bound_user_function" not in (node.annotations or {})
+                return ("bound_user_function" not in (node.annotations or {})
+                        and not self._visual_effect_args(node))
             if namespace in SKIP_NAMESPACES:
                 return True
             if namespace in SKIP_VAR_TYPES:
