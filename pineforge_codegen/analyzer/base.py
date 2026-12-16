@@ -724,10 +724,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     if isinstance(callee, MemberAccess):
                         pending.append(callee)
                     continue
+                # A plain read binds where the trace runs: the script's top
+                # level, after its body. That covers every name resolving to a
+                # script declaration there, not only the private spellings of
+                # ``AUTHORED_SCRIPT_NAMES`` (declarations named apart).
                 if (isinstance(node, Identifier)
-                        and (node.name in BUILTIN_VARS or node.name in script_names)):
-                    # A plain read binds where the trace runs: the script's
-                    # top level, after its body.
+                        and (node.name in BUILTIN_VARS or node.name in script_names
+                             or getattr(self._identifier_symbol(node),
+                                        "_pf_decl_node_id", None) is not None)):
                     self._visit_Identifier(node)
                 if (isinstance(node, Subscript) and isinstance(node.object, Identifier)
                         and (node.object.name in BUILTIN_VARS

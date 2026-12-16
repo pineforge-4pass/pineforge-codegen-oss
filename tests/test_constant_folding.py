@@ -353,6 +353,35 @@ def test_literal_declaration_written_later_takes_the_value_at_the_call():
     assert gen._ta_ctor_arg_at_line(site.ctor_nodes[0]) == "5"
 
 
+def test_trace_written_before_a_later_write_reads_the_value_after_the_body():
+    cpp = transpile('//@version=6\nstrategy("trace before a later write")\n'
+                    "int n = 5\n// @pf-trace observed=n\nn := 9\nplot(n)\n")
+    trace, = [line.strip() for line in cpp.splitlines()
+              if 'trace(std::string("observed")' in line]
+    # The trace runs after the body, so it never sees the value before the write.
+    assert not re.search(r"\b5\b", trace), trace
+
+
+def test_requested_copy_read_before_a_later_write_is_sized_with_that_value():
+    cpp = transpile('//@version=6\nstrategy("requested length before its write")\n'
+                    'int n = 5\nx = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
+                    "n := 9\nplot(x)\n")
+    # The copy runs at the request's line, where the length is 5.
+    sizes = re.findall(r"\b_sec\d+__ta_sma\w*\((\d+)\)", cpp)
+    assert sizes and set(sizes) == {"5"}, sizes
+    rebuilt = re.findall(r"^\s*_sec\d+__ta_sma\w* = [\w:<>]+\((.*)\);$", cpp, re.M)
+    assert all(args == "5" for args in rebuilt), rebuilt
+
+
+def test_requested_copy_of_a_length_unknown_at_the_request_is_refused():
+    source = ('//@version=6\nstrategy("requested length between writes")\n'
+              'int n = 5\nn := 7\nx = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
+              "n := 9\nplot(x)\n")
+    # Neither the final value nor the chart's storage is the value at the request's line.
+    with pytest.raises(CompileError, match=r"length 'n' .*a later line writes 'n'"):
+        transpile(source)
+
+
 def _sma_calls(cpp):
     return [line for line in cpp.splitlines() if re.search(r"\b_ta_sma\w*\.compute\(", line)]
 
@@ -376,6 +405,25 @@ def test_length_read_between_writes_is_bound_at_the_call():
     calls = _sma_calls(cpp)
     assert calls and all(re.search(r"PineFixedSma\(pineforge::source::simple_ta_length\(\(n\),", call)
                          for call in calls), calls
+
+
+def test_function_length_called_before_a_later_write_is_read_by_the_call():
+    cpp = transpile('//@version=6\nstrategy("function length before a later write")\n'
+                    "int n = 5\nf() => ta.sma(close, n)\na = f()\nn := 9\nplot(a)\n")
+    # The call runs where n is 5: the final value 9 neither sizes nor rebuilds the indicator.
+    assert "9" not in re.findall(r"\b_ta_sma\w*\((\d+)\)", cpp)
+    assert not re.search(r"^\s*_ta_sma\w* = [\w:<>]+\(9\);$", cpp, re.M)
+    calls = _sma_calls(cpp)
+    assert calls and all(re.search(r"simple_ta_length\(\(n\),|ta_number\(n\)", call)
+                         for call in calls), calls
+
+
+def test_function_length_called_after_every_write_keeps_the_final_value():
+    cpp = transpile('//@version=6\nstrategy("function length after every write")\n'
+                    "int n = 5\nn := 9\nf() => ta.sma(close, n)\na = f()\nplot(a)\n")
+    # Every call runs after the write, so the final value is the value at each call.
+    sizes = re.findall(r"\b_ta_sma\w*\((\d+)\)", cpp)
+    assert sizes and set(sizes) == {"9"}, sizes
 
 
 def test_length_read_before_a_selected_write_sizes_and_resets_with_that_value():

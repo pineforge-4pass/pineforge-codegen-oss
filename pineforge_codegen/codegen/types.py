@@ -879,6 +879,29 @@ class TypeInferer:
         budget = getattr(self, "_budget", None)
         if budget is not None:
             budget.check(node.loc, Phase.CODEGEN)
+        sources = self._ta_write_sources()
+        writes = [sources.get(write_id) for write_id in self._writes_by_decl[binding]]
+        if not writes or any(write is None or write[0].loc is None for write in writes):
+            return None
+        writes.sort(key=lambda write: (write[0].loc.line, write[0].loc.col))
+        if id(node) in self._trace_read_ids():
+            # A trace runs after the script's body, whatever line its comment
+            # is on: after every write.
+            return declaration, writes, []
+        at = (node.loc.line, node.loc.col)
+        enclosing = self._enclosing_statement(node)
+        if enclosing is None or isinstance(enclosing, (FuncDef, MethodDef)):
+            return None
+        before = [write for write in writes if (write[0].loc.line, write[0].loc.col) < at]
+        after = [write for write in writes if (write[0].loc.line, write[0].loc.col) > at]
+        if len(before) + len(after) != len(writes):
+            return None
+        return declaration, before, after
+
+    def _enclosing_statement(self, node):
+        """The top-level statement whose source holds ``node``, or None."""
+        if getattr(node, "loc", None) is None:
+            return None
         at = (node.loc.line, node.loc.col)
         enclosing = None
         for stmt in self.ctx.ast.body or ():
@@ -887,18 +910,18 @@ class TypeInferer:
             if (stmt.loc.line, stmt.loc.col) > at:
                 break
             enclosing = stmt
-        if enclosing is None or isinstance(enclosing, (FuncDef, MethodDef)):
-            return None
-        sources = self._ta_write_sources()
-        writes = [sources.get(write_id) for write_id in self._writes_by_decl[binding]]
-        if not writes or any(write is None or write[0].loc is None for write in writes):
-            return None
-        writes.sort(key=lambda write: (write[0].loc.line, write[0].loc.col))
-        before = [write for write in writes if (write[0].loc.line, write[0].loc.col) < at]
-        after = [write for write in writes if (write[0].loc.line, write[0].loc.col) > at]
-        if len(before) + len(after) != len(writes):
-            return None
-        return declaration, before, after
+        return enclosing
+
+    def _trace_read_ids(self) -> frozenset:
+        """The nodes of the trace pragmas' expressions."""
+        cached = self.__dict__.get("_trace_read_ids_cache")
+        if cached is None:
+            cached = frozenset(
+                id(part)
+                for pragma in getattr(self.ctx, "pf_trace_pragmas", None) or ()
+                for part, _ in iter_ast_nodes(pragma.expr_node))
+            self.__dict__["_trace_read_ids_cache"] = cached
+        return cached
 
     def _written_declaration(self, binding):
         """The top-level declaration a write inventory key names, or None."""

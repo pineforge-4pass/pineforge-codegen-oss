@@ -2750,6 +2750,12 @@ class TaSiteHelper:
                                 stack: tuple) -> dict | None:
         if not stack:
             ctor_site = self._security_ta_ctor_site(sec_id, site)
+            # A value not known where the request runs refuses the copy here,
+            # before the chart's plan, which reads the chart's storage, is
+            # reused (``_security_ta_ctor_at_line``).
+            self._security_ta_ctor_at_line(
+                site, stack, ctor_site.ctor_args,
+                self._security_ta_ctor_line_nodes(sec_id, site, stack))
             plan = self._ta_dynamic_plan(ctor_site)
             if (plan is None and ctor_site is not site
                     and self._ta_dynamic_plan(site) is not None):
@@ -2789,12 +2795,15 @@ class TaSiteHelper:
                 )
             return None
         bound = [self._security_helper_bound_ast(node, stack) for node in nodes]
+        # A written declaration the bound argument reads takes the value it
+        # holds where the request runs (``_security_ta_ctor_at_line``).
+        at_line = self._security_ta_ctor_at_line(site, stack, ctor_args, bound)
         # The positions the runtime-reset path would refuse
         # (``_collect_ta_runtime_resets``); none -> that path, unchanged.
         # ``ctor_args`` are rendered C++ here; inspect the bound AST instead.
         refused = [
             pos for pos, arg in enumerate(ctor_args)
-            if not self._is_compile_time_value(self._resolve_ta_ctor_arg(arg))
+            if not self._is_compile_time_value(at_line[pos] or self._resolve_ta_ctor_arg(arg))
             and ((self._runtime_ctor_arg_for_reset(arg) is None and not stability[pos])
                  or self._ta_bound_arg_takes_plan(site, pos, bound[pos]))
         ]
@@ -2823,13 +2832,44 @@ class TaSiteHelper:
             return None
         return {**plan, "site": site, "sec_id": sec_id, "bound_simple": bound_simple}
 
+    def _security_ta_ctor_line_nodes(self, sec_id: int, site: "TACallSite",
+                                     stack: tuple) -> list:
+        """The constructor argument ASTs of the ``sec_id`` copy of ``site`` as
+        the request reads them: through the helper call's bindings, else the
+        call site's own (its per-call-site clone's)."""
+        if stack:
+            return [self._security_helper_bound_ast(node, stack)
+                    for node in self._security_ta_ctor_arg_nodes(site)]
+        return list(getattr(self._security_ta_ctor_site(sec_id, site), "ctor_nodes", None) or ())
+
+    def _security_ta_ctor_at_line(self, site: "TACallSite", stack: tuple,
+                                  ctor_args: list, nodes: list) -> list:
+        """Per constructor argument of a request.security copy of ``site``,
+        the literal that the written declaration its ``nodes`` entry reads
+        holds where the request runs (``_ta_ctor_arg_at_line``), or None. A
+        value not known there refuses the copy: the final value is not the
+        value at that line, and the requested evaluator cannot read the
+        chart's storage at it."""
+        values = []
+        for pos, _cpp in enumerate(ctor_args):
+            node = nodes[pos] if pos < len(nodes) else None
+            value = self._ta_ctor_arg_at_line(node)
+            if value == "":
+                self._refuse_security_ta_ctor_arg(
+                    site, pos, node.name, None, stack,
+                    reason=(f": a later line writes '{node.name}', and the value "
+                            "it holds where the request runs is not known"))
+            values.append(value or None)
+        return values
+
     def _refuse_security_ta_ctor_arg(self, site: "TACallSite", pos: int, cpp: str,
-                                     node, stack) -> None:
+                                     node, stack, reason: str = "") -> None:
         """Refuse a requested-context TA constructor argument the evaluator
-        cannot size the object from, naming it. One that reads a helper's
-        ``var`` (or a local an if arm or a history read makes a value of each
-        requested bar) is named in Pine, with the local."""
-        shown, reason = cpp, ""
+        cannot size the object from, naming it, with ``reason`` when given.
+        One that reads a helper's ``var`` (or a local an if arm or a history
+        read makes a value of each requested bar) is named in Pine, with the
+        local."""
+        shown = cpp
         state = self._security_helper_state_reads(node, stack) if node is not None else []
         if state:
             shown = self._arith_expr_to_str(node) or cpp
@@ -3384,13 +3424,15 @@ class TaSiteHelper:
             arg = site.ctor_args[position]
             # The live input first: a compile-time resolution of an input-backed
             # argument is only its default (the constructor's placeholder).
-            # A chart call's written declaration takes the value it holds at
-            # the call's line (``_ta_ctor_arg_at_line``).
+            # A written declaration takes the value it holds at the call's
+            # line (``_ta_ctor_arg_at_line``): the chart call's, and a
+            # request.security copy's outside a helper, which runs there too
+            # (a helper-bound copy has ``bound_simple``).
             param = self._ta_ctor_param(site, position)
             pine_type = param.pine_type if param is not None else PineType.INT
             nodes = site.ctor_nodes or ()
             value = (self._ta_ctor_arg_at_line(nodes[position])
-                     if plan.get("sec_id") is None and position < len(nodes) else None)
+                     if position < len(nodes) else None)
             if not value:
                 value = self._runtime_ctor_arg_for_reset(arg, pine_type)
             if value is None:

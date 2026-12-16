@@ -6678,7 +6678,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         cannot be placed. A line that runs before a write returns the literal
         the declaration holds there on every path and every bar, or ``""``
         when that value is not known there: the call then reads it at its
-        line, since the final value is not the value at that line.
+        line, since the final value is not the value at that line. A read in
+        a callable's body is placed at the callable's calls
+        (``_ta_ctor_arg_at_calls``).
         """
         if not isinstance(node, Identifier):
             return None
@@ -6688,7 +6690,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 or not self._ta_identifier_reads_top_level(node)):
             return None
         placed = self._writes_around(node, binding)
-        if placed is None or not placed[2]:
+        if placed is None:
+            # A read in a callable's body runs at the callable's calls.
+            return self._ta_ctor_arg_at_calls(node, binding)
+        if not placed[2]:
             return None
         value = self._value_at_line(node, binding, self._known_vars.get(node.name))
         if isinstance(value, bool):
@@ -6696,6 +6701,60 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if isinstance(value, (int, float)):
             return str(value)
         return ""
+
+    def _ta_ctor_arg_at_calls(self, node, binding) -> str | None:
+        """``_ta_ctor_arg_at_line`` of ``node`` read in a callable's body,
+        which runs where the callable is called: None (the final value the
+        constructor takes) when every call is a top-level line after every
+        write of ``binding``, else ``""``, so the call reads the declaration
+        when it runs. A read that cannot be placed for another reason: None."""
+        enclosing = self._enclosing_statement(node)
+        if (not isinstance(enclosing, (FuncDef, MethodDef))
+                or self._written_declaration(binding) is None):
+            return None
+        key = (id(enclosing), binding)
+        cache = self.__dict__.setdefault("_ta_ctor_arg_at_calls_cache", {})
+        if key in cache:
+            return cache[key]
+        sources = self._ta_write_sources()
+        writes = [sources.get(write_id) for write_id in self._writes_by_decl[binding]]
+        if not writes or any(write is None or write[0].loc is None for write in writes):
+            cache[key] = None
+            return None
+        last = max((write[0].loc.line, write[0].loc.col) for write in writes)
+
+        def after_every_write(call) -> bool:
+            outer = self._enclosing_statement(call)
+            return (outer is not None and not isinstance(outer, (FuncDef, MethodDef))
+                    and (call.loc.line, call.loc.col) > last)
+
+        calls = (self._callable_calls().get(id(enclosing.body), ())
+                 if enclosing.body is not None else ())
+        cache[key] = None if calls and all(after_every_write(call) for call in calls) else ""
+        return cache[key]
+
+    def _callable_calls(self) -> dict:
+        """The calls the analyzer binds to each callable (its per-call-site
+        map), by the id of the callable's body: a method's info holds a
+        definition of its own around the same body."""
+        cached = self.__dict__.get("_callable_calls_cache")
+        if cached is not None:
+            return cached
+        bodies: dict[str, list] = {}
+        for info in self.ctx.func_infos or ():
+            body = getattr(info.node, "body", None)
+            if body is not None:
+                bodies.setdefault(info.name, []).append(id(body))
+        cs_map = self.ctx.func_call_cs_map or {}
+        cached = {}
+        for part, _ in iter_ast_nodes(self.ctx.ast):
+            entry = cs_map.get(id(part))
+            if entry is None or getattr(part, "loc", None) is None:
+                continue
+            for body in set(bodies.get(entry[0], ())):
+                cached.setdefault(body, []).append(part)
+        self.__dict__["_callable_calls_cache"] = cached
+        return cached
 
     def _ta_value_read_at_call(self, node) -> str | None:
         """The C++ of the argument ``node`` read where its call runs, or None
@@ -7330,13 +7389,20 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         variant.get("binding_stack", ()),
                         fallback_args=ctor_site.ctor_args,
                     )
+                    # A literal the request's line holds sizes the copy; no
+                    # reset re-reads the final value (``_security_ta_ctor_at_line``).
+                    at_line = self._security_ta_ctor_at_line(
+                        site, variant.get("binding_stack", ()), ctor_args,
+                        self._security_ta_ctor_line_nodes(
+                            info["sec_id"], site, variant.get("binding_stack", ())))
                     runtime_args = []
                     any_runtime = False
                     for arg_pos, a in enumerate(ctor_args):
                         param = self._ta_ctor_param(site, arg_pos)
                         pine_type = param.pine_type if param is not None else PineType.INT
-                        rt = self._runtime_ctor_arg_for_reset(a, pine_type)
-                        resolved = self._resolve_ta_ctor_arg(a)
+                        rt = (None if at_line[arg_pos]
+                              else self._runtime_ctor_arg_for_reset(a, pine_type))
+                        resolved = at_line[arg_pos] or self._resolve_ta_ctor_arg(a)
                         lowered_variant = ctor_arg_stability is not None
                         stable_variant_arg = (
                             lowered_variant and ctor_arg_stability[arg_pos]
