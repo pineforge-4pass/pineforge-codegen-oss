@@ -2590,10 +2590,14 @@ class SecurityEmitter:
         """
         index = self._security_tf_inventory().index
         unused = set(index.decls).difference(index.refs.values(), index.unstable)
+        # A trace read keeps the declaration it is bound to, not every
+        # declaration spelled like it; a callee binds no value.
         for pragma in self.ctx.pf_trace_pragmas or ():
             for node, _ in iter_ast_nodes(pragma.expr_node):
-                if isinstance(node, Identifier):
-                    unused.discard(("global", node.name))
+                binding = (self.ctx.identifier_decl_bindings.get(id(node))
+                           if isinstance(node, Identifier) else None)
+                if binding is not None:
+                    unused.discard(index.decl_binding.get(binding))
         # A discovered request is matched by the identity of its payload node,
         # which only its own call holds: the declaration's value is that call.
         discovered = {id(item["expr_node"]) for item in self._security_calls

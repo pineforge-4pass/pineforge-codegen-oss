@@ -2288,7 +2288,7 @@ class ExprVisitor:
                 part = pending.pop()
                 binding = (self.ctx.identifier_decl_bindings.get(id(part))
                            if isinstance(part, Identifier) else None)
-                if binding in self._writes_by_decl and part.name in known:
+                if binding in getattr(self, "_writes_by_decl", ()) and part.name in known:
                     # A written declaration supplies the value it holds at this line.
                     value = self._value_at_line(part, binding, known[part.name])
                     known[part.name] = NON_CONSTANT if value is None else value

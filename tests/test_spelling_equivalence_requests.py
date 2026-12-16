@@ -85,6 +85,22 @@ def test_chart_publication_follows_reads_of_the_request_result():
     assert 'register_security_chart_eval(0, "240", input_tf_, true, false, false);' in plotted
 
 
+def test_trace_of_a_global_shadowed_in_a_function_keeps_its_publication():
+    source = (HEAD + f'price = request.security(syminfo.tickerid, "240", close, lookahead={ON})\n'
+              "twice() =>\n    price = close * 2\n    price\nplot(twice())\n")
+    traced = _registration(transpile(source + "// @pf-trace observed=price\n"))
+    assert 'register_security_chart_eval(0, "240", input_tf_, true, false, false);' in traced
+
+
+def test_trace_calling_a_function_spelled_like_a_global_does_not_read_the_global():
+    source = (HEAD + "f(float x) => x * 2\n"
+              f'f = request.security(syminfo.tickerid, "240", close, lookahead={ON})\n'
+              "plot(close)\n")
+    traced = _registration(transpile(source + "// @pf-trace observed=f(close)\n"))
+    assert 'register_security_eval(0, "240", input_tf_, true, false);' in traced
+    assert "register_security_chart_eval(" not in traced
+
+
 @pytest.mark.parametrize("call", ['readClose("W")', 'readClose(tf="W")'])
 def test_weekly_period_forwarded_by_a_helper(call):
     direct = _close('"W"')

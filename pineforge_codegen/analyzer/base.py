@@ -718,6 +718,17 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                                 and callee.member in TA_CLASS_MAP)):
                         trace_calls.append(ExprStmt(expr=node, loc=node.loc))
                         continue
+                    # A callee names a callable, not a value the trace reads.
+                    pending.extend(child for child in syntax_children(node)
+                                   if child is not callee)
+                    if isinstance(callee, MemberAccess):
+                        pending.append(callee)
+                    continue
+                if (isinstance(node, Identifier)
+                        and (node.name in BUILTIN_VARS or node.name in script_names)):
+                    # A plain read binds where the trace runs: the script's
+                    # top level, after its body.
+                    self._visit_Identifier(node)
                 if (isinstance(node, Subscript) and isinstance(node.object, Identifier)
                         and (node.object.name in BUILTIN_VARS
                              or node.object.name in script_names)):

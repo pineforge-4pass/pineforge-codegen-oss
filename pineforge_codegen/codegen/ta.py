@@ -2095,13 +2095,32 @@ class TaSiteHelper:
                    and not self._ta_identifier_reads_top_level(read)
                    for read in self._walk_ast(node))
         }
+        # A written declaration takes the value it holds at the call's line:
+        # a literal known there is the constructor's, and one not known there
+        # is read where the call runs (``_ta_ctor_arg_at_line``).
+        at_line = {pos: self._ta_ctor_arg_at_line(node) for pos, node in enumerate(nodes)}
         refused = [
             pos for pos, arg in enumerate(site.ctor_args)
             if pos in shadowed
-            or (not self._is_compile_time_value(self._resolve_ta_ctor_arg(arg))
+            or (not at_line.get(pos)
+                and not self._is_compile_time_value(self._resolve_ta_ctor_arg(arg))
                 and (self._runtime_ctor_arg_for_reset(arg) is None
                      or self._ta_arg_takes_plan(site, pos)))
         ]
+        read = {pos: self._ta_value_read_at_call(nodes[pos])
+                for pos, value in at_line.items() if value == ""}
+        if read and None not in read.values():
+            plan = self._ta_plan_of_refused(site, sorted(set(refused) | set(read)),
+                                            nodes, bound, read)
+            if plan is not None and plan["kind"] != "refused":
+                return plan
+        return self._ta_plan_of_refused(site, refused, nodes, bound, {})
+
+    def _ta_plan_of_refused(self, site: "TACallSite", refused: list, nodes: list,
+                            bound: list, read: dict) -> dict | None:
+        """The plan of ``site`` whose ``refused`` constructor arguments the
+        constructor cannot take; ``read`` gives the C++ of those read where
+        the call runs."""
         if not refused and site.class_name != "ta::Supertrend":
             return None
         # The omitted-anchor VWAP multiplier has only a bound node. Its
@@ -2109,7 +2128,7 @@ class TaSiteHelper:
         if len(bound) != len(site.ctor_args):
             return {"kind": "refused", "refused": refused} if refused else None
         simple = {
-            pos: self._simple_ta_arg_cpp_node(bound[pos])
+            pos: read[pos] if pos in read else self._simple_ta_arg_cpp_node(bound[pos])
             for pos in refused
         }
         if len(nodes) != len(bound) and not self._ta_series_length_admits(site, refused, simple):
@@ -3363,9 +3382,15 @@ class TaSiteHelper:
             arg = site.ctor_args[position]
             # The live input first: a compile-time resolution of an input-backed
             # argument is only its default (the constructor's placeholder).
+            # A chart call's written declaration takes the value it holds at
+            # the call's line (``_ta_ctor_arg_at_line``).
             param = self._ta_ctor_param(site, position)
             pine_type = param.pine_type if param is not None else PineType.INT
-            value = self._runtime_ctor_arg_for_reset(arg, pine_type)
+            nodes = site.ctor_nodes or ()
+            value = (self._ta_ctor_arg_at_line(nodes[position])
+                     if plan.get("sec_id") is None and position < len(nodes) else None)
+            if not value:
+                value = self._runtime_ctor_arg_for_reset(arg, pine_type)
             if value is None:
                 resolved = self._resolve_ta_ctor_arg(arg)
                 if self._is_compile_time_value(resolved):

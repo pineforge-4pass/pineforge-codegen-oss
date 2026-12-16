@@ -852,6 +852,24 @@ class TypeInferer:
         """
         from .constant_values import constant_number
 
+        placed = self._writes_around(node, binding)
+        if placed is None:
+            return None
+        declaration, before, after = placed
+        if not before:
+            if declaration.is_var or declaration.is_varip:
+                return None
+            return constant_number(self, self.ctx.ast, declaration.value)
+        if not after and before[-1][1] is None:
+            return final
+        return None
+
+    def _writes_around(self, node, binding):
+        """The declaration of ``binding`` with its writes that run before the
+        line of the top-level read ``node`` and those that run after it, each
+        as ``(write, controls)`` in source order; None when the read or a
+        write cannot be placed. A read in a callable runs where it is called,
+        so it is not placed."""
         declaration = self.ctx.identifier_binding_nodes.get(id(node))
         if (not isinstance(declaration, VarDecl) or declaration.value is None
                 or getattr(node, "loc", None) is None):
@@ -873,17 +891,14 @@ class TypeInferer:
             return None
         sources = self._ta_write_sources()
         writes = [sources.get(write_id) for write_id in self._writes_by_decl[binding]]
-        if any(write is None or write[0].loc is None for write in writes):
+        if not writes or any(write is None or write[0].loc is None for write in writes):
             return None
         writes.sort(key=lambda write: (write[0].loc.line, write[0].loc.col))
-        positions = [(write.loc.line, write.loc.col) for write, _ in writes]
-        if at < positions[0]:
-            if declaration.is_var or declaration.is_varip:
-                return None
-            return constant_number(self, self.ctx.ast, declaration.value)
-        if positions[-1] < at and writes[-1][1] is None:
-            return final
-        return None
+        before = [write for write in writes if (write[0].loc.line, write[0].loc.col) < at]
+        after = [write for write in writes if (write[0].loc.line, write[0].loc.col) > at]
+        if len(before) + len(after) != len(writes):
+            return None
+        return declaration, before, after
 
     def _written_declaration(self, binding):
         """The top-level declaration a write inventory key names, or None."""

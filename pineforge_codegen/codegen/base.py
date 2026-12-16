@@ -6648,16 +6648,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         ``node`` is the argument as the call reads it. A written declaration
         sizes the indicator with the value it holds at the call's line when
-        that value is known there.
+        that value is known there (``_ta_ctor_arg_at_line``).
         """
-        binding = (self.ctx.identifier_decl_bindings.get(id(node))
-                   if isinstance(node, Identifier) else None)
-        if binding in self._writes_by_decl and node.name in self._known_vars:
-            value = self._value_at_line(node, binding, self._known_vars[node.name])
-            if isinstance(value, bool):
-                return "true" if value else "false"
-            if isinstance(value, (int, float)):
-                return str(value)
+        at_line = self._ta_ctor_arg_at_line(node)
+        if at_line:
+            return at_line
         resolved = self._resolve_known(arg_str)
         if self._is_compile_time_value(resolved):
             return resolved
@@ -6673,6 +6668,44 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if folded is not None and self._is_compile_time_value(folded):
             return folded
         return resolved
+
+    def _ta_ctor_arg_at_line(self, node) -> str | None:
+        """The constructor value of a TA argument ``node`` that reads a written
+        top-level declaration with a cached final value, at the call's line.
+
+        A line that runs after every write sees the final value, which the
+        constructor and its reset already take: None. So does a read that
+        cannot be placed. A line that runs before a write returns the literal
+        the declaration holds there on every path and every bar, or ``""``
+        when that value is not known there: the call then reads it at its
+        line, since the final value is not the value at that line.
+        """
+        if not isinstance(node, Identifier):
+            return None
+        binding = self.ctx.identifier_decl_bindings.get(id(node))
+        if (binding not in getattr(self, "_writes_by_decl", ())
+                or node.name not in self._derived_input_expr
+                or not self._ta_identifier_reads_top_level(node)):
+            return None
+        placed = self._writes_around(node, binding)
+        if placed is None or not placed[2]:
+            return None
+        value = self._value_at_line(node, binding, self._known_vars.get(node.name))
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, (int, float)):
+            return str(value)
+        return ""
+
+    def _ta_value_read_at_call(self, node) -> str | None:
+        """The C++ of the argument ``node`` read where its call runs, or None."""
+        try:
+            rendered = self._visit_expr(node)
+        except Exception:
+            return None
+        if rendered and "/* " not in rendered:
+            return f"({rendered})"
+        return None
 
     @staticmethod
     def _ta_ctor_arg_is_bool(site: TACallSite, position: int) -> bool:
@@ -7204,11 +7237,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         input's default (or ``1``) under every override."""
         args: list[str] = []
         any_runtime = False
+        nodes = list(getattr(site, "ctor_nodes", None) or ())
+        nodes += [None] * (len(site.ctor_args) - len(nodes))
         for arg_pos, a in enumerate(site.ctor_args):
             param = self._ta_ctor_param(site, arg_pos)
             pine_type = param.pine_type if param is not None else PineType.INT
-            rt = self._runtime_ctor_arg_for_reset(a, pine_type)
-            if rt is not None:
+            # The value a written declaration holds at the call's line, not
+            # the final value the reset expression spells.
+            at_line = self._ta_ctor_arg_at_line(nodes[arg_pos])
+            rt = None if at_line else self._runtime_ctor_arg_for_reset(a, pine_type)
+            if at_line:
+                rendered = at_line
+            elif rt is not None:
                 rendered = rt
                 any_runtime = True
             else:

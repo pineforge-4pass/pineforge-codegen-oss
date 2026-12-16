@@ -345,6 +345,40 @@ def test_length_read_before_its_write_sizes_the_indicator_with_that_value():
     assert sizes and set(sizes) == {"5"}, sizes
 
 
+def _sma_calls(cpp):
+    return [line for line in cpp.splitlines() if re.search(r"\b_ta_sma\w*\.compute\(", line)]
+
+
+def test_length_after_a_bar_dependent_write_is_read_by_the_call():
+    cpp = transpile('//@version=6\nstrategy("length after a bar-dependent write")\n'
+                    "int n = 5\nif close > open\n    n := 9\na = ta.sma(close, n)\nplot(a)\n")
+    # No constructor or reset sizes the indicator; the call passes the length it reads.
+    assert re.findall(r"\b_ta_sma\w*\((\d+)\)", cpp) == []
+    assert not re.search(r"^\s*_ta_sma\w* = ", cpp, re.M)
+    calls = _sma_calls(cpp)
+    assert calls and all("ta_number(n)" in call for call in calls), calls
+
+
+def test_length_read_between_writes_is_bound_at_the_call():
+    cpp = transpile('//@version=6\nstrategy("length between writes")\n'
+                    "int n = 5\nn := 7\na = ta.sma(close, n)\nn := 9\nplot(a)\n")
+    # The final value is not the value at the call's line.
+    assert re.findall(r"\b_ta_sma\w*\((\d+)\)", cpp) == []
+    assert not re.search(r"^\s*_ta_sma\w* = ", cpp, re.M)
+    calls = _sma_calls(cpp)
+    assert calls and all(re.search(r"PineFixedSma\(pineforge::source::simple_ta_length\(\(n\),", call)
+                         for call in calls), calls
+
+
+def test_length_read_before_a_selected_write_sizes_and_resets_with_that_value():
+    cpp = transpile('//@version=6\nstrategy("length before a selected write")\n'
+                    "int n = 5\na = ta.sma(close, n)\nif timeframe.isdaily\n    n := 9\nplot(a)\n")
+    sizes = re.findall(r"\b_ta_sma\w*\((\d+)\)", cpp)
+    assert sizes and set(sizes) == {"5"}, sizes
+    rebuilt = re.findall(r"^\s*_ta_sma\w* = [\w:<>]+\((.*)\);$", cpp, re.M)
+    assert all(args == "5" for args in rebuilt), rebuilt
+
+
 def test_offset_read_between_writes_is_checked_when_it_runs():
     cpp = transpile('//@version=6\nstrategy("offset between writes")\n'
                     "int n = 1\nn := 2\nx = close[n]\nn := 3\nplot(x)\n")
