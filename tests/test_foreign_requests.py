@@ -165,6 +165,27 @@ def test_currency_key_distinguishes_barmerge_fields_from_builtin_flags():
         ]
 
 
+def test_record_merge_fields_follow_the_bound_parameter_not_its_name():
+    def bound(name):
+        source = (HEAD + 'type MergeFlags\n    bool gaps_on\n    bool lookahead_on\n'
+                  f'fromFlags(MergeFlags {name}) => request.security("SYNTH:OTHER", '
+                  f'timeframe.period, close, gaps = {name}.gaps_on, '
+                  f'lookahead = {name}.lookahead_on, currency = currency.CAD)\n'
+                  'fromRecord = fromFlags(MergeFlags.new(false, false))\n'
+                  'if fromRecord > 0\n    strategy.entry("Sample", strategy.long)\n')
+        record, = transpile_full(source, check_support=False)["requests"]
+        key = json.loads(record.pop("key"))
+        # The key spells each field read; only the parameter's name differs.
+        for flag in ("gaps", "lookahead"):
+            assert key.pop(flag) == [
+                "MemberAccess", ["member", f"{flag}_on"],
+                ["object", ["Identifier", ["name", name]]],
+            ]
+        return record, key
+
+    assert bound("flags") == bound("barmerge")
+
+
 def test_omitted_currency_keeps_base_key_descriptor_and_cpp(tmp_path):
     sha = "00a69bf9e65733c5f8c711df000e1fca01bfebba"
     reference = reference_codegen(sha)

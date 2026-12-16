@@ -152,7 +152,11 @@ def test_equal_arm_block_selection_registers_its_input_read(selection):
     ternary, ternary_line = registration("enabled ? barmerge.gaps_on : barmerge.gaps_on")
     selected, emitted = registration(selection)
     assert ternary["gaps"] is True
-    assert selected == ternary
+    # The block selection spans more source lines, so the request starts on a later line.
+    def located_anywhere(entry):
+        return {key: value for key, value in entry.items() if key != "line"}
+
+    assert located_anywhere(selected) == located_anywhere(ternary)
     assert 'get_input_bool("Keep gaps", true)' in ternary_line
     assert 'get_input_bool("Keep gaps", true)' in emitted
     # The gaps argument is read at registration in both lines; what precedes it agrees.
@@ -180,6 +184,23 @@ def test_input_chosen_gaps_is_read_at_registration():
     assert chosen.endswith("), false);")
     read = chosen[len(prefix):-len(", false);")]
     assert 'get_input_bool("Keep gaps", true)' in read
+
+
+def test_nested_equal_arms_read_their_condition_at_registration():
+    result = transpile_full(
+        HEAD + 'outer = input.bool(true, "Outer")\ninner = input.bool(true, "Inner")\n'
+        'x = request.security("TVC:DXY", "60", close, gaps = outer ? '
+        "(inner ? barmerge.gaps_on : barmerge.gaps_on) : barmerge.gaps_off)\n" + TRADE
+    )
+    line, = [line.strip() for line in result["cpp"].splitlines()
+             if "register_security_eval(0, _pf_symbol," in line]
+    assert "static_cast<bool>(" in line
+    read = line.split("static_cast<bool>(", 1)[1]
+    # The registration evaluates the selection as written: the outer condition,
+    # then the inner one, although both inner arms name the same constant.
+    outer = read.find('get_input_bool("Outer", true)')
+    inner = read.find('get_input_bool("Inner", true)')
+    assert 0 <= outer < inner, read
 
 
 @pytest.mark.parametrize("call, code, prefix", [

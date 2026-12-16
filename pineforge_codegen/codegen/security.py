@@ -1273,7 +1273,11 @@ class SecurityEmitter:
         from ..security_contexts import resolve_barmerge_value
         on, off = f"{family}_on", f"{family}_off"
         value = resolve_barmerge_value(self._security_tf_inventory().index, node, on, off)
-        if value is None:
+        # A member of an object bound to a declaration or parameter is a field
+        # read at run time, not an unproven merge constant.
+        field_read = (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+                      and ValueBindings.has_value_binding(node.object))
+        if value is None and not field_read:
             from ..diagnostic_codes import render_diagnostic
             self._codegen_error(node, *render_diagnostic(error_code, {}))
         return value
@@ -2590,10 +2594,16 @@ class SecurityEmitter:
             for node, _ in iter_ast_nodes(pragma.expr_node):
                 if isinstance(node, Identifier):
                     unused.discard(("global", node.name))
+        # A discovered request is matched by the identity of its payload node,
+        # which only its own call holds: the declaration's value is that call.
+        discovered = {id(item["expr_node"]) for item in self._security_calls
+                      if item.get("expr_node") is not None}
         return {
-            id(_request_payload(stmt.value))
+            id(payload)
             for stmt in self.ctx.ast.body
-            if isinstance(stmt, VarDecl) and _request_name(stmt.value)
+            if isinstance(stmt, VarDecl) and isinstance(stmt.value, FuncCall)
+            and (payload := _request_payload(stmt.value)) is not None
+            and id(payload) in discovered
             and index.decl_binding.get((id(stmt), stmt.name)) in unused
         }
 

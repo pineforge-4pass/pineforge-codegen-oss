@@ -338,6 +338,30 @@ def test_unconditional_assignment_supplies_the_final_length(setup):
     assert gen._resolve_ta_ctor_arg("n") == "5"
 
 
+def _bar_store(cpp, name):
+    """The right-hand side of the one store of ``name`` in the bar body."""
+    stores = re.findall(rf"^ +{name} = (.+);$", cpp, re.M)
+    assert len(stores) == 1, stores
+    return stores[0]
+
+
+def test_read_before_a_later_write_takes_the_value_of_its_line():
+    formed = _bar_store(transpile(
+        '//@version=6\nstrategy("read before a later write")\n'
+        "int n = 300\nc = n > 100\nn := 60\n"), "c")
+    # c is formed while n holds 300: from the literal, from the member, or folded.
+    assert not re.search(r"\b60\b", formed), formed
+    assert formed == "true" or re.search(r"\b(300|n)\b", formed), formed
+
+
+def test_unstable_initializer_reads_the_member_after_its_write():
+    formed = _bar_store(transpile(
+        '//@version=6\nstrategy("unstable initializer")\n'
+        "n = int(close)\nn := 5\nx = n + 1\n"), "x")
+    assert re.search(r"\bn\b", formed), formed
+    assert not re.search(r"\b5\b", formed), formed
+
+
 def test_member_name_is_not_a_read_of_an_input():
     gen = _generator('max = input.int(7, "Other")\nn = math.max(2, 3)\n')
     assert "n" not in gen._input_backed_vars

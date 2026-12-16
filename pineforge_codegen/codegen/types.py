@@ -808,22 +808,65 @@ class TypeInferer:
         if outer is not None and binding != (id(outer), name):
             return None, None
         value = known[name]
-        # A written declaration supplies its final value to a read only when
-        # its initializer is a proven stable value that the writes change. A
-        # read can precede the write, so an initializer without that proof,
-        # or a final value equal to it, keeps the member read. The cached
-        # final value still sizes TA constructors.
+        # A read takes the value its variable holds when its line runs. A
+        # written declaration's known value replaces a read only when it is
+        # the value at that line on every path and on every bar; otherwise the
+        # read is its member. The cached final value still sizes TA
+        # constructors.
         if binding in getattr(self, "_writes_by_decl", ()):
-            from .constant_values import constant_number
-
-            declaration = self.ctx.identifier_binding_nodes.get(id(node))
-            initial = declaration.value if isinstance(declaration, VarDecl) else None
-            if (initial is None or not self._expr_is_stable(initial)
-                    or self._arith_expr_to_str(initial) is None
-                    or constant_number(self, self.ctx.ast, initial) == value):
+            value = self._written_value_at(node, binding, value)
+            if value is None:
                 return None, None
         shadowed = binding is not None and binding[0] in self.ctx.primitive_block_shadow_types
         return (None if shadowed else value), value
+
+    def _written_value_at(self, node: Identifier, binding, final):
+        """The value a written declaration holds at the read ``node`` on every
+        path and every bar, or None.
+
+        A final value is cached only when every write is a top-level store or
+        sits in top-level ``if`` blocks, so no loop repeats a write. A read in
+        a callable runs where it is called. A top-level read before every write
+        sees the initializer when the declaration runs on each bar; a read
+        after every write sees the final value when the last write is
+        unconditional. The initializer must be a proven stable value that the
+        writes change; a final value equal to it keeps the member read.
+        """
+        from .constant_values import constant_number
+
+        declaration = self.ctx.identifier_binding_nodes.get(id(node))
+        initial = declaration.value if isinstance(declaration, VarDecl) else None
+        if (initial is None or node.loc is None or not self._expr_is_stable(initial)
+                or self._arith_expr_to_str(initial) is None):
+            return None
+        start = constant_number(self, self.ctx.ast, initial)
+        if start == final:
+            return None
+        budget = getattr(self, "_budget", None)
+        if budget is not None:
+            budget.check(node.loc, Phase.CODEGEN)
+        at = (node.loc.line, node.loc.col)
+        enclosing = None
+        for stmt in self.ctx.ast.body or ():
+            if stmt.loc is None:
+                continue
+            if (stmt.loc.line, stmt.loc.col) > at:
+                break
+            enclosing = stmt
+        if enclosing is None or isinstance(enclosing, (FuncDef, MethodDef)):
+            return None
+        sources = self._ta_write_sources()
+        writes = [sources.get(write_id) for write_id in self._writes_by_decl[binding]]
+        if any(write is None or write[0].loc is None for write in writes):
+            return None
+        writes.sort(key=lambda write: (write[0].loc.line, write[0].loc.col))
+        positions = [(write.loc.line, write.loc.col) for write, _ in writes]
+        if at < positions[0]:
+            each_bar = not (declaration.is_var or declaration.is_varip)
+            return start if each_bar else None
+        if positions[-1] < at and writes[-1][1] is None:
+            return final
+        return None
 
     def _inlined_int_constant(self, node: Identifier) -> int | None:
         """The exact integer available to a literal tree in this scope."""
