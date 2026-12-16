@@ -25,13 +25,13 @@ is lowered in the AST to the semantic equivalent::
 The transform is deliberately narrow:
 
 * only direct top-level variable declarations;
-* only ``ta.highest`` and ``ta.lowest`` positional call forms;
+* only ``ta.highest`` and ``ta.lowest`` with a bound length;
 * exactly one ternary (inline or through a top-level length alias), with a
   direct comparison operator as its condition;
 * each branch must be a positive integer literal or a direct immutable
   ``input.int`` alias whose declared domain is provably positive; and
-* the source must be a plain identifier (the one-argument default-source form
-  is also accepted).
+* the source must resolve to the native default series, directly, by an
+  ordinary immutable alias, or by omission.
 
 The authored length is snapshotted exactly once at the original call site.
 Aliases and every transitive selector/arm alias must be ordinary immutable
@@ -50,6 +50,10 @@ from __future__ import annotations
 import copy
 from dataclasses import replace
 
+from . import signatures as sigs
+from .analyzer.operators import fixed_builtin_result, join_value_types, resolve_operator
+from .analyzer.tables import BUILTIN_VARS, TA_LENGTH_ONLY_DEFAULT_SOURCE
+from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
     ASTNode,
     Assignment,
@@ -68,7 +72,9 @@ from .ast_nodes import (
     UnaryOp,
     VarDecl,
 )
+from .input_defaults import input_param_names, plain_input_type
 from .limits import iter_ast_nodes, syntax_children
+from .symbols import PineType, TypeSpec
 
 
 _EXTREMA_NAMES = frozenset({"highest", "lowest"})
@@ -90,6 +96,16 @@ def _call_name(node: FuncCall) -> tuple[str | None, str | None]:
     return callee.object.name, callee.member
 
 
+def _bound_ta_arguments(node: FuncCall, name: str) -> dict[str, ASTNode]:
+    """Bind a complete ATR or extrema overload without changing the source AST."""
+    arity = len(node.args) + len(node.kwargs)
+    signature = sigs.resolve_overload(sigs.TA_FUNCTIONS[name], arity)
+    values = sigs.merge_kwargs_to_positional(signature, node.args, node.kwargs)
+    if len(values) != arity or arity != len(signature.params) or any(v is None for v in values):
+        return {}
+    return {p.name: v for p, v in zip(signature.params, values, strict=True)}
+
+
 def _is_input_int_call(node) -> bool:
     return (
         isinstance(node, FuncCall)
@@ -109,16 +125,18 @@ def _is_positive_int_literal(node) -> bool:
 def _is_positive_bounded_input_int(node) -> bool:
     """Whether an input owns a provably positive run-time domain."""
 
-    if not _is_input_int_call(node) or not node.args:
+    if not _is_input_int_call(node):
         return False
-    if not _is_positive_int_literal(node.args[0]):
+    names = input_param_names(node, "int") or ()
+    arguments = node.kwargs | dict(zip(names, node.args))
+    if not _is_positive_int_literal(arguments.get("defval")):
         return False
 
-    minval = node.kwargs.get("minval")
+    minval = arguments.get("minval")
     if _is_positive_int_literal(minval):
         return True
 
-    options = node.kwargs.get("options")
+    options = arguments.get("options")
     return (
         isinstance(options, TupleLiteral)
         and bool(options.elements)
@@ -161,7 +179,17 @@ def _is_fixed_int_length(
     return _is_positive_bounded_input_int(declaration.value)
 
 
-def _is_numeric_expr(
+def _numeric_assignment_type(
+    declaration: VarDecl, initializer: TypeSpec | None,
+) -> TypeSpec | None:
+    """An annotation can widen int to float, never narrow float to int."""
+    if initializer is None or declaration.type_hint is None:
+        return initializer
+    target = TypeSpec.primitive(declaration.type_hint)
+    return target if join_value_types(initializer, target) == target else None
+
+
+def _numeric_type(
     node,
     definitions: dict[str, tuple[int, VarDecl]],
     *,
@@ -170,19 +198,29 @@ def _is_numeric_expr(
     ambiguous_names: frozenset[str],
     authored_names: frozenset[str],
     seen: frozenset[str] = frozenset(),
-) -> bool:
-    """Prove the small numeric expression subset used by Wellman's regime."""
+) -> TypeSpec | None:
+    """Infer a numeric selector operand, including the type after assignment."""
+
+    def infer(child):
+        return _numeric_type(
+            child, definitions, before_index=before_index,
+            assigned_names=assigned_names, ambiguous_names=ambiguous_names,
+            authored_names=authored_names, seen=seen,
+        )
 
     if isinstance(node, NumberLiteral):
-        return not isinstance(node.value, bool)
+        kind = plain_input_type(node, is_bound=ValueBindings.has_value_binding)
+        return TypeSpec.primitive(kind.value) if kind in (PineType.INT, PineType.FLOAT) else None
     if isinstance(node, Identifier):
         if node.name in _BAR_IDENTIFIERS:
-            return node.name not in authored_names
+            if node.name in authored_names:
+                return None
+            return TypeSpec.primitive(BUILTIN_VARS[node.name].value)
         if node.name in seen or node.name in ambiguous_names:
-            return False
+            return None
         found = definitions.get(node.name)
         if found is None:
-            return False
+            return None
         def_index, declaration = found
         if (
             def_index >= before_index
@@ -190,13 +228,9 @@ def _is_numeric_expr(
             or declaration.is_var
             or declaration.is_varip
             or declaration.name in assigned_names
-            # Wellman's selector aliases are float-valued.  An explicit int
-            # alias can mask a float-to-int annotation error, so integer length
-            # inputs are admitted only by the separate fixed-length proof.
-            or declaration.type_hint not in (None, "float")
         ):
-            return False
-        return _is_numeric_expr(
+            return None
+        initializer = _numeric_type(
             declaration.value,
             definitions,
             before_index=def_index,
@@ -205,31 +239,17 @@ def _is_numeric_expr(
             authored_names=authored_names,
             seen=seen | {node.name},
         )
+        return _numeric_assignment_type(declaration, initializer)
     if isinstance(node, UnaryOp):
-        return node.op in {"+", "-"} and _is_numeric_expr(
-            node.operand,
-            definitions,
-            before_index=before_index,
-            assigned_names=assigned_names,
-            ambiguous_names=ambiguous_names,
-            authored_names=authored_names,
-            seen=seen,
-        )
+        if node.op not in {"+", "-"}:
+            return None
+        return resolve_operator(node.op, (infer(node.operand),))[0]
     if isinstance(node, BinOp):
-        return node.op in _ARITHMETIC_OPS and all(
-            _is_numeric_expr(
-                child,
-                definitions,
-                before_index=before_index,
-                assigned_names=assigned_names,
-                ambiguous_names=ambiguous_names,
-                authored_names=authored_names,
-                seen=seen,
-            )
-            for child in (node.left, node.right)
-        )
+        if node.op not in _ARITHMETIC_OPS:
+            return None
+        return resolve_operator(node.op, (infer(node.left), infer(node.right)))[0]
     if isinstance(node, Ternary):
-        return _is_numeric_comparison(
+        if not _is_numeric_comparison(
             node.condition,
             definitions,
             before_index=before_index,
@@ -237,38 +257,27 @@ def _is_numeric_expr(
             ambiguous_names=ambiguous_names,
             authored_names=authored_names,
             seen=seen,
-        ) and all(
-            _is_numeric_expr(
-                child,
-                definitions,
-                before_index=before_index,
-                assigned_names=assigned_names,
-                ambiguous_names=ambiguous_names,
-                authored_names=authored_names,
-                seen=seen,
-            )
-            for child in (node.true_val, node.false_val)
-        )
+        ):
+            return None
+        return resolve_operator("?:", (
+            TypeSpec.primitive("bool"), infer(node.true_val), infer(node.false_val),
+        ))[0]
     if isinstance(node, FuncCall):
         namespace, name = _call_name(node)
         if namespace == "input" and name in {"int", "float"}:
-            return True
+            return fixed_builtin_result(namespace, name, len(node.args) + len(node.kwargs))
         # Keep the TA proof intentionally evidence-bound to Wellman's ATRs.
-        if not (
-            namespace == "ta"
-            and name == "atr"
-            and not node.kwargs
-            and len(node.args) == 1
-        ):
-            return False
-        length = node.args[0]
+        if namespace != "ta" or name != "atr":
+            return None
+        arguments = _bound_ta_arguments(node, name)
+        length = arguments.get("length")
         if not _is_fixed_int_length(
             length,
             definitions,
             before_index=before_index,
             ambiguous_names=ambiguous_names,
         ):
-            return False
+            return None
         if isinstance(length, Identifier):
             _def_index, declaration = definitions[length.name]
             if (
@@ -276,9 +285,9 @@ def _is_numeric_expr(
                 or declaration.is_varip
                 or length.name in assigned_names
             ):
-                return False
-        return True
-    return False
+                return None
+        return fixed_builtin_result(namespace, name, len(arguments))
+    return None
 
 
 def _is_numeric_comparison(
@@ -296,23 +305,13 @@ def _is_numeric_comparison(
     return (
         isinstance(node, BinOp)
         and node.op in _COMPARISON_OPS
-        and _is_numeric_expr(
-            node.left,
-            definitions,
-            before_index=before_index,
-            assigned_names=assigned_names,
-            ambiguous_names=ambiguous_names,
-            authored_names=authored_names,
-            seen=seen,
-        )
-        and _is_numeric_expr(
-            node.right,
-            definitions,
-            before_index=before_index,
-            assigned_names=assigned_names,
-            ambiguous_names=ambiguous_names,
-            authored_names=authored_names,
-            seen=seen,
+        and all(
+            _numeric_type(
+                operand, definitions, before_index=before_index,
+                assigned_names=assigned_names, ambiguous_names=ambiguous_names,
+                authored_names=authored_names, seen=seen,
+            ) is not None
+            for operand in (node.left, node.right)
         )
     )
 
@@ -441,24 +440,42 @@ def _depends_on_series(
     return False
 
 
-def _plain_extrema_call(node) -> tuple[str, object, int] | None:
-    """Return ``(name, source, length_index)`` for the bounded call form."""
+def _plain_extrema_call(
+    node,
+    definitions: dict[str, tuple[int, VarDecl]],
+    *,
+    before_index: int,
+    assigned_names: set[str],
+    ambiguous_names: frozenset[str],
+) -> tuple[Identifier, ASTNode] | None:
+    """Return the effective native source and length of a bounded call."""
 
-    if not isinstance(node, FuncCall) or node.kwargs:
+    if not isinstance(node, FuncCall):
         return None
     namespace, name = _call_name(node)
     if namespace != "ta" or name not in _EXTREMA_NAMES:
         return None
-    if len(node.args) == 1:
-        # ta.highest(length) / ta.lowest(length): the analyzer supplies the
-        # native high/low source after this transform.
-        return name, None, 0
-    if len(node.args) != 2 or not isinstance(node.args[0], Identifier):
+    arguments = _bound_ta_arguments(node, name)
+    if not arguments:
         return None
-    expected_source = "low" if name == "lowest" else "high"
-    if node.args[0].name != expected_source:
-        return None
-    return name, node.args[0], 1
+    native = TA_LENGTH_ONLY_DEFAULT_SOURCE[name]
+    native_type = TypeSpec.primitive(BUILTIN_VARS[native].value)
+    source = arguments.get("source") or Identifier(name=native, loc=node.loc)
+    # Native shadows were excluded by the program inventory. Follow only
+    # unique, earlier declarations that preserve the source on every bar.
+    while isinstance(source, Identifier):
+        if source.name == native:
+            return source, arguments["length"]
+        found = definitions.get(source.name)
+        if found is None or source.name in ambiguous_names or source.name in assigned_names:
+            return None
+        index, declaration = found
+        if (index >= before_index or declaration.is_var or declaration.is_varip
+                or _numeric_assignment_type(declaration, native_type) != native_type):
+            return None
+        source = declaration.value
+        before_index = index
+    return None
 
 
 def _all_bound_names(program: Program) -> set[str]:
@@ -629,18 +646,15 @@ def expand_finite_choice_extrema_lengths(program: Program) -> Program:
             body.append(statement)
             continue
 
-        matched = _plain_extrema_call(statement.value)
+        call = statement.value
+        matched = _plain_extrema_call(
+            call, definitions, before_index=index,
+            assigned_names=assigned_names, ambiguous_names=ambiguous_names,
+        )
         if matched is None:
             body.append(statement)
             continue
-        _name, _source, length_index = matched
-        if _source is not None and _source.name in authored_names:
-            # The bounded two-argument route is only for Pine's native low or
-            # high series, never any authored binder shadowing that spelling.
-            body.append(statement)
-            continue
-        call = statement.value
-        length_node = call.args[length_index]
+        source, length_node = matched
         resolved_choice = _resolve_choice(
             length_node,
             definitions,
@@ -707,12 +721,8 @@ def expand_finite_choice_extrema_lengths(program: Program) -> Program:
 
         selected_name, true_name, false_name = fresh_choice_names()
 
-        true_args = copy.deepcopy(call.args)
-        false_args = copy.deepcopy(call.args)
-        true_args[length_index] = copy.deepcopy(choice.true_val)
-        false_args[length_index] = copy.deepcopy(choice.false_val)
-        true_call = replace(call, args=true_args, kwargs={})
-        false_call = replace(call, args=false_args, kwargs={})
+        true_call = replace(call, args=copy.deepcopy([source, choice.true_val]), kwargs={})
+        false_call = replace(call, args=copy.deepcopy([source, choice.false_val]), kwargs={})
         true_decl = VarDecl(
             name=true_name,
             value=true_call,

@@ -38,8 +38,8 @@ from ..builtin_constants import BUILTIN_ENUM_STORAGE, contains_builtin_enum, is_
 from ..input_keys import assign_input_keys
 from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type, for_in_element_spec
 from ..security_contexts import (
-    GLOBAL_ANNOTATION, PASS_WARNINGS_ANNOTATION, context_key, plan_security_rebind_stmt,
-    reads_bar_series, _request_name, _request_payload,
+    GLOBAL_ANNOTATION, PASS_WARNINGS_ANNOTATION, ResolvedTicker, context_key,
+    plan_security_rebind_stmt, reads_bar_series, resolve_ticker, _request_name, _request_payload,
 )
 from ..session_reads import emitted_session_reads
 from ..collection_history import (
@@ -786,9 +786,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 excluded_string_replays=self._excluded_string_replays,
             ).analyze(trace_pragmas=trace_pragmas)
 
-        # Reject (loudly) a request.security whose timeframe is a UDF parameter
-        # called with multiple distinct literal timeframes — a single evaluator
-        # cannot serve them and per-callsite specialization is not yet wired.
+        # Resolve request tickers and split distinct call-site contexts now
+        # that even globals declared after a helper have their bindings.
         self._check_mixed_callsite_security_tf()
 
         # Keep only truly pure global expressions for request.security rebinding.
@@ -5924,14 +5923,26 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if isinstance(stmt, FuncDef):
                 func_defs[stmt.name] = stmt
 
+        def binding(ref):
+            decl = self._identifier_binding_nodes.get(id(ref))
+            if isinstance(decl, VarDecl):
+                return decl.value
+            if decl is None:
+                return self._global_expr_map.get(ref.name)
+
         new_calls: list[SecurityCallInfo] = []
         cloned_any = False
         for sec in sec_calls:
+            if sec.is_lower_tf_array:
+                new_calls.append(sec)
+                continue
             containing = getattr(sec, "containing_func", "") or ""
             fdef = func_defs.get(containing) if containing else None
             tf_node = getattr(sec, "timeframe", None)
             symbol_node = getattr(sec, "symbol", None)
-            if fdef is None or sec.dead or sec.context_resolved or sec.is_lower_tf_array:
+            request_ticker = resolve_ticker(symbol_node, binding)
+            sec.symbol, sec.heikinashi = request_ticker.symbol, request_ticker.heikinashi
+            if fdef is None or sec.dead or sec.context_resolved:
                 new_calls.append(sec)
                 continue
             tf_param = (tf_node.name if isinstance(tf_node, Identifier)
@@ -5963,8 +5974,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # naming (which keys purely off func_call_cs_map, not
             # has_ta/has_series) picks the right ``_cs{N}`` variant.
             already_tracked = self._func_call_site_count.get(containing, 0) > 0
-            # (cs_idx, context key, registered timeframe, heikinashi)
-            per_cs: list[tuple[int, tuple, object, bool]] = []
+            # Keep the bound symbol and its modifiers together through cloning.
+            per_cs: list[tuple[int, tuple, object, ResolvedTicker]] = []
             for i, call in enumerate(calls):
                 if already_tracked:
                     cs_info = self._func_call_cs_map.get(id(call))
@@ -5990,19 +6001,20 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     else:
                         key.append(("expr", self._security_context_key(arg)))
                         timeframe = arg
-                heikinashi = sec.heikinashi
+                ticker = request_ticker
                 if symbol_param is not None:
                     sidx = fdef.params.index(symbol_param)
                     arg = call.args[sidx] if sidx < len(call.args) else None
-                    heikinashi = arg is not None and self._security_symbol_is_heikinashi(arg)
-                    key.append(heikinashi)
-                per_cs.append((cs_idx, tuple(key), timeframe, heikinashi))
+                    ticker = resolve_ticker(arg, binding)
+                    key.append(ticker.modifiers)
+                per_cs.append((cs_idx, tuple(key), timeframe, ticker))
             if not per_cs:
                 new_calls.append(sec)  # dead code — evaluator result never read
                 continue
             if len({key for _, key, _, _ in per_cs}) < 2:
                 # One context on every call site: the helper's own request.
-                sec.heikinashi = per_cs[0][3]
+                ticker = per_cs[0][3]
+                sec.symbol, sec.heikinashi = ticker.symbol, ticker.heikinashi
                 new_calls.append(sec)
                 continue
             # With a timeframe parameter, a key's first part is its timeframe.
@@ -6034,7 +6046,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # its site's context and given a fresh, currently-unused sec_id.
             next_sec_id = max((s.sec_id for s in sec_calls), default=-1) + 1
             next_sec_id = max(next_sec_id, len(sec_calls) + len(new_calls))
-            for cs_idx, _key, timeframe, heikinashi in sorted(per_cs, key=lambda c: c[0]):
+            for cs_idx, _key, timeframe, ticker in sorted(per_cs, key=lambda c: c[0]):
                 clone = SecurityCallInfo(
                     sec_id=next_sec_id,
                     timeframe=timeframe,
@@ -6045,7 +6057,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     gaps=sec.gaps,
                     lookahead=sec.lookahead,
                     ta_range=sec.ta_range,
-                    heikinashi=heikinashi,
+                    heikinashi=ticker.heikinashi,
                     depends_on_mutable_globals=sec.depends_on_mutable_globals,
                     mutable_globals=sec.mutable_globals,
                     later_store_mutable_globals=sec.later_store_mutable_globals,
@@ -6054,7 +6066,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     containing_func=sec.containing_func,
                     callsite_idx=cs_idx,
                     string_result=sec.string_result,
-                    symbol=sec.symbol,
+                    symbol=ticker.symbol,
                     foreign=sec.foreign,
                     ignore_invalid=sec.ignore_invalid,
                     currency=sec.currency,
@@ -6133,22 +6145,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             return True
 
         if isinstance(node, Identifier):
-            if node.name in ("open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "time", "time_close"):
-                return True
-            if node.name in self._static_vars:
-                return True
-            sym = self._symbols.resolve(node.name)
-            if sym is not None:
-                if sym.is_const or node.name.startswith("input"):
-                    return True
-                if getattr(sym, "is_static_series", False):
-                    return True
-            return False
+            sym = self._identifier_symbol(node)
+            if sym is None:
+                return False
+            if getattr(sym, "_pf_builtin_condition_type", None) is not None:
+                return sym.name in BAR_FIELDS or sym.name in ("time", "time_close")
+            # Input and enum declarations carry is_const. Other bindings
+            # carry the static proof of their own initializer or last write.
+            return sym.is_const or getattr(sym, "is_static_series", False)
 
         if isinstance(node, MemberAccess):
-            if isinstance(node.object, Identifier):
-                if node.object.name.startswith("input") or node.object.name in self._enum_defs:
-                    return True
             return self._is_static_expression(node.object)
 
         if isinstance(node, BinOp):
@@ -6170,9 +6176,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
         if isinstance(node, FuncCall):
             if isinstance(node.callee, MemberAccess) and isinstance(node.callee.object, Identifier):
-                ns = node.callee.object.name
+                owner = node.callee.object
+                ns = ValueBindings.namespace_name(owner, symbol=self._identifier_symbol(owner))
                 if ns in ("math", "str", "color"):
-                    return all(self._is_static_expression(arg) for arg in node.args)
+                    # Every supplied operand must be static, independent of slot order.
+                    return all(self._is_static_expression(arg)
+                               for arg in (*node.args, *node.kwargs.values()))
             return False
 
         return False

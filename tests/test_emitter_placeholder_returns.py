@@ -58,6 +58,8 @@ KNOWN_CONSTANTS = {
     "max_bars_back()": (
         "visit_call.py", "_visit_func_call",
         "func_name == 'max_bars_back' and namespace is None"),
+    "default initializer of an unread helper-local gradient": (
+        "visit_call.py", "_visit_color_call", "not effects"),
 }
 
 # Unresolved lowerings, including namespace misses whose status in Pine is
@@ -118,8 +120,6 @@ OPEN_GAPS = {
         "func_name in SKIP_FUNC_NAMES and namespace is None"),
     "request.* without a lowering": (
         "visit_call.py", "_visit_func_call", "namespace == 'request'"),
-    "color.from_gradient": (
-        "visit_call.py", "_visit_color_call", "not effects"),
     "color.new(color) of an older library": (
         "visit_call.py", "_visit_color_call", "func_name == 'new'"),
 }
