@@ -247,6 +247,10 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E5098",  # drawing_capacity is outside the native int64 limit argument's range.
                      "PF-E5103",  # Constant strategy slippage outside [0, 1000000] (TradingView CE10041).
                      "PF-E5104",  # Negative constant strategy margin (TradingView CE10039).
+                     "PF-E5105",  # An undeclared identifier includes its namespace.
+                     "PF-E5106",  # The object has no field with this name.
+                     "PF-E5107",  # A function call omits a required parameter.
+                     "PF-E5108",  # The named function does not exist.
                      "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553",
                      "PF-W1554",  # strategy() calc_on_every_history_tick = true is not emulated.
                      } | set(CATALOG_ENTRY_ADDITIONS)

@@ -42,7 +42,7 @@ def test_unknown_chart_member_is_refused() -> None:
 
     The read sits inside na(...): a whole statement that only reads the
     chart namespace is a visual omission the emitter drops unvisited."""
-    _assert_refused(_script("x = na(chart.nonexistent)"), "PF-E5036",
+    _assert_refused(_script("x = na(chart.nonexistent)"), "PF-E5105",
                     {"name": "chart.nonexistent"}, 3, 8)
 
 
@@ -56,19 +56,25 @@ def test_string_input_reports_the_member_refusal(arguments: str) -> None:
                     3, declaration.index("timeframe.") + 1)
 
 
-@pytest.mark.parametrize("read", [
-    "barstate.unlisted", "session.unlisted",
-    "backadjustment.unlisted", "settlement_as_close.unlisted",
-    "adjustment.unlisted", "dayofweek.unlisted",
-    "na(line.unlisted)", "na(table.unlisted)",
-    "strategy.oca.unlisted", "strategy.direction.unlisted",
-    "strategy.commission.unlisted", "strategy.closedtrades.unlisted",
-    "strategy.opentrades.unlisted",
+@pytest.mark.parametrize("read, code, name, col", [
+    ("barstate.unlisted", "PF-E5105", "barstate.unlisted", 13),
+    ("session.unlisted", "PF-E5105", "session.unlisted", 13),
+    ("backadjustment.unlisted", "PF-E5105", "backadjustment.unlisted", 13),
+    ("settlement_as_close.unlisted", "PF-E5105", "settlement_as_close.unlisted", 13),
+    ("adjustment.unlisted", "PF-E5105", "adjustment.unlisted", 13),
+    ("dayofweek.unlisted", "PF-E5106", "unlisted", 13),
+    ("na(line.unlisted)", "PF-E5105", "line.unlisted", 16),
+    ("na(table.unlisted)", "PF-E5105", "table.unlisted", 16),
+    ("strategy.oca.unlisted", "PF-E5105", "strategy.oca.unlisted", 13),
+    ("strategy.direction.unlisted", "PF-E5105", "strategy.direction.unlisted", 13),
+    ("strategy.commission.unlisted", "PF-E5105", "strategy.commission.unlisted", 13),
+    ("strategy.closedtrades.unlisted", "PF-E5106", "unlisted", 13),
+    ("strategy.opentrades.unlisted", "PF-E5106", "unlisted", 13),
 ])
-def test_unlisted_read_does_not_mask_a_later_chart_error(read: str) -> None:
-    """The handwritten tables cannot establish a refusal at the first read."""
+def test_unlisted_read_is_refused_before_a_later_chart_error(
+        read: str, code: str, name: str, col: int) -> None:
     _assert_refused(_script(f"firstRead = {read}", "x = na(chart.nonexistent)"),
-                    "PF-E5036", {"name": "chart.nonexistent"}, 4, 8)
+                    code, {"name": name}, 3, col)
 
 
 def test_unknown_color_function_is_refused() -> None:
@@ -105,8 +111,8 @@ def test_two_array_function_without_its_arrays_is_refused() -> None:
 def test_unknown_timeframe_function_is_refused() -> None:
     """An unknown timeframe.* function in a switch arm raised a bare
     ValueError."""
-    _assert_refused(_in_switch_arm("timeframe.nonexistent()"), "PF-E1052",
-                    {"name": "nonexistent"}, 4, 21)
+    _assert_refused(_in_switch_arm("timeframe.nonexistent()"), "PF-E5108",
+                    {"name": "timeframe.nonexistent"}, 4, 21)
 
 
 @pytest.mark.parametrize("side", ["closedtrades", "opentrades"])
@@ -123,7 +129,7 @@ def test_unknown_trade_accessor_is_refused(side: str) -> None:
 ])
 def test_trade_accessor_requires_its_trade_number(accessor: str, suffix: str) -> None:
     """A getter and a direct text comparison both need a trade number."""
-    _assert_refused(_script(f"x = {accessor}(){suffix}"), "PF-E2025",
+    _assert_refused(_script(f"x = {accessor}(){suffix}"), "PF-E5107",
                     {"key": accessor, "name": "trade_num"}, 3, 5)
 
 

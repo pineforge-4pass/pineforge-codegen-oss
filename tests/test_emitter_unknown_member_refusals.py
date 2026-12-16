@@ -22,12 +22,15 @@ def test_constant_member_read(read, expected):
         assert expected in transpile(source)
         return
 
-    for check_support, phase in ((True, Phase.ANALYZER), (False, Phase.CODEGEN)):
+    for check_support, phase, code in (
+        (True, Phase.ANALYZER, "PF-E5036"),
+        (False, Phase.CODEGEN, "PF-E5105"),
+    ):
         with pytest.raises(CompileError) as caught:
             transpile(source, check_support=check_support)
         diagnostic, = caught.value.diagnostics
         assert diagnostic.level is Level.ERROR
         assert diagnostic.phase is phase
-        assert diagnostic.code == "PF-E5036"
+        assert diagnostic.code == code
         assert diagnostic.args == {"name": read}
         assert (diagnostic.location.line, diagnostic.location.col) == (4, 21)
