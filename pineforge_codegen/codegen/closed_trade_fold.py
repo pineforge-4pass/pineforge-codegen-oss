@@ -1,28 +1,37 @@
 """Recognise closed-trade reductions whose settled prefix can be reused.
 
-Planning reads syntax only. Unproved shapes keep their ordinary loop, and
+Planning reads syntax and lexical bindings. Unproved scans keep their ordinary loop, and
 names are mapped only after all of a candidate's proof checks have passed.
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import isfinite
 
+from ..analyzer.value_bindings import ValueBindings
 from ..ast_nodes import (
     ASTNode, Assignment, BinOp, EnumDecl, ForInStmt, ForStmt, FuncCall,
     FuncDef, Identifier, IfStmt, ImportStmt, MemberAccess, MethodDef,
-    NumberLiteral, Program, StringLiteral, Subscript, TupleAssign, TypeDecl,
+    NumberLiteral, Program, Subscript, TupleAssign, TypeDecl,
     UnaryOp, VarDecl,
 )
-from ..limits import syntax_children
+from ..limits import MAX_NESTING_DEPTH, syntax_children
+from ..signatures import (
+    CLOSED_TRADE_ACCESSOR_METHODS, TRADE_ACCESSOR_FUNCTIONS,
+    merge_kwargs_to_positional, trade_accessor_type,
+)
+from ..symbols import PineType
+from .constant_values import ConstantResolver
+from .tables import PINE_TYPE_TO_CPP
 
 
 __all__ = ("FoldPlan", "plan_closed_trade_folds")
 
-_ACCESSORS = {"entry_id": "std::string", "profit": "double"}
+_NUMERIC = (PineType.INT, PineType.FLOAT)
 _NUMBER_COMPARISONS = frozenset({">", ">=", "<", "<=", "==", "!="})
 
 
@@ -53,17 +62,22 @@ def _number(node: object) -> bool:
     )
 
 
-def _number_is(node: object, value: int) -> bool:
-    return _number(node) and node.value == value
-
-
-def _closed_count(node: object) -> bool:
+def closed_trade_count(node: object) -> bool:
     return (
         isinstance(node, MemberAccess)
         and node.member == "closedtrades"
-        and isinstance(node.object, Identifier)
-        and node.object.name == "strategy"
+        and ValueBindings.namespace_name(node.object) == "strategy"
     )
+
+
+def closed_trade_accessor(node: object) -> str | None:
+    """Identify a registered closed row getter independently of its arguments."""
+    if not isinstance(node, FuncCall) or not isinstance(node.callee, MemberAccess):
+        return None
+    member = node.callee.member
+    if not closed_trade_count(node.callee.object) or member not in CLOSED_TRADE_ACCESSOR_METHODS:
+        return None
+    return member
 
 
 def _request_call(node: object) -> bool:
@@ -87,7 +101,6 @@ class _ProgramIndex:
         self.history_reads: set[str] = set()
         self.names: set[str] = set()
         self.ambiguous_namespace = False
-        self.accessor_definition = False
         self.declarations = {
             stmt.name: (position, stmt)
             for position, stmt in enumerate(program.body)
@@ -135,8 +148,6 @@ class _ProgramIndex:
                 self.bindings[node.name].add(id(node))
                 for name in node.params:
                     self.bindings[name].add(id(node))
-                if node.name in _ACCESSORS:
-                    self.accessor_definition = True
             elif isinstance(node, ForStmt):
                 self.bindings[node.var].add(id(node))
             elif isinstance(node, ForInStmt):
@@ -177,105 +188,134 @@ class _ProgramIndex:
                 )
 
     def blocked(self) -> bool:
-        return (
-            self.ambiguous_namespace
-            or bool(self.bindings.get("strategy"))
-            or self.accessor_definition
-            or any(name.startswith("_pf_ctf") for name in self.names)
-        )
+        return self.ambiguous_namespace or bool(self.bindings.get("strategy"))
+
+    def stems(self):
+        """Reserve whole families once, including the cursor and row locals."""
+        taken = {match[0] for name in self.names if (match := re.match(r"_pf_ctf\d+_", name))}
+        serial = 0
+        while True:
+            stem = f"_pf_ctf{serial}_"
+            serial += 1
+            if stem not in taken:
+                yield stem
 
 
-def _guarded_loop(node: object) -> ForStmt | None:
-    if (
-        not isinstance(node, IfStmt)
-        or node.else_body
-        or len(node.body) != 1
-        or not isinstance(node.condition, BinOp)
-        or node.condition.op != ">"
-        or not _closed_count(node.condition.left)
-        or not _number_is(node.condition.right, 0)
-    ):
+class _Bounds:
+    """Prove integral affine bounds a*N + b, where N is the ledger size."""
+
+    # The emitted cursor and count use int. Every intermediate expression
+    # must fit that nonmissing range, not only the simplified result.
+    _MAX_COUNT = (1 << 31) - 1
+
+    def __init__(self, values: ConstantResolver):
+        self.values = values
+        self.terms: dict[int, tuple[int, int] | None] = {}
+
+    def term(self, node, depth=0) -> tuple[int, int] | None:
+        if depth > MAX_NESTING_DEPTH:
+            return None
+        node = self.values.immutable_source(node)
+        key = id(node)
+        if key not in self.terms:
+            self.terms[key] = None  # an initializer cannot depend on itself
+            term = self._term(node, depth)
+            if term is not None:
+                slope, offset = term
+                if max(abs(offset), abs(slope * self._MAX_COUNT + offset)) <= self._MAX_COUNT:
+                    self.terms[key] = term
+        return self.terms[key]
+
+    def _term(self, node, depth):
+        if closed_trade_count(node):
+            return 1, 0
+        if isinstance(node, (UnaryOp, BinOp)) and node.op in ("+", "-"):
+            sign = 1 if node.op == "+" else -1
+            if isinstance(node, UnaryOp):
+                left, right = (0, 0), self.term(node.operand, depth + 1)
+            else:
+                left = self.term(node.left, depth + 1)
+                right = self.term(node.right, depth + 1)
+            if left is None or right is None:
+                return None
+            return left[0] + sign * right[0], left[1] + sign * right[1]
+        proof = self.values.expression(node)
+        if proof is not None and proof.pine_type in _NUMERIC:
+            value = proof.value
+            if type(value) is int or (isfinite(value) and value.is_integer()):
+                return 0, int(value)
         return None
-    loop = node.body[0]
-    if (
-        not isinstance(loop, ForStmt)
-        or not _number_is(loop.start, 0)
-        or not isinstance(loop.end, BinOp)
-        or loop.end.op != "-"
-        or not _closed_count(loop.end.left)
-        or not _number_is(loop.end.right, 1)
-        or loop.step is not None
-        or not loop.body
-    ):
-        return None
-    return loop
 
+    def positive_count(self, condition) -> bool:
+        condition = self.values.immutable_source(condition)
+        if not isinstance(condition, BinOp) or condition.op not in _NUMBER_COMPARISONS:
+            return False
+        left, right = self.term(condition.left), self.term(condition.right)
+        if left is None or right is None:
+            return False
+        slope, offset = left[0] - right[0], left[1] - right[1]
+        if condition.op == "!=":
+            return slope != 0 and offset == 0
+        if condition.op == "==":
+            return False
+        if condition.op in ("<", "<="):
+            slope, offset = -slope, -offset
+        # On integers the first true value is 1 for strict, 0 for inclusive.
+        # Crossing it between N=0 and N=1 also proves a positive slope.
+        threshold = int(condition.op in ("<", ">"))
+        return offset < threshold <= offset + slope
 
-def _accessor(node: object, counter: str) -> str | None:
-    if (
-        isinstance(node, FuncCall)
-        and not node.kwargs
-        and len(node.args) == 1
-        and isinstance(node.args[0], Identifier)
-        and node.args[0].name == counter
-        and isinstance(node.callee, MemberAccess)
-        and _closed_count(node.callee.object)
-        and node.callee.member in _ACCESSORS
-    ):
-        return node.callee.member
-    return None
-
-
-def _comparison_local(node: object, visible: dict[str, str]) -> str | None:
-    if not isinstance(node, BinOp):
-        return None
-    local, literal = node.left, node.right
-    if isinstance(literal, Identifier):
-        local, literal = literal, local
-    if not isinstance(local, Identifier):
-        return None
-    accessor = visible.get(local.name)
-    if accessor == "entry_id":
-        if node.op in ("==", "!=") and isinstance(literal, StringLiteral):
-            return local.name
-    elif accessor == "profit":
-        if node.op in _NUMBER_COMPARISONS and _number(literal):
-            return local.name
-    return None
-
-
-def _comparison_accessor(node: object, counter: str) -> str | None:
-    """The accessor read directly by a comparison with a literal, if any.
-
-    The call is the same pure row read as a declared local, so the comparison
-    needs no local; the caller counts the call as a read of the loop counter.
-    """
-    if not isinstance(node, BinOp):
-        return None
-    call, literal = node.left, node.right
-    if _accessor(call, counter) is None:
-        call, literal = literal, call
-    accessor = _accessor(call, counter)
-    if accessor == "entry_id":
-        if node.op in ("==", "!=") and isinstance(literal, StringLiteral):
-            return accessor
-    elif accessor == "profit":
-        if node.op in _NUMBER_COMPARISONS and _number(literal):
-            return accessor
-    return None
+    def full_scan(self, guard: IfStmt, loop: ForStmt) -> bool:
+        return (self.positive_count(guard.condition)
+                and self.term(loop.start) == (0, 0)
+                and self.term(loop.end) == (1, -1)
+                and (loop.step is None or self.term(loop.step) == (0, 1)))
 
 
 class _Body:
-    def __init__(self) -> None:
+    def __init__(self, loop: ForStmt, values: ConstantResolver) -> None:
+        self.counter = loop.var
+        self.values = values
+        self.visible: dict[str, str] = {}
         self.locals: dict[str, tuple[VarDecl, str]] = {}
         self.reads: Counter[str] = Counter()
         self.updates: dict[str, set[int]] = defaultdict(set)
         self.counter_reads = 0
 
+    def row_read(self, node) -> str | None:
+        if isinstance(node, Identifier) and node.name in self.visible:
+            self.reads[node.name] += 1
+            return self.visible[node.name]
+        member = closed_trade_accessor(node)
+        if member is None:
+            return None
+        signature = TRADE_ACCESSOR_FUNCTIONS[f"strategy.closedtrades.{member}"].primary
+        args = merge_kwargs_to_positional(signature, node.args, node.kwargs)
+        if (len(node.args) + len(node.kwargs) != 1 or len(args) != 1
+                or not isinstance(args[0], Identifier) or args[0].name != self.counter):
+            return None
+        self.counter_reads += 1
+        return member
 
-def _match_body(loop: ForStmt) -> _Body | None:
-    result = _Body()
-    visible: dict[str, str] = {}
+    def operand(self, node) -> PineType | None:
+        """A row step may depend only on this row and fixed values."""
+        member = self.row_read(node)
+        if member is not None:
+            return trade_accessor_type(member)
+        proof = self.values.expression(self.values.immutable_source(node))
+        return proof.pine_type if proof is not None else None
+
+    def comparison(self, node) -> bool:
+        if not isinstance(node, BinOp) or node.op not in _NUMBER_COMPARISONS:
+            return False
+        left, right = self.operand(node.left), self.operand(node.right)
+        if left == right == PineType.STRING:
+            return node.op in ("==", "!=")
+        return left in _NUMERIC and right in _NUMERIC
+
+
+def _match_body(loop: ForStmt, values: ConstantResolver) -> _Body | None:
+    result = _Body(loop, values)
     # Scope exits remove only that scope's declarations; nested guards never
     # copy the environment or expose a conditional local to a later sibling.
     frames = [(iter(loop.body), [])]
@@ -285,36 +325,25 @@ def _match_body(loop: ForStmt) -> _Body | None:
             stmt = next(statements)
         except StopIteration:
             for name in declared_here:
-                del visible[name]
+                del result.visible[name]
             frames.pop()
             continue
         if isinstance(stmt, VarDecl):
-            accessor = _accessor(stmt.value, loop.var)
+            accessor = result.row_read(stmt.value)
             if (
                 accessor is None
                 or stmt.is_var
                 or stmt.is_varip
                 or stmt.name in result.locals
                 or stmt.name == loop.var
-                or stmt.type_hint not in (
-                    None, "string" if accessor == "entry_id" else "float",
-                )
+                or stmt.type_hint not in (None, trade_accessor_type(accessor).value)
             ):
                 return None
             result.locals[stmt.name] = (stmt, accessor)
-            visible[stmt.name] = accessor
+            result.visible[stmt.name] = accessor
             declared_here.append(stmt.name)
-            result.counter_reads += 1
         elif isinstance(stmt, IfStmt):
-            if stmt.else_body or not stmt.body:
-                return None
-            name = _comparison_local(stmt.condition, visible)
-            if name is not None:
-                result.reads[name] += 1
-            elif _comparison_accessor(stmt.condition, loop.var):
-                # The accessor call is the row read itself: no local to count.
-                result.counter_reads += 1
-            else:
+            if stmt.else_body or not stmt.body or not result.comparison(stmt.condition):
                 return None
             frames.append((iter(stmt.body), []))
         elif isinstance(stmt, Assignment):
@@ -325,9 +354,7 @@ def _match_body(loop: ForStmt) -> _Body | None:
                 or stmt.target.name == loop.var
             ):
                 return None
-            if isinstance(stmt.value, Identifier) and visible.get(stmt.value.name) == "profit":
-                result.reads[stmt.value.name] += 1
-            elif not _number(stmt.value):
+            if result.operand(stmt.value) not in _NUMERIC:
                 return None
             result.updates[stmt.target.name].add(id(stmt))
         else:
@@ -362,18 +389,24 @@ def plan_closed_trade_folds(
     if not isinstance(program, Program):
         return ()
     candidates = [
-        (position, loop)
+        (position, guard, guard.body[0])
         for position, guard in enumerate(program.body)
-        if (loop := _guarded_loop(guard)) is not None
+        if isinstance(guard, IfStmt) and not guard.else_body
+        and len(guard.body) == 1 and isinstance(guard.body[0], ForStmt)
     ]
     if not candidates:
         return ()
     index = _ProgramIndex(program)
     if index.blocked():
         return ()
+    values = ConstantResolver(program)
+    bounds = _Bounds(values)
+    stems = index.stems()
     plans = []
-    for position, loop in candidates:
-        body = _match_body(loop)
+    for position, guard, loop in candidates:
+        if not bounds.full_scan(guard, loop):
+            continue
+        body = _match_body(loop, values)
         if body is None:
             continue
         if (
@@ -416,10 +449,10 @@ def plan_closed_trade_folds(
                     (name, safe_name(name)) for _position, name in declarations
                 ),
                 locals=tuple(
-                    (name, accessor, _ACCESSORS[accessor])
+                    (name, accessor, PINE_TYPE_TO_CPP[trade_accessor_type(accessor)])
                     for name, (_declaration, accessor) in body.locals.items()
                 ),
-                stem=f"_pf_ctf{len(plans)}_",
+                stem=next(stems),
             )
             object.__setattr__(plan, "_for_node", loop)
             plans.append(plan)

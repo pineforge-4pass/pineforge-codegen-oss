@@ -74,7 +74,7 @@ def test_default_expansion_families(first, second):
     ("", "input.int(3)", "maybe_na"),
     ("factor = 2\n", "strategy.position_avg_price * factor", "maybe_na"),
     ("f() => 3\n", "f()", "maybe_na"),
-    ("value = close\n", "value", "maybe_na"),
+    ("value = close\n", "value", "never_na"),
 ])
 def test_numeric_nullability(setup, value, expected):
     assert receipt(setup + f'strategy.entry("L", strategy.long, limit={value})')["calls"][0]["limit"] == expected
@@ -205,7 +205,7 @@ if close > open
     strategy.exit("outer", limit=value)
 else
     strategy.exit("sibling", limit=value)'''
-    assert [call["limit"] for call in receipt(body)["calls"]] == ["maybe_na", "literal", "literal"]
+    assert [call["limit"] for call in receipt(body)["calls"]] == ["never_na", "literal", "literal"]
 
 
 @pytest.mark.parametrize("opening_call", ["entry", "order"])

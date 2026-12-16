@@ -136,7 +136,7 @@ def test_fold_reuses_one_body_and_excludes_the_newest_final_run():
     emitter._visit_for(node, lines, 0)
     cpp = "\n".join(lines)
 
-    # The plain statements occur once, with only the accumulator names remapped.
+    # The row body occurs once, with a direct comparison on the bound row.
     expected_count = integer_store(integer_arithmetic("_pf_ctf0_a0", "+", "1"))
     cpp = require_numeric_hunk(
         cpp, "_pf_ctf0_a0 += 1;", f"_pf_ctf0_a0 = {expected_count};",
@@ -145,7 +145,7 @@ def test_fold_reuses_one_body_and_excludes_the_newest_final_run():
         auto _pf_ctf0_step = [&](int i, auto& _pf_ctf0_a0, auto& _pf_ctf0_a1) {
             std::string entryId = closed_trade_entry_id(i);
             double profit = closed_trade_profit(i);
-            if ((entryId == std::string("Long"))) {
+            if (closed_trade_entry_id_equals(i, std::string_view("Long", sizeof("Long") - 1))) {
                 _pf_ctf0_a0 += 1;
                 _pf_ctf0_a1 += profit;
             }
