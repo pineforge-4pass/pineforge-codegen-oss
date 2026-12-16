@@ -1257,32 +1257,43 @@ class SecurityEmitter:
         evaluator's ``timeframe.*`` reads spell it."""
         return f'"{self._cpp_string_escape(tf)}"'
 
+    def _security_tf_inventory(self):
+        """Reuse the timeframe inventory even when series expansion was skipped."""
+        inventory = getattr(self, "_security_tf_values", None)
+        if inventory is None:
+            from .timeframe_values import TimeframeValues
+
+            inventory = self._security_tf_values = TimeframeValues(self)
+        return inventory
+
     def _security_merge_value(self, node, family, error_code):
         """Resolve the same fixed enum arguments as the support checker."""
         if node is None:
             return None
         from ..security_contexts import resolve_barmerge_value
         on, off = f"{family}_on", f"{family}_off"
-        value = resolve_barmerge_value(self._security_tf_values.index, node, on, off)
+        value = resolve_barmerge_value(self._security_tf_inventory().index, node, on, off)
         if value is None and not isinstance(node, MemberAccess):
             from ..diagnostic_codes import render_diagnostic
             self._codegen_error(node, *render_diagnostic(error_code, {}))
         return value
 
     def _security_barmerge_expr(self, value, node) -> str | None:
+        if value is None:
+            return None
         # The resolver can prove a single enum from equal arms. Registration
         # still evaluates the selector when it reads an input or chart fact.
-        index = self._security_tf_values.index
-        source = index.immutable_source(node)
-        while (isinstance(value, MemberAccess) and isinstance(source, Ternary)
-               and index.registration_value(source.condition)):
-            condition, known = fold_constant_expression(
-                self._substitute_tf_input_reads(source.condition, set()), {}, {})
-            if not known or type(condition) is not bool:
-                value = replace(source, true_val=value, false_val=value)
-                break
-            source = index.immutable_source(source.true_val if condition else source.false_val)
-        if value is None or isinstance(value, MemberAccess):
+        if isinstance(value, MemberAccess) and node is not None:
+            index = self._security_tf_inventory().index
+            source = index.immutable_source(node)
+            while isinstance(source, Ternary) and index.registration_value(source.condition):
+                condition, known = fold_constant_expression(
+                    self._substitute_tf_input_reads(source.condition, set()), {}, {})
+                if not known or type(condition) is not bool:
+                    value = replace(source, true_val=value, false_val=value)
+                    break
+                source = index.immutable_source(source.true_val if condition else source.false_val)
+        if isinstance(value, MemberAccess):
             return None
         return f"static_cast<bool>({self._security_tf_runtime_expr(value)})"
 
@@ -2253,11 +2264,7 @@ class SecurityEmitter:
                     key = ("declaration", id(binding))
                     if key in active:
                         return binding.is_var or binding.is_varip
-                    inventory = getattr(self, "_security_tf_values", None)
-                    if inventory is None:
-                        from .timeframe_values import TimeframeValues
-
-                        inventory = self._security_tf_values = TimeframeValues(self)
+                    inventory = self._security_tf_inventory()
                     writes = inventory.writes.get(inventory._binding(value), ())
                     if ((binding.is_var or binding.is_varip)
                             and any(write.op != ":=" for write in writes)):
