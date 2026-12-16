@@ -11298,18 +11298,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if ValueBindings.namespace_name(node.object.object) == "strategy":
                 sub = node.object.member
                 if sub in ("closedtrades", "opentrades"):
-                    # .profit, .entry_price, .exit_price, .commission, etc. → FLOAT
-                    # .entry_bar_index, .exit_bar_index → INT
-                    # .entry_id, .exit_id, .entry_comment, .exit_comment → STRING
-                    if node.member in ("entry_bar_index", "exit_bar_index",
-                                       "first_index"):
-                        return PineType.INT
-                    if node.member in ("entry_id", "exit_id", "entry_comment",
-                                       "exit_comment"):
-                        return PineType.STRING
-                    if node.member in ("entry_time", "exit_time"):
-                        return PineType.INT
-                    return PineType.FLOAT  # profit, entry_price, etc.
+                    return sigs.trade_accessor_type(node.member)
                 if sub == "commission":
                     return PineType.INT  # strategy.commission.percent, etc.
                 if sub == "direction":
