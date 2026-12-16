@@ -162,6 +162,18 @@ class ValueBindings(DiagnosticsHelper):
         return isinstance(use, _ValueUse) and use.binding is not None
 
     @staticmethod
+    def unbound_qualifier(callee) -> str | None:
+        """A qualifier proven to have no value at the written call site.
+
+        Synthetic receivers without a lexical lookup still need type dispatch.
+        """
+        if isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier):
+            use = (callee.object.annotations or {}).get(_VALUE_USE)
+            if isinstance(use, _ValueUse) and use.binding is None:
+                return callee.object.name
+        return None
+
+    @staticmethod
     def bind_fieldless_receiver(receiver: Identifier, spec) -> None:
         """Keep the type known to have no fields after its lexical scope ends."""
         receiver.annotations = {**(receiver.annotations or {}), "fieldless_member_type": spec}

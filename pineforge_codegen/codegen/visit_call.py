@@ -1890,7 +1890,10 @@ class CallVisitor:
         if live_read is not None:
             return live_read
         callee = node.callee
-        if isinstance(callee, MemberAccess):
+        # Type and storage inventories include later declarations. A namespace
+        # at this position cannot borrow a receiver from one of them.
+        qualifier = ValueBindings.unbound_qualifier(callee)
+        if isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES:
             recv_spec, method_info = self._typed_user_method_info(
                 callee.object,
                 callee.member,
@@ -1987,7 +1990,8 @@ class CallVisitor:
         # ``d.fld.set_y2(v)``, and arbitrary-expr ``d.upln.get(0).delete()``), so
         # it precedes the obj.field.method / identifier branches below AND the
         # generic ``delete`` -> ``_delete_`` rewrites + _resolve_callee.
-        if isinstance(callee, MemberAccess) and callee.member in ALL_DRAWING_METHODS:
+        if (isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES
+                and callee.member in ALL_DRAWING_METHODS):
             recv_spec = self._type_spec_from_expr(callee.object)
             if (recv_spec is not None and recv_spec.kind == "udt"
                     and recv_spec.name in DRAWING_TYPE_TO_CPP):
@@ -2043,7 +2047,7 @@ class CallVisitor:
             return self._emit_chart_point(cp_func, node)
 
         # obj.field.method(args) — must not lower to namespace::method (loses receiver chain).
-        if isinstance(callee, MemberAccess):
+        if isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES:
             obj = callee.object
             if isinstance(obj, MemberAccess):
                 root = obj.object
@@ -2403,7 +2407,7 @@ class CallVisitor:
         # Map method syntax: m.put(key, val) where namespace is the map variable name
         namespace_spec = (
             self._collection_spec_for_name(namespace)
-            if namespace is not None
+            if namespace is not None and qualifier not in BUILTIN_NAMESPACES
             else None
         )
         if (
