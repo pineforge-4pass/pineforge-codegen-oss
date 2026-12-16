@@ -420,13 +420,21 @@ OPEN_TRADE_ACCESSOR_METHODS: frozenset[str] = frozenset({
     "max_drawdown", "max_drawdown_percent",
 })
 
-# Every accessor takes the one parameter ``trade_num``. The records exist for
-# keyword binding only (the return type is not read from them): a call that
-# names it, ``strategy.closedtrades.profit(trade_num = 1)``, is bound to its
-# position like the positional spelling, and any other keyword is refused.
+def trade_accessor_type(member: str) -> PineType:
+    """Pine result type shared by member analysis and row reductions."""
+    if member in ("entry_bar_index", "exit_bar_index", "first_index",
+                  "entry_time", "exit_time"):
+        return I
+    if member in ("entry_id", "exit_id", "entry_comment", "exit_comment"):
+        return S
+    return F
+
+
+# Every accessor takes the one parameter ``trade_num``. A call that names
+# it is bound to its position like the positional spelling.
 TRADE_ACCESSOR_FUNCTIONS: dict[str, IntrinsicFunc] = {
     f"strategy.{side}.{method}": _func(
-        f"strategy.{side}.{method}", _sig([("trade_num", I)], ret=F),
+        f"strategy.{side}.{method}", _sig([("trade_num", I)], ret=trade_accessor_type(method)),
         keyword_names_verified=True,
     )
     for side, methods in (("closedtrades", CLOSED_TRADE_ACCESSOR_METHODS),
