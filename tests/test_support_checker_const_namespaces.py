@@ -24,15 +24,15 @@ PRELUDE = '//@version=6\nstrategy("T")\n'
 
 @pytest.mark.parametrize("expr,expected", [
     ("plot.style_line + 1", None),
-    ("extend.both", None),
+    ("extend.both", "both"),
     ("font.family_monospace", None),
     ("hline.style_dashed", None),
     ("location.belowbar", None),
     ("scale.right", None),
     ("shape.triangleup", "shape_triangle_up"),
     ("text.align_left", None),
-    ("xloc.bar_index", None),
-    ("yloc.price", None),
+    ("xloc.bar_index", "bar_index"),
+    ("yloc.price", "price"),
 ])
 def test_const_namespace_free_expression_contract(expr, expected):
     ns = expr.split(".")[0]
