@@ -51,7 +51,6 @@ from .security_contexts import (
     ScriptIndex, _fixed_input, _reached, context_key, security_arguments, ticker_symbol_arg,
 )
 from .signatures import INPUT_FUNCTIONS
-from .support_checker import BARMERGE_MEMBERS
 from .symbols import PineType
 
 # A deferred refusal's lowering (``support_checker._lower_no_data_request``,
@@ -135,9 +134,7 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                 "lookahead": (_guarded(
                     _flag, gen, info.get("lookahead_value"), expand=expand)
                     if info.get("lookahead_expr") else bool(info.get("lookahead_on"))),
-                "gaps": (_guarded(
-                    _flag, gen, info.get("gaps_value"), expand=expand)
-                    if info.get("gaps_expr") else bool(info.get("gaps_on"))),
+                "gaps": bool(info.get("gaps_on")),
                 "ignore_invalid_symbol": _guarded(
                     _flag, gen, info.get("ignore_invalid_node"), expand=expand),
             }
@@ -145,7 +142,7 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                 item = gen._security_calls[info["sec_id"]]
                 entry["currency"] = _guarded(_currency, gen, currency, expand=expand)
                 entry["key"] = security_request_key(
-                    entry, item["expr_node"], info["gaps_value"], item["lookahead_node"],
+                    entry, item["expr_node"], item["gaps_node"], item["lookahead_node"],
                     info["ignore_invalid_node"],
                     identifier_binding_nodes=ctx.identifier_binding_nodes)
             column = gen._security_footprint_column(info["sec_id"])
@@ -315,7 +312,8 @@ def _computed(gen, node, resolved, *, timeframe: bool) -> dict:
 
 
 def _flag(gen, node, expand: bool = True) -> bool | None:
-    """A registration flag at the inputs' defaults (None when unknown)."""
+    """``ignore_invalid_symbol`` as registration reads it: false when left
+    out, else its value at the inputs' defaults (None when unknown)."""
     if node is None:
         return False
     if not expand:
@@ -396,8 +394,8 @@ def _fold(state: _Fold, node, depth: int = 0):
         return _CHART
     if (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
             and node.object.name == "barmerge"
-            and node.member in BARMERGE_MEMBERS):
-        return node.member.endswith("_on")
+            and node.member in ("lookahead_on", "lookahead_off")):
+        return node.member == "lookahead_on"
     if isinstance(node, Identifier):
         # A name registration expands (a switch's subject: the expansion
         # leaves a switch as written); one it keeps has no value here.
