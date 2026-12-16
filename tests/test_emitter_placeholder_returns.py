@@ -75,6 +75,8 @@ OPEN_GAPS = {
     "table.all has no stored snapshot of live tables": (
         "visit_expr.py", "_visit_member_access",
         "ns == 'table' and node.member == 'all'"),
+    "unlisted drawing style": (
+        "visit_expr.py", "_visit_member_access", "ns in DRAWING_STYLE_NS"),
     "ta call with no lowering": (
         "visit_call.py", "_visit_func_call", "namespace == 'ta'"),
     "syminfo call with no lowering": (

@@ -63,7 +63,6 @@ def test_string_input_reports_the_member_refusal(arguments: str) -> None:
     ("settlement_as_close.unlisted", "PF-E5105", "settlement_as_close.unlisted", 13),
     ("adjustment.unlisted", "PF-E5105", "adjustment.unlisted", 13),
     ("dayofweek.unlisted", "PF-E5106", "unlisted", 13),
-    ("na(line.unlisted)", "PF-E5105", "line.unlisted", 16),
     ("na(table.unlisted)", "PF-E5105", "table.unlisted", 16),
     ("strategy.oca.unlisted", "PF-E5105", "strategy.oca.unlisted", 13),
     ("strategy.direction.unlisted", "PF-E5105", "strategy.direction.unlisted", 13),
@@ -75,6 +74,15 @@ def test_unlisted_read_is_refused_before_a_later_chart_error(
         read: str, code: str, name: str, col: int) -> None:
     _assert_refused(_script(f"firstRead = {read}", "x = na(chart.nonexistent)"),
                     code, {"name": name}, 3, col)
+
+
+@pytest.mark.parametrize("read", [
+    "na(line.unlisted)",
+])
+def test_unlisted_read_does_not_mask_a_later_chart_error(read: str) -> None:
+    """The handwritten tables cannot establish a refusal at the first read."""
+    _assert_refused(_script(f"firstRead = {read}", "x = na(chart.nonexistent)"),
+                    "PF-E5105", {"name": "chart.nonexistent"}, 4, 8)
 
 
 def test_unknown_color_function_is_refused() -> None:

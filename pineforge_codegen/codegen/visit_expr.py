@@ -1378,6 +1378,9 @@ class ExprVisitor:
             if ns == "table" and node.member == "all":
                 # Table handles have no snapshot storage yet.
                 return "0"
+            # An unlisted drawing style still lowers to zero.
+            if ns in DRAWING_STYLE_NS:
+                return "0"
             if ns == "currency":
                 return f'std::string("{self._cpp_string_escape(node.member)}")'
 
@@ -1424,7 +1427,7 @@ class ExprVisitor:
         if ns == "dayofweek":
             self._refuse_unknown_field(node)
         if (ns in NAMESPACE_CONSTANTS or ns in ENUM_CONSTANT_VALUES
-                or ns in DRAWING_STYLE_NS or ns in SKIP_NAMESPACES
+                or ns in SKIP_NAMESPACES
                 or ns in ("barstate", "session", "color")):
             self._refuse_unknown_member(node)
 
