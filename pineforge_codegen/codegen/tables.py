@@ -28,6 +28,7 @@ from ..symbols import PineType
 from ..builtin_constants import ENUM_CONSTANT_VALUES
 from ..color_constants import COLOR_CONSTANT_VALUES
 from .helpers import na_preserving_int_cast, pine_index_int_cast, pine_truth_cast
+from .helpers_syminfo import ChartSymbol
 from .tv_string_trim import TV_STRING_TRIM_NAME
 
 
@@ -596,8 +597,11 @@ SKIP_VAR_TYPES = {"table"}
 SYMINFO_MEMBER_MAP = {
     "mintick": "syminfo_.mintick",
     "pointvalue": "syminfo_.pointvalue",
-    "ticker": "syminfo_.ticker",
-    "tickerid": "syminfo_.tickerid",
+    "ticker": ChartSymbol("syminfo_.ticker"),
+    "tickerid": ChartSymbol("syminfo_.tickerid"),
+    # The main ID is the chart's full ID, never a futures root. Capture
+    # this field before a foreign evaluator switches the active SymInfo.
+    "main_tickerid": ChartSymbol("syminfo_.tickerid"),
     "currency": "syminfo_.currency",
     "basecurrency": "syminfo_.basecurrency",
     "type": "syminfo_.type",
@@ -648,7 +652,6 @@ SYMINFO_MEMBER_MAP = {
     "target_price_date": 'get_syminfo_metadata("target_price_date")',
     "target_price_estimates": 'get_syminfo_metadata("target_price_estimates")',
     # --- Syminfo derivation helpers ---
-    "main_tickerid": "_pf_derive_main_tickerid(syminfo_.tickerid)",
     "country": "_pf_derive_country(syminfo_.tickerid)",
 }
 

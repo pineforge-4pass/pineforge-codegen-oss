@@ -60,9 +60,9 @@ def _gen(body: str) -> str:
 
 
 def test_g2_syminfo_main_tickerid_in_output():
-    """syminfo.main_tickerid should emit derivation function call in C++."""
+    """The chart ID is a string supplied by the host."""
     cpp = _gen("x = syminfo.main_tickerid\n")
-    assert "_pf_derive_main_tickerid(syminfo_.tickerid)" in cpp
+    assert "x = syminfo_.tickerid;" in cpp
     assert "std::string x" in cpp  # correctly typed as string
 
 
