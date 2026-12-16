@@ -88,7 +88,7 @@ from __future__ import annotations
 from . import constant_fold
 from .closed_trade_fold import closed_trade_accessor, closed_trade_count
 from .constant_fold import NON_CONSTANT, fold_constant_expression
-from .constant_values import ConstantResolver, constant_number
+from .constant_values import ConstantResolver
 from .run_stops import checked_history_offset, history_offset_guard, request_stop
 from .capacities import literal_history_offset
 
@@ -1766,8 +1766,7 @@ class ExprVisitor:
             if closed_trade_accessor(call) not in _CLOSED_TRADE_TEXT_EQUALS:
                 continue
             value = values.plain_string_default(values.immutable_source(text))
-            if (value is not None and "\0" not in value
-                    and (call is read or self._same_closed_trade_read(call, read, values))):
+            if value is not None and (call is read or self._same_closed_trade_read(call, read, values)):
                 return call, value
         return None
 
@@ -2362,7 +2361,7 @@ class ExprVisitor:
         analyzer registered no history for it here, while TradingView reads
         the reference the variable held k bars back (fixtures/
         udt_history_tv)."""
-        if constant_number(self, self.ctx.ast, node.index) == 0:
+        if isinstance(node.index, NumberLiteral) and node.index.value == 0:
             return
         spec = self._type_spec_from_expr(node.object)
         if spec is not None and spec.kind in ("array", "matrix"):
@@ -2411,12 +2410,12 @@ class ExprVisitor:
         as a value, so its history would read a changed point's old value,
         and the field write on its history did not compile. A point no field
         write changes reads alike either way."""
+        if isinstance(node.index, NumberLiteral) and node.index.value == 0:
+            return
         if not (isinstance(node.object, Identifier)
                 and node.object.name in self._chart_point_field_written_names()
                 and self._type_spec_from_expr(node.object)
                 == TypeSpec.udt("chart.point")):
-            return
-        if constant_number(self, self.ctx.ast, node.index) == 0:
             return
         self._codegen_error(
             node,

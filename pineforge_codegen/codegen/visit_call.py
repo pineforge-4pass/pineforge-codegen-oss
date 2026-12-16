@@ -181,7 +181,7 @@ from ..method_binding import (
 )
 from .. import signatures as sigs
 from .color_constants import COLOR_PARAMETERS, color_arguments, literal_color_value
-from .constant_values import ConstantResolver, constant_number
+from .constant_values import ConstantResolver
 from .drawing import ALL_DRAWING_METHODS
 from .helpers import (
     color_alpha_cast, cpp_is_plain_read, evaluate_args_once,
@@ -554,16 +554,16 @@ class CallVisitor:
     def _time_offset_call(self, func_name: str, node: FuncCall) -> str | None:
         """Lower ``time()`` / ``time_close()`` reading another bar.
 
-        A ``bars_back`` / ``timeframe_bars_back`` not proven zero can read
+        A ``bars_back`` / ``timeframe_bars_back`` that is not a literal 0 reads
         another bar's time: the host's ``pine_time_offset`` steps the chart's
         bars and the requested timeframe's (a future bar included, as
         TradingView reads it: tapes te_time_bb_chart / te_time_bb_tf,
         tests/fixtures/tail_e_tv). None when the call reads the current
-        bar -- no offset, or constant zero offsets -- for the plain lowering."""
+        bar -- no offset, or literal-0 offsets -- for the plain lowering."""
         bound = self._bind_time_call(node)
         offsets = [bound[name] for name in ("bars_back", "timeframe_bars_back")
                    if bound[name] is not None]
-        if all(constant_number(self, self.ctx.ast, offset) == 0 for offset in offsets):
+        if all(isinstance(o, NumberLiteral) and o.value == 0 for o in offsets):
             return None
         if self._security_payload_depth:
             self._codegen_error(
@@ -595,7 +595,7 @@ class CallVisitor:
     def _check_time_bars_back(self, func_name: str, node: FuncCall) -> FuncCall:
         """``time()`` / ``time_close()`` reading the current bar, spelled for
         the plain lowering: its timeframe, session and timezone in order,
-        constant zero offsets dropped (``time_close("", 0)`` read the 0 as its
+        literal-0 offsets dropped (``time_close("", 0)`` read the 0 as its
         session)."""
         bound = self._bind_time_call(node)
         if all(bound[name] is None for name in ("bars_back", "timeframe_bars_back")):

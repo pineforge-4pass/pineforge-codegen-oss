@@ -531,7 +531,7 @@ class CallHandlers:
     def _constant_argument_value(self, node):
         resolver = self._constant_resolver()
         # Also admit immutable inferred globals, never an input's default.
-        proof = resolver.expression(node) or resolver._scalar(node, 0, contract="input")
+        proof = resolver.expression(node) or resolver._scalar(node, 0, allow_inferred=True)
         return proof.value if proof is not None else None
 
     def _is_daily_vwap_anchor(self, node, _seen=frozenset()) -> bool:
