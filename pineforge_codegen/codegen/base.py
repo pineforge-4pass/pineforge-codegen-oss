@@ -6760,12 +6760,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if body is not None:
                 bodies.setdefault(info.name, []).append(id(body))
         cs_map = self.ctx.func_call_cs_map or {}
+        # A nested call that follows its caller's clones is kept only here.
+        inherited = self.ctx.func_inherited_call_names or {}
         cached = {}
         for part, _ in iter_ast_nodes(self.ctx.ast):
             entry = cs_map.get(id(part))
-            if entry is None or getattr(part, "loc", None) is None:
+            name = entry[0] if entry is not None else inherited.get(id(part))
+            if name is None or getattr(part, "loc", None) is None:
                 continue
-            for body in set(bodies.get(entry[0], ())):
+            for body in set(bodies.get(name, ())):
                 cached.setdefault(body, []).append(part)
         self.__dict__["_callable_calls_cache"] = cached
         return cached

@@ -8025,21 +8025,65 @@ class SecurityEmitter:
             if idx < len(all_args) and all_args[idx] is not None
         ]
 
+    def _security_ta_ctor_literal(self, placed, final) -> str:
+        """A requested copy needs a proven size even between two writes."""
+        from .constant_values import constant_number
+
+        decl, before, after = placed
+        source = decl
+        if before:
+            source, controls = before[-1]
+            if controls is not None or source.op != ":=":
+                return ""
+        # The numeric final-value cache need not contain a stored flag.
+        if isinstance(source.value, BoolLiteral):
+            return "true" if source.value.value else "false"
+        if not before or not after:
+            return self._ta_ctor_literal(placed, final)
+        # Only the preceding store supplies this read, never an input default
+        # or the right-hand side of a compound assignment.
+        number = constant_number(self, self.ctx.ast, source.value)
+        return str(number) if number is not None else ""
+
+    def _security_ta_ctor_placements(self, at, binding, decl):
+        """Place a callable's read at each top-level call that reaches it."""
+        pending = [at]
+        expanded = set()
+        while pending:
+            point = pending.pop()
+            placed = self._writes_around(point, binding, declaration=decl)
+            if placed is None:
+                owner = self._enclosing_statement(point)
+                if isinstance(owner, (FuncDef, MethodDef)):
+                    # A wrapper can be reached by many paths. Its callers
+                    # give the same set of read positions on every path.
+                    body = id(owner.body)
+                    if body not in expanded:
+                        expanded.add(body)
+                        pending.extend(self._callable_calls().get(body, ()))
+                    continue
+            yield placed
+
     def _security_ta_ctor_literals(self, item: dict, site: TACallSite,
                                    stack: tuple) -> dict[int, str]:
         """Literal constructor slots of a requested copy, before planning it.
 
         A helper can bind the same slot differently in each request. Resolve
-        the declaration from the bound read, but place it where the request
-        runs. A chart call reached through a global is outside the payload.
+        the declaration from the bound read. Both request forms evaluate their
+        payload at the request, but a global evaluates its own initializer.
         """
-        if (not site.ctor_args or not self._writes_by_decl
-                or item.get("containing_func") or item.get("is_lower_tf_array")):
+        if not site.ctor_args or not self._writes_by_decl:
             return {}
-        if not stack:
+        at = item["expr_node"]
+        if stack:
+            # The outermost helper call can itself be in a global initializer.
+            at = next((frame.call for frame in stack
+                       if isinstance(frame, _SecurityHelperArgumentFrame)
+                       and frame.call is not None), at)
+        else:
             span = item.get("ta_range")
             if not span or self._ta_index_by_site_id[id(site)] not in range(*span):
-                return {}
+                at = site.node
         literals = {}
         nodes = site.ctor_nodes or getattr(site, "_bound_ctor_nodes", ())
         for pos, node in enumerate(nodes):
@@ -8054,21 +8098,25 @@ class SecurityEmitter:
                     or id(decl) not in self._direct_program_var_decl_nodes
                     or decl.is_var or decl.is_varip):
                 continue
-            placed = self._writes_around(item["expr_node"], binding, declaration=decl)
-            if placed is None:
-                continue
-            _, before, after = placed
             # An input default is not a final literal. Keep its live reset.
             final = (None if read.name in self._input_backed_vars
                      else self._known_vars.get(read.name))
-            literal = self._ta_ctor_literal(placed, final)
-            if not before and isinstance(decl.value, BoolLiteral):
-                literal = "true" if decl.value.value else "false"
+            values = set()
+            later_write = False
+            for placed in self._security_ta_ctor_placements(at, binding, decl):
+                if placed is None:
+                    values.add(None)
+                    break
+                later_write |= bool(placed[2])
+                values.add(self._security_ta_ctor_literal(placed, final))
+            # All calls share this constructor. Only reads after every write
+            # may fall back to the final runtime expression.
+            literal = values.pop() if len(values) == 1 else None
             if literal:
                 literals[pos] = literal
-                if after and not stack:
+                if later_write and not stack:
                     self._requested_ctor_reads[id(read)] = literal
-            elif after:
+            elif later_write or literal is None:
                 kind = "flag" if self._ta_ctor_arg_is_bool(site, pos) else "length"
                 self._codegen_error(
                     read,

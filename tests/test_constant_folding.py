@@ -366,21 +366,68 @@ def test_trace_written_before_a_later_write_reads_the_value_after_the_body():
 _TRADE_ON_REQUEST = 'if x > 0\n    strategy.entry("L", strategy.long)\n'
 
 
+def _assert_requested_sma_size(cpp, length):
+    sizes = re.findall(r"\b_sec\d+__ta_sma\w*\((\d+)\)", cpp)
+    assert sizes and set(sizes) == {str(length)}, sizes
+    rebuilt = re.findall(r"^\s*_sec\d+__ta_sma\w* = [\w:<>]+\((.*)\);$", cpp, re.M)
+    assert all(args == str(length) for args in rebuilt), rebuilt
+
+
 def test_requested_copy_read_before_a_later_write_is_sized_with_that_value():
     cpp = transpile('//@version=6\nstrategy("requested length before its write")\n'
                     'int n = 5\nx = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
                     "n := 9\nplot(x)\n" + _TRADE_ON_REQUEST)
-    # The copy runs at the request's line, where the length is 5.
-    sizes = re.findall(r"\b_sec\d+__ta_sma\w*\((\d+)\)", cpp)
-    assert sizes and set(sizes) == {"5"}, sizes
-    rebuilt = re.findall(r"^\s*_sec\d+__ta_sma\w* = [\w:<>]+\((.*)\);$", cpp, re.M)
-    assert all(args == "5" for args in rebuilt), rebuilt
+    _assert_requested_sma_size(cpp, 5)
 
 
-@pytest.mark.parametrize("write", ["n := 7", "if close > open\n    n := 7"])
-def test_requested_copy_of_a_length_unknown_at_the_request_is_refused(write):
+def test_requested_copy_in_a_function_reads_the_length_at_the_call():
+    cpp = transpile('//@version=6\nstrategy("requested length at the call")\n'
+                    'int n = 5\nf() => request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
+                    "x = f()\nn := 9\n" + _TRADE_ON_REQUEST)
+    _assert_requested_sma_size(cpp, 5)
+
+
+def test_requested_copy_in_a_wrapped_function_reads_the_length_at_the_outer_calls():
+    cpp = transpile('//@version=6\nstrategy("requested length through a wrapper")\n'
+                    'int n = 5\nf() => request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
+                    "g() => f()\nx = g() + g()\nn := 9\n" + _TRADE_ON_REQUEST)
+    _assert_requested_sma_size(cpp, 5)
+
+
+def test_requested_copy_in_a_function_refuses_different_lengths_at_its_calls():
+    source = ('//@version=6\nstrategy("different requested lengths")\n'
+              'int n = 5\nf() => request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
+              "first = f()\nn := 9\nx = first + f()\n" + _TRADE_ON_REQUEST)
+    with pytest.raises(CompileError, match=r"length 'n' .*a later line writes 'n'"):
+        transpile(source)
+
+
+def test_requested_copy_in_a_lower_timeframe_array_reads_the_length_at_the_request():
+    cpp = transpile('//@version=6\nstrategy("lower timeframe length")\n'
+                    'int n = 5\nsamples = request.security_lower_tf("SYNTH:OTHER", "1", ta.sma(close, n))\n'
+                    "n := 9\nx = array.size(samples) > 0 ? array.get(samples, 0) : na\n"
+                    + _TRADE_ON_REQUEST)
+    _assert_requested_sma_size(cpp, 5)
+
+
+def test_requested_copy_through_a_global_reads_the_length_at_the_indicator_call():
+    cpp = transpile('//@version=6\nstrategy("requested chart indicator")\n'
+                    'int n = 5\nsample = ta.sma(close, n)\nn := 9\n'
+                    'x = request.security("SYNTH:OTHER", "60", sample)\n' + _TRADE_ON_REQUEST)
+    _assert_requested_sma_size(cpp, 5)
+
+
+def test_requested_copy_between_writes_reads_the_last_unconditional_length():
+    cpp = transpile('//@version=6\nstrategy("requested length between writes")\n'
+                    'int n = 5\nn := 7\nx = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
+                    "n := 9\nplot(x)\n" + _TRADE_ON_REQUEST)
+    _assert_requested_sma_size(cpp, 7)
+
+
+def test_requested_copy_of_a_length_unknown_at_the_request_is_refused():
     source = ('//@version=6\nstrategy("requested length between writes")\n'
-              f'int n = 5\n{write}\nx = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
+              'int n = 5\nif close > open\n    n := 7\n'
+              'x = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
               "n := 9\nplot(x)\n" + _TRADE_ON_REQUEST)
     # Neither the final value nor the chart's storage is the value at the request's line.
     with pytest.raises(CompileError, match=r"length 'n' .*a later line writes 'n'"):
@@ -391,10 +438,7 @@ def test_requested_copy_after_every_write_keeps_the_final_length():
     cpp = transpile('//@version=6\nstrategy("requested length after every write")\n'
                     'int n = 5\nn := 9\nx = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
                     "plot(x)\n" + _TRADE_ON_REQUEST)
-    sizes = re.findall(r"\b_sec\d+__ta_sma\w*\((\d+)\)", cpp)
-    assert sizes and set(sizes) == {"9"}, sizes
-    rebuilt = re.findall(r"^\s*_sec\d+__ta_sma\w* = [\w:<>]+\((.*)\);$", cpp, re.M)
-    assert all(args == "9" for args in rebuilt), rebuilt
+    _assert_requested_sma_size(cpp, 9)
 
 
 def _sma_calls(cpp):
