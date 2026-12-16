@@ -62,19 +62,26 @@ def test_precalc_keyword_dependency():
     assert steps("text") == steps("string = text") == []
 
 
-@pytest.mark.parametrize(("function", "source", "maximum"), [
-    ("highest", "high", "true"),
-    ("lowest", "low", "false"),
+@pytest.mark.parametrize(("function", "source", "chart", "executed"), [
+    ("highest", "high", "pineforge::source::PineFixedHighest", "_PFExecutedExtreme<true>"),
+    ("lowest", "low", "pineforge::source::PineFixedLowest", "_PFExecutedExtreme<false>"),
 ])
-def test_conditional_extreme_default_source(function, source, maximum):
+def test_conditional_extreme_default_source(function, source, chart, executed):
     def window(args):
-        return _kernel(
-            "float result = na\n"
+        cpp = transpile(
+            HEADER + "float result = na\n"
             "if close > open\n"
             f"    result := ta.{function}({args})\n"
         )
+        assert re.search(
+            rf"_ta_{function}_\d+\.compute\((?:bar_index_, )?current_bar_\.{source}\b", cpp
+        )
+        return _member_type(cpp)
 
-    assert window(f"{source}, 3") == window("3") == f"_PFExecutedExtreme<{maximum}>"
+    # Both overloads bind the same bar field. The analyzer assigns the
+    # clock per overload; keyword order must not change either decision.
+    assert window("3") == window("length = 3") == chart
+    assert window(f"{source}, 3") == window(f"length = 3, source = {source}") == executed
 
 
 def test_lazy_constructor_wrapper_keyword_history():

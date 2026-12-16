@@ -294,6 +294,17 @@ class TaSiteHelper:
         self._precalc_bar_alias_cache = aliases
         return aliases
 
+    def _ta_precalc_alias_reads(self, site: "TACallSite") -> set[int]:
+        """Bar copies whose storage this site's compute arguments read."""
+        aliases = self._precalc_bar_aliases()
+        if not aliases:
+            return set()
+        return {
+            key for arg in site.compute_args if arg is not None
+            for read, _ in iter_ast_nodes(arg) if isinstance(read, Identifier)
+            if (key := id(self._ta_read_declaration(read))) in aliases
+        }
+
     def _expr_safe_for_ta_precalc(self, expr) -> bool:
         if expr is None:
             return True
@@ -755,8 +766,8 @@ class TaSiteHelper:
         A site hoisted to unconditional per-bar evaluation (top-level lazy
         ``and``/``or`` RHS or ternary arm -- see
         ``_lazy_edge_ta_hoist_plan``) advances on every chart bar by the pinned
-        TV rule, which is exactly what precalc computes; the lazy-edge opt-outs
-        below therefore never apply to it. A top-level lazy-edge site routed to
+        TV rule. A hoist that needs a bar copy uses the live copy at its
+        statement; other hoists can use the cache. A top-level lazy-edge site routed to
         the hold-last source clock (change/mom/roc) or left on its
         per-execution inline compute (cum/barssince/valuewhen/cross*/rising/...)
         must never precalc.
@@ -792,9 +803,8 @@ class TaSiteHelper:
             # Hold-last / per-execution clocks: precalc would advance the site
             # on every bar, which the tapes refute for these families.
             return False
-        if node is not None and id(node) in plan["call_nodes"]:
-            return all(self._expr_safe_for_ta_precalc(arg) for arg in site.compute_args)
-        if node is not None and id(node) in self._ta_call_nodes_under_lazy_rhs():
+        hoisted = node is not None and id(node) in plan["call_nodes"]
+        if not hoisted and node is not None and id(node) in self._ta_call_nodes_under_lazy_rhs():
             # Reached-only on the inline path: an ``and``/``or`` right operand
             # or a ``?:`` arm the hoist left alone steps the indicator only on
             # the bars that reach it. precalculate() steps it on every chart
@@ -802,7 +812,17 @@ class TaSiteHelper:
             # (``take ? ta.sma(close, 3) : na``: the closes of the unselected
             # bars entered the window). Every family, not only sma/ema.
             return False
-        return all(self._expr_safe_for_ta_precalc(arg) for arg in site.compute_args)
+        if not all(self._expr_safe_for_ta_precalc(arg) for arg in site.compute_args):
+            return False
+        # Only eager, fixed-constructor sites need the extra alias replay.
+        # A hoist already samples the live expression for its history; a
+        # run-sized site reads the alias after its live constructor reset.
+        if self._ta_precalc_alias_reads(site):
+            if hoisted:
+                return False
+            _, runtime_reset = self._ta_run_ctor_args(site)
+            return not runtime_reset
+        return True
 
     # ------------------------------------------------------------------
     # Every-bar hoisting of stateful ``ta.*`` sites below top-level lazy edges
@@ -1090,21 +1110,9 @@ class TaSiteHelper:
         return site.class_name in ("ta::Lowest", "ta::Highest")
 
     def _is_block_extreme(self, site: "TACallSite") -> bool:
-        if (site.uses_execution_window
-                or site.member_name in getattr(self, "_lazy_helper_extreme_members", ())):
-            return True
-        if (site.owner_func is not None or not self._is_value_extreme(site)
-                or not site.compute_args or not site.ctor_nodes):
-            return False
-        # The analyzer supplies the default source before separating source
-        # and length, but its window mark still counts written arguments.
-        # Reuse just its scope walk, once, against the same bound call nodes.
-        conditional = self.__dict__.get("_conditional_ta_call_ids")
-        if conditional is None:
-            from ..analyzer import Analyzer
-            conditional = Analyzer(self.ctx.ast, budget=self._budget)._conditional_call_ids()
-            self._conditional_ta_call_ids = conditional
-        return id(site.node) in conditional
+        # A default source supplies a value, not an execution-window mark.
+        return (site.uses_execution_window
+                or site.member_name in getattr(self, "_lazy_helper_extreme_members", ()))
 
     def _lazy_edge_hoisted_ta_call_nodes(self) -> set[int]:
         return self._lazy_edge_ta_hoist_plan()["call_nodes"]
@@ -1963,11 +1971,12 @@ class TaSiteHelper:
         (the reset path reads ``timeframe.*`` on the chart's timeframe in a
         request.security copy, where TradingView reads the requested one)."""
         newly = outside = False
-        pending = [(arg, False)]
+        pending = [(arg, False, frozenset())]
         seen = set()
         seen_controls = set()
+        expansions = {}
         while pending:
-            node, derived = pending.pop()
+            node, derived, helpers = pending.pop()
             if node is None or (id(node), derived) in seen:
                 continue
             seen.add((id(node), derived))
@@ -1983,14 +1992,14 @@ class TaSiteHelper:
                         or self._known_var_is_lexically_shadowed(name)):
                     outside = True
                 elif name in self._derived_input_expr:
-                    pending.append((decl.value, True))
+                    pending.append((decl.value, True, frozenset()))
                     for write_id in self._writes_by_decl.get((id(decl), name), ()):
                         write, controls = self._ta_write_sources()[write_id]
-                        pending.append((write.value, True))
+                        pending.append((write.value, True, frozenset()))
                         while controls is not None and id(controls) not in seen_controls:
                             seen_controls.add(id(controls))
                             guard, controls = controls
-                            pending.append((guard, True))
+                            pending.append((guard, True, frozenset()))
                 elif name not in self._input_backed_vars and name not in self._known_vars:
                     outside = True
             elif isinstance(node, MemberAccess):
@@ -2002,13 +2011,27 @@ class TaSiteHelper:
                 if self._is_stable_inline_input(node):
                     continue  # Neither the input title nor its options are reads.
                 if isinstance(node.callee, Identifier):
-                    if node.callee.name not in self._PURE_CALLS:
+                    # A derived reset expression includes the helper body
+                    # with its actuals substituted (_arith_expr_to_str).
+                    # Inspect that same tree once per binding, so a shared
+                    # helper cannot hide a literal or a timeframe read.
+                    name = node.callee.name
+                    if (derived and name not in helpers and len(helpers) < self._UDF_INLINE_MAX_DEPTH
+                            and self._get_udf_def(name) is not None):
+                        key = (name, tuple(map(id, node.args)), bool(node.kwargs))
+                        if key not in expansions:
+                            expansions[key] = self._inline_single_expr_udf(node)
+                        if expansions[key] is not None:
+                            pending.append((expansions[key], derived, helpers | {name}))
+                            continue
+                    if name not in self._PURE_CALLS:
                         outside = True
                 else:
-                    pending.append((node.callee, derived))
-                pending.extend((value, derived) for value in (*node.args, *node.kwargs.values()))
+                    pending.append((node.callee, derived, helpers))
+                pending.extend((value, derived, helpers)
+                               for value in (*node.args, *node.kwargs.values()))
             else:
-                pending.extend((child, derived) for child in syntax_children(node))
+                pending.extend((child, derived, helpers) for child in syntax_children(node))
         return newly, outside
 
     def _ta_arg_takes_plan(self, site: "TACallSite", position: int,

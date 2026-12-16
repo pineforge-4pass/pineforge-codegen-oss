@@ -3705,11 +3705,10 @@ private:
         checked_precalc = self._has_checked_precalculated_ta()
         aliases = self._precalc_bar_aliases()
         used = {
-            id(self._ta_read_declaration(read))
+            key
             for index, site in enumerate(self.ctx.ta_call_sites)
             if index not in self._dead_ta_indices and self._ta_site_uses_precalc(site)
-            for arg in site.compute_args if arg is not None
-            for read, _ in iter_ast_nodes(arg) if isinstance(read, Identifier)
+            for key in self._ta_precalc_alias_reads(site)
         } if aliases else set()
         replay = []
         replayed_source_series: list[str] = []
