@@ -2109,11 +2109,13 @@ class TaSiteHelper:
         ]
         read = {pos: self._ta_value_read_at_call(nodes[pos])
                 for pos, value in at_line.items() if value == ""}
-        if read and None not in read.values():
-            plan = self._ta_plan_of_refused(site, sorted(set(refused) | set(read)),
-                                            nodes, bound, read)
-            if plan is not None and plan["kind"] != "refused":
-                return plan
+        if read:
+            # The value at the call's line is not known: the call reads it, or
+            # the site is refused. The final value never sizes it.
+            positions = sorted(set(refused) | set(read))
+            plan = (None if None in read.values()
+                    else self._ta_plan_of_refused(site, positions, nodes, bound, read))
+            return plan if plan is not None else {"kind": "refused", "refused": positions}
         return self._ta_plan_of_refused(site, refused, nodes, bound, {})
 
     def _ta_plan_of_refused(self, site: "TACallSite", refused: list, nodes: list,

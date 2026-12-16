@@ -38,6 +38,15 @@ def test_user_variable_named_like_a_builtin_is_read_as_the_user_variable():
     assert "std::abs((second - minute))" in assignments[0]
 
 
+def test_trace_of_a_variable_named_like_a_builtin_reads_the_variable():
+    cpp = transpile(HEADER + "float second = close * 2\nplot(second)\n"
+                    "// @pf-trace observed=second\n")
+    trace, = [line.strip() for line in cpp.splitlines()
+              if 'trace(std::string("observed")' in line]
+    assert "pine_second(" not in trace
+    assert re.search(r"\(double\)\(second(\[0\])?\)\);$", trace), trace
+
+
 def test_read_of_the_builtin_variable_keeps_its_emitted_text():
     cpp = transpile(HEADER + "float s = second + minute\nplot(s)\n")
     assert "pine_second(current_bar_.timestamp, syminfo_.timezone)" in cpp

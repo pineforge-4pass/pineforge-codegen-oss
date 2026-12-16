@@ -92,13 +92,14 @@ def test_trace_of_a_global_shadowed_in_a_function_keeps_its_publication():
     assert 'register_security_chart_eval(0, "240", input_tf_, true, false, false);' in traced
 
 
-def test_trace_calling_a_function_spelled_like_a_global_does_not_read_the_global():
-    source = (HEAD + "f(float x) => x * 2\n"
-              f'f = request.security(syminfo.tickerid, "240", close, lookahead={ON})\n'
-              "plot(close)\n")
-    traced = _registration(transpile(source + "// @pf-trace observed=f(close)\n"))
-    assert 'register_security_eval(0, "240", input_tf_, true, false);' in traced
-    assert "register_security_chart_eval(" not in traced
+def test_global_written_later_keeps_its_publication_with_or_without_a_trace():
+    source = (HEAD + f'price = request.security(syminfo.tickerid, "240", close, lookahead={ON})\n'
+              "if close > open\n    price := close\nplot(close)\n")
+    untraced = _registration(transpile(source))
+    traced = _registration(transpile(source + "// @pf-trace observed=price\n"))
+    # A later write keeps the request's result in use, whatever a trace names.
+    assert untraced == traced
+    assert 'register_security_chart_eval(0, "240", input_tf_, true, false, false);' in traced
 
 
 @pytest.mark.parametrize("call", ['readClose("W")', 'readClose(tf="W")'])
@@ -172,7 +173,7 @@ def test_hour_period_keeps_main_request_spelling(tf):
     # codegen/emit_top.py:2133-2136,2177 uses that exact feed key.
     def foreign(period):
         result = transpile_with_request_inventory(
-            HEAD + f'c = request.security("NASDAQ:MSFT", {period}, close)\n'
+            HEAD + f'c = request.security("SYNTH:OTHER", {period}, close)\n'
             'if c > 0\n    strategy.entry("L", strategy.long)\n')
         request, = result["requests"]
         entry, = result["request_feed_inventory"]["entries"]
@@ -209,7 +210,7 @@ def test_record_ticker_does_not_become_the_chart_after_a_rename():
     def lowering(name):
         result = transpile_full(
             HEAD + 'type Instrument\n    string ticker\n'
-            'pair() =>\n    [Instrument.new("NASDAQ:MSFT"), open]\n'
+            'pair() =>\n    [Instrument.new("SYNTH:OTHER"), open]\n'
             f'[{name}, _] = pair()\n'
             f'value = request.security({name}.ticker, "60", close)\nplot(value)\n')
         return [d.code for d in result["diagnostics"] if "display/alert sinks" in d.message]

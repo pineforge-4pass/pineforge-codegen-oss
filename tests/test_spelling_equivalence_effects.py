@@ -117,7 +117,7 @@ plot(close)
 def test_absent_predicate_uses_resolved_result():
     def missing(predicate):
         gen = _translate(f"""\
-found = request.security("BINANCE:BTCUSDT", "60", {predicate})
+found = request.security("SYNTH:OTHER", "60", {predicate})
 plot(found ? 1 : 0)
 """, check_support=True)
         value = _value(gen, "found")

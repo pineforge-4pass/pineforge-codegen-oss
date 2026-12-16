@@ -70,7 +70,7 @@ def test_gaps_on_metadata_without_support_checker():
     def metadata(gaps):
         result = transpile_full(
             HEAD + "policy = barmerge.gaps_on\n"
-            f'x = request.security("TVC:DXY", "60", close, {gaps}, currency = currency.CAD)\n'
+            f'x = request.security("SYNTH:OTHER", "60", close, {gaps}, currency = currency.CAD)\n'
             + TRADE, check_support=False,
         )
         entry, = result["requests"]
@@ -95,13 +95,13 @@ def test_foreign_feed_gaps_admission():
     def request(gaps):
         result = transpile_full(
             HEAD + "policy = barmerge.gaps_on\nalias = policy\n"
-            f'x = request.security("TVC:DXY", "60", close, gaps = {gaps})\n' + TRADE
+            f'x = request.security("SYNTH:OTHER", "60", close, gaps = {gaps})\n' + TRADE
         )
         entry, = result["requests"]
         return entry
 
     direct = request("barmerge.gaps_on")
-    assert direct["symbol"] == {"kind": "literal", "value": "TVC:DXY"}
+    assert direct["symbol"] == {"kind": "literal", "value": "SYNTH:OTHER"}
     assert direct["gaps"] is True
     assert request("alias") == direct
 
@@ -115,7 +115,7 @@ def test_registration_uses_selected_gaps_value(selection):
         result = transpile_full(
             HEAD + 'enabled = input.bool(true, "Keep gaps")\n'
             f"policy = {selection}\n"
-            f'x = request.security("TVC:DXY", "60", close, gaps = {gaps})\n' + TRADE
+            f'x = request.security("SYNTH:OTHER", "60", close, gaps = {gaps})\n' + TRADE
         )
         entry, = result["requests"]
         line, = [line.strip() for line in result["cpp"].splitlines()
@@ -142,7 +142,7 @@ def test_equal_arm_block_selection_registers_its_input_read(selection):
         source = (
             HEAD + 'enabled = input.bool(true, "Keep gaps")\n'
             f"policy = {policy}\n"
-            'x = request.security("TVC:DXY", "60", close, gaps = policy)\n' + TRADE
+            'x = request.security("SYNTH:OTHER", "60", close, gaps = policy)\n' + TRADE
         )
         result = transpile_full(source)
         entry, = result["requests"]
@@ -177,7 +177,7 @@ def test_input_chosen_gaps_is_read_at_registration():
     def registration(gaps):
         result = transpile_full(
             HEAD + 'enabled = input.bool(true, "Keep gaps")\n'
-            f'x = request.security("TVC:DXY", "60", close, gaps = {gaps})\n' + TRADE
+            f'x = request.security("SYNTH:OTHER", "60", close, gaps = {gaps})\n' + TRADE
         )
         line, = [line.strip() for line in result["cpp"].splitlines()
                  if "register_security_eval(0, _pf_symbol," in line]

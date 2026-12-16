@@ -345,6 +345,14 @@ def test_length_read_before_its_write_sizes_the_indicator_with_that_value():
     assert sizes and set(sizes) == {"5"}, sizes
 
 
+def test_literal_declaration_written_later_takes_the_value_at_the_call():
+    gen = _generator("int n = 5\nsample = ta.sma(close, n)\nn := 9\n")
+    # Its final value is cached; a call before the write takes the value at its line.
+    assert gen._known_vars["n"] == 9 and "n" in gen._derived_input_expr
+    site, = gen.ctx.ta_call_sites
+    assert gen._ta_ctor_arg_at_line(site.ctor_nodes[0]) == "5"
+
+
 def _sma_calls(cpp):
     return [line for line in cpp.splitlines() if re.search(r"\b_ta_sma\w*\.compute\(", line)]
 

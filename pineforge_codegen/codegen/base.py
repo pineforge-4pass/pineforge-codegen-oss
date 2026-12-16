@@ -6698,14 +6698,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         return ""
 
     def _ta_value_read_at_call(self, node) -> str | None:
-        """The C++ of the argument ``node`` read where its call runs, or None."""
+        """The C++ of the argument ``node`` read where its call runs, or None
+        when the name resolves to no storage. The renderer returns C++ or
+        raises: ``CompileError`` from ``_unknown_variable_error`` is that
+        refusal, and a missing lowering (``CodegenInvariantError``) is not
+        caught here."""
         try:
-            rendered = self._visit_expr(node)
-        except Exception:
+            return f"({self._visit_expr(node)})"
+        except CompileError:
             return None
-        if rendered and "/* " not in rendered:
-            return f"({rendered})"
-        return None
 
     @staticmethod
     def _ta_ctor_arg_is_bool(site: TACallSite, position: int) -> bool:
