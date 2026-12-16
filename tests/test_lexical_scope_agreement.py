@@ -20,7 +20,9 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp
-from tests._legacy_cpp import legacy_close_sites, without_loop_watchdog, without_udt_namespace
+from tests._legacy_cpp import (
+    legacy_close_sites, with_country_derivation, without_loop_watchdog, without_udt_namespace,
+)
 from tests._numeric_expected import prior_array_index_checks
 
 
@@ -220,6 +222,7 @@ def _projected_cpp_sha256(probe, source):
     projected = prior_array_index_checks(projected)
     # derived from the rule; the old value had no TradingView reading
     projected = legacy_close_sites(projected, source)
+    projected = with_country_derivation(projected)
     return hashlib.sha256(projected.encode()).hexdigest()
 
 
@@ -246,6 +249,7 @@ def test_acceptance_changed_on_purpose_keeps_its_own_pinned_cpp(probe, accepted_
         cpp = transpile(source, filename=probe + ".pine")
         projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
         projected = legacy_close_sites(projected, source)
+        projected = with_country_derivation(projected)
         actual = hashlib.sha256(projected.encode()).hexdigest()
     else:
         actual = _projected_cpp_sha256(probe, source)

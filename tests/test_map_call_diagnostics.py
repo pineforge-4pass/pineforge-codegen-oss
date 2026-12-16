@@ -13,7 +13,8 @@ import pytest
 
 from tests._e2e import Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env
 from tests._legacy_cpp import (
-    legacy_cpp, without_loop_watchdog, without_restore_script_state, without_source_rename,
+    legacy_cpp, with_country_derivation, without_loop_watchdog, without_restore_script_state,
+    without_source_rename,
 )
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
@@ -81,7 +82,8 @@ def test_valid_existing_positional_and_typed_keyword_forms_do_not_drift():
         cpp, "return ((first + removed) + ((present) ? (1) : (0)));",
         f"return {integer_to_double(total)};",
     )
-    assert sha256(without_source_rename(legacy_cpp(cpp)).encode()).hexdigest() == (
+    projected = with_country_derivation(without_source_rename(legacy_cpp(cpp)))
+    assert sha256(projected.encode()).hexdigest() == (
         "c4fb682ba73c036243b7c5143bc92465473e9087054d5974fda1b569937b560a"
     )
 
@@ -157,7 +159,7 @@ def test_lexical_identifier_named_map_remains_a_receiver(
         assert "    double probe(" in cpp
     for previous, expected in hunks:
         cpp = require_numeric_hunk(cpp, previous, expected)
-    assert sha256(legacy_cpp(cpp).encode()).hexdigest() == expected_hash
+    assert sha256(with_country_derivation(legacy_cpp(cpp)).encode()).hexdigest() == expected_hash
 
 
 _LATER_GLOBAL_MAP_SOURCE = '''//@version=6
@@ -192,7 +194,8 @@ def test_security_timeframe_clone_keeps_preceding_map_namespace_source_order():
 
     # Hashed with the rollback hook body removed (it is covered by its own
     # tests): everything else in the emission is exactly what it was.
-    assert sha256(legacy_cpp(without_restore_script_state(cpp)).encode()).hexdigest() == (
+    projected = with_country_derivation(legacy_cpp(without_restore_script_state(cpp)))
+    assert sha256(projected.encode()).hexdigest() == (
         "75a5ceff2025ef91d4a537c7ee30a2e60cb026308d7d6beeeca4c0da2feec112"
     )
 
@@ -210,7 +213,8 @@ observed = foreign
 
     cpp = transpile(source, filename="synthetic-lexical-map-source-order.pine")
 
-    assert sha256(legacy_cpp(without_restore_script_state(cpp)).encode()).hexdigest() == (
+    projected = with_country_derivation(legacy_cpp(without_restore_script_state(cpp)))
+    assert sha256(projected.encode()).hexdigest() == (
         "fc79fefc3aa4fdbb4f0c712cb27c19f5189f8d18245c1bc7dede1ca294ca7d22"
     )
 
@@ -392,7 +396,7 @@ def test_map_namespace_resolution_respects_source_order_and_lexical_roots(
     pinned = without_loop_watchdog(cpp) if source == _FOR_BLOCK_LOCAL_MAP_SOURCE else cpp
     for previous, expected in hunks:
         pinned = require_numeric_hunk(pinned, previous, expected)
-    assert sha256(legacy_cpp(pinned).encode()).hexdigest() == expected_hash
+    assert sha256(with_country_derivation(legacy_cpp(pinned)).encode()).hexdigest() == expected_hash
     assert _run_observed(cpp) == expected_value
 
 

@@ -15,7 +15,8 @@ from tests._cpp_tokens import code_only, regions
 _WIRE_FIXTURE = Path(__file__).parent / "fixtures/diagnostic_notes/product.before.json"
 _FROZEN_CPP = json.loads(json.loads(_WIRE_FIXTURE.read_text())["wire"]["chart_ema"])["cpp"]
 _TICKERID_START = _FROZEN_CPP.index("static inline std::string _pf_derive_main_tickerid(")
-_HELPERS_END = _FROZEN_CPP.index("\n// --- end syminfo derivation helpers ---", _TICKERID_START)
+_HELPERS_END_MARKER = "\n// --- end syminfo derivation helpers ---"
+_HELPERS_END = _FROZEN_CPP.index(_HELPERS_END_MARKER, _TICKERID_START)
 _OLD_TICKER_HELPERS = _FROZEN_CPP[_TICKERID_START:_HELPERS_END]
 _CURRENT_TICKERID = _MAIN_TICKERID_CPP.split("\n\n", 1)[1]
 _UNITS_START = "\n".join(TV_STRING_UNITS_CPP.splitlines()[:2])
@@ -25,6 +26,28 @@ def legacy_tickerid_cpp(cpp: str) -> str:
     """Restore the frozen ticker and country helpers for historical comparisons."""
     cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKER_HELPERS, cpp, flags=re.M)
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
+
+
+def with_country_derivation(cpp: str) -> str:
+    # Restore the exchange lookup and separating blank line removed by c458905.
+    start = _OLD_TICKER_HELPERS.index("\n\nstatic inline std::string _pf_derive_country(")
+    helper = _OLD_TICKER_HELPERS[start:]
+    anchor = _CURRENT_TICKERID + _HELPERS_END_MARKER
+    if helper in cpp or anchor not in cpp:
+        return cpp
+    cpp = cpp.replace(anchor, _CURRENT_TICKERID + helper + _HELPERS_END_MARKER, 1)
+    field = "(syminfo_.country.empty() ? na<std::string>() : syminfo_.country)"
+    if field not in cpp:
+        return cpp
+    # Only generated reads changed, never script text in comments or strings.
+    call = "_pf_derive_country(syminfo_.tickerid)"
+    pieces = []
+    last = 0
+    for _kind, start, end, _value in regions(cpp):
+        pieces.extend((cpp[last:start].replace(field, call), cpp[start:end]))
+        last = end
+    pieces.append(cpp[last:].replace(field, call))
+    return "".join(pieces)
 
 
 def legacy_request_clears(cpp: str, reference: str) -> str:

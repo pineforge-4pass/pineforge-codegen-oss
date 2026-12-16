@@ -2591,7 +2591,7 @@ class SecurityEmitter:
         A helper's final declaration can return implicitly, and trace reads
         live outside the program body, so neither is an unused chart result.
         """
-        index = self._security_tf_values.index
+        index = self._security_tf_inventory().index
         unused = set(index.decls).difference(index.refs.values(), index.unstable)
         for pragma in self.ctx.pf_trace_pragmas or ():
             for node, _ in iter_ast_nodes(pragma.expr_node):
@@ -2621,7 +2621,7 @@ class SecurityEmitter:
             or id(item["expr_node"]) in self._unread_security_payloads
         ):
             return False
-        index = self._security_tf_values.index
+        index = self._security_tf_inventory().index
         expression = index.immutable_source(item["expr_node"])
         if ValueBindings.namespace_name(expression) != "close":
             return False

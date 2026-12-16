@@ -11,7 +11,7 @@ from hashlib import sha256
 
 import pytest
 
-from tests._legacy_cpp import legacy_cpp
+from tests._legacy_cpp import legacy_cpp, with_country_derivation
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
@@ -228,7 +228,7 @@ observed = combine(left, right)
     # Integer arithmetic changes only this return; the whole remaining file is frozen.
     value = integer_store(integer_arithmetic(integer_arithmetic("a", "*", "10"), "+", "b"))
     cpp = require_numeric_hunk(cpp, "return ((a * 10) + b);", f"return {value};")
-    assert sha256(legacy_cpp(cpp).encode()).hexdigest() == (
+    assert sha256(with_country_derivation(legacy_cpp(cpp)).encode()).hexdigest() == (
         "0c5d5f28a5a1d21ae295c3141f1b7edb396c6ef3111dcbd14b1852857a3de5b1"
     )
 
