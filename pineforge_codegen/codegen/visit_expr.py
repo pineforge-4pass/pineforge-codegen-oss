@@ -1155,12 +1155,8 @@ class ExprVisitor:
                     return "1.618033988749895"
                 if node.member == "rphi":
                     return "0.6180339887498949"
-                if node.member == "abs":
-                    return "std::abs"
-                if node.member == "max":
-                    return "std::max"
-                if node.member == "min":
-                    return "std::min"
+                if node.member not in self._enum_defs.get(ns, ()):
+                    self._refuse_unknown_member(node)
             if ns == "ta":
                 if node.member == "tr":
                     return ("(std::isnan(_s_close[1]) ? "
