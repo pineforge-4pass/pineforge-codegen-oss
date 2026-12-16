@@ -220,10 +220,20 @@ float {receiver} = close
 shade = color.from_gradient({receiver}.touch(), 0, 1, color.red, color.green)
 plot(close, color = shade)
 """, check_support=False)
-        return [line.count("(void)(") for line in cpp.splitlines()
-                if "(void)(" in line and "touch" in line]
+        return cpp
 
-    assert discarded("math") == discarded("price") == [1]
+    import re
+    from pineforge_codegen.codegen.helpers import cpp_code_only
+
+    math_cpp, price_cpp = discarded("math"), discarded("price")
+    for cpp, receiver in ((math_cpp, "pf_safe_math"), (price_cpp, "price")):
+        code = cpp_code_only(cpp)
+        # Exclude the method definition with its double parameter.
+        calls = re.findall(r"\b(_udt_float_touch\w*)\s*\((?!\s*double\b)", code)
+        assert len(calls) == 1, calls
+        assert f"_pf_gradient_v = ({calls[0]}({receiver}));" in code
+
+    assert re.sub(r"\bpf_safe_math\b", "price", math_cpp) == price_cpp
 
 
 def test_842_mutable_method_read_precedes_writer():
