@@ -92,6 +92,51 @@ class ConstantResolver:
         self.ambiguous = {binding for binding, count in declarations.items() if count > 1}
         self.string_declarations = Counter(self.index.decl_binding.values())
         self.string_cache = {}
+        self._immutable_sources = {}
+
+    @classmethod
+    def for_program(cls, owner, program):
+        """Share the pass's lexical index with argument and strategy proofs."""
+        resolver = getattr(owner, "_constant_default_resolver", None)
+        if resolver is None or resolver.index.program is not program:
+            resolver = owner._constant_default_resolver = cls(program, owner._budget)
+        return resolver
+
+    def immutable_source(self, expr):
+        """Follow only earlier, unambiguous, nonpersistent single assignments."""
+        path = []
+        while isinstance(expr, Identifier):
+            self.budget.check(expr.loc)
+            binding = self.index.refs.get(id(expr))
+            declaration = self.index.decls.get(binding)
+            if (declaration is None or binding in self.index.unstable
+                    or self.string_declarations[binding] != 1
+                    or self.order.get(id(declaration.value), len(self.order))
+                    >= self.order.get(id(expr), -1)):
+                break
+            if binding in self._immutable_sources:
+                expr = self._immutable_sources[binding]
+                break
+            path.append(binding)
+            expr = declaration.value
+        for binding in path:
+            self._immutable_sources[binding] = expr
+        return expr
+
+    def stable_source(self, expr):
+        """Follow immutable aliases for a value proof, never for re-execution."""
+        seen = set()
+        while isinstance(expr, Identifier):
+            self.budget.check(expr.loc)
+            binding = self.index.refs.get(id(expr))
+            declaration = self.index.decls.get(binding)
+            if (declaration is None or binding in seen or binding in self.index.unstable
+                    or binding in self.ambiguous or declaration.value is None
+                    or self.order[id(declaration)] >= self.order[id(expr)]):
+                break
+            seen.add(binding)
+            expr = declaration.value
+        return expr
 
     def string_input_argument(self, read):
         """Prove a preceding, uniquely declared global's string literal or builtin."""

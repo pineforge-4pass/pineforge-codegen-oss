@@ -693,9 +693,11 @@ class TopLevelEmitter:
         lines.append("")
         lines.extend((ROUND_STEPS_MARKER, ""))
         lines.extend((TIMEFRAME_FROM_SECONDS_MARKER, ""))
-        # Derive the prefix and main ticker ID from the symbol's ticker ID.
-        from .helpers_syminfo import emit_syminfo_helpers
+        # Emit the prefix and ticker helpers before the optional request overload.
+        from .helpers_syminfo import REQUEST_MAIN_TICKERID_CPP, emit_syminfo_helpers
         lines.extend(emit_syminfo_helpers())
+        if self._chart_tickerid_member:
+            lines.extend((REQUEST_MAIN_TICKERID_CPP, ""))
 
     def _loop_timeout_constant(self) -> str:
         return f"inline constexpr int kLoopTimeLimitMs = {self._loop_timeout_ms};"
@@ -2026,8 +2028,12 @@ private:
             lines.append("")
             if any(info.get("foreign") for info in self._security_eval_info):
                 self._emit_foreign_security_lookups(lines)
+            if self._chart_tickerid_member:
+                lines.append(f"    std::string {self._chart_tickerid_member};")
             lines.append("    void configure_security_evaluators() override {")
             lines.append("        security_eval_states_.clear();")
+            if self._chart_tickerid_member:
+                lines.append(f"        this->{self._chart_tickerid_member} = syminfo_.tickerid;")
             if any(info.get("runtime_context") for info in self._security_eval_info):
                 lines.append("        runtime_contexts().enable_history();")
             lines.extend(self._security_tf_replay_prologue())
@@ -2186,7 +2192,9 @@ private:
                 ignore = "true" if ignore_node.value else "false"
             else:
                 ignore = f"static_cast<bool>({self._security_tf_runtime_expr(ignore_node)})"
-            chart_args += f", {la}, {go}"
+            # A symbol resolved to the chart at setup uses the same candle
+            # transform as a statically known chart symbol.
+            chart_args += f", {la}, {go}" + (", true" if info.get("heikinashi") else "")
             feed_args += f", {la}, {go}, {ignore}"
         # A footprint is read from a feed's column, which the chart's bars do
         # not carry: its site reads a feed even for the chart's own symbol.

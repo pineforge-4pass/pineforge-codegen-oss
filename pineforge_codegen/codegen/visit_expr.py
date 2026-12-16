@@ -86,7 +86,9 @@ classes from ``..ast_nodes``.
 from __future__ import annotations
 
 from . import constant_fold
+from .closed_trade_fold import closed_trade_accessor, closed_trade_count
 from .constant_fold import NON_CONSTANT, fold_constant_expression
+from .constant_values import ConstantResolver
 from .run_stops import checked_history_offset, history_offset_guard, request_stop
 from .capacities import literal_history_offset
 
@@ -94,6 +96,7 @@ from ..diagnostic_codes import render_diagnostic
 from ..analyzer.value_bindings import ValueBindings
 from ..dialects import PeriodFormat
 from ..errors import CodegenInvariantError, Phase
+from ..limits import iter_ast_nodes
 from ..parser import short_circuits
 from ..pine_spelling import expr_start
 from ..symbols import TypeSpec
@@ -109,9 +112,11 @@ from ..ast_nodes import (
     ForInStmt,
     ForStmt,
     FuncCall,
+    FuncDef,
     Identifier,
     IfStmt,
     MemberAccess,
+    MethodDef,
     NaLiteral,
     NumberLiteral,
     StrategyDecl,
@@ -1145,12 +1150,8 @@ class ExprVisitor:
                     return "1.618033988749895"
                 if node.member == "rphi":
                     return "0.6180339887498949"
-                if node.member == "abs":
-                    return "std::abs"
-                if node.member == "max":
-                    return "std::max"
-                if node.member == "min":
-                    return "std::min"
+                if node.member not in self._enum_defs.get(ns, ()):
+                    self._refuse_unknown_member(node)
             if ns == "ta":
                 if node.member == "tr":
                     return ("(std::isnan(_s_close[1]) ? "
@@ -1387,6 +1388,8 @@ class ExprVisitor:
                     return "session_islastbar_regular_"
                 return "false"
             if ns == "syminfo":
+                if node.member == "main_tickerid" and self._chart_tickerid_member:
+                    return f"_pf_derive_main_tickerid(this->{self._chart_tickerid_member}, syminfo_.tickerid)"
                 _syminfo = SYMINFO_MEMBER_MAP.get(node.member)
                 if _syminfo is not None:
                     return _syminfo
@@ -1700,40 +1703,76 @@ class ExprVisitor:
             node, left, right,
             lambda left, right: f"(({left}).id {node.op} ({right}).id)")
 
-    @staticmethod
+    def _same_closed_trade_read(self, call: FuncCall, use: Identifier, values) -> bool:
+        """A saved string can only be read back from the same ledger and row."""
+        if (self._security_payload_depth or len(call.args) != 1 or call.kwargs
+                or id(use) not in values.order):
+            return False
+        # An order can change the ledger. A different lexical block can
+        # shadow an index read. Index both boundaries once per program;
+        # a branch condition itself still runs in the enclosing scope.
+        regions = getattr(self, "_trade_read_regions", None)
+        if regions is None:
+            regions = self._trade_read_regions = {}
+            blocks = {}
+            scopes = [None]
+            region = 0
+            for part, depth in iter_ast_nodes(self.ctx.ast):
+                del scopes[depth:]
+                scopes.append(blocks.get(id(part), scopes[-1]))
+                if isinstance(part, IfStmt):
+                    for body in (part.body, part.else_body):
+                        blocks.update((id(stmt), id(body)) for stmt in body)
+                elif isinstance(part, (FuncDef, MethodDef, ForStmt, ForInStmt, WhileStmt, SwitchStmt)):
+                    scopes[-1] = id(part)
+                elif isinstance(part, FuncCall):
+                    if id(part) in values.index.request_scopes:
+                        scopes[-1] = id(part)
+                    if self._call_has_ordered_effect(part):
+                        region += 1
+                if isinstance(part, (Identifier, FuncCall)):
+                    regions[id(part)] = region, scopes[-1]
+        if regions.get(id(call)) != regions.get(id(use)):
+            return False
+        # A repeated getter must not replay an effect, a historical offset
+        # or an index whose binding or value could now be different.
+        for part, _ in iter_ast_nodes(call.args[0]):
+            if isinstance(part, Identifier):
+                if values.index.refs.get(id(part)) in values.index.unstable:
+                    return False
+            elif not isinstance(part, (NumberLiteral, UnaryOp, BinOp)) and not closed_trade_count(part):
+                return False
+        return True
+
     def _closed_trade_text_equality_operands(
-        node: BinOp,
-    ) -> tuple[FuncCall, StringLiteral] | None:
-        """A direct closed-trade text read compared with a NUL-free literal."""
+        self, node: BinOp,
+    ) -> tuple[FuncCall, str] | None:
+        """A closed row's text and a proven, NUL-free string, in either order."""
         if node.op not in ("==", "!="):
             return None
-        call, literal = node.left, node.right
-        if isinstance(call, StringLiteral):
-            call, literal = literal, call
-        if (not isinstance(call, FuncCall)
-                or not isinstance(literal, StringLiteral)
-                or "\0" in literal.value):
-            return None
-        callee = call.callee
-        if (not isinstance(callee, MemberAccess)
-                or callee.member not in _CLOSED_TRADE_TEXT_EQUALS):
-            return None
-        owner = callee.object
-        if (not isinstance(owner, MemberAccess)
-                or owner.member != "closedtrades"
-                or not isinstance(owner.object, Identifier)
-                or owner.object.name != "strategy"):
-            return None
-        return call, literal
+        for read, text in ((node.left, node.right), (node.right, node.left)):
+            if isinstance(read, Identifier):
+                if not isinstance(self.ctx.identifier_binding_nodes.get(id(read)), VarDecl):
+                    continue
+            elif not isinstance(read, FuncCall):
+                continue
+            values = ConstantResolver.for_program(self, self.ctx.ast)
+            call = values.immutable_source(read)
+            if closed_trade_accessor(call) not in _CLOSED_TRADE_TEXT_EQUALS:
+                continue
+            value = values.plain_string_default(values.immutable_source(text))
+            if value is not None and (call is read or self._same_closed_trade_read(call, read, values)):
+                return call, value
+        return None
 
     def _closed_trade_text_equals_cpp(self, node: BinOp) -> str | None:
         operands = self._closed_trade_text_equality_operands(node)
         if operands is None:
             return None
-        call, literal = operands
+        call, value = operands
         index = self._trade_index_cpp(call)
         self._reads_trade_history = True
-        escaped = f'"{self._cpp_string_escape(literal.value)}"'
+        escaped = f'"{self._cpp_string_escape(value)}"'
         helper = _CLOSED_TRADE_TEXT_EQUALS[call.callee.member]
         # sizeof counts the emitted bytes, including UTF-8 and escaped bytes.
         # A literal that holds a NUL is not lowered here (the operand check

@@ -33,6 +33,7 @@ COLOR_CONSTANT_VALUES = {
 COLOR_PARAMETERS = {
     "new": ("color", "transp"),
     "rgb": ("red", "green", "blue", "transp"),
+    "from_gradient": ("value", "bottom_value", "top_value", "bottom_color", "top_color"),
     "r": ("color",), "g": ("color",), "b": ("color",), "t": ("color",),
 }
 

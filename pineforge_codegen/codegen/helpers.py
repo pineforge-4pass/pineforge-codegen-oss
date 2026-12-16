@@ -239,7 +239,7 @@ def color_alpha_cast(value_cpp: str, whole: bool = False) -> str:
     11 (tests/test_e2e_color_tapes.py). TradingView's
     ``color.new``/``color.rgb`` treat a missing transparency as 100 (fully
     transparent); the integer ``na`` sentinel would read as a transparency
-    far below 0. ``whole`` marks an integer literal from 0 to 100, which keeps
+    far below 0. ``whole`` marks a proven integer from 0 to 100, which keeps
     the historic ``(int)`` conversion: it leaves the value as it is.
     """
     value = "(int)_pf_color_v" if whole else "(double)_pf_color_v"
@@ -614,6 +614,8 @@ CPP_TEMPORARY_NAMES = frozenset("""
     _nz_v _nz_y _fixnan_v _pna_l _pna_r _pfc_l _pfc_r _pfc_eq _hv _hidx _sv
     _out _func_ret _pf_v _pf_idx_v _pf_idx_t _pf_bool_v _pf_bool_t
     _pf_color_v _pf_color_t _pf_color_base _pf_color_alpha _pf_sign_v
+    _pf_gradient_v _pf_gradient_lo _pf_gradient_hi _pf_gradient_a _pf_gradient_b
+    _pf_fraction _pf_packed _pf_shift _pf_from _pf_to
     _pf_series_raw _pf_raw _pf_val_t _pf_out _pf_prior
     _pf_hist_offset_raw _pf_hist_offset_numeric _pf_hist_offset _pf_hist_bar
     _pf_calendar_ts _pf_calendar_tz

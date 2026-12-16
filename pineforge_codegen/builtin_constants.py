@@ -11,6 +11,11 @@ from .symbols import PineType, TypeSpec
 
 
 STRING_CONSTANT_VALUES = {
+    # Drawing options travel as strings until the arena call, including
+    # through aliases, function parameters and conditional expressions.
+    "xloc": {name: name for name in ("bar_index", "bar_time")},
+    "yloc": {name: name for name in ("price", "abovebar", "belowbar")},
+    "extend": {name: name for name in ("none", "left", "right", "both")},
     "size": {name: name for name in ("auto", "tiny", "small", "normal", "large", "huge")},
     "position": {
         f"{vertical}_{horizontal}": f"{vertical}_{horizontal}"

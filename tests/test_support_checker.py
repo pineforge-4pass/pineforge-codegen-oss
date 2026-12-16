@@ -197,12 +197,10 @@ def test_unknown_request_function_rejected():
     _expect_error(src, "Only request.security")
 
 
-def test_color_from_gradient_warns_not_rejected():
-    # Cosmetic charting helper: no backtest-logic effect. Warned (no-op),
-    # not rejected; codegen emits a default color.
+def test_color_from_gradient_is_a_supported_value():
     src = PRELUDE + "c = color.from_gradient(close, 0, 100, color.red, color.green)\n"
     assert not _errors(src)
-    assert any("from_gradient" in w.message for w in _warnings(src))
+    assert not any("from_gradient" in w.message for w in _warnings(src))
 
 
 def test_unknown_color_function_rejected():

@@ -9,6 +9,7 @@ from ..external_requests import CAPABILITY_UNPINNED_ANNOTATION
 from ..limits import iter_ast_nodes
 from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 from ..signatures import STRATEGY_PARAMETERS
+from .constant_values import ConstantResolver
 from .strategy_declaration import DECLARATION_VALUES, strategy_arguments
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
@@ -82,26 +83,48 @@ def _literal(node):
     return _expression(node), False
 
 
-def _order_arguments(node):
-    name = _expression(node.callee)
-    positional = {
-        "strategy.entry": ("id", "direction", "qty", "limit", "stop", "oca_name", "oca_type", "comment", "alert_message", "disable_alert"),
-        "strategy.exit": ("id", "from_entry", "qty", "qty_percent", "profit", "limit", "loss", "stop", "trail_price", "trail_points", "trail_offset", "oca_name", "comment", "alert_message", "alert_profit", "alert_loss", "alert_trailing", "disable_alert"),
-        "strategy.close": ("id", "comment", "qty", "qty_percent", "alert_message", "immediately", "disable_alert"),
-        "strategy.close_all": ("comment", "alert_message", "immediately", "disable_alert"),
-    }.get(name, ())
-    arguments = {positional[index] if index < len(positional) else f"positional_{index}": argument
-                 for index, argument in enumerate(node.args)}
-    if arguments.keys() & node.kwargs.keys():
-        arguments["duplicate_argument"] = None
-    arguments.update(node.kwargs)
-    return arguments
+def _is_order_default(emitter, name, parameter):
+    from .order_shapes import parameter_class
+
+    if parameter_class(name, parameter, {}) == "absent":
+        return True
+    # The lowering records scalar defaults as C++ literals. Typed missing
+    # values have no scalar equivalent; only the lowering can prove them.
+    try:
+        default = json.loads(parameter.default)
+    except json.JSONDecodeError:
+        return False
+    values = ConstantResolver.for_program(emitter, emitter.ctx.ast)
+    proof = values.expression(values.immutable_source(parameter.node))
+    if proof is None:
+        return False
+    value = proof.value
+    if type(default) in (int, float):
+        return type(value) in (int, float) and value == default
+    return type(value) is type(default) and value == default
 
 
-def _order_shape(node):
+def _default_order_arguments(emitter):
+    """Arguments known to lower to the omitted value at every emitted site."""
+    defaults = set()
+    supplied = set()
+    for record in emitter._order_shape_calls.values():
+        for name, parameter in record.parameters.items():
+            arg = parameter.node
+            if arg is None or parameter.default is None:
+                continue
+            bucket = defaults if _is_order_default(emitter, name, parameter) else supplied
+            bucket.add(id(arg))
+    return defaults - supplied
+
+
+def _order_shape(emitter, node, defaults):
     name = _expression(node.callee)
-    arguments = _order_arguments(node)
-    if name not in MODELED_ORDER_ARGUMENTS or not set(arguments) <= MODELED_ORDER_ARGUMENTS[name]:
+    if name not in MODELED_ORDER_ARGUMENTS:
+        return name + " (unproven order shape)"
+    bound = emitter._resolve_func_args(node, name)
+    arguments = {key for key, arg in bound.items() if id(arg) not in defaults}
+    if len(bound) != len(node.args) + len(node.kwargs) or not arguments <= MODELED_ORDER_ARGUMENTS[name]:
         return name + (" (unproven exit terms)" if name == "strategy.exit" else " (unproven order shape)")
     if name != "strategy.close_all" and "id" not in arguments:
         return name + " (unproven order id)"
@@ -125,6 +148,7 @@ def capabilities_documents(emitter) -> tuple[str, str]:
     intrabar = False
     recorded = False
     orders = set()
+    defaults = _default_order_arguments(emitter)
     for node, _depth in iter_ast_nodes(emitter.ctx.ast):
         if isinstance(node, StrategyDecl):
             resolved = (node.annotations or {}).get(DECLARATION_VALUES, {})
@@ -149,7 +173,7 @@ def capabilities_documents(emitter) -> tuple[str, str]:
             name, namespace = emitter._resolve_callee(node.callee)
             qualified = _expression(node.callee) or ""
             if qualified.startswith("strategy.") and qualified not in READ_ONLY_STRATEGY_CALLS:
-                orders.add(_order_shape(node))
+                orders.add(_order_shape(emitter, node, defaults))
             if namespace == "request" and name == "security_lower_tf":
                 expression = node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")
                 lower_symbols[id(expression)] = node.args[0] if node.args else node.kwargs.get("symbol")
@@ -187,8 +211,6 @@ def capabilities_documents(emitter) -> tuple[str, str]:
         symbol_node = site.get("symbol_node")
         if site.get("is_lower_tf_array"):
             symbol_node = lower_symbols.get(id(site.get("expr_node")), symbol_node)
-        if isinstance(symbol_node, FuncCall) and site.get("heikinashi") and symbol_node.args:
-            symbol_node = symbol_node.args[0]
         symbol = _expression(symbol_node) if symbol_node is not None else "syminfo.tickerid"
         timeframe = lowering.get("tf")
         if timeframe is None:
