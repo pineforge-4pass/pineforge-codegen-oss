@@ -63,7 +63,9 @@ def test_precalc_keyword_dependency():
 
 
 @pytest.mark.parametrize(("function", "source", "executed"), [
+    # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
     ("highest", "high", "_PFExecutedExtreme<true>"),
+    # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
     ("lowest", "low", "_PFExecutedExtreme<false>"),
 ])
 def test_conditional_extreme_default_source(function, source, executed):
@@ -73,11 +75,13 @@ def test_conditional_extreme_default_source(function, source, executed):
             "if close > open\n"
             f"    result := ta.{function}({args})\n"
         )
+        # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
         assert re.search(
             rf"_ta_{function}_\d+\.compute\(bar_index_, current_bar_\.{source}\b", cpp
         )
         return _member_type(cpp)
 
+    # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
     assert (window(f"{source}, 3") == window(f"length = 3, source = {source}")
             == window("3") == window("length = 3") == executed)
 
