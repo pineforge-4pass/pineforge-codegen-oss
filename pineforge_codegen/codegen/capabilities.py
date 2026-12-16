@@ -216,7 +216,8 @@ def capabilities_documents(emitter) -> tuple[str, str]:
         if timeframe is None:
             timeframe = "timeframe.period" if lowering.get("tf_expr") == "script_tf_" else _expression(site.get("tf_node"))
         lookahead = _expression(site.get("lookahead_node")) or "barmerge.lookahead_off"
-        gaps = _expression(site.get("gaps_node")) or "barmerge.gaps_off"
+        gaps = (_expression(lowering.get("gaps_value"))
+                or _expression(site.get("gaps_node")) or "barmerge.gaps_off")
         if isinstance(symbol_node, Identifier) and symbol_node.name not in emitter._global_mutable_infos:
             symbol = _expression((getattr(emitter.ctx, "global_expr_map", {}) or {}).get(
                 symbol_node.name, symbol_node))
