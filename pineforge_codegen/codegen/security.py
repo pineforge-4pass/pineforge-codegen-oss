@@ -97,7 +97,8 @@ from .helpers import (
 )
 from ..security_contexts import (
     GLOBAL_ANNOTATION, TIMEFRAME_SOURCES_ANNOTATION, UNREACHED_ANNOTATION,
-    _FIXED_INPUT_KINDS, _request_name, _request_payload, plan_security_rebind_stmt,
+    _FIXED_INPUT_KINDS, _request_name, _request_payload, is_chart_symbol,
+    plan_security_rebind_stmt, resolve_ticker,
 )
 from ..symbols import PineType, TypeSpec
 from .tables import (
@@ -2649,10 +2650,7 @@ class SecurityEmitter:
             timeframe = item.get("tf_node")
             lookahead = item.get("lookahead_node")
         return (
-            isinstance(symbol, MemberAccess)
-            and isinstance(symbol.object, Identifier)
-            and symbol.object.name == "syminfo"
-            and symbol.member in {"tickerid", "ticker"}
+            is_chart_symbol(symbol)
             and isinstance(timeframe, StringLiteral)
             and timeframe.value == resolved_tf
             and isinstance(lookahead, MemberAccess)
@@ -5676,18 +5674,18 @@ class SecurityEmitter:
         return False
 
     def _security_nested_heikinashi_request(self, node) -> bool:
-        """Whether ``node``, met while lowering a request's payload, is a
-        ``request.security`` of Heikin-Ashi bars: a ``ticker.heikinashi(...)``
-        symbol, written in the call or held by a global."""
+        """Use the nested request's registered candle transform."""
         if not isinstance(node, FuncCall):
             return False
         if self._resolve_callee(node.callee) != ("security", "request"):
             return False
+        site = self._security_call_for_request(node)
+        if site is not None:
+            return site["heikinashi"]
+        # A payload copied into a helper need not share the original AST identity.
         symbol = node.args[0] if node.args else node.kwargs.get("symbol")
-        if isinstance(symbol, Identifier) and self._security_identifier_is_global_binding(symbol):
-            symbol = (getattr(self.ctx, "global_expr_map", {}) or {}).get(symbol.name, symbol)
-        return (isinstance(symbol, FuncCall)
-                and self._resolve_callee(symbol.callee) == ("heikinashi", "ticker"))
+        return resolve_ticker(symbol, lambda ref: self.ctx.global_expr_map.get(ref.name)
+                              if self._security_identifier_is_global_binding(ref) else None).heikinashi
 
     def _security_call_has_state(self, call) -> bool:
         """Whether lowering the user call ``call`` in a payload advances

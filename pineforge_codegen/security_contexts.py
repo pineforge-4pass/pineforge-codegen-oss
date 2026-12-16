@@ -134,10 +134,9 @@ _REQUEST_FUNCS = ("security", "security_lower_tf")
 # helpers (``h(x) => g(x + x)``) keeps the earlier lowering.
 _MAX_PAYLOAD_NODES = 256
 _LITERALS = (StringLiteral, NumberLiteral, BoolLiteral, NaLiteral, ColorLiteral)
-# The chart's own symbol strings, and the inputs, registration reads
-# (``ScriptIndex.registration_value``).
+# Other fixed fields registration reads besides the chart identifiers.
 _REGISTRATION_MEMBERS = frozenset({
-    ("syminfo", "tickerid"), ("syminfo", "ticker"), ("syminfo", "prefix"),
+    ("syminfo", "prefix"),
     ("syminfo", "currency"), ("syminfo", "basecurrency"),
 })
 # Primitive named inputs whose value is fixed for a run. Shared by the
@@ -223,6 +222,17 @@ def _request_name(node) -> str | None:
     return None
 
 
+def is_chart_symbol(node) -> bool:
+    """The host supplies the chart's identity before any feed is selected."""
+    from .analyzer.value_bindings import ValueBindings
+    from .codegen.helpers_syminfo import ChartSymbol
+    from .codegen.tables import SYMINFO_MEMBER_MAP
+
+    return (isinstance(node, MemberAccess)
+            and ValueBindings.namespace_name(node.object) == "syminfo"
+            and isinstance(SYMINFO_MEMBER_MAP.get(node.member), ChartSymbol))
+
+
 def ticker_symbol_arg(node: FuncCall):
     """The symbol argument of ``ticker.inherit`` / ``standard`` /
     ``heikinashi``: ``ticker.inherit(from_tickerid, symbol)`` names the
@@ -233,6 +243,64 @@ def ticker_symbol_arg(node: FuncCall):
             and len(node.args) > 1):
         return node.args[1]
     return node.args[0] if node.args else node.kwargs.get("from_tickerid")
+
+
+@dataclass(frozen=True)
+class ResolvedTicker:
+    """The string a ticker renders and the modifiers its request inherits."""
+
+    symbol: ASTNode | None
+    modifiers: frozenset[str] = frozenset()
+
+    @property
+    def heikinashi(self) -> bool:
+        return "heikinashi" in self.modifiers
+
+
+def resolve_ticker(expr, binding=None) -> ResolvedTicker:
+    """Bind a ticker's symbol and modifiers independently, through lexical aliases.
+
+    Keep ordinary symbol expressions intact: registration and request discovery
+    need their original input bindings. A shared donor/target is resolved once.
+    """
+    from .analyzer.value_bindings import ValueBindings
+
+    memo: dict[int, ResolvedTicker | None] = {}
+
+    def resolve(node):
+        key = id(node)
+        if key in memo:
+            return memo[key]
+        value = memo[key] = None  # no constructor, or a cycle
+        if isinstance(node, Identifier) and binding is not None:
+            source = binding(node)
+            if source is not None:
+                value = resolve(source)
+        elif isinstance(node, Ternary):
+            # Registration precedes the first bar: only a modifier carried
+            # by both possible values is known independently of the selector.
+            left, right = resolve(node.true_val), resolve(node.false_val)
+            if left is not None and right is not None:
+                value = ResolvedTicker(node, left.modifiers & right.modifiers)
+        elif (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+              and ValueBindings.namespace_name(node.callee.object) == "ticker"):
+            member = node.callee.member
+            if member in ("inherit", "standard", "heikinashi"):
+                target = ticker_symbol_arg(node)
+                inner = resolve(target)
+                if inner is not None:
+                    target = inner.symbol
+                if member == "inherit":
+                    donor = node.args[0] if node.args else node.kwargs.get("from_tickerid")
+                    value = replace(resolve(donor) or ResolvedTicker(donor), symbol=target)
+                elif member == "standard":
+                    value = ResolvedTicker(target)
+                else:
+                    value = ResolvedTicker(target, frozenset({member}))
+        memo[key] = value
+        return value
+
+    return resolve(expr) or ResolvedTicker(expr)
 
 
 def _request_args(node: FuncCall) -> tuple[object, object]:
@@ -322,7 +390,7 @@ def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
             member = (node.object.name, node.member)
             if member[0] == "barmerge" and member[1] in allowed:
                 result = node
-            elif not enum and member in _REGISTRATION_MEMBERS:
+            elif not enum and (member in _REGISTRATION_MEMBERS or is_chart_symbol(node)):
                 result = node
             else:
                 raise _Unresolvable()
@@ -931,7 +999,8 @@ class ScriptIndex:
                     and self.registration_value(decl.value, seen | {binding}))
         if isinstance(expr, MemberAccess):
             return (isinstance(expr.object, Identifier) and id(expr.object) not in self.refs
-                    and (expr.object.name, expr.member) in _REGISTRATION_MEMBERS)
+                    and ((expr.object.name, expr.member) in _REGISTRATION_MEMBERS
+                         or is_chart_symbol(expr)))
         if isinstance(expr, FuncCall):
             callee = expr.callee
             if isinstance(callee, Identifier):
@@ -1561,17 +1630,9 @@ class _Lowered:
         return self.memo[key]
 
     def _heikinashi_request(self, node) -> bool:
-        """``node`` (a ``request.security``) requests Heikin-Ashi bars: a
-        ``ticker.heikinashi(...)`` symbol, written there or held by a
-        global."""
-        symbol = node.args[0] if node.args else node.kwargs.get("symbol")
-        if isinstance(symbol, Identifier) and self.prog.refs.get(id(symbol), ("",))[0] == "global":
-            symbol = self.declared.get(symbol.name)
-        return (isinstance(symbol, FuncCall) and isinstance(symbol.callee, MemberAccess)
-                and isinstance(symbol.callee.object, Identifier)
-                and symbol.callee.object.name == "ticker"
-                and id(symbol.callee.object) not in self.prog.refs
-                and symbol.callee.member == "heikinashi")
+        """Use the same transform as request registration for nested reads."""
+        symbol, _ = _request_args(node)
+        return resolve_ticker(symbol, lambda ref: _alias_value(self.prog, ref)).heikinashi
 
     def _user_call(self, node, seen: frozenset, globals_ok: bool) -> bool:
         """``node``, a global's value, is a call of a user function the
