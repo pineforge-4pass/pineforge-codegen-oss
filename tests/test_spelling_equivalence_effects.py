@@ -1,4 +1,4 @@
-"""#735 F4: an effect belongs to the resolved call, not the receiver's name."""
+"""An effect belongs to the resolved call, not the receiver's name."""
 
 import pytest
 
@@ -26,7 +26,7 @@ def _value(gen, name):
     return value
 
 
-def test_061_collection_history_method_argument():
+def test_collection_history_method_argument():
     def history(receiver):
         cpp = transpile(HEAD + f"""\
 method countPast(float base, array<float> past) => base + past.size()
@@ -53,7 +53,7 @@ def _assert_series_warning(left, right):
     assert "records under" in left
 
 
-def test_129_tainted_math_method_argument():
+def test_tainted_math_method_argument():
     def diagnostic(receiver):
         return _financial_diagnostic(f"""\
 method abs(float base, float change) =>
@@ -68,7 +68,7 @@ plot({receiver}.abs(other))
     _assert_series_warning(diagnostic("math"), diagnostic("price"))
 
 
-def test_130_tainted_str_length_receiver():
+def test_tainted_str_length_receiver():
     def diagnostic(receiver):
         return _financial_diagnostic(f"""\
 method length(float sample) =>
@@ -82,7 +82,7 @@ plot({receiver}.length())
     _assert_series_warning(diagnostic("str"), diagnostic("sampleValue"))
 
 
-def test_486_tainted_str_method_keyword():
+def test_tainted_str_method_keyword():
     def diagnostic(receiver):
         return _financial_diagnostic(f"""\
 method contains(float limit, float sample) =>
@@ -97,7 +97,7 @@ plot({receiver}.contains(sample = other) ? 1 : 0)
     _assert_series_warning(diagnostic("str"), diagnostic("bound"))
 
 
-def test_487_guarded_ticker_method():
+def test_guarded_ticker_method():
     def diagnostic(receiver):
         return _financial_diagnostic(f"""\
 method standard(float sample) =>
@@ -114,7 +114,7 @@ plot(close)
     _assert_series_warning(diagnostic("ticker"), diagnostic("price"))
 
 
-def test_490_absent_predicate_uses_resolved_result():
+def test_absent_predicate_uses_resolved_result():
     def missing(predicate):
         gen = _translate(f"""\
 found = request.security("BINANCE:BTCUSDT", "60", {predicate})
@@ -141,7 +141,7 @@ plot(total)
     ).can_replay
 
 
-def test_139_unemitted_loop_method_effect():
+def test_unemitted_loop_method_effect():
     def replay(receiver):
         return _loop_replays(f"""\
 method observe(float sample) =>
@@ -158,11 +158,11 @@ float {receiver} = close
     ("a = array.from(close)\n", "a.size()", "array.size(a)"),
     ("a = map.new<int, float>()\n", "a.contains(i)", "map.contains(a, i)"),
 ])
-def test_141_unemitted_loop_collection_read(setup, method, function):
+def test_unemitted_loop_collection_read(setup, method, function):
     assert _loop_replays(setup, method) == _loop_replays(setup, function) == True
 
 
-def test_738_timeframe_condition_call_identity():
+def test_timeframe_condition_call_identity():
     def timeframes(receiver):
         gen = _translate(f"""\
 method choose(float sample) => sample > open
@@ -177,7 +177,7 @@ plot(close)
     assert timeframes("str") == timeframes("price") == {"10", "15", "20", "25"}
 
 
-def test_752_security_argument_inventory_impure_calls():
+def test_security_argument_inventory_impure_calls():
     def inventory(receiver):
         gen = _translate(f"""\
 limitFor(float sample) => sample - 1.0
@@ -196,7 +196,7 @@ plot(draw + adjusted + direct)
     assert inventory("math") == inventory("price") == (0, 0, 1)
 
 
-def test_759_security_timeframe_replay_method_receiver():
+def test_security_timeframe_replay_method_receiver():
     def replay(receiver):
         gen = _translate(f"""\
 method periodFor(float sample) => sample > 0 ? "60" : "240"
@@ -209,7 +209,7 @@ plot(close)
     assert replay("str") == replay("price") == False
 
 
-def test_837_discarded_gradient_argument_method_effect():
+def test_discarded_gradient_argument_method_effect():
     def discarded(receiver):
         cpp = transpile(HEAD + f"""\
 method touch(float sample) =>
@@ -236,7 +236,7 @@ plot(close, color = shade)
     assert re.sub(r"\bpf_safe_math\b", "price", math_cpp) == price_cpp
 
 
-def test_842_mutable_method_read_precedes_writer():
+def test_mutable_method_read_precedes_writer():
     def staged(receiver):
         cpp = transpile(HEAD + f"""\
 var samples = array.from(0.0)
@@ -254,7 +254,7 @@ plot(result)
     assert staged("str") == staged("price") == True
 
 
-def test_856_endless_for_collection_read_liveness():
+def test_endless_for_collection_read_liveness():
     def stopped(read):
         cpp = transpile(HEAD + f"""\
 samples = array.from(close)

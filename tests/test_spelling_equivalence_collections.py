@@ -1,4 +1,4 @@
-"""#735 F7: collection consumers and storage follow the resolved binding."""
+"""Collection consumers and storage follow the resolved binding."""
 
 import re
 
@@ -37,25 +37,25 @@ def _global_read(declaration, body):
     return _snapshot(declaration + f"readIt() =>{body}\nobserved = readIt()\n")
 
 
-def test_row_62_number_element_and_array_result():
+def test_number_element_and_array_result():
     direct = _global_read(NUMBERS, " array.sum(a[1])")
     copied = _global_read(NUMBERS, " array.sum(array.copy(a[1]))")
     assert direct == copied == ["at"]
 
 
-def test_row_64_local_and_method_consumers_of_copy():
+def test_local_and_method_consumers_of_copy():
     local = _global_read(NUMBERS, "\n    part = array.copy(a[1])\n    part.size()")
     chained = _global_read(NUMBERS, " array.copy(a[1]).size()")
     assert local == chained == ["at"]
 
 
-def test_row_65_element_copy_as_argument_or_receiver():
+def test_element_copy_as_argument_or_receiver():
     namespace = _global_read(NUMBERS, " array.size(array.copy(a[1]))")
     method = _global_read(NUMBERS, " array.size((a[1]).copy())")
     assert namespace == method == ["at"]
 
 
-def test_row_66_string_element_is_not_the_array():
+def test_string_element_is_not_the_array():
     def read(expr):
         return _refusal(STRINGS + f"readIt() => {expr}\nobserved = readIt()\n")
 
@@ -65,7 +65,7 @@ def test_row_66_string_element_is_not_the_array():
 
 
 @pytest.mark.parametrize("access", ["array.get(a[1], 0)", "array.join(a[1])"])
-def test_row_67_string_element_direct_and_returned(access):
+def test_string_element_direct_and_returned(access):
     direct = _snapshot(STRINGS + f"readIt() => str.length({access})\n"
                        "observed = readIt()\n")
     returned = _snapshot(STRINGS + f"readIt() => {access}\n"
@@ -74,7 +74,7 @@ def test_row_67_string_element_direct_and_returned(access):
 
 
 @pytest.mark.parametrize("formal", ["array<float> ", ""])
-def test_row_68_typed_and_inferred_parameter_history_alias(formal):
+def test_typed_and_inferred_parameter_history_alias(formal):
     def read(parameter, hint):
         return _snapshot(f"readIt({parameter}x) =>\n"
                          f"    {hint}prior = x[1]\n"
@@ -83,7 +83,7 @@ def test_row_68_typed_and_inferred_parameter_history_alias(formal):
     assert read("array<float> ", "array<float> ") == read(formal, "") == ["reference"]
 
 
-def test_row_69_string_parameter_direct_and_bound_element():
+def test_string_parameter_direct_and_bound_element():
     def read(body):
         return _snapshot("readIt(array<string> x) =>\n    " + body + "\n"
                          + STRINGS + "observed = readIt(a)\n")
@@ -93,7 +93,7 @@ def test_row_69_string_parameter_direct_and_bound_element():
     assert direct == bound == ["at"]
 
 
-def test_row_70_matrix_receiver_argument_and_method():
+def test_matrix_receiver_argument_and_method():
     def read(body):
         return _refusal(f"method previousRows(matrix<float> x) => {body}\n"
                         + MATRIX + "observed = m.previousRows()\n")
@@ -107,7 +107,7 @@ def test_row_70_matrix_receiver_argument_and_method():
     "if close > open\n    a[1]\nelse\n    b",
     "switch\n    close > open => a[1]\n    => b",
 ])
-def test_row_300_concat_after_selection(selection):
+def test_concat_after_selection(selection):
     def lower(value):
         cpp = _cpp(NUMBERS + "b = array.from(high)\n"
                    f"selected = {value}\nselected.concat(b)\n")
@@ -118,13 +118,13 @@ def test_row_300_concat_after_selection(selection):
     assert lower("close > open ? a[1] : b") == lower(selection) == (1, 1, True)
 
 
-def test_row_304_unused_matrix_history_alias():
+def test_unused_matrix_history_alias():
     assert _snapshot(MATRIX + "matrix<float> prior = m[1]\n") == (
         _snapshot(MATRIX + "prior = m[1]\n")
     ) == ["value"]
 
 
-def test_row_305_matrix_parameter_and_method_receiver():
+def test_matrix_parameter_and_method_receiver():
     method = _refusal("method previousRows(matrix<float> x) => matrix.rows(x[1])\n"
                       + MATRIX + "observed = m.previousRows()\n")
     function = _refusal("previousRows(matrix<float> x) => matrix.rows(x[1])\n"
@@ -133,7 +133,7 @@ def test_row_305_matrix_parameter_and_method_receiver():
     assert method[0] == "PF-E6068"
 
 
-def test_row_306_selection_of_one_history_binding():
+def test_selection_of_one_history_binding():
     def read(receiver):
         cpp = _cpp(NUMBERS + "k = bar_index % 2\n"
                    f"observed = array.size({receiver}[k])\n")
@@ -152,15 +152,15 @@ def _shadow(outer, inner):
     return set(re.findall(r"\b(double|std::string) amount\b", cpp))
 
 
-def test_row_321_literal_outer_float():
+def test_written_and_inferred_outer_float_keep_both_declarations():
     assert _shadow("float ", "string ") == _shadow("", "string ") == {"double", "std::string"}
 
 
-def test_row_322_literal_inner_string():
+def test_written_and_inferred_inner_string_keep_both_declarations():
     assert _shadow("float ", "string ") == _shadow("float ", "") == {"double", "std::string"}
 
 
-def test_row_323_float_outer_int_inner_widening():
+def test_int_write_keeps_the_float_declaration_written_or_inferred():
     def read(hint):
         cpp = _cpp(f"{hint}amount = 2.0\n"
                    "seen = 0.0\n"
@@ -175,7 +175,7 @@ def test_row_323_float_outer_int_inner_widening():
     assert declared == read("")
 
 
-def test_row_250_new_prefixed_value_method():
+def test_new_prefixed_method_on_a_value_receiver():
     def result(receiver):
         cpp = _cpp("type Reading\n    float price\n"
                    "method newPrice(Reading self) => self.price + 1.0\n"
@@ -186,14 +186,14 @@ def test_row_250_new_prefixed_value_method():
     assert result("itemArg") == result("Reading") == ["double"]
 
 
-def test_row_816_table_array_switch_arm():
+def test_table_array_switch_arm():
     ordinary = _refusal("items = array.new_table()\n")
     selected = _refusal("items = switch 0\n    0 => array.new_table()\n")
     assert ordinary == selected
     assert "array.new_table" in ordinary[1]
 
 
-def test_row_252_bound_array_constructor_name_is_not_fresh():
+def test_bound_array_constructor_name_is_not_fresh():
     def pass_alias(receiver):
         return _refusal("saved = array.from(close)\n"
                         "method new_float(float self) =>\n"
@@ -207,7 +207,7 @@ def test_row_252_bound_array_constructor_name_is_not_fresh():
     assert "would pass a copy" in ordinary[1]
 
 
-def test_row_1271_bound_untyped_concat_receiver():
+def test_bound_untyped_concat_receiver():
     def storage(receiver):
         # Methods are registered even without calls. The second parameter
         # has a lexical binding but no call-site TypeSpec at planning time.
@@ -219,7 +219,7 @@ def test_row_1271_bound_untyped_concat_receiver():
     assert storage("items") == storage("matrix") == ["class _PFSliceArray"]
 
 
-def test_row_1632_tostring_value_binding():
+def test_tostring_value_binding():
     def reads(argument):
         cpp = _cpp("z = close - close\nshares = math.floor(100 / z)\n"
                    "positive = shares > 0\n"

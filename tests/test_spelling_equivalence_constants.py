@@ -1,4 +1,4 @@
-"""Constant arguments must behave like the values they denote (#735, F9)."""
+"""Constant arguments must behave like the values they denote."""
 
 import pytest
 
@@ -16,7 +16,7 @@ def _diagnostics(body):
     return [(d.code, d.message) for d in result["diagnostics"]]
 
 
-def test_239_drawing_field_current_bar_subscript():
+def test_drawing_field_current_bar_subscript():
     body = (
         "const int offset = 0\n"
         "type DrawState\n    line ln = na\n"
@@ -28,7 +28,7 @@ def test_239_drawing_field_current_bar_subscript():
 
 
 @pytest.mark.parametrize("name", ["time", "time_close"])
-def test_240_current_bar_time_offsets(name):
+def test_current_bar_time_offsets(name):
     def lower(bars, periods):
         cpp = transpile(
             HEAD + "const int step = 3\n"
@@ -43,7 +43,7 @@ def test_240_current_bar_time_offsets(name):
     assert lower("step - 3", "1 - 1") == direct
 
 
-def test_241_untracked_parameter_history_warning():
+def test_untracked_parameter_history_warning():
     body = (
         "f(array<float> values) =>\n"
         "    offset = 2 - 2\n"
@@ -55,7 +55,7 @@ def test_241_untracked_parameter_history_warning():
     assert _diagnostics(body.format("offset")) == direct
 
 
-def test_242_mutable_chart_point_current_bar_history():
+def test_mutable_chart_point_current_bar_history():
     body = (
         "var p = chart.point.from_index(0, 0)\n"
         "p.price := close\n"
@@ -64,7 +64,7 @@ def test_242_mutable_chart_point_current_bar_history():
     assert _diagnostics(body.format("0")) == _diagnostics(body.format("3 - 3"))
 
 
-def test_1333_gaps_on_metadata_without_support_checker():
+def test_gaps_on_metadata_without_support_checker():
     # A currency request exposes the registration metadata even without
     # the support checker's foreign-feed admission.
     def metadata(gaps):
@@ -81,7 +81,7 @@ def test_1333_gaps_on_metadata_without_support_checker():
     assert metadata("policy") == direct
 
 
-def test_1732_chart_request_accepts_fixed_gaps_off():
+def test_chart_request_accepts_fixed_gaps_off():
     body = (
         HEAD + "policy = barmerge.gaps_off\n"
         'x = request.security(syminfo.tickerid, "60", close, gaps = {})\n' + TRADE
@@ -91,7 +91,7 @@ def test_1732_chart_request_accepts_fixed_gaps_off():
     assert emitted_receipt(body.format("policy")) == direct
 
 
-def test_1733_foreign_feed_gaps_admission():
+def test_foreign_feed_gaps_admission():
     def request(gaps):
         result = transpile_full(
             HEAD + "policy = barmerge.gaps_on\nalias = policy\n"
@@ -110,7 +110,7 @@ def test_1733_foreign_feed_gaps_admission():
     "2 > 1 ? barmerge.gaps_on : barmerge.gaps_off",
     "enabled ? barmerge.gaps_on : barmerge.gaps_on",
 ])
-def test_1738_registration_uses_selected_gaps_value(selection):
+def test_registration_uses_selected_gaps_value(selection):
     def registration(gaps):
         result = transpile_full(
             HEAD + 'enabled = input.bool(true, "Keep gaps")\n'
@@ -133,13 +133,62 @@ def test_1738_registration_uses_selected_gaps_value(selection):
         assert emitted == literal
 
 
+@pytest.mark.parametrize("selection", [
+    "if enabled\n    barmerge.gaps_on\nelse\n    barmerge.gaps_on",
+    "switch enabled\n    true => barmerge.gaps_on\n    => barmerge.gaps_on",
+])
+def test_equal_arm_block_selection_registers_its_input_read(selection):
+    def registration(policy):
+        result = transpile_full(
+            HEAD + 'enabled = input.bool(true, "Keep gaps")\n'
+            f"policy = {policy}\n"
+            'x = request.security("TVC:DXY", "60", close, gaps = policy)\n' + TRADE
+        )
+        entry, = result["requests"]
+        line, = [line.strip() for line in result["cpp"].splitlines()
+                 if "register_security_eval(0, _pf_symbol," in line]
+        return entry, line
+
+    ternary, ternary_line = registration("enabled ? barmerge.gaps_on : barmerge.gaps_on")
+    selected, emitted = registration(selection)
+    assert ternary["gaps"] is True
+    assert selected == ternary
+    assert 'get_input_bool("Keep gaps", true)' in ternary_line
+    assert 'get_input_bool("Keep gaps", true)' in emitted
+    # The gaps argument is read at registration in both lines; what precedes it agrees.
+    assert "static_cast<bool>(" in emitted
+    assert (emitted.split("static_cast<bool>(")[0]
+            == ternary_line.split("static_cast<bool>(")[0])
+
+
+def test_input_chosen_gaps_is_read_at_registration():
+    def registration(gaps):
+        result = transpile_full(
+            HEAD + 'enabled = input.bool(true, "Keep gaps")\n'
+            f'x = request.security("TVC:DXY", "60", close, gaps = {gaps})\n' + TRADE
+        )
+        line, = [line.strip() for line in result["cpp"].splitlines()
+                 if "register_security_eval(0, _pf_symbol," in line]
+        return line
+
+    fixed = registration("barmerge.gaps_on")
+    chosen = registration("enabled ? barmerge.gaps_on : barmerge.gaps_off")
+    assert fixed.endswith("input_tf_, false, true, false);")
+    # Only the gaps argument changes: the input decides it when the evaluator is registered.
+    prefix = fixed[:-len("true, false);")]
+    assert chosen.startswith(prefix + "static_cast<bool>(")
+    assert chosen.endswith("), false);")
+    read = chosen[len(prefix):-len(", false);")]
+    assert 'get_input_bool("Keep gaps", true)' in read
+
+
 @pytest.mark.parametrize("call, code, prefix", [
     ('if false\n    strategy.entry("L", strategy.long, qty = {})', "PF-E2098",
      'strategy_entry(std::string("L"), true, na<double>(), na<double>(), '),
     ("strategy.risk.max_position_size({})", "PF-E2099",
      "set_pine_risk_max_position_size((double)("),
 ])
-def test_1680_nonnegative_strategy_argument(call, code, prefix):
+def test_nonnegative_strategy_argument(call, code, prefix):
     def source(argument):
         return HEAD + 'provided = input.int(-1, "Size")\ncap = -1\n' + call.format(argument) + "\n"
 
@@ -167,7 +216,7 @@ def test_1680_nonnegative_strategy_argument(call, code, prefix):
     assert runtime_call("cap") == control.replace("provided", "-1")
 
 
-def test_1730_bare_string_input_with_embedded_nul():
+def test_bare_string_input_with_embedded_nul():
     def setting(default):
         return transpile_full(
             HEAD + 'const string seed = "A\0B"\n'

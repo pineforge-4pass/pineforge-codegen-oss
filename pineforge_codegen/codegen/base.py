@@ -1381,10 +1381,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "tf_expr": tf_expr,
                 "tf_node": tf_node,
                 "gaps_on": is_gaps_on,
-                "gaps_expr": self._security_barmerge_expr(gaps_value, gaps_node),
+                "gaps_expr": self._security_barmerge_expr(gaps_value, gaps_node, "gaps"),
                 "gaps_value": gaps_value or gaps_node,
                 "lookahead_on": is_lookahead_on,
-                "lookahead_expr": self._security_barmerge_expr(lookahead_value, lookahead_node),
+                "lookahead_expr": self._security_barmerge_expr(
+                    lookahead_value, lookahead_node, "lookahead"),
                 "lookahead_value": lookahead_value or lookahead_node,
                 "heikinashi": bool(item.get("heikinashi", False)),
                 "ta_range": ta_range,

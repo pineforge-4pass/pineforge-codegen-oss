@@ -337,14 +337,42 @@ def _request_payload(node: FuncCall):
 
 
 def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
+    """The barmerge constant, or selection of constants, ``expr`` fixes.
+
+    A selection whose arms all name one constant is that constant. Return
+    None when the proof of :func:`resolve_barmerge_selection` fails. The
+    checker and emitter share the rule.
+    """
+    selection = resolve_barmerge_selection(prog, expr, *allowed)
+    return None if selection is None else _one_barmerge_member(selection)
+
+
+def _one_barmerge_member(selection):
+    """Reduce every selection whose arms name the same constant to it."""
+    if not isinstance(selection, Ternary):
+        return selection
+    true_val = _one_barmerge_member(selection.true_val)
+    false_val = _one_barmerge_member(selection.false_val)
+    if (isinstance(true_val, MemberAccess) and isinstance(false_val, MemberAccess)
+            and true_val.member == false_val.member):
+        return true_val
+    if true_val is selection.true_val and false_val is selection.false_val:
+        return selection
+    return replace(selection, true_val=true_val, false_val=false_val)
+
+
+def resolve_barmerge_selection(prog: ScriptIndex, expr, *allowed: str):
     """Expand a selection of barmerge constants fixed before the first bar.
 
     The leaves must retain their enum family. Conditions may read literals,
     inputs and fixed chart facts through lexical aliases. A persistent scalar
     binding may expand to a fixed input call whose default passes this same
     proof. Writes and persistent enum results retain their refusal; other
-    persistent initializers have no admission here. Return None when the
-    proof fails. The checker and emitter share the rule.
+    persistent initializers have no admission here. A proven condition
+    selects its arm; every other condition stays, also between arms that
+    name the same constant, so registration still evaluates it. If, switch
+    and ternary selections all expand to ternaries. Return None when the
+    proof fails.
     """
     from .codegen.constant_fold import fold_constant_expression
 
@@ -451,10 +479,6 @@ def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
             choice, proven = fold_constant_expression(result.condition, {}, {})
             if proven and isinstance(choice, bool):
                 result = result.true_val if choice else result.false_val
-            elif (isinstance(result.true_val, MemberAccess)
-                  and isinstance(result.false_val, MemberAccess)
-                  and result.true_val.member == result.false_val.member):
-                result = result.true_val
         memo[key] = result
         return result
 
@@ -820,8 +844,22 @@ class ScriptIndex:
             for node in _walk(expr) if isinstance(node, (Identifier, FuncCall)))
 
     def immutable_source(self, expr):
-        """Follow aliases and parameters only when every caller supplies one value."""
+        """Follow aliases and parameters only when every caller supplies one value.
+
+        Callers agree when their actuals agree after each proven condition has
+        selected its arm.
+        """
+        from .codegen.constant_fold import fold_constant_expression
+
         memo = {}
+
+        def selected(value, active):
+            while isinstance(value, Ternary):
+                choice, proven = fold_constant_expression(value.condition, {}, {})
+                if not proven or not isinstance(choice, bool):
+                    break
+                value = source(value.true_val if choice else value.false_val, active)
+            return value
 
         def source(value, active):
             if not isinstance(value, Identifier):
@@ -840,7 +878,7 @@ class ScriptIndex:
                     return None
                 result = None
                 for call in self.calls.get(func, ()):
-                    arg = source(self.param_arg(func, call, param), active)
+                    arg = selected(source(self.param_arg(func, call, param), active), active)
                     if arg is None or (result is not None
                                        and self.argument_key(result) != self.argument_key(arg)):
                         return None

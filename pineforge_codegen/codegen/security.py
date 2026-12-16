@@ -1273,29 +1273,22 @@ class SecurityEmitter:
         from ..security_contexts import resolve_barmerge_value
         on, off = f"{family}_on", f"{family}_off"
         value = resolve_barmerge_value(self._security_tf_inventory().index, node, on, off)
-        if value is None and not isinstance(node, MemberAccess):
+        if value is None:
             from ..diagnostic_codes import render_diagnostic
             self._codegen_error(node, *render_diagnostic(error_code, {}))
         return value
 
-    def _security_barmerge_expr(self, value, node) -> str | None:
-        if value is None:
+    def _security_barmerge_expr(self, value, node, family) -> str | None:
+        if value is None or node is None:
             return None
-        # The resolver can prove a single enum from equal arms. Registration
-        # still evaluates the selector when it reads an input or chart fact.
-        if isinstance(value, MemberAccess) and node is not None:
-            index = self._security_tf_inventory().index
-            source = index.immutable_source(node)
-            while isinstance(source, Ternary) and index.registration_value(source.condition):
-                condition, known = fold_constant_expression(
-                    self._substitute_tf_input_reads(source.condition, set()), {}, {})
-                if not known or type(condition) is not bool:
-                    value = replace(source, true_val=value, false_val=value)
-                    break
-                source = index.immutable_source(source.true_val if condition else source.false_val)
-        if isinstance(value, MemberAccess):
+        # Registration evaluates the resolved selection whenever a condition
+        # survives the proof, also when its arms name one constant.
+        from ..security_contexts import resolve_barmerge_selection
+        selection = resolve_barmerge_selection(
+            self._security_tf_inventory().index, node, f"{family}_on", f"{family}_off")
+        if selection is None or isinstance(selection, MemberAccess):
             return None
-        return f"static_cast<bool>({self._security_tf_runtime_expr(value)})"
+        return f"static_cast<bool>({self._security_tf_runtime_expr(selection)})"
 
     def _security_tf_unresolved(self, tf_node, what: str) -> None:
         """Refuse a request.security timeframe registration cannot compute."""

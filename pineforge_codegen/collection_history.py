@@ -1408,7 +1408,6 @@ class CollectionHistoryChecker:
                             message=uses.reject.message, hint=uses.reject.hint)
         if (read.kind == "array" and read.is_global and use.how == "read"
                 and use.form not in ("history", "dimension")
-                and isinstance(read.node.object, Identifier)
                 and self.declaration_scope(read.decl_node_id) == "top"
                 and self._in_request(read.node)):
             # Only the requested evaluator can establish that the entire
@@ -1417,6 +1416,7 @@ class CollectionHistoryChecker:
         why = self._scope_refusal(read, use)
         if (why and read.is_parameter and read.kind == "array"
                 and use.form == "dimension" and isinstance(self._parent.get(id(read.node)), FuncCall)):
+            # Kept from the earlier consumer table, which gave this use the same path.
             # A namespace argument can still use the current array parameter
             # with PF-W5010. A method needs a typed receiver at dispatch.
             return Decision(LEGACY)

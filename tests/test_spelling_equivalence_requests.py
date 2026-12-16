@@ -1,4 +1,4 @@
-"""Issue 735 F2: equivalent request arguments must select the same lowering."""
+"""Equivalent request arguments must select the same lowering."""
 
 import re
 
@@ -35,7 +35,7 @@ def _selection(selection):
     'if pick\n    ""\nelse\n    "240"',
     'switch pick\n    true => ""\n    => "240"',
 ])
-def test_269_empty_selection_arms_use_the_chart_like_a_ternary(selection):
+def test_empty_selection_arms_use_the_chart_like_a_ternary(selection):
     def choices(setup):
         assert 'get_input_bool("Pick", true)' in setup
         return re.findall(r'std::string\("([0-9]*)"\)', setup)
@@ -45,7 +45,7 @@ def test_269_empty_selection_arms_use_the_chart_like_a_ternary(selection):
     assert choices(scalar) == choices(block) == ["", "240"]
 
 
-def test_1534_named_string_cast_in_a_timeframe_arm():
+def test_named_string_cast_in_a_timeframe_arm():
     arm = 'if pick\n    string({})\nelse\n    "240"'
     positional = _selection(arm.format('""'))
     named = _selection(arm.format('x=""'))
@@ -59,14 +59,14 @@ def test_1534_named_string_cast_in_a_timeframe_arm():
     f"noGaps, {ON}",
     f"gaps=(1 > 2 ? barmerge.gaps_on : barmerge.gaps_off), lookahead={ON}",
 ])
-def test_3_default_gaps_and_explicit_off_publish_the_same_close(merge):
+def test_default_gaps_and_explicit_off_publish_the_same_close(merge):
     default = _close()
     explicit = _close(merge=merge, prefix="noGaps = barmerge.gaps_off\n")
     assert default == explicit
     assert "register_security_chart_eval(" in explicit
 
 
-def test_4_close_alias_uses_the_same_publisher():
+def test_close_alias_uses_the_same_publisher():
     direct = _close()
     alias = _close(price="sourcePrice", prefix="price = close\nsourcePrice = price\n")
     assert direct == alias
@@ -86,7 +86,7 @@ def test_chart_publication_follows_reads_of_the_request_result():
 
 
 @pytest.mark.parametrize("call", ['readClose("W")', 'readClose(tf="W")'])
-def test_5_weekly_period_forwarded_by_a_helper(call):
+def test_weekly_period_forwarded_by_a_helper(call):
     direct = _close('"W"')
     forwarded = _registration(transpile(
         HEAD + f'readClose(tf) => request.security(syminfo.tickerid, tf, close, lookahead={ON})\n'
@@ -100,7 +100,7 @@ def test_5_weekly_period_forwarded_by_a_helper(call):
     ("syminfo.tickerid", "period", ON),
     ("syminfo.tickerid", '"D"', "mode"),
 ])
-def test_6_named_chart_request_resolves_immutable_arguments(symbol, period, mode):
+def test_named_chart_request_resolves_immutable_arguments(symbol, period, mode):
     direct = _close()
     named = _registration(_request(
         f"expression=close, lookahead={mode}, symbol={symbol}, timeframe={period}",
@@ -110,7 +110,7 @@ def test_6_named_chart_request_resolves_immutable_arguments(symbol, period, mode
 
 
 @pytest.mark.parametrize("flag", ["islast", "islastconfirmedhistory"])
-def test_762_final_bar_history_offset_uses_runtime_state(flag):
+def test_final_bar_history_offset_uses_runtime_state(flag):
     def reads(condition):
         cpp = _request(f'syminfo.tickerid, "60", close[{condition} ? 1 : 0]')
         return "barstate_islast_" in cpp, "_sec0_hist_close" in cpp
@@ -118,7 +118,7 @@ def test_762_final_bar_history_offset_uses_runtime_state(flag):
     assert reads(f"barstate.{flag} == true") == reads(f"barstate.{flag}") == (True, True)
 
 
-def test_1544_record_field_in_a_history_offset_survives_a_rename():
+def test_record_field_in_a_history_offset_survives_a_rename():
     def reads(name):
         # A tuple can bind a record under a namespace name; a direct
         # constructor declaration with that name is a Pine error.
@@ -133,7 +133,7 @@ def test_1544_record_field_in_a_history_offset_survives_a_rename():
     assert reads("flags") == reads("barstate") == (True, True)
 
 
-def test_7_weekly_request_registers_once_like_its_computed_period():
+def test_weekly_request_registers_once_like_its_computed_period():
     def evaluators(period):
         return re.findall(r"(register_security\w*_eval)\(", _close(period))
 
@@ -141,7 +141,7 @@ def test_7_weekly_request_registers_once_like_its_computed_period():
         "register_security_chart_eval"]
 
 
-def test_8_chart_period_comparison_is_independent_of_day_spelling():
+def test_chart_period_comparison_is_independent_of_day_spelling():
     def dispatch(period):
         setup = _close(period)
         return "register_security_chart_eval(" in setup, "input_tf_ ==" in setup
@@ -150,7 +150,7 @@ def test_8_chart_period_comparison_is_independent_of_day_spelling():
 
 
 @pytest.mark.parametrize("tf", ["H", "1H", "4H"])
-def test_149_hour_period_keeps_main_request_spelling(tf):
+def test_hour_period_keeps_main_request_spelling(tf):
     # 6bdbf0ab: support_checker.py:95,2951-2964 lets the string through.
     # request_discovery.py:258,276,288 and codegen/security.py:1284 keep it;
     # codegen/emit_top.py:2133-2136,2177 uses that exact feed key.
@@ -182,14 +182,14 @@ def test_149_hour_period_keeps_main_request_spelling(tf):
 @pytest.mark.parametrize("option, member", [
     ("adjustment", "none"), ("backadjustment", "off"), ("settlement_as_close", "inherit"),
 ])
-def test_191_noop_adjustment_alias(option, member):
+def test_noop_adjustment_alias(option, member):
     args = f'syminfo.tickerid, "60", close, {option}='
     direct = _request(args + f"{option}.{member}")
     alias = _request(args + "mode", f"initial = {option}.{member}\nmode = initial\n")
     assert _registration(direct) == _registration(alias)
 
 
-def test_192_record_ticker_does_not_become_the_chart_after_a_rename():
+def test_record_ticker_does_not_become_the_chart_after_a_rename():
     def lowering(name):
         result = transpile_full(
             HEAD + 'type Instrument\n    string ticker\n'
@@ -203,7 +203,7 @@ def test_192_record_ticker_does_not_become_the_chart_after_a_rename():
 
 
 @pytest.mark.parametrize("disabled", ["not true", "1 > 2", "staticMode"])
-def test_1677_constant_false_disables_dynamic_requests(disabled):
+def test_constant_false_disables_dynamic_requests(disabled):
     def diagnostic(setting):
         source = (
             '//@version=6\nconst bool staticMode = not true\n'

@@ -2024,7 +2024,9 @@ class TaSiteHelper:
                         if expansions[key] is not None:
                             pending.append((expansions[key], derived, helpers | {name}))
                             continue
-                    if name not in self._PURE_CALLS:
+                    # A user function of a builtin's name is not that builtin.
+                    builtin, _ = self._effect_builtin_callee(node)
+                    if builtin not in self._PURE_CALLS:
                         outside = True
                 else:
                     pending.append((node.callee, derived, helpers))

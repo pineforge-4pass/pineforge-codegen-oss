@@ -808,14 +808,19 @@ class TypeInferer:
         if outer is not None and binding != (id(outer), name):
             return None, None
         value = known[name]
-        # A write that leaves the final value equal to the initializer keeps
-        # the member read. The cached final value still sizes TA constructors.
+        # A written declaration supplies its final value to a read only when
+        # its initializer is a proven stable value that the writes change. A
+        # read can precede the write, so an initializer without that proof,
+        # or a final value equal to it, keeps the member read. The cached
+        # final value still sizes TA constructors.
         if binding in getattr(self, "_writes_by_decl", ()):
             from .constant_values import constant_number
 
             declaration = self.ctx.identifier_binding_nodes.get(id(node))
-            if (isinstance(declaration, VarDecl)
-                    and constant_number(self, self.ctx.ast, declaration.value) == value):
+            initial = declaration.value if isinstance(declaration, VarDecl) else None
+            if (initial is None or not self._expr_is_stable(initial)
+                    or self._arith_expr_to_str(initial) is None
+                    or constant_number(self, self.ctx.ast, initial) == value):
                 return None, None
         shadowed = binding is not None and binding[0] in self.ctx.primitive_block_shadow_types
         return (None if shadowed else value), value
