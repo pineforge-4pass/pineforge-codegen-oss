@@ -805,11 +805,18 @@ class TypeInferer:
             return None, None
         binding = self.ctx.identifier_decl_bindings.get(id(node))
         outer = self._primitive_block_shadow_globals.get(name)
-        # A final value can size a TA constructor, but a chart read can precede the write.
-        if (binding in getattr(self, "_writes_by_decl", ())
-                or (outer is not None and binding != (id(outer), name))):
+        if outer is not None and binding != (id(outer), name):
             return None, None
         value = known[name]
+        # A write that leaves the final value equal to the initializer keeps
+        # the member read. The cached final value still sizes TA constructors.
+        if binding in getattr(self, "_writes_by_decl", ()):
+            from .constant_values import constant_number
+
+            declaration = self.ctx.identifier_binding_nodes.get(id(node))
+            if (isinstance(declaration, VarDecl)
+                    and constant_number(self, self.ctx.ast, declaration.value) == value):
+                return None, None
         shadowed = binding is not None and binding[0] in self.ctx.primitive_block_shadow_types
         return (None if shadowed else value), value
 
