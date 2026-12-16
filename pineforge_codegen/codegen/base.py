@@ -6635,7 +6635,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
     # _get_ta_site / _ta_member_name / _ta_name_from_site / _TA_IMPLICIT_REPLACE
     # / _ta_compute_args_for_site / _security_ta_compute_args_for_site /
-    def _resolve_ta_ctor_arg(self, arg_str: str) -> str:
+    def _resolve_ta_ctor_arg(self, arg_str: str, node=None) -> str:
         """Resolve one TA constructor argument without widening const folding.
 
         ``var`` values deliberately stay out of ``_known_vars`` because normal
@@ -6645,7 +6645,19 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         arithmetic, input/timeframe expressions, shadows, and all mutable or
         history-bearing bindings continue through the existing resolver/reset
         guardrails unchanged.
+
+        ``node`` is the argument as the call reads it. A written declaration
+        sizes the indicator with the value it holds at the call's line when
+        that value is known there.
         """
+        binding = (self.ctx.identifier_decl_bindings.get(id(node))
+                   if isinstance(node, Identifier) else None)
+        if binding in self._writes_by_decl and node.name in self._known_vars:
+            value = self._value_at_line(node, binding, self._known_vars[node.name])
+            if isinstance(value, bool):
+                return "true" if value else "false"
+            if isinstance(value, (int, float)):
+                return str(value)
         resolved = self._resolve_known(arg_str)
         if self._is_compile_time_value(resolved):
             return resolved

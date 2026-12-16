@@ -771,7 +771,7 @@ class TypeInferer:
         if isinstance(node, Identifier):
             if not names:
                 return None
-            return (self._global_int_constant(node.name) if global_scope
+            return (self._global_int_constant(node) if global_scope
                     else self._inlined_int_constant(node))
         if isinstance(node, UnaryOp) and node.op == "-":
             inner = self._pure_int_literal_value(node.operand, names, global_scope)
@@ -821,26 +821,42 @@ class TypeInferer:
         return (None if shadowed else value), value
 
     def _written_value_at(self, node: Identifier, binding, final):
-        """The value a written declaration holds at the read ``node`` on every
-        path and every bar, or None.
+        """The value a written declaration's read ``node`` is emitted as, or
+        None for its member.
+
+        The initializer must be a proven stable value that the writes change;
+        a final value equal to it keeps the member read. Otherwise the read
+        takes the value at its line (``_value_at_line``).
+        """
+        declaration = self.ctx.identifier_binding_nodes.get(id(node))
+        initial = declaration.value if isinstance(declaration, VarDecl) else None
+        if (initial is None or not self._expr_is_stable(initial)
+                or self._arith_expr_to_str(initial) is None):
+            return None
+        from .constant_values import constant_number
+
+        if constant_number(self, self.ctx.ast, initial) == final:
+            return None
+        return self._value_at_line(node, binding, final)
+
+    def _value_at_line(self, node, binding, final):
+        """The value the written declaration ``binding`` holds when the line
+        of ``node`` runs, on every path and every bar, or None.
 
         A final value is cached only when every write is a top-level store or
         sits in top-level ``if`` blocks, so no loop repeats a write. A read in
         a callable runs where it is called. A top-level read before every write
-        sees the initializer when the declaration runs on each bar; a read
-        after every write sees the final value when the last write is
-        unconditional. The initializer must be a proven stable value that the
-        writes change; a final value equal to it keeps the member read.
+        sees the initializer's constant when the declaration runs on each bar;
+        a read after every write sees the final value when the last write is
+        unconditional.
         """
         from .constant_values import constant_number
 
         declaration = self.ctx.identifier_binding_nodes.get(id(node))
-        initial = declaration.value if isinstance(declaration, VarDecl) else None
-        if (initial is None or node.loc is None or not self._expr_is_stable(initial)
-                or self._arith_expr_to_str(initial) is None):
-            return None
-        start = constant_number(self, self.ctx.ast, initial)
-        if start == final:
+        if (not isinstance(declaration, VarDecl) or declaration.value is None
+                or getattr(node, "loc", None) is None):
+            declaration = self._written_declaration(binding)
+        if declaration is None or getattr(node, "loc", None) is None:
             return None
         budget = getattr(self, "_budget", None)
         if budget is not None:
@@ -862,10 +878,18 @@ class TypeInferer:
         writes.sort(key=lambda write: (write[0].loc.line, write[0].loc.col))
         positions = [(write.loc.line, write.loc.col) for write, _ in writes]
         if at < positions[0]:
-            each_bar = not (declaration.is_var or declaration.is_varip)
-            return start if each_bar else None
+            if declaration.is_var or declaration.is_varip:
+                return None
+            return constant_number(self, self.ctx.ast, declaration.value)
         if positions[-1] < at and writes[-1][1] is None:
             return final
+        return None
+
+    def _written_declaration(self, binding):
+        """The top-level declaration a write inventory key names, or None."""
+        for stmt in self.ctx.ast.body or ():
+            if isinstance(stmt, VarDecl) and (id(stmt), stmt.name) == binding:
+                return stmt if stmt.value is not None else None
         return None
 
     def _inlined_int_constant(self, node: Identifier) -> int | None:
@@ -886,15 +910,20 @@ class TypeInferer:
             return None
         return value
 
-    def _global_int_constant(self, name: str) -> int | None:
+    def _global_int_constant(self, node: Identifier) -> int | None:
         """The int constant a top-level name is inlined as (``_known_vars``,
-        not an input, a bar field or a built-in), read at the top level."""
+        not an input, a bar field or a built-in), read at the top level.
+        A written declaration supplies the value it holds at this read's line."""
+        name = node.name
         if name == "na" or name in BAR_FIELDS or name in BAR_BUILTINS:
             return None
         known = getattr(self, "_known_vars", {})
         if name not in known or name in getattr(self, "_input_backed_vars", ()):
             return None
         value = known[name]
+        binding = self.ctx.identifier_decl_bindings.get(id(node))
+        if binding in getattr(self, "_writes_by_decl", ()):
+            value = self._value_at_line(node, binding, value)
         if isinstance(value, bool) or not isinstance(value, int):
             return None
         return value

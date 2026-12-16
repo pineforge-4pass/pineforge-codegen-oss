@@ -1679,8 +1679,10 @@ private:
                 # DO expand to a runtime expr (input-backed / arithmetic-over-input,
                 # incl. function-derived lengths) are safe: the `!_ta_initialized_`
                 # reset overwrites the placeholder before the first compute.
+                ctor_nodes = list(getattr(site, "ctor_nodes", None) or ())
+                ctor_nodes += [None] * (len(site.ctor_args) - len(ctor_nodes))
                 for arg_pos, a in enumerate(site.ctor_args):
-                    r = self._resolve_ta_ctor_arg(a)
+                    r = self._resolve_ta_ctor_arg(a, ctor_nodes[arg_pos])
                     # An argument ``_ta_arg_takes_plan`` sends to the lowering
                     # of ``_ta_dynamic_plan`` that it cannot spell is refused
                     # here, as before string literals were spelled.
@@ -1746,7 +1748,8 @@ private:
                                     "arithmetic over those for TA lengths.")
                         self._codegen_error(getattr(site, "node", None), message, hint=hint)
                 resolved = ([chart_literal] if chart_literal is not None else
-                            [self._resolve_ta_ctor_arg(a) for a in site.ctor_args])
+                            [self._resolve_ta_ctor_arg(a, node)
+                             for a, node in zip(site.ctor_args, ctor_nodes)])
                 # Compile-time placeholder for the init list; the runtime reset
                 # (when the arg is input-derived) overwrites it on the first bar.
                 safe_resolved = []

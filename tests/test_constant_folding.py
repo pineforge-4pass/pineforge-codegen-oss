@@ -338,6 +338,25 @@ def test_unconditional_assignment_supplies_the_final_length(setup):
     assert gen._resolve_ta_ctor_arg("n") == "5"
 
 
+def test_length_read_before_its_write_sizes_the_indicator_with_that_value():
+    cpp = transpile('//@version=6\nstrategy("length before its write")\n'
+                    "int n = 5\na = ta.sma(close, n)\nn := 9\nplot(a)\n")
+    sizes = re.findall(r"\b_ta_sma\w*\((\d+)\)", cpp)
+    assert sizes and set(sizes) == {"5"}, sizes
+
+
+def test_offset_read_between_writes_is_checked_when_it_runs():
+    cpp = transpile('//@version=6\nstrategy("offset between writes")\n'
+                    "int n = 1\nn := 2\nx = close[n]\nn := 3\nplot(x)\n")
+    # The value at the read is not the final one, so the offset is not a proven constant.
+    assert re.search(r"auto _pf_idx_v = \([^;]*\bn\b[^;]*\);", cpp), cpp
+
+
+def test_top_level_width_reads_a_written_name_at_its_line():
+    gen = _generator("int n = 5\nbig = n * 1000000000\nn := 1\n")
+    assert gen._literal_wide_global("big")
+
+
 def _bar_store(cpp, name):
     """The right-hand side of the one store of ``name`` in the bar body."""
     stores = re.findall(rf"^ +{name} = (.+);$", cpp, re.M)
