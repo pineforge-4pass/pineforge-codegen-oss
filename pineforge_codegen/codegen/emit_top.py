@@ -2060,7 +2060,8 @@ private:
                 if tf_expr:
                     la = info.get("lookahead_expr") or (
                         "true" if info["lookahead_on"] else "false")
-                    go = "true" if info.get("gaps_on") else "false"
+                    go = info.get("gaps_expr") or (
+                        "true" if info["gaps_on"] else "false")
                     # Heikin-Ashi same-symbol read: emit the 6th arg only when set
                     # so every non-HA strategy's generated code stays byte-identical
                     # (the engine param defaults to false).
