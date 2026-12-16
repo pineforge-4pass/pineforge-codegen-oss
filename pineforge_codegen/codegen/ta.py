@@ -1110,7 +1110,7 @@ class TaSiteHelper:
         return site.class_name in ("ta::Lowest", "ta::Highest")
 
     def _is_block_extreme(self, site: "TACallSite") -> bool:
-        # A default source supplies a value, not an execution-window mark.
+        # The analyzer marks the bound call in its execution context.
         return (site.uses_execution_window
                 or site.member_name in getattr(self, "_lazy_helper_extreme_members", ()))
 

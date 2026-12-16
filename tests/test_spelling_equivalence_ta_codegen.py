@@ -62,11 +62,11 @@ def test_precalc_keyword_dependency():
     assert steps("text") == steps("string = text") == []
 
 
-@pytest.mark.parametrize(("function", "source", "chart", "executed"), [
-    ("highest", "high", "pineforge::source::PineFixedHighest", "_PFExecutedExtreme<true>"),
-    ("lowest", "low", "pineforge::source::PineFixedLowest", "_PFExecutedExtreme<false>"),
+@pytest.mark.parametrize(("function", "source", "executed"), [
+    ("highest", "high", "_PFExecutedExtreme<true>"),
+    ("lowest", "low", "_PFExecutedExtreme<false>"),
 ])
-def test_conditional_extreme_default_source(function, source, chart, executed):
+def test_conditional_extreme_default_source(function, source, executed):
     def window(args):
         cpp = transpile(
             HEADER + "float result = na\n"
@@ -74,14 +74,24 @@ def test_conditional_extreme_default_source(function, source, chart, executed):
             f"    result := ta.{function}({args})\n"
         )
         assert re.search(
-            rf"_ta_{function}_\d+\.compute\((?:bar_index_, )?current_bar_\.{source}\b", cpp
+            rf"_ta_{function}_\d+\.compute\(bar_index_, current_bar_\.{source}\b", cpp
         )
         return _member_type(cpp)
 
-    # Both overloads bind the same bar field. The analyzer assigns the
-    # clock per overload; keyword order must not change either decision.
-    assert window("3") == window("length = 3") == chart
-    assert window(f"{source}, 3") == window(f"length = 3, source = {source}") == executed
+    assert (window(f"{source}, 3") == window(f"length = 3, source = {source}")
+            == window("3") == window("length = 3") == executed)
+
+
+@pytest.mark.parametrize(("function", "source"), [("highest", "high"), ("lowest", "low")])
+def test_extreme_default_source_with_finite_length(function, source):
+    def windows(args):
+        cpp = transpile(HEADER + "n = close > open ? 2 : 5\n"
+                        f"result = ta.{function}({args})\n")
+        return re.findall(rf"^    (\w[\w:<>, ]*) _ta_{function}_\d+;$", cpp, re.M)
+
+    expected = [f"pineforge::source::PineFixed{function.capitalize()}"] * 2
+    assert (windows(f"{source}, n") == windows(f"length = n, source = {source}")
+            == windows("n") == windows("length = n") == expected)
 
 
 def test_lazy_constructor_wrapper_keyword_history():
