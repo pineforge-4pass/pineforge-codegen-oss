@@ -344,14 +344,14 @@ def test_a_nonmatching_loop_does_not_hide_a_later_proved_loop():
         + "float first = 0.0\n"
         + "if strategy.closedtrades > 0\n"
         + "    for i = 0 to strategy.closedtrades - 1\n"
-        + "        first += strategy.closedtrades.profit(i)\n"
+        + "        first += strategy.closedtrades.profit(i + 1)\n"
         + "float second = 0.0\n"
         + "if strategy.closedtrades > 0\n"
         + "    for j = 0 to strategy.closedtrades - 1\n"
         + "        second += 1\n"
         + "plot(first + second)\n"
     )
-    # The inline update is refused; the sole proved guard at 4 owns fold zero.
+    # The forward read is refused; the sole proved guard at 4 owns fold zero.
     _assert_plan(program, (0, (("second", "second"),), (), "_pf_ctf0_"),
                  guard_position=4)
 
@@ -366,6 +366,13 @@ def test_plan_record_fields_are_fixed_and_frozen():
     )
     with pytest.raises(FrozenInstanceError):
         setattr(plan, "index", 10)
+
+
+def _total_plan(*locals_, stem="_pf_ctf0_"):
+    return (0, (("total", "total"),), locals_, stem)
+
+
+PROFIT_LOCAL = ("p", "profit", "double")
 
 
 @pytest.mark.parametrize("source, expected", [
@@ -441,12 +448,11 @@ def test_plan_record_fields_are_fixed_and_frozen():
     pytest.param(_script(tail=(
         'remote = request.security(syminfo.tickerid, "D", expression = total)\n'
     )), (), id="request_keyword_reads_accumulator"),
-    # An equivalent-looking >= guard is outside the exact guard grammar.
+    # Both guards select exactly the nonempty ledgers.
     pytest.param(_script(guard="strategy.closedtrades >= 1"),
-                 (), id="greater_equal_guard"),
-    # Reversing the outer guard is outside the exact grammar.
+                 _total_plan(PROFIT_LOCAL), id="greater_equal_guard"),
     pytest.param(_script(guard="0 < strategy.closedtrades"),
-                 (), id="reversed_outer_guard"),
+                 _total_plan(PROFIT_LOCAL), id="reversed_outer_guard"),
     # A different positive threshold omits a trade count the grammar includes.
     pytest.param(_script(guard="strategy.closedtrades > 1"),
                  (), id="changed_guard_threshold"),
@@ -461,10 +467,10 @@ def test_plan_record_fields_are_fixed_and_frozen():
     # A different upper bound omits the last ledger row.
     pytest.param(_script(loop="for i = 0 to strategy.closedtrades - 2"),
                  (), id="changed_upper_bound"),
-    # A named count is not the exact closedtrades bound expression.
+    # An immutable count still ends the scan at its last row.
     pytest.param(_script(between="count = strategy.closedtrades\n",
                          loop="for i = 0 to count - 1"),
-                 (), id="aliased_count_bound"),
+                 _total_plan(PROFIT_LOCAL), id="aliased_count_bound"),
     # Descending traversal cannot resume an oldest-first prefix.
     pytest.param(_script(loop="for i = strategy.closedtrades - 1 to 0"),
                  (), id="descending_loop"),
@@ -472,9 +478,9 @@ def test_plan_record_fields_are_fixed_and_frozen():
     pytest.param(_script(loop=(
         "for i = strategy.closedtrades - 2 to strategy.closedtrades - 1"
     )), (), id="window_loop"),
-    # Even an explicit unit step is outside the required step=None form.
+    # An explicit unit step also visits consecutive rows.
     pytest.param(_script(loop="for i = 0 to strategy.closedtrades - 1 by 1"),
-                 (), id="explicit_unit_step"),
+                 _total_plan(PROFIT_LOCAL), id="explicit_unit_step"),
     # A nonunit step does not fold all consecutive rows.
     pytest.param(_script(loop="for i = 0 to strategy.closedtrades - 1 by 2"),
                  (), id="nonunit_step"),
@@ -490,25 +496,24 @@ def test_plan_record_fields_are_fixed_and_frozen():
     pytest.param(_script(body=(
         "p = strategy.closedtrades.profit(0)\ntotal += p\n"
     )), (), id="constant_accessor_index"),
-    # Accessor keyword arguments are outside args=[counter], kwargs={} form.
+    # A named index binds the same counter slot.
     pytest.param(_script(body=(
         "p = strategy.closedtrades.profit(trade_num = i)\ntotal += p\n"
-    )), (), id="accessor_keyword"),
+    )), _total_plan(PROFIT_LOCAL), id="accessor_keyword"),
     # An extra positional argument is outside the one-argument accessor form.
     pytest.param(_script(body=(
         "p = strategy.closedtrades.profit(i, 0)\ntotal += p\n"
     )), (), id="accessor_extra_argument"),
-    # Only entry_id and profit are available as row-local accessors.
+    # All registered closed row getters carry their actual result type.
     pytest.param(_script(body=(
         "tag = strategy.closedtrades.exit_id(i)\ntotal += 1\n"
-    )), (), id="third_accessor"),
-    # An inline accessor skips the required local declaration form.
+    )), _total_plan(("tag", "exit_id", "std::string")), id="third_accessor"),
+    # Inline reads need no row locals.
     pytest.param(_script(body="total += strategy.closedtrades.profit(i)\n"),
-                 (), id="inline_accessor_update"),
-    # An inline accessor in a comparison is a proved row read only against a literal.
+                 _total_plan(), id="inline_accessor_update"),
     pytest.param(_script(body=(
         'if strategy.closedtrades.entry_id(i) == tag\n    total += 1\n'
-    ), prefix='string tag = "L"\n'), (), id="inline_comparison_non_literal"),
+    ), prefix='string tag = "L"\n'), _total_plan(), id="inline_comparison_non_literal"),
     # The inline accessor must read the loop's own counter.
     pytest.param(_script(body=(
         'if strategy.closedtrades.entry_id(j) == "L"\n    total += 1\n'
@@ -595,9 +600,9 @@ def test_plan_record_fields_are_fixed_and_frozen():
     pytest.param(_script(body=(
         "string p = strategy.closedtrades.profit(i)\ntotal += p\n"
     )), (), id="wrong_accessor_local_type"),
-    # A local alias is not a direct closed-trade accessor declaration.
+    # Copying an immutable row local preserves its type and origin.
     pytest.param(_script(body=BODY + "copy = p\n"),
-                 (), id="local_alias"),
+                 _total_plan(PROFIT_LOCAL, ("copy", "profit", "double")), id="local_alias"),
     # History inside the body is not a current-row numeric update.
     pytest.param(_script(body=(
         "p = strategy.closedtrades.profit(i)\ntotal += p[1]\n"
@@ -614,9 +619,9 @@ def test_plan_record_fields_are_fixed_and_frozen():
     pytest.param(_script(body=(
         "p = strategy.closedtrades.profit(i)\ntotal := p\n"
     )), (), id="plain_update"),
-    # A negative update is an AST UnaryOp, not a NumberLiteral update.
+    # The sign is part of the constant value.
     pytest.param(_script(body="total += -1\n"),
-                 (), id="unary_update"),
+                 _total_plan(), id="unary_update"),
     # A branch with else is outside the one-arm guard grammar.
     pytest.param(_script(body=(
         "p = strategy.closedtrades.profit(i)\n"
@@ -630,17 +635,17 @@ def test_plan_record_fields_are_fixed_and_frozen():
         "p = strategy.closedtrades.profit(i)\n"
         "if p > 0 and p < 10\n    total += p\n"
     )), (), id="compound_guard"),
-    # Comparing two accessor locals is not a local-to-literal comparison.
+    # Both sides depend only on the same settled row.
     pytest.param(_script(body=(
         "p = strategy.closedtrades.profit(i)\n"
         "q = strategy.closedtrades.profit(i)\n"
         "if p > q\n    total += p\n"
-    )), (), id="two_local_guard"),
-    # A negative source literal parses as UnaryOp, outside the Cmp grammar.
+    )), _total_plan(PROFIT_LOCAL, ("q", "profit", "double")), id="two_local_guard"),
+    # Signed constants also qualify as comparison operands.
     pytest.param(_script(body=(
         "p = strategy.closedtrades.profit(i)\n"
         "if p > -1\n    total += p\n"
-    )), (), id="unary_guard_operand"),
+    )), _total_plan(PROFIT_LOCAL), id="unary_guard_operand"),
     # Ordered string comparisons are outside the equality-only string grammar.
     pytest.param(_script(body=(
         "tag = strategy.closedtrades.entry_id(i)\n"
@@ -715,21 +720,17 @@ def test_plan_record_fields_are_fixed_and_frozen():
         "    for i = 0 to strategy.closedtrades - 1\n"
         "        total += 1\n"
     ), (), id="loop_as_value"),
-    # Any authored temporary-family variable could capture emitted members.
+    # Reserve occupied families without disabling the fold.
     pytest.param(_script(prefix="_pf_ctf0_x = 0\n"),
-                 (), id="temporary_variable_collision"),
-    # The temporary-family exclusion also covers function names.
+                 _total_plan(PROFIT_LOCAL, stem="_pf_ctf1_"), id="temporary_variable_collision"),
     pytest.param(_script(prefix="_pf_ctfUnused() => 0\n"),
-                 (), id="temporary_function_collision"),
-    # Parameter names belong to the authored temporary-family namespace too.
+                 _total_plan(PROFIT_LOCAL), id="temporary_function_collision"),
     pytest.param(_script(prefix="identity(float _pf_ctf2_s0) => _pf_ctf2_s0\n"),
-                 (), id="temporary_parameter_collision"),
-    # A UDT field spelling also reserves the temporary-family prefix.
+                 _total_plan(PROFIT_LOCAL), id="temporary_parameter_collision"),
     pytest.param(_script(prefix="type Cell\n    float _pf_ctf2_s0\n"),
-                 (), id="temporary_field_collision"),
-    # Enum member spellings also reserve the temporary-family prefix.
+                 _total_plan(PROFIT_LOCAL), id="temporary_field_collision"),
     pytest.param(_script(prefix="enum Side\n    _pf_ctf2_s0\n"),
-                 (), id="temporary_enum_collision"),
+                 _total_plan(PROFIT_LOCAL), id="temporary_enum_collision"),
     # Binding strategy as a variable makes namespace resolution ambiguous.
     pytest.param(_script(prefix="strategy = 0\n"),
                  (), id="strategy_variable_shadow"),
@@ -758,26 +759,30 @@ def test_plan_record_fields_are_fixed_and_frozen():
     pytest.param(_script(prefix="alias = strategy\n").replace(
         "strategy.closedtrades", "alias.closedtrades",
     ), (), id="aliased_loop_namespace"),
-    # An authored profit function prevents proving builtin accessor resolution.
+    # Bare functions and methods cannot replace a namespace-qualified getter.
     pytest.param(_script(prefix="profit(int row) => 1.0\n"),
-                 (), id="profit_function_name"),
-    # The string accessor name is subject to the same authored-function exclusion.
+                 _total_plan(PROFIT_LOCAL), id="profit_function_name"),
     pytest.param(_script(prefix='entry_id(int row) => "L"\n'),
-                 (), id="entry_id_function_name"),
-    # An authored method named like an accessor is conservatively excluded too.
+                 _total_plan(PROFIT_LOCAL), id="entry_id_function_name"),
     pytest.param(_script(prefix="method profit(float self) => self\n"),
-                 (), id="profit_method_name"),
+                 _total_plan(PROFIT_LOCAL), id="profit_method_name"),
 ])
-def test_near_misses_return_no_plan_without_mapping_names(source, expected):
+def test_only_proved_scans_map_accumulator_names(source, expected):
     calls = []
 
     def safe_name(name):
         calls.append(name)
         return name
 
-    assert plan_closed_trade_folds(_parse(source), safe_name) == expected
-    # Every rejected shape must leave the safe-name allocator untouched.
-    assert calls == []
+    program = _parse(source)
+    if expected:
+        position = next(i for i, stmt in enumerate(program.body) if isinstance(stmt, IfStmt))
+        _assert_plan(program, expected, safe_name, guard_position=position)
+        assert calls == ["total"]
+    else:
+        assert plan_closed_trade_folds(program, safe_name) == ()
+        # Every rejected shape must leave the safe-name allocator untouched.
+        assert calls == []
 
 
 def test_empty_program_has_no_plan():

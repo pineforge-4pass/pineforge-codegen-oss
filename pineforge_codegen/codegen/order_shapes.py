@@ -11,9 +11,10 @@ from ..ast_nodes import (
     MemberAccess, MethodDef, NaLiteral, NumberLiteral, StringLiteral, SwitchStmt,
     TupleAssign, UnaryOp, VarDecl, WhileStmt,
 )
-from ..limits import iter_ast_nodes, syntax_children
+from ..limits import MAX_NESTING_DEPTH, iter_ast_nodes, syntax_children
 from ..signatures import STRATEGY_SIZING_CONSTANTS
 from .capabilities import READ_ONLY_STRATEGY_CALLS, _expression
+from .constant_values import ConstantResolver
 from .helpers import SECURITY_SERIES_MARK
 from .host_members import HOST_MEMBER_NAMES
 
@@ -266,23 +267,43 @@ def _finite(value) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def _never_na(node, bindings) -> bool:
-    if _finite(_literal(node, bindings)):
-        return True
-    if isinstance(node, Identifier):
-        return node.name in FINITE_BAR_VALUES and node.name not in bindings
-    if isinstance(node, UnaryOp) and node.op in ("+", "-"):
-        return _never_na(node.operand, bindings)
-    if isinstance(node, BinOp):
-        if node.op in ("+", "-"):
-            return _never_na(node.left, bindings) and _never_na(node.right, bindings)
-        if node.op == "*":
-            return ((_finite(_literal(node.left, bindings)) and _never_na(node.right, bindings))
-                    or (_finite(_literal(node.right, bindings)) and _never_na(node.left, bindings)))
-    return False
+class _PriceFacts:
+    """Prove presence at the initializer's lexical site, once per expression."""
+
+    def __init__(self, emitter):
+        self.emitter = emitter
+        self.known = {}
+
+    def never_na(self, node, depth=0) -> bool:
+        if depth > MAX_NESTING_DEPTH:
+            return False
+        values = ConstantResolver.for_program(self.emitter, self.emitter.ctx.ast)
+        node = values.immutable_source(node)
+        key = id(node)
+        if key not in self.known:
+            self.known[key] = False
+            self.known[key] = self._present(node, values, depth)
+        return self.known[key]
+
+    def _present(self, node, values, depth):
+        if isinstance(node, NumberLiteral):
+            return _finite(node.value)
+        if isinstance(node, Identifier):
+            return node.name in FINITE_BAR_VALUES and id(node) not in values.index.refs
+        if isinstance(node, UnaryOp) and node.op in ("+", "-"):
+            return self.never_na(node.operand, depth + 1)
+        if isinstance(node, BinOp):
+            if node.op in ("+", "-"):
+                return self.never_na(node.left, depth + 1) and self.never_na(node.right, depth + 1)
+            if node.op == "*":
+                for factor, price in ((node.left, node.right), (node.right, node.left)):
+                    proof = values.expression(values.immutable_source(factor))
+                    if proof is not None and _finite(proof.value) and self.never_na(price, depth + 1):
+                        return True
+        return False
 
 
-def parameter_class(name, parameter, bindings):
+def parameter_class(name, parameter, bindings, prices=None):
     if parameter.text == parameter.default:
         return "absent"
     value = _literal(parameter.node, bindings)
@@ -302,7 +323,7 @@ def parameter_class(name, parameter, bindings):
     if name in NUMERIC_PARAMETERS:
         if _finite(value):
             return "literal"
-        return "never_na" if _never_na(parameter.node, bindings) else "maybe_na"
+        return "never_na" if prices is not None and prices.never_na(parameter.node) else "maybe_na"
     if name in ("comment", "oca_name"):
         if value == "":
             return "absent"
@@ -396,6 +417,7 @@ def settings_echo(constructor):
 def order_shapes_document(emitter) -> str:
     recorded_nodes = {id(record.node) for record in emitter._order_shape_calls.values()}
     facts = _site_facts(emitter.ctx.ast, emitter.ctx.global_mutable_infos, recorded_nodes)
+    prices = _PriceFacts(emitter)
     records = sorted(emitter._order_shape_calls.values(), key=lambda record: (
         record.node.loc.line if record.node.loc else 0,
         record.node.loc.col if record.node.loc else 0,
@@ -408,7 +430,7 @@ def order_shapes_document(emitter) -> str:
         descriptor = {"site": site, "call": record.call, "context": context}
         if record.form is not None:
             descriptor["form"] = record.form
-        descriptor.update({name: parameter_class(name, parameter, bindings)
+        descriptor.update({name: parameter_class(name, parameter, bindings, prices)
                            for name, parameter in record.parameters.items()})
         calls.append(descriptor)
         ids.append({name: "" if parameter.node is None or _lowers_to_empty_string(parameter)
