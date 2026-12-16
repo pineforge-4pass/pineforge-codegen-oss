@@ -7389,20 +7389,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         variant.get("binding_stack", ()),
                         fallback_args=ctor_site.ctor_args,
                     )
-                    # A literal the request's line holds sizes the copy; no
-                    # reset re-reads the final value (``_security_ta_ctor_at_line``).
-                    at_line = self._security_ta_ctor_at_line(
-                        site, variant.get("binding_stack", ()), ctor_args,
-                        self._security_ta_ctor_line_nodes(
-                            info["sec_id"], site, variant.get("binding_stack", ())))
                     runtime_args = []
                     any_runtime = False
                     for arg_pos, a in enumerate(ctor_args):
                         param = self._ta_ctor_param(site, arg_pos)
                         pine_type = param.pine_type if param is not None else PineType.INT
-                        rt = (None if at_line[arg_pos]
-                              else self._runtime_ctor_arg_for_reset(a, pine_type))
-                        resolved = at_line[arg_pos] or self._resolve_ta_ctor_arg(a)
+                        rt = self._runtime_ctor_arg_for_reset(a, pine_type)
+                        resolved = self._resolve_ta_ctor_arg(a)
                         lowered_variant = ctor_arg_stability is not None
                         stable_variant_arg = (
                             lowered_variant and ctor_arg_stability[arg_pos]

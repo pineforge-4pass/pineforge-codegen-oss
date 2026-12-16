@@ -362,26 +362,6 @@ def test_trace_written_before_a_later_write_reads_the_value_after_the_body():
     assert not re.search(r"\b5\b", trace), trace
 
 
-def test_requested_copy_read_before_a_later_write_is_sized_with_that_value():
-    cpp = transpile('//@version=6\nstrategy("requested length before its write")\n'
-                    'int n = 5\nx = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
-                    "n := 9\nplot(x)\n")
-    # The copy runs at the request's line, where the length is 5.
-    sizes = re.findall(r"\b_sec\d+__ta_sma\w*\((\d+)\)", cpp)
-    assert sizes and set(sizes) == {"5"}, sizes
-    rebuilt = re.findall(r"^\s*_sec\d+__ta_sma\w* = [\w:<>]+\((.*)\);$", cpp, re.M)
-    assert all(args == "5" for args in rebuilt), rebuilt
-
-
-def test_requested_copy_of_a_length_unknown_at_the_request_is_refused():
-    source = ('//@version=6\nstrategy("requested length between writes")\n'
-              'int n = 5\nn := 7\nx = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
-              "n := 9\nplot(x)\n")
-    # Neither the final value nor the chart's storage is the value at the request's line.
-    with pytest.raises(CompileError, match=r"length 'n' .*a later line writes 'n'"):
-        transpile(source)
-
-
 def _sma_calls(cpp):
     return [line for line in cpp.splitlines() if re.search(r"\b_ta_sma\w*\.compute\(", line)]
 

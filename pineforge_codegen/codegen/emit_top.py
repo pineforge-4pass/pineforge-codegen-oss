@@ -1780,14 +1780,7 @@ private:
                         site,
                         variant.get("binding_stack", ()),
                     )
-                    # The value a written declaration holds where the request
-                    # runs, not its final value (``_security_ta_ctor_at_line``).
-                    at_line = self._security_ta_ctor_at_line(
-                        site, variant.get("binding_stack", ()), ctor_args,
-                        self._security_ta_ctor_line_nodes(
-                            info["sec_id"], site, variant.get("binding_stack", ())))
-                    resolved = [at or self._resolve_ta_ctor_arg(a)
-                                for a, at in zip(ctor_args, at_line)]
+                    resolved = [self._resolve_ta_ctor_arg(a) for a in ctor_args]
                     safe_resolved = []
                     for arg_pos, r in enumerate(resolved):
                         rendered = r if self._is_compile_time_value(r) else "1"
