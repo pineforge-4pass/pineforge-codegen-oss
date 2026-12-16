@@ -8121,7 +8121,7 @@ class SecurityEmitter:
                 self._codegen_error(
                     read,
                     f"Unsupported requested-context TA constructor {kind} '{read.name}' "
-                    f"for {site.class_name}: a later line writes '{read.name}', and "
+                    f"for {site.class_name}: another line writes '{read.name}', and "
                     "its value where the request runs is not known.",
                 )
         return literals

@@ -398,8 +398,15 @@ def test_requested_copy_in_a_function_refuses_different_lengths_at_its_calls():
     source = ('//@version=6\nstrategy("different requested lengths")\n'
               'int n = 5\nf() => request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
               "first = f()\nn := 9\nx = first + f()\n" + _TRADE_ON_REQUEST)
-    with pytest.raises(CompileError, match=r"length 'n' .*a later line writes 'n'"):
+    with pytest.raises(CompileError, match=r"length 'n' .*another line writes 'n'"):
         transpile(source)
+
+
+def test_requested_copy_in_an_uncalled_function_needs_no_length():
+    cpp = transpile('//@version=6\nstrategy("requested length in an uncalled function")\n'
+                    'int n = 5\nf() => request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
+                    "n := 9\nx = close - n\n" + _TRADE_ON_REQUEST)
+    assert not re.findall(r"\b_sec\d+__ta_sma", cpp)
 
 
 def test_requested_copy_in_a_lower_timeframe_array_reads_the_length_at_the_request():
@@ -430,7 +437,7 @@ def test_requested_copy_of_a_length_unknown_at_the_request_is_refused():
               'x = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
               "n := 9\nplot(x)\n" + _TRADE_ON_REQUEST)
     # Neither the final value nor the chart's storage is the value at the request's line.
-    with pytest.raises(CompileError, match=r"length 'n' .*a later line writes 'n'"):
+    with pytest.raises(CompileError, match=r"length 'n' .*another line writes 'n'"):
         transpile(source)
 
 
