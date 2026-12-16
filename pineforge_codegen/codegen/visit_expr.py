@@ -98,9 +98,9 @@ from ..dialects import PeriodFormat
 from ..errors import CodegenInvariantError, Phase
 from ..limits import iter_ast_nodes
 from ..parser import short_circuits
-from ..pine_spelling import expr_start
+from ..pine_spelling import expr_start, member_path, name_span
 from ..symbols import TypeSpec
-from ..builtin_constants import builtin_constant
+from ..builtin_constants import ENUM_CONSTANT_VALUES, builtin_constant
 from ..external_requests import UNPINNED_ANNOTATION
 from ..ast_nodes import (
     ASTNode,
@@ -139,18 +139,14 @@ from .types import (
     uses_float_comparator,
 )
 from .tables import (
-    ADJUSTMENT_MAP,
     ALERT_FREQ_VALUES,
     BAR_BUILTINS,
     BAR_FIELDS,
     BAR_SERIES_PUSH,
     COLOR_CONST_MAP,
-    DAYOFWEEK_MAP,
-    DISPLAY_MAP,
     DRAWING_STYLE_NS,
     DRAWING_TYPE_TO_CPP,
-    ON_OFF_INHERIT_MAP,
-    ORDER_DIRECTION_MAP,
+    NAMESPACE_CONSTANTS,
     SKIP_NAMESPACES,
     STRATEGY_DIRECTION_VALUES,
     SYMINFO_MEMBER_MAP,
@@ -233,18 +229,6 @@ def _ast_children(node):
     for name, value in vars(node).items():
         if name not in ("loc", "annotations"):
             yield from _ast_nodes_in(value)
-
-
-def _member_path(node: MemberAccess) -> str:
-    """The dotted spelling of a member read on a namespace name
-    (``strategy.oca.reduce``), for a diagnostic that names it."""
-    members = []
-    while isinstance(node, MemberAccess):
-        members.append(node.member)
-        node = node.object
-    if isinstance(node, Identifier):
-        members.append(node.name)
-    return ".".join(reversed(members))
 
 
 def _ast_nodes_in(value):
@@ -980,10 +964,15 @@ class ExprVisitor:
             return self._visit_expr(StringLiteral(value=currency))
         return "syminfo_.currency"
 
-    def _refuse_unknown_member(self, node: MemberAccess) -> None:
-        """Locate an unhandled namespace read that used to raise ValueError."""
-        self._codegen_error(expr_start(node), *render_diagnostic(
-            "PF-E5036", {"name": _member_path(node)}))
+    def _refuse_unknown_member(self, node: MemberAccess, code: str = "PF-E5105") -> None:
+        """Name the entire undeclared identifier, including its namespace."""
+        self._codegen_error(name_span(node), *render_diagnostic(
+            code, {"name": member_path(node)}))
+
+    def _refuse_unknown_field(self, node: MemberAccess) -> None:
+        """The receiver is a value, so only the field name is missing."""
+        self._codegen_error(name_span(node), *render_diagnostic(
+            "PF-E5106", {"name": node.member}))
 
     @staticmethod
     def _period_cpp(node: MemberAccess, timeframe: str) -> str:
@@ -1056,6 +1045,9 @@ class ExprVisitor:
             constant = builtin_constant(ns, node.member)
             if constant is not None:
                 return f'std::string("{self._cpp_string_escape(constant.value)}")'
+            constants = NAMESPACE_CONSTANTS.get(ns)
+            if constants is not None and node.member in constants:
+                return constants[node.member]
             if ns == "alert" and node.member in ALERT_FREQ_VALUES:
                 # TradingView's const string values (its own tape spells them).
                 return f'std::string("{ALERT_FREQ_VALUES[node.member]}")'
@@ -1151,7 +1143,7 @@ class ExprVisitor:
                 if node.member == "rphi":
                     return "0.6180339887498949"
                 if node.member not in self._enum_defs.get(ns, ()):
-                    self._refuse_unknown_member(node)
+                    self._refuse_unknown_member(node, "PF-E5036")
             if ns == "ta":
                 if node.member == "tr":
                     return ("(std::isnan(_s_close[1]) ? "
@@ -1247,7 +1239,6 @@ class ExprVisitor:
                                    "left_visible_bar_time",
                                    "right_visible_bar_time"):
                     return "0"
-                self._refuse_unknown_member(node)
             if ns == "timeframe":
                 if node.member == "period":
                     return self._period_cpp(node, "script_tf_")
@@ -1274,7 +1265,7 @@ class ExprVisitor:
                 if node.member == "isticks":
                     # Batch engine does not support tick-resolution data.
                     return "false"
-                self._refuse_unknown_member(node)
+                self._refuse_unknown_member(node, "PF-E5036")
             if ns == "barstate":
                 if node.member == "isfirst":
                     return "(bar_index_ == 0)"
@@ -1292,22 +1283,6 @@ class ExprVisitor:
                 if node.member == "islastconfirmedhistory":
                     self._order_shape_host_reads.add("barstate_islast_")
                     return "barstate_islast_"
-                return "false"
-            if ns in ("backadjustment", "settlement_as_close"):
-                # backadjustment.{on,off,inherit} / settlement_as_close.{on,off,inherit}
-                # Emit as integer constants (accepted by engine, which ignores them).
-                # Codegen silently drops these from request.security kwargs.
-                return ON_OFF_INHERIT_MAP.get(node.member, "2")
-            if ns == "adjustment":
-                # adjustment.none / dividends / splits.
-                return ADJUSTMENT_MAP.get(node.member, "0")
-            if ns == "barmerge":
-                # A barmerge constant held or compared as a value (the
-                # analyzer types it int): on 1, off 0. A request's gaps or
-                # lookahead reads the constant as written.
-                return "1" if node.member in ("gaps_on", "lookahead_on") else "0"
-            if ns == "dayofweek":
-                return DAYOFWEEK_MAP.get(node.member, "0")
             if ns == "session":
                 if node.member == "regular":
                     return 'std::string("regular")'
@@ -1386,7 +1361,6 @@ class ExprVisitor:
                 if node.member == "islastbar_regular":
                     self._order_shape_host_reads.add("session_islastbar_regular_")
                     return "session_islastbar_regular_"
-                return "false"
             if ns == "syminfo":
                 if node.member == "main_tickerid" and self._chart_tickerid_member:
                     return f"_pf_derive_main_tickerid(this->{self._chart_tickerid_member}, syminfo_.tickerid)"
@@ -1399,27 +1373,13 @@ class ExprVisitor:
                 # emitter refuses it too.
                 self._codegen_error(expr_start(node), *render_diagnostic(
                     "PF-E1081", {"member": node.member}))
-            if ns == "display":
-                # plot_display (ints for C++; TV uses these in settings — backtest ignores)
-                return DISPLAY_MAP.get(node.member, "0")
-            if ns == "color":
-                if node.member in COLOR_CONST_MAP:
-                    return COLOR_CONST_MAP[node.member]
-                # A declared enum member has its own lowering below.
-                if node.member not in self._enum_defs.get(ns, ()):
-                    self._refuse_unknown_member(node)
-            # Inventoried constants were lowered above, independently of the
-            # renderer. Uninventoried members retain the legacy fallback here;
-            # namespace functions arrive as FuncCalls in visit_call.
-            if ns in DRAWING_STYLE_NS:
-                return "0"
-            if ns in SKIP_NAMESPACES:
+            if ns == "color" and node.member in COLOR_CONST_MAP:
+                return COLOR_CONST_MAP[node.member]
+            if ns == "table" and node.member == "all":
+                # Table handles have no snapshot storage yet.
                 return "0"
             if ns == "currency":
                 return f'std::string("{self._cpp_string_escape(node.member)}")'
-            if ns == "order":
-                # order.ascending / order.descending. Unknown member -> "ascending".
-                return ORDER_DIRECTION_MAP.get(node.member, 'std::string("ascending")')
 
         # Handle nested member access: strategy.oca.reduce, strategy.closedtrades.profit(), etc.
         if isinstance(node.object, MemberAccess):
@@ -1435,12 +1395,10 @@ class ExprVisitor:
                             return "2"
                         if node.member == "none":
                             return "0"
-                        return "0"
                     if sub == "direction":
                         value = STRATEGY_DIRECTION_VALUES.get(node.member)
                         if value is not None:
                             return f'std::string("{self._cpp_string_escape(value)}")'
-                        return "0"
                     if sub == "commission":
                         if node.member == "percent":
                             return "0"
@@ -1448,14 +1406,27 @@ class ExprVisitor:
                             return "1"
                         if node.member == "cash_per_contract":
                             return "2"
-                        return "0"
                     if sub == "opentrades" and node.member == "capital_held":
                         return "open_trades_capital_held()"
-                    return "0"
+                    if sub == "closedtrades" and node.member == "first_index":
+                        # Closed trade indices start at zero and are not trimmed.
+                        return "0"
+                    if sub in ("opentrades", "closedtrades"):
+                        self._refuse_unknown_field(node)
+                    self._refuse_unknown_member(node)
 
         # Enum member access: EnumName.Member -> named int constant (matches emitted const)
         if ns in self._enum_defs and node.member in self._enum_defs[ns]:
             return f"{self._safe_name(ns)}_{self._safe_name(node.member)}"
+
+        # A declared enum or drawing collection can also have a namespace
+        # spelling. Only reject the read after those values have been tried.
+        if ns == "dayofweek":
+            self._refuse_unknown_field(node)
+        if (ns in NAMESPACE_CONSTANTS or ns in ENUM_CONSTANT_VALUES
+                or ns in DRAWING_STYLE_NS or ns in SKIP_NAMESPACES
+                or ns in ("barstate", "session", "color")):
+            self._refuse_unknown_member(node)
 
         # No record field or namespace member matched. Only chart.point
         # exposes raw host fields here.

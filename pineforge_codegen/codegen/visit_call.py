@@ -158,8 +158,10 @@ from ..collection_history import history_annotation, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..diagnostic_codes import render_diagnostic
 from ..errors import CodegenInvariantError
-from ..pine_spelling import expr_start
-from ..external_requests import RECORDED_KEY_ANNOTATION, request_stop_marker
+from ..pine_spelling import expr_start, member_path, name_span
+from ..external_requests import (
+    NO_DATA_REQUEST_FUNCS, RECORDED_KEY_ANNOTATION, request_stop_marker,
+)
 from ..intrinsic_binding import bind_intrinsic_arguments, validate_intrinsic_keywords
 from ..limits import iter_ast_nodes
 from ..reference_casts import na_reference_cast_kind
@@ -2612,7 +2614,15 @@ class CallVisitor:
             ):
                 all_nodes = self._array_function_arg_nodes(func_name, node)
                 if not all_nodes:
-                    return "0"
+                    # A keyword-only call can leave a required slot empty.
+                    # Report the first such slot, even when id1 was supplied.
+                    names = sigs.ARRAY_METHOD_PARAMETERS[func_name]
+                    for keyword in node.kwargs:
+                        if keyword not in names:
+                            self._collection_argument_error(
+                                name_span(node), "array", func_name, "unknown", keyword)
+                    all_nodes = [node.kwargs.get(name) for name in names]
+                    self._require_arguments(f"array.{func_name}", node, names, all_nodes)
                 arr = self._visit_expr(all_nodes[0])
                 spec = self._type_spec_from_expr(all_nodes[0])
                 rest = self._array_method_args(func_name, all_nodes[1:], spec)
@@ -2664,8 +2674,13 @@ class CallVisitor:
                      or id(node) in self.ctx.func_inherited_call_names)):
             return self._emit_function_call(node, func_name, namespace)
 
-        # Skip visual/unsupported namespace calls
         if namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES:
+            # Chart point and polyline calls were handled above. Only tables
+            # still have visual methods without a lowering. A receiver can
+            # also be a script value or type with the same spelling.
+            if (namespace not in SKIP_VAR_TYPES and namespace not in self._udt_defs
+                    and ValueBindings.call_namespace(node) == namespace):
+                self._refuse_unknown_function(node)
             return "0"
         if func_name in SKIP_FUNC_NAMES and namespace is None:
             if "bound_user_function" in (node.annotations or {}):
@@ -2810,8 +2825,10 @@ class CallVisitor:
             if RECORDED_KEY_ANNOTATION in (node.annotations or {}):
                 return (f"_pf_recorded({self._recorded_key_expr(node)}, "
                         f"_pf_rec_missing_{self._recorded_site(node)})")
-            # All other request.* functions
-            return "na<double>()"
+            # Only a declared feed can have a missing data value.
+            if func_name in NO_DATA_REQUEST_FUNCS or func_name in ("economic", "quandl", "seed"):
+                return "na<double>()"
+            self._refuse_unknown_function(node)
 
         # ticker.* calls
         if namespace == "ticker":
@@ -3398,11 +3415,7 @@ class CallVisitor:
                     '([&]() { const std::string _pf_timeframe_arg = '
                     f'({argument_cpp}); return {call}; }}())'
                 )
-            # change, in_seconds and from_seconds are handled above. The
-            # support checker refuses another name but only warns inside a
-            # switch arm; refuse it here the same way.
-            self._codegen_error(expr_start(node), *render_diagnostic(
-                "PF-E1052", {"name": func_name}))
+            self._refuse_unknown_function(node)
 
         # UDT constructor: TypeName.new(field=val, ...)
         if namespace in self._udt_defs and func_name == "new":
@@ -4282,11 +4295,11 @@ class CallVisitor:
 
     def _trade_index_cpp(self, node: FuncCall) -> str:
         """The shared index slot of owning getters and in-place comparisons."""
-        key = f"strategy.{node.callee.object.member}.{node.callee.member}"
-        self._require_arguments(key, node, ("trade_num",), node.args)
+        key = member_path(node.callee)
+        index = node.args[0] if node.args else node.kwargs.get("trade_num")
+        self._require_arguments(key, node, ("trade_num",), (index,))
         # The engine's accessors take an int; preserve na when narrowing a
         # double-valued Pine expression, and evaluate the expression once.
-        index = node.args[0]
         return self._coerce_int_slot(self._visit_expr(index), index, "int")
 
     def _visual_constants(self) -> ConstantResolver:
@@ -4370,12 +4383,17 @@ class CallVisitor:
                 return True
         return False
 
-    def _require_arguments(self, key: str, node: FuncCall, parameters, arguments) -> None:
+    def _refuse_unknown_function(self, node: FuncCall) -> None:
+        self._codegen_error(name_span(node), *render_diagnostic(
+            "PF-E5108", {"name": member_path(node.callee)}))
+
+    def _require_arguments(self, key: str, node: FuncCall, parameters, arguments,
+                           *, code: str = "PF-E5107") -> None:
         """Report the first required parameter left empty after binding."""
         for index, parameter in enumerate(parameters):
             if index >= len(arguments) or arguments[index] is None:
-                self._codegen_error(expr_start(node), *render_diagnostic(
-                    "PF-E2025", {"key": key, "name": parameter}))
+                self._codegen_error(name_span(node), *render_diagnostic(
+                    code, {"key": key, "name": parameter}))
 
     def _gradient_color(self, nodes, args) -> str:
         """Interpolate the four packed ARGB bytes, sampling each input once."""
@@ -4434,7 +4452,7 @@ class CallVisitor:
             # function of an older library may still call it, and that
             # one-argument form keeps the lowering it had (an open gap).
             required = required[:1]
-        self._require_arguments(f"color.{func_name}", node, required, arg_nodes)
+        self._require_arguments(f"color.{func_name}", node, required, arg_nodes, code="PF-E2025")
         args = [self._visit_expr(a) for a in arg_nodes]
         if func_name == "from_gradient":
             # Do not materialize an unused helper-local colour's history.
