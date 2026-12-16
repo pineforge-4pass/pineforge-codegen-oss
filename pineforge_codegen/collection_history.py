@@ -25,8 +25,9 @@ an array or a matrix.
 * ``SUPPORTED``: a variable of the script's top level or of one of its blocks,
   read where a built-in reads or changes it, by ``na()``, as a ``for...in``
   iterable, bound for reads or concat, or given to a function that only reads it.
-  A chart function or method keeps snapshots of its collection arguments,
-  referenced globals and nonpersistent locals per written call.
+  Chart callables keep local array snapshots and typed collection data
+  reads per written call. A dimension alone does not establish an external
+  snapshot.
   The analyzer annotates the read (``COLLECTION_HISTORY_ANNOTATION``).
 * ``LEGACY``: an element-compatible use outside the tracked histories
   keeps the current-element lowering and its warning, as does an unused
@@ -50,8 +51,9 @@ from .ast_nodes import (
     Subscript, SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp,
     VarDecl, WhileStmt,
 )
+from .diagnostic_codes import render_diagnostic
 from .limits import iter_ast_nodes, syntax_children
-from .symbols import SCALAR_TYPE_NAMES, TypeSpec, method_receiver_type_name
+from .symbols import SCALAR_TYPE_NAMES, TypeSpec, is_collection_count, method_receiver_type_name
 
 
 # Set on a ``Subscript`` the checker supports: a dict with the variable
@@ -565,6 +567,11 @@ def _spelling(node: Subscript) -> str:
     return f"{name}[{index}]"
 
 
+def requested_history_refusal(node: Subscript) -> str:
+    """The same located diagnostic applies if replay cannot supply the array."""
+    return render_diagnostic("PF-E6062", {"label": _spelling(node)})[0]
+
+
 def _body_lists(node) -> list[list]:
     """The statement lists directly under ``node``."""
     if isinstance(node, (Program, FuncDef, MethodDef, ForStmt, ForInStmt, WhileStmt)):
@@ -934,6 +941,8 @@ class CollectionHistoryChecker:
         not, but still needs an array consumer, not a scalar renderer.
         """
         method = call.callee.member
+        if is_collection_count(kind, method):
+            return Use("read", node, form="dimension")
         if self._changing(kind, method):
             return Use("change", node, concat_call=(
                 call if kind == "array" and method == "concat" else None))
@@ -949,8 +958,8 @@ class CollectionHistoryChecker:
             if method == "slice":
                 return Use("slice", node, names=names)
             if "render" in names.consumers:
-                return self._reject(call, f"Rendering the array result of array.{method} "
-                                    "on collection history is not supported in PineForge.")
+                return self._reject(call, *render_diagnostic(
+                    "PF-E6013", {"label": f"array.{method}({label})"}))
         return Use("read", node)
 
     def _argument_use(self, call: FuncCall, node, kind: str, label: str) -> Use:
@@ -1062,8 +1071,8 @@ class CollectionHistoryChecker:
         if first:
             if namespace != kind:
                 return self._reject(
-                    node, f"{label} is {_a(kind)}, which TradingView refuses as the "
-                    f"receiver of {namespace}.{member} (CE10123).")
+                    node, f"{label} is {_a(kind)}, which TradingView refuses as an "
+                    f"argument of {namespace}.{member} (CE10123).")
             return self._builtin_receiver_use(self._parent[id(node)], node, kind, label)
         slots = _COLLECTION_SLOTS.get(namespace, {}).get(member, set())
         if positional in slots or keyword in ("id2", "array_id"):
@@ -1335,18 +1344,20 @@ class CollectionHistoryChecker:
 
     # -- decisions -------------------------------------------------------------
 
-    def _scope_refusal(self, read: HistoryRead) -> str | None:
+    def _scope_refusal(self, read: HistoryRead, use: Use) -> str | None:
         """Why PineForge keeps no history of the variable read, else None."""
         label = _spelling(read.node)
         if self._in_request(read.node):
-            return (f"{label} inside a request.security expression is not "
-                    "supported in PineForge: TradingView reads the copies the "
-                    "requested timeframe's bars left, which PineForge does not keep.")
+            return requested_history_refusal(read.node)
         scope = self.declaration_scope(read.decl_node_id)
         if read.in_callable:
+            # Only an array declaration has a local snapshot slot. External
+            # bindings need a collection data consumer, not a dimension or
+            # an operand of a scalar operator.
             if read.owner is not None and (
-                    read.is_parameter or scope == "top"
-                    or (scope == "callable" and not read.is_var)):
+                    (scope == "callable" and read.kind == "array" and not read.is_var)
+                    or ((read.is_parameter or scope == "top")
+                        and use.form not in ("history", "dimension"))):
                 return None
             what = ("parameter" if read.is_parameter
                     else "script variable read in a function" if read.is_global
@@ -1389,21 +1400,26 @@ class CollectionHistoryChecker:
             # of a formal in another, emitted function.
             if (use.how == "copy" and use.form == "parameter"
                     and not use.needs_collection and uses.needs_collection()):
-                return Decision(REFUSED, node=read.node, message=(
-                    f"{label}: supplying an inferred collection parameter from an "
-                    "uncalled function is not supported in PineForge."))
+                return Decision(REFUSED, node=read.node,
+                                message=f"{label} is not supported in PineForge here.")
             return Decision(LEGACY)
         if uses.reject is not None:
             return Decision(REFUSED, node=uses.reject.node or read.node,
                             message=uses.reject.message, hint=uses.reject.hint)
         if (read.kind == "array" and read.is_global and use.how == "read"
+                and use.form not in ("history", "dimension")
                 and isinstance(read.node.object, Identifier)
                 and self.declaration_scope(read.decl_node_id) == "top"
                 and self._in_request(read.node)):
             # Only the requested evaluator can establish that the entire
             # array initializer can be replayed on its clock.
             return Decision(SUPPORTED, "requested")
-        why = self._scope_refusal(read)
+        why = self._scope_refusal(read, use)
+        if (why and read.is_parameter and read.kind == "array"
+                and use.form == "dimension" and isinstance(self._parent.get(id(read.node)), FuncCall)):
+            # A namespace argument can still use the current array parameter
+            # with PF-W5010. A method needs a typed receiver at dispatch.
+            return Decision(LEGACY)
         if why is None:
             decision = self._decide_supported(read, use, uses, label)
             if decision is not None:
@@ -1441,10 +1457,11 @@ class CollectionHistoryChecker:
                     and (not uses.crosses_parameter or (kind == "array" and uses.needs_collection()))):
                 self.nullable_array_parameters.update(uses.nullable_array_parameters)
                 return Decision(SUPPORTED, "reference" if kind == "array" else "copy")
-            # A binding takes the type of its initializer even if nobody
-            # subsequently reads it. Scalar-only legacy consumers below
-            # do not establish a collection requirement.
-            if uses.needs_collection() or (uses.element is None and uses.other is None):
+            # An unused matrix binding has no scalar representation. An
+            # untyped array alias without a collection consumer instead
+            # retains the checked element read and its warning.
+            if uses.needs_collection() or (
+                    kind == "matrix" and uses.element is None and uses.other is None):
                 if uses.element is not None:
                     return Decision(
                         REFUSED, node=read.node,
@@ -1477,8 +1494,7 @@ class CollectionHistoryChecker:
         """Untracked bindings have no snapshot to supply a collection slot."""
         if read.is_parameter:
             return Decision(REFUSED, node=read.node, message=why or (
-                f"{label}: this use of {_a(read.kind)} parameter's history "
-                "is not supported in PineForge."))
+                f"{label}: history for {_a(read.kind)} parameter is not supported in PineForge."))
         if read.kind == "matrix":
             specific = uses.other.message if uses.other is not None else None
             return Decision(REFUSED, node=read.node, message=why or specific or (

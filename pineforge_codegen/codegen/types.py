@@ -62,6 +62,7 @@ from ..symbols import (
     SCALAR_TYPE_NAMES,
     PineType,
     TypeSpec,
+    is_collection_count,
     method_receiver_type_name,
     unify_type_specs,
 )
@@ -1206,15 +1207,9 @@ class TypeInferer:
             member = node.callee.member
             spec, method = self._typed_user_method_info(receiver, member)
             if method is None:
-                if spec is not None and (
-                    (spec.kind in ("array", "map") and member == "size")
-                    or (spec.kind == "matrix" and member in ("rows", "columns", "elements_count"))
-                ):
+                if spec is not None and is_collection_count(spec.kind, member):
                     return False
-                if isinstance(receiver, Identifier) and (
-                    (receiver.name in ("array", "map") and member == "size")
-                    or (receiver.name == "matrix" and member in ("rows", "columns", "elements_count"))
-                ):
+                if isinstance(receiver, Identifier) and is_collection_count(receiver.name, member):
                     return False
         return True
 

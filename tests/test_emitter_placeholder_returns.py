@@ -105,9 +105,6 @@ OPEN_GAPS = {
         "outer_ns == 'strategy'"),
     "array call with no positional receiver and no matching keyword binding": (
         "visit_call.py", "_visit_func_call", "not all_nodes"),
-    "array.new_table": (
-        "visit_call.py", "_visit_func_call",
-        "func_name in _UNLOWERED_ARRAY_FUNCTIONS"),
     "table.*, polyline.*, chart.*, display.*, size.*, position.* calls "
     "inside an expression": (
         "visit_call.py", "_visit_func_call",

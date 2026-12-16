@@ -56,9 +56,12 @@ def test_row_65_element_copy_as_argument_or_receiver():
 
 
 def test_row_66_string_element_is_not_the_array():
-    namespace = _global_read(STRINGS, " array.size(a[1])")
-    method = _global_read(STRINGS, " (a[1]).size()")
-    assert namespace == method == ["at"]
+    def read(expr):
+        return _refusal(STRINGS + f"readIt() => {expr}\nobserved = readIt()\n")
+
+    namespace = read("array.size(a[1])")
+    assert namespace == read("(a[1]).size()")
+    assert namespace[0] == "PF-E6074"
 
 
 @pytest.mark.parametrize("access", ["array.get(a[1], 0)", "array.join(a[1])"])
@@ -92,10 +95,12 @@ def test_row_69_string_parameter_direct_and_bound_element():
 
 def test_row_70_matrix_receiver_argument_and_method():
     def read(body):
-        return _snapshot(f"method previousRows(matrix<float> x) => {body}\n"
-                         + MATRIX + "observed = m.previousRows()\n")
+        return _refusal(f"method previousRows(matrix<float> x) => {body}\n"
+                        + MATRIX + "observed = m.previousRows()\n")
 
-    assert read("matrix.rows(x[1])") == read("(x[1]).rows()") == ["at"]
+    namespace = read("matrix.rows(x[1])")
+    assert namespace == read("(x[1]).rows()")
+    assert namespace[0] == "PF-E6068"
 
 
 @pytest.mark.parametrize("selection", [
@@ -120,11 +125,12 @@ def test_row_304_unused_matrix_history_alias():
 
 
 def test_row_305_matrix_parameter_and_method_receiver():
-    method = _snapshot("method previousRows(matrix<float> x) => matrix.rows(x[1])\n"
-                       + MATRIX + "observed = m.previousRows()\n")
-    function = _snapshot("previousRows(matrix<float> x) => matrix.rows(x[1])\n"
-                         + MATRIX + "observed = previousRows(m)\n")
-    assert method == function == ["at"]
+    method = _refusal("method previousRows(matrix<float> x) => matrix.rows(x[1])\n"
+                      + MATRIX + "observed = m.previousRows()\n")
+    function = _refusal("previousRows(matrix<float> x) => matrix.rows(x[1])\n"
+                        + MATRIX + "observed = previousRows(m)\n")
+    assert method == function
+    assert method[0] == "PF-E6068"
 
 
 def test_row_306_selection_of_one_history_binding():

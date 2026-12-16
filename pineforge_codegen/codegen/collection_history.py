@@ -31,6 +31,7 @@ from ..collection_history import (
     history_annotation,
     history_sources,
     literal_offset,
+    requested_history_refusal,
 )
 from ..ast_nodes import Assignment, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef, VarDecl
 from ..cpp_names import cpp_identifier_fragment
@@ -642,7 +643,7 @@ class CollectionHistoryEmitter:
         if annotation["use"] == "requested":
             frame = self._security_fallback_frame
             if frame is None:
-                self._codegen_error(node, "Array history requires a request.security evaluator.")
+                self._codegen_error(node, requested_history_refusal(node))
             return self._security_array_snapshot(node, frame["args"])
         current = self._visit_expr(node.object)
         use = annotation["use"]

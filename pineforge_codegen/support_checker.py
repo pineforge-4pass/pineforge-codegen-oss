@@ -1947,8 +1947,7 @@ class SupportChecker:
             self._visit_children(node)
             return
         if ns == "array" and name not in SUPPORTED_ARRAY:
-            self._err(node, f"array.{name}(...) is not implemented in PineForge runtime.",
-                      allow_switch_warning=False)
+            self._err(node, f"array.{name}(...) is not implemented in PineForge runtime.")
             self._visit_children(node)
             return
         if ns == "array" and (name == "new" or name in ARRAY_NEW_CTORS):

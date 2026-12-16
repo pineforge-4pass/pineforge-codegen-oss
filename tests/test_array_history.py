@@ -254,22 +254,9 @@ SHAPES = {
     "dynamic_offset_change": (
         "a = array.from(close)\nint k = bar_index % 2\n"
         "(a[k]).push(open)\nr = a.size()\n"),
-    "function_parameter": (
-        "f(array<float> x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
-        "a = array.from(close)\nr = f(a)\n"),
-    "untyped_parameter": (
-        "f(x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
-        "a = array.from(close)\nr = f(a)\n"),
-    "method_receiver": (
-        "method prevSize(array<float> this) =>\n"
-        "    na(this[1]) ? -1 : (this[1]).size()\n"
-        "a = array.from(close)\nr = a.prevSize()\n"),
     "matrix_parameter": (
         "f(matrix<float> x) =>\n    na(x[1]) ? -1.0 : (x[1]).get(0, 0)\n"
         "m = matrix.new<float>(1, 1, close)\nr = f(m)\n"),
-    "global_read_in_a_function": (
-        "a = array.from(close)\n"
-        "f() =>\n    na(a[1]) ? -1 : (a[1]).size()\nr = f()\n"),
     "element_namespace_read_in_a_function": (
         "a = array.from(close, open)\nf() => array.sum(a[1])\nr = f()\n"),
     "copy_receiver_in_a_function": (
@@ -298,9 +285,6 @@ SHAPES = {
     "copy_of_a_block_var": (
         "float r = 0.0\nif close > open\n    var bv = array.from(close)\n"
         "    r := array.size(array.copy(bv[1]))\n"),
-    "request_security_size": (
-        "a = array.from(close)\n"
-        'r = request.security(syminfo.tickerid, "60", (a[1]).size())\n'),
     "copy_in_a_request": (
         "a = array.from(close, open)\n"
         'r = request.security(syminfo.tickerid, "60", array.sum(array.copy(a[1])))\n'),
@@ -452,6 +436,22 @@ def test_a_bare_history_statement_is_refused():
 
 # Forms TradingView accepts whose collection value PineForge does not keep.
 NOT_SUPPORTED = {
+    "function_parameter": (
+        "f(array<float> x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
+        "a = array.from(close)\nr = f(a)\n", "parameter"),
+    "untyped_parameter": (
+        "f(x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
+        "a = array.from(close)\nr = f(a)\n", "parameter"),
+    "method_receiver": (
+        "method prevSize(array<float> this) =>\n"
+        "    na(this[1]) ? -1 : (this[1]).size()\n"
+        "a = array.from(close)\nr = a.prevSize()\n", "parameter"),
+    "global_read_in_a_function": (
+        "a = array.from(close)\n"
+        "f() =>\n    na(a[1]) ? -1 : (a[1]).size()\nr = f()\n", "function"),
+    "request_security_size": (
+        "a = array.from(close)\n"
+        'r = request.security(syminfo.tickerid, "60", (a[1]).size())\n', "request.security"),
     "call_result": (
         "mk(float k) =>\n    array.from(k)\n"
         "float r = 0.0\nif bar_index > 0\n    r := (mk(close)[1]).get(0)\n", "call"),
@@ -579,7 +579,7 @@ HISTORY_LOWERING = {
         "element of the selected current array"),
     "parameter_namespace_size": (
         "f(array<float> x) => array.size(x[1])\na = array.from(close)\nr = f(a)\n",
-        None),
+        "reads the current array in PineForge"),
     "receiver_namespace_get": (
         "method prev(array<float> this) => array.get(this[1], 0)\n"
         "a = array.from(close)\nr = a.prev()\n", None),
@@ -656,15 +656,12 @@ EMITTED_UNCALLED = {
 @pytest.mark.parametrize("name", sorted(EMITTED_UNCALLED))
 def test_a_read_in_an_emitted_uncalled_body_is_decided_as_emitted(name):
     source = _script("a = array.from(close)\n" + EMITTED_UNCALLED[name] + "r = a.size()\n")
-    if name != "an_uncalled_function_s_argument_to_a_called_helper":
-        cpp = transpile(source)
-        assert "_pf_history_array[" not in cpp
-        compile_cpp(cpp, label=name)
-        return
     error = _refusal(source)
     diag = _diag(error, "not supported in PineForge")
     assert diag.location is not None
-    assert diag.location.line == 5
+    assert diag.location.line == {"uncalled_method": 6,
+                                  "called_only_from_an_uncalled_function": 4,
+                                  "an_uncalled_function_s_argument_to_a_called_helper": 5}[name]
 
 
 # Uses TradingView refuses (checked 2026-10-01), each with its code: an

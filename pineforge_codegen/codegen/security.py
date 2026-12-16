@@ -80,7 +80,7 @@ from ..analyzer import (
     FuncInfo, TACallSite, TA_MULTI_CTOR, TA_NO_CTOR, TA_PERIOD_ARG,
 )
 from ..analyzer.value_bindings import ValueBindings
-from ..collection_history import NA_ARRAY_MESSAGE, history_annotation
+from ..collection_history import NA_ARRAY_MESSAGE, history_annotation, requested_history_refusal
 from .. import signatures as sigs
 from ..errors import CompileError, Phase
 from ..external_requests import (
@@ -5797,10 +5797,7 @@ class SecurityEmitter:
             if (history_annotation(node) or {}).get("use") == "requested":
                 plan = self._security_chart_arrays().get(node.object.name)
                 if plan is None:
-                    self._codegen_error(
-                        node, f"{node.object.name}[...] inside a request.security expression "
-                        "is not supported in PineForge: the array cannot be rebuilt "
-                        "from independent requested-bar inputs.")
+                    self._codegen_error(node, requested_history_refusal(node))
                 cpp_t = f"std::shared_ptr<const {self._type_spec_to_cpp(plan[1])}>"
                 self._security_expr_hist_by_node[(sec_id, id(node))] = {
                     "name": name, "type": cpp_t, "object": node.object,
@@ -10911,7 +10908,7 @@ class SecurityEmitter:
     def _security_array_snapshot(self, node, args: tuple) -> str:
         meta = self._security_expr_hist_by_node.get((args[0], id(node)))
         if meta is None or getattr(self, "_security_array_values", None) is None:
-            self._codegen_error(node, "Array history requires a request.security evaluator.")
+            self._codegen_error(node, requested_history_refusal(node))
         plan = self._security_chart_arrays()[node.object.name]
         value, index = self._security_array_operands((node.object, node.index, *plan), args)
         # Only replayable inputs reach this point. A skipped read can use
