@@ -1703,7 +1703,7 @@ if {var_name}
     "var_name",
     ["barstate.islast", "barstate.islastconfirmedhistory"],
 )
-def test_security_history_index_final_bar_members_currently_fold_false(
+def test_security_history_index_final_bar_members_use_runtime_state(
     var_name: str,
 ):
     cpp = _generate(f"""
@@ -1713,11 +1713,9 @@ secured = request.security(
     close[{var_name} ? 1 : 0])
 plot(secured)
 """)
-    # This intentionally pins the current caveat, not the desired chart-scope
-    # semantics: the security history-index folder selects the false (zero)
-    # branch, so the requested evaluator reads its current bar close.
-    assert "_req_sec_0 = bar.close;" in cpp
-    assert "_sec0_hist_close" not in cpp
+    assert "barstate_islast_" in cpp
+    assert "_sec0_hist_close" in cpp
+    assert "_req_sec_0 = bar.close;" not in cpp
 
 
 def test_last_bar_index_uses_runtime_final_index_accessor():

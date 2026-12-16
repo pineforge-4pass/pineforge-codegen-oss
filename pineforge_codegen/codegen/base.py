@@ -1318,10 +1318,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 tf_str, tf_expr = self._resolve_security_tf(
                     tf_node, item.get("containing_func", ""))
 
-            lookahead_value = gaps_value = None
-            if not item.get("dead"):
-                lookahead_value = self._security_barmerge_value(lookahead_node, "lookahead")
-                gaps_value = self._security_barmerge_value(gaps_node, "gaps")
+            if item.get("dead"):
+                lookahead_node = gaps_node = None
+            lookahead_value = self._security_merge_value(lookahead_node, "lookahead", "PF-E1085")
+            gaps_value = self._security_merge_value(gaps_node, "gaps", "PF-E1084")
+            is_lookahead_on = getattr(lookahead_value, "member", None) == "lookahead_on"
+            is_gaps_on = getattr(gaps_value, "member", None) == "gaps_on"
 
             # A request in an unreachable helper has no payload arguments to
             # bind and needs no requested-context TA buffers or constructors.
@@ -1368,19 +1370,22 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     )
                     self._security_ta_variant_names[(sec_id, idx, signature)] = member_name
                 ta_variants[idx] = variants
-            chart_publication = self._security_chart_publication_eligible(item, tf_str)
+            # A gaps selection still awaiting its input is not a fixed gaps_off.
+            chart_publication = (is_lookahead_on and not is_gaps_on
+                                 and not isinstance(gaps_value, Ternary)
+                                 and self._security_chart_publication_eligible(item))
             item["chart_publication"] = chart_publication
             self._security_eval_info.append({
                 "sec_id": sec_id,
                 "tf": tf_str,
                 "tf_expr": tf_expr,
                 "tf_node": tf_node,
-                "gaps_on": getattr(gaps_value, "member", None) == "gaps_on",
-                "gaps_expr": self._security_barmerge_expr(gaps_value),
-                "gaps_value": gaps_value,
-                "lookahead_on": getattr(lookahead_value, "member", None) == "lookahead_on",
-                "lookahead_expr": self._security_barmerge_expr(lookahead_value),
-                "lookahead_value": lookahead_value,
+                "gaps_on": is_gaps_on,
+                "gaps_expr": self._security_barmerge_expr(gaps_value, gaps_node),
+                "gaps_value": gaps_value or gaps_node,
+                "lookahead_on": is_lookahead_on,
+                "lookahead_expr": self._security_barmerge_expr(lookahead_value, lookahead_node),
+                "lookahead_value": lookahead_value or lookahead_node,
                 "heikinashi": bool(item.get("heikinashi", False)),
                 "ta_range": ta_range,
                 "ta_indices": sorted(ta_indices),

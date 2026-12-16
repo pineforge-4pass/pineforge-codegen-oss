@@ -144,6 +144,39 @@ def declaration_only_constants(program):
     return {id(candidates[name]) for name in allowed - escapes}
 
 
+def _binding_value(statement, known_values, reassigned_names, **fold_context):
+    """Keep the typed binding for both specialization and declaration analysis."""
+    if (not isinstance(statement, VarDecl) or statement.is_var or statement.is_varip
+            or statement.name in reassigned_names
+            or (statement.annotations or {}).get("qualifier") in ("series", "simple")):
+        return NON_CONSTANT
+    binding = fold_constant_binding(statement.value, known_values, _NAMED_CONSTANTS, **fold_context)
+    return binding if binding is not None else NON_CONSTANT
+
+
+def strategy_setting(program, statement, name, reassigned_names):
+    """Read one setting during request specialization, before analysis."""
+    values = (statement.annotations or {}).get(DECLARATION_VALUES)
+    if values is not None:
+        return values.get(name)
+    try:
+        argument = strategy_arguments(statement).get(name)
+    except CompileError:
+        # Analysis owns the located declaration diagnostic.
+        return None
+    if argument is None:
+        return None
+    known_values = {}
+    for prior in program.body:
+        if prior is statement:
+            break
+        if isinstance(prior, (VarDecl, FuncDef, EnumDecl, TypeDecl)):
+            known_values[prior.name] = _binding_value(
+                prior, known_values, reassigned_names, declaration=prior)
+    value, proven = fold_constant_expression(argument, known_values, _NAMED_CONSTANTS)
+    return value if proven else None
+
+
 def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, budget=None):
     """Resolve only preceding, nonpersistent, never-reassigned declarations.
 
@@ -173,14 +206,12 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
         if budget is not None and index % 128 == 0:
             budget.check(statement.loc, Phase.ANALYZER)
         if isinstance(statement, VarDecl):
-            binding = fold_constant_binding(
-                statement.value, known_values, _NAMED_CONSTANTS,
+            binding = _binding_value(
+                statement, known_values, reassigned_names,
                 storage_type=reads.member_type(statement, ordered), reads=reads,
             )
-            if (binding is None or statement.is_var or statement.is_varip
-                    or statement.name in reassigned_names
-                    or (statement.annotations or {}).get("qualifier") in ("series", "simple")):
-                known_values[statement.name] = NON_CONSTANT
+            known_values[statement.name] = binding
+            if binding is NON_CONSTANT:
                 continue
             value = binding.value
             if (id(statement) in declaration_only and isinstance(value, NamedConstant)
@@ -189,7 +220,6 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
                     **(statement.annotations or {}), DECLARATION_ONLY_CONSTANT: True,
                 }
             reads._collect_known_var(statement)
-            known_values[statement.name] = binding
         elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
             known_values[statement.name] = NON_CONSTANT
         elif isinstance(statement, StrategyDecl):
