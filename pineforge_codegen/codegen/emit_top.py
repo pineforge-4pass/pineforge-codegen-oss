@@ -1028,7 +1028,8 @@ private:
             )
         return name
 
-    def _collect_script_state_members(self, declaration_lines: list[str]) -> list[str]:
+    def _collect_script_state_members(self, declaration_lines: list[str],
+                                      precalc_members: set[str]) -> list[str]:
         """Return every rollback-relevant generated member in declaration order.
 
         Precalculated TA result vectors and their mode flag are immutable once
@@ -1047,7 +1048,7 @@ private:
             name = self._script_state_member_name(line)
             if name is None:
                 continue
-            if name == "_use_precalc" or name.startswith("_precalc_"):
+            if name in precalc_members:
                 continue
             if (getattr(self, "_array_journal_members", {})
                     and name == self._array_journal_member_name):
@@ -1686,7 +1687,7 @@ private:
                     if ((refusal is not None and arg_pos in refusal["refused"])
                             or (not self._is_compile_time_value(r)
                                 and (self._runtime_ctor_arg_for_reset(a) is None
-                                     or self._ta_arg_takes_plan(site, arg_pos, a)))):
+                                     or self._ta_arg_takes_plan(site, arg_pos)))):
                         # A TA source reached through request.security can have
                         # several helper-bound constructor variants. Validate
                         # only variants of this exact source node before the
@@ -3704,14 +3705,25 @@ private:
             return
 
         checked_precalc = self._has_checked_precalculated_ta()
+        aliases = self._precalc_bar_aliases()
+        used = {
+            key
+            for index, site in enumerate(self.ctx.ta_call_sites)
+            if index not in self._dead_ta_indices and self._ta_site_uses_precalc(site)
+            for key in self._ta_precalc_alias_reads(site)
+        } if aliases else set()
+        replay = []
         replayed_source_series: list[str] = []
         for stmt in self.ctx.ast.body:
             if not isinstance(stmt, VarDecl):
                 continue
             if stmt.name not in self._global_member_vars:
                 continue
-            if not (isinstance(stmt.value, FuncCall) and self._is_source_input(stmt.value)):
+            source = aliases.get(id(stmt)) if id(stmt) in used else None
+            if source is None and not (isinstance(stmt.value, FuncCall)
+                                       and self._is_source_input(stmt.value)):
                 continue
+            replay.append((stmt, source))
             if self._decl_binding_is_series(id(stmt), stmt.name):
                 replayed_source_series.append(self._safe_name(stmt.name))
         replayed_source_series = sorted(set(replayed_source_series))
@@ -3804,18 +3816,17 @@ private:
         # without this replay every is_static site downstream of it would
         # keep reading its ctor-initialized 0.0 for the whole precalculation
         # even with the ``_src_*_`` fix above.
-        for stmt in self.ctx.ast.body:
-            if not isinstance(stmt, VarDecl):
-                continue
-            if stmt.name not in self._global_member_vars:
-                continue
-            if not (isinstance(stmt.value, FuncCall) and self._is_source_input(stmt.value)):
-                continue
+        # Plain aliases read their bound bar field directly, even across a
+        # chain of copies. Only the aliases used by a cached site need storage.
+        for stmt, source in replay:
             safe = self._safe_name(stmt.name)
-            default = self._get_input_default(stmt.value)
-            base = self._source_defval_to_base_series(default)
-            title = self._get_input_title(stmt.value, var_name=stmt.name)
-            cpp_val = f'get_input_source({self._input_key_literal(title)}, {base})[0]'
+            if source is not None:
+                cpp_val = self._visit_expr(source).replace("current_bar_.", "bars[i].")
+            else:
+                default = self._get_input_default(stmt.value)
+                base = self._source_defval_to_base_series(default)
+                title = self._get_input_title(stmt.value, var_name=stmt.name)
+                cpp_val = f'get_input_source({self._input_key_literal(title)}, {base})[0]'
             # A source var subscripted elsewhere in the script (e.g. ``src[1]``)
             # is declared ``Series<double>``, not a scalar double, mirroring
             # the normal per-bar path's ``{safe}.push({cpp_val})`` (see
