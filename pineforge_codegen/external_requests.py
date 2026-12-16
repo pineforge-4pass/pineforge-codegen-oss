@@ -46,6 +46,7 @@ from .ast_nodes import (
 from .errors import SourceLocation
 from .parser import short_circuits
 from .security_contexts import ScriptIndex, context_key, replace_nodes
+from .signatures import get_intrinsic, resolve_overload
 
 
 LOWERING_ANNOTATION = "pf_request_lowering"
@@ -140,10 +141,10 @@ _NA_SAFE_STR = frozenset({
     "tostring", "format", "length", "upper", "lower", "contains", "startswith",
     "endswith", "trim", "replace", "replace_all",
 })
-_BOOL_TA = frozenset({"cross", "crossover", "crossunder", "rising", "falling"})
 
 
 def _call_name(node: FuncCall) -> tuple[str | None, str | None]:
+    """Written call path for request keys and messages."""
     callee = node.callee
     if isinstance(callee, Identifier):
         return None, callee.name
@@ -157,6 +158,26 @@ def _call_name(node: FuncCall) -> tuple[str | None, str | None]:
             parts.append(obj.name)
             return ".".join(reversed(parts)), callee.member
     return None, None
+
+
+def _resolved_call(call: FuncCall, refs=()):
+    """Namespace, function and value receiver, before typed method dispatch.
+
+    Support checking has ScriptIndex references; later lowerings also have
+    the authored ValueBindings. A method is neither a namespace function nor
+    a bare function of the same name.
+    """
+    from .analyzer.base import _BUILTIN_NAMESPACE_NAMES
+
+    callee = call.callee
+    if isinstance(callee, MemberAccess):
+        root = callee.object
+        while isinstance(root, MemberAccess):
+            root = root.object
+        if id(root) in refs or ValueBindings.namespace_name(root) not in _BUILTIN_NAMESPACE_NAMES:
+            return None, None, callee.object
+    ns, name = _call_name(call)
+    return ns, name, None
 
 
 def recorded_key(request: FuncCall) -> tuple[dict | None, str | None]:
@@ -476,11 +497,11 @@ class _Taint:
             if isinstance(node, Identifier) and self.idx.refs.get(id(node)) in self.tainted:
                 return True
             if isinstance(node, FuncCall):
-                ns, name = _call_name(node)
+                ns, name, receiver = _resolved_call(node, self.idx.refs)
                 if ns is None and name in self.returns and name in self.idx.funcs:
                     return True
-                if (isinstance(node.callee, MemberAccess) and name in self.returns
-                        and name in self.s.methods):
+                if (receiver is not None and node.callee.member in self.returns
+                        and node.callee.member in self.s.methods):
                     return True
         return False
 
@@ -493,7 +514,7 @@ class _Taint:
             for node in _nodes(stack.pop()):
                 if not isinstance(node, FuncCall):
                     continue
-                ns, name = _call_name(node)
+                ns, name, _ = _resolved_call(node, self.idx.refs)
                 if ns is None and name in self.idx.funcs:
                     if name not in seen:
                         seen.add(name)
@@ -502,7 +523,7 @@ class _Taint:
                 if self._is_order(ns, name):
                     raise _Unsafe(f"its expression calls {ns}.{name}")
                 if not (self._is_display(node, ns, name) or self._is_pure(ns, name)):
-                    raise _Unsafe(f"its expression calls {_label(ns, name)}")
+                    raise _Unsafe(f"its expression calls {_label(*_call_name(node))}")
 
     # -- statements -------------------------------------------------------------
 
@@ -620,13 +641,12 @@ class _Taint:
                 self._expr(value, guarded)
 
     def _call(self, call: FuncCall, guarded: bool) -> None:
-        ns, name = _call_name(call)
+        ns, name, receiver = _resolved_call(call, self.idx.refs)
         args = list(call.args) + list(call.kwargs.values())
-        receiver = call.callee.object if isinstance(call.callee, MemberAccess) else None
-        if receiver is not None and not (
-                isinstance(receiver, Identifier) and id(receiver) not in self.idx.refs):
+        if receiver is not None:
             # A method call's receiver is an argument (``arr.push(x)``).
             args.append(receiver)
+            self._expr(receiver, guarded)
         tainted_args = [a for a in args if self._reads_taint(a)]
         if ns is None and name in self.idx.funcs:
             fdef = self.idx.funcs[name]
@@ -648,7 +668,7 @@ class _Taint:
             return
         if not tainted_args and self._is_pure(ns, name):
             return
-        raise _Unsafe(f"it reaches {_label(ns, name)}")
+        raise _Unsafe(f"it reaches {_label(*_call_name(call))}")
 
     # -- call families ------------------------------------------------------------
 
@@ -725,7 +745,7 @@ def _na_like(expr, funcs: dict[str, FuncDef], depth: int = 0):
     if isinstance(expr, TupleLiteral):
         return TupleLiteral(elements=[_na_like(e, funcs, depth + 1) for e in expr.elements], loc=loc)
     if isinstance(expr, FuncCall):
-        ns, name = _call_name(expr)
+        ns, name, _ = _resolved_call(expr)
         if ns is None and name in funcs and funcs[name].body:
             last = funcs[name].body[-1]
             value = last.expr if isinstance(last, ExprStmt) else None
@@ -770,11 +790,14 @@ def _kind(expr, local: dict, depth: int = 0) -> str:
     if isinstance(expr, Subscript):
         return _kind(expr.object, local, depth + 1)
     if isinstance(expr, FuncCall):
-        ns, name = _call_name(expr)
-        if ns == "ta" and name in _BOOL_TA or (ns, name) == (None, "na"):
-            return "bool"
-        if ns == "str" and name not in ("length", "pos", "tonumber"):
-            return "string"
+        ns, name, _ = _resolved_call(expr)
+        if name is not None:
+            intrinsic = get_intrinsic(ns, name)
+            if intrinsic is None and ns is not None:
+                intrinsic = get_intrinsic(None, f"{ns}.{name}")
+            if intrinsic is not None:
+                arity = len(expr.args) + len(expr.kwargs)
+                return resolve_overload(intrinsic, arity).return_type.value
     return "float"
 
 

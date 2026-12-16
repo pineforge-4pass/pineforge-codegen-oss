@@ -1921,13 +1921,9 @@ class ExprVisitor:
         return True
 
     def _call_is_order_free(self, node: FuncCall) -> bool:
-        callee = node.callee
-        if isinstance(callee, Identifier):
-            return (callee.name in _ORDER_FREE_CALLS
-                    and callee.name not in self._func_info_map)
-        return (isinstance(callee, MemberAccess)
-                and isinstance(callee.object, Identifier)
-                and callee.object.name in _ORDER_FREE_CALL_NAMESPACES)
+        name, namespace = self._effect_builtin_callee(node)
+        return (namespace in _ORDER_FREE_CALL_NAMESPACES
+                or namespace is None and name in _ORDER_FREE_CALLS)
 
     def _expr_has_ordered_effect(self, node) -> bool:
         """Whether evaluating ``node`` changes what another operand of the same

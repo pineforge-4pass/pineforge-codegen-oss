@@ -60,7 +60,7 @@ class TimeframeValues:
 
     def __init__(self, emitter):
         self.emitter = emitter
-        self.index = ScriptIndex(emitter.ctx.ast)
+        self.index = ScriptIndex(emitter.ctx.ast, emitter.ctx.method_call_bindings)
         self.declarations = {(id(decl), decl.name): decl
                              for decl in self.index.decls.values()}
         self.unstable = {key for key, decl in self.declarations.items()
@@ -75,6 +75,7 @@ class TimeframeValues:
         self.cache = {}
         self.active = set()
         self.functions = set()
+        self.checked_conditions = set()
         self.numeric = None
 
     def mutable(self, node):
@@ -157,7 +158,7 @@ class TimeframeValues:
         """Return a source-shape key that keeps equal branch tests together."""
         self._tick()
         if isinstance(node, FuncCall):
-            _name, namespace = self.emitter._resolve_callee(node.callee)
+            _name, namespace = self.emitter._effect_builtin_callee(node)
             if namespace not in _SAME_VALUE_CONDITION_NAMESPACES:
                 return ("FuncCall", id(node))
         if isinstance(node, Identifier):
@@ -253,9 +254,8 @@ class TimeframeValues:
                         ))
             return paths
         if isinstance(node, FuncCall):
-            name, namespace = self.emitter._resolve_callee(node.callee)
-            if (namespace is None and name in self.index.funcs) or not _Taint._is_pure(
-                    namespace, name):
+            name, namespace = self.emitter._effect_builtin_callee(node)
+            if not _Taint._is_pure(namespace, name):
                 return [(value, conditions) for value in self._values(node, env)]
             arguments = _constant_arguments(node) if node.kwargs else node.args
             argument_paths = [
@@ -505,13 +505,24 @@ class TimeframeValues:
                     isinstance(child, VarDecl) and (child.is_var or child.is_varip)):
                 raise OpenTimeframeSet
             if isinstance(child, FuncCall):
-                name, namespace = self.emitter._resolve_callee(child.callee)
-                if namespace is None and name in self.index.funcs:
-                    if name in active or name in self.index.overloaded:
+                callee = child.callee
+                name, namespace = self.emitter._effect_builtin_callee(child)
+                if _Taint._is_pure(namespace, name):
+                    continue
+                key = self.index.call_target(child)
+                definition = self.index.funcs.get(key)
+                if key is None and isinstance(callee, MemberAccess):
+                    # A namespace-shaped receiver may have skipped the
+                    # analyzer's method visit. Use chart dispatch there.
+                    _, method = self.emitter._typed_user_method_info(callee.object, callee.member)
+                    if method is None:
                         raise OpenTimeframeSet
-                    self._condition(self.index.funcs[name], active | {name})
-                elif not _Taint._is_pure(namespace, name):
+                    key, definition = method.name, method.node
+                if definition is None or key in active or key in self.index.overloaded:
                     raise OpenTimeframeSet
+                if id(definition) not in self.checked_conditions:
+                    self._condition(definition, active | {key})
+                    self.checked_conditions.add(id(definition))
 
     def _call(self, node, env):
         if (isinstance(node.callee, MemberAccess)

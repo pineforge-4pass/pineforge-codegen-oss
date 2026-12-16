@@ -1845,14 +1845,7 @@ class SecurityEmitter:
                         return self._security_selection_arm_expr(block(info.node.body, bound), value)
                     finally:
                         functions.remove(name)
-                pure = (
-                    (namespace is None and name in self._SECURITY_TF_REPLAY_CALLS)
-                    or (namespace in self._SECURITY_TF_REPLAY_NAMESPACES
-                        and (namespace, name) != ("math", "random"))
-                    or (namespace == "timeframe"
-                        and name in self._SECURITY_TF_REPLAY_TIMEFRAME_CALLS)
-                )
-                if not pure:
+                if not self._security_tf_replay_builtin(value):
                     fail(value, "call", f"call without purity proof {namespace + '.' if namespace else ''}{name}")
                 # Input defaults/options are descriptors, not runtime reads.
                 if namespace == "input" or (namespace is None and name == "input"):
@@ -2007,6 +2000,14 @@ class SecurityEmitter:
     _SECURITY_TF_REPLAY_TIMEFRAME_CALLS = frozenset({"in_seconds", "from_seconds"})
     _SECURITY_TF_REPLAY_MEMBERS = frozenset({"timeframe", "syminfo", "math", "format"})
     _SECURITY_TF_REPLAY_OPS = frozenset({":=", "+=", "-=", "*=", "/=", "%="})
+
+    def _security_tf_replay_builtin(self, call: FuncCall) -> bool:
+        name, namespace = self._effect_builtin_callee(call)
+        return (namespace, name) not in _SECURITY_IMPURE_CALLS and (
+            (namespace is None and name in self._SECURITY_TF_REPLAY_CALLS)
+            or namespace in self._SECURITY_TF_REPLAY_NAMESPACES
+            or (namespace == "timeframe" and name in self._SECURITY_TF_REPLAY_TIMEFRAME_CALLS)
+        )
 
     def _security_tf_replay_prologue(self) -> list[str]:
         """The first bar's computation of the reassigned globals the requests'
@@ -2413,17 +2414,9 @@ class SecurityEmitter:
                 return True
             return self._security_tf_replay_reads(value, reads, seen | {name})
         if isinstance(node, MemberAccess):
-            return (isinstance(node.object, Identifier)
-                    and node.object.name in self._SECURITY_TF_REPLAY_MEMBERS)
+            return ValueBindings.namespace_name(node.object) in self._SECURITY_TF_REPLAY_MEMBERS
         if isinstance(node, FuncCall):
-            func_name, namespace = self._resolve_callee(node.callee)
-            if not (
-                (namespace is None and func_name in self._SECURITY_TF_REPLAY_CALLS)
-                or (namespace in self._SECURITY_TF_REPLAY_NAMESPACES
-                    and (namespace, func_name) != ("math", "random"))
-                or (namespace == "timeframe"
-                    and func_name in self._SECURITY_TF_REPLAY_TIMEFRAME_CALLS)
-            ):
+            if not self._security_tf_replay_builtin(node):
                 return False
             return all(
                 self._security_tf_replay_reads(arg, reads, seen)
@@ -3681,7 +3674,7 @@ class SecurityEmitter:
             if self._budget is not None:
                 self._budget.check(node.loc, Phase.CODEGEN)
             if (isinstance(node, FuncCall)
-                    and self._resolve_callee(node.callee)[1] == "request"):
+                    and self._effect_builtin_callee(node)[1] == "request"):
                 nested_request = True
             if isinstance(node, Identifier):
                 if (self._security_identifier_is_global_binding(node)
@@ -3740,8 +3733,9 @@ class SecurityEmitter:
                     walk(argument, inventory, result_history, conditional, globals)
                 return
             if isinstance(node, FuncCall):
-                name, namespace = self._resolve_callee(node.callee)
+                name, namespace = self._effect_builtin_callee(node)
                 if (self._get_ta_site(node) is None
+                        and (namespace, name) not in _SECURITY_IMPURE_CALLS
                         and ((namespace is None and name in _SECURITY_PURE_CALLS)
                              or namespace in _SECURITY_PURE_CALL_NAMESPACES)):
                     for argument in (*node.args, *node.kwargs.values()):

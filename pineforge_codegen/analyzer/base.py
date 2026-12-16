@@ -6881,6 +6881,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 if f"{owner_name}.{name}" in self._method_signatures:
                     return
                 namespace = receiver_spec.kind
+                if parameter_types is None:
+                    # Only a resolution in the written scope applies to
+                    # every invocation, independently of caller variants.
+                    ValueBindings.bind_collection_method(node, namespace)
                 arguments.insert(0, receiver)
             else:
                 return

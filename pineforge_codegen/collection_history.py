@@ -911,9 +911,11 @@ class CollectionHistoryChecker:
     # -- uses ----------------------------------------------------------------
 
     def _call_namespace(self, call: FuncCall) -> str | None:
+        from .analyzer.value_bindings import ValueBindings
+
         callee = call.callee
-        if isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier):
-            return callee.object.name
+        if isinstance(callee, MemberAccess):
+            return ValueBindings.namespace_name(callee.object)
         return None
 
     def _builtin_methods(self, kind: str) -> frozenset[str]:
