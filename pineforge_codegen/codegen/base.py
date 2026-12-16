@@ -2068,6 +2068,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     | set(ctx.func_fixnan_indices.keys())
                     | set(ctx.func_security_clone_only))
         if not stateful:
+            self._loop_ta_members = self._ta_loop_members()
             return
 
         func_bodies: dict[str, list] = {}
@@ -2405,16 +2406,17 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     result.append(self._func_cpp_base_name(name))
             return result
 
+        self._loop_ta_members = self._ta_loop_members(instances, targets)
         roots = [
             stmt for stmt in ctx.ast.body
             if not isinstance(stmt, (FuncDef, MethodDef))
         ]
-        highest_owners = {
+        extreme_owners = {
             site.member_name: site.owner_func for site in ctx.ta_call_sites
-            if site.class_name == "ta::Highest" and site.owner_func is not None
+            if self._is_value_extreme(site) and site.owner_func is not None
         }
         lazy_rhs, separate_clock = (
-            self._logical_rhs_call_nodes() if highest_owners else (set(), set())
+            self._logical_rhs_call_nodes() if extreme_owners else (set(), set())
         )
 
         def reaches(body, parent, gated):
@@ -2449,7 +2451,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 extrema = lazy_extrema if gated else eager_extrema
                 # Borrowed members are classified where the callee uses them.
                 extrema.update(
-                    member for member in members if highest_owners.get(member) == owner
+                    member for member in members if extreme_owners.get(member) == owner
                 )
             pending_reaches.extend(reaches(func_bodies.get(owner, ()), instance, gated))
 
@@ -2457,11 +2459,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # samples it has once the chart has enough bars. A member with an
         # eager path keeps its usual window.
         sparse_extrema = lazy_extrema - eager_extrema
-        loop_calls = self._ta_loop_call_nodes() if sparse_extrema else ()
         self._lazy_helper_extreme_members = {
             site.member_name for site in ctx.ta_call_sites
             if site.member_name in sparse_extrema
-            and site.ctor_nodes and id(site.node) not in loop_calls
+            and site.ctor_nodes and site.member_name not in self._loop_ta_members
             and self._ta_cached_plan(site) is None
         }
 
@@ -6207,6 +6208,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     )
 
         # 3. TA members
+        precalc_members = {"_use_precalc"}
         for _ta_idx, site in enumerate(self.ctx.ta_call_sites):
             if _ta_idx in self._dead_ta_indices:
                 continue
@@ -6217,7 +6219,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 lines.append(f"    int {self._ta_bar_marker(site.member_name)} = -1;")
             if self._ta_site_uses_precalc(site):
                 vtype = self._ta_return_type(site)
-                lines.append(f"    std::vector<{vtype}> _precalc_{site.member_name};")
+                cache = f"_precalc_{site.member_name}"
+                precalc_members.add(cache)
+                lines.append(f"    std::vector<{vtype}> {cache};")
         lines.append("    bool _use_precalc = false;")
 
         for info in self._lazy_source_clock_by_node.values():
@@ -6650,7 +6654,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         _script_state_declarations = lines[_script_state_decl_start:-1]
         self._runtime_security_declarations = _script_state_declarations
         _script_state_members = self._collect_script_state_members(
-            _script_state_declarations
+            _script_state_declarations, precalc_members
         )
         # Keep the hooks here in the C++, but emit them only once each
         # requested evaluator has settled its actual chart-fallback decision.
