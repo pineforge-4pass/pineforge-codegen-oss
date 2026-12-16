@@ -44,7 +44,7 @@ from ..security_contexts import (
 from ..session_reads import emitted_session_reads
 from ..collection_history import (
     COLLECTION_HISTORY_ANNOTATION, LEGACY, REFUSED, SUPPORTED,
-    CollectionHistoryChecker, HistoryRead, literal_offset,
+    CollectionHistoryChecker, HistoryRead, history_annotation, history_sources, literal_offset,
 )
 from ..method_binding import (
     BoundMethodArgs,
@@ -4316,6 +4316,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             name for name, names in self._func_series_vars.items()
             if name in func_defs and not names.isdisjoint(func_defs[name].params)
         }
+        history_reach.update(
+            read.owner for read in self._collection_history_reads
+            if read.owner in func_defs and literal_offset(read.node) != 0
+        )
         exact_reach = session_reach | history_reach
         if exact_reach and method_bindings:
             # A wrapper can acquire a history parameter later, when the
@@ -4566,6 +4570,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         # a script or persistent declaration on behalf of a parameter, even
         # when the declaration occurs later or has owner-qualified storage.
         if self._named_parameter_series:
+            # A deferred collection argument can replace the provisional
+            # scalar series at one formal, but not at a namesake elsewhere.
+            self._named_parameter_series.intersection_update(
+                name for names in self._func_series_vars.values() for name in names)
             self._series_vars.update(self._named_parameter_series.difference(
                 self._direct_program_binding_names,
                 (name for name, _ in self._global_var_decls),
@@ -6279,9 +6287,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         cal = value.callee
         if not isinstance(cal, MemberAccess) or not isinstance(cal.object, Identifier):
             return None
-        owner = cal.object.name
-        m = cal.member
-        if not (m == "new" or (isinstance(m, str) and m.startswith("new"))):
+        if cal.member != "new":
+            return None
+        owner = ValueBindings.namespace_name(
+            cal.object, symbol=self._identifier_symbol(cal.object))
+        if owner is None:
             return None
         # Drawing-objects-as-data: label.new(...)/line.new(...)/... return a
         # handle of the self-type. These are not in _udt_fields (they are not
@@ -9550,7 +9560,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
             # str.* calls
             if isinstance(obj, Identifier) and obj.name == "str":
-                for arg in node.args:
+                # Keyword values need the same lexical binding as positional
+                # reads, including the missing-value adapter in str.tostring.
+                for arg in (*node.args, *node.kwargs.values()):
                     self._visit(arg)
                 # Most str.* return a string, but predicates and index helpers
                 # are scalar. Keep this aligned with signatures.py and the C++
@@ -9874,6 +9886,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         )
                         return PineType.UNKNOWN
                     return receiver_pine_type
+            # The collection snapshot has an exact TypeSpec. Preserve a
+            # primitive result across a callable boundary rather than letting
+            # the generic VOID fallback give a string element a double slot.
+            receiver = obj
+            if ValueBindings.namespace_name(obj) in ("array", "matrix"):
+                receiver = node.args[0] if node.args else node.kwargs.get("id")
+            if history_annotation(receiver) is not None:
+                result = self._primitive_pine_type_from_spec(self._type_spec_from_expr(node))
+                if result != PineType.UNKNOWN:
+                    return result
             # Matrix method dispatch: ``m.get(0, 0)`` on ``matrix<int>`` must
             # type as INT, not VOID, so ``v = m.get(...)`` propagates the
             # element PineType. ``_type_spec_from_expr`` already carries the
@@ -10357,17 +10379,23 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 self._reject_unsupported_map_history(object_spec, node)
             if (object_spec is not None
                     and object_spec.kind in ("array", "matrix")):
-                # A parameter given an array or a matrix: its history is a
-                # parameter's, which PineForge does not keep; the earlier
-                # lowering stays where it compiled (collection_history.py).
-                # A selection of one is an expression's history.
-                checker = self._history_checker()
-                if isinstance(node.object, Identifier):
-                    decision = checker.decide_parameter_history(node, object_spec)
-                    if decision.outcome == REFUSED:
-                        self._collection_history_raise(decision, node)
-                else:
+                if self._history_checker().decision_for(node) is not None:
+                    continue
+                # These identifiers were bound in the definition, not in
+                # the caller's scope. A selection must resolve to one formal.
+                sources = {parameter_nodes.get(id(arm)) for arm in history_sources(node.object)}
+                if None in sources or len(sources) != 1:
                     self._refuse_collection_expression_history(node, object_spec)
+                    continue
+                name, = sources
+                self._register_collection_read(HistoryRead(
+                    node=node, name=name, kind=object_spec.kind, spec=object_spec,
+                    in_callable=True, is_parameter=True, is_global=False,
+                    is_var=False, decl_node_id=None,
+                    owner=owner if owner not in self._excluded_array_history_owners else None,
+                ))
+                self._func_series_vars.get(owner, set()).discard(name)
+                self._func_series_history_nodes.pop((owner, name), None)
 
         # Propagate concrete caller specs through wrapper calls.  Each edge is
         # identity-keyed from the definition pass, so a local that shadows a
@@ -10728,16 +10756,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                             node.loc,
                         )
                     # An array's or a matrix's history: copies kept beside
-                    # the variable, not a Series of it (collection_history.py);
-                    # a legacy matrix parameter's read keeps the registration
-                    # below, as it had.
-                    keeps_series = not (
-                        getattr(sym, "type_spec", None) is not None
-                        and sym.type_spec.kind in ("array", "matrix")
-                        and not self._note_collection_history_read(node, name, sym)
-                    )
-                    if keeps_series and (getattr(sym, "type_spec", None) is None
-                                         or sym.type_spec.kind not in ("array", "map")):
+                    # the variable, not a scalar Series of it.
+                    if sym.type_spec is not None and sym.type_spec.kind in ("array", "matrix"):
+                        self._note_collection_history_read(node, name, sym)
+                        return
+                    if sym.type_spec is None or sym.type_spec.kind != "map":
                         sym.is_series = True
                         parameter_owner = getattr(sym, "_pf_parameter_owner", None)
                         if parameter_owner is not None:
@@ -10872,6 +10895,24 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             hint=decision.hint,
         )])
 
+    def _selected_collection_symbol(self, value, spec) -> Symbol | None:
+        """A total selection of one lexical binding has that binding's history."""
+        selected = None
+        for arm in history_sources(value):
+            if not isinstance(arm, Identifier):
+                return None
+            sym = self._identifier_symbol(arm)
+            if (sym is None or sym.type_spec != spec
+                    or (selected is not None and selected is not sym)):
+                return None
+            # The lexical scope of an expression arm may have ended.
+            # Never substitute an outer declaration with the same name.
+            binding = self._identifier_decl_bindings.get(id(arm))
+            if binding is not None and binding[0] != getattr(sym, "_pf_decl_node_id", None):
+                return None
+            selected = sym
+        return selected
+
     def _refuse_collection_expression_history(self, node: Subscript, spec) -> None:
         """The history of an expression whose value is an array or a matrix
         (a call's result, a selection): TradingView reads the copy the
@@ -10881,6 +10922,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         and is refused (collection_history.py)."""
         if (isinstance(node.object, Identifier) or spec is None
                 or spec.kind not in ("array", "matrix")):
+            return
+        selected = self._selected_collection_symbol(node.object, spec)
+        if selected is not None:
+            self._note_collection_history_read(node, selected.name, selected)
             return
         checker = self._history_checker()
         decided = checker.decision_for(node) is not None
@@ -10895,12 +10940,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 node.loc,
             )
 
-    def _note_collection_history_read(self, node: Subscript, name: str, sym) -> bool:
+    def _note_collection_history_read(self, node: Subscript, name: str, sym) -> None:
         """Decide ``a[k]`` of an array or a matrix variable
         (collection_history.py): annotate a supported read, refuse a refused
-        one, and keep a legacy one's earlier lowering. True where that
-        lowering registered a series (a matrix parameter's), which the caller
-        then does as it did."""
+        one, and keep a legacy one's earlier lowering."""
         decl_node_id = getattr(sym, "_pf_decl_node_id", None)
         owner = self._enclosing_func_names[-1] if self._enclosing_func_names else None
         read = HistoryRead(
@@ -10909,15 +10952,17 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             kind=sym.type_spec.kind,
             spec=sym.type_spec,
             in_callable=bool(self._enclosing_func_names),
-            is_parameter=sym.scope != "global" and decl_node_id is None,
+            is_parameter=getattr(sym, "_pf_parameter_owner", None) is not None,
             is_global=sym.scope == "global",
             is_var=bool(sym.is_var),
             decl_node_id=decl_node_id,
             scope_name=sym.scope or "",
-            owner=(owner if decl_node_id is not None and sym.scope != "global"
-                   and owner in self._func_defs and owner not in self._excluded_array_history_owners
-                   else None),
+            owner=owner if owner not in self._excluded_array_history_owners else None,
         )
+        self._register_collection_read(read)
+
+    def _register_collection_read(self, read: HistoryRead) -> None:
+        node = read.node
         decision = self._history_checker().decide(read)
         if node.annotations and COLLECTION_HISTORY_ANNOTATION in node.annotations:
             node.annotations = dict(node.annotations)
@@ -10927,13 +10972,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         if decision.outcome == SUPPORTED:
             node.annotations = dict(node.annotations or {})
             node.annotations[COLLECTION_HISTORY_ANNOTATION] = {
-                "var": name, "kind": read.kind, "use": decision.use,
+                "var": read.name, "kind": read.kind, "use": decision.use,
                 "spec": read.spec, "member": None,
             }
             if not any(r.node is node for r in self._collection_history_reads[-1:]):
                 self._collection_history_reads.append(read)
-            return False
-        return decision.outcome == LEGACY and decision.use == "series"
 
     def _collection_history_is_supported(self, node: Subscript) -> bool:
         """Whether the checker supports the history read ``node`` (decided

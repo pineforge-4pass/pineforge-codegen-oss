@@ -3458,6 +3458,7 @@ private:
         self._current_func_locals |= self._collect_binding_names(node.body)
 
         lines.append(f"    {ret_type} {func_name}({', '.join(param_strs)}) {{")
+        self._enter_call_collection_history(fi.name, lines)
         self._emit_function_global_history_updates(fi, lines)
         for param in ValueBindings.copied_history_parameters(node):
             member = self._inline_history_member_by_key.get(

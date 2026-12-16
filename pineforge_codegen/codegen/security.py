@@ -81,6 +81,7 @@ from ..analyzer import (
     FuncInfo, TACallSite, TA_MULTI_CTOR, TA_NO_CTOR, TA_PERIOD_ARG,
 )
 from ..analyzer.value_bindings import ValueBindings
+from ..collection_history import NA_ARRAY_MESSAGE, history_annotation, requested_history_refusal
 from .. import signatures as sigs
 from ..errors import CompileError, Phase
 from ..external_requests import (
@@ -5537,6 +5538,7 @@ class SecurityEmitter:
                 and (
                     (isinstance(n.object, FuncCall)
                      and self._get_ta_site(n.object) is None)
+                    or (history_annotation(n) or {}).get("use") == "requested"
                     or self._is_compound_history_object(n.object)
                     or self._security_global_history_value(n) is not None
                 )
@@ -5742,6 +5744,18 @@ class SecurityEmitter:
             lines.append(f"    int {self._security_bar_index_member(sec_id)} = -1;")
         reads = self._collect_security_expr_hist_subscripts(expr_node)
         for idx, (node, may_skip) in enumerate(reads):
+            name = f"_sec{sec_id}_expr_hist_{idx}"
+            if (history_annotation(node) or {}).get("use") == "requested":
+                plan = self._security_chart_arrays().get(node.object.name)
+                if plan is None:
+                    self._codegen_error(node, requested_history_refusal(node))
+                cpp_t = f"std::shared_ptr<const {self._type_spec_to_cpp(plan[1])}>"
+                self._security_expr_hist_by_node[(sec_id, id(node))] = {
+                    "name": name, "type": cpp_t, "object": node.object,
+                    "may_skip": may_skip, "tuple_global": False,
+                }
+                lines.append(f"    Series<{cpp_t}> {name}{mbb_suffix};")
+                continue
             # A session.* flag is a bool: its history reads false, not na,
             # before the first requested bar.
             value = self._security_global_history_value(node)
@@ -5763,7 +5777,6 @@ class SecurityEmitter:
                 cpp_t = self._infer_type(node.object)
             if cpp_t not in ("double", "int", "int64_t", "bool", "std::string"):
                 cpp_t = "double"
-            name = f"_sec{sec_id}_expr_hist_{idx}"
             self._security_expr_hist_by_node[(sec_id, id(node))] = {
                 "name": name,
                 "type": cpp_t,
@@ -10731,11 +10744,11 @@ class SecurityEmitter:
         return True
 
     def _security_chart_arrays(self) -> dict:
-        """Fresh top-level array.from bindings used exclusively by getters.
+        """Fresh top-level array.from bindings used only by getters and snapshot reads.
 
         A reference used anywhere else can alias, mutate or retain the array.
         Such a binding is deliberately absent, including indirect writes
-        through a helper, a field, an alias or collection history.
+        through a helper, a field or an alias.
         """
         cached = getattr(self, "_security_chart_arrays_cache", None)
         if cached is not None:
@@ -10769,6 +10782,8 @@ class SecurityEmitter:
                     pair = self._security_array_get_nodes(node)
                     if pair is not None and pair[0].name in arrays:
                         allowed.add(id(pair[0]))
+                elif (history_annotation(node) or {}).get("use") == "requested":
+                    allowed.add(id(node.object))
                 elif (isinstance(node, Identifier) and node.name in arrays
                       and self._security_identifier_is_global_binding(node)):
                     references.append(node)
@@ -10790,8 +10805,8 @@ class SecurityEmitter:
             return (*pair, *info)
         return None
 
-    def _build_security_chart_array_get(self, node, plan, args: tuple) -> str:
-        """Build one requested array per evaluation and borrow it at each get."""
+    def _security_array_operands(self, plan, args: tuple) -> tuple[str, str]:
+        """Build one requested array per evaluation; keep each index lazy."""
         receiver, index, decl, spec = plan
         sec_id, ta_range, ta_results, resolving, mutable_names, bindings, lines = args
         values = self._security_array_values
@@ -10835,7 +10850,63 @@ class SecurityEmitter:
         finally:
             self._security_array_inputs_active = active
         self._security_requested_used = True
-        return self._array_method_expr(values[receiver.name], "get", [index_cpp], spec, node)
+        return values[receiver.name], index_cpp
+
+    def _build_security_chart_array_get(self, node, plan, args: tuple) -> str:
+        value, index = self._security_array_operands(plan, args)
+        return self._array_method_expr(value, "get", [index], plan[3], node)
+
+    def _security_array_snapshot(self, node, args: tuple) -> str:
+        meta = self._security_expr_hist_by_node.get((args[0], id(node)))
+        if meta is None or getattr(self, "_security_array_values", None) is None:
+            self._codegen_error(node, requested_history_refusal(node))
+        plan = self._security_chart_arrays()[node.object.name]
+        value, index = self._security_array_operands((node.object, node.index, *plan), args)
+        # Only replayable inputs reach this point. A skipped read can use
+        # the same requested initializer without evaluating its index.
+        inner = f"std::make_shared<const {self._type_spec_to_cpp(plan[1])}>({value})"
+        snapshot = self._security_expression_history_read(
+            args[0], node, meta, inner, index, args[5],
+            fallback=inner if meta["may_skip"] else None)
+        return (f"([&]() {{ auto _pf_prior = {snapshot}; "
+                f'if (!_pf_prior) _PF_COLLECTION_STOP("na_reference", "array", "{NA_ARRAY_MESSAGE}"); '
+                f"return *_pf_prior; }}())")
+
+    def _security_expression_history_read(
+        self, sec_id, node, meta, inner, index_cpp, bindings, fallback,
+    ) -> str:
+        """Use one completed-bar clock for requested expression values."""
+        hist, cpp_t = meta["name"], meta["type"]
+        index_cpp, offset_check = self._history_offset_initializer_cpp(
+            index_cpp, node.index, "_hidx",
+            constant=self._resolve_security_index_literal(node.index, bindings) is not None,
+        )
+        index_cpp = self._coerce_int_slot_with_cast(index_cpp, node.index, "int")
+        pushes = getattr(self, "_security_global_hist_pushes", None)
+        if pushes is not None:
+            # A helper or loop can read the slot repeatedly. Stage the last
+            # value and let _emit_security_evaluator push it once at close.
+            pushes.setdefault((hist, cpp_t), fallback)
+            return (
+                f"([&]() -> {cpp_t} {{ "
+                f"{cpp_t} _hv = ({inner}); "
+                f"if ({self._security_history_complete(sec_id)}) "
+                f"{{ {hist}_next = _hv; {hist}_set = true; }} "
+                f"int _hidx = {index_cpp}; "
+                f"{offset_check}"
+                f"if (is_na(_hidx)) return na<{cpp_t}>(); "
+                f"return (_hidx <= 0) ? _hv : {hist}[_hidx - 1]; }}())"
+            )
+        return (
+            f"([&]() -> {cpp_t} {{ "
+            f"{cpp_t} _hv = ({inner}); "
+            f"int _hidx = {index_cpp}; "
+            f"{offset_check}"
+            f"if (is_na(_hidx)) return na<{cpp_t}>(); "
+            f"{cpp_t} _out = (_hidx <= 0) ? _hv : {hist}[_hidx - 1]; "
+            f"if ({self._security_history_complete(sec_id)}) {hist}.push(_hv); "
+            f"return _out; }}())"
+        )
 
     def _security_refuse_string_global_history(self, node: Subscript) -> None:
         self._codegen_error(
@@ -11146,6 +11217,10 @@ class SecurityEmitter:
                     f"return na<double>(); return (double)({member} - _pf_bar_back); }}())")
 
         if isinstance(expr_node, Subscript):
+            if (history_annotation(expr_node) or {}).get("use") == "requested":
+                return self._security_array_snapshot(expr_node, (
+                    sec_id, ta_range, ta_results, resolving,
+                    security_mutable_names, helper_binding_stack, emitted_lines))
             if self._history_capacity is not None:
                 self._check_history_capacity_offset(
                     self._resolve_security_index_literal(expr_node.index, helper_binding_stack),
@@ -11422,14 +11497,6 @@ class SecurityEmitter:
                     helper_binding_stack,
                     emitted_lines,
                 )
-                index_cpp, offset_check = self._history_offset_initializer_cpp(
-                    index_cpp, expr_node.index, "_hidx",
-                    constant=self._resolve_security_index_literal(
-                        expr_node.index, helper_binding_stack) is not None,
-                )
-                index_cpp = self._coerce_int_slot_with_cast(
-                    index_cpp, expr_node.index, "int"
-                )
                 if self._security_reads_global_history(sec_id, expr_node):
                     # Integer consumers of a double history must preserve na
                     # when narrowing (``_security_emits_double``).
@@ -11453,48 +11520,21 @@ class SecurityEmitter:
                     emitted_lines,
                 )
                 pushes = getattr(self, "_security_global_hist_pushes", None)
-                if pushes is not None:
-                    # A helper inlines its argument at every read of its
-                    # parameter and a loop runs one read once per iteration,
-                    # so this read can run more than once on a requested bar:
-                    # each keeps the value, and the evaluator pushes the last
-                    # one once where it closes (``_emit_security_evaluator``),
-                    # after every read has seen the history before this bar.
-                    # TradingView commits one slot per requested bar.
-                    if (hist, cpp_t) not in pushes:
-                        fallback = None
-                        value = self._security_global_history_value(expr_node)
-                        if (meta["may_skip"] and value is not None
-                                and self._security_pure_expr(value, set())):
-                            # The global has a value even on a skipped read.
-                            # Render only its initializer in global scope; the
-                            # index and enclosing branch must stay lazy.
-                            fallback = self._build_security_expr(
-                                sec_id, value, None, ta_results,
-                                security_mutable_names=security_mutable_names,
-                                emitted_lines=self._security_shared_definitions,
-                            )
-                        pushes[hist, cpp_t] = fallback
-                    return (
-                        f"([&]() -> {cpp_t} {{ "
-                        f"{cpp_t} _hv = ({inner}); "
-                        f"if ({self._security_history_complete(sec_id)}) "
-                        f"{{ {hist}_next = _hv; {hist}_set = true; }} "
-                        f"int _hidx = {index_cpp}; "
-                        f"{offset_check}"
-                        f"if (is_na(_hidx)) return na<{cpp_t}>(); "
-                        f"return (_hidx <= 0) ? _hv : {hist}[_hidx - 1]; }}())"
-                    )
-                return (
-                    f"([&]() -> {cpp_t} {{ "
-                    f"{cpp_t} _hv = ({inner}); "
-                    f"int _hidx = {index_cpp}; "
-                    f"{offset_check}"
-                    f"if (is_na(_hidx)) return na<{cpp_t}>(); "
-                    f"{cpp_t} _out = (_hidx <= 0) ? _hv : {hist}[_hidx - 1]; "
-                    f"if ({self._security_history_complete(sec_id)}) {hist}.push(_hv); "
-                    f"return _out; }}())"
-                )
+                fallback = None
+                if pushes is not None and (hist, cpp_t) not in pushes:
+                    value = self._security_global_history_value(expr_node)
+                    if (meta["may_skip"] and value is not None
+                            and self._security_pure_expr(value, set())):
+                        # The global has a value even on a skipped read.
+                        # Render only its initializer in global scope; the
+                        # index and enclosing branch must stay lazy.
+                        fallback = self._build_security_expr(
+                            sec_id, value, None, ta_results,
+                            security_mutable_names=security_mutable_names,
+                            emitted_lines=self._security_shared_definitions,
+                        )
+                return self._security_expression_history_read(
+                    sec_id, expr_node, meta, inner, index_cpp, helper_binding_stack, fallback)
             ta_site = self._get_ta_site(expr_node.object)
             if ta_site is not None:
                 # ``ta.<fn>(...)[k]`` inside request.security(): the inner TA call

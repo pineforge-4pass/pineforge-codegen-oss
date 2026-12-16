@@ -509,7 +509,6 @@ class TypeHelper:
                 return receiver_spec
             if (receiver_spec is not None
                     and receiver_spec.kind in ("array", "matrix")
-                    and isinstance(value.object, Identifier)
                     and self._collection_history_is_supported(value)):
                 # An array's or a matrix's history is a collection of its
                 # type (fixtures/array_history_tv; pineforge_codegen/
