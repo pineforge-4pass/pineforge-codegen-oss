@@ -815,6 +815,7 @@ def test_ta_stdev_biased_arg_goes_to_constructor_not_compute():
 def test_ta_precalc_skips_user_series_alias_source():
     cpp = _cpp(
         "ha_close = close\n"
+        "ha_close := open\n"
         "bbLen = input.int(20, \"BB Length\")\n"
         "dev = ta.stdev(ha_close, bbLen) * 2.0\n"
         "plot(dev)"
