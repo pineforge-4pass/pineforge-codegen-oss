@@ -421,11 +421,11 @@ plot(x)
         "a = input.int(2, \"A\")\nn = close > open ? a : int(ta.atr(3))\nx = ta.lowest(low, n)",
         # Non-identifier source expressions stay outside the bounded route.
         "a = input.int(2, \"A\")\nb = input.int(4, \"B\")\nn = close > open ? a : b\nx = ta.lowest(low + 0.0, n)",
-        # The two-argument route is deliberately native-source exact:
-        # lowest(low, n) and highest(high, n), with no aliases or shadows.
+        # The source must resolve to the native series. A reassigned alias
+        # or shadow does not establish that identity.
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.lowest(close, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nn = close > open ? a : b\nx = ta.highest(open, n)",
-        "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nsrc = low\nn = close > open ? a : b\nx = ta.lowest(src, n)",
+        "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nsrc = low\nsrc := close\nn = close > open ? a : b\nx = ta.lowest(src, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\nlow = close\nn = close > open ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\n[low, other] = if true\n    [close, open]\nelse\n    [open, close]\nn = close > open ? a : b\nx = ta.lowest(low, n)",
         "a = input.int(2, \"A\", minval=1)\nb = input.int(4, \"B\", minval=1)\n[high, other] = if true\n    [close, open]\nelse\n    [open, close]\nn = close > open ? a : b\nx = ta.highest(high, n)",
