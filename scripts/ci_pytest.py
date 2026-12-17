@@ -1,9 +1,11 @@
-"""Compare pytest inventories and engine skips, refresh timings or join native reports."""
+"""Prepare native pytest inputs, compare reports and refresh timings."""
 import json
 import math
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
@@ -12,6 +14,42 @@ REPORTS = Path("reports")
 VERSIONS = ("3.11", "3.12", "3.13", "3.14")
 # The part counts a workflow may run, as tests/test_gke_pr_admission.py admits them.
 PARTS = (10, 15)
+
+
+def engine_env():
+    """Give collection and every part the same sources, builds and corpus."""
+    # Keep the engine trees outside the codegen tests' repository scans.
+    work = Path(os.environ["RUNNER_TEMP"]) / "pytest-engines"
+    shutil.move(".native", work)
+    for name in ("engine", "reference-engine"):
+        subprocess.run(["tar", "--zstd", "-xf", f"{name}.tar.zst"], cwd=work, check=True)
+        root = work / name
+        commit = (root / "build/commit").read_text(encoding="ascii").strip()
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        if commit != head:
+            raise ValueError(f"{name} archive {commit}, checkout {head}")
+
+    engine = work / "engine"
+    build = engine / "build"
+    eigen = build / "_deps/eigen-src"
+    if not (eigen / "Eigen/Dense").is_file():
+        eigen = Path("/usr/include/eigen3")
+    library = build / "lib/libpineforge.a"
+    for path in (engine / "include/pineforge/engine.hpp", build / "include/pineforge/version.h",
+                 library, eigen / "Eigen/Dense", engine / "scripts/run_strategy.py"):
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"missing or empty native input: {path}")
+
+    # The reference battery uses REQUIRE_NATIVE for module grouping. Keep
+    # this matrix on the same duration-based split as the other interpreters.
+    with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
+        print("CXX=/usr/bin/g++", file=output)
+        print(f"PINEFORGE_ENGINE_INCLUDE={engine}/include", file=output)
+        print(f"PINEFORGE_GENERATED_INCLUDE={build}/include", file=output)
+        print(f"PINEFORGE_ENGINE_LIB={library}", file=output)
+        print(f"PINEFORGE_EIGEN_INCLUDE={eigen}", file=output)
+        print(f"PINEFORGE_ENGINE_CORPUS={engine}/corpus", file=output)
+        print(f"PINEFORGE_REFERENCE_ENGINE={work}/reference-engine", file=output)
 
 
 def inputs(names, filename):
@@ -176,6 +214,13 @@ ENGINE_INPUT = re.compile(
     re.IGNORECASE,
 )
 
+# These empty-collection rows exist only in jobs without a corpus. A real
+# strategy must run in the same test before its placeholder can be retired.
+CORPUS_PLACEHOLDERS = {
+    "tests.test_compile_corpus::test_corpus_strategy_transpiles_and_compiles": "no-corpus-strategies",
+    "tests.test_parser::test_parse_basic_strategy": "no-engine-checkout",
+}
+
 
 def engine_skip_reason(case):
     skip = case.find("skipped")
@@ -215,6 +260,9 @@ def engine_skips():
                 if reason is None:
                     # A run or a different prerequisite disproves "engine skip everywhere".
                     other.add(key)
+                    test, bracket, _ = key.partition("[")
+                    if bracket and test in CORPUS_PLACEHOLDERS and case.find("skipped") is None:
+                        other.add(f"{test}[{CORPUS_PLACEHOLDERS[test]}]")
                 else:
                     blocked.setdefault(key, set()).add(reason)
 
@@ -248,7 +296,8 @@ def merge():
 
 if __name__ == "__main__":
     try:
-        commands = {"count": count, "refresh": refresh, "merge": merge, "engine-skips": engine_skips}
+        commands = {"count": count, "refresh": refresh, "merge": merge,
+                    "engine-env": engine_env, "engine-skips": engine_skips}
         sys.exit(commands[sys.argv[1]]())
     except (OSError, ValueError, KeyError, ET.ParseError) as error:
         sys.exit(f"NOT COMPARED: expected complete pytest reports, received {error}")
