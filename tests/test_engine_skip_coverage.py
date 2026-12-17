@@ -1,4 +1,4 @@
-"""Exercise the cross-job engine check with synthetic pytest JUnit reports."""
+"""Check the installed engine jobs and their coverage using synthetic JUnit reports."""
 
 import os
 from pathlib import Path
@@ -16,21 +16,41 @@ CASE = f"{CLASS}::{NAME}"
 MISSING = "PINEFORGE_ENGINE_INCLUDE not set or invalid."
 
 
-def check(tmp_path, *, reason=MISSING, overrides=None, listed=False):
+def test_engine_collection_and_shards_use_the_same_native_builds():
+    from tests.test_gke_pr_admission import jobs, step_blocks, value_at
+
+    workflow = SCRIPT.parents[1] / ".github/workflows/test.yml"
+    bodies = jobs(workflow.read_text(encoding="utf-8"))
+    setups = []
+    for name in ("pytest", "pytest-collect"):
+        body = bodies[name]
+        assert "native-checks" in value_at(body, 4, "needs")
+        steps = step_blocks(body)
+        setup = [step for step in steps if "if: matrix.python-version == '3.12'" in step]
+        assert setup and steps.index(setup[-1]) < next(
+            i for i, step in enumerate(steps) if "run: python -m pytest " in step
+        )
+        setups.append(setup)
+    assert setups[0] == setups[1]
+
+
+def check(tmp_path, *, reason=MISSING, overrides=None, listed=False, target=CASE, replacements=None):
     exceptions = tmp_path / "tests" / "engine_skips.tsv"
     exceptions.parent.mkdir()
-    exceptions.write_text(f"{CASE}\tNeeds a newer engine interface.\n" if listed else "",
+    exceptions.write_text(f"{target}\tNeeds a newer engine interface.\n" if listed else "",
                           encoding="utf-8")
 
     def report(job, count, filename):
         # The last part holds the target. Other parameters must not satisfy it.
         skip = (overrides or {}).get(job, reason)
+        reported = (replacements or {}).get(job, target)
         for part in range(1, count + 1):
             path = tmp_path / "reports" / f"{job}-{part}-1" / filename
             path.parent.mkdir(parents=True)
             suite = ET.Element("testsuite", tests="1")
-            name = NAME if part == count else f"test_compile[{part}]"
-            case = ET.SubElement(suite, "testcase", classname=CLASS, name=name)
+            key = reported if part == count else f"{CLASS}::test_compile[{part}]"
+            classname, name = key.split("::", 1)
+            case = ET.SubElement(suite, "testcase", classname=classname, name=name)
             if part == count and skip is not None:
                 ET.SubElement(case, "skipped", message=skip)
             ET.ElementTree(suite).write(path, encoding="utf-8")
@@ -48,6 +68,17 @@ def test_names_a_test_skipped_for_engine_inputs_everywhere(tmp_path):
     result = check(tmp_path, overrides={"native-part": "corpus 1m feed missing"})
     assert result.returncode == 1, result.stdout + result.stderr
     assert CASE in result.stdout
+
+
+@pytest.mark.parametrize("reason", [None, MISSING, "private fixtures not present: sample"])
+def test_empty_corpus_row_requires_an_executed_strategy(tmp_path, reason):
+    test = "tests.test_parser::test_parse_basic_strategy"
+    job = "pytest-3.12-shard"
+    result = check(tmp_path, target=f"{test}[no-engine-checkout]",
+                   replacements={job: f"{test}[sample]"}, overrides={job: reason})
+    assert result.returncode == int(reason is not None), result.stdout + result.stderr
+    if reason is not None:
+        assert f"{test}[no-engine-checkout]" in result.stdout
 
 
 @pytest.mark.parametrize("job", ["native-part", "pytest-3.12-shard"])

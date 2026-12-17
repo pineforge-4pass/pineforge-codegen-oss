@@ -1,0 +1,19 @@
+tests.test_foreign_requests::test_currency_forms_compile_through_the_checked_path[keyword]	Strict xfail: the checked path refuses named currency conversion until the engine supports it.
+tests.test_foreign_requests::test_currency_forms_compile_through_the_checked_path[seventh]	Strict xfail: the checked path refuses positional currency conversion until the engine supports it.
+tests.test_foreign_requests::test_currency_target_reaches_emitted_registration	Strict xfail: the paired engine registration lacks a target currency parameter.
+tests.test_foreign_requests::test_lower_tf_request_of_another_symbol_never_reads_the_chart	Engine main still takes three arguments to register_security_lower_tf_eval and cannot accept the requested symbol.
+tests.test_e2e_generic_color_input::test_generic_color_input_checked_round_trip	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[explicit-parity]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[explicit-price]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[history-parity]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[hour-fixed-fast]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[hour-fixed-slow]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[hour-if-parity]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[hour-if-price]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[hour-ternary-price]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[if-parity]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[if-price]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[sma-parity]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_entry_quantities_match_committed_tape_rules[ternary-price]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_selected_matches_engine_fixed_arm[history]	Needs an hourly price file through an environment variable that no job sets.
+tests.test_e2e_series_timeframe_values::test_native_selected_matches_engine_fixed_arm[sma]	Needs an hourly price file through an environment variable that no job sets.
