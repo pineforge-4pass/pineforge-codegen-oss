@@ -2054,6 +2054,8 @@ def plan_security_rebind_stmt(
     replay top-level ``switch``, ``for`` and ``while`` statements; writes to
     other targets inside those statements keep their refusal.
     """
+    from .analyzer.value_bindings import ValueBindings
+
     disallowed_cf_targets: frozenset[str] = (
         frozenset()
         if allow_control_flow_names is None
@@ -2286,19 +2288,15 @@ def plan_security_rebind_stmt(
                 callee = child.callee
                 if isinstance(callee, Identifier) and callee.name in pure_loop_value_builtins:
                     continue
-                if (isinstance(callee, MemberAccess)
-                        and isinstance(callee.object, Identifier)
-                        and callee.object.name in pure_loop_value_namespaces):
-                    continue
-                if (isinstance(callee, MemberAccess)
-                        and isinstance(callee.object, Identifier)
-                        and identifier_binding_scopes.get(id(callee.object)) is None
-                        and not (callee.object.annotations or {}).get(GLOBAL_ANNOTATION)
-                        and (callee.object.name, callee.member) in {
-                            ("array", "get"), ("array", "size"),
-                            ("map", "get"), ("map", "size"), ("map", "contains"),
-                        }):
-                    continue
+                if isinstance(callee, MemberAccess):
+                    namespace = ValueBindings.call_namespace(
+                        child, identifier_binding_scopes.get(id(callee.object)),
+                    )
+                    if namespace in pure_loop_value_namespaces or (namespace, callee.member) in {
+                        ("array", "get"), ("array", "size"),
+                        ("map", "get"), ("map", "size"), ("map", "contains"),
+                    }:
+                        continue
                 return True
         return False
 

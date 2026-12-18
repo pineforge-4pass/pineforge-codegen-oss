@@ -1884,7 +1884,10 @@ class CallVisitor:
         if live_read is not None:
             return live_read
         callee = node.callee
-        if isinstance(callee, MemberAccess):
+        # Type and storage inventories include later declarations. A namespace
+        # at this position cannot borrow a receiver from one of them.
+        qualifier = ValueBindings.unbound_qualifier(callee)
+        if isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES:
             recv_spec, method_info = self._typed_user_method_info(
                 callee.object,
                 callee.member,
@@ -1981,7 +1984,8 @@ class CallVisitor:
         # ``d.fld.set_y2(v)``, and arbitrary-expr ``d.upln.get(0).delete()``), so
         # it precedes the obj.field.method / identifier branches below AND the
         # generic ``delete`` -> ``_delete_`` rewrites + _resolve_callee.
-        if isinstance(callee, MemberAccess) and callee.member in ALL_DRAWING_METHODS:
+        if (isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES
+                and callee.member in ALL_DRAWING_METHODS):
             recv_spec = self._type_spec_from_expr(callee.object)
             if (recv_spec is not None and recv_spec.kind == "udt"
                     and recv_spec.name in DRAWING_TYPE_TO_CPP):
@@ -2036,7 +2040,7 @@ class CallVisitor:
             return self._emit_chart_point(cp_func, node)
 
         # obj.field.method(args) — must not lower to namespace::method (loses receiver chain).
-        if isinstance(callee, MemberAccess):
+        if isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES:
             obj = callee.object
             if isinstance(obj, MemberAccess):
                 root = obj.object
@@ -2396,7 +2400,7 @@ class CallVisitor:
         # Map method syntax: m.put(key, val) where namespace is the map variable name
         namespace_spec = (
             self._collection_spec_for_name(namespace)
-            if namespace is not None
+            if namespace is not None and qualifier not in BUILTIN_NAMESPACES
             else None
         )
         if (
@@ -4350,17 +4354,34 @@ class CallVisitor:
     _PURE_CALL_NAMESPACES = frozenset({"color", "math", "str"})
     _PURE_CALLS = frozenset({"na", "nz", "int", "float", "bool", "string"})
 
+    def _effect_builtin_callee(self, call: FuncCall) -> tuple[str | None, str | None]:
+        """Like _resolve_callee, but only builtins may inherit effect checks.
+
+        A value method has no bare-function fallback. Keep its receiver
+        visible to the caller's ordinary dependency walk.
+        """
+        callee = call.callee
+        if isinstance(callee, Identifier) and callee.name not in self._func_names:
+            return callee.name, None
+        if isinstance(callee, MemberAccess):
+            if id(call) in self._wide_method_call_bindings():
+                return None, None
+            binding = self.ctx.identifier_decl_bindings.get(id(callee.object))
+            namespace = ValueBindings.call_namespace(call, binding)
+            if namespace is not None:
+                return callee.member, namespace
+        return None, None
+
     def _may_have_effects(self, node) -> bool:
         """Whether evaluating ``node`` can change anything or keep state: it
         calls a user function, a ``ta.*`` / ``request.*`` builtin, an
         array or map method, ... -- anything but a pure builtin."""
         for sub in self._walk_ast(node):
             if isinstance(sub, FuncCall):
-                func_name, namespace = self._resolve_callee(sub.callee)
+                func_name, namespace = self._effect_builtin_callee(sub)
                 if namespace in self._PURE_CALL_NAMESPACES:
                     continue
-                if namespace is None and func_name in self._PURE_CALLS \
-                        and func_name not in self._func_names:
+                if namespace is None and func_name in self._PURE_CALLS:
                     continue
                 return True
         return False
