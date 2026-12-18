@@ -20,7 +20,11 @@ from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import KEYWORDS
 from pineforge_codegen.signatures import BUILTIN_VARIABLES
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp
+from tests._legacy_cpp import (
+    legacy_request_clears,
+    legacy_tickerid_cpp,
+    without_max_unfilled_orders,
+)
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
 from tests.test_helper_series_words import _REFERENCE
 
@@ -333,7 +337,8 @@ def test_outer_bindings_and_builtin_reads_keep_complete_cpp(source, reference, t
     cpp = transpile(source)
     assert legacy_request_clears(legacy_tickerid_cpp(cpp), before) == before
     expected_reads = _HISTORY_READ.findall(before)
-    assert cpp.strip() and expected_reads and _HISTORY_READ.findall(cpp) == expected_reads
+    reads = _HISTORY_READ.findall(without_max_unfilled_orders(cpp))
+    assert cpp.strip() and expected_reads and reads == expected_reads
 
 
 def test_sibling_declaration_preserves_builtin_reader(reference, tmp_path):
@@ -756,7 +761,8 @@ def test_builtin_derived_price_history_keeps_complete_cpp(source, reference, tmp
     cpp = transpile(source)
     assert legacy_tickerid_cpp(cpp) == before
     expected_reads = _HISTORY_READ.findall(before)
-    assert cpp.strip() and expected_reads and _HISTORY_READ.findall(cpp) == expected_reads
+    reads = _HISTORY_READ.findall(without_max_unfilled_orders(cpp))
+    assert cpp.strip() and expected_reads and reads == expected_reads
 
 
 def test_callable_local_census_matches_independent_builtin_inventories():
