@@ -92,9 +92,7 @@ def uses_slice(gen) -> bool:
                 spec, authored = gen._typed_user_method_info(callee.object, method)
             if spec is None and isinstance(callee.object, Identifier):
                 if (method == "concat" and authored is None
-                        and callee.object.name != "matrix"
-                        and (callee.object.name in parameters
-                             or gen.ctx.identifier_decl_bindings.get(id(callee.object)) is not None)):
+                        and (callee.object.name in parameters or binding is not None)):
                     return True
                 # Unresolved identifiers (including retained read-only aliases)
                 # keep the copy path and its warning, never a scalar guess.

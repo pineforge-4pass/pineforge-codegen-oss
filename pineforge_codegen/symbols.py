@@ -99,6 +99,12 @@ def unify_type_specs(
     return None
 
 
+def is_collection_count(kind: str, member: str) -> bool:
+    """A dimension depends on the collection, not its element family."""
+    return ((kind in ("array", "map") and member == "size")
+            or (kind == "matrix" and member in ("rows", "columns", "elements_count")))
+
+
 def method_receiver_type_name(spec: TypeSpec | None) -> str | None:
     """Canonical Pine type name used to key a user method receiver.
 
