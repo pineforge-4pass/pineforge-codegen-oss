@@ -235,18 +235,35 @@ jobs:
           export PINEFORGE_REFERENCE_ENGINE="$work/reference-engine"
           export PINEFORGE_REQUIRE_NATIVE=1
           cd "$work/candidate"
+          # The list lives in the checked-out tree, so a pull request that adds a file
+          # also runs it, in the same commit as its ids in tests/reference_engine/public_ids.txt.
+          list=tests/reference_engine/native_pytest_targets.txt
+          if [[ -f "$list" ]]; then
+            mapfile -t targets < <(grep -v -e '^#' -e '^[[:space:]]*$' "$list" || true)
+            if [[ "${#targets[@]}" -eq 0 ]]; then
+              echo "::error::$list names no test"
+              exit 1
+            fi
+          else
+            # A branch made before the list file existed runs the targets it had then.
+            # Remove this fallback once no open pull request predates the file.
+            echo "::notice::$list is absent in this tree; running the eleven targets of the inline list"
+            targets=(
+              tests/test_host_member_names.py::test_committed_host_members_are_the_derived_set
+              tests/test_host_member_names.py::test_generated_code_reads_no_unreserved_host_member
+              tests/test_e2e_daily_close_on_hourly.py
+              tests/test_sparse_parameter_history.py
+              tests/test_e2e_session_history.py
+              tests/test_string_units.py::test_empty_string_observation
+              'tests/test_string_units.py::test_length_counts_utf16_units[control-empty]'
+              tests/test_e2e_session_ismarket.py
+              tests/test_e2e_bar_magnifier_flag.py
+              tests/test_e2e_function_global_history.py
+              tests/test_e2e_strategy_defaults.py
+            )
+          fi
           python -m pytest -q -n auto -ra --dist=loadfile --junitxml="$out/junit.xml" \
-            tests/test_host_member_names.py::test_committed_host_members_are_the_derived_set \
-            tests/test_host_member_names.py::test_generated_code_reads_no_unreserved_host_member \
-            tests/test_e2e_daily_close_on_hourly.py \
-            tests/test_sparse_parameter_history.py \
-            tests/test_e2e_session_history.py \
-            tests/test_string_units.py::test_empty_string_observation \
-            'tests/test_string_units.py::test_length_counts_utf16_units[control-empty]' \
-            tests/test_e2e_session_ismarket.py \
-            tests/test_e2e_bar_magnifier_flag.py \
-            tests/test_e2e_function_global_history.py \
-            tests/test_e2e_strategy_defaults.py 2>&1 | tee "$out/pytest.log"
+            "${targets[@]}" 2>&1 | tee "$out/pytest.log"
       - name: "Retain identities, the pytest log and JUnit"
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
