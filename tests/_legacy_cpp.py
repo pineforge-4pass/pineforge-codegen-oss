@@ -22,13 +22,66 @@ _CURRENT_TICKERID = _MAIN_TICKERID_CPP.split("\n\n", 1)[1]
 _UNITS_START = "\n".join(TV_STRING_UNITS_CPP.splitlines()[:2])
 
 
+_UNFILLED_ORDER_BLOCKS = (
+    '#ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1\n'
+    '        } else if (key == "max_unfilled_orders") {\n'
+    '            if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)\n'
+    '                throw std::invalid_argument("max_unfilled_orders must be a nonnegative integer");\n'
+    '            overrides.max_unfilled_orders = std::stoll(value);\n'
+    '#endif\n',
+    '    #ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1\n'
+    '            {"max_unfilled_orders", "int", std::to_string(_pf_defaults.max_unfilled_orders), '
+    '{}, 0.0, _pf_nan, _pf_nan, 64},\n'
+    '    #endif\n',
+    '    #ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1\n'
+    "        _pf_document += ',';\n"
+    '        _pf_document += ::pineforge::checked_settings::describe(_pf_overrides[10], '
+    'std::to_string((override_.max_unfilled_orders < 0 ? config_.max_unfilled_orders : '
+    'override_.max_unfilled_orders)));\n'
+    '    #endif\n',
+)
+
+
+def without_max_unfilled_orders(cpp: str) -> str:
+    """Remove only the setter, descriptor and receipt additions for older comparisons."""
+    for block in _UNFILLED_ORDER_BLOCKS:
+        cpp = cpp.replace(block, "", 1)
+    return cpp
+
+
 def legacy_tickerid_cpp(cpp: str) -> str:
     """Restore the frozen ticker and country helpers for historical comparisons."""
+    cpp = without_max_unfilled_orders(cpp)
     cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKER_HELPERS, cpp, flags=re.M)
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 
 
+_KEY_BLOCK = ("#ifdef PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1\n        const std::string _pf_symbol_key ="
+              " pineforge::source::PineStrategyHost::resolve_symbol_key(symbol);\n"
+              "#else\n        const std::string& _pf_symbol_key = symbol;\n#endif\n")
+_KEY_NOTE = ("(syminfo.ticker reads the chart). The symbol's facts\n    // and feeds are found under the key the"
+             " engine resolves the written string\n    // to, the written string itself on an engine without the resolver.\n")
+_TICKER_LINE = "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;\n"
+_PRO_NAME_BLOCK = ("#ifdef PINEFORGE_HAS_SYMBOL_PRO_NAME_V1\n"
+                   "        // The chart's ticker reads the chart unless the chart's pro_name fact\n"
+                   "        // names another listing of it.\n"
+                   "        return symbol == syminfo_.tickerid || (symbol == syminfo_.ticker\n"
+                   "            && pineforge::source::PineStrategyHost::chart_reads_bare_ticker());\n"
+                   "#else\n" + _TICKER_LINE + "#endif\n")
+
+
+def legacy_symbol_key_cpp(cpp: str) -> str:
+    """Restore the written-string lookups of the two other-symbol helpers and
+    the chart test's ticker line without the engine's pro_name check."""
+    cpp = without_max_unfilled_orders(cpp)
+    cpp = cpp.replace(_KEY_BLOCK, "").replace(_KEY_NOTE, "(syminfo.ticker reads the chart).\n")
+    cpp = cpp.replace(_PRO_NAME_BLOCK, _TICKER_LINE)
+    cpp = cpp.replace("symbol_facts_.find(_pf_symbol_key)", "symbol_facts_.find(symbol)")
+    return cpp.replace("feed.instrument != _pf_symbol_key", "feed.instrument != symbol")
+
+
 def with_country_derivation(cpp: str) -> str:
+    cpp = without_max_unfilled_orders(cpp)
     # Restore the exchange lookup and separating blank line removed by c458905.
     start = _OLD_TICKER_HELPERS.index("\n\nstatic inline std::string _pf_derive_country(")
     helper = _OLD_TICKER_HELPERS[start:]

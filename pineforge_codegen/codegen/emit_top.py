@@ -1999,6 +1999,14 @@ private:
         lines.append('            else if (value == "cash_per_order" || value == "strategy.commission.cash_per_order" || value == "1") overrides.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);')
         lines.append('            else if (value == "cash_per_contract" || value == "strategy.commission.cash_per_contract" || value == "2") overrides.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);')
         lines.append("            else return;")
+        lines.extend([
+            "#ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1",
+            '        } else if (key == "max_unfilled_orders") {',
+            '            if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)',
+            '                throw std::invalid_argument("max_unfilled_orders must be a nonnegative integer");',
+            "            overrides.max_unfilled_orders = std::stoll(value);",
+            "#endif",
+        ])
         lines.append("        } else {")
         lines.append("            return;")
         lines.append("        }")
@@ -2108,19 +2116,47 @@ private:
         """The run-time lookups of another symbol's request:
         whether its symbol string is the chart's, and whether its data is
         installed (``strategy_set_symbol_feed`` / ``_facts``). An engine
-        without the symbol-keyed registration has neither."""
+        without the symbol-keyed registration has neither. Both find the
+        symbol's facts and feeds under the key the engine resolves the
+        written string to (``resolve_symbol_key``, where the engine defines
+        ``PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1``), as its own site lookups
+        do; on an engine without the resolver the written string is the key."""
         from ..support_checker import PINE_TF_SUFFIXES
         bare_units = " || ".join(f"tf[0] == '{unit}'" for unit in PINE_TF_SUFFIXES)
+        # One resolution step, the same text in both lookups. The call is
+        # qualified so that a script name cannot hide the host's member.
+        symbol_key = [
+            "#ifdef PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1",
+            "        const std::string _pf_symbol_key ="
+            " pineforge::source::PineStrategyHost::resolve_symbol_key(symbol);",
+            "#else",
+            "        const std::string& _pf_symbol_key = symbol;",
+            "#endif",
+        ]
         lines.extend([
             "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
             "    // A request of another symbol reads the chart when its symbol string is the",
             "    // chart's: the one the requests manifest resolves it to, else the chart's",
-            "    // ticker id or ticker (syminfo.ticker reads the chart).",
+            "    // ticker id or ticker (syminfo.ticker reads the chart). The symbol's facts",
+            "    // and feeds are found under the key the engine resolves the written string",
+            "    // to, the written string itself on an engine without the resolver.",
             "    bool _pf_symbol_is_chart(const std::string& symbol) const {",
-            "        const auto facts = symbol_facts_.find(symbol);",
+            *symbol_key,
+            "        const auto facts = symbol_facts_.find(_pf_symbol_key);",
             "        if (facts != symbol_facts_.end() && !facts->second.canonical.empty())",
             "            return facts->second.canonical == syminfo_.tickerid;",
+            # The chart's bare ticker reads the chart only when the engine says
+            # the chart is that ticker's pro_name listing. The call is qualified
+            # as the resolver's is; without the engine's macro the comparison
+            # is the written-string one it was.
+            "#ifdef PINEFORGE_HAS_SYMBOL_PRO_NAME_V1",
+            "        // The chart's ticker reads the chart unless the chart's pro_name fact",
+            "        // names another listing of it.",
+            "        return symbol == syminfo_.tickerid || (symbol == syminfo_.ticker",
+            "            && pineforge::source::PineStrategyHost::chart_reads_bare_ticker());",
+            "#else",
             "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;",
+            "#endif",
             "    }",
             "    // Otherwise it reads the feed installed for (symbol, timeframe), in the",
             "    // engine's timeframe spelling (\"D\" is \"1D\"), holding the named",
@@ -2129,14 +2165,15 @@ private:
             "    bool _pf_symbol_data_installed(const std::string& symbol,",
             "                                   const std::string& timeframe,",
             "                                   const char* column = nullptr) const {",
-            "        const auto facts = symbol_facts_.find(symbol);",
+            *symbol_key,
+            "        const auto facts = symbol_facts_.find(_pf_symbol_key);",
             "        if (facts != symbol_facts_.end() && facts->second.valid && !*facts->second.valid)",
             "            return true;",
             "        std::string tf = timeframe.empty() ? script_tf_ : timeframe;",
             f"        if (tf.size() == 1 && ({bare_units}))",
             "            tf = \"1\" + tf;",
             "        for (const auto& feed : symbol_feeds_) {",
-            "            if (feed.instrument != symbol || feed.tf != tf) continue;",
+            "            if (feed.instrument != _pf_symbol_key || feed.tf != tf) continue;",
             "            if (column == nullptr) return true;",
             "            for (const auto& named : feed.columns) {",
             "                if (named.name == column) return true;",

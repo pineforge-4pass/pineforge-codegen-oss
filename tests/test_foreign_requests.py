@@ -38,7 +38,7 @@ from pineforge_codegen.errors import CompileError, Level
 from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._compile import _ENGINE_INC, compile_cpp
 from tests._e2e import chart_feed_head, reference_codegen, skip_unless_e2e_env, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp
+from tests._legacy_cpp import legacy_symbol_key_cpp, legacy_tickerid_cpp, without_max_unfilled_orders
 from tests._requests import FACTS, build, hourly, run, same, write_root
 
 
@@ -78,6 +78,71 @@ def test_registration_keys_the_symbol_string():
             in cpp)
     # The chart's own ticker id reads the chart: the same-symbol registration.
     assert 'if (_pf_symbol_is_chart(_pf_symbol)) {\n                register_security_eval(0, "60", input_tf_, false, false);' in cpp
+
+
+def test_other_symbol_lookups_use_the_resolved_key_under_the_engine_macro():
+    """Both run-time lookups of another symbol's request find its facts and
+    feeds under the key the engine's resolver gives the written string, only
+    where the engine defines the resolver; without it the written string is
+    the key. The chart test's fallback still compares the written string, and
+    a script that requests no other symbol emits neither lookup."""
+    resolved = (
+        "#ifdef PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1\n"
+        "        const std::string _pf_symbol_key ="
+        " pineforge::source::PineStrategyHost::resolve_symbol_key(symbol);\n"
+        "#else\n"
+        "        const std::string& _pf_symbol_key = symbol;\n"
+        "#endif\n"
+        "        const auto facts = symbol_facts_.find(_pf_symbol_key);\n")
+    cpp = transpile(_price_request())
+    chart = cpp.split("    bool _pf_symbol_is_chart(", 1)[1].split("\n    }\n", 1)[0]
+    data = cpp.split("    bool _pf_symbol_data_installed(", 1)[1].split("\n    }\n", 1)[0]
+    assert resolved in chart and resolved in data
+    assert chart.endswith(
+        "#else\n"
+        "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;\n"
+        "#endif")
+    assert "            if (feed.instrument != _pf_symbol_key || feed.tf != tf) continue;" in data
+    assert cpp.count("resolve_symbol_key(") == 2
+    assert "symbol_facts_.find(symbol)" not in cpp and "feed.instrument != symbol" not in cpp
+    chart_only = transpile(_price_request(symbol="syminfo.tickerid"))
+    for text in ("_pf_symbol_is_chart", "_pf_symbol_data_installed",
+                 "PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1", "resolve_symbol_key", "_pf_symbol_key"):
+        assert text not in chart_only, text
+
+
+def test_chart_test_asks_the_engine_before_a_bare_ticker_reads_the_chart():
+    """Where the engine defines its pro_name macro, the chart test's fallback
+    reads the chart for the chart's ticker id, or for the chart's bare ticker
+    only when ``chart_reads_bare_ticker()`` says the chart is that ticker's
+    pro_name listing; without the macro the fallback is the line it was. The
+    frozen comparison maps the block back to that line, and a script that
+    requests no other symbol emits none of it."""
+    old_line = "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;"
+    fallback = (
+        "            return facts->second.canonical == syminfo_.tickerid;\n"
+        "#ifdef PINEFORGE_HAS_SYMBOL_PRO_NAME_V1\n"
+        "        // The chart's ticker reads the chart unless the chart's pro_name fact\n"
+        "        // names another listing of it.\n"
+        "        return symbol == syminfo_.tickerid || (symbol == syminfo_.ticker\n"
+        "            && pineforge::source::PineStrategyHost::chart_reads_bare_ticker());\n"
+        "#else\n"
+        f"{old_line}\n"
+        "#endif")
+    cpp = transpile(_price_request())
+    chart = cpp.split("    bool _pf_symbol_is_chart(", 1)[1].split("\n    }\n", 1)[0]
+    assert chart.endswith(fallback)
+    assert cpp.count("PINEFORGE_HAS_SYMBOL_PRO_NAME_V1") == 1
+    assert cpp.count("chart_reads_bare_ticker(") == 1
+    legacy = legacy_symbol_key_cpp(cpp)
+    old_chart = legacy.split("    bool _pf_symbol_is_chart(", 1)[1].split("\n    }\n", 1)[0]
+    assert old_chart.endswith(
+        "            return facts->second.canonical == syminfo_.tickerid;\n" + old_line)
+    assert "PINEFORGE_HAS_SYMBOL_PRO_NAME_V1" not in legacy
+    chart_only = transpile(_price_request(symbol="syminfo.tickerid"))
+    for text in ("PINEFORGE_HAS_SYMBOL_PRO_NAME_V1", "chart_reads_bare_ticker"):
+        assert text not in chart_only, text
+    assert legacy_symbol_key_cpp(chart_only) == without_max_unfilled_orders(chart_only)
 
 
 def test_currency_and_ticker_constructors_stay_refused():
@@ -202,7 +267,7 @@ def test_omitted_currency_keeps_base_key_descriptor_and_cpp(tmp_path):
         {"kind": "literal", "value": "SYNTH:OTHER"}, {"kind": "chart"},
     )
     assert json.dumps(result["requests"]) == json.dumps(base["requests"])
-    cpp = legacy_tickerid_cpp(result["cpp"])
+    cpp = legacy_symbol_key_cpp(legacy_tickerid_cpp(result["cpp"]))
     assert without_ordered_na_predicate(cpp).encode("utf-8") == base["cpp"].encode("utf-8")
 
 

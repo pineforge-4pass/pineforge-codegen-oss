@@ -311,6 +311,9 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         ("close_entries_rule", "string", "close_entries_rule_any", "close_entries_rule", "nan"),
         ("default_qty_type", "string", "default_qty_type", "default_qty_type", "nan"),
         ("commission_type", "string", "commission_type", "commission_type", "nan"),
+        # Keep the optional row last so older engines retain every receipt index.
+        ("max_unfilled_orders", "int", "max_unfilled_orders", "max_unfilled_orders", "0.0",
+         "PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1", 64),
     ]
     enum_options = {
         "close_entries_rule": ["FIFO", "ANY"],
@@ -336,8 +339,18 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         "        const auto _pf_defaults = _pf_settings_declared_config();",
         "        return {",
     ])
+
+    def emit_override_row(guard: str | None, *body: str) -> None:
+        # Indent nested guards so the outer settings block keeps its own terminator.
+        if guard:
+            lines.append(f"    #ifdef {guard}")
+        lines.extend(body)
+        if guard:
+            lines.append("    #endif")
+
     override_effective = []
-    for name, value_type, config_field, override_field, minimum in overrides:
+    for name, value_type, config_field, override_field, minimum, *extra in overrides:
+        guard, bits = extra or (None, None)
         raw = f'config_.{config_field}'
         declared_default = f'_pf_defaults.{config_field}'
         overridden = f'override_.{override_field}'
@@ -350,15 +363,20 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
             effective = f'_pf_{name}_word({selected})'
         else:
             options = []
-            default_value = f'::pineforge::checked_settings::number({declared_default})'
-            effective = f'::pineforge::checked_settings::number({selected})'
+            # Keep the full unsigned config value when the override is unset.
+            number = "std::to_string" if bits else "::pineforge::checked_settings::number"
+            default_value = f'{number}({declared_default})'
+            effective = f'{number}({selected})'
             if value_type == "bool":
                 effective = f'::pineforge::checked_settings::number(static_cast<bool>({selected}))'
         option_cpp = ", ".join(emitter._input_key_literal(option) for option in options)
         floor = "_pf_nan" if minimum == "nan" else minimum
-        lines.append(f'            {{"{name}", "{value_type}", {default_value}, '
-                     f'{{{option_cpp}}}, {floor}}},')
-        override_effective.append(effective)
+        width = f", _pf_nan, _pf_nan, {bits}" if bits else ""
+        emit_override_row(
+            guard, f'            {{"{name}", "{value_type}", {default_value}, '
+                   f'{{{option_cpp}}}, {floor}{width}}},',
+        )
+        override_effective.append((guard, effective))
     lines.extend(["        };", "    }"])
     for name, options in enum_options.items():
         lines.append(f'    static std::string _pf_{name}_word(int _pf_value) {{')
@@ -420,10 +438,12 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
         '        _pf_document += "],\\\"overrides\\\":[";',
         "        const auto _pf_overrides = _pf_settings_overrides();",
     ])
-    for index, effective in enumerate(override_effective):
-        if index:
-            lines.append("        _pf_document += ',';")
-        lines.append(f"        _pf_document += ::pineforge::checked_settings::describe(_pf_overrides[{index}], {effective});")
+    for index, (guard, effective) in enumerate(override_effective):
+        separator = ["        _pf_document += ',';"] if index else []
+        emit_override_row(
+            guard, *separator,
+            f"        _pf_document += ::pineforge::checked_settings::describe(_pf_overrides[{index}], {effective});",
+        )
     lines.extend(['        return _pf_document + "]}";', "    }", "#endif"])
 
 

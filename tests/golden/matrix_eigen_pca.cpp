@@ -267,6 +267,12 @@ public:
             else if (value == "cash_per_order" || value == "strategy.commission.cash_per_order" || value == "1") overrides.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
             else if (value == "cash_per_contract" || value == "strategy.commission.cash_per_contract" || value == "2") overrides.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
             else return;
+#ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1
+        } else if (key == "max_unfilled_orders") {
+            if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
+                throw std::invalid_argument("max_unfilled_orders must be a nonnegative integer");
+            overrides.max_unfilled_orders = std::stoll(value);
+#endif
         } else {
             return;
         }

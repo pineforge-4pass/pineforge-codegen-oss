@@ -89,6 +89,7 @@ def test_runtime_overrides_use_the_source_host_adapter_entry_for_all_keys():
         "close_entries_rule",
         "default_qty_type",
         "commission_type",
+        "max_unfilled_orders",
     ]
     for field in (
         "initial_capital",
@@ -101,6 +102,7 @@ def test_runtime_overrides_use_the_source_host_adapter_entry_for_all_keys():
         "close_entries_rule",
         "default_qty_type",
         "commission_type",
+        "max_unfilled_orders",
     ):
         assert f"overrides.{field} =" in override
     assert override.count(
