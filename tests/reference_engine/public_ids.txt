@@ -1,3 +1,6 @@
+tests/test_array_rank_missing_value.py::test_rank_selection_finishes_with_a_missing_element
+tests/test_array_rank_missing_value.py::test_ranked_min_and_max_honor_nth_in_function_and_method_calls
+tests/test_array_rank_missing_value.py::test_ranked_min_and_max_put_missing_values_last
 tests/test_e2e_bar_magnifier_flag.py::test_a_script_that_does_not_declare_it_is_unchanged
 tests/test_e2e_bar_magnifier_flag.py::test_every_trade_is_tradingviews[mi-fx-eth-15]
 tests/test_e2e_bar_magnifier_flag.py::test_every_trade_is_tradingviews[w9mag-fx-eth-15-off]
