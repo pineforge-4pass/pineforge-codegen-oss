@@ -123,7 +123,7 @@ plot(found ? 1 : 0)
         value = _value(gen, "found")
         return type(value), value.value
 
-    call = 'str.contains(syminfo.ticker, "BTC")'
+    call = 'str.contains(syminfo.ticker, "CPB")'
     assert missing(call) == missing(f"{call} == true") == (BoolLiteral, False)
 
 
