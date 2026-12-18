@@ -152,6 +152,7 @@ from .tables import (
     STRATEGY_DIRECTION_VALUES,
     SYMINFO_MEMBER_MAP,
     TA_COMPUTE_ARGS,
+    TA_IMPLICIT_APPEND,
     TA_IMPLICIT_COMPUTE_FULL,
 )
 
@@ -1198,20 +1199,14 @@ class ExprVisitor:
                             continue
                         if site.member_name.startswith(f"_ta_{node.member}_"):
                             if node.member == "vwap":
-                                # Same implicit tail as TA_IMPLICIT_APPEND["vwap"]:
-                                # the symbol clock keys the Daily anchor reset.
                                 # The bare property is the VWAP of hlc3 (Pine
                                 # v6 reference; a recorded daily US-stock probe:
                                 # TradingView's read equals hlc3 on
                                 # a daily bar), never of the close.
-                                _hlc3 = "((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0)"
+                                args = f"{BAR_BUILTINS['hlc3']}, {TA_IMPLICIT_APPEND['vwap']}"
                                 return (
-                                    f"(history_advances_new_bar() ? {self._ta_member_name(site)}.compute("
-                                    f"{_hlc3}, current_bar_.volume, current_bar_.timestamp"
-                                    " PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)) "
-                                    f": {self._ta_member_name(site)}.recompute({_hlc3}, "
-                                    "current_bar_.volume, current_bar_.timestamp"
-                                    " PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)))"
+                                    f"(history_advances_new_bar() ? {self._ta_member_name(site)}.compute({args}) "
+                                    f": {self._ta_member_name(site)}.recompute({args}))"
                                 )
                             return (
                                 f"(history_advances_new_bar() ? {self._ta_member_name(site)}.compute("

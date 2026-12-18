@@ -145,4 +145,5 @@ if close > v
     cpp = _transpile(src)
     assert "ta::VWAP" in cpp
     # The bare property is the VWAP of hlc3 (tests/test_vwap_property_source.py).
-    assert "compute(((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0), current_bar_.volume, current_bar_.timestamp PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session))" in cpp
+    # Derived from the rule; not measured
+    assert "compute(((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0), current_bar_.volume, current_bar_.timestamp PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session_hours()))" in cpp

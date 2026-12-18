@@ -21,7 +21,8 @@ from pineforge_codegen import transpile
 
 HLC3_CHART = "((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0)"
 HLC3_SEC = "((bar.high + bar.low + bar.close) / 3.0)"
-SYM_TAIL = "PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session))"
+# Derived from the rule; not measured
+SYM_TAIL = "PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session_hours()))"
 
 
 def _pine(body: str) -> str:
