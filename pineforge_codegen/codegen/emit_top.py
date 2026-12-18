@@ -2081,16 +2081,6 @@ private:
                             f"        {RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, input_tf_);"
                         )
-                    elif info.get("chart_publication") and tf in {"W", "1W"}:
-                        args = f"{sec_id}, {tf_expr}, input_tf_, {la}, {go}"
-                        lines.extend([
-                            '        if (input_tf_ == "D" || input_tf_ == "1D") {',
-                            f"            {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}({args}, false);",
-                            "        } else {",
-                            f"            {RUNTIME_REGISTER_SECURITY_EVAL_FN}({args});",
-                            f"            _chart_sec_{sec_id} = _req_sec_{sec_id};",
-                            "        }",
-                        ])
                     elif info.get("chart_publication"):
                         lines.append(
                             f"        {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}"
@@ -2114,6 +2104,8 @@ private:
         whether its symbol string is the chart's, and whether its data is
         installed (``strategy_set_symbol_feed`` / ``_facts``). An engine
         without the symbol-keyed registration has neither."""
+        from ..support_checker import PINE_TF_SUFFIXES
+        bare_units = " || ".join(f"tf[0] == '{unit}'" for unit in PINE_TF_SUFFIXES)
         lines.extend([
             "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
             "    // A request of another symbol reads the chart when its symbol string is the",
@@ -2136,7 +2128,7 @@ private:
             "        if (facts != symbol_facts_.end() && facts->second.valid && !*facts->second.valid)",
             "            return true;",
             "        std::string tf = timeframe.empty() ? script_tf_ : timeframe;",
-            "        if (tf.size() == 1 && (tf[0] == 'D' || tf[0] == 'W' || tf[0] == 'M' || tf[0] == 'S'))",
+            f"        if (tf.size() == 1 && ({bare_units}))",
             "            tf = \"1\" + tf;",
             "        for (const auto& feed : symbol_feeds_) {",
             "            if (feed.instrument != symbol || feed.tf != tf) continue;",

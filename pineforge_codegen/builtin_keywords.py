@@ -44,6 +44,7 @@ POSITIONAL_BUILTINS = {
 
 # Calls whose lowering reads its arguments by position (see above).
 KEYWORD_ONLY_BOUND_BUILTINS = {
+    "string": sigs.BUILTIN_FUNCTIONS["string"],
     "timeframe.change": sigs.BUILTIN_FUNCTIONS["timeframe.change"],
     "timeframe.in_seconds": sigs.BUILTIN_FUNCTIONS["timeframe.in_seconds"],
     "matrix.new": sigs.MATRIX_NEW,
