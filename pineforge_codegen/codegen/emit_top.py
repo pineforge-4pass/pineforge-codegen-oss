@@ -364,7 +364,12 @@ class TopLevelEmitter:
             '#error "ta.vwap requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_VWAPBANDS)"',
             "#endif",
         ),
-        # The series classes of pine_ta_series_stats.hpp.
+        # The fixed sum and series classes of pine_ta_series_stats.hpp.
+        "PINEFORGE_HAS_PINE_FIXED_MATH_SUM": (
+            "#ifndef PINEFORGE_HAS_PINE_FIXED_MATH_SUM",
+            '#error "math.sum requires the paired pineforge-engine fixed-length adapter (PINEFORGE_HAS_PINE_FIXED_MATH_SUM)"',
+            "#endif",
+        ),
         "PINEFORGE_HAS_PINE_SERIES_STDEV": (
             "#ifndef PINEFORGE_HAS_PINE_SERIES_STDEV",
             '#error "ta.stdev requires the paired pineforge-engine series adapter (PINEFORGE_HAS_PINE_SERIES_STDEV)"',

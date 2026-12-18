@@ -15,7 +15,7 @@ that the codegen has:
 
 * TA classes — moving averages, oscillators, tuple-returning, volume
   variables, pivot levels.
-* math.* (covered through transpile path: cmath dispatch + math::Sum).
+* math.* (covered through transpile path: cmath dispatch + PineFixedMathSum).
 * str.* (format / format_time / split / match / tostring with mintick).
 * Inputs (every input.* + plain input()).
 * Strategy commands (entry / exit / close / cancel / order with limits

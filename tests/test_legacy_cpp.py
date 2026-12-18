@@ -146,6 +146,7 @@ def test_without_source_rename_leaves_unrenamed_text_unchanged(cpp: str) -> None
         "pineforge::source::PineFixedHighestBars",
         "pineforge::source::PineFixedLowestBars",
         "pineforge::source::PineFixedDmi",
+        "pineforge::source::PineFixedMathSum",
         "pineforge::source::SeriesWma",
         "pineforge::source::SeriesVwma",
         "pineforge::source::SeriesAlma",
