@@ -1,4 +1,4 @@
-"""A missing element must not prevent rank selection from finishing."""
+"""Ranked array minima and maxima with and without missing elements."""
 
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
@@ -60,3 +60,29 @@ int main() {
 }
 """, opt="-O0", label="ranked minimum and maximum")
     assert output.splitlines() == ["1 6 1 1", "1 7 1 1"]
+
+
+def test_ranked_min_and_max_honor_nth_in_function_and_method_calls():
+    source = '''//@version=6
+strategy("Ranked array calls")
+vals = array.from(10.0, 20.0, 30.0, 40.0)
+float second_max = array.max(vals, 1)
+float third_min = array.min(vals, 2)
+float top = vals.min(3)
+float member_max = vals.max(1)
+'''
+    output = run_emitted_tu(transpile(source), r"""
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{9.0, 9.0, 9.0, 9.0, 1.0, 60000};
+    strategy.run(&bar, 1);
+    if (!strategy.last_error().empty()) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
+    std::cout << strategy.second_max << ' ' << strategy.third_min << ' '
+              << strategy.top << ' ' << strategy.member_max << '\n';
+}
+""", opt="-O0", label="ranked array calls")
+    assert output.splitlines() == ["30 30 40 30"]
