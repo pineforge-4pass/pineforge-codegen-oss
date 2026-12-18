@@ -1,0 +1,14 @@
+# pytest targets the native-checks job runs against the built engine library.
+# One target per line; every case that runs must have its id in public_ids.txt.
+tests/test_host_member_names.py::test_committed_host_members_are_the_derived_set
+tests/test_host_member_names.py::test_generated_code_reads_no_unreserved_host_member
+tests/test_e2e_daily_close_on_hourly.py
+tests/test_sparse_parameter_history.py
+tests/test_e2e_session_history.py
+tests/test_string_units.py::test_empty_string_observation
+tests/test_string_units.py::test_length_counts_utf16_units[control-empty]
+tests/test_e2e_session_ismarket.py
+tests/test_e2e_bar_magnifier_flag.py
+tests/test_e2e_function_global_history.py
+tests/test_array_rank_missing_value.py
+tests/test_e2e_strategy_defaults.py
