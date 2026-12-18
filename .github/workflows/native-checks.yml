@@ -246,6 +246,7 @@ jobs:
             tests/test_e2e_session_ismarket.py \
             tests/test_e2e_bar_magnifier_flag.py \
             tests/test_e2e_function_global_history.py \
+            tests/test_array_rank_missing_value.py \
             tests/test_e2e_strategy_defaults.py 2>&1 | tee "$out/pytest.log"
       - name: "Retain identities, the pytest log and JUnit"
         if: always()
