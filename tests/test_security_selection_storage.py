@@ -51,6 +51,22 @@ def test_requested_selection_string_var_keeps_its_series_map():
     assert "_security_helper_series_str_" in transpile(pine)
 
 
+def test_chart_block_keeps_its_member_beside_a_requested_arm():
+    pine = '''//@version=6
+strategy("Separate arm storage")
+chosen = if close > open
+    sample = high
+    sample
+else
+    low
+remote = request.security(syminfo.tickerid, "60", chosen)
+if close > open
+    sample = close
+    strategy.entry("L", strategy.long, qty=sample)
+'''
+    assert "sample" in _inventory(transpile(pine))
+
+
 def test_requested_arm_average_has_one_lazy_site():
     pine = (
         '//@version=6\nstrategy("Conditional average")\n'

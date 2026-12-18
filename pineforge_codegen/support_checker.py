@@ -84,7 +84,7 @@ from .codegen.drawing import (
     LINE_METHODS, LINE_NOOP, BOX_METHODS, BOX_NOOP,
     LABEL_METHODS, LABEL_NOOP, LINEFILL_METHODS, LINEFILL_NOOP,
 )
-from .codegen.constant_values import ConstantResolver
+from .codegen.constant_values import ConstantResolver, constant_number
 from .color_constants import COLOR_PARAMETERS
 
 
@@ -371,8 +371,8 @@ UNSUPPORTED_CONST_NAMESPACES: dict[str, str] = {
 
 # ``barmerge.*`` are constants with a value: a script may hold one
 # (TradingView/Request/3: ``var gapStrategy = gaps ? barmerge.gaps_on :
-# barmerge.gaps_off``) and compare it. As a request's gaps or lookahead only
-# the constant itself is read (``_check_request_security``).
+# barmerge.gaps_off``) and compare it. A request needs a value fixed before
+# the first bar (``_check_request_security``).
 BARMERGE_MEMBERS = frozenset({"gaps_on", "gaps_off", "lookahead_on", "lookahead_off"})
 
 # ``alert.freq_*`` are const strings with a runtime value ("all",
@@ -1150,9 +1150,8 @@ class SupportChecker:
             return True
         return any(f"<{drawing}>" in compact for drawing in _DRAWING_TYPE_NAMES)
 
-    @staticmethod
-    def _is_literal_zero_subscript(node: Subscript) -> bool:
-        return isinstance(node.index, NumberLiteral) and node.index.value == 0
+    def _is_current_bar_subscript(self, node: Subscript) -> bool:
+        return constant_number(self, self._ast, node.index) == 0
 
     def _expr_is_drawing_handle(self, expr: ASTNode | None) -> bool:
         if isinstance(expr, FuncCall):
@@ -1521,15 +1520,13 @@ class SupportChecker:
         # spec L.3/U.7. This is not a full expression type checker; it catches
         # the known dangerous surface (UDT vars with drawing fields, and tuple
         # destructured drawing handles) without trying to prove every nested or
-        # parameter-passed UDT expression. Literal [0] is current-bar in Pine and
+        # parameter-passed UDT expression. A proven zero is current-bar in Pine and
         # safe to leave to codegen's existing current-value behavior.
-        if self._is_literal_zero_subscript(node):
-            self._visit_children(node)
-            return
         if isinstance(node.object, MemberAccess) and isinstance(node.object.object, Identifier):
             var_name = node.object.object.name
             udt_name = self._var_udt_types.get(var_name)
-            if udt_name is not None and node.object.member in self._udt_drawing_fields.get(udt_name, set()):
+            if (udt_name is not None and node.object.member in self._udt_drawing_fields.get(udt_name, set())
+                    and not self._is_current_bar_subscript(node)):
                 self._err(
                     node,
                     "History references on UDT drawing fields are not supported in PineForge.",
@@ -1539,7 +1536,8 @@ class SupportChecker:
                         "or remove the history reference."
                     ),
                 )
-        elif isinstance(node.object, Identifier) and node.object.name in self._drawing_tuple_vars:
+        elif (isinstance(node.object, Identifier) and node.object.name in self._drawing_tuple_vars
+              and not self._is_current_bar_subscript(node)):
             self._err(
                 node,
                 "History references on tuple-destructured drawing handles are not supported in PineForge.",
@@ -2270,8 +2268,8 @@ class SupportChecker:
 
         Rejects ignore_invalid_symbol/currency (codegen drops silently).
         Symbol must reference current chart symbol.
-        gaps must be a barmerge.gaps_* constant; lookahead also accepts fixed
-        selections of barmerge.lookahead_* constants, evaluated at registration.
+        Gaps and lookahead accept fixed selections of their respective
+        barmerge constants, evaluated at registration.
         """
         allowed_hint = (
             "Only symbol, timeframe, expression, gaps, and lookahead are accepted."
@@ -2303,27 +2301,16 @@ class SupportChecker:
             tf_node = node.args[1]
         self._check_tf_literal(tf_node, "request.security")
 
-        # gaps / lookahead value-shape check (positional or kwarg). A request
+        # Gaps / lookahead value check (positional or kwarg). A request
         # that reads no data (lowered above) never reads them.
         reads_data = (node.annotations or {}).get(LOWERING_ANNOTATION) not in (
             "inert", "unpinned")
         gaps_node, lookahead_node = _security_gaps_lookahead(node)
-        if (reads_data and gaps_node is not None
-                and not self._is_barmerge_member(gaps_node, "gaps_on", "gaps_off")):
-            self._err(
-                gaps_node,
-                "request.security gaps must be barmerge.gaps_on or barmerge.gaps_off.",
-                hint="Codegen only recognizes the barmerge.gaps_* literal; other values are silently treated as gaps_off.",
-            )
+        if reads_data and not self._is_barmerge_value(gaps_node, "gaps"):
+            self._err(gaps_node, *render_diagnostic("PF-E1084", {}))
 
-        if reads_data and lookahead_node is not None and not self._is_lookahead_value(
-            lookahead_node
-        ):
-            self._err(
-                lookahead_node,
-                "request.security lookahead must be barmerge.lookahead_on or barmerge.lookahead_off.",
-                hint="Use barmerge.lookahead_* constants selected by values fixed before the first bar.",
-            )
+        if reads_data and not self._is_barmerge_value(lookahead_node, "lookahead"):
+            self._err(lookahead_node, *render_diagnostic("PF-E1085", {}))
         if self._lookahead_can_be_on(lookahead_node):
             # lookahead_on is supported by codegen + engine: base.py forwards
             # the flag into _security_eval_info, emit_top.py registers it via
@@ -2541,9 +2528,8 @@ class SupportChecker:
         if ignore is not None and not index.registration_value(ignore):
             return "registration computes its ignore_invalid_symbol before the first bar"
         gaps, lookahead = (None, None) if lower else _security_gaps_lookahead(node)
-        if not (gaps is None or self._is_barmerge_member(gaps, "gaps_on", "gaps_off")) or not (
-                lookahead is None
-                or self._is_lookahead_value(lookahead)):
+        if not (self._is_barmerge_value(gaps, "gaps")
+                and self._is_barmerge_value(lookahead, "lookahead")):
             # Registration must compute both flags before the first bar.
             return "its gaps and lookahead are barmerge constants"
         payload = node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")
@@ -2795,12 +2781,11 @@ class SupportChecker:
             return False
         return node.member in allowed
 
-    def _is_lookahead_value(self, node: ASTNode) -> bool:
-        if self._is_barmerge_member(node, "lookahead_on", "lookahead_off"):
-            return True
-        return self._resolve_lookahead_value(node) is not None
+    def _is_barmerge_value(self, node: ASTNode | None, family: str) -> bool:
+        return (node is None or self._is_barmerge_member(node, f"{family}_on", f"{family}_off")
+                or self._resolve_barmerge_value(node, family) is not None)
 
-    def _resolve_lookahead_value(self, node: ASTNode | None):
+    def _resolve_barmerge_value(self, node: ASTNode | None, family: str):
         if node is None:
             return None
         from .security_contexts import ScriptIndex, resolve_barmerge_value
@@ -2808,11 +2793,11 @@ class SupportChecker:
         index = getattr(self, "_barmerge_index", None)
         if index is None:
             index = self._barmerge_index = ScriptIndex(self._ast)
-        return resolve_barmerge_value(index, node, "lookahead_on", "lookahead_off")
+        return resolve_barmerge_value(index, node, f"{family}_on", f"{family}_off")
 
     def _lookahead_can_be_on(self, node: ASTNode | None) -> bool:
         """Inspect result arms of the same immutable value used at registration."""
-        pending = [self._resolve_lookahead_value(node)]
+        pending = [self._resolve_barmerge_value(node, "lookahead")]
         while pending:
             value = pending.pop()
             if isinstance(value, Ternary):

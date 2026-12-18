@@ -14,10 +14,13 @@ from ..signatures import INPUT_FUNCTIONS, MATH_CONSTANTS
 from ..symbols import PineType
 from ..builtin_constants import STRING_CONSTANT_VALUES, builtin_constant
 from .color_constants import COLOR_PARAMETERS, color_arguments, literal_color_value
-from .constant_fold import MISSING_INT64, fold_constant_expression
+from .constant_fold import (
+    MISSING_INT64, FoldedBinding, fold_constant_binding, fold_constant_expression,
+)
 from .strategy_declaration import _NAMED_CONSTANTS
+from .types import known_scalar_pine_type
 from .tables import (
-    ALERT_FREQ_VALUES, DRAWING_STYLE_NS, NAME_ECHO_STRING_MEMBERS,
+    ALERT_FREQ_VALUES, DRAWING_STYLE_NS, NAME_ECHO_STRING_MEMBERS, PINE_TYPE_TO_CPP,
 )
 
 
@@ -56,6 +59,20 @@ def input_default_contract(call):
     return None
 
 
+def constant_number(owner, program, expr) -> int | float | None:
+    """A proven numeric value at this lexical read, never an input default."""
+    if expr is None:
+        return None
+    resolver = getattr(owner, "_constant_default_resolver", None)
+    if resolver is None:
+        resolver = owner._constant_default_resolver = ConstantResolver(
+            program, getattr(owner, "_budget", None))
+    proof = resolver._scalar(expr, 0, contract="number")
+    if proof is not None and proof.pine_type in (PineType.INT, PineType.FLOAT):
+        return proof.value
+    return None
+
+
 class ConstantResolver:
     """Resolve lexical constants and immutable global string input arguments.
 
@@ -63,6 +80,8 @@ class ConstantResolver:
     General expression proofs require explicit const declarations. Typed
     string inputs also admit immutable global literal initializers. Bare
     inputs can additionally follow inferred constant expression bindings.
+    Numeric checks can follow immutable locals too: they need a Pine value,
+    not a default that can be substituted in the native input preamble.
     """
 
     def __init__(self, program, budget=None):
@@ -84,10 +103,9 @@ class ConstantResolver:
             elif isinstance(node, dict):
                 pending.extend(reversed(list(node.values())))
         self.cache = {}
-        self.plain_input_cache = {}
         self.active = set()
         self.ambiguous = {binding for binding, count in declarations.items() if count > 1}
-        self.string_declarations = Counter(self.index.decl_binding.values())
+        self.declaration_counts = Counter(self.index.decl_binding.values())
         self.string_cache = {}
         self._immutable_sources = {}
 
@@ -107,7 +125,7 @@ class ConstantResolver:
             binding = self.index.refs.get(id(expr))
             declaration = self.index.decls.get(binding)
             if (declaration is None or binding in self.index.unstable
-                    or self.string_declarations[binding] != 1
+                    or self.declaration_counts[binding] != 1
                     or self.order.get(id(declaration.value), len(self.order))
                     >= self.order.get(id(expr), -1)):
                 break
@@ -142,7 +160,7 @@ class ConstantResolver:
         declaration = self.index.decls.get(binding)
         if (declaration is None or binding[0] != "global"
                 or binding in self.index.reassigned
-                or self.string_declarations[binding] != 1
+                or self.declaration_counts[binding] != 1
                 or declaration.is_varip
                 or self.order[id(declaration)] >= self.order[id(read)]):
             return None
@@ -185,11 +203,10 @@ class ConstantResolver:
 
     def plain_string_default(self, expr) -> str | None:
         """Prove a bare input's string without using a runtime default."""
-        proof = self._scalar(expr, 0, allow_inferred=True)
-        # The ABI copies C strings, so a proved expression must survive that
-        # boundary without truncation. Authored literal defaults keep their
-        # historical handling.
-        if proof is not None and proof.pine_type == PineType.STRING and "\0" not in proof.value:
+        proof = self._scalar(expr, 0, contract="input")
+        # The getter and settings descriptor apply the same C-string boundary
+        # to a proven value as to a written literal.
+        if proof is not None and proof.pine_type == PineType.STRING:
             return proof.value
         return None
 
@@ -208,7 +225,7 @@ class ConstantResolver:
         proof = self.expression(default)
         return proof if proof is not None and proof.pine_type == contract.pine_type else None
 
-    def _binding(self, read, depth, *, allow_inferred=False):
+    def _binding(self, read, depth, *, contract="const"):
         binding = self.index.refs.get(id(read))
         declaration = self.index.decls.get(binding)
         if (declaration is None or binding in self.index.unstable or binding in self.ambiguous
@@ -216,21 +233,23 @@ class ConstantResolver:
                 or binding in self.active):
             return None
         qualifier = (declaration.annotations or {}).get("qualifier")
-        inferred = (allow_inferred and not qualifier and binding[0] == "global"
-                    and self.string_declarations[binding] == 1)
-        if not inferred and (qualifier != "const" or declaration.type_hint is None):
+        explicit = qualifier == "const" and declaration.type_hint is not None
+        inferred = (self.declaration_counts[binding] == 1 and (
+            (contract == "input" and not qualifier and binding[0] == "global")
+            or (contract == "number" and qualifier in (None, "const"))
+        ))
+        if not (explicit or inferred):
             return None
-        cache = self.plain_input_cache if allow_inferred else self.cache
         # The proof's remaining depth affects the result of a dependency
-        # walk. Include it in the bare-input key so a cache hit cannot
-        # borrow a proof made with more room or conceal a shorter proof.
-        key = (binding, depth) if allow_inferred else binding
-        if key not in cache:
+        # walk. A looser numeric proof must never supply an input default.
+        key = (contract, binding, depth if contract != "const" else 0)
+        if key not in self.cache:
             self.active.add(binding)
             try:
-                value = (self._scalar(declaration.value, depth + 1, allow_inferred=True)
-                         if allow_inferred else self.expression(declaration.value, depth + 1))
-                if (allow_inferred and value is not None
+                value = (self.expression(declaration.value, depth + 1, declaration=declaration)
+                         if contract == "const" else self._scalar(
+                             declaration.value, depth + 1, contract=contract, declaration=declaration))
+                if (contract == "input" and value is not None
                         and value.pine_type in (PineType.INT, PineType.FLOAT)
                         and (binding[0] != "global"
                              or not self._input_numeric_binding(declaration, value))):
@@ -240,10 +259,10 @@ class ConstantResolver:
                         value = ConstantValue(PineType.FLOAT, float(value.value))
                     if value.pine_type.value != declaration.type_hint:
                         value = None
-                cache[key] = value
+                self.cache[key] = value
             finally:
                 self.active.remove(binding)
-        return cache[key]
+        return self.cache[key]
 
     @staticmethod
     def _input_numeric_binding(declaration, proof):
@@ -271,12 +290,12 @@ class ConstantResolver:
                 and isinstance(initializer.callee, Identifier)
                 and initializer.callee.name == "int")
 
-    def _scalar(self, expr, depth, *, allow_inferred=False):
+    def _scalar(self, expr, depth, *, contract="const", declaration=None):
         if expr is None or depth > MAX_NESTING_DEPTH:
             return None
         known = {}
         for node, _ in iter_ast_nodes(expr):
-            if allow_inferred:
+            if contract != "const":
                 self.budget.check(node.loc)
                 if (isinstance(node, FuncCall) and isinstance(node.callee, Identifier)
                         and node.callee.name in self.index.funcs):
@@ -284,21 +303,24 @@ class ConstantResolver:
             if isinstance(node, Identifier) and id(node) in self.index.refs:
                 # A flat alias is one step, just as in expression(). Only
                 # a read inside a larger expression adds an extra step.
-                binding_depth = depth if allow_inferred and node is expr else depth + 1
-                value = self._binding(node, binding_depth, allow_inferred=allow_inferred)
+                binding_depth = depth if contract != "const" and node is expr else depth + 1
+                value = self._binding(node, binding_depth, contract=contract)
                 if value is None or value.pine_type == PineType.COLOR:
                     return None
-                known[node.name] = value.value
-        constants = _PLAIN_STRING_CONSTANTS if allow_inferred else _SCALAR_CONSTANTS
-        value, proven = fold_constant_expression(
-            expr, known, constants, for_input_default=allow_inferred)
-        if allow_inferred and proven and value is MISSING_INT64:
+                known[node.name] = FoldedBinding(value.value, PINE_TYPE_TO_CPP[value.pine_type])
+        for_input = contract == "input"
+        constants = _PLAIN_STRING_CONSTANTS if for_input else _SCALAR_CONSTANTS
+        folded = fold_constant_binding(
+            expr, known, constants, for_input_default=for_input, declaration=declaration)
+        if folded is None:
+            return None
+        value = folded.value
+        if for_input and value is MISSING_INT64:
             return ConstantValue(PineType.INT, value)
-        kind = {bool: PineType.BOOL, int: PineType.INT, float: PineType.FLOAT,
-                str: PineType.STRING}.get(type(value))
-        return ConstantValue(kind, value) if proven and kind is not None else None
+        kind = known_scalar_pine_type(value)
+        return ConstantValue(kind, value) if kind is not None else None
 
-    def expression(self, expr, depth=0):
+    def expression(self, expr, depth=0, *, declaration=None):
         if depth > MAX_NESTING_DEPTH or expr is None:
             return None
         self.budget.check(expr.loc)
@@ -359,4 +381,4 @@ class ConstantResolver:
                     folded.append(NumberLiteral(value=proof.value))
             value = literal_color_value(replace(expr, args=folded, kwargs={}))
             return ConstantValue(PineType.COLOR, value) if value is not None else None
-        return self._scalar(expr, depth)
+        return self._scalar(expr, depth, declaration=declaration)

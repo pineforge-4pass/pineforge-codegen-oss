@@ -1284,29 +1284,32 @@ class SecurityEmitter:
         evaluator's ``timeframe.*`` reads spell it."""
         return f'"{self._cpp_string_escape(tf)}"'
 
-    def _security_lookahead_value(self, node):
-        """A computed lookahead's value before on_bar initializes its aliases."""
+    def _security_barmerge_value(self, node, family: str):
+        """Resolve a merge policy before on_bar initializes its aliases."""
         if node is None or isinstance(node, MemberAccess):
-            return None
+            return node
         from ..security_contexts import ScriptIndex, resolve_barmerge_value
 
         index = getattr(self, "_security_barmerge_index", None)
         if index is None:
             index = self._security_barmerge_index = ScriptIndex(self.ctx.ast)
-        value = resolve_barmerge_value(index, node, "lookahead_on", "lookahead_off")
+        value = resolve_barmerge_value(index, node, f"{family}_on", f"{family}_off")
         if value is None:
-            self._codegen_error(
-                node,
-                "request.security lookahead must be barmerge.lookahead_on or barmerge.lookahead_off.",
-                hint="Use barmerge.lookahead_* constants selected by values fixed before the first bar.",
-            )
+            from ..diagnostic_codes import render_diagnostic
+            code = "PF-E1084" if family == "gaps" else "PF-E1085"
+            self._codegen_error(node, *render_diagnostic(code, {}))
+        # The resolver has expanded the bindings and checked both arms.
+        # Inputs and chart facts still need their values at registration.
+        while isinstance(value, Ternary):
+            condition, known = fold_constant_expression(value.condition, {}, {})
+            if not known or type(condition) is not bool:
+                break
+            value = value.true_val if condition else value.false_val
         return value
 
-    def _security_lookahead_expr(self, value) -> str | None:
-        if value is None:
+    def _security_barmerge_expr(self, value) -> str | None:
+        if value is None or isinstance(value, MemberAccess):
             return None
-        if isinstance(value, MemberAccess):
-            return "true" if value.member == "lookahead_on" else "false"
         return f"static_cast<bool>({self._security_tf_runtime_expr(value)})"
 
     def _security_tf_unresolved(self, tf_node, what: str) -> None:
@@ -12796,6 +12799,8 @@ class SecurityEmitter:
 
     def _security_selection_local_member_names(self) -> set[str]:
         """Arm-only ordinary declarations need no chart member storage."""
+        from ..block_locals import decl_key
+
         expressions = getattr(self.ctx, "global_expr_map", {}) or {}
         pending = [node for info in self._security_eval_info
                    for node in (info.get("expr_node"), info.get("tf_node"),
@@ -12803,6 +12808,7 @@ class SecurityEmitter:
         # The evaluator records keep the original payload in the call table.
         pending.extend(item.get("expr_node") for item in self._security_calls)
         seen = set()
+        local_decls = set()
         names = set()
         while pending:
             root = pending.pop()
@@ -12811,11 +12817,22 @@ class SecurityEmitter:
             seen.add(id(root))
             for node, _ in iter_ast_nodes(root):
                 if isinstance(node, (IfStmt, SwitchStmt)):
-                    names.update(child.name for child, _ in iter_ast_nodes(node)
-                                 if isinstance(child, VarDecl)
-                                 and not child.is_var and not child.is_varip)
-                elif isinstance(node, Identifier) and node.name in expressions:
+                    for child, _ in iter_ast_nodes(node):
+                        if isinstance(child, VarDecl) and not child.is_var and not child.is_varip:
+                            local_decls.add(decl_key(child) or id(child))
+                            names.add(child.name)
+                elif (isinstance(node, Identifier) and node.name in expressions
+                      and self._security_identifier_is_global_binding(node)):
                     pending.append(expressions[node.name])
+        # An evaluator may use a copy of the original arm. Keep a chart
+        # member if any other declaration owns the same spelling.
+        if names:
+            for statement in self.ctx.ast.body:
+                if isinstance(statement, (FuncDef, MethodDef)):
+                    continue
+                for decl, _ in iter_ast_nodes(statement):
+                    if isinstance(decl, VarDecl) and (decl_key(decl) or id(decl)) not in local_decls:
+                        names.discard(decl.name)
         return names - self._direct_program_binding_names - set(self.ctx.series_vars)
 
     def _security_root_chart_read(

@@ -15,14 +15,15 @@ from tests._cpp_tokens import code_only, regions
 _WIRE_FIXTURE = Path(__file__).parent / "fixtures/diagnostic_notes/product.before.json"
 _FROZEN_CPP = json.loads(json.loads(_WIRE_FIXTURE.read_text())["wire"]["chart_ema"])["cpp"]
 _TICKERID_START = _FROZEN_CPP.index("static inline std::string _pf_derive_main_tickerid(")
-_OLD_TICKERID = _FROZEN_CPP[_TICKERID_START:_FROZEN_CPP.index("\n}", _TICKERID_START) + 2]
+_HELPERS_END = _FROZEN_CPP.index("\n// --- end syminfo derivation helpers ---", _TICKERID_START)
+_OLD_TICKER_HELPERS = _FROZEN_CPP[_TICKERID_START:_HELPERS_END]
 _CURRENT_TICKERID = _MAIN_TICKERID_CPP.split("\n\n", 1)[1]
 _UNITS_START = "\n".join(TV_STRING_UNITS_CPP.splitlines()[:2])
 
 
 def legacy_tickerid_cpp(cpp: str) -> str:
-    """Restore just the ticker helper and the include before the string units."""
-    cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKERID, cpp, flags=re.M)
+    """Restore the frozen ticker and country helpers for historical comparisons."""
+    cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKER_HELPERS, cpp, flags=re.M)
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 
 
@@ -149,15 +150,35 @@ def without_loop_watchdog(cpp: str) -> str:
     kind, sites = instances[0].group("type", "sites")
     support = LOOP_WATCHDOG_CPP.replace("@TYPE@", kind) + "\n\n"
     assert cpp.count(support) == 1
-    storage = re.findall(rf"^    ::{kind}::State {sites}\[([1-9]\d*)\]\{{\}};\n", cpp, re.M)
+    storage = re.findall(
+        rf"^    std::array<::{kind}::State, ([1-9]\d*)> {sites}\{{\}};\n", cpp, re.M)
     assert len(storage) == 1
     size = storage[0]
     assert all(m.group("type", "sites") == (kind, sites) and int(m["index"]) < int(size)
                for m in instances)
-    member = f"    ::{kind}::State {sites}[{size}]{{}};\n"
-    reset = f"        std::fill_n(this->{sites}, {size}, ::{kind}::State{{}});\n"
-    assert cpp.count(reset) == 1
-    cpp = cpp.replace(member, "", 1).replace(reset, "", 1)
+    member = f"    std::array<::{kind}::State, {size}> {sites}{{}};\n"
+    reset = f"        this->{sites} = {{}};\n"
+    # The loop state is the last checkpoint field. Remove its declaration
+    # and the corresponding copies without renumbering any script fields.
+    value = f"decltype(GeneratedStrategy::{sites})"
+    field, = re.findall(
+        rf"^        (?:\w+<)?{re.escape(value)}(?:>::snapshot_type)? (_pf_value_\d+);$",
+        cpp, re.M,
+    )
+    saved = f"_pf_script_state_checkpoint_->{field}"
+    trait = re.search(rf"^        (\w+)<{re.escape(value)}>::snapshot_type {field};$", cpp, re.M)
+    if trait:
+        policy = f"{trait[1]}<{value}>"
+        slot = f"        {policy}::snapshot_type {field};\n"
+        take = f"            {policy}::take({sites}),\n"
+        restore = f"        {policy}::restore(this->{sites}, {saved});\n"
+    else:
+        slot = f"        {value} {field};\n"
+        take = f"            {sites},\n"
+        restore = f"        this->{sites} = {saved};\n"
+    for fragment in (member, reset, slot, take, restore):
+        assert cpp.count(fragment) == 1, fragment
+        cpp = cpp.replace(fragment, "", 1)
     cpp = cpp.replace(LOOP_CLOCK_INCLUDE + "\n", "", 1).replace(support, "", 1)
     cpp = declaration.sub("", cpp)
     for timer, count in {m.group("timer", "count") for m in instances}:

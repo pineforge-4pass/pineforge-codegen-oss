@@ -98,6 +98,15 @@ def test_direct_mutation_has_token_and_one_write_site(operation, fragment):
     assert "this->_pf_array_journal.replace(a," in cpp
 
 
+def test_method_for_another_receiver_does_not_hide_array_writes():
+    cpp = transpile(HEADER + """method push(int self, int value) => self + value
+var a = array.from(2, 5)
+a.push(7)
+""")
+    _enrolled(cpp)
+    assert "this->_pf_array_journal.push(a, 7)" in cpp
+
+
 def test_append_records_do_not_move_payload_copying_out_of_the_checkpoint():
     cpp = transpile(HEADER + "var a = array.from(2, 5)\na.push(7)\n")
     _enrolled(cpp)
