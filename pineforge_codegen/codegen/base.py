@@ -5625,7 +5625,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 raise first from None
             if self._deferred_settings_errors:
                 raise self._deferred_settings_errors[0]
-            return ascii_cpp(cpp, reserved=self._safe_name_occupied)
+            cpp = ascii_cpp(cpp, reserved=self._safe_name_occupied)
+            for marker, header in self._script_type_headers.items():
+                cpp = cpp.replace(marker, header, 1)
+            return cpp
         finally:
             self._plain_member_types.clear()
             self._deferred_settings_errors = None

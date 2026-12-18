@@ -16,6 +16,7 @@ from pineforge_codegen import signatures, transpile
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.symbols import PineType
 from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
+from tests._cpp_tokens import with_engine_includes
 from tests._e2e import (
     build_strategy_library, reference_codegen, run_strategy,
     skip_unless_e2e_env, transpile_json,
@@ -645,6 +646,7 @@ def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False):
         expected = with_number_formatter(expected, reference)
     # derived from the rule; the old value had no TradingView reading
     actual = legacy_close_sites(current["cpp"], source)
+    actual = with_engine_includes(actual)
     assert without_ordered_na_predicate(legacy_tickerid_cpp(actual)) == expected
 
 

@@ -86,6 +86,7 @@ from __future__ import annotations
 import math
 import re
 
+from ..script_types import script_type_header
 from ..signatures import STRATEGY_SIZING_CONSTANTS
 from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP
 
@@ -522,6 +523,15 @@ class TopLevelEmitter:
         return lines
 
     def _emit_includes(self, lines: list[str]) -> None:
+        self._script_type_headers = {}
+
+        def include_script_type(name: str) -> None:
+            # Keep each include in place, but insert the header text only
+            # after array and string lowering have finished rewriting C++.
+            marker = f"// @pf-script-type:{name}@"
+            self._script_type_headers[marker] = script_type_header(name)
+            lines.append(marker)
+
         roots = [self.ctx.ast] + [
             pragma.expr_node for pragma in (self.ctx.pf_trace_pragmas or [])
         ]
@@ -568,7 +578,7 @@ class TopLevelEmitter:
         lines.append('#include <pineforge/series.hpp>')
         lines.append('#include <pineforge/na.hpp>')
         if getattr(self, "_uses_map", False):
-            lines.append('#include <pineforge/map.hpp>')
+            include_script_type("map.hpp")
         lines.append("#include <cstdint>")
         lines.append("#include <cmath>")
         lines.append("#include <algorithm>")
@@ -633,17 +643,11 @@ class TopLevelEmitter:
             # Unconditional include when matrix API is used — do not gate on
             # __has_include(<Eigen/Dense>) (can differ between runtime build and this TU).
             lines.append('#include <pineforge/matrix.hpp>')
-            # generic_matrix.hpp only needed when at least one non-float matrix
-            # is present in the TU. Float matrices route through PineMatrix in
-            # matrix.hpp; pulling in the generic header otherwise is a wasted
-            # include.
+            # Float matrices use only PineMatrix from matrix.hpp.
             if self._detect_generic_matrix_usage():
-                lines.append('#include <pineforge/generic_matrix.hpp>')
-        # Drawing-objects-as-data runtime (line/box/label/linefill arenas +
-        # ChartPoint). Gated on _uses_drawing so non-drawing strategies stay
-        # byte-identical — mirrors the matrix.hpp gating above.
+                include_script_type("generic_matrix.hpp")
         if getattr(self, "_uses_drawing", False):
-            lines.append('#include <pineforge/drawing.hpp>')
+            include_script_type("drawing.hpp")
         lines.extend([
             "#ifndef PINEFORGE_HAS_NATIVE_LOWERING_V1",
             '#error "generated code requires pineforge-engine native lowering v1 (PINEFORGE_HAS_NATIVE_LOWERING_V1)"',

@@ -53,6 +53,14 @@ source = "regex"
 path = "VERSION"
 pattern = "^(?P<version>\\S+)"
 
+[tool.hatch.build]
+artifacts = [
+    "/pineforge_codegen/script_types/pine/**",
+    "/pineforge_codegen/script_types/LICENSE",
+]
+# Also exclude local archives when building without a checkout's .gitignore.
+exclude = ["/pineforge_codegen/script_types/_build"]
+
 [tool.hatch.build.targets.sdist]
 # Keep builds from VCS-free release archives free of npm dependencies, gate
 # scratch files and generated payloads. The sdist can still build a wheel.
@@ -77,4 +85,7 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-q"
 empty_parameter_set_mark = "fail_at_collect"
-markers = ["needs_reference_engine: requires PINEFORGE_REFERENCE_ENGINE"]
+markers = [
+    "needs_reference_engine: requires PINEFORGE_REFERENCE_ENGINE",
+    "private_fixtures: Pine host rows formerly grouped with private fixtures in CTest",
+]

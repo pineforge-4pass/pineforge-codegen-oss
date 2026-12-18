@@ -688,10 +688,8 @@ def _compile_and_run(source: str) -> str:
         exe = Path(tmp) / "lazy_edge"
         cpp.write_text(source)
         command = [compiler, "-std=c++17", "-O0",
-                   *compile_env.STRATEGY_FP_FLAGS, "-I", str(engine_inc), "-I", str(eigen_inc)]
-        if compile_env._GENERATED_INC is not None:
-            command += ["-I", str(compile_env._GENERATED_INC)]
-        command += [str(cpp), str(engine_lib), "-pthread", "-o", str(exe)]
+                   *compile_env.STRATEGY_FP_FLAGS, *compile_env._include_flags(isolate_headers=False),
+                   str(cpp), *compile_env._pine_libraries(), str(engine_lib), "-pthread", "-o", str(exe)]
         built = subprocess.run(command, capture_output=True, text=True)
         if built.returncode != 0:
             raise AssertionError(built.stderr or built.stdout)

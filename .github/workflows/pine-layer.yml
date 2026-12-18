@@ -1,0 +1,37 @@
+name: Pine source drift
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check-pine-layer:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the generator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: codegen
+          persist-credentials: false
+      - name: Read the engine revision from the copy
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          IFS=$'\t' read -r key revision < codegen/pineforge_codegen/script_types/pine/MOVED.tsv
+          [[ "$key" == engine_revision && "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "engine_revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Check out the recorded engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pineforge-4pass/pineforge-engine
+          ref: ${{ steps.pin.outputs.engine_revision }}
+          path: engine
+          persist-credentials: false
+      - name: Compare the packaged files with the engine
+        run: python3 codegen/scripts/move_pine_layer.py --engine engine --codegen codegen --check

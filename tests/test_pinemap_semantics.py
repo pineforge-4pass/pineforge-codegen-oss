@@ -333,14 +333,10 @@ def _compile_and_run(cpp_source: str, *, label: str) -> str:
             "-std=c++17",
             "-O0",
             *compile_env.STRATEGY_FP_FLAGS,
-            "-I",
-            str(compile_env._ENGINE_INC),
-            "-I",
-            str(compile_env._EIGEN_INC),
+            *compile_env._include_flags(isolate_headers=False),
+            str(source_path), *compile_env._pine_libraries(), str(engine_library),
+            "-pthread", "-o", str(executable),
         ]
-        if compile_env._GENERATED_INC is not None:
-            command += ["-I", str(compile_env._GENERATED_INC)]
-        command += [str(source_path), str(engine_library), "-pthread", "-o", str(executable)]
         built = subprocess.run(command, capture_output=True, text=True)
         if built.returncode != 0:
             raise AssertionError(

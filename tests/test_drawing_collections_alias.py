@@ -8,6 +8,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
+from tests._cpp_tokens import with_engine_includes
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp
 
@@ -207,4 +208,4 @@ def test_unrelated_and_existing_direct_read_cpp_stays_byte_identical(body, tmp_p
     before = transpile_json(path, root=reference)
     assert before["ok"], before["diagnostics"]
     expected = before["cpp"]
-    assert legacy_tickerid_cpp(transpile(source)) == expected
+    assert legacy_tickerid_cpp(with_engine_includes(transpile(source))) == expected

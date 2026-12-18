@@ -311,7 +311,7 @@ def _native_values(directory, source, cpp, opt):
     built = _process([
         native._COMPILER, "-std=c++17", opt, *native.STRATEGY_FP_FLAGS,
         *native._include_flags(isolate_headers=True), "-I", directory,
-        directory / "driver.cpp", native._ENGINE_LIB, "-o", executable,
+        directory / "driver.cpp", *native._pine_libraries(), native._ENGINE_LIB, "-o", executable,
     ], directory, "compile")
     assert built.returncode == 0, f"Compile failure; raw artifacts: {directory}"
     _json(directory / "executable.json", {"sha256": _sha(executable.read_bytes())})

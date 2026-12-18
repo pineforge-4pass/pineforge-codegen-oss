@@ -91,6 +91,8 @@ def _clang_env():
     if cxx is None:
         pytest.skip("deriving the host members needs clang's AST dump; no clang++ found")
     includes = [compile_env._ENGINE_INC, compile_env._EIGEN_INC]
+    if (host := compile_env._host_include()) not in includes:
+        includes.append(host)
     if compile_env._GENERATED_INC is not None:
         includes.append(compile_env._GENERATED_INC)
     return gen, cxx, [str(p) for p in includes]

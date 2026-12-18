@@ -19,6 +19,7 @@ from pineforge_codegen.codegen.visit_expr import _REALTIME_ONLY_VARS
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import KEYWORDS
 from pineforge_codegen.signatures import BUILTIN_VARIABLES
+from tests._cpp_tokens import with_engine_includes
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
@@ -1062,6 +1063,9 @@ def test_drawing_and_object_locals_read_with_history_match_renamed_control(name,
     assert control
     if control_status == "accepted":
         assert control_cpp.strip()
+        # XLoc::bar_index in the drawing header is not a Pine local.
+        subject_cpp = with_engine_includes(subject_cpp)
+        control_cpp = with_engine_includes(control_cpp)
         assert _normalize_local(subject_cpp, name, control_cpp) == control_cpp
     kept = _drop_divergence_warnings(name, subject_source, subject_status, subject)
     assert kept == _renamed_diagnostics(control, name)

@@ -247,7 +247,7 @@ def _run_arm(root, label, source, feed):
     rc = _command(arm, "compile", [
         native._COMPILER, "-std=c++17", "-O2", *native.STRATEGY_FP_FLAGS,
         *native._include_flags(isolate_headers=True),
-        "-I", arm, driver, native._ENGINE_LIB, "-o", executable,
+        "-I", arm, driver, *native._pine_libraries(), native._ENGINE_LIB, "-o", executable,
     ])
     if rc:
         evidence["setup_error"] = f"native compiler exited {rc}"

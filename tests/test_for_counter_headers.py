@@ -12,6 +12,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests import _compile as compile_env
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
+from tests._cpp_tokens import with_engine_includes
 from tests._e2e import build_strategy_library
 from tests._legacy_cpp import without_loop_watchdog
 from tests._for_counter_header_cases import (
@@ -348,7 +349,7 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
     assert hashlib.sha256(pine.encode("utf-8")).hexdigest() == baseline["source_sha256"], (
         f"{name}: the source inventory differs from its reference"
     )
-    cpp = transpile(pine)
+    cpp = with_engine_includes(transpile(pine))
     # Project away #440's watchdog and RE10021's nonpositive-step stop.
     cpp = without_loop_watchdog(cpp)
     cpp = re.sub(

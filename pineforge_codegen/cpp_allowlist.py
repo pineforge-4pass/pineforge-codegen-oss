@@ -7,10 +7,10 @@ their delimiters), character literals, identifiers, preprocessor lines,
 digraphs, trigraphs, line splices and NUL -- never on raw text, so text a
 Pine script lands inside a literal or a comment is inert.
 
-Allowed ``#include`` lines come from ``codegen/emit_top.py`` and
-``codegen/map_keys.py``. Allowed ``#define`` lines come from the top-level
-emitter and ``codegen/run_stops.py``. Fixed ``#error`` texts come from the
-top-level emitter alone.
+Allowed ``#include`` lines come from ``codegen/emit_top.py``, the packaged
+script types and ``codegen/map_keys.py``. Allowed ``#define`` lines come
+from the top-level emitter and ``codegen/run_stops.py``. Fixed ``#error``
+texts come from the top-level emitter alone.
 
 Two generated constructs are allowed by exact shape (see ASSESSMENT.md
 section 1f): the ``timestamp(...)`` and time-field timezone lambdas in
@@ -31,6 +31,11 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+if __package__:
+    from .script_types import SCRIPT_TYPE_HEADERS, script_type_header
+else:  # Running this file directly.
+    from script_types import SCRIPT_TYPE_HEADERS, script_type_header
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _EMIT_TOP = _PACKAGE_DIR / "codegen" / "emit_top.py"
@@ -118,8 +123,12 @@ def _load_policy() -> tuple[
     emit = _directive_lines(_EMIT_TOP)
     stops = _directive_lines(_RUN_STOPS)
 
+    # The checker sees includes in both branches of each script type block.
+    include_lines = [line for line, _ in emit + _directive_lines(_MAP_KEYS)]
+    for name in SCRIPT_TYPE_HEADERS:
+        include_lines.extend(script_type_header(name).splitlines())
     includes: set[str] = set()
-    for line, _lineno in emit + _directive_lines(_MAP_KEYS):
+    for line in include_lines:
         match = _INCLUDE_DIRECTIVE_RE.match(line)
         if match:
             includes.add(match.group(1))
@@ -156,6 +165,10 @@ def _load_policy() -> tuple[
 _ALLOWED_CONTROL_DIRECTIVES = frozenset(
     {"if", "ifdef", "ifndef", "elif", "else", "endif"}
 )
+
+# The map uses o1::Store::open and a digit separator. Accept those only
+# inside the complete, verbatim header, never as general C++ spellings.
+_MAP_HEADER = script_type_header("map.hpp")
 
 # Identifier-level refusals.  A member name (``bar.open``) is never a libc
 # call, so member accesses are exempt below.
@@ -391,6 +404,12 @@ class _Tokenizer:
 
     def _scan_directive(self) -> None:
         start_line, start_column = self.line, self.column
+        if self.text.startswith(_MAP_HEADER, self.i):
+            end = self.i + len(_MAP_HEADER)
+            if end == self.n or self.text[end] == "\n":
+                self._advance(len(_MAP_HEADER))
+                self.tokens.append(_Token("directive", _MAP_HEADER, start_line, start_column))
+                return
         parts: list[str] = []
         while self.i < self.n:
             ch = self.text[self.i]
