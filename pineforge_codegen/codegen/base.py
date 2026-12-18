@@ -7,7 +7,8 @@ results from AnalyzerContext instead of walking the AST to collect info.
 from __future__ import annotations
 import re
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cache
 
 from ..ast_nodes import (
     ASTNode, Program, StrategyDecl, VarDecl, Assignment, IfStmt, ForStmt, ForInStmt,
@@ -42,7 +43,7 @@ from .capacities import CapacityPolicy, validate_codegen_options
 from ..session_reads import emitted_session_reads
 from ..block_locals import block_declarations, decl_key
 from ..pine_spelling import (
-    blank_string_literals, input_call_spans, pine_string_literal,
+    input_call_spans, pine_string_literal,
     spell_input_call, sub_identifiers, sub_outside_literals,
 )
 
@@ -317,13 +318,13 @@ from .helpers import (
     CPP_RESERVED, INLINE_HISTORY_KINDS, SESSION_FLAG_MEMBERS, NamingHelper,
     cpp_code_only, na_preserving_int_cast, pine_truth_cast,
 )
-from .constant_fold import fold_numeric_expression
+from .constant_fold import FoldedBinding, fold_numeric_expression
 from .session_market import SESSION_MARKET_CPP, SESSION_MARKET_MEMBER
 from .for_loops import TV_FLOAT_STEP_END_CPP
 
 # TypeInferer mixin owns the ~15 type-spec / C++-type inference helpers
 # previously scattered across this module; see ``codegen/types.py``.
-from .types import TypeInferer
+from .types import TypeInferer, known_scalar_cpp_type
 
 # TaSiteHelper owns site lookup, .compute() arg construction, and the TA
 # call-site machinery. The runtime-reset chain (_resolve_known and friends)
@@ -699,25 +700,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # are themselves sets (analyzer stores ``dict[str, set]``), so we must
         # iterate each value in ``sorted`` order to be hash-seed independent.
         all_func_scoped_series: list[str] = []
-        for owner, svars in func_series_members.items():
+        for owner, svars in self._func_local_series_names.items():
             for sv in sorted(svars):
                 exact = self._func_var_storage_name(owner, sv)
-                # Translate only a persistent member with exact Series storage.
-                if (self._safe_name(exact)
-                        in self._series_var_member_names):
-                    storage = exact
-                elif (sv in self._qualified_func_var_raw_names
-                      and sv not in self._func_nonpersistent_series_vars.get(
-                          owner, set()
-                      )):
-                    # A local may reuse the name of another UDF's persistent
-                    # state. It has no class-member identity to propagate into
-                    # every other function's clone map; doing so remaps an
-                    # initializer's earlier global read to a bogus ``x_csN``
-                    # Series member before the persistent local is active.
-                    continue
-                else:
-                    storage = sv
+                # Only the callee's own storage travels with its caller.
+                # A history parameter belongs to the call that supplies it.
+                storage = exact if self._safe_name(exact) in self._series_var_member_names else sv
                 if storage not in all_func_scoped_series:
                     all_func_scoped_series.append(storage)
         # Also include function-scoped var_members (same ordered-list rationale).
@@ -961,41 +949,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         ) or {}
         # Contextual var name for input title fallback (set during _visit_var_decl)
         self._current_input_var_name: str | None = None
-        # Build known_vars for constant propagation
-        self._known_vars: dict[str, int | float | bool | str] = {}
-        # Source-ordered lexical declarations can shadow a same-named direct
-        # compile-time global.  Constant folding is raw-name keyed, so every
-        # fold path must consult this COW tombstone set before substituting a
-        # global literal inside the nested lexical scope.
-        self._lexical_known_var_tombstones: set[str] = set()
-        # Subset of _known_vars whose value came from an input.*() call. These
-        # MUST NOT be inlined at identifier use sites because strategy_set_input()
-        # can override them at runtime. Ctor-time uses (TA buffer sizing,
-        # request.security TF) use the Pine default at construction but then get
-        # rebuilt on first on_bar via _emit_ta_runtime_reset().
-        self._input_backed_vars: set[str] = set()
-        # Map input-backed var name -> its input.*() FuncCall node so we can
-        # later emit a runtime get_input_*() read with the same title/default.
-        self._input_var_to_call: dict[str, FuncCall] = {}
-        # Class-scope arithmetic-over-input vars (e.g. ``wilderLen = rsiLen*2-1``).
-        # Maps the derived var name -> its raw RHS expression string. When such a
-        # var feeds a TA ctor length, the runtime-reset path expands it so input
-        # overrides propagate (``(get_input_int("RSI Length",14) * 2 - 1)``); the
-        # ctor-init list still folds to the Pine-default literal via _resolve_known.
-        self._derived_input_expr: dict[str, str] = {}
-        self._timeframe_period_vars: set[str] = set()
-        # Names of class-scope vars whose value is a bar-invariant scalar —
-        # i.e. derived only from inputs, literals, ``timeframe.*`` members,
-        # ``math.*`` over stable args, and ternaries/casts/arithmetic over
-        # any of those. Such vars are safe to embed in a TA ctor runtime
-        # reset expression (they do not depend on per-bar series). Vars
-        # referencing series / ta.* results / history subscripts / strategy
-        # state are NOT here, so a TA length fed by them is still rejected
-        # by the constructor guard.
-        self._stable_runtime_vars: set[str] = set()
-        # Narrow subset of persistent scalars that a TA constructor may fold
-        # directly: one unique top-level ``var [int] name = <int literal>``
-        # binding, never reassigned and never promoted to Series storage.
+        self._init_scalar_reads()
+        # An unwritten persistent integer literal can size a TA constructor
+        # if the declaration has no history storage.
         # Keep this separate from ``_known_vars`` so ordinary identifier use
         # still reads the persistent member and only TA buffer sizing changes.
         self._stable_var_ctor_literals: dict[str, _StableVarCtorLiteral] = {}
@@ -1362,17 +1318,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 tf_str, tf_expr = self._resolve_security_tf(
                     tf_node, item.get("containing_func", ""))
 
-            is_lookahead_on = False
-            if lookahead_node is not None:
-                if isinstance(lookahead_node, MemberAccess) and lookahead_node.member == "lookahead_on":
-                    is_lookahead_on = True
-            lookahead_value = (
-                None if item.get("dead") else self._security_lookahead_value(lookahead_node))
-
-            is_gaps_on = False
-            if gaps_node is not None:
-                if isinstance(gaps_node, MemberAccess) and gaps_node.member == "gaps_on":
-                    is_gaps_on = True
+            if item.get("dead"):
+                lookahead_node = gaps_node = None
+            lookahead_value = self._security_merge_value(lookahead_node, "lookahead", "PF-E1085")
+            gaps_value = self._security_merge_value(gaps_node, "gaps", "PF-E1084")
+            is_lookahead_on = getattr(lookahead_value, "member", None) == "lookahead_on"
+            is_gaps_on = getattr(gaps_value, "member", None) == "gaps_on"
 
             # A request in an unreachable helper has no payload arguments to
             # bind and needs no requested-context TA buffers or constructors.
@@ -1419,7 +1370,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     )
                     self._security_ta_variant_names[(sec_id, idx, signature)] = member_name
                 ta_variants[idx] = variants
-            chart_publication = self._security_chart_publication_eligible(item, tf_str)
+            # A gaps selection still awaiting its input is not a fixed gaps_off.
+            chart_publication = (is_lookahead_on and not is_gaps_on
+                                 and not isinstance(gaps_value, Ternary)
+                                 and self._security_chart_publication_eligible(item))
             item["chart_publication"] = chart_publication
             self._security_eval_info.append({
                 "sec_id": sec_id,
@@ -1427,9 +1381,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "tf_expr": tf_expr,
                 "tf_node": tf_node,
                 "gaps_on": is_gaps_on,
+                "gaps_expr": self._security_barmerge_expr(gaps_value, gaps_node),
+                "gaps_value": gaps_value or gaps_node,
                 "lookahead_on": is_lookahead_on,
-                "lookahead_expr": self._security_lookahead_expr(lookahead_value),
-                "lookahead_value": lookahead_value,
+                "lookahead_expr": self._security_barmerge_expr(lookahead_value, lookahead_node),
+                "lookahead_value": lookahead_value or lookahead_node,
                 "heikinashi": bool(item.get("heikinashi", False)),
                 "ta_range": ta_range,
                 "ta_indices": sorted(ta_indices),
@@ -1531,15 +1487,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         """
         if init_ast is None:
             return False
-        runtime_names = set(self._input_backed_vars) | set(self._derived_input_expr)
         for node in self._walk_ast(init_ast):
             if isinstance(node, FuncCall) and self._is_input_call(node):
                 return True
-            if isinstance(node, Identifier) and node.name in runtime_names:
-                return True
+            if isinstance(node, Identifier):
+                binding = ValueBindings.declaration_of(node)
+                if (binding is not None and binding[0] in self._direct_program_var_decl_nodes
+                        and (binding[1] in self._input_backed_vars
+                             or binding[1] in self._derived_input_expr)):
+                    return True
         return False
 
-    def _series_var_init_keeps_preamble(self, init_str: str, init_ast,
+    def _series_var_init_keeps_preamble(self, init_str: str, init_ast, destination,
                                         top_level: bool = True) -> bool:
         """Whether a history-read ``var``'s first value can be pushed in the
         first-bar preamble, ahead of the script body: a top-level declaration
@@ -1562,7 +1521,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return True
         if isinstance(init_ast, Identifier) and init_ast.name in BAR_FIELDS:
             return True
-        return self._is_compile_time_value(self._resolve_known(init_str))
+        return self._is_compile_time_value(self._resolve_known(init_str, destination))
 
     def _is_default_drawing_initializer(self, node) -> bool:
         """Whether a drawing RHS is the constant missing handle."""
@@ -1599,7 +1558,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 is_series
                 or not self._is_default_drawing_initializer(init_ast)
             )
-        if is_series and self._series_var_init_keeps_preamble(init_str, init_ast, top_level):
+        destination = self._persistent_scalar_cpp_type(name, ptype)
+        if is_series and self._series_var_init_keeps_preamble(init_str, init_ast, destination, top_level):
             return False
         udt_type = self._member_udt_type(name)
         if udt_type in self._udt_defs:
@@ -1610,7 +1570,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         }:
             return False
 
-        ctor_val = self._resolve_known(init_str)
+        # The constructor knows only script-level values. A block read
+        # must wait for the declaration that supplies it.
+        if not top_level and any(
+            isinstance(read, Identifier)
+            and (binding := ValueBindings.declaration_of(read)) is not None
+            and binding[0] not in self._direct_program_var_decl_nodes
+            for read in self._walk_ast(init_ast)
+        ):
+            return True
+        ctor_val = self._resolve_known(init_str, destination)
         ctor_val = self._typed_na_init(ctor_val, name, ptype)
         return (
             not self._is_compile_time_value(ctor_val)
@@ -1746,7 +1715,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # These values are assigned by the statement walk, after the legacy
         # first-bar preamble. Constants are inlined at reads and plain inputs
         # already run before that preamble, so neither needs a new route.
-        statement_values = set(self._direct_program_tuple_binding_names)
+        statement_values = {
+            (id(decl), name)
+            for name, (decl, _) in self._direct_program_tuple_bindings.items()
+        }
         for decl, nested in block_declarations(self.ctx.ast.body):
             if decl.is_var or decl.is_varip:
                 continue
@@ -1760,7 +1732,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     # the preamble cannot build a ``var`` aggregate from it.
                     and decl.name not in self._global_mutable_infos):
                 continue
-            statement_values.add(decl.name)
+            statement_values.add((id(decl), decl.name))
 
         # A preamble-initialized variable can also have been changed by an
         # earlier statement (a reassignment, field write or collection method).
@@ -1788,9 +1760,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         target = part.args[0] if part.args else part.kwargs.get("id")
                 while isinstance(target, (MemberAccess, Subscript)):
                     target = target.object
-                if (isinstance(target, Identifier)
-                        and target.name in self._all_bound_names):
-                    first_writes.setdefault(target.name, position)
+                if isinstance(target, Identifier):
+                    binding = ValueBindings.write_declaration(target) or ValueBindings.declaration_of(target)
+                    if binding is not None:
+                        first_writes.setdefault(binding, position)
 
         def reads_statement_value(stmt):
             scopes = self.ctx.identifier_binding_scopes
@@ -1803,10 +1776,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     self._budget.check(phase=Phase.CODEGEN)
                 for part in self._walk_ast(value):
                     if (isinstance(part, Identifier)
-                            and (part.name in statement_values
+                            and (binding := ValueBindings.declaration_of(part)) is not None
+                            and (binding in statement_values
                                  or (id(part) in self._outer_var_init_reads
                                      and part.name not in self._input_backed_vars)
-                                 or first_writes.get(part.name, before) < before)
+                                 or first_writes.get(binding, before) < before)
                             and (not globals_only
                                  or scopes.get(id(part)) == "global")):
                         return True
@@ -1922,7 +1896,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if not is_callable_scoped:
                 # Later aggregate aliases/constructors must follow any var
                 # whose initialization moved out of the preamble as well.
-                statement_values.add(stmt.name)
+                statement_values.add((node_id, stmt.name))
             base_flag = f"_pf_var_init_{self._safe_name(member_name)}"
             flag = allocate_flag(base_flag)
             self._runtime_scalar_var_init_members.add(member_name)
@@ -2078,6 +2052,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     | set(ctx.func_fixnan_indices.keys())
                     | set(ctx.func_security_clone_only))
         if not stateful:
+            self._loop_ta_members = self._ta_loop_members()
             return
 
         func_bodies: dict[str, list] = {}
@@ -2415,16 +2390,17 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     result.append(self._func_cpp_base_name(name))
             return result
 
+        self._loop_ta_members = self._ta_loop_members(instances, targets)
         roots = [
             stmt for stmt in ctx.ast.body
             if not isinstance(stmt, (FuncDef, MethodDef))
         ]
-        highest_owners = {
+        extreme_owners = {
             site.member_name: site.owner_func for site in ctx.ta_call_sites
-            if site.class_name == "ta::Highest" and site.owner_func is not None
+            if self._is_value_extreme(site) and site.owner_func is not None
         }
         lazy_rhs, separate_clock = (
-            self._logical_rhs_call_nodes() if highest_owners else (set(), set())
+            self._logical_rhs_call_nodes() if extreme_owners else (set(), set())
         )
 
         def reaches(body, parent, gated):
@@ -2459,7 +2435,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 extrema = lazy_extrema if gated else eager_extrema
                 # Borrowed members are classified where the callee uses them.
                 extrema.update(
-                    member for member in members if highest_owners.get(member) == owner
+                    member for member in members if extreme_owners.get(member) == owner
                 )
             pending_reaches.extend(reaches(func_bodies.get(owner, ()), instance, gated))
 
@@ -2467,11 +2443,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # samples it has once the chart has enough bars. A member with an
         # eager path keeps its usual window.
         sparse_extrema = lazy_extrema - eager_extrema
-        loop_calls = self._ta_loop_call_nodes() if sparse_extrema else ()
         self._lazy_helper_extreme_members = {
             site.member_name for site in ctx.ta_call_sites
             if site.member_name in sparse_extrema
-            and site.ctor_nodes and id(site.node) not in loop_calls
+            and site.ctor_nodes and site.member_name not in self._loop_ta_members
             and self._ta_cached_plan(site) is None
         }
 
@@ -2865,10 +2840,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     self._array_vars.add(stmt.name)
                     self._collection_types.setdefault(stmt.name, declared_spec)
                     continue
-            elif stmt.name not in gem:
-                # Reassignment removes a binding from global_expr_map. Its
-                # initializer still establishes its matrix handle type, also
-                # for declarations inside top-level control-flow blocks.
+            elif gem.get(stmt.name) is not stmt.value:
+                # Only the declaration whose initializer was retained can
+                # rely on the later global member pass.
                 declared_spec = self._type_spec_from_expr(stmt.value)
             else:
                 # An available initializer still uses the established member
@@ -3294,13 +3268,53 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         return all_args
 
+    def _init_scalar_reads(self):
+        self._primitive_block_shadow_globals: dict[str, VarDecl] = {
+            stmt.name: stmt
+            for stmt in self.ctx.ast.body
+            if isinstance(stmt, VarDecl)
+            and id(stmt) in self.ctx.primitive_block_shadow_types
+        }
+        # Build known_vars for constant propagation
+        self._known_vars: dict[str, int | float | bool | str] = {}
+        # Source-ordered lexical declarations can shadow a same-named direct
+        # compile-time global.  Constant folding is raw-name keyed, so every
+        # fold path must consult this COW tombstone set before substituting a
+        # global literal inside the nested lexical scope.
+        self._lexical_known_var_tombstones: set[str] = set()
+        # Subset of _known_vars whose value came from an input.*() call. These
+        # MUST NOT be inlined at identifier use sites because strategy_set_input()
+        # can override them at runtime. Ctor-time uses (TA buffer sizing,
+        # request.security TF) use the Pine default at construction but then get
+        # rebuilt on first on_bar via _emit_ta_runtime_reset().
+        self._input_backed_vars: set[str] = set()
+        # Map input-backed var name -> its input.*() FuncCall node so we can
+        # later emit a runtime get_input_*() read with the same title/default.
+        self._input_var_to_call: dict[str, FuncCall] = {}
+        # Class-scope arithmetic-over-input vars (e.g. ``wilderLen = rsiLen*2-1``).
+        # Maps the derived var name -> its raw RHS expression string. When such a
+        # var feeds a TA ctor length, the runtime-reset path expands it so input
+        # overrides propagate (``(get_input_int("RSI Length",14) * 2 - 1)``); the
+        # ctor-init list still folds to the Pine-default literal via _resolve_known.
+        self._derived_input_expr: dict[str, str] = {}
+        self._timeframe_period_vars: set[str] = set()
+        # Names of class-scope vars whose value is a bar-invariant scalar —
+        # i.e. derived only from inputs, literals, ``timeframe.*`` members,
+        # ``math.*`` over stable args, and ternaries/casts/arithmetic over
+        # any of those. Such vars are safe to embed in a TA ctor runtime
+        # reset expression (they do not depend on per-bar series). Vars
+        # referencing series / ta.* results / history subscripts / strategy
+        # state are NOT here, so a TA length fed by them is still rejected
+        # by the constructor guard.
+        self._stable_runtime_vars: set[str] = set()
+
     def _collect_known_vars(self) -> None:
         """Collect known constant values from the AST for constant propagation."""
         # First, find all variables that are reassigned anywhere in the AST.
         # These cannot be inlined as constants since their value changes at runtime.
         self._writes_by_decl = ValueBindings.writes_by_declaration(self.ctx.ast)
-        # Prior constructor route for a persistent length written in a value
-        # block: None denotes an admitted literal, otherwise its setup expression.
+        # Written persistent lengths read their storage on each call. They
+        # never need a reset expression derived from their initializer.
         self._written_var_setups: dict[int, str | None] = {}
         # Register never-reassigned ``var``/``varip`` scalars with a stable
         # init FIRST — a later derived var (or a UDF body) may reference such a
@@ -3310,13 +3324,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for stmt in self.ctx.ast.body:
             if isinstance(stmt, VarDecl) and (id(stmt), stmt.name) not in self._writes_by_decl:
                 self._collect_known_var(stmt)
-        # A second pass handles the stable-reassigned-scalar pattern: a
-        # class-scope scalar initialized from a stable expr and reassigned
-        # ONLY inside top-level if/elif chains whose conditions and assigned
-        # values are themselves stable (inputs / timeframe.* / math.*). Such
-        # a var is a bar-invariant scalar and may feed a TA ctor length with
-        # a runtime reset that reproduces the conditional logic. Series-
-        # dependent reassignments are left untracked (rejected by the guard).
+        # A final value can be stable even when the initializer it replaces
+        # was not. Resolve writes after registering the immutable bindings.
         self._collect_reassigned_stable_scalars()
 
     def _collect_stable_var_scalars(self) -> None:
@@ -3331,15 +3340,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         expand the name and lets ``_expr_is_stable`` classify it (the
         ``_stable_runtime_vars`` check precedes the ``_var_names`` rejection).
 
-        A written ``var`` never contributes its initializer to constant
-        propagation. If a selection value writes a previously sized length,
-        chart SMA can read its storage on each call.
+        A written persistent length never contributes its initializer to
+        constant propagation. The chart call reads the current value.
 
         The exception is ``var v = input.*()`` itself, which is registered like
         the plain binding ``v = input.*()`` (``_collect_known_var``).
         """
         literal_candidates = self._stable_var_literal_candidates()
-        statement_writes = self._statement_writes()
 
         for stmt in (self.ctx.ast.body or []):
             if not isinstance(stmt, VarDecl):
@@ -3351,17 +3358,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 continue
             writes = self._writes_by_decl.get((id(stmt), stmt.name))
             if writes:
-                # Keep a previously sized chart SMA live. The literal and
-                # setup paths have different admission rules. A statement
-                # write already excluded both; a value-block write was missed.
-                if not writes.isdisjoint(statement_writes):
-                    continue
-                if literal_record is not None:
-                    self._written_var_setups[id(stmt)] = None
-                elif self._expr_is_stable(stmt.value):
-                    init = self._arith_expr_to_str(stmt.value)
-                    if init is not None:
-                        self._written_var_setups[id(stmt)] = init
+                self._written_var_setups[id(stmt)] = None
                 continue
             # A never-reassigned ``var v = input.*()`` holds the input's value
             # on every bar, as ``v = input.*()`` does, so it is registered the
@@ -3392,95 +3389,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
     @staticmethod
     def _is_direct_int_var_literal(node) -> bool:
-        """Whether ``node`` is the one literal persistent shape we admit."""
+        """Whether a persistent declaration holds an integer literal."""
 
         return (
             isinstance(node, VarDecl)
-            and node.is_var
-            and not node.is_varip
+            and (node.is_var or node.is_varip)
             and node.type_hint in (None, "int")
             and isinstance(node.value, NumberLiteral)
             and isinstance(node.value.value, int)
             and not isinstance(node.value.value, bool)
-        )
-
-    @staticmethod
-    def _walk_candidate_surface(root):
-        """Yield every AST node reachable through compiler-owned metadata.
-
-        The regular codegen walker intentionally follows only historically
-        emitted statement/expression slots.  Literal admission is a safety
-        proof and therefore needs the larger authored surface: loop bounds and
-        iterables, enum/type defaults, function/method parameter defaults kept
-        in ``annotations``, and other nodes in metadata containers. Only
-        syntax records expose children; other metadata objects are leaves.
-        """
-
-        seen: set[int] = set()
-
-        def walk(value):
-            if value is None or isinstance(
-                value, (str, bytes, int, float, bool)
-            ):
-                return
-            value_id = id(value)
-            if value_id in seen:
-                return
-            seen.add(value_id)
-
-            if isinstance(value, ASTNode):
-                yield value
-            if isinstance(value, dict):
-                for key, child in value.items():
-                    yield from walk(key)
-                    yield from walk(child)
-                return
-            if isinstance(value, (list, tuple, set, frozenset)):
-                for child in value:
-                    yield from walk(child)
-                return
-            if isinstance(value, (ASTNode, TypeField)):
-                for child in vars(value).values():
-                    yield from walk(child)
-
-        yield from walk(root)
-
-    def _stable_var_literal_has_earlier_use(
-        self,
-        name: str,
-        declaration_index: int,
-    ) -> bool:
-        """Whether authored code reads ``name`` before its global declaration."""
-
-        for root in (self.ctx.ast.body or [])[:declaration_index]:
-            if any(
-                isinstance(node, Identifier) and node.name == name
-                for node in self._walk_candidate_surface(root)
-            ):
-                return True
-        return False
-
-    def _candidate_surface_mentions_name(self, root, name: str) -> bool:
-        return any(
-            isinstance(node, Identifier) and node.name == name
-            for node in self._walk_candidate_surface(root)
-        )
-
-    def _stable_var_literal_has_unsupported_declaration(self) -> bool:
-        """Whether authored metadata would require cross-boundary dataflow.
-
-        Stable-var constructor folding is deliberately declaration-local.  A
-        user function, type, or enum still fails closed for the whole script;
-        that admission has not been proven yet.  A method declaration does not
-        fence the script: the scalar used as a method receiver is refused by
-        ``_stable_var_literal_has_unsupported_receiver_use``, a method
-        parameter or local of its name by the binding count, and a statement
-        in a method body that assigns it by the declaration's write inventory.
-        """
-
-        return any(
-            isinstance(node, (FuncDef, TypeDecl, EnumDecl))
-            for node in self._walk_candidate_surface(self.ctx.ast)
         )
 
     def _stable_var_literal_has_parse_recovery(self) -> bool:
@@ -3495,53 +3412,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         return bool(
             (self.ctx.ast.annotations or {}).get("parse_recovery_count", 0)
         )
-
-    def _stable_var_literal_has_unsupported_receiver_use(
-        self,
-        name: str,
-    ) -> bool:
-        """Catch primitive extension-method syntax dropped by the parser."""
-
-        roots: list[object] = [self.ctx.ast]
-        roots.extend(
-            pragma.expr_node
-            for pragma in (getattr(self.ctx, "pf_trace_pragmas", None) or [])
-            if getattr(pragma, "expr_node", None) is not None
-        )
-        for root in roots:
-            for node in self._walk_candidate_surface(root):
-                if (
-                    isinstance(node, FuncCall)
-                    and isinstance(node.callee, MemberAccess)
-                    and self._candidate_surface_mentions_name(
-                        node.callee.object, name
-                    )
-                ):
-                    return True
-        return False
-
-    def _stable_var_literal_has_history_use(self, name: str) -> bool:
-        """Whether any authored or post-analyzer expression histories ``name``."""
-
-        roots: list[object] = [self.ctx.ast]
-        roots.extend(
-            pragma.expr_node
-            for pragma in (getattr(self.ctx, "pf_trace_pragmas", None) or [])
-            if getattr(pragma, "expr_node", None) is not None
-        )
-        for root in roots:
-            for node in self._walk_candidate_surface(root):
-                if not isinstance(node, Subscript):
-                    continue
-                if any(
-                    isinstance(receiver_node, Identifier)
-                    and receiver_node.name == name
-                    for receiver_node in self._walk_candidate_surface(
-                        node.object
-                    )
-                ):
-                    return True
-        return False
 
     def _stable_var_literal_candidates(self) -> dict[str, _StableVarCtorLiteral]:
         """Return persistent literal candidates. The caller checks writes."""
@@ -3559,40 +3429,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if not unique:
             return {}
 
-        candidate_names = set(unique)
-        binding_counts = {name: 0 for name in candidate_names}
-        for node in self._walk_candidate_surface(self.ctx.ast):
-            names: list[str] = []
-            if isinstance(node, VarDecl) and node.name:
-                names.append(node.name)
-            elif isinstance(node, TupleAssign):
-                names.extend(name for name in node.names if name != "_")
-            elif isinstance(node, ForStmt) and node.var:
-                names.append(node.var)
-            elif isinstance(node, ForInStmt):
-                if node.var:
-                    names.append(node.var)
-                names.extend(name for name in (node.vars or []) if name != "_")
-            if isinstance(node, (FuncDef, MethodDef)):
-                names.extend(name for name in node.params if name != "_")
-            for bound_name in names:
-                if bound_name in binding_counts:
-                    binding_counts[bound_name] += 1
-
-        # Method-bearing scripts have always required an unwritten literal,
-        # including writes in a selection value.
-        has_method = any(isinstance(s, MethodDef) for s in self.ctx.ast.body)
         admitted: dict[str, _StableVarCtorLiteral] = {}
         for name, (index, declaration) in unique.items():
             if (
-                (has_method and (id(declaration), name) in self._writes_by_decl)
-                or binding_counts.get(name) != 1
-                or self._decl_binding_is_series(id(declaration), name)
-                or self._stable_var_literal_has_earlier_use(name, index)
-                or self._stable_var_literal_has_history_use(name)
-                or self._stable_var_literal_has_unsupported_declaration()
+                self._decl_binding_is_series(id(declaration), name)
                 or self._stable_var_literal_has_parse_recovery()
-                or self._stable_var_literal_has_unsupported_receiver_use(name)
             ):
                 continue
             admitted[name] = _StableVarCtorLiteral(
@@ -3622,11 +3463,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if (isinstance(stmt, VarDecl) and (id(stmt), stmt.name) in self._writes_by_decl
                     and id(stmt) not in self.ctx.primitive_block_shadow_types
                     and not stmt.is_var and not stmt.is_varip):
-                # Only consider vars whose initial value is itself stable;
-                # an unstable init cannot become a stable scalar via later
-                # reassignment.
-                if stmt.value is not None and self._expr_is_stable(stmt.value):
-                    inits.append(stmt)
+                inits.append(stmt)
         if not inits:
             return
 
@@ -3682,18 +3519,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             target_name = decl.name
             writes = self._writes_by_decl[(id(decl), target_name)]
             modeled: set[int] = set()
-            init_str = self._arith_expr_to_str(decl.value)
-            if init_str is None:
-                continue
+            # An unconditional assignment can replace an unknown initial value.
+            # A path that still needs it must prove it like any other read.
+            init_str = _fold_expr(decl.value)
             final = _value_after(body, init_str)
             # Never publish a partial fold: a selection in a value, loop or
             # switch can write this declaration even if this model cannot.
             if final is None or modeled != writes:
-                continue
-            # Sanity: the fold must actually differ from the bare init,
-            # otherwise there were no stable reassignments and the var is
-            # already covered (or rejected) by the main pass.
-            if final == init_str:
                 continue
             # Fold to a compile-time literal when possible (so the ctor-init
             # list can use it directly); otherwise record the raw expression
@@ -3713,23 +3545,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # override-aware get_input_*() reads are emitted on the reset path.
             if self._refs_input(final):
                 self._input_backed_vars.add(target_name)
-
-    def _statement_writes(self) -> set[int]:
-        """Writes in statement position, used only for the legacy var guard."""
-        result = set()
-        pending = list(self.ctx.ast.body)
-        while pending:
-            node = pending.pop()
-            if isinstance(node, Assignment):
-                result.add(id(node))
-            pending.extend(getattr(node, "body", ()))
-            if isinstance(node, IfStmt):
-                pending.extend(node.else_body)
-            elif isinstance(node, SwitchStmt):
-                for _, arm in node.cases:
-                    pending.extend(arm)
-                pending.extend(node.default_body)
-        return result
 
     # ``math.*`` members that are pure functions over their (stable) args, or
     # stable constants. Anything outside this set (e.g. ``math.random``) is
@@ -4195,12 +4010,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         elif isinstance(node.value, (BinOp, UnaryOp, FuncCall, Ternary)):
             expr_str = self._arith_expr_to_str(node.value)
             if expr_str is not None and self._expr_is_stable(node.value):
-                import re as _re
-                tokens = set(_re.findall(r"[A-Za-z_][A-Za-z_0-9]*",
-                                         blank_string_literals(
-                                             self._inline_inputs_masked(expr_str))))
-                refs_input = self._refs_input(expr_str)
-                refs_derived = any(t in self._derived_input_expr for t in tokens)
+                reads, namespaces = self._ctor_dependencies(self._parse_ctor_expr(expr_str))
+                refs_input = "input" in namespaces or any(
+                    read.name in self._input_backed_vars for read in reads)
+                refs_derived = any(read.name in self._derived_input_expr for read in reads)
                 # The stability classifier already proved this expression is a
                 # bar-invariant scalar (inputs / constants / timeframe.* /
                 # math.* / syminfo.* only). Track it unconditionally so later
@@ -4425,56 +4238,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 continue
             for child in walk_nodes(fi.node):
                 owner_by_node[id(child)] = fi.name
-
-        # ``ctx.series_vars`` is a legacy raw-name union.  A raw name can bind
-        # both an exact Series declaration and an unrelated scalar declaration
-        # (sibling blocks, or a callable local shadowing a global).  Such calls
-        # may need a synthetic history bridge even though the raw name appears
-        # in that union, so reserve the bridge up front; source-order lexical
-        # state decides whether the emitted call actually uses it.
-        binding_series_states: dict[str, set[bool]] = {}
-        var_metadata = getattr(
-            self.ctx, "var_member_metadata_by_node", {}
-        ) or {}
-        for decl in walk_nodes(self.ctx.ast):
-            if isinstance(decl, VarDecl):
-                metadata = var_metadata.get(id(decl))
-                if metadata is not None:
-                    exact_member = self._safe_name(metadata[1])
-                    is_series = exact_member in self._series_var_member_names
-                else:
-                    is_series = self._decl_binding_is_series(
-                        id(decl), decl.name
-                    )
-                binding_series_states.setdefault(decl.name, set()).add(
-                    is_series
-                )
-            elif isinstance(decl, TupleAssign):
-                for name in decl.names:
-                    if name != "_":
-                        binding_series_states.setdefault(name, set()).add(
-                            self._decl_binding_is_series(id(decl), name)
-                        )
-            elif isinstance(decl, ForStmt):
-                if decl.var:
-                    binding_series_states.setdefault(decl.var, set()).add(
-                        False
-                    )
-            elif isinstance(decl, ForInStmt):
-                loop_names = (
-                    [decl.var]
-                    if decl.var
-                    else list(decl.vars or [])
-                )
-                for name in loop_names:
-                    if name and name != "_":
-                        binding_series_states.setdefault(name, set()).add(
-                            False
-                        )
-        ambiguous_series_names = {
-            name for name, states in binding_series_states.items()
-            if len(states) > 1
-        }
 
         # A history parameter holding a user-defined object or a drawing keeps
         # the references its calls passed (``_series_param_element_cpp_type``).
@@ -4861,10 +4624,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                             )
                             if owner_series_cpp_type == expected_cpp_type:
                                 needs_bridge = False
+                        binding = ValueBindings.declaration_of(arg)
                         if (
                             owner_series_cpp_type is None
-                            and arg.name in self.ctx.series_vars
-                            and arg.name not in ambiguous_series_names
+                            and binding is not None
+                            and self._decl_binding_is_series(*binding)
                             and self._series_type_for(arg.name)
                                 == expected_cpp_type
                         ):
@@ -5345,8 +5109,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             cpp = "double"
         else:
             cpp = self._infer_type(decl.value)
-        if cpp in ("int", "int64_t") and (id(decl), name) in self._nonfinite_int_reads:
-            return "double"
+        cpp = self._ordered_int_type(cpp, (id(decl), name), self._nonfinite_int_reads)
         if cpp == "int" and self._is_int64_builtin_init(name, decl):
             return "int64_t"
         return cpp
@@ -5393,7 +5156,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         bindings: dict[str, list] = {}
         ambiguous_names: set[str] = set()
         mutable_targets: set[int] = set()
-        methods: set[str] = set()
         requests: list[int] = []
         stack = [(root, None, root, None) for root in reversed(roots)]
         while stack:
@@ -5425,7 +5187,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 owner = function_keys.get(key, node.name)
                 if isinstance(node, MethodDef):
                     owner = f"{node.type_name}.{node.name}"
-                    methods.add(node.name)
             elif isinstance(node, ForStmt):
                 names = [node.var]
             elif isinstance(node, ForInStmt):
@@ -5542,7 +5303,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if (isinstance(parent, MemberAccess) and parent.object is node
                     and isinstance(parents.get(id(parent)), FuncCall)):
                 call = parents[id(parent)]
-                if call.callee is parent and parent.member not in methods:
+                if call.callee is parent and not self._wide_method_call_bindings().get(id(call)):
                     method = parent.member
             elif isinstance(parent, FuncCall):
                 func, namespace = self._resolve_callee(parent.callee)
@@ -6217,6 +5978,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     )
 
         # 3. TA members
+        precalc_members = {"_use_precalc"}
         for _ta_idx, site in enumerate(self.ctx.ta_call_sites):
             if _ta_idx in self._dead_ta_indices:
                 continue
@@ -6227,7 +5989,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 lines.append(f"    int {self._ta_bar_marker(site.member_name)} = -1;")
             if self._ta_site_uses_precalc(site):
                 vtype = self._ta_return_type(site)
-                lines.append(f"    std::vector<{vtype}> _precalc_{site.member_name};")
+                cache = f"_precalc_{site.member_name}"
+                precalc_members.add(cache)
+                lines.append(f"    std::vector<{vtype}> {cache};")
         lines.append("    bool _use_precalc = false;")
 
         for info in self._lazy_source_clock_by_node.values():
@@ -6298,29 +6062,22 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 else:
                     lines.append(f"    {handle_cpp} {safe};")
                 continue
-            # Detect array vars from init expression. Guard the substring
-            # heuristic against a UDT constructor that merely WRAPS array.new /
-            # array.from in its arguments — e.g.
-            # ``var draw d = draw.new(array.new<line>(), array.new<line>())``
-            # must declare as ``draw``, not ``std::vector<double>``. (Drawing
-            # made this latent collision reachable.)
+            # Array storage follows the declaration and its inferred type.
             _init_str_s = str(init_str)
             _is_udt_ctor_init = any(
                 _init_str_s.startswith(f"{u}.new") for u in self._udt_defs
             )
+            # A renamed block member has an exact declaration type even
+            # when the global table contains only the source spelling.
+            info = self._runtime_scalar_var_init_by_member.get(name)
             exact_member_spec = self._global_collection_types.get(name)
+            if info is not None and info["type_spec"] is not None:
+                exact_member_spec = info["type_spec"]
             exact_array_member = (
                 exact_member_spec is not None
                 and exact_member_spec.kind == "array"
             )
-            if exact_array_member or (
-                not _is_udt_ctor_init
-                and (
-                    "array.new" in _init_str_s
-                    or "array.from" in _init_str_s
-                    or name in self._array_vars
-                )
-            ):
+            if exact_array_member or (not _is_udt_ctor_init and name in self._array_vars):
                 self._array_vars.add(name)
                 array_spec = self._widen_array_spec_for_name(
                     name, exact_member_spec or self._array_spec_for_name(name)
@@ -6660,7 +6417,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         _script_state_declarations = lines[_script_state_decl_start:-1]
         self._runtime_security_declarations = _script_state_declarations
         _script_state_members = self._collect_script_state_members(
-            _script_state_declarations
+            _script_state_declarations, precalc_members
         )
         # Keep the hooks here in the C++, but emit them only once each
         # requested evaluator has settled its actual chart-fallback decision.
@@ -6761,13 +6518,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._emit_runtime_security_templates(_runtime_templates)
         _script_state_hooks: list[str] = []
         if self._loop_watchdog_count:
-            # Instrumentation state is per strategy and survives fill rollback.
-            # A fresh run (even one repeating only bar zero) must start clean.
+            # Evaluator emission determines the final number of loop sites.
+            # Their countdowns roll back with the rest of the script.
             sites = self._loop_watchdog_sites()
             state_type = f"::{self._loop_watchdog_type()}::State"
-            _script_state_hooks.append(f"    {state_type} {sites}[{self._loop_watchdog_count}]{{}};")
-            lines.insert(watchdog_reset_at,
-                         f"        std::fill_n(this->{sites}, {self._loop_watchdog_count}, {state_type}{{}});")
+            _script_state_hooks.append(
+                f"    std::array<{state_type}, {self._loop_watchdog_count}> {sites}{{}};")
+            _script_state_members.append(sites)
+            lines.insert(watchdog_reset_at, f"        this->{sites} = {{}};")
         self._emit_script_state_hooks(_script_state_hooks, _script_state_members)
         _script_state_hooks = _runtime_templates + _script_state_hooks
         lines[_script_state_hooks_at:_script_state_hooks_at] = _script_state_hooks
@@ -6956,15 +6714,45 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             expr = expr[:start] + "input" + expr[end:]
         return expr
 
+    @staticmethod
+    def _parse_ctor_expr(expr: str) -> ASTNode | None:
+        """Read the whole argument. Some requested arguments are already C++."""
+        from ..lexer import Lexer
+        from ..parser import Parser
+        try:
+            parser = Parser(Lexer(expr).tokenize(), source=expr)
+            node = parser._parse_expression()
+            parser._skip_newlines()
+            return node if parser._at_end() else None
+        except Exception:
+            return None
+
+    def _ctor_dependencies(self, node: ASTNode | None) -> tuple[list[Identifier], set[str | None]]:
+        """Separate value reads from namespaces. An input call is one leaf."""
+        reads = []
+        namespaces = set()
+        pending = [node] if node is not None else []
+        while pending:
+            part = pending.pop()
+            if isinstance(part, Identifier):
+                reads.append(part)
+            elif isinstance(part, MemberAccess):
+                namespaces.add(ValueBindings.namespace_name(part.object))
+            elif isinstance(part, FuncCall):
+                if self._is_input_call(part):
+                    namespaces.add("input")
+                    continue
+                _, namespace = self._resolve_callee(part.callee)
+                namespaces.add(namespace)
+                pending.extend(part.args)
+                pending.extend(part.kwargs.values())
+            else:
+                pending.extend(syntax_children(part))
+        return reads, namespaces
+
     def _refs_input(self, expr: str) -> bool:
-        """Whether a stable-expression spelling reads an input: an inline
-        input call or an input-backed name."""
-        masked = self._inline_inputs_masked(expr)
-        if masked != expr:
-            return True
-        return any(t in self._input_backed_vars
-                   for t in re.findall(r"[A-Za-z_][A-Za-z_0-9]*",
-                                       blank_string_literals(expr)))
+        reads, namespaces = self._ctor_dependencies(self._parse_ctor_expr(expr))
+        return "input" in namespaces or any(read.name in self._input_backed_vars for read in reads)
 
     def _fold_inline_input_defaults(self, expr: str) -> str | None:
         """``expr`` const-folded with each inline input call read as its
@@ -6988,7 +6776,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         folded = self._fold_inline_input_defaults(expr)
         return folded if folded is not None else self._resolve_known(expr)
 
-    def _resolve_known(self, arg_str: str) -> str:
+    def _resolve_known(self, arg_str: str, destination=None) -> str:
         """Resolve a string arg, replacing known var names with their values.
 
         Handles simple variable names and arithmetic expressions containing
@@ -7016,7 +6804,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 name: value for name, value in self._known_vars.items()
                 if not self._known_var_is_lexically_shadowed(name)
             }
-            result = fold_numeric_expression(arg_str, values)
+            result = fold_numeric_expression(arg_str, values, destination=destination)
             if result is not None:
                 if isinstance(result, float) and result == int(result):
                     return str(int(result))
@@ -7220,110 +7008,67 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         Returns the runtime expression (e.g.
         ``get_input_int("MACD Fast", 12)`` or a ternary / math expression
         over such reads and ``timeframe.*`` members) when the ctor arg
-        depends on a stable runtime scalar — an input-backed variable, a
-        ``timeframe.*`` member, or arithmetic / ternaries / casts over
-        those. Returns None for pure literals or expressions that contain
-        any unrecognised (potentially series) identifier, so the caller
+        depends on a stable runtime scalar or a persistent initializer
+        that needs evaluation. Returns None for pure literals or expressions
+        with an unrecognised (potentially series) identifier, so the caller
         (the TA ctor guard) rejects them loudly instead of silently
         emitting period 1. ``pine_type`` is the destination signature slot;
         callers without signature metadata retain the integer rendering.
         """
         import re
-        ident_re = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 
         # Expand class-scope derived vars (``wilderLen`` -> ``(rsiLen * 2 - 1)``,
         # ``fastPeriod`` -> ``(isM5 ? ... : ...)``) to their raw RHS so input
         # leaves become get_input_*() reads below. Recursive (bounded) to
         # handle chains of derived vars; guards against cycles.
+        expanded_bindings: set[str] = set()
+
         def _expand_derived(s: str, seen: frozenset = frozenset(), depth: int = 0) -> str:
             if depth > 32:
                 return s
+            reads, _ = self._ctor_dependencies(self._parse_ctor_expr(s))
+            positions = {read.loc.col - 1 for read in reads}
+
             def _rep(p: re.Match) -> str:
                 nm = p.group(0)
-                if (nm in self._derived_input_expr
+                if (p.start() in positions and nm in self._derived_input_expr
                         and nm not in seen
                         and not self._known_var_is_lexically_shadowed(nm)):
+                    expanded_bindings.add(nm)
                     inner = self._derived_input_expr[nm]
                     return "(" + _expand_derived(inner, seen | {nm}, depth + 1) + ")"
                 return nm
             return sub_identifiers(s, _rep)
 
         expanded = _expand_derived(arg_str)
-
-        # An inline input call is one leaf of the expression; its title string
-        # and keyword names are not identifiers the gate below should judge.
-        tokens = set(ident_re.findall(
-            blank_string_literals(self._inline_inputs_masked(expanded))))
-        if any(
-            self._known_var_is_lexically_shadowed(name)
-            for name in tokens
-        ):
+        node = self._parse_ctor_expr(expanded)
+        reads, namespaces = self._ctor_dependencies(node)
+        has_inline_input = "input" in namespaces
+        # A persistent member may be initialized after reset. Evaluate
+        # its stable initializer here if it needs more than a literal.
+        if not (has_inline_input or "timeframe" in namespaces
+                or any(read.name in self._input_backed_vars for read in reads)
+                or any(not self._is_compile_time_value(self._derived_input_expr[name])
+                       for name in expanded_bindings & self._var_names)):
             return None
 
-        # Gate: every identifier token must be renderable. If any token is an
-        # unrecognised bare identifier (not an input, not a known const, not
-        # a structural keyword / namespace prefix, not a stable tracked var
-        # that we already expanded), we conservatively refuse — that identifier
-        # would otherwise leak through as an undeclared C++ symbol, or worse,
-        # a series var that should have been rejected by the ctor guard.
-        structural = (set(self._PINE_LOGICAL_OPS)
-                      | {"timeframe", "math", "syminfo",
-                         "int", "float", "bool", "string",
-                         "true", "false", "na"})
-        member_tokens = (set(self._TIMEFRAME_MEMBER_CPP)
-                         | set(self._MATH_MEMBER_CPP))
-        renderable = (self._input_backed_vars
-                      | self._stable_runtime_vars
-                      | structural
-                      | member_tokens)
-        leftover = tokens - renderable
-        # Known compile-time consts that survived expansion (e.g. ``pi`` was
-        # NOT tracked as a Python value but its name token is a stable var
-        # already; pure numeric names are in _known_vars and covered above).
-        leftover = {
-            t for t in leftover
-            if (t not in self._known_vars
-                or self._known_var_is_lexically_shadowed(t))
-        }
-        # Inline ``input(...)`` / ``input.<t>(...)`` calls (a bare input
-        # expression passed straight as a length arg, e.g.
-        # ``adx(input(15), input(15))``) are re-parsed and rendered below,
-        # after the gate. ``input`` is the only token they contribute, so
-        # allow it through the gate here.
-        leftover.discard("input")
-        if leftover:
+        # Check only value reads for shadowing. Calls and members are
+        # classified by the same stability rules as the original expression.
+        def spell_read(read):
+            return read.name if self._expr_is_stable(read) else None
+
+        if not self._expr_is_stable(node, _spell_read=spell_read):
             return None
 
-        # Must depend on at least one runtime component (input-backed var, a
-        # timeframe reference, or an inline input() call); otherwise it's a
-        # pure compile-time expr and no reset is needed (the ctor-init literal
-        # is correct).
-        has_input = any(t in self._input_backed_vars for t in tokens)
-        has_timeframe = "timeframe" in tokens
-        has_inline_input = "input" in tokens
-        if not (has_input or has_timeframe or has_inline_input):
-            return None
-
-        # Preferred path: re-parse the (gate-approved, grouping-faithful)
-        # expression and lower it through the SAME expression visitor the
-        # statement path uses. Operator grouping and Pine numeric typing
-        # (``/`` always yields float; ``(double)`` coercion) are then correct
-        # by construction — reused from ``_visit_binop``, not re-derived here.
-        # Falls back to the legacy token-substitution renderer below only if
-        # re-parse / lowering unexpectedly fails, so a working site is never
-        # worse off than before this change.
         lowered = (
-            self._lower_reset_expr_via_visitor(expanded)
+            self._lower_reset_expr_via_visitor(node)
             if pine_type == PineType.INT
-            else self._lower_reset_expr_via_visitor(expanded, pine_type)
+            else self._lower_reset_expr_via_visitor(node, pine_type)
         )
         if lowered is not None:
             return lowered
 
-        # Render inline input() calls to override-aware get_input_*() reads
-        # now that the gate has accepted the expression. Done after the gate
-        # so the rendered getter tokens (get_input_int, ...) do not have to
-        # be added to ``renderable``.
+        # Keep the fallback renderer for failures in the expression visitor.
         if has_inline_input:
             expanded, _ = self._render_inline_input_calls(expanded)
 
@@ -7396,10 +7141,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         return rewritten
 
     def _lower_reset_expr_via_visitor(
-        self, expanded: str, pine_type: PineType = PineType.INT,
+        self, node: ASTNode, pine_type: PineType = PineType.INT,
     ) -> str | None:
-        """Re-parse a gate-approved, fully-expanded TA constructor expression and
-        lower it through the SAME expression visitor the statement path uses,
+        """Lower the expanded argument through the expression visitor the statement path uses,
         so operator grouping and Pine numeric typing are preserved identically
         (Pine ``/`` always yields float; ``math.*`` returns double; branches are
         parenthesized). Reuses ``_visit_binop`` etc.; nothing is re-typed here.
@@ -7411,15 +7155,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         ``math.*`` / ``timeframe.*`` members lower through the visitor's own
         handlers (same C++ the statement path would emit).
 
-        Returns None if re-parse / lowering fails, so the caller falls back to
-        the legacy token-substitution renderer (never worse than before)."""
-        try:
-            from ..lexer import Lexer
-            from ..parser import Parser
-            tokens = Lexer(expanded).tokenize()
-            node = Parser(tokens, source=expanded)._parse_expression()
-        except Exception:
-            return None
+        Returns None if lowering fails, so the caller can use the fallback."""
         prev = self._reset_input_getter_mode
         self._reset_input_getter_mode = True
         try:
@@ -7428,8 +7164,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return None
         finally:
             self._reset_input_getter_mode = prev
-        if not rendered or "/* " in rendered:
-            # Unknown/unhandled node leaked a placeholder — defer to legacy.
+        if not rendered:
             return None
         # Replace only the base renderer's narrowing of a float setting.
         # Its test matches a ``std::*`` call, a ``(double)`` division coercion,
@@ -7610,3 +7345,37 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         lines.append(f"{pad}    _ta_initialized_ = true;")
         lines.append(f"{pad}}}")
         return instance_resets
+
+
+class DeclarationReads(CodeGen):
+    """Use chart storage, but expose constants only in declaration order."""
+
+    def __init__(self, ctx: AnalyzerContext, bindings, budget: TimeBudget | None = None):
+        self.ctx = replace(ctx, identifier_decl_bindings=bindings)
+        self._budget = budget
+        self._init_scalar_reads()
+        self._var_names = set()
+        self._outer_var_init_reads = set()
+
+        @cache
+        def chart():
+            # Only the constant reader sees the header bindings.
+            generator = CodeGen(ctx, budget)
+            generator._prepare_runtime_scalar_var_initializers()
+            return generator
+
+        self._chart = chart
+
+    def member_type(self, declaration: VarDecl, ordered) -> str | None:
+        key = (id(declaration), declaration.name)
+        return self._ordered_int_type(self._chart()._plain_member_types.get(key), key, ordered)
+
+    def read_binding(self, node, known_values):
+        """Ask the chart's inline lookup about the actual bound read."""
+        value = self._inline_scalar_value(node)
+        if value is not None:
+            return FoldedBinding(value, known_scalar_cpp_type(value))
+        return known_values[node.name]
+
+    def _arithmetic_checks_integer_na(self, node):
+        return self._chart()._arithmetic_checks_integer_na(node)

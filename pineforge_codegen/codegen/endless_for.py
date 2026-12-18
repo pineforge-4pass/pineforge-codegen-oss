@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from math import isfinite
 
+from ..analyzer.value_bindings import ValueBindings
 from ..ast_nodes import (
     Assignment, BinOp, BreakStmt, ContinueStmt, ForInStmt, ForStmt,
     FuncCall, FuncDef, Identifier, IfStmt, MemberAccess, MethodDef,
@@ -375,8 +376,8 @@ def _call_has_effect(call, bindings, visiting=frozenset()):
         call.callee.object, Identifier,
     ):
         owner = call.callee.object
-        if bindings.references.get(id(owner), (None, owner.name))[0] is not None:
-            return True
+        binding, _ = bindings.references.get(id(owner), (None, owner.name))
+        namespace = ValueBindings.call_namespace(call, binding)
         pure = {
             "array": ARRAY_JOURNAL_READ_METHODS,
             "matrix": MATRIX_METHODS.keys() - COLLECTION_MUTATING_METHODS,
@@ -384,7 +385,7 @@ def _call_has_effect(call, bindings, visiting=frozenset()):
             "math": MATH_FUNC_MAP,
             "str": STR_FUNC_MAP,
         }
-        return call.callee.member not in pure.get(owner.name, ())
+        return call.callee.member not in pure.get(namespace, ())
     return True
 
 

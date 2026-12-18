@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from pineforge_codegen import Analyzer, CodeGen, Lexer, Parser, transpile
+from pineforge_codegen import Analyzer, CodeGen, Lexer, Parser, transpile, transpile_full
 from pineforge_codegen.codegen import constant_fold
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
@@ -15,6 +15,421 @@ def _generator(body: str = "") -> CodeGen:
     source = '//@version=6\nstrategy("numeric folding")\n' + body
     ast = Parser(Lexer(source).tokenize(), source=source).parse()
     return CodeGen(Analyzer(ast).analyze())
+
+
+def _fold(source, *, for_input_default=False):
+    node = Parser(Lexer(source).tokenize(), source=source)._parse_expression()
+    return constant_fold.fold_constant_expression(
+        node, {}, {}, for_input_default=for_input_default,
+    )
+
+
+def test_constructor_remainder_uses_the_emitted_double_operands():
+    integer = "(9007199254740993 % 2)"
+    floating = "(9007199254740993.0 % 2.0)"
+    gen = _generator()
+    assert gen._resolve_known(integer) == gen._resolve_known(floating) == "0"
+    assert _fold(integer) == _fold(floating) == (0.0, True)
+
+
+def test_constructor_leaves_a_nonfinite_round_unfolded():
+    expression = "math.round(1.25, 1025)"
+    # Derived from the rule; the old value had no TradingView reading.
+    assert _generator()._resolve_known(expression) == expression
+
+
+def test_declaration_round_uses_the_same_precision_as_the_constructor():
+    # Derived from the rule; the old value had no TradingView reading.
+    assert _fold("math.round(number=1.25, precision=1025)") == (None, False)
+
+
+def test_round_comparison_uses_the_generated_scale():
+    # The fold proves only what the generated code computes.
+    assert _fold("math.round(1.25, 1025) == 1.25") == (False, True)
+    assert _fold("math.round(1.25, 1)") == (1.3, True)
+
+
+def test_round_without_precision_converts_the_number_to_double():
+    assert _fold("math.round(9007199254740993)") == (9007199254740992, True)
+    assert _fold("math.round(0.49999999999999994)") == (0, True)
+
+
+@pytest.mark.parametrize("inner", ["math.round(-0.25)", "math.ceil(-0.25)", "math.floor(-0.0)"])
+def test_nested_rounding_preserves_negative_zero_for_atan2(inner):
+    # A negative zero selects the negative angle on the negative x axis.
+    value, proven = _fold(f"math.round(math.atan2({inner}, -1.0), 0)")
+    assert proven and type(value) is float and value == -3.0
+
+
+@pytest.mark.parametrize("name", ["round", "floor", "ceil"])
+def test_each_addition_after_rounding_uses_double_precision(name):
+    # Each addition is halfway between doubles and rounds back to the even one.
+    expression = f"math.{name}(math.{name}(9007199254740992.0) + 1 + 1)"
+    value, proven = _fold(expression)
+    assert proven and type(value) is int and value == 9007199254740992
+
+
+def test_constructor_converts_only_the_final_integer_result():
+    gen = _generator()
+    assert gen._resolve_known("math.round(math.round(9007199254740992.0) + 1 + 1)") == "9007199254740992"
+    assert gen._resolve_known("math.round(2.5)") == "3"
+
+
+_COMPARISONS = (
+    ("1.0 % 0.0 != 0", "close % zeroValue != 0", False),
+    ("(1.0 / 0.0 + 1) > 0", "(close / zeroValue + 1) > 0", True),
+    ("-(1.0 / 0.0) < 0", "-(close / zeroValue) < 0", True),
+    ("int(1e30) != 0", "int(close * 1e30) != 0", False),
+    ("bool(0.0 / 0.0) == false", "bool(zeroValue / zeroValue) == false", True),
+    ("math.max(1, 0.0 / 0.0) > 0", "math.max(1, zeroValue / zeroValue) > 0", False),
+    ("math.min(1, 0.0 / 0.0) > 0", "math.min(1, zeroValue / zeroValue) > 0", False),
+    ("math.sign(0.0 / 0.0) == 0", "math.sign(zeroValue / zeroValue) == 0", False),
+    ("math.round(1.25, 1025) == 1.25", "math.round(close + 0.25, 1025) == 1.25", False),
+    ("math.round(1.25, 1) == 1.3", "math.round(close + 0.25, 1) == 1.3", True),
+    ("math.round(1.0 / 0.0, 2) > 0", "math.round(close / zeroValue, 2) > 0", True),
+    ("1.0 / math.round(-0.25) < 0", "close / math.round(-close / 4) < 0", True),
+)
+
+
+@pytest.mark.parametrize("expression,expected", [
+    (constant, expected) for constant, _, expected in _COMPARISONS
+])
+def test_constant_comparison_supplies_a_strategy_setting(expression, expected):
+    source = f'//@version=6\nstrategy("Comparison", overlay={expression})\nplot(close)\n'
+    assert transpile_full(source)["strategyParams"]["overlay"] is expected
+
+
+def test_comparison_settings_match_live_bar_expressions():
+    from tests._compile import run_emitted_tu
+    from tests._series_sma_oracle import per_bar_driver, per_bar_rows
+
+    source = '//@version=6\nstrategy("Comparison")\nzeroValue = close - close\n'
+    members = []
+    for i, (_, runtime, _) in enumerate(_COMPARISONS):
+        source += f"bool observed{i} = {runtime}\n"
+        members.append(f"observed{i}")
+    driver = per_bar_driver(members, closes=(1.0,))
+    output = run_emitted_tu(transpile(source + "plot(close)\n"), driver,
+                            opt="-O0", label="numeric comparisons")
+    observed, = per_bar_rows(output, width=len(members), bars=1)
+    for actual, (constant, _, expected) in zip(observed, _COMPARISONS, strict=True):
+        assert actual == expected, constant
+        assert _fold(constant) == (expected, True), constant
+
+
+@pytest.mark.parametrize("declaration, condition, expected", [
+    ("int n = -math.floor(9223372036854775808.0)\n", "n == n", True),
+    ("", "(true ? 9007199254740993 : na) == 9007199254740992", True),
+    ("", "((true ? 9007199254740993 : 1 + 0) - 9007199254740992) == 0", False),
+    ("float n = math.floor(9223372036854775808.0)\n", "n == n", True),
+    ("int k = math.floor(9223372036854775808.0)\n",
+     "(true ? 9007199254740993 : k) == 9007199254740992", False),
+    ("", "(true ? 9007199254740993 : 1 + 0) == 9007199254740992", True),
+    ("int n = 1 + 0\n", "(true ? 9007199254740993 : n) == 9007199254740992", False),
+    ("int n = 1 + 0\n", "(9007199254740993 - n) == 9007199254740992", True),
+    ("int k = math.floor(9223372036854775808.0)\n", "k > 0", True),
+    ("", "math.round(9007199254740992.0) == 9007199254740993", True),
+], ids=["negated-global", "missing-arm", "integer-arithmetic",
+        "float-member", "missing-integer-member", "float-comparison",
+        "inlined-arm", "inlined-subtraction", "ordered-member", "native-comparison"])
+def test_order_timing_uses_the_emitted_comparison(declaration, condition, expected):
+    _check_order_timing(declaration, condition, expected)
+
+
+def test_order_timing_ignores_a_parameter_named_like_the_ordered_global():
+    # Only the global is ordered. Its double slot keeps 2**63 positive.
+    _check_order_timing(
+        "int n = math.floor(9223372036854775808.0)\n", "n > 0", True,
+        "identity(int n) => n\nplot(identity(1))\n",
+    )
+
+
+def test_header_comparison_does_not_widen_an_integer_used_for_equality():
+    cpp = transpile('''//@version=6
+int n = math.floor(9223372036854775808.0)
+strategy("A", process_orders_on_close=n > 0)
+plot(n == n ? 1 : 0)
+''')
+    assert "int64_t n = 0;" in cpp
+    assert "cfg.process_orders_on_close = true;" in cpp
+
+
+def test_header_arithmetic_keeps_the_double_used_for_ordering():
+    cpp = transpile('''//@version=6
+int n = math.floor(9223372036854775808.0)
+strategy("B", process_orders_on_close=(n + 0) > 0)
+plot(n > 0 ? 1 : 0)
+''')
+    assert "double n = 0.0;" in cpp
+    assert "cfg.process_orders_on_close = true;" in cpp
+
+
+_SHADOW_BLOCK = 'if close > open\n    string n = "s"\n'
+_GLOBAL_SELECTION = "(true ? 9007199254740993 : n) == 9007199254740992"
+
+
+@pytest.mark.parametrize("block, condition, expected", [
+    ("", _GLOBAL_SELECTION, False),
+    (_SHADOW_BLOCK, _GLOBAL_SELECTION, True),
+    # The whole subtraction becomes an exact integer before either operand is read.
+    (_SHADOW_BLOCK, "(9007199254740993 - n) == 9007199254740992", True),
+    # The product is the missing integer minimum; the double on the right is finite.
+    (_SHADOW_BLOCK, "((9007199254740993 - n) * -1024) == -9223372036854775808.0", False),
+], ids=["inlined-float", "shadowed-float", "shadowed-subtraction", "missing-product"])
+def test_order_timing_follows_the_bound_global_read(block, condition, expected):
+    _check_order_timing("float n = 1 + 0\n", condition, expected, block)
+
+
+@pytest.mark.parametrize("condition, expected", [
+    ("(-4611686018427387904 * 2) == -9223372036854775808.0", False),
+    ("((-4611686018427387904 * 2) + 0.0) == -9223372036854775808.0", True),
+    ("(-4611686018427387904 * 2) / 2 == -4611686018427387904.0", True),
+    ("bool(-4611686018427387904 * 2)", False),
+    ("bool(-9223372036854775808.0)", True),
+], ids=["direct-comparison", "floating-addition", "floating-division",
+        "missing-integer-truth", "finite-double-truth"])
+def test_order_timing_checks_missingness_at_the_consumer(condition, expected):
+    # Direct checks see a missing integer. Floating arithmetic sees a number.
+    _check_order_timing("", condition, expected)
+
+
+def _check_order_timing(declaration, condition, expected, block=""):
+    source = (
+        f'//@version=6\n{declaration}strategy("F", process_orders_on_close={condition})\n'
+        f'{block}'
+        f'plot({condition} ? 1 : 0)\n'
+    )
+    result = transpile_full(source)
+    assert result["strategyParams"]["process_orders_on_close"] is expected
+    assert ("cfg.process_orders_on_close = true;" in result["cpp"]) is expected
+
+
+def test_missing_arm_uses_a_double_for_an_integer():
+    # Derived from the rule; the old value had no TradingView reading.
+    assert _fold("(true ? 9007199254740993 : na) == 9007199254740992") == (True, True)
+
+
+def test_integer_selection_keeps_the_selected_integer_exact():
+    condition = "(true ? 9007199254740993 : math.round(0.0)) == 9007199254740992"
+    assert _fold(condition) == (False, True)
+    assert _fold(condition, for_input_default=True) == (False, True)
+    assert _fold("true ? 9007199254740993 : math.round(0.0, 1)") == (9007199254740992.0, True)
+
+
+def test_integer_selection_stores_only_the_chosen_arm():
+    value, proven = _fold("false ? 1 : math.round(2.5)")
+    assert proven and type(value) is int and value == 3
+    assert _fold("(true ? math.ceil(9223372036854775808.0) : 1) > 0") == (False, True)
+    assert _fold("false ? math.floor(1.0 / 0.0) : 7") == (7, True)
+
+
+def test_numeric_expression_arm_gives_the_conditional_a_double_destination():
+    # The sum makes the conditional a double even when the other arm is chosen.
+    condition = "(true ? math.ceil(9223372036854775808.0) : 1 + 0) > 0"
+    source = f'//@version=6\nstrategy("Conditional", overlay={condition})\nplot(close)\n'
+    assert transpile_full(source)["strategyParams"]["overlay"] is True
+    assert _fold(condition, for_input_default=True) == (True, True)
+
+
+@pytest.mark.parametrize("kind", ["int", "float"])
+def test_negated_floor_uses_the_global_member_type(kind):
+    source = f'''//@version=6
+{kind} n = -math.floor(9223372036854775808.0)
+strategy("Negated floor", overlay=n == n)
+plot(n == n ? 1 : 0)
+'''
+    # Derived from the rule; the old value had no TradingView reading.
+    assert transpile_full(source)["strategyParams"]["overlay"] is True
+
+
+def test_negated_round_remains_the_default_argument_of_the_integer_getter():
+    cpp = transpile('''//@version=6
+strategy("Input default")
+amount = input.int(-math.round(9223372036854775808.0), "Amount")
+plot(amount)
+''')
+    # Derived from the rule; the old value had no TradingView reading.
+    assert 'amount = get_input_int("Amount", (-std::round(9.223372036854776e+18)));' in cpp
+
+
+@pytest.mark.parametrize("number, present", [
+    ("9223372036854775808.0", False),
+    ("-9223372036854775808.0", False),
+    ("9223372036854774784.0", True),
+])
+def test_folded_integer_declaration_uses_the_stored_value(number, present):
+    source = f'''//@version=6
+int n = math.floor({number})
+strategy("Integer store", overlay=n == n)
+plot(n == n ? 1 : 0)
+'''
+    assert transpile_full(source)["strategyParams"]["overlay"] is present
+
+
+def test_constructor_keeps_only_representable_integer_results():
+    gen = _generator()
+    outside = "math.round(9223372036854775808.0)"
+    assert gen._resolve_known(outside) == outside
+    inside = "math.round(9223372036854774784.0)"
+    assert gen._resolve_known(inside) == "9223372036854774784"
+    value, proven = _fold(inside)
+    assert proven and type(value) is int and value == 9223372036854774784
+
+
+def test_selection_has_the_same_type_in_and_out_of_comparisons():
+    value, proven = _fold("true ? 9007199254740993 : 0.0")
+    assert proven and type(value) is float
+    assert value == float(9007199254740993)
+
+
+def test_constant_string_length_is_not_source_length():
+    from pineforge_codegen.limits import MAX_SOURCE_CHARS
+
+    source = 'prefix + "!"'
+    node = Parser(Lexer(source).tokenize(), source=source)._parse_expression()
+    prefix = "a" * MAX_SOURCE_CHARS
+    value, proven = constant_fold.fold_constant_expression(node, {"prefix": prefix}, {})
+    assert proven and value == prefix + "!"
+
+
+def test_input_proof_uses_the_bound_keyword_argument():
+    assert _fold("math.sign(number=1) > 0", for_input_default=True) == (True, True)
+
+
+def test_overflowing_input_cast_preserves_the_missing_integer():
+    assert _fold("int(1e30)", for_input_default=True) == (constant_fold.MISSING_INT64, True)
+    assert _fold("int(1e30) != 0", for_input_default=True) == (False, True)
+
+
+def test_declaration_division_uses_the_same_operands_as_comparison():
+    quotient = "9007199254740995 / 3"
+    assert _fold(quotient) == (3002399751580332.0, True)
+    assert _fold(f"{quotient} == 3002399751580332.0") == (True, True)
+
+
+@pytest.mark.parametrize("prefix", [
+    "var int n = 3\nn := 5\n",
+    "var int n = 1 + 2\nx = if true\n    n := 5\n",
+    "var int n = timeframe.in_seconds()\nx = if true\n    n := 5\n",
+    "method ident(int self) => self\nvar int n = 3\nx = if true\n    n := 5\n",
+])
+def test_written_persistent_length_does_not_need_a_constructor_setup(prefix):
+    gen = _generator(prefix + "sample = ta.sma(close, n)\n")
+    assert list(gen._written_var_setups.values()) == [None]
+    assert "n" not in gen._stable_var_ctor_literals
+
+
+@pytest.mark.parametrize("body", [
+    "if close > open\n    int n = 1\n    prior = n\nvar int n = 5\n",
+    "var int n = 5\nif close > open\n    int n = 1\n    prior = (n + close)[1]\n",
+    "var int n = 5\nfor n = 1 to 2\n    prior = n\n",
+])
+def test_literal_length_ignores_reads_of_another_declaration(body):
+    gen = _generator(body + "sample = ta.ema(close, n)\n")
+    assert gen._resolve_ta_ctor_arg("n") == "5"
+
+
+@pytest.mark.parametrize("setup", [
+    "n = int(close)\nn := 5",
+    "n = 5\nn := 5",
+])
+def test_unconditional_assignment_supplies_the_final_length(setup):
+    gen = _generator(setup + "\nsample = ta.ema(close, n)\n")
+    assert gen._resolve_ta_ctor_arg("n") == "5"
+
+
+def test_member_name_is_not_a_read_of_an_input():
+    gen = _generator('max = input.int(7, "Other")\nn = math.max(2, 3)\n')
+    assert "n" not in gen._input_backed_vars
+
+
+def test_scalar_initializer_reads_the_binding_visible_in_its_block():
+    gen = _generator('''n = input.int(7, "Length")
+var int outerSeed = n
+if close > open
+    int n = 3
+    var int innerSeed = n
+''')
+    initializers = gen.ctx.var_member_init_exprs
+    assert gen._scalar_var_init_depends_on_runtime_input(initializers["outerSeed"])
+    assert not gen._scalar_var_init_depends_on_runtime_input(initializers["innerSeed"])
+    assert "innerSeed = n;" in gen.generate()
+
+
+def test_matrix_initializer_is_inferred_beside_a_scalar_with_the_same_name():
+    gen = _generator("""if close > open
+    grid = matrix.new<int>(2, 2, 1)
+else
+    grid = 1
+""")
+    assert gen._matrix_specs["grid"].element.name == "int"
+
+
+@pytest.mark.parametrize("text", ["array.new", "array.from"])
+def test_constructor_words_in_a_string_do_not_make_an_array(text):
+    cpp = transpile(f'''//@version=6
+strategy("String storage")
+var string labelText = "{text}"
+plot(str.length(labelText))
+''')
+    assert "std::string labelText" in cpp
+
+
+def test_shadowed_name_does_not_hide_a_math_member():
+    gen = _generator('n = input.int(7, "Length")\n')
+    gen._lexical_known_var_tombstones = {"max"}
+    reset = gen._runtime_ctor_arg_for_reset("math.max(n, 2)")
+    assert reset is not None and 'get_input_int("Length", 7)' in reset
+
+
+@pytest.mark.parametrize("variable", ["math", "multiplier"])
+def test_bare_names_must_be_stable_even_when_spelled_like_builtins(variable):
+    gen = _generator(f'n = input.int(3, "Length")\n{variable} = bar_index % 2\n')
+    assert gen._runtime_ctor_arg_for_reset(f"n + {variable}") is None
+
+
+def test_a_math_call_alone_needs_no_reset_for_an_unrelated_input():
+    gen = _generator('max = input.int(7, "Other")\n')
+    assert gen._runtime_ctor_arg_for_reset("math.max(2, 3)") is None
+
+
+def test_unfolded_persistent_length_runs_like_its_literal():
+    from tests._compile import run_emitted_tu
+    from tests._series_sma_oracle import per_bar_driver, per_bar_rows
+
+    cpp = transpile('''//@version=6
+strategy("Stable length")
+max = input.int(7)
+var int n = math.max(2, 3)
+z = ta.ema(close, n)
+control = ta.ema(close, 3)
+plot(z)
+''')
+    closes = (10, 13, 14, 19, 12, 15)
+    driver = per_bar_driver(("n", "z", "control"), inputs=(("max", "11"),), closes=closes)
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="persistent EMA length")
+    rows = per_bar_rows(output, width=3, bars=len(closes))
+    assert all(length == 3 for length, _, _ in rows)
+    assert len({control for _, _, control in rows[2:]}) > 1
+    for _, actual, control in rows[2:]:
+        assert actual == control
+
+
+def test_title_containing_a_comment_opener_keeps_the_input_getter():
+    gen = _generator()
+    reset = gen._runtime_ctor_arg_for_reset('input.int(3, "/* )") + 2')
+    assert reset is not None and 'get_input_int("/* )", 3)' in reset
+
+
+@pytest.mark.parametrize("body", [
+    'anchor = true\nlevels(bool anchor) => ta.pivot_point_levels("Classic", anchor)\n'
+    'p = levels(close > open)\n',
+    'kind = "Classic"\nlevels(simple string kind) => ta.pivot_point_levels(kind, true)\n'
+    'p = levels("Traditional")\n',
+])
+def test_pivot_parameters_are_not_literals_from_a_different_scope(body):
+    gen = _generator(body)
+    assert any(site.class_name == "_PFPivotPointLevels" for site in gen.ctx.ta_call_sites)
 
 
 @pytest.mark.parametrize("expression", [
@@ -121,32 +536,22 @@ value = ta.sma(close, math.round(math.sqrt(6.25)))
 
 
 @pytest.mark.parametrize("name", ["round", "math.round"])
-@pytest.mark.parametrize("precision", [-1000000000, 1000000000])
-def test_round_precision_is_bounded_before_callable_dispatch(monkeypatch, name, precision) -> None:
-    calls = []
-
-    def sentinel(*args):
-        calls.append(args)
-        return 0
-
-    # A harmless sentinel proves that rejection happens before the integer
-    # round implementation could allocate a power of ten for huge ndigits.
-    monkeypatch.setitem(constant_fold._FUNCTIONS, name, sentinel)
+@pytest.mark.parametrize("precision", [-1000000000, -1024, 1024, 1000000000])
+def test_round_with_a_zero_or_infinite_scale_keeps_the_expression(name, precision) -> None:
     expression = f"{name}(1, {precision})"
+    # Derived from the rule; the old value had no TradingView reading.
     assert _generator()._resolve_known(expression) == expression
-    assert calls == []
+    assert _fold(f"{expression} == 1") == (False, True)
 
 
 @pytest.mark.parametrize(("expression", "expected"), [
-    # Uniform Decimal ROUND_HALF_UP rule: round(125, -1) is 130.
     ("round(125, -1)", "130"),
     ("round(135, -1)", "140"),
     # TradingView capture: math.round(1.25, 1) is 1.3.
     ("math.round(1.25, 1)", "1.3"),
-    ("round(1, -1024)", "0"),
-    ("round(1, 1024)", "1"),
+    ("math.round(1.2499999999995, 1)", "1.3"),
 ])
-def test_bounded_round_precision_preserves_existing_values(expression: str, expected: str) -> None:
+def test_round_uses_whole_and_fractional_steps(expression: str, expected: str) -> None:
     assert _generator()._resolve_known(expression) == expected
 
 
@@ -187,7 +592,9 @@ def test_known_names_are_bound_as_numeric_values_not_rewritten(monkeypatch) -> N
     assert gen._resolve_known("length / length2") == "4"
     assert gen._resolve_known("math.abs(-length)") == "16"
     assert gen._resolve_known("math.log(math.e)") == "1"
-    assert gen._resolve_known("abs(7)") == "abs(7)"
+    # Derived from the rule; the old value had no TradingView reading.
+    assert gen._resolve_known("abs(7)") == "7"
+    assert gen._resolve_known("abs(-abs)") == "8"
     monkeypatch.setattr(gen, "_known_var_is_lexically_shadowed", lambda name: name == "length")
     assert gen._resolve_known("length / length2") == "length / length2"
 
@@ -245,3 +652,25 @@ third = ta.sma(close, math.floor(length / 3))
     assert any('get_input_int("Length", 16)' in line and "std::ceil" in line for line in resets)
     assert any('get_input_int("Length", 16)' in line and "std::floor" in line for line in resets)
     compile_cpp(cpp, label="existing-unfolded-math-input-resets")
+
+
+def test_negative_round_ties_match_in_constant_and_runtime_expressions():
+    from tests._compile import run_emitted_tu
+    from tests._series_sma_oracle import per_bar_driver, per_bar_rows
+
+    # TradingView rounds both negative ties away from zero.
+    cases = [(-2.5, -3), (-0.5, -1)]
+    for value, expected in cases:
+        assert _fold(f"math.round({value})") == (expected, True)
+
+    cpp = transpile('''//@version=6
+strategy("Negative rounding ties")
+sampleValue = -close
+roundedValue = math.round(sampleValue)
+plot(roundedValue)
+''')
+    driver = per_bar_driver(
+        ("sampleValue", "roundedValue"), closes=tuple(-value for value, _ in cases),
+    )
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="negative rounding ties")
+    assert per_bar_rows(output, width=2, bars=len(cases)) == cases

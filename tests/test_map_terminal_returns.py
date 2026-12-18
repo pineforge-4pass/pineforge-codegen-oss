@@ -10,7 +10,7 @@ from hashlib import sha256
 
 import pytest
 
-from tests._legacy_cpp import legacy_cpp
+from tests._legacy_cpp import legacy_cpp, with_country_derivation
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
@@ -394,7 +394,7 @@ def test_map_terminal_return_forms_compile():
 
 def test_nonterminal_pinemap_output_hash_is_stable():
     cpp = transpile(_NONTERMINAL_SOURCE)
-    assert sha256(legacy_cpp(cpp).encode()).hexdigest() == (
+    assert sha256(with_country_derivation(legacy_cpp(cpp)).encode()).hexdigest() == (
         "27df26921ca2a4c26c0293f3472d48a3b648f9db7751900db7f58f65e2a913de"
     )
 
@@ -434,6 +434,6 @@ observed = f(map.new<string, string>())
 
 def test_unresolved_parameter_keeps_lexical_precedence_over_global_map():
     cpp = transpile(_SHADOWED_UNRESOLVED_PARAM_SOURCE)
-    assert sha256(legacy_cpp(cpp).encode()).hexdigest() == (
+    assert sha256(with_country_derivation(legacy_cpp(cpp)).encode()).hexdigest() == (
         "866dc24dcb770871be7e10b1e91815ac3846fc328444e8f42e86f83541f70325"
     )

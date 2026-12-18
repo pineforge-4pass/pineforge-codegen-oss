@@ -181,7 +181,7 @@ from ..method_binding import (
 )
 from .. import signatures as sigs
 from .color_constants import COLOR_PARAMETERS, color_arguments, literal_color_value
-from .constant_values import ConstantResolver
+from .constant_values import ConstantResolver, constant_number
 from .drawing import ALL_DRAWING_METHODS
 from .helpers import (
     color_alpha_cast, cpp_is_plain_read, evaluate_args_once,
@@ -233,12 +233,6 @@ PINEFORGE_MEMBER_NAMES = frozenset(
 ) | frozenset(MAP_METHODS) | frozenset(MATRIX_METHODS) | frozenset(
     ALL_DRAWING_METHODS
 )
-
-# The array.* functions TradingView declares that have no lowering yet (the
-# visual-only typed constructors): the support checker refuses them outside
-# a switch arm, and the emitter keeps them apart from names that are not
-# array functions at all, which it refuses.
-_UNLOWERED_ARRAY_FUNCTIONS = frozenset({"new_table"})
 
 
 def _spec_for_cpp_param(cpp: str | None):
@@ -554,16 +548,16 @@ class CallVisitor:
     def _time_offset_call(self, func_name: str, node: FuncCall) -> str | None:
         """Lower ``time()`` / ``time_close()`` reading another bar.
 
-        A ``bars_back`` / ``timeframe_bars_back`` that is not a literal 0 reads
+        A ``bars_back`` / ``timeframe_bars_back`` not proven zero can read
         another bar's time: the host's ``pine_time_offset`` steps the chart's
         bars and the requested timeframe's (a future bar included, as
         TradingView reads it: tapes te_time_bb_chart / te_time_bb_tf,
         tests/fixtures/tail_e_tv). None when the call reads the current
-        bar -- no offset, or literal-0 offsets -- for the plain lowering."""
+        bar -- no offset, or constant zero offsets -- for the plain lowering."""
         bound = self._bind_time_call(node)
         offsets = [bound[name] for name in ("bars_back", "timeframe_bars_back")
                    if bound[name] is not None]
-        if all(isinstance(o, NumberLiteral) and o.value == 0 for o in offsets):
+        if all(constant_number(self, self.ctx.ast, offset) == 0 for offset in offsets):
             return None
         if self._security_payload_depth:
             self._codegen_error(
@@ -595,7 +589,7 @@ class CallVisitor:
     def _check_time_bars_back(self, func_name: str, node: FuncCall) -> FuncCall:
         """``time()`` / ``time_close()`` reading the current bar, spelled for
         the plain lowering: its timeframe, session and timezone in order,
-        literal-0 offsets dropped (``time_close("", 0)`` read the 0 as its
+        constant zero offsets dropped (``time_close("", 0)`` read the 0 as its
         session)."""
         bound = self._bind_time_call(node)
         if all(bound[name] is None for name in ("bars_back", "timeframe_bars_back")):
@@ -1529,32 +1523,25 @@ class CallVisitor:
         if not isinstance(node, FuncCall) or depth > 8:
             return "keep"
         callee = node.callee
-        if isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier):
-            key = (callee.object.name, callee.member)
-            if (key == ("array", "slice")
-                    and getattr(self, "_uses_array_slice_views", False)
-                    and self._typed_user_method_info(callee.object, "slice")[1] is None):
-                # A returned view owns its backing lifetime. It can safely
-                # bind to a staged array parameter while retaining sharing.
-                return "fresh"
-            if key in self._FRESH_ARRAY_CALLS or (
-                    key[0] == "array" and key[1].startswith("new")):
-                return "fresh"
         info = None
         if isinstance(callee, Identifier):
             info = self._func_info_map.get(callee.name)
         elif isinstance(callee, MemberAccess):
-            spec = self._type_spec_from_expr(callee.object)
-            if (callee.member == "slice" and spec is not None
-                    and spec.kind == "array"
-                    and getattr(self, "_uses_array_slice_views", False)
-                    and self._typed_user_method_info(callee.object, "slice")[1] is None):
+            spec, info = self._typed_user_method_info(callee.object, callee.member)
+            if info is not None:
+                return self._returned_array_kind(info, depth + 1)
+            namespace = ValueBindings.namespace_name(callee.object)
+            if ((namespace, callee.member) in self._FRESH_ARRAY_CALLS
+                    or (namespace == "array" and callee.member in ARRAY_NEW_CTORS | {"new"})):
+                return "fresh"
+            if (callee.member == "slice"
+                    and (namespace == "array" or (spec is not None and spec.kind == "array"))
+                    and getattr(self, "_uses_array_slice_views", False)):
+                # A returned view owns its backing lifetime while retaining sharing.
                 return "fresh"
             fresh = self._FRESH_ARRAY_METHODS.get(spec.kind if spec is not None else "")
             if fresh is not None:
                 return "fresh" if callee.member in fresh else "keep"
-            receiver = method_receiver_type_name(spec) if spec is not None else None
-            info = self._func_info_map.get(f"{receiver}.{callee.member}") if receiver else None
         if info is None:
             return "keep"
         return self._returned_array_kind(info, depth + 1)
@@ -1884,7 +1871,10 @@ class CallVisitor:
         if live_read is not None:
             return live_read
         callee = node.callee
-        if isinstance(callee, MemberAccess):
+        # Type and storage inventories include later declarations. A namespace
+        # at this position cannot borrow a receiver from one of them.
+        qualifier = ValueBindings.unbound_qualifier(callee)
+        if isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES:
             recv_spec, method_info = self._typed_user_method_info(
                 callee.object,
                 callee.member,
@@ -1981,7 +1971,8 @@ class CallVisitor:
         # ``d.fld.set_y2(v)``, and arbitrary-expr ``d.upln.get(0).delete()``), so
         # it precedes the obj.field.method / identifier branches below AND the
         # generic ``delete`` -> ``_delete_`` rewrites + _resolve_callee.
-        if isinstance(callee, MemberAccess) and callee.member in ALL_DRAWING_METHODS:
+        if (isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES
+                and callee.member in ALL_DRAWING_METHODS):
             recv_spec = self._type_spec_from_expr(callee.object)
             if (recv_spec is not None and recv_spec.kind == "udt"
                     and recv_spec.name in DRAWING_TYPE_TO_CPP):
@@ -2036,7 +2027,7 @@ class CallVisitor:
             return self._emit_chart_point(cp_func, node)
 
         # obj.field.method(args) — must not lower to namespace::method (loses receiver chain).
-        if isinstance(callee, MemberAccess):
+        if isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES:
             obj = callee.object
             if isinstance(obj, MemberAccess):
                 root = obj.object
@@ -2396,7 +2387,7 @@ class CallVisitor:
         # Map method syntax: m.put(key, val) where namespace is the map variable name
         namespace_spec = (
             self._collection_spec_for_name(namespace)
-            if namespace is not None
+            if namespace is not None and qualifier not in BUILTIN_NAMESPACES
             else None
         )
         if (
@@ -2632,12 +2623,8 @@ class CallVisitor:
                 receiver = "id1" if func_name in ("concat", "covariance") else "id"
                 self._codegen_error(expr_start(node), *render_diagnostic(
                     "PF-E2025", {"key": f"array.{func_name}", "name": receiver}))
-            if func_name in _UNLOWERED_ARRAY_FUNCTIONS:
-                # TradingView declares them; the support checker refuses
-                # them outside a switch arm, and they have no lowering yet.
-                return "0"
-            # Not an array function: the support checker refuses it but
-            # only warns inside a switch arm; refuse it here the same way.
+            # No registered constructor or method lowering, even if the
+            # caller bypassed the support pass.
             self._codegen_error(expr_start(node), *render_diagnostic(
                 "PF-E1056", {"name": func_name}))
 
@@ -3905,9 +3892,10 @@ class CallVisitor:
             self._strategy_call_position(call) for call in self._strategy_calls(("close",))
         }
         positions.discard(None)
-        sites = {position: f", {k}ULL" for k, position in enumerate(sorted(positions), start=1)}
-        sites[None] = ""  # Omit the site; released engines treat zero as no site.
-        return sites
+        ordered = sorted(positions)
+        # Closes without a position share the last site so the others keep their numbers.
+        ordered.append(None)
+        return {position: f", {k}ULL" for k, position in enumerate(ordered, start=1)}
 
     def _strategy_close_site_suffix(self, node: FuncCall) -> str:
         return self._strategy_close_sites[self._strategy_call_position(node)]
@@ -4350,17 +4338,34 @@ class CallVisitor:
     _PURE_CALL_NAMESPACES = frozenset({"color", "math", "str"})
     _PURE_CALLS = frozenset({"na", "nz", "int", "float", "bool", "string"})
 
+    def _effect_builtin_callee(self, call: FuncCall) -> tuple[str | None, str | None]:
+        """Like _resolve_callee, but only builtins may inherit effect checks.
+
+        A value method has no bare-function fallback. Keep its receiver
+        visible to the caller's ordinary dependency walk.
+        """
+        callee = call.callee
+        if isinstance(callee, Identifier) and callee.name not in self._func_names:
+            return callee.name, None
+        if isinstance(callee, MemberAccess):
+            if id(call) in self._wide_method_call_bindings():
+                return None, None
+            binding = self.ctx.identifier_decl_bindings.get(id(callee.object))
+            namespace = ValueBindings.call_namespace(call, binding)
+            if namespace is not None:
+                return callee.member, namespace
+        return None, None
+
     def _may_have_effects(self, node) -> bool:
         """Whether evaluating ``node`` can change anything or keep state: it
         calls a user function, a ``ta.*`` / ``request.*`` builtin, an
         array or map method, ... -- anything but a pure builtin."""
         for sub in self._walk_ast(node):
             if isinstance(sub, FuncCall):
-                func_name, namespace = self._resolve_callee(sub.callee)
+                func_name, namespace = self._effect_builtin_callee(sub)
                 if namespace in self._PURE_CALL_NAMESPACES:
                     continue
-                if namespace is None and func_name in self._PURE_CALLS \
-                        and func_name not in self._func_names:
+                if namespace is None and func_name in self._PURE_CALLS:
                     continue
                 return True
         return False

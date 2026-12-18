@@ -211,10 +211,22 @@ def test_stateful_or_unproven_arrays_keep_the_existing_lowering(declarations, pa
     assert "_pf_shared_" not in body
 
 
-def test_array_history_keeps_its_existing_request_diagnostic():
-    # A previous array object needs requested-clock copies, which remain unsupported.
+def test_array_history_needs_a_replayable_requested_source():
+    body = _evaluator(transpile(_script(ARRAY, "array.get(samples[1], 0)")))
+    assert "std::vector<double>{(bar.close - bar.open), (bar.open - bar.close)}" in body
+    scalar = _evaluator(transpile(_script("delta = close - open\n", "delta[1]")))
+    for evaluator in (scalar, body):
+        slot = "_sec0_expr_hist_0"
+        stage = evaluator.index(f"if (is_complete) {{ {slot}_next = _hv; {slot}_set = true; }}")
+        read = evaluator.index(f"return (_hidx <= 0) ? _hv : {slot}[_hidx - 1];")
+        commit = evaluator.index(f"{slot}.push(")
+        assert stage < read < commit
+        assert evaluator.count(f"{slot}.push(") == 1
+        assert f"{slot}_next" in evaluator[commit:]
+        assert "if (is_complete) {" in evaluator[read:commit]
+    # A written array cannot be reconstructed from the initializer.
     with pytest.raises(CompileError) as caught:
-        transpile(_script(ARRAY, "array.get(samples[1], 0)"))
+        transpile(_script(ARRAY + "samples.push(close)\n", "array.get(samples[1], 0)"))
     assert any(
         "inside a request.security expression is not supported in PineForge" in diagnostic.message
         for diagnostic in caught.value.diagnostics)

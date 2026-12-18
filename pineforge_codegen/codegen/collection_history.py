@@ -29,9 +29,12 @@ from ..collection_history import (
     NA_MATRIX_MESSAGE,
     has_history_concat,
     history_annotation,
+    history_sources,
     literal_offset,
+    requested_history_refusal,
 )
-from ..ast_nodes import Assignment, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef, Ternary, VarDecl
+from ..ast_nodes import Assignment, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef, VarDecl
+from ..cpp_names import cpp_identifier_fragment
 from ..limits import iter_ast_nodes
 from ..symbols import TypeSpec
 from .history_sharing import (
@@ -106,7 +109,7 @@ class CollectionHistoryEmitter:
         return plan is not None and name == plan.clock_member
 
     def _emit_history_sharing_includes(self, lines: list[str]) -> None:
-        if self._local_array_histories:
+        if self._callable_histories:
             lines.append("#include <exception>")
         if self._history_sharing_plan() is not None:
             lines.extend(("#include <limits>", "#include <utility>"))
@@ -174,16 +177,12 @@ class CollectionHistoryEmitter:
                 name, value = node.target.name, node.value
             else:
                 continue
-            values = [value]
-            while values:
-                source = values.pop()
+            for source in history_sources(value):
                 annotation = history_annotation(source)
                 if annotation is not None and annotation["kind"] == "matrix":
                     names.add(name)
                 elif isinstance(source, Identifier):
                     bindings.setdefault(source.name, []).append(name)
-                elif isinstance(source, Ternary):
-                    values.extend((source.true_val, source.false_val))
         pending = list(names)
         while pending:
             source = pending.pop()
@@ -227,17 +226,13 @@ class CollectionHistoryEmitter:
                 name, value = node.target.name, node.value
             else:
                 continue
-            values = [value]
-            while values:
-                source = values.pop()
+            for source in history_sources(value):
                 annotation = history_annotation(source)
                 if (annotation is not None and annotation["use"] == "reference"
                         and (source is value or concat_history)):
                     specs[name] = annotation["spec"]
                 elif isinstance(source, Identifier):
                     bindings.setdefault(source.name, []).append(name)
-                elif isinstance(source, Ternary):
-                    values.extend((source.true_val, source.false_val))
         pending = list(specs)
         while pending:
             source = pending.pop()
@@ -264,9 +259,7 @@ class CollectionHistoryEmitter:
         return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
 
     def _array_history_value_expr_cpp_type(self, value) -> str | None:
-        values = [value]
-        while values:
-            source = values.pop()
+        for source in history_sources(value):
             annotation = history_annotation(source)
             if (annotation is not None and annotation["use"] == "reference"
                     and has_history_concat(self.ctx.ast)):
@@ -281,8 +274,6 @@ class CollectionHistoryEmitter:
                 cpp_type = self._array_history_value_cpp_type(source.name)
                 if cpp_type is not None:
                     return cpp_type
-            elif isinstance(source, Ternary):
-                values.extend((source.true_val, source.false_val))
         return None
 
     def _legacy_array_history_element(self, receiver: str, spec: TypeSpec,
@@ -327,56 +318,117 @@ class CollectionHistoryEmitter:
         return [history[key] for key in sorted(history) if history[key].owner is None]
 
     @cached_property
-    def _local_array_histories(self):
+    def _callable_histories(self):
         history = getattr(self.ctx, "collection_history", None) or {}
-        return {v.decl_node_id: v for v in history.values()
-                if v.owner is not None}
+        return [v for v in history.values() if v.owner is not None]
+
+    @cached_property
+    def _call_entry_histories(self):
+        """Parameters and globals are live at entry, before a lazy body read."""
+        entries = {}
+        for variable in self._callable_histories:
+            key = variable.decl_node_id
+            if key is None or key in self._direct_program_var_decl_nodes:
+                entries.setdefault(variable.owner, []).append(variable)
+        return entries
+
+    @cached_property
+    def _local_array_histories(self):
+        return {v.decl_node_id: v for v in self._callable_histories
+                if v.decl_node_id is not None
+                and v.decl_node_id not in self._direct_program_var_decl_nodes}
+
+    def _history_declaration_id(self, node):
+        if isinstance(node, VarDecl):
+            return id(node)
+        if isinstance(node, Identifier):
+            binding = (self.ctx.identifier_decl_bindings.get(id(node))
+                       or ValueBindings.declaration_of(node)
+                       or ValueBindings.write_declaration(node))
+            if binding:
+                return binding[0]
+        return None
 
     def _local_array_history_for(self, node):
         if not self._local_array_histories:
             return None
-        if isinstance(node, VarDecl):
-            return self._local_array_histories.get(id(node))
-        if isinstance(node, Identifier):
-            binding = (self.ctx.identifier_decl_bindings.get(id(node))
-                       or ValueBindings.declaration_of(node))
-            if binding:
-                return self._local_array_histories.get(binding[0])
-        return None
+        return self._local_array_histories.get(self._history_declaration_id(node))
 
     @cached_property
     def _nullable_local_arrays(self):
-        nullable = set()
-        if self._local_array_histories:
-            for node, _ in iter_ast_nodes(self.ctx.ast):
-                if isinstance(node, (VarDecl, Assignment)):
-                    target = node if isinstance(node, VarDecl) else node.target
-                    variable = self._local_array_history_for(target)
-                    if variable and self._selection_contains_na(node.value):
-                        nullable.add(variable.decl_node_id)
+        nullable = {}
+        if not self._callable_histories:
+            return nullable
+        aliases = {}
+        for node, _ in iter_ast_nodes(self.ctx.ast):
+            if not isinstance(node, (VarDecl, Assignment)):
+                continue
+            target = node if isinstance(node, VarDecl) else node.target
+            key = self._history_declaration_id(target)
+            if key not in self._callable_collection_bindings:
+                continue
+            spec = self._callable_collection_bindings[key]
+            if (spec is not None and spec.kind == "array"
+                    and key in self._local_array_histories and self._selection_contains_na(node.value)):
+                nullable[key] = spec
+            for source in history_sources(node.value):
+                annotation = history_annotation(source)
+                if annotation and annotation["use"] == "reference":
+                    # An untyped formal may be resolved after the local's
+                    # declaration scope closed.
+                    nullable[key] = spec or annotation["spec"]
+                elif isinstance(source, Identifier):
+                    aliases.setdefault(self._history_declaration_id(source), []).append(key)
+        pending = list(nullable)
+        while pending:
+            source = pending.pop()
+            for key in aliases.get(source, ()):
+                if key not in nullable:
+                    nullable[key] = nullable[source]
+                    pending.append(key)
         return nullable
 
     def _local_array_history_type(self, variable):
         key = variable.decl_node_id
-        # The array width pass already specializes the declaration binding.
-        spec = self._callable_collection_bindings.get(key) or variable.spec
-        cpp = self._type_spec_to_cpp(spec)
-        return f"_PFArrayHistoryValue<{cpp}>" if key in self._nullable_local_arrays else cpp
+        if key is None:
+            info = self._func_info_map[variable.owner]
+            index = info.node.params.index(variable.name)
+            spec = self._array_param_spec(info, index, variable.spec)
+            cpp = self._type_spec_to_cpp(spec)
+        elif key in self._direct_program_var_decl_nodes:
+            return self._collection_history_cpp_type(variable)
+        else:
+            # The array width pass already specializes the declaration binding.
+            spec = self._callable_collection_bindings.get(key) or variable.spec
+            cpp = self._type_spec_to_cpp(spec)
+        return f"_PFArrayHistoryValue<{cpp}>" if self._nullable_history_binding(variable) else cpp
+
+    def _nullable_history_binding(self, variable):
+        if variable.decl_node_id is None:
+            info = self._func_info_map[variable.owner]
+            index = info.node.params.index(variable.name)
+            return (variable.owner, index) in self.ctx.nullable_array_parameters
+        if variable.decl_node_id in self._direct_program_var_decl_nodes:
+            return variable.name in self._array_history_value_names()
+        return variable.decl_node_id in self._nullable_local_arrays
 
     def _nullable_local_array_type(self, node):
-        variable = self._local_array_history_for(node)
-        if variable and variable.decl_node_id in self._nullable_local_arrays:
-            return self._local_array_history_type(variable)
+        if self._nullable_local_arrays:
+            key = self._history_declaration_id(node)
+            if key in self._nullable_local_arrays:
+                spec = self._nullable_local_arrays[key]
+                return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
         return None
 
     def _local_array_member(self, variable, context):
+        owner = context or cpp_identifier_fragment(variable.owner)
         return self._generated_helper_name(
-            ("local-array-history", variable.decl_node_id, context),
-            f"_pf_local_hist_{context or variable.owner}_{variable.ordinal}_{self._safe_name(variable.name)}",
+            ("local-array-history", variable.owner, variable.name, variable.decl_node_id, context),
+            f"_pf_local_hist_{owner}_{variable.ordinal}_{self._safe_name(variable.name)}",
         )
 
     def _emit_local_array_history_members(self, lines):
-        for variable in self._local_array_histories.values():
+        for variable in self._callable_histories:
             if variable.capacity == 1:  # only [0]: the live binding suffices
                 continue
             cpp = self._local_array_history_type(variable)
@@ -400,6 +452,17 @@ class CollectionHistoryEmitter:
             guard = self._generated_helper_name(("array-slot", member), f"{member}_slot")
             lines.append(f"{pad}auto {guard} = this->{member}.enter({value}, this->bar_index_);")
 
+    def _enter_call_collection_history(self, owner, lines):
+        for variable in self._call_entry_histories.get(owner, ()):
+            if variable.capacity == 1:
+                continue
+            member = self._collection_history_member(variable)
+            value = self._safe_name(variable.name)
+            if variable.decl_node_id is not None:
+                value = f"this->{value}"
+            guard = self._generated_helper_name(("array-slot", member), f"{member}_slot")
+            lines.append(f"        auto {guard} = this->{member}.enter({value}, this->bar_index_);")
+
     def _close_returned_local_array(self, node, lines, pad):
         # A named return may move the vector before its Slot destructor.
         # All other return expressions finish before scope exit freezes it.
@@ -422,10 +485,15 @@ class CollectionHistoryEmitter:
         history = getattr(self.ctx, "collection_history", None) or {}
         return history.get(annotation.get("member"))
 
+    def _collection_history_storage(self, variable):
+        """Sibling persistent declarations can have distinct physical members."""
+        metadata = self.ctx.var_member_metadata_by_node.get(variable.decl_node_id)
+        return self._safe_name(metadata[1] if metadata is not None else variable.name)
+
     def _collection_history_cpp_type(self, variable) -> str:
         """The history's element type: the variable member's own C++ type,
         whatever its declaration spells (a wide int array included)."""
-        return f"decltype({self._safe_name(variable.name)})"
+        return f"decltype({self._collection_history_storage(variable)})"
 
     def _collection_history_capacity(self, variable) -> str:
         """The ring's size: the largest literal offset read plus one, or the
@@ -443,11 +511,11 @@ class CollectionHistoryEmitter:
     def _emit_collection_history_helper(self, lines: list[str]) -> None:
         variables = self._collection_history_variables()
         concat_history = has_history_concat(self.ctx.ast)
-        if not (variables or self._local_array_histories or concat_history
+        if not (variables or self._callable_histories or concat_history
                 or self._uses_nullable_array_ids()):
             return
         float_spec = TypeSpec.primitive("float")
-        matrices = [v.spec for v in variables if v.kind == "matrix"]
+        matrices = [v.spec for v in (*variables, *self._callable_histories) if v.kind == "matrix"]
         array_traits = COLLECTION_HISTORY_CPP
         frozen_contents = "T(value.get())"
         if getattr(self, "_uses_array_slice_views", False):
@@ -479,7 +547,7 @@ class CollectionHistoryEmitter:
         if any(spec.element != float_spec for spec in matrices):
             lines.append(COLLECTION_HISTORY_GENERIC_MATRIX_CPP.strip("\n"))
         lines.append(COLLECTION_HISTORY_CLASS_CPP.strip("\n"))
-        if self._local_array_histories:
+        if self._callable_histories:
             lines.append(_LOCAL_ARRAY_HISTORY_CPP.strip("\n"))
         plan = self._history_sharing_plan()
         if plan is not None:
@@ -491,17 +559,19 @@ class CollectionHistoryEmitter:
     def _collection_history_open(self, variable) -> str:
         """The statement opening a declaration's slot."""
         plan = self._history_sharing_plan()
+        storage = self._collection_history_storage(variable)
         version = (f", this->{plan.clock_member}" if plan is not None
-                   and self._safe_name(variable.name) in plan.members else "")
+                   and storage in plan.members else "")
         return (f"{self._collection_history_member(variable)}.open_slot("
-                f"{self._safe_name(variable.name)}, history_advances_new_bar(){version});")
+                f"{storage}, history_advances_new_bar(){version});")
 
     def _collection_history_close(self, variable) -> str:
         plan = self._history_sharing_plan()
+        storage = self._collection_history_storage(variable)
         version = (f", this->{plan.clock_member}" if plan is not None
-                   and self._safe_name(variable.name) in plan.members else "")
+                   and storage in plan.members else "")
         return (f"{self._collection_history_member(variable)}.close("
-                f"{self._safe_name(variable.name)}{version});")
+                f"{storage}{version});")
 
     def _collection_history_decl_statements(self, node) -> list[str]:
         """What an execution of a declaration does first: close the history
@@ -515,8 +585,7 @@ class CollectionHistoryEmitter:
                 statements.append(self._collection_history_close(variable))
             elif variable.decl_node_id == id(node):
                 own = variable
-        if own is not None and not (getattr(node, "is_var", False)
-                                    or getattr(node, "is_varip", False)):
+        if own is not None and not (own.is_var and id(node) in self._direct_program_var_decl_nodes):
             statements.append(self._collection_history_open(own))
         return statements
 
@@ -524,7 +593,7 @@ class CollectionHistoryEmitter:
         """A top-level ``var``'s slot opens on every bar, after its first
         bar's initialization."""
         for variable in self._collection_history_variables():
-            if variable.is_var:
+            if variable.is_var and variable.decl_node_id in self._direct_program_var_decl_nodes:
                 lines.append(f"{pad}{self._collection_history_open(variable)}")
 
     def _emit_collection_history_closes(self, lines: list[str], pad: str) -> None:
@@ -571,6 +640,11 @@ class CollectionHistoryEmitter:
         annotation = history_annotation(node)
         if annotation is None:
             return None
+        if annotation["use"] == "requested":
+            frame = self._security_fallback_frame
+            if frame is None:
+                self._codegen_error(node, requested_history_refusal(node))
+            return self._security_array_snapshot(node, frame["args"])
         current = self._visit_expr(node.object)
         use = annotation["use"]
         offset = literal_offset(node)
@@ -580,19 +654,20 @@ class CollectionHistoryEmitter:
             return current
         member = self._collection_history_member(self._collection_history_of(annotation))
         index = self._collection_history_offset_cpp(node)
-        dynamic = offset is None
+        # A selection must still evaluate its condition at a fixed offset.
+        with_current = offset is None or not isinstance(node.object, Identifier)
         if use == "change":
             return f"{member}.changed({index}, {current})"
         if use == "reference":
             if has_history_concat(self.ctx.ast):
                 cpp_type = self._history_reference_cpp_type(node, annotation)
                 return f"{cpp_type}::_pf_concat_read({member}, {index}, {current})"
-            return (f"{member}.reference({index}, {current})" if dynamic
+            return (f"{member}.reference({index}, {current})" if with_current
                     else f"{member}.reference({index})")
         if use == "copy":
-            return (f"{member}.value({index}, {current})" if dynamic
+            return (f"{member}.value({index}, {current})" if with_current
                     else f"{member}.value({index})")
-        return (f"{member}.at({index}, {current})" if dynamic
+        return (f"{member}.at({index}, {current})" if with_current
                 else f"{member}.at({index})")
 
     def _collection_history_na(self, node) -> str | None:
@@ -604,16 +679,16 @@ class CollectionHistoryEmitter:
         offset = literal_offset(node)
         if offset == 0:
             variable = self._collection_history_of(annotation)
-            if variable is not None and variable.owner is not None:
-                return (f"is_na({current})" if variable.decl_node_id in self._nullable_local_arrays
-                        else "false")
-            nullable_array = (isinstance(node.object, Identifier)
-                              and node.object.name in self._array_history_value_names())
-            return (f"is_na({current})" if annotation["kind"] == "matrix"
-                    or nullable_array else "false")
+            if annotation["kind"] == "matrix":
+                return f"is_na({current})"
+            nullable = (self._nullable_history_binding(variable) if variable is not None
+                        else annotation["var"] in self._array_history_value_names())
+            if nullable:
+                return f"is_na({current})"
+            return "false" if isinstance(node.object, Identifier) else f"((void)({current}), false)"
         member = self._collection_history_member(self._collection_history_of(annotation))
         index = self._collection_history_offset_cpp(node)
-        if offset is None:
+        if offset is None or not isinstance(node.object, Identifier):
             return f"{member}.is_na({index}, {current})"
         return f"{member}.is_na({index})"
 

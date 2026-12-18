@@ -123,7 +123,7 @@ from .unicode_case import CASE_MAPPING_CPP, CASE_MAPPING_MARKER
 
 # Keep the late-selected include beside the headers the C++ allowlist reads.
 ENUM_STRING_INCLUDE = '#include <pineforge/source/pine_policy_support.hpp>'
-LOOP_CLOCK_INCLUDE = '#include <chrono>'
+LOOP_CLOCK_INCLUDE = '#include <array>\n#include <chrono>'
 LOOP_WATCHDOG_CPP = """struct @TYPE@ {
     static constexpr unsigned interval = 256;
     struct State {
@@ -693,7 +693,7 @@ class TopLevelEmitter:
         lines.append("")
         lines.extend((ROUND_STEPS_MARKER, ""))
         lines.extend((TIMEFRAME_FROM_SECONDS_MARKER, ""))
-        # Syminfo derivation helpers (_pf_derive_main_tickerid, _pf_derive_country)
+        # Emit the prefix and ticker helpers before the optional request overload.
         from .helpers_syminfo import REQUEST_MAIN_TICKERID_CPP, emit_syminfo_helpers
         lines.extend(emit_syminfo_helpers())
         if self._chart_tickerid_member:
@@ -1028,7 +1028,8 @@ private:
             )
         return name
 
-    def _collect_script_state_members(self, declaration_lines: list[str]) -> list[str]:
+    def _collect_script_state_members(self, declaration_lines: list[str],
+                                      precalc_members: set[str]) -> list[str]:
         """Return every rollback-relevant generated member in declaration order.
 
         Precalculated TA result vectors and their mode flag are immutable once
@@ -1047,7 +1048,7 @@ private:
             name = self._script_state_member_name(line)
             if name is None:
                 continue
-            if name == "_use_precalc" or name.startswith("_precalc_"):
+            if name in precalc_members:
                 continue
             if (getattr(self, "_array_journal_members", {})
                     and name == self._array_journal_member_name):
@@ -1686,7 +1687,7 @@ private:
                     if ((refusal is not None and arg_pos in refusal["refused"])
                             or (not self._is_compile_time_value(r)
                                 and (self._runtime_ctor_arg_for_reset(a) is None
-                                     or self._ta_arg_takes_plan(site, arg_pos, a)))):
+                                     or self._ta_arg_takes_plan(site, arg_pos)))):
                         # A TA source reached through request.security can have
                         # several helper-bound constructor variants. Validate
                         # only variants of this exact source node before the
@@ -1825,7 +1826,7 @@ private:
                     or member_udt_type in DRAWING_TYPE_TO_CPP):
                 continue
             if safe not in self._series_var_member_names:
-                cpp_val = self._resolve_known(init_expr)
+                cpp_val = self._resolve_known(init_expr, self._persistent_scalar_cpp_type(name, ptype))
                 cpp_val = self._typed_na_init(cpp_val, name, ptype)
                 if self._is_compile_time_value(cpp_val):
                     init_parts.append(f"{safe}({cpp_val})")
@@ -2059,7 +2060,8 @@ private:
                 if tf_expr:
                     la = info.get("lookahead_expr") or (
                         "true" if info["lookahead_on"] else "false")
-                    go = "true" if info.get("gaps_on") else "false"
+                    go = info.get("gaps_expr") or (
+                        "true" if info["gaps_on"] else "false")
                     # Heikin-Ashi same-symbol read: emit the 6th arg only when set
                     # so every non-HA strategy's generated code stays byte-identical
                     # (the engine param defaults to false).
@@ -2081,16 +2083,6 @@ private:
                             f"        {RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, input_tf_);"
                         )
-                    elif info.get("chart_publication") and tf in {"W", "1W"}:
-                        args = f"{sec_id}, {tf_expr}, input_tf_, {la}, {go}"
-                        lines.extend([
-                            '        if (input_tf_ == "D" || input_tf_ == "1D") {',
-                            f"            {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}({args}, false);",
-                            "        } else {",
-                            f"            {RUNTIME_REGISTER_SECURITY_EVAL_FN}({args});",
-                            f"            _chart_sec_{sec_id} = _req_sec_{sec_id};",
-                            "        }",
-                        ])
                     elif info.get("chart_publication"):
                         lines.append(
                             f"        {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}"
@@ -2114,6 +2106,8 @@ private:
         whether its symbol string is the chart's, and whether its data is
         installed (``strategy_set_symbol_feed`` / ``_facts``). An engine
         without the symbol-keyed registration has neither."""
+        from ..support_checker import PINE_TF_SUFFIXES
+        bare_units = " || ".join(f"tf[0] == '{unit}'" for unit in PINE_TF_SUFFIXES)
         lines.extend([
             "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
             "    // A request of another symbol reads the chart when its symbol string is the",
@@ -2136,7 +2130,7 @@ private:
             "        if (facts != symbol_facts_.end() && facts->second.valid && !*facts->second.valid)",
             "            return true;",
             "        std::string tf = timeframe.empty() ? script_tf_ : timeframe;",
-            "        if (tf.size() == 1 && (tf[0] == 'D' || tf[0] == 'W' || tf[0] == 'M' || tf[0] == 'S'))",
+            f"        if (tf.size() == 1 && ({bare_units}))",
             "            tf = \"1\" + tf;",
             "        for (const auto& feed : symbol_feeds_) {",
             "            if (feed.instrument != symbol || feed.tf != tf) continue;",
@@ -2546,7 +2540,7 @@ private:
                             break
                     continue
                 if self._binding_is_series(name, safe):
-                    cpp_val = self._resolve_known(init_expr)
+                    cpp_val = self._resolve_known(init_expr, self._persistent_scalar_cpp_type(name, ptype))
                     cpp_val = self._typed_na_init(cpp_val, name, ptype)
                     nul_literal = self._first_bar_nul_literal(name)
                     if nul_literal is not None:
@@ -3465,6 +3459,7 @@ private:
         self._current_func_locals |= self._collect_binding_names(node.body)
 
         lines.append(f"    {ret_type} {func_name}({', '.join(param_strs)}) {{")
+        self._enter_call_collection_history(fi.name, lines)
         self._emit_function_global_history_updates(fi, lines)
         for param in ValueBindings.copied_history_parameters(node):
             member = self._inline_history_member_by_key.get(
@@ -3710,14 +3705,25 @@ private:
             return
 
         checked_precalc = self._has_checked_precalculated_ta()
+        aliases = self._precalc_bar_aliases()
+        used = {
+            key
+            for index, site in enumerate(self.ctx.ta_call_sites)
+            if index not in self._dead_ta_indices and self._ta_site_uses_precalc(site)
+            for key in self._ta_precalc_alias_reads(site)
+        } if aliases else set()
+        replay = []
         replayed_source_series: list[str] = []
         for stmt in self.ctx.ast.body:
             if not isinstance(stmt, VarDecl):
                 continue
             if stmt.name not in self._global_member_vars:
                 continue
-            if not (isinstance(stmt.value, FuncCall) and self._is_source_input(stmt.value)):
+            source = aliases.get(id(stmt)) if id(stmt) in used else None
+            if source is None and not (isinstance(stmt.value, FuncCall)
+                                       and self._is_source_input(stmt.value)):
                 continue
+            replay.append((stmt, source))
             if self._decl_binding_is_series(id(stmt), stmt.name):
                 replayed_source_series.append(self._safe_name(stmt.name))
         replayed_source_series = sorted(set(replayed_source_series))
@@ -3810,18 +3816,17 @@ private:
         # without this replay every is_static site downstream of it would
         # keep reading its ctor-initialized 0.0 for the whole precalculation
         # even with the ``_src_*_`` fix above.
-        for stmt in self.ctx.ast.body:
-            if not isinstance(stmt, VarDecl):
-                continue
-            if stmt.name not in self._global_member_vars:
-                continue
-            if not (isinstance(stmt.value, FuncCall) and self._is_source_input(stmt.value)):
-                continue
+        # Plain aliases read their bound bar field directly, even across a
+        # chain of copies. Only the aliases used by a cached site need storage.
+        for stmt, source in replay:
             safe = self._safe_name(stmt.name)
-            default = self._get_input_default(stmt.value)
-            base = self._source_defval_to_base_series(default)
-            title = self._get_input_title(stmt.value, var_name=stmt.name)
-            cpp_val = f'get_input_source({self._input_key_literal(title)}, {base})[0]'
+            if source is not None:
+                cpp_val = self._visit_expr(source).replace("current_bar_.", "bars[i].")
+            else:
+                default = self._get_input_default(stmt.value)
+                base = self._source_defval_to_base_series(default)
+                title = self._get_input_title(stmt.value, var_name=stmt.name)
+                cpp_val = f'get_input_source({self._input_key_literal(title)}, {base})[0]'
             # A source var subscripted elsewhere in the script (e.g. ``src[1]``)
             # is declared ``Series<double>``, not a scalar double, mirroring
             # the normal per-bar path's ``{safe}.push({cpp_val})`` (see

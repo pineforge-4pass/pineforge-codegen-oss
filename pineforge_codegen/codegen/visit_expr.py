@@ -88,7 +88,7 @@ from __future__ import annotations
 from . import constant_fold
 from .closed_trade_fold import closed_trade_accessor, closed_trade_count
 from .constant_fold import NON_CONSTANT, fold_constant_expression
-from .constant_values import ConstantResolver
+from .constant_values import ConstantResolver, constant_number
 from .run_stops import checked_history_offset, history_offset_guard, request_stop
 from .capacities import literal_history_offset
 
@@ -134,7 +134,10 @@ from .color_constants import color_literal_to_int64 as _color_literal_to_int64
 from .helpers import (
     na_preserving_int_cast, pine_index_int_cast, requested_string_global, unary_sign_cpp,
 )
-from .types import COLLECTION_MUTATING_METHODS
+from .types import (
+    COLLECTION_MUTATING_METHODS, NA_SCALAR_CPP, comparison_has_double_operand, ternary_target_cpp_type,
+    uses_float_comparator,
+)
 from .tables import (
     ADJUSTMENT_MAP,
     ALERT_FREQ_VALUES,
@@ -189,7 +192,7 @@ _RELATIONAL_OPS: frozenset[str] = frozenset({"==", "!=", "<", ">", "<=", ">="})
 # Only these route through the na-aware relational lowering — ``is_na`` has no
 # overload for ``bool``/``std::string``/vector/UDT-value operands, and Pine's
 # na-bool is engine-indistinguishable from ``false`` (na<bool>() == false).
-_NA_SCALAR_CPP: frozenset[str] = frozenset({"int", "int64_t", "double"})
+_NA_SCALAR_CPP = NA_SCALAR_CPP
 
 # What a binary operand no effect of the other operand can change is built
 # from (``_binop_operand_is_order_free``): literals and variables, these
@@ -415,13 +418,8 @@ class ExprVisitor:
         while isinstance(links[-1].false_val, Ternary):
             links.append(links[-1].false_val)
         string_na = self._ternary_string_na(links)
-        ternary_cpp_type = integer_target or (
-            self._infer_type(node)
-            if (self._selection_contains_na(node)
-                or any(self._emitted_value_is_double(arm)
-                       for link in links
-                       for arm in (link.true_val, link.false_val)))
-            else None
+        ternary_cpp_type = integer_target or ternary_target_cpp_type(
+            links, self._infer_type, self._emitted_value_is_double,
         )
         array_history_type = self._array_history_value_expr_cpp_type(node)
         widen = set() if integer_target else self._ternary_wide_arm_ids(links)
@@ -847,21 +845,12 @@ class ExprVisitor:
             return BAR_FIELDS[name]
         if self._reads_builtin_variable(node):
             return BAR_BUILTINS[name]
-        binding = self.ctx.identifier_decl_bindings.get(id(node))
-        primitive_shadow_read = (
-            binding is not None
-            and binding[0] in self.ctx.primitive_block_shadow_types
-        )
         # Inline known constants (literals). Input-backed names are NOT inlined
         # because strategy_set_input() can override them at runtime; emit the
         # variable name and let get_input_*() produce the current value. Each
         # callable clone also initializes from the outer storage it captures.
-        if (name in self._known_vars
-                and name not in self._input_backed_vars
-                and not primitive_shadow_read
-                and not self._known_var_is_lexically_shadowed(name)
-                and id(node) not in self._outer_var_init_reads):
-            val = self._known_vars[name]
+        val = self._inline_scalar_value(node)
+        if val is not None:
             if isinstance(val, bool):
                 return "true" if val else "false"
             if isinstance(val, (int, float)):
@@ -894,6 +883,7 @@ class ExprVisitor:
         safe = self._call_site_var_name(node, self._safe_name(name))
         if self._binding_is_series(name, safe):
             return f"{safe}[0]"
+        binding = self.ctx.identifier_decl_bindings.get(id(node))
         ordered = self._nonfinite_int_reads.get(binding)
         if ordered is not None:
             # Only an ordering comparison reads infinity as a number.
@@ -1524,6 +1514,11 @@ class ExprVisitor:
             f"{full}(...) is not implemented in PineForge runtime.",
         )
 
+    def _inline_scalar_value(self, node):
+        """The literal used for a scalar read, or None for a storage read."""
+        literal, _ = self._scalar_read_values(node)
+        return literal
+
     def _operand_na_kind(self, node, cpp_type: str) -> str | None:
         """Classify a relational operand by the ``na`` sentinel it can carry.
 
@@ -1620,9 +1615,9 @@ class ExprVisitor:
         if op in _RELATIONAL_OPS:
             lt = self._infer_type(left_node)
             rt = self._infer_type(right_node)
+            if uses_float_comparator(lt, rt):
+                return "float"
             if lt in _NA_SCALAR_CPP and rt in _NA_SCALAR_CPP:
-                if "double" in (lt, rt):
-                    return "float"
                 lk = self._operand_na_kind(left_node, lt)
                 rk = self._operand_na_kind(right_node, rt)
                 if "int" in (lk, rk):
@@ -1647,7 +1642,7 @@ class ExprVisitor:
         if op in self.NONFINITE_INT_ORDERING_OPS:
             # A requested evaluator may substitute a value of a different C++ type.
             is_double = operand_is_double or self._emitted_value_is_double
-            if is_double(left_node) or is_double(right_node):
+            if comparison_has_double_operand(left_node, right_node, is_double):
                 ordered_na = self._ordered_na_predicate()
         if wrapper == "float":
             return self._emit_float_relational(op, left_cpp, right_cpp, ordered_na)
@@ -1766,7 +1761,8 @@ class ExprVisitor:
             if closed_trade_accessor(call) not in _CLOSED_TRADE_TEXT_EQUALS:
                 continue
             value = values.plain_string_default(values.immutable_source(text))
-            if value is not None and (call is read or self._same_closed_trade_read(call, read, values)):
+            if (value is not None and "\0" not in value
+                    and (call is read or self._same_closed_trade_read(call, read, values))):
                 return call, value
         return None
 
@@ -1801,9 +1797,8 @@ class ExprVisitor:
         # a 64-bit Pine int (``90 * 24 * 60 * 60 * 1000`` = 7 776 000 000);
         # C++ ``int`` literal arithmetic would wrap it. Fold it here and spell
         # the value as a 64-bit literal. In-range trees are emitted as before.
-        folded = self._pure_int_literal_value(node)
-        if (folded is not None and not self._int_fits_int32(folded)
-                and self._int_fits_int64(folded)):
+        folded = self._rewritten_int_literal(node)
+        if folded is not None:
             return f"static_cast<int64_t>({folded}LL)"
         if node.op in ("%", "/"):
             # Both lower through doubles, which hold an int product's exact
@@ -1926,13 +1921,9 @@ class ExprVisitor:
         return True
 
     def _call_is_order_free(self, node: FuncCall) -> bool:
-        callee = node.callee
-        if isinstance(callee, Identifier):
-            return (callee.name in _ORDER_FREE_CALLS
-                    and callee.name not in self._func_info_map)
-        return (isinstance(callee, MemberAccess)
-                and isinstance(callee.object, Identifier)
-                and callee.object.name in _ORDER_FREE_CALL_NAMESPACES)
+        name, namespace = self._effect_builtin_callee(node)
+        return (namespace in _ORDER_FREE_CALL_NAMESPACES
+                or namespace is None and name in _ORDER_FREE_CALLS)
 
     def _expr_has_ordered_effect(self, node) -> bool:
         """Whether evaluating ``node`` changes what another operand of the same
@@ -2071,8 +2062,7 @@ class ExprVisitor:
                     f"({_as_string(left, lt)} + {_as_string(right, rt)})")
         if (node.op in ("+", "-", "*", "/", "%")
                 and not widened and not na_checked
-                and any(self._integer_na_operand(side)
-                        for side in (node.left, node.right))):
+                and self._arithmetic_checks_integer_na(node)):
             return self._na_arithmetic_cpp(
                 node, left, right,
                 lambda a, b: self._lower_binop(
@@ -2361,7 +2351,7 @@ class ExprVisitor:
         analyzer registered no history for it here, while TradingView reads
         the reference the variable held k bars back (fixtures/
         udt_history_tv)."""
-        if isinstance(node.index, NumberLiteral) and node.index.value == 0:
+        if constant_number(self, self.ctx.ast, node.index) == 0:
             return
         spec = self._type_spec_from_expr(node.object)
         if spec is not None and spec.kind in ("array", "matrix"):
@@ -2410,12 +2400,12 @@ class ExprVisitor:
         as a value, so its history would read a changed point's old value,
         and the field write on its history did not compile. A point no field
         write changes reads alike either way."""
-        if isinstance(node.index, NumberLiteral) and node.index.value == 0:
-            return
         if not (isinstance(node.object, Identifier)
                 and node.object.name in self._chart_point_field_written_names()
                 and self._type_spec_from_expr(node.object)
                 == TypeSpec.udt("chart.point")):
+            return
+        if constant_number(self, self.ctx.ast, node.index) == 0:
             return
         self._codegen_error(
             node,

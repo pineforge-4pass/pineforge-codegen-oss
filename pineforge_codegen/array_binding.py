@@ -10,7 +10,7 @@ from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from .limits import syntax_children
 from .pine_spelling import expr_start
-from .symbols import SCALAR_TYPE_NAMES, TypeSpec
+from .symbols import SCALAR_TYPE_NAMES, PineType, TypeSpec
 
 
 ARRAY_SCALAR_CTORS = {
@@ -21,6 +21,8 @@ _ARRAY_SAME_TYPE_RESULTS = frozenset({"copy", "slice", "concat"})
 _ARRAY_ELEMENT_RESULTS = frozenset({"get", "first", "last", "pop", "shift", "remove"})
 ARRAY_TYPED_RESULTS = (
     _ARRAY_NEW_RESULT_ELEMENTS.keys() | _ARRAY_SAME_TYPE_RESULTS | _ARRAY_ELEMENT_RESULTS
+    | {name for name, function in sigs.ARRAY_FUNCTIONS.items()
+       if function.primary.return_type == PineType.STRING}
 )
 
 
@@ -75,6 +77,11 @@ def array_result_spec(method: str, receiver: TypeSpec | None) -> TypeSpec | None
         return receiver.element
     if element := _ARRAY_NEW_RESULT_ELEMENTS.get(method):
         return TypeSpec.array(TypeSpec.primitive(element))
+    # A string needs string storage. Predicate signatures describe Pine
+    # values, but their existing numeric storage and bool adapters still apply.
+    record = sigs.ARRAY_FUNCTIONS.get(method)
+    if record is not None and record.primary.return_type == PineType.STRING:
+        return TypeSpec.primitive(record.primary.return_type.value)
     return None
 
 

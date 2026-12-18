@@ -14,7 +14,7 @@ import tempfile
 
 import pytest
 
-from tests._legacy_cpp import legacy_cpp
+from tests._legacy_cpp import legacy_cpp, with_country_derivation
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
@@ -408,7 +408,7 @@ observed = scalar
     cpp = transpile(source)
     # Whole-output pin includes the generated source-host constructor and
     # lifecycle reset. The ordinary non-map lowering remains unchanged.
-    assert sha256(legacy_cpp(cpp).encode()).hexdigest() == (
+    assert sha256(with_country_derivation(legacy_cpp(cpp)).encode()).hexdigest() == (
         "f66b57352c3c22e1b18379c92e437f3d61e7f3ca24e54efa3611ca9945c44b8e"
     )
     assert '#include <pineforge/map.hpp>' not in cpp
