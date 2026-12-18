@@ -2116,14 +2116,12 @@ private:
         without the symbol-keyed registration has neither."""
         lines.extend([
             "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
-            "    // A request of another symbol reads the chart when its symbol string is the",
-            "    // chart's: the one the requests manifest resolves it to, else the chart's",
-            "    // ticker id or ticker (syminfo.ticker reads the chart).",
+            "    // Compare instrument IDs. Only the manifest can resolve a ticker alias.",
             "    bool _pf_symbol_is_chart(const std::string& symbol) const {",
             "        const auto facts = symbol_facts_.find(symbol);",
-            "        if (facts != symbol_facts_.end() && !facts->second.canonical.empty())",
-            "            return facts->second.canonical == syminfo_.tickerid;",
-            "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;",
+            "        const auto& _pf_id = facts != symbol_facts_.end() && !facts->second.canonical.empty()",
+            "            ? facts->second.canonical : symbol;",
+            "        return _pf_id == syminfo_.tickerid;",
             "    }",
             "    // Otherwise it reads the feed installed for (symbol, timeframe), in the",
             "    // engine's timeframe spelling (\"D\" is \"1D\"), holding the named",

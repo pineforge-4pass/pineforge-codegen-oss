@@ -215,6 +215,7 @@ from .tables import (
     SKIP_VAR_TYPES,
     STR_ARGS_READ_REPEATEDLY,
     STR_FUNC_MAP,
+    SYMINFO_MEMBER_MAP,
     TIME_FIELD_EXPRS,
     TIMESTAMP_CALENDAR_BODY,
     _math_minmax_na_expr,
@@ -3206,10 +3207,9 @@ class CallVisitor:
         if namespace == "syminfo":
             if func_name in {"prefix", "ticker"}:
                 symbol = node.args[0] if node.args else node.kwargs.get("symbol")
-                symbol_expr = self._visit_expr(symbol) if symbol is not None else "syminfo_.tickerid"
-                if symbol_expr == "syminfo_.tickerid":
-                    return ("_pf_derive_prefix(syminfo_.tickerid)" if func_name == "prefix"
-                            else "syminfo_.ticker")
+                if symbol is None:
+                    return SYMINFO_MEMBER_MAP[func_name]
+                symbol_expr = self._visit_expr(symbol)
                 if func_name == "prefix":
                     result_expr = (
                         "_pf_colon == std::string::npos "

@@ -47,22 +47,17 @@ def test_symbol_function_emits_its_symbol_argument(function, symbol, expected_pr
 def test_symbol_function_keeps_runtime_symbol_expressions(function, argument, emitted):
     cpp = transpile(PRELUDE + f"prefixValue = syminfo.{function}({argument})\nplot(str.length(prefixValue))\n")
     (expression,) = re.findall(r"^\s+prefixValue = ([^\n]+);", cpp, re.MULTILINE)
-    if argument == "syminfo.tickerid" and function == "ticker":
-        assert expression == "syminfo_.ticker"
-    else:
-        assert emitted in expression
-    if argument != "syminfo.tickerid":
-        assert expression not in {"_pf_derive_prefix(syminfo_.tickerid)", "syminfo_.ticker"}
-        if argument.startswith("input.symbol"):
-            assert expression.count('get_input_string("Symbol"') == 1
+    assert emitted in expression
+    assert expression not in {"_pf_derive_prefix(syminfo_.tickerid)", "syminfo_.ticker"}
+    if argument.startswith("input.symbol"):
+        assert expression.count('get_input_string("Symbol"') == 1
 
 
 @pytest.mark.parametrize("function", ["prefix", "ticker"])
-def test_symbol_variable_and_chart_symbol_function_are_identical(function):
+def test_omitted_symbol_uses_the_chart_variable(function):
     variable = transpile(PRELUDE + f"prefixValue = syminfo.{function}\n")
-    chart = transpile(PRELUDE + f"prefixValue = syminfo.{function}(syminfo.tickerid)\n")
-    legacy = transpile(PRELUDE + f"prefixValue = syminfo.{function}()\n")
-    assert variable == chart == legacy
+    omitted = transpile(PRELUDE + f"prefixValue = syminfo.{function}()\n")
+    assert variable == omitted
 
 
 @pytest.mark.parametrize("function", ["prefix", "ticker"])
@@ -73,7 +68,9 @@ def test_symbol_literal_expressions_return_the_expected_parts(function, opt, tmp
     body = "".join(f"prefixValue{index} = syminfo.{function}({pine_string_literal(symbol)})\n"
                    for index, (symbol, _prefix, _ticker) in enumerate(SYMBOLS))
     body += f"prefixValue{len(SYMBOLS)} = syminfo.{function}(syminfo.tickerid)\n"
+    body += f"chartValue = syminfo.{function}\n"
     cpp = transpile(PRELUDE + body)
+    (chart,) = re.findall(r"^\s+chartValue = ([^\n]+);", cpp, re.MULTILINE)
     expressions = re.findall(r"^\s+prefixValue\d+ = ([^\n]+);", cpp, re.MULTILINE)
     assert len(expressions) == len(SYMBOLS) + 1
     helper = re.search(r"static inline std::string _pf_derive_prefix\(.*?\n\}", cpp, re.DOTALL)
@@ -81,7 +78,8 @@ def test_symbol_literal_expressions_return_the_expected_parts(function, opt, tmp
     helper_text = helper.group() if function == "prefix" else ""
     driver = ('#include <iostream>\n#include <string>\n#include <type_traits>\n' + helper_text
               + '\nstruct { std::string tickerid; std::string ticker; } syminfo_{"CHART:SYMBOL", "SYMBOL"};\nint main() {\n') + "".join(
-        f"std::cout << {expression} << '\\n';\n" for expression in expressions) + "}\n"
+        f"std::cout << {expression} << '\\n';\n" for expression in expressions
+    ) + f"return {chart} == {expressions[-1]} ? 0 : 1;\n}}\n"
     source = tmp_path / "prefix.cpp"
     executable = tmp_path / "prefix"
     source.write_text(driver, encoding="utf-8")
