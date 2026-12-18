@@ -537,7 +537,9 @@ def assert_pytest_jobs_are_cut_the_same_way(pr_workflow, push_workflow):
     push and dispatch workflow runs the same parts, with the same environment and the
     same commands, so that neither of them can silently run less than the whole suite.
     """
-    from tests.test_gke_pr_admission import WORKFLOW_SHARDS as PYTEST_SHARDS, mapping_at, runs
+    from tests.test_gke_pr_admission import (
+        WORKFLOW_SHARDS as PYTEST_SHARDS, common_pytest_steps, mapping_at, runs,
+    )
 
     pr_job = job_blocks(pr_workflow)["pytest"]
     push_job = job_blocks(push_workflow)["pytest"]
@@ -546,7 +548,7 @@ def assert_pytest_jobs_are_cut_the_same_way(pr_workflow, push_workflow):
     env = mapping_at(pr_job, "env", 4)
     assert env == mapping_at(push_job, "env", 4), PYTEST_CUT_MESSAGES["env"]
     commands = runs(pr_job)
-    assert commands == runs(push_job), PYTEST_CUT_MESSAGES["runs"]
+    assert commands == runs("".join(common_pytest_steps(push_job))), PYTEST_CUT_MESSAGES["runs"]
     assert commands == [
         'python -m pip install -e ".[dev]"',
         "python -m pytest -q -n auto -rs --junitxml=pytest-results.xml",
