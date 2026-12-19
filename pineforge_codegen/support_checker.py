@@ -68,7 +68,9 @@ from .external_requests import (
     spell_call,
 )
 from .external_requests import _nodes as _walk_nodes
-from .security_contexts import _request_payload, is_chart_symbol, ticker_symbol_arg
+from .security_contexts import (
+    ScriptIndex, _request_payload, is_chart_symbol, resolve_barmerge_value, ticker_symbol_arg,
+)
 from . import signatures as sigs
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
 from .analyzer import SKIP_FUNCS, TA_CLASS_MAP
@@ -84,7 +86,7 @@ from .codegen.drawing import (
     LINE_METHODS, LINE_NOOP, BOX_METHODS, BOX_NOOP,
     LABEL_METHODS, LABEL_NOOP, LINEFILL_METHODS, LINEFILL_NOOP,
 )
-from .codegen.constant_values import ConstantResolver
+from .codegen.constant_values import ConstantResolver, constant_number
 from .color_constants import COLOR_PARAMETERS
 
 
@@ -92,8 +94,29 @@ from .color_constants import COLOR_PARAMETERS
 # Rule tables
 # ---------------------------------------------------------------------------
 
-# Shared with the per-bar request-timeframe validator emitted by codegen.
-PINE_TF_SUFFIXES = ("S", "H", "D", "W", "M")
+# Only Pine units participate in feed normalization and chart publication.
+_CALENDAR_UNITS = ("D", "W", "M")
+_SECONDS_UNIT = "S"
+PINE_TF_SUFFIXES = (*_CALENDAR_UNITS, _SECONDS_UNIT)
+# Keep the historical request syntax check (including its emitted order).
+# It passes some strings through without assigning them a Pine unit.
+REQUEST_TF_SUFFIXES = (_SECONDS_UNIT, "H", *_CALENDAR_UNITS)
+
+
+def timeframe_syntax_error(text: str, suffixes: tuple[str, ...] = PINE_TF_SUFFIXES) -> str | None:
+    """Check a positive multiplier and optional unit. Bare units imply one."""
+    if not text:
+        return "empty timeframe literal"
+    unit = text[-1] if text[-1].isalpha() else ""
+    if unit and unit not in suffixes:
+        return f"unknown timeframe suffix '{unit}'"
+    digits = (text[:-1] or "1") if unit else text
+    if not digits.isdecimal():
+        return f"non-integer timeframe magnitude '{digits}'"
+    if not any(int(digit) for digit in digits):
+        return "timeframe magnitude must be positive"
+    return None
+
 
 # `ta.sum` is exposed by TA_CLASS_MAP only as a backing implementation for
 # `math.sum`; it is not a real Pine identifier. Strip from supported set.
@@ -371,8 +394,8 @@ UNSUPPORTED_CONST_NAMESPACES: dict[str, str] = {
 
 # ``barmerge.*`` are constants with a value: a script may hold one
 # (TradingView/Request/3: ``var gapStrategy = gaps ? barmerge.gaps_on :
-# barmerge.gaps_off``) and compare it. As a request's gaps or lookahead only
-# the constant itself is read (``_check_request_security``).
+# barmerge.gaps_off``) and compare it. A request needs a value fixed before
+# the first bar (``_check_request_security``).
 BARMERGE_MEMBERS = frozenset({"gaps_on", "gaps_off", "lookahead_on", "lookahead_off"})
 
 # ``alert.freq_*`` are const strings with a runtime value ("all",
@@ -1150,9 +1173,8 @@ class SupportChecker:
             return True
         return any(f"<{drawing}>" in compact for drawing in _DRAWING_TYPE_NAMES)
 
-    @staticmethod
-    def _is_literal_zero_subscript(node: Subscript) -> bool:
-        return isinstance(node.index, NumberLiteral) and node.index.value == 0
+    def _is_current_bar_subscript(self, node: Subscript) -> bool:
+        return constant_number(self, self._ast, node.index) == 0
 
     def _expr_is_drawing_handle(self, expr: ASTNode | None) -> bool:
         if isinstance(expr, FuncCall):
@@ -1521,15 +1543,13 @@ class SupportChecker:
         # spec L.3/U.7. This is not a full expression type checker; it catches
         # the known dangerous surface (UDT vars with drawing fields, and tuple
         # destructured drawing handles) without trying to prove every nested or
-        # parameter-passed UDT expression. Literal [0] is current-bar in Pine and
+        # parameter-passed UDT expression. A proven zero is current-bar in Pine and
         # safe to leave to codegen's existing current-value behavior.
-        if self._is_literal_zero_subscript(node):
-            self._visit_children(node)
-            return
         if isinstance(node.object, MemberAccess) and isinstance(node.object.object, Identifier):
             var_name = node.object.object.name
             udt_name = self._var_udt_types.get(var_name)
-            if udt_name is not None and node.object.member in self._udt_drawing_fields.get(udt_name, set()):
+            if (udt_name is not None and node.object.member in self._udt_drawing_fields.get(udt_name, set())
+                    and not self._is_current_bar_subscript(node)):
                 self._err(
                     node,
                     "History references on UDT drawing fields are not supported in PineForge.",
@@ -1539,7 +1559,8 @@ class SupportChecker:
                         "or remove the history reference."
                     ),
                 )
-        elif isinstance(node.object, Identifier) and node.object.name in self._drawing_tuple_vars:
+        elif (isinstance(node.object, Identifier) and node.object.name in self._drawing_tuple_vars
+              and not self._is_current_bar_subscript(node)):
             self._err(
                 node,
                 "History references on tuple-destructured drawing handles are not supported in PineForge.",
@@ -2176,7 +2197,7 @@ class SupportChecker:
                 f"{chain} diverges from TradingView semantics in PineForge.",
                 hint=DIVERGENT_VARS[chain],
             )
-        if chain is not None and chain in BARSTATE_APPROX_VARS:
+        if chain in BARSTATE_APPROX_VARS and id(node.object) not in self._security_symbol_refs:
             self._warn(
                 node,
                 f"{chain} is approximated in PineForge.",
@@ -2244,7 +2265,8 @@ class SupportChecker:
             )
         ):
             return
-        if isinstance(node.object, Identifier) and node.object.name == "syminfo":
+        if (isinstance(node.object, Identifier) and node.object.name == "syminfo"
+                and id(node.object) not in self._security_symbol_refs):
             if node.member not in SUPPORTED_SYMINFO:
                 self._err(node, f"syminfo.{node.member} is not implemented in PineForge runtime.")
             elif node.member in self._SYMINFO_RUN_FACT_FIELDS:
@@ -2270,8 +2292,8 @@ class SupportChecker:
 
         Rejects ignore_invalid_symbol/currency (codegen drops silently).
         Symbol must reference current chart symbol.
-        gaps must be a barmerge.gaps_* constant; lookahead also accepts fixed
-        selections of barmerge.lookahead_* constants, evaluated at registration.
+        Gaps and lookahead accept fixed selections of their respective
+        barmerge constants, evaluated at registration.
         """
         allowed_hint = (
             "Only symbol, timeframe, expression, gaps, and lookahead are accepted."
@@ -2303,27 +2325,16 @@ class SupportChecker:
             tf_node = node.args[1]
         self._check_tf_literal(tf_node, "request.security")
 
-        # gaps / lookahead value-shape check (positional or kwarg). A request
+        # Gaps / lookahead value check (positional or kwarg). A request
         # that reads no data (lowered above) never reads them.
         reads_data = (node.annotations or {}).get(LOWERING_ANNOTATION) not in (
             "inert", "unpinned")
         gaps_node, lookahead_node = _security_gaps_lookahead(node)
-        if (reads_data and gaps_node is not None
-                and not self._is_barmerge_member(gaps_node, "gaps_on", "gaps_off")):
-            self._err(
-                gaps_node,
-                "request.security gaps must be barmerge.gaps_on or barmerge.gaps_off.",
-                hint="Codegen only recognizes the barmerge.gaps_* literal; other values are silently treated as gaps_off.",
-            )
+        if reads_data and not self._is_barmerge_value(gaps_node, "gaps"):
+            self._err(gaps_node, *render_diagnostic("PF-E1084", {}))
 
-        if reads_data and lookahead_node is not None and not self._is_lookahead_value(
-            lookahead_node
-        ):
-            self._err(
-                lookahead_node,
-                "request.security lookahead must be barmerge.lookahead_on or barmerge.lookahead_off.",
-                hint="Use barmerge.lookahead_* constants selected by values fixed before the first bar.",
-            )
+        if reads_data and not self._is_barmerge_value(lookahead_node, "lookahead"):
+            self._err(lookahead_node, *render_diagnostic("PF-E1085", {}))
         if self._lookahead_can_be_on(lookahead_node):
             # lookahead_on is supported by codegen + engine: base.py forwards
             # the flag into _security_eval_info, emit_top.py registers it via
@@ -2541,9 +2552,8 @@ class SupportChecker:
         if ignore is not None and not index.registration_value(ignore):
             return "registration computes its ignore_invalid_symbol before the first bar"
         gaps, lookahead = (None, None) if lower else _security_gaps_lookahead(node)
-        if not (gaps is None or self._is_barmerge_member(gaps, "gaps_on", "gaps_off")) or not (
-                lookahead is None
-                or self._is_lookahead_value(lookahead)):
+        if not (self._is_barmerge_value(gaps, "gaps")
+                and self._is_barmerge_value(lookahead, "lookahead")):
             # Registration must compute both flags before the first bar.
             return "its gaps and lookahead are barmerge constants"
         payload = node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")
@@ -2608,12 +2618,14 @@ class SupportChecker:
         for kw_name, allowed in SECURITY_ADJUSTMENT_ALLOWED_VALUES.items():
             if kw_name not in node.kwargs:
                 continue
-            val = node.kwargs[kw_name]
-            # Expected shape: ``<kw_name>.<member>`` MemberAccess.
-            if isinstance(val, MemberAccess) and isinstance(val.object, Identifier):
+            argument = node.kwargs[kw_name]
+            index = self._request_value_index()
+            val = index.immutable_source(argument)
+            if (isinstance(val, MemberAccess) and isinstance(val.object, Identifier)
+                    and id(val.object) not in index.refs):
                 if val.object.name != kw_name or val.member not in allowed:
                     self._err(
-                        val,
+                        argument,
                         f"request.security: {kw_name}={val.object.name}.{val.member} "
                         f"is not supported. The engine ignores this kwarg, which "
                         f"would silently produce different prices from TradingView.",
@@ -2621,7 +2633,7 @@ class SupportChecker:
                     )
             else:
                 self._err(
-                    val,
+                    argument,
                     f"request.security: {kw_name}=... must be a constant member "
                     f"access of the form {kw_name}.<value> "
                     f"(got a non-constant expression).",
@@ -2788,31 +2800,24 @@ class SupportChecker:
         # Derived from the general path (no special case); no TradingView reading; internal: no visible output
         return
 
-    def _is_barmerge_member(self, node: ASTNode, *allowed: str) -> bool:
-        if not isinstance(node, MemberAccess):
-            return False
-        if not isinstance(node.object, Identifier) or node.object.name != "barmerge":
-            return False
-        return node.member in allowed
-
-    def _is_lookahead_value(self, node: ASTNode) -> bool:
-        if self._is_barmerge_member(node, "lookahead_on", "lookahead_off"):
-            return True
-        return self._resolve_lookahead_value(node) is not None
-
-    def _resolve_lookahead_value(self, node: ASTNode | None):
-        if node is None:
-            return None
-        from .security_contexts import ScriptIndex, resolve_barmerge_value
-
+    def _request_value_index(self) -> ScriptIndex:
         index = getattr(self, "_barmerge_index", None)
         if index is None:
             index = self._barmerge_index = ScriptIndex(self._ast)
-        return resolve_barmerge_value(index, node, "lookahead_on", "lookahead_off")
+        return index
+
+    def _is_barmerge_value(self, node: ASTNode | None, family: str) -> bool:
+        return node is None or self._resolve_barmerge_value(node, family) is not None
+
+    def _resolve_barmerge_value(self, node: ASTNode | None, family: str):
+        if node is None:
+            return None
+        return resolve_barmerge_value(
+            self._request_value_index(), node, f"{family}_on", f"{family}_off")
 
     def _lookahead_can_be_on(self, node: ASTNode | None) -> bool:
         """Inspect result arms of the same immutable value used at registration."""
-        pending = [self._resolve_lookahead_value(node)]
+        pending = [self._resolve_barmerge_value(node, "lookahead")]
         while pending:
             value = pending.pop()
             if isinstance(value, Ternary):
@@ -2821,7 +2826,7 @@ class SupportChecker:
                     pending.append(value.true_val if value.condition.value else value.false_val)
                 else:
                     pending.extend((value.true_val, value.false_val))
-            elif self._is_barmerge_member(value, "lookahead_on"):
+            elif isinstance(value, MemberAccess) and value.member == "lookahead_on":
                 return True
         return False
 
@@ -2829,7 +2834,7 @@ class SupportChecker:
         self, node: ASTNode, _seen: frozenset[object] = frozenset(),
         *, require_all_paths: bool = False,
     ) -> bool:
-        if is_chart_symbol(node):
+        if is_chart_symbol(node) and id(node.object) not in self._security_symbol_refs:
             return True
         # ticker.inherit(from_tickerid, symbol) / ticker.standard(symbol) are
         # passthrough of their symbol (ticker_symbol_arg: inherit names it
@@ -2914,35 +2919,8 @@ class SupportChecker:
 
     @staticmethod
     def _validate_pine_tf_literal(tf_str: str) -> str | None:
-        """Return None if ``tf_str`` is a well-formed Pine TF literal, else
-        a short reason string. Accepts:
-          - bare positive integer minutes: "1", "5", "60", "240", "1440"
-          - seconds suffix: "1S", "30S"
-          - hours / days / weeks / months suffix: "1H", "1D", "1W", "3M"
-        Rejects empty, zero, negative, decimals, unknown suffixes, bare suffix.
-        """
-        if tf_str == "":
-            return "empty timeframe literal"
-        # Must be all-ASCII; split optional trailing single letter suffix.
-        suffix = ""
-        digits = tf_str
-        if tf_str[-1].isalpha():
-            suffix = tf_str[-1]
-            digits = tf_str[:-1]
-            if suffix not in PINE_TF_SUFFIXES:
-                return f"unknown timeframe suffix '{suffix}'"
-        if digits == "":
-            # Bare suffix shorthand — Pine treats "D"/"W"/"M"/"S" as 1<suffix>.
-            # Accept the same shorthand here.
-            return None
-        if not digits.isdecimal():
-            # catches "1.5", "-15", "abc", and digits int() does not read
-            # ("²"), etc.
-            return f"non-integer timeframe magnitude '{digits}'"
-        n = int(digits)
-        if n <= 0:
-            return "timeframe magnitude must be positive"
-        return None
+        """Check request syntax without interpreting the supplied timeframe."""
+        return timeframe_syntax_error(tf_str, REQUEST_TF_SUFFIXES)
 
     def _check_tf_literal(self, tf_node: ASTNode | None, fn_label: str) -> None:
         """If ``tf_node`` is a string literal, validate its TF format.

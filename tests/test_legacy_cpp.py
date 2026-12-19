@@ -16,7 +16,7 @@ def test_legacy_tickerid_preserves_other_bytes() -> None:
     fixture = Path(__file__).parent / "fixtures/diagnostic_notes/product.before.json"
     frozen = json.loads(json.loads(fixture.read_text())["wire"]["chart_ema"])["cpp"]
     start = frozen.index("static inline std::string _pf_derive_prefix(")
-    stop = frozen.index("\n\nstatic inline std::string _pf_derive_country(", start)
+    stop = frozen.index("\n// --- end syminfo derivation helpers ---", start)
     other = "#include <regex>\nint n = 1;\n"
     current = other + _MAIN_TICKERID_CPP + "\n#include <regex>\n" + TV_STRING_UNITS_CPP
     expected = other + frozen[start:stop] + "\n" + TV_STRING_UNITS_CPP

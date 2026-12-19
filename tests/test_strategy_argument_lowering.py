@@ -99,10 +99,13 @@ def _assert_risk_pair(cpp: str, control: str) -> None:
     # "all directions" (0) that an argument which is not the bare constant used
     # to get; the entries each lowering admits are held to the bare literal's
     # by value in tests/test_e2e_risk_direction_values.py.
-    argument, = _calls(cpp, "set_pine_risk_direction")
-    control_argument, = _calls(control, "set_pine_risk_direction")
-    assert control_argument == "1"
+    setup_argument, argument = _calls(cpp, "set_pine_risk_direction")
+    assert _calls(control, "set_pine_risk_direction") == ["1", "1"]
+    assert setup_argument != "0"
     assert argument != "0"
+    setup = cpp.split("void prepare_script_run(", 1)[1].split("\n    }", 1)[0]
+    assert 'get_input_string("Direction",' in setup
+    assert _calls(setup, "set_pine_risk_direction") == [setup_argument]
     # The input is read before the call that uses it, in the same bar.
     on_bar = cpp[cpp.index("void on_source_bar("):]
     assert on_bar.index("dir = get_input_string(") < on_bar.index(

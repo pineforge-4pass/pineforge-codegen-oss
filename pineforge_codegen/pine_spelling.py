@@ -112,6 +112,29 @@ def expr_start(node: ASTNode) -> ASTNode:
         node = child
 
 
+def member_path(node: MemberAccess) -> str:
+    """The dotted identifier as written, including nested namespaces."""
+    members = []
+    while isinstance(node, MemberAccess):
+        members.append(node.member)
+        node = node.object
+    if isinstance(node, Identifier):
+        members.append(node.name)
+    return ".".join(reversed(members))
+
+
+def name_span(node: MemberAccess | FuncCall) -> ASTNode:
+    """Underline the full name, stopping before a call's opening parenthesis."""
+    start = expr_start(node)
+    name = node.callee if isinstance(node, FuncCall) else node
+    first, last = start.loc, name.loc
+    # A source location can only describe one line. Keep the first token
+    # when the name wraps or a synthetic node lacks its end position.
+    if first is None or last is None or (first.file, first.line) != (last.file, last.line):
+        return start
+    return dataclasses.replace(start, loc=dataclasses.replace(first, end_col=last.end_col))
+
+
 # Statement fields holding a local block. Pine declares script inputs at
 # global scope only.
 _LOCAL_SCOPE_FIELDS = frozenset({"body", "else_body", "default_body"})

@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 
 from ..ast_nodes import (
-    Identifier, MemberAccess, TypeDecl, EnumDecl, FuncCall, FuncDef, MethodDef,
+    BinOp, Identifier, MemberAccess, TypeDecl, EnumDecl, FuncCall, FuncDef, MethodDef,
     VarDecl, Assignment, TupleAssign, ForStmt, ForInStmt,
 )
 from ..limits import iter_ast_nodes
@@ -33,6 +33,37 @@ NA_PRESERVING_INT_TYPES = ("int", "int64_t")
 _INT_LITERAL_TEXT = re.compile(
     r"^\s*\(?(?:[-+]?\d+)(?:LL|ULL|L|U)?\)?\s*$"
 )
+
+
+# Both the numeric constructor grammar and the chart use this member type.
+NUMERIC_OPERATOR_CPP_TYPE = "double"
+
+
+def operator_cpp_type(node, infer_type) -> str:
+    """The type used for an operator when inferring a destination."""
+    if isinstance(node, BinOp):
+        if node.op in ("==", "!=", ">", "<", ">=", "<=", "and", "or"):
+            return "bool"
+        if "std::string" in (infer_type(node.left), infer_type(node.right)):
+            return "std::string"
+    elif node.op == "not":
+        return "bool"
+    return NUMERIC_OPERATOR_CPP_TYPE
+
+
+def ternary_cpp_type(tt: str, ft: str) -> str:
+    """The common C++ destination for two typed value arms."""
+    if tt.startswith("std::vector") or ft.startswith("std::vector"):
+        return tt if tt.startswith("std::vector") else ft
+    if tt == "std::string" or ft == "std::string":
+        return "std::string"
+    if tt == "double" or ft == "double":
+        return "double"
+    if tt == "int64_t" or ft == "int64_t":
+        return "int64_t"
+    if tt == "bool" and ft == "bool":
+        return "bool"
+    return tt
 
 
 def requested_string_global(ctx, node) -> bool:
@@ -295,7 +326,10 @@ CPP_STANDARD_MACROS = frozenset("""
     PINEFORGE_HAS_EXPLICIT_PINE_CAP_V1
     PINEFORGE_HAS_RUN_FAILURE_CODES_V1 PINEFORGE_HAS_TIMEZONE_STOP_V1
     PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1
+    PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1
     PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1
+    PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1
+    PINEFORGE_HAS_SYMBOL_PRO_NAME_V1
     PINEFORGE_HAS_RUNTIME_CONTEXT_SERVICE_V1
     PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1
     PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1
@@ -493,7 +527,7 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_recorded _pf_symbol_is_chart _pf_symbol_data_installed _pf_symbol_column
     _pf_run_backtest_full_impl _pf_array_id
     _pf_insert_concat_range
-    _pf_derive_prefix _pf_derive_main_tickerid _pf_derive_country
+    _pf_derive_prefix _pf_derive_main_tickerid
     _pf_tv_trim _pf_tv_increment_digits _pf_tv_decimal _pf_tv_pattern
     _pf_tv_number_style
     _pf_u16_length _pf_u16_pos _pf_u16_decode _pf_u16_encode _pf_u16_substr

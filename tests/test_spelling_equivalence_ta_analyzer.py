@@ -42,9 +42,12 @@ def test_row_235_conditional_extreme_named_default_source():
     prefix = "float result = na\nif close > open\n    sample = "
     suffix = "\n    result := sample"
     explicit = _window(prefix + "ta.lowest(source=low, length=5)" + suffix)
+    positional = _window(prefix + "ta.lowest(low, 5)" + suffix)
     implicit = _window(prefix + "ta.lowest(length=5)" + suffix)
     assert explicit == ("low", ["5"], True)
-    assert implicit == ("low", ["5"], False)
+    assert positional == ("low", ["5"], True)
+    # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
+    assert implicit == ("low", ["5"], True)
 
 
 def test_row_9_pivot_constant_expressions():

@@ -47,52 +47,6 @@ static inline std::string _pf_derive_main_tickerid(const std::string& tickerid) 
     if (end == bang || end == 0 || tickerid[end - 1] == ':') return tickerid;
     return tickerid.substr(0, end);
 }
-
-static inline std::string _pf_derive_country(const std::string& tickerid) {
-    // Lookup country by exchange prefix (text before ':').
-    std::size_t colon = tickerid.find(':');
-    std::string prefix = (colon == std::string::npos)
-        ? tickerid : tickerid.substr(0, colon);
-    static const std::unordered_map<std::string, std::string> _tbl = {
-        {"AMEX", "US"},
-        {"AQUIS", "GB"},
-        {"ARCA", "US"},
-        {"ASX", "AU"},
-        {"B3", "BR"},
-        {"BMF", "BR"},
-        {"BMFBOVESPA", "BR"},
-        {"BSE", "IN"},
-        {"CBOE", "US"},
-        {"CBOT", "US"},
-        {"CME", "US"},
-        {"CME_MINI", "US"},
-        {"COINBASE", "US"},
-        {"COMEX", "US"},
-        {"HKEX", "HK"},
-        {"JSE", "ZA"},
-        {"KOSPI", "KR"},
-        {"KRX", "KR"},
-        {"LSE", "GB"},
-        {"MOEX", "RU"},
-        {"NASDAQ", "US"},
-        {"NSE", "IN"},
-        {"NYMEX", "US"},
-        {"NYSE", "US"},
-        {"OSE", "JP"},
-        {"OTC", "US"},
-        {"SGX", "SG"},
-        {"SIX", "CH"},
-        {"SSE", "CN"},
-        {"SZSE", "CN"},
-        {"TSE", "JP"},
-        {"TSX", "CA"},
-        {"UPBIT", "KR"},
-        {"VENTURE", "CA"},
-        {"XETRA", "DE"}
-    };
-    auto it = _tbl.find(prefix);
-    return (it != _tbl.end()) ? it->second : na<std::string>();
-}
 // --- end syminfo derivation helpers ---
 
 template <typename _PFValue>
@@ -313,6 +267,12 @@ public:
             else if (value == "cash_per_order" || value == "strategy.commission.cash_per_order" || value == "1") overrides.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
             else if (value == "cash_per_contract" || value == "strategy.commission.cash_per_contract" || value == "2") overrides.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
             else return;
+#ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1
+        } else if (key == "max_unfilled_orders") {
+            if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
+                throw std::invalid_argument("max_unfilled_orders must be a nonnegative integer");
+            overrides.max_unfilled_orders = std::stoll(value);
+#endif
         } else {
             return;
         }

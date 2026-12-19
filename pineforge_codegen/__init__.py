@@ -114,7 +114,7 @@ def _generate(pine_source: str, check_support: bool, filename: str,
         try:
             ast = lower_no_data_requests(ast)
             ast = specialize_security_contexts(ast, filename=filename)
-            ast = bind_builtin_keywords(expand_finite_choice_extrema_lengths(ast))
+            ast = expand_finite_choice_extrema_lengths(bind_builtin_keywords(ast))
         except CompileError as error:
             # A refusal names the variable as the script wrote it.
             if _restore_authored_names(authored_ast, error.diagnostics):
@@ -138,7 +138,7 @@ def _generate(pine_source: str, check_support: bool, filename: str,
             raise
         if specialized:
             del ctx
-            ast = bind_builtin_keywords(expand_finite_choice_extrema_lengths(ast))
+            ast = expand_finite_choice_extrema_lengths(bind_builtin_keywords(ast))
             check_ast_depth(ast, filename)
             ctx = Analyzer(
                 ast, filename=filename, budget=budget, session_clones=clones,

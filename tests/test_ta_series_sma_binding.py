@@ -49,10 +49,8 @@ PLAIN = "p"
 NAMESPACE_NAMED = ("size", "session", "text")
 
 # How a length comes to read the script-level ``var`` / ``varip`` ``{v}``, and
-# the argument the call then spells. The stable-var path sizes none of these:
-# ``varip`` has no literal admission, a user function fences ``var``'s, and
-# the admission is of the bare name at the call, not of a declaration that
-# reads it. Only the last one varies by bar (``bar_index``).
+# the argument the call then spells. Only a directly bound literal sizes
+# the constructor. The last length varies by bar (``bar_index``).
 PERSISTENT_LENGTHS = {
     "varip": (
         "varip int {v} = 5\n"
@@ -81,10 +79,10 @@ PERSISTENT_CASES = [
     for shape in PERSISTENT_LENGTHS
     for name in (PLAIN, *NAMESPACE_NAMED)
 ]
-# Nothing in these lengths varies by bar.
+# The literal belongs to the declaration the call reads directly.
 FIXED_PERSISTENT_CASES = [
     pytest.param(shape, name, id=f"{shape}-{name}")
-    for shape in PERSISTENT_LENGTHS if shape != PER_BAR_SHAPE
+    for shape in ("varip", "varip-by-keyword", "var-beside-a-function")
     for name in (PLAIN, *NAMESPACE_NAMED)
 ]
 PER_BAR_PERSISTENT_CASES = [
@@ -131,9 +129,17 @@ def test_every_spelling_of_a_persistent_length_is_bound_to_its_declaration(
 
 
 @pytest.mark.parametrize("shape, name", FIXED_PERSISTENT_CASES)
-def test_a_persistent_length_not_shown_to_vary_by_bar_keeps_the_refusal(
+def test_bare_persistent_literal_uses_its_fixed_window(
         shape: str, name: str) -> None:
-    source, argument = _persistent_source(shape, name)
+    source, _ = _persistent_source(shape, name)
+    cpp = transpile(source, filename=FILENAME)
+    assert re.search(r"_ta_sma_\d+\(5\)", cpp)
+    assert "_PFSeriesSma" not in cpp
+
+
+@pytest.mark.parametrize("name", (PLAIN, *NAMESPACE_NAMED))
+def test_indirect_persistent_length_keeps_the_refusal(name: str) -> None:
+    source, argument = _persistent_source("var-through-a-declaration", name)
     call_line = next(
         number for number, line in enumerate(source.splitlines(), start=1)
         if "ta.sma(" in line

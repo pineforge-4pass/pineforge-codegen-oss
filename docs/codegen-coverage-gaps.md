@@ -7,11 +7,8 @@ Existing placeholders are open defects, even behind an upstream refusal.
 Preserve compilation for TradingView-valid scripts that already transpile
 and compile while implementing their semantics, as the invariant requires.
 
-> **Historical record.** Each section below is dated and describes the tree of
-> its date, not `main`. The Phase B audit ran on 2026-05-28, before the first
-> public release, so its `file:line` references point into that tree. Since
-> then, `color.from_gradient` has become a visual-only stub that transpiles
-> with a warning (it is no longer rejected), and the 2026-09-25
+> **Historical record.** The dated audits below the current triage describe
+> the tree of their date. For example, the 2026-09-25
 > `request.security` follow-up is superseded: a request of another symbol
 > whose value can reach a trade now reads the feed a requests manifest pins for
 > it or stops the run where its value is read (one that reaches only plots,
@@ -20,99 +17,46 @@ and compile while implementing their semantics, as the invariant requires.
 > "Libraries and requests for outside data"). `AGENTS.md` describes the current
 > support contracts.
 
-Tracks fallthrough paths in `pineforge_codegen/codegen/visit_call.py` and
-`pineforge_codegen/codegen/visit_expr.py` that emit a literal `"false"` /
-`"0"` / `"na<double>()"` for an unrecognized construct, and whether the
-analyzer (`support_checker.py`) already rejects the construct before
-codegen ever sees it.
+## Current emitter triage — 2026-12-17
 
-The historical audit counted a gap only when **both** were true:
+Visitor and table locations are in `pineforge_codegen/codegen/`. They describe what
+happens **if the expression reaches emission**. The support checker can
+refuse a construct earlier, warn in a switch arm, or omit a visual statement.
+For example, the checker refuses an unknown color with PF-E5036, while the
+emitter reports PF-E5105 if the support pass is bypassed.
 
-1. The fallthrough is reachable from a valid Pine v6 construct.
-2. The fallthrough produces silently-wrong behavior (not a defensive
-   sentinel that the engine ignores).
+`pineforge_codegen/pine_spelling.py:126` spans the first token through the final member,
+excluding parentheses and arguments. `tests/test_emitter_name_refusals.py`
+checks the four messages, codes and spans below the analyzer, and inventories
+direct literal returns and bare `ValueError` raises in both visitors.
 
-The audit treated a fallthrough behind an analyzer refusal as a defensive
-safety net. Under the emission invariant, such a fallback must raise an
-internal error that becomes a located refusal instead of emitting a value,
-subject to the invariant's non-regression precedence.
+| Location | Construct | Result |
+|---|---|---|
+| `visit_expr.py:967,1429` | Missing namespace constant or drawing member | PF-E5105, `Undeclared identifier` with the full dotted name. Declared enum members and drawing collections resolve first. |
+| `visit_expr.py:972,1415,1425` | Unknown field of `dayofweek`, `strategy.opentrades` or `strategy.closedtrades` | PF-E5106, `Object has no field` with just the field name. |
+| `visit_call.py:2616,4296,4390` | An empty array keyword binding or a trade getter missing `trade_num` | PF-E5107 names the first missing parameter and the function. The getter and direct text comparison share the same check. |
+| `visit_call.py:2683,2831,3418,4386` | Unknown function on a visual namespace without remaining methods, `request` or `timeframe` | PF-E5108, `Could not find function or function reference` with the dotted name. Table methods remain open. |
 
-## Status — 2026-05-28 (end of Phase B)
-
-The historical audit reported no additional gaps beyond those it closed.
-That conclusion used the narrower criteria above; it does not close the
-defensive-placeholder defects identified below.
-
-### Audit method
-
-Ran `grep -n 'return "false"\|return "0"' pineforge_codegen/codegen/visit_call.py pineforge_codegen/codegen/visit_expr.py`
-and triaged each of the 34 matches against the analyzer's rejection
-tables (`HARD_REJECT_FUNC`, `HARD_REJECT_NAMESPACE`, `NOT_YET_FUNC`,
-`UNSUPPORTED_BARE_FUNCS`, `UNSUPPORTED_NAMESPACES`,
-`UNSUPPORTED_MEMBERS`, `UNSUPPORTED_NAMESPACE_VARS`,
-`SUPPORTED_TIMEFRAME_FUNC`, `SUPPORTED_SYMINFO`, `SUPPORTED_MATH`,
-`SUPPORTED_STR`, `SUPPORTED_TA`, `SUPPORTED_ARRAY`, `SUPPORTED_MAP`,
-`SUPPORTED_COLOR_CONST`, `SUPPORTED_COLOR_FUNC`, `SUPPORTED_LOG`,
-`SUPPORTED_RUNTIME_FUNC`).
-
-### Triage summary
-
-The locations are those of the 2026-05-28 tree; the status column was
-updated on 2026-12-10. `tests/test_emitter_refusals.py` pins each refusal
-named below except five: `tests/test_codegen_fallthrough_guards.py` pins
-the refusals of an unknown `timeframe.*` or `syminfo.*` member, a bare
-`barssince(...)` and a generic `strategy.<unknown>(...)`, and
-`tests/test_emitter_unknown_member_refusals.py` pins the refusal of an
-unknown named color in analysis and in emission.
-`tests/test_emitter_placeholder_returns.py` inventories literal returns and
-mapping defaults in the two visitors and the color literal helper. It counts
-both arms of returned conditional expressions, including values followed
-by a C++ comment.
+### Values and earlier guards
 
 | Location | Construct | Status |
 |---|---|---|
-| `visit_expr.py:140` | `ColorLiteral` → `"0"` | Valid color literals lower to int64 constants. A zero substituted for a malformed literal is a placeholder defect. |
-| `visit_expr.py:218` | `strategy.short` → `"false"` | Known enum constant. |
-| `visit_expr.py:288` | `strategy.fixed` → `"0"` | Known qty-type constant. |
-| `visit_expr.py:339` | `chart.is_*` non-standard chart types → `"false"` | Correct semantics (batch is always standard OHLCV). |
-| `visit_expr.py:340-345` | `chart.<unknown>` → `raise ValueError` | Refused with PF-E5036 at the read. |
-| `visit_expr.py:371-372` | `timeframe.isticks` → `"false"`; other `timeframe.*` → `"0"` | The known `isticks` branch describes batch data; an unknown member is refused with PF-E5036 at the read. |
-| `visit_expr.py:385,388` | `barstate.isrealtime` → `"false"`; other `barstate.*` → `"false"` | The known historical-bar value is separate from the unknown-member catch-all, which is a placeholder defect. |
-| `visit_expr.py:396,405,412,417,423` | `backadjustment.*`, `settlement_as_close.*`, `adjustment.*`, `dayofweek.*` catch-alls | Known constants have defined values; unknown-member defaults are placeholder defects. An engine accepting an int does not establish Pine semantics. |
-| `visit_expr.py:443` | `session.<unknown>` → `"false"` | Known members being enumerated does not justify a value for an unknown member. The catch-all is a placeholder defect. |
-| `visit_expr.py:448` | `syminfo.<unknown>` → `"0"` | Refused with PF-E1081, the support checker's code, at the read, including in a switch arm, where the checker only warns. |
-| `visit_expr.py:459` | `color.<unknown>` → `"0"` | A read outside the Pine v6 named color palette is refused at the start of the read with PF-E5036, in analysis and, when the support pass is bypassed, in emission. `tests/test_input_color_manifest.py` pins the palette equal to an independent reference. |
-| `visit_expr.py:461` (historical audit) | Legacy visual namespace fallbacks → `"0"` | Inventoried size, position, line/label style and shape constants now use typed string values from `builtin_constants.py` before these fallbacks. Remaining missing value lowerings are defects; rendering omissions do not justify substituting zero for a value. |
-| `visit_expr.py:484-507` | `strategy.oca.<unknown>`, `strategy.direction.<unknown>`, `strategy.commission.<unknown>`, `strategy.closedtrades.<unknown>`, `strategy.opentrades.<unknown>` catch-alls | Known enum values do not define unknown members. The catch-all defaults are placeholder defects. |
-| `visit_call.py:357` | `map.<unknown>(...)` → `"0"` | Refused with PF-E1057 at the call, including in a switch arm, where the support checker only warns. |
-| `visit_call.py:404` | `array.<unknown>(...)` → `"0"` | An unknown function is refused with PF-E1056, including in a switch arm. A method called without its required array is refused; `array.copy` has its own receiver diagnostic. Named receivers with matching argument slots use the positional lowering. `array.new_color` uses the color array constructor. `array.new_table` and a keyword call that still binds no array retain the placeholder. |
-| `visit_call.py:411-414` | `SKIP_NAMESPACES`/`SKIP_VAR_TYPES`/`SKIP_FUNC_NAMES` → `"0"` | A bare call bound to an emitted script function uses that function. Built-in visual results still need their own value lowering. |
-| `visit_call.py:664,689` | `timestamp()` with 0 or 1 positional args → `"0"` | No placeholder remains: the current tree lowers the overloads, the string overload included, and refuses a call without year, month and day or with a date string it cannot read (PF-E5027 to PF-E5030). |
-| `visit_call.py:693` | `barssince(...)` → `"0"` | A bare call is refused with PF-E1040, the support checker's code and hint, at the call, including in a switch arm, where the checker only warns. |
-| `visit_call.py:809-815` | `timeframe.<unknown>(...)` → `raise ValueError` | Refused with PF-E1052 at the call, including in a switch arm. |
-| `visit_call.py:1057` | `strategy.opentrades.exit_time(idx)` → `"0"` | TradingView declares the exit accessors on `strategy.closedtrades` only: every `strategy.opentrades.exit_*` call is refused with PF-E1044, including in a switch arm. An unknown trade accessor, which read the trade's profit, is refused with PF-E1045. |
-| `visit_call.py:1088` | Generic `strategy.<unknown>(...)` → `"0"` | Refused with PF-E1045 at the call, including in a switch arm, where the support checker only warns. |
-| `visit_call.py:1096-1109` | `color.new/r/g/b/t/rgb/from_gradient` with missing args → `"0"` | A call that leaves a required parameter without an argument is refused with PF-E2025, as is the cast `color()`; an unknown `color.*` function is refused with PF-E1053. The one-argument `color.new` of a v5 library and the transparent-black approximation of `color.from_gradient` remain open gaps. |
-
-### Conclusion
-
-The historical audit closed the reachable fallthroughs it identified with
-analyzer checks. Its remaining known-constant branches are distinct from
-defensive placeholders and missing visual lowerings. The latter remain
-defects under the emission invariant, even if an upstream check blocks them
-or the engine ignores the result.
-
-Two `raise ValueError` guards (`visit_call.py:812`, `visit_expr.py:342`)
-were added to expose internal failures. Those errors still need conversion
-to located refusals where the emission invariant permits refusal.
-(2026-12-10: both are now located refusals, PF-E1052 and PF-E5036. So
-are the four guards that an older test pinned to `ValueError`: an unknown
-`timeframe.*` member (PF-E5036), an unknown `syminfo.*` member (PF-E1081),
-a bare `barssince(...)` (PF-E1040) and a generic `strategy.<unknown>(...)`
-(PF-E1045).)
-
-The audit's original conclusion of no further work does not resolve these
-defects or authorize new refusals of TradingView-valid, compiling scripts.
+| `visit_expr.py:279,812` | Literal or named `na` | Both spellings denote a missing value. |
+| `visit_expr.py:281,1376` | Color literals and named colors | Valid literals use packed integers. The palette supplies named colors; a miss reaches PF-E5105. |
+| `visit_expr.py:1043,1059` | Sizing and direction | `strategy.fixed` has a string value; `strategy.short` is the false direction. |
+| `visit_expr.py:1045,1429` | `order`, `size`, `position`, `line`, `label`, `box`, `table`, `polyline` | Known sort and style constants use their typed values. A missing member reaches PF-E5105. |
+| `visit_expr.py:1048`, `tables.py:687` | `backadjustment`, `settlement_as_close`, `adjustment`, `barmerge`, `display`, `dayofweek` | Only declared keys have values. In particular, only `gaps_off` and `lookahead_off` have the off value. A weekday miss reaches PF-E5106; the others reach PF-E5105. |
+| `visit_expr.py:1226,1241` | `chart` | Batch bars are standard. Theme and viewport reads keep their documented defaults. Unknown names reach PF-E5105. |
+| `visit_expr.py:1267,1268,1375` | `timeframe`, `syminfo` | `isticks` is false on batch data. Unknown reads retain PF-E5036 and PF-E1081 respectively. |
+| `visit_expr.py:1282,1286` | `barstate`, `session` | Historical bars are not realtime. Unknown predicates reach PF-E5105. |
+| `visit_expr.py:1391-1416` | Nested `strategy` members | `oca.none` and `commission.percent` have value zero. `direction` uses its declared strings. `opentrades.capital_held` reads the host; `closedtrades.first_index` is zero without trimming. |
+| `visit_call.py:579,2699` | Omitted time offset and `max_bars_back` | The offset defaults to zero. History sizing already applied the directive. |
+| `visit_call.py:2441,2635,2639` | Map and array functions | Unknown functions keep PF-E1057 and PF-E1056. An array method without arguments keeps PF-E2025 or its `array.copy` receiver diagnostic. |
+| `visit_call.py:2677-2694` | Visual calls | Chart points, polyline handles and bound script functions have separate paths. Table and plot values remain open. |
+| `visit_call.py:2829` | External data | A declared feed without data can still produce `na`. An unknown request cannot. |
+| `visit_call.py:2984,3114` | `timestamp` and `barssince` | Numeric, timezone and date string overloads retain their lowerings and diagnostics. Bare `barssince` keeps PF-E1040. |
+| `visit_call.py:4248,4282,4294` | Trade and strategy calls | The existing PF-E1044 guard covers `strategy.opentrades.exit_time` and the other exit accessors. Unknown trade accessors and strategy calls retain PF-E1045. |
+| `visit_call.py:2656,4442,4455,4464,4468` | Color calls | Missing required arguments retain PF-E2025, unknown functions PF-E1053. Gradients interpolate packed channels. Only an unread local gradient without effects uses a zero initializer. |
 
 ### Array calls and remaining emitter gaps
 
@@ -125,33 +69,27 @@ two spellings and checks the emitted element type.
 For an array namespace call, the receiver's slot is `id`, or `id1` for
 operations on two arrays. Where the supplied arguments bind, the receiver
 and the other arguments reach the positional lowering in parameter order.
-The positional and named forms of `array.copy` already had a receiver
-binder. An empty result from keyword binding is still a gap: parameter
-names not established for a lowering need a reference signature or a
-TradingView example before a missing receiver can be diagnosed.
+If binding a keyword-only call yields no arguments, the emitter checks the
+declared slots before accessing the receiver. `array.covariance(id2 = b)`
+is missing `id1`, while `array.covariance(id1 = a)` is missing `id2`.
 
 | Construct | What remains to establish or implement |
 | --- | --- |
 | A declared record named `syminfo` | The support checker reads `syminfo.factor` as a namespace member. The analyzer also checks declarations of objects named like builtin namespaces. A TradingView compile result for the declaration and an observed field read are needed. |
 | A record named `xloc`, `yloc` or `extend` in a drawing call | The coordinate and extension helpers select literal modes from the spelling. A TradingView example must establish which declarations are legal and the mode chosen from the record's field. |
 | A declared function named `barssince` | The checker and emitter refuse the bare call. The declaration of `ta.barssince` does not establish whether a script can declare and call its own `barssince`. A corpus example or capture of that call is needed. |
-| Unlisted `barstate`, `session`, `adjustment`, `backadjustment`, `settlement_as_close`, `dayofweek` and `order` members | Keep the existing defaults. A lowering needs a reference declaration and value; a refusal needs evidence that the member is invalid. The runtime tables and captures for known members do not establish either for an unlisted member. |
-| Unlisted nested `strategy` members | The same requirement applies to `strategy.oca`, `strategy.direction`, `strategy.commission`, `strategy.opentrades` and `strategy.closedtrades`. The inventory of callable accessors does not give values to member reads. |
-| Unlisted `line`, `box`, `label`, `table`, `polyline`, `size` and `position` members | The known style values do not define missing ones. A reference value or a capture of the read is needed. |
-| Visual calls used in an expression | The expression needs a value for the visual object or plot reference. Skipping a drawing does not supply its handle. |
-| `table.all`; `array.new_table` | The former needs the engine's live table collection; the latter needs storable table handles. |
-| A table field in a user-defined record | The backing record omits the field and a read emits zero. It needs a storable engine table handle. |
-| `color.from_gradient` | Argument evaluation is covered separately. Correct channel values need a reference for interpolation or a capture observing the result, including transparency and missing inputs. |
+| Visual calls used in an expression (`visit_call.py:2684,2694`) | Table calls need signatures and storable handles. Plot references need identity even without rendering. |
+| `table.all` (`visit_expr.py:1380`); `array.new_table` | The former needs a live table collection; the latter needs storable table handles. |
+| A table field in a user-defined record (`visit_expr.py:1001`) | The backing record omits the field and a read emits zero. It needs a storable table handle. |
 | Malformed color literal | The color literal helper returns zero when it cannot decode the digits. A TradingView compile result, and the value if accepted, are needed. |
-| One-argument `color.new(c)` in an imported v5 library | Need a reference signature and result or a capture of the library call. |
-| Unlisted `display` member | The host value is that of `display.all`. A reference inventory or a capture of the member is needed. |
-| Unlisted `barmerge` member | The fallback shares the off value. The measured on and off constants do not establish the result for another member. |
-| Trade accessor without a trade number | The fallback reads trade zero. The accessor registry names `trade_num`; the missing-argument path still needs a located diagnostic against that signature. |
+| One-argument `color.new(c)` in an imported v5 library (`visit_call.py:4490`) | The older overload needs a confirmed transparency rule. |
 | `ta.*` function with no lowering | The fallback emits `na` with a comment. Bind the declared function to its calculation or diagnose a call the reference excludes. |
 | `syminfo.*` function with no lowering | The fallback emits `na` with a comment. A declaration and metadata source, or evidence for a located refusal, are needed. |
-| `request.security` without a registered call; other `request.*` calls without a lowering | The first needs the requested expression and context at registration. Other calls need the data source and result defined by their own request contract. |
+| Declared requests without feed data (`visit_call.py:2830`) | Each needs its own data source and result contract. |
 
 ## Fall-through sites after real lowering (2026-12-11)
+
+This historical inventory predates the current triage above.
 
 `E` is `pineforge_codegen/codegen/visit_expr.py`, `C` is `pineforge_codegen/codegen/visit_call.py`.
 `L` means the value has a source; `G` means the remaining form lacks an established lowering;

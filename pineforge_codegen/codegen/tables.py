@@ -25,7 +25,6 @@ from ..intrinsic_binding import validate_intrinsic_keywords
 from ..array_binding import ARRAY_SCALAR_CTORS
 from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, IntrinsicFunc
 from ..symbols import PineType
-from ..builtin_constants import ENUM_CONSTANT_VALUES
 from ..color_constants import COLOR_CONSTANT_VALUES
 from .helpers import na_preserving_int_cast, pine_index_int_cast, pine_truth_cast
 from .helpers_syminfo import ChartSymbol
@@ -550,8 +549,7 @@ DRAWING_TYPE_TO_CPP = {
 }
 # Function-call namespaces routed to the per-type arena dispatch.
 DRAWING_NS = {"line", "box", "label", "linefill"}
-# Constant member reads (``line.style_solid`` -> "0"). chart.point/linefill
-# carry no style constants.
+# Drawing namespaces whose style constants are read as values.
 DRAWING_STYLE_NS = {"line", "box", "label"}
 # Per-type arena member name on the generated strategy.
 DRAWING_ARENA = {
@@ -615,6 +613,8 @@ SYMINFO_MEMBER_MAP = {
     "session": "syminfo_.session",
     "volumetype": "syminfo_.volumetype",
     "description": "syminfo_.description",
+    # The run supplies the symbol's country. Empty text means no country.
+    "country": "(syminfo_.country.empty() ? na<std::string>() : syminfo_.country)",
     # --- Critical fix: these 4 are NOT in the SymInfo struct; emit na<T>() ---
     "prefix": "_pf_derive_prefix(syminfo_.tickerid)",
     "root": 'na<std::string>()',
@@ -651,8 +651,6 @@ SYMINFO_MEMBER_MAP = {
     "target_price_median": 'get_syminfo_metadata("target_price_median")',
     "target_price_date": 'get_syminfo_metadata("target_price_date")',
     "target_price_estimates": 'get_syminfo_metadata("target_price_estimates")',
-    # --- Syminfo derivation helpers ---
-    "country": "_pf_derive_country(syminfo_.tickerid)",
 }
 
 _COLOR_CONSTANTS = {
@@ -660,8 +658,7 @@ _COLOR_CONSTANTS = {
 }
 COLOR_CONST_MAP = {name: cpp for name, (cpp, _) in _COLOR_CONSTANTS.items()}
 
-# dayofweek.* constants — Pine uses 1=Sunday .. 7=Saturday. Unknown member
-# emits "0" (see _visit_member_access dayofweek arm).
+# dayofweek.* constants — Pine uses 1=Sunday .. 7=Saturday.
 DAYOFWEEK_MAP = {
     "sunday": "1", "monday": "2", "tuesday": "3", "wednesday": "4",
     "thursday": "5", "friday": "6", "saturday": "7",
@@ -669,18 +666,15 @@ DAYOFWEEK_MAP = {
 
 # backadjustment.* and settlement_as_close.* share the same on/off/inherit
 # encoding. Emitted as integer constants (the engine ignores them; codegen
-# drops them from request.security kwargs). Unknown member falls back to
-# "inherit" (2) — see the backadjustment/settlement_as_close arms in
-# _visit_member_access.
+# drops them from request.security kwargs).
 ON_OFF_INHERIT_MAP = {"on": "1", "off": "0", "inherit": "2"}
 
 # adjustment.* constants — none/dividends/splits. Emitted as integer constants
 # (engine ignores them; codegen drops them from request.security kwargs).
-# Unknown member falls back to "none" (0).
 ADJUSTMENT_MAP = {"none": "0", "dividends": "1", "splits": "2"}
 
 # display.* (plot_display) constants — ints for C++. TV uses these in chart
-# settings; the backtest ignores them. Unknown member falls back to "all" (0).
+# settings; the backtest ignores them.
 # The integer codes are inert downstream (no engine consumer); they only need
 # to be distinct so constant-equality comparisons behave.
 DISPLAY_MAP = {
@@ -689,11 +683,14 @@ DISPLAY_MAP = {
     "pine_screener": "6",
 }
 
-# order.* sort-direction constants — emitted as std::string literals. Unknown
-# member falls back to "ascending".
-ORDER_DIRECTION_MAP = {
-    member: f'std::string("{value}")'
-    for member, value in ENUM_CONSTANT_VALUES["order"][1].items()
+# Values held or compared in expressions. Request arguments bind separately.
+NAMESPACE_CONSTANTS = {
+    "adjustment": ADJUSTMENT_MAP,
+    "backadjustment": ON_OFF_INHERIT_MAP,
+    "settlement_as_close": ON_OFF_INHERIT_MAP,
+    "barmerge": {"gaps_on": "1", "lookahead_on": "1", "gaps_off": "0", "lookahead_off": "0"},
+    "dayofweek": DAYOFWEEK_MAP,
+    "display": DISPLAY_MAP,
 }
 
 NAME_ECHO_STRING_MEMBERS = {

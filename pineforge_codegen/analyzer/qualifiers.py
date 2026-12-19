@@ -24,6 +24,7 @@ from ..method_binding import MethodBindError, bind_method_call, inventory_method
 from ..pine_spelling import expr_start
 from .diagnostics import DiagnosticsHelper
 from .tables import BUILTIN_VARS
+from .value_bindings import ValueBindings
 
 
 _CONST, _INPUT, _SIMPLE, _SERIES = range(4)
@@ -41,6 +42,56 @@ _BUILTIN_PARAMETERS = {
 def _join(values):
     known = [value for value in values if value is not None]
     return max(known) if known else None
+
+
+def entry_direction_setup(body, bindings, writes, is_scalar_input):
+    """Global direction calls and their immutable dependencies, in source order.
+
+    Unlike qualifier diagnostics, setup needs positive evidence for every
+    operand. Follow bound declarations, never a name or its default value.
+    """
+    selected = set()
+    for stmt in body:
+        if not isinstance(stmt, ExprStmt) or not isinstance(stmt.expr, FuncCall):
+            continue
+        call = stmt.expr
+        callee = call.callee
+        if not (isinstance(callee, MemberAccess) and callee.member == "allow_entry_in"
+                and isinstance(callee.object, MemberAccess) and callee.object.member == "risk"
+                and ValueBindings.namespace_name(callee.object.object) == "strategy"):
+            continue
+        pending = [call.args[0] if call.args else call.kwargs.get("value")]
+        dependencies = set()
+        while pending:
+            node = pending.pop()
+            if isinstance(node, _LITERALS):
+                continue
+            if isinstance(node, Identifier):
+                decl = bindings.get(id(node))
+                if (not isinstance(decl, VarDecl) or (id(decl), decl.name) in writes
+                        or (decl.annotations or {}).get("qualifier") == "series"):
+                    break
+                if id(decl) not in dependencies and id(decl) not in selected:
+                    dependencies.add(id(decl))
+                    pending.append(decl.value)
+            elif isinstance(node, UnaryOp):
+                pending.append(node.operand)
+            elif isinstance(node, BinOp):
+                pending.extend((node.left, node.right))
+            elif isinstance(node, Ternary):
+                pending.extend((node.condition, node.true_val, node.false_val))
+            elif (isinstance(node, MemberAccess) and node.member in {"long", "short", "all"}
+                  and isinstance(node.object, MemberAccess) and node.object.member == "direction"
+                  and ValueBindings.namespace_name(node.object.object) == "strategy"):
+                continue
+            elif isinstance(node, FuncCall) and is_scalar_input(node):
+                continue
+            else:
+                break
+        else:
+            selected.update(dependencies)
+            selected.add(id(stmt))
+    return [stmt for stmt in body if id(stmt) in selected]
 
 
 def _declared_qualifiers(definition):

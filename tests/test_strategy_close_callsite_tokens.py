@@ -4,6 +4,7 @@ import re
 
 from pineforge_codegen import transpile
 from pineforge_codegen.analyzer import Analyzer
+from pineforge_codegen.ast_nodes import ExprStmt, FuncCall, Identifier, MemberAccess, StringLiteral
 from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
@@ -99,14 +100,13 @@ def _emit_with_first_close_unlocated(source: str) -> list[str]:
     return _close_calls(cpp)
 
 
-def test_source_less_synthetic_close_omits_the_site():
+def test_close_without_a_position_gets_the_first_site_when_alone():
     source = """//@version=6
 strategy("T")
 strategy.close("Long")
 """
-    # derived from the rule; the old value had no TradingView reading
     assert _emit_with_first_close_unlocated(source) == [
-        'strategy_close(std::string("Long"), "", na<double>(), na<double>(), false);',
+        'strategy_close(std::string("Long"), "", na<double>(), na<double>(), false, 1ULL);',
     ]
 
 
@@ -117,7 +117,26 @@ strategy.close("Long")
 strategy.close("Long")
 """
     assert _emit_with_first_close_unlocated(source) == [
-        'strategy_close(std::string("Long"), "", na<double>(), na<double>(), false);',
+        'strategy_close(std::string("Long"), "", na<double>(), na<double>(), false, 2ULL);',
         # derived from the rule; the old value had no TradingView reading
         'strategy_close(std::string("Long"), "", na<double>(), na<double>(), false, 1ULL);',
     ]
+
+
+def test_closes_without_positions_share_the_site_after_the_parsed_close():
+    source = """//@version=6
+strategy("T")
+strategy.close("Long")
+"""
+    ast = Parser(Lexer(source).tokenize(), source=source).parse()
+    for entry_id in ("A", "B"):
+        call = FuncCall(
+            loc=None,
+            callee=MemberAccess(object=Identifier(name="strategy"), member="close"),
+            args=[StringLiteral(value=entry_id)],
+        )
+        ast.body.append(ExprStmt(expr=call))
+
+    cpp = CodeGen(Analyzer(ast).analyze()).generate()
+
+    assert _close_tokens(cpp) == ["1ULL", "2ULL", "2ULL"]

@@ -88,7 +88,7 @@ from __future__ import annotations
 from . import constant_fold
 from .closed_trade_fold import closed_trade_accessor, closed_trade_count
 from .constant_fold import NON_CONSTANT, fold_constant_expression
-from .constant_values import ConstantResolver
+from .constant_values import ConstantResolver, constant_number
 from .run_stops import checked_history_offset, history_offset_guard, request_stop
 from .capacities import literal_history_offset
 
@@ -98,9 +98,9 @@ from ..dialects import PeriodFormat
 from ..errors import CodegenInvariantError, Phase
 from ..limits import iter_ast_nodes
 from ..parser import short_circuits
-from ..pine_spelling import expr_start
+from ..pine_spelling import expr_start, member_path, name_span
 from ..symbols import TypeSpec
-from ..builtin_constants import builtin_constant
+from ..builtin_constants import ENUM_CONSTANT_VALUES, builtin_constant
 from ..external_requests import UNPINNED_ANNOTATION
 from ..ast_nodes import (
     ASTNode,
@@ -134,20 +134,19 @@ from .color_constants import color_literal_to_int64 as _color_literal_to_int64
 from .helpers import (
     na_preserving_int_cast, pine_index_int_cast, requested_string_global, unary_sign_cpp,
 )
-from .types import COLLECTION_MUTATING_METHODS
+from .types import (
+    COLLECTION_MUTATING_METHODS, NA_SCALAR_CPP, comparison_has_double_operand, ternary_target_cpp_type,
+    uses_float_comparator,
+)
 from .tables import (
-    ADJUSTMENT_MAP,
     ALERT_FREQ_VALUES,
     BAR_BUILTINS,
     BAR_FIELDS,
     BAR_SERIES_PUSH,
     COLOR_CONST_MAP,
-    DAYOFWEEK_MAP,
-    DISPLAY_MAP,
     DRAWING_STYLE_NS,
     DRAWING_TYPE_TO_CPP,
-    ON_OFF_INHERIT_MAP,
-    ORDER_DIRECTION_MAP,
+    NAMESPACE_CONSTANTS,
     SKIP_NAMESPACES,
     STRATEGY_DIRECTION_VALUES,
     SYMINFO_MEMBER_MAP,
@@ -189,7 +188,7 @@ _RELATIONAL_OPS: frozenset[str] = frozenset({"==", "!=", "<", ">", "<=", ">="})
 # Only these route through the na-aware relational lowering — ``is_na`` has no
 # overload for ``bool``/``std::string``/vector/UDT-value operands, and Pine's
 # na-bool is engine-indistinguishable from ``false`` (na<bool>() == false).
-_NA_SCALAR_CPP: frozenset[str] = frozenset({"int", "int64_t", "double"})
+_NA_SCALAR_CPP = NA_SCALAR_CPP
 
 # What a binary operand no effect of the other operand can change is built
 # from (``_binop_operand_is_order_free``): literals and variables, these
@@ -230,18 +229,6 @@ def _ast_children(node):
     for name, value in vars(node).items():
         if name not in ("loc", "annotations"):
             yield from _ast_nodes_in(value)
-
-
-def _member_path(node: MemberAccess) -> str:
-    """The dotted spelling of a member read on a namespace name
-    (``strategy.oca.reduce``), for a diagnostic that names it."""
-    members = []
-    while isinstance(node, MemberAccess):
-        members.append(node.member)
-        node = node.object
-    if isinstance(node, Identifier):
-        members.append(node.name)
-    return ".".join(reversed(members))
 
 
 def _ast_nodes_in(value):
@@ -415,13 +402,8 @@ class ExprVisitor:
         while isinstance(links[-1].false_val, Ternary):
             links.append(links[-1].false_val)
         string_na = self._ternary_string_na(links)
-        ternary_cpp_type = integer_target or (
-            self._infer_type(node)
-            if (self._selection_contains_na(node)
-                or any(self._emitted_value_is_double(arm)
-                       for link in links
-                       for arm in (link.true_val, link.false_val)))
-            else None
+        ternary_cpp_type = integer_target or ternary_target_cpp_type(
+            links, self._infer_type, self._emitted_value_is_double,
         )
         array_history_type = self._array_history_value_expr_cpp_type(node)
         widen = set() if integer_target else self._ternary_wide_arm_ids(links)
@@ -847,21 +829,12 @@ class ExprVisitor:
             return BAR_FIELDS[name]
         if self._reads_builtin_variable(node):
             return BAR_BUILTINS[name]
-        binding = self.ctx.identifier_decl_bindings.get(id(node))
-        primitive_shadow_read = (
-            binding is not None
-            and binding[0] in self.ctx.primitive_block_shadow_types
-        )
         # Inline known constants (literals). Input-backed names are NOT inlined
         # because strategy_set_input() can override them at runtime; emit the
         # variable name and let get_input_*() produce the current value. Each
         # callable clone also initializes from the outer storage it captures.
-        if (name in self._known_vars
-                and name not in self._input_backed_vars
-                and not primitive_shadow_read
-                and not self._known_var_is_lexically_shadowed(name)
-                and id(node) not in self._outer_var_init_reads):
-            val = self._known_vars[name]
+        val = self._inline_scalar_value(node)
+        if val is not None:
             if isinstance(val, bool):
                 return "true" if val else "false"
             if isinstance(val, (int, float)):
@@ -894,6 +867,7 @@ class ExprVisitor:
         safe = self._call_site_var_name(node, self._safe_name(name))
         if self._binding_is_series(name, safe):
             return f"{safe}[0]"
+        binding = self.ctx.identifier_decl_bindings.get(id(node))
         ordered = self._nonfinite_int_reads.get(binding)
         if ordered is not None:
             # Only an ordering comparison reads infinity as a number.
@@ -990,10 +964,15 @@ class ExprVisitor:
             return self._visit_expr(StringLiteral(value=currency))
         return "syminfo_.currency"
 
-    def _refuse_unknown_member(self, node: MemberAccess) -> None:
-        """Locate an unhandled namespace read that used to raise ValueError."""
-        self._codegen_error(expr_start(node), *render_diagnostic(
-            "PF-E5036", {"name": _member_path(node)}))
+    def _refuse_unknown_member(self, node: MemberAccess, code: str = "PF-E5105") -> None:
+        """Name the entire undeclared identifier, including its namespace."""
+        self._codegen_error(name_span(node), *render_diagnostic(
+            code, {"name": member_path(node)}))
+
+    def _refuse_unknown_field(self, node: MemberAccess) -> None:
+        """The receiver is a value, so only the field name is missing."""
+        self._codegen_error(name_span(node), *render_diagnostic(
+            "PF-E5106", {"name": node.member}))
 
     @staticmethod
     def _period_cpp(node: MemberAccess, timeframe: str) -> str:
@@ -1066,6 +1045,9 @@ class ExprVisitor:
             constant = builtin_constant(ns, node.member)
             if constant is not None:
                 return f'std::string("{self._cpp_string_escape(constant.value)}")'
+            constants = NAMESPACE_CONSTANTS.get(ns)
+            if constants is not None and node.member in constants:
+                return constants[node.member]
             if ns == "alert" and node.member in ALERT_FREQ_VALUES:
                 # TradingView's const string values (its own tape spells them).
                 return f'std::string("{ALERT_FREQ_VALUES[node.member]}")'
@@ -1161,7 +1143,7 @@ class ExprVisitor:
                 if node.member == "rphi":
                     return "0.6180339887498949"
                 if node.member not in self._enum_defs.get(ns, ()):
-                    self._refuse_unknown_member(node)
+                    self._refuse_unknown_member(node, "PF-E5036")
             if ns == "ta":
                 if node.member == "tr":
                     return ("(std::isnan(_s_close[1]) ? "
@@ -1257,7 +1239,6 @@ class ExprVisitor:
                                    "left_visible_bar_time",
                                    "right_visible_bar_time"):
                     return "0"
-                self._refuse_unknown_member(node)
             if ns == "timeframe":
                 if node.member == "period":
                     return self._period_cpp(node, "script_tf_")
@@ -1284,7 +1265,7 @@ class ExprVisitor:
                 if node.member == "isticks":
                     # Batch engine does not support tick-resolution data.
                     return "false"
-                self._refuse_unknown_member(node)
+                self._refuse_unknown_member(node, "PF-E5036")
             if ns == "barstate":
                 if node.member == "isfirst":
                     return "(bar_index_ == 0)"
@@ -1302,22 +1283,6 @@ class ExprVisitor:
                 if node.member == "islastconfirmedhistory":
                     self._order_shape_host_reads.add("barstate_islast_")
                     return "barstate_islast_"
-                return "false"
-            if ns in ("backadjustment", "settlement_as_close"):
-                # backadjustment.{on,off,inherit} / settlement_as_close.{on,off,inherit}
-                # Emit as integer constants (accepted by engine, which ignores them).
-                # Codegen silently drops these from request.security kwargs.
-                return ON_OFF_INHERIT_MAP.get(node.member, "2")
-            if ns == "adjustment":
-                # adjustment.none / dividends / splits.
-                return ADJUSTMENT_MAP.get(node.member, "0")
-            if ns == "barmerge":
-                # A barmerge constant held or compared as a value (the
-                # analyzer types it int): on 1, off 0. A request's gaps or
-                # lookahead reads the constant as written.
-                return "1" if node.member in ("gaps_on", "lookahead_on") else "0"
-            if ns == "dayofweek":
-                return DAYOFWEEK_MAP.get(node.member, "0")
             if ns == "session":
                 if node.member == "regular":
                     return 'std::string("regular")'
@@ -1396,7 +1361,6 @@ class ExprVisitor:
                 if node.member == "islastbar_regular":
                     self._order_shape_host_reads.add("session_islastbar_regular_")
                     return "session_islastbar_regular_"
-                return "false"
             if ns == "syminfo":
                 if node.member == "main_tickerid" and self._chart_tickerid_member:
                     return f"_pf_derive_main_tickerid(this->{self._chart_tickerid_member}, syminfo_.tickerid)"
@@ -1409,27 +1373,16 @@ class ExprVisitor:
                 # emitter refuses it too.
                 self._codegen_error(expr_start(node), *render_diagnostic(
                     "PF-E1081", {"member": node.member}))
-            if ns == "display":
-                # plot_display (ints for C++; TV uses these in settings — backtest ignores)
-                return DISPLAY_MAP.get(node.member, "0")
-            if ns == "color":
-                if node.member in COLOR_CONST_MAP:
-                    return COLOR_CONST_MAP[node.member]
-                # A declared enum member has its own lowering below.
-                if node.member not in self._enum_defs.get(ns, ()):
-                    self._refuse_unknown_member(node)
-            # Inventoried constants were lowered above, independently of the
-            # renderer. Uninventoried members retain the legacy fallback here;
-            # namespace functions arrive as FuncCalls in visit_call.
-            if ns in DRAWING_STYLE_NS:
+            if ns == "color" and node.member in COLOR_CONST_MAP:
+                return COLOR_CONST_MAP[node.member]
+            if ns == "table" and node.member == "all":
+                # Table handles have no snapshot storage yet.
                 return "0"
-            if ns in SKIP_NAMESPACES:
+            # An unlisted drawing style still lowers to zero.
+            if ns in DRAWING_STYLE_NS:
                 return "0"
             if ns == "currency":
                 return f'std::string("{self._cpp_string_escape(node.member)}")'
-            if ns == "order":
-                # order.ascending / order.descending. Unknown member -> "ascending".
-                return ORDER_DIRECTION_MAP.get(node.member, 'std::string("ascending")')
 
         # Handle nested member access: strategy.oca.reduce, strategy.closedtrades.profit(), etc.
         if isinstance(node.object, MemberAccess):
@@ -1445,12 +1398,10 @@ class ExprVisitor:
                             return "2"
                         if node.member == "none":
                             return "0"
-                        return "0"
                     if sub == "direction":
                         value = STRATEGY_DIRECTION_VALUES.get(node.member)
                         if value is not None:
                             return f'std::string("{self._cpp_string_escape(value)}")'
-                        return "0"
                     if sub == "commission":
                         if node.member == "percent":
                             return "0"
@@ -1458,14 +1409,27 @@ class ExprVisitor:
                             return "1"
                         if node.member == "cash_per_contract":
                             return "2"
-                        return "0"
                     if sub == "opentrades" and node.member == "capital_held":
                         return "open_trades_capital_held()"
-                    return "0"
+                    if sub == "closedtrades" and node.member == "first_index":
+                        # Closed trade indices start at zero and are not trimmed.
+                        return "0"
+                    if sub in ("opentrades", "closedtrades"):
+                        self._refuse_unknown_field(node)
+                    self._refuse_unknown_member(node)
 
         # Enum member access: EnumName.Member -> named int constant (matches emitted const)
         if ns in self._enum_defs and node.member in self._enum_defs[ns]:
             return f"{self._safe_name(ns)}_{self._safe_name(node.member)}"
+
+        # A declared enum or drawing collection can also have a namespace
+        # spelling. Only reject the read after those values have been tried.
+        if ns == "dayofweek":
+            self._refuse_unknown_field(node)
+        if (ns in NAMESPACE_CONSTANTS or ns in ENUM_CONSTANT_VALUES
+                or ns in SKIP_NAMESPACES
+                or ns in ("barstate", "session", "color")):
+            self._refuse_unknown_member(node)
 
         # No record field or namespace member matched. Only chart.point
         # exposes raw host fields here.
@@ -1523,6 +1487,11 @@ class ExprVisitor:
             node,
             f"{full}(...) is not implemented in PineForge runtime.",
         )
+
+    def _inline_scalar_value(self, node):
+        """The literal used for a scalar read, or None for a storage read."""
+        literal, _ = self._scalar_read_values(node)
+        return literal
 
     def _operand_na_kind(self, node, cpp_type: str) -> str | None:
         """Classify a relational operand by the ``na`` sentinel it can carry.
@@ -1620,9 +1589,9 @@ class ExprVisitor:
         if op in _RELATIONAL_OPS:
             lt = self._infer_type(left_node)
             rt = self._infer_type(right_node)
+            if uses_float_comparator(lt, rt):
+                return "float"
             if lt in _NA_SCALAR_CPP and rt in _NA_SCALAR_CPP:
-                if "double" in (lt, rt):
-                    return "float"
                 lk = self._operand_na_kind(left_node, lt)
                 rk = self._operand_na_kind(right_node, rt)
                 if "int" in (lk, rk):
@@ -1647,7 +1616,7 @@ class ExprVisitor:
         if op in self.NONFINITE_INT_ORDERING_OPS:
             # A requested evaluator may substitute a value of a different C++ type.
             is_double = operand_is_double or self._emitted_value_is_double
-            if is_double(left_node) or is_double(right_node):
+            if comparison_has_double_operand(left_node, right_node, is_double):
                 ordered_na = self._ordered_na_predicate()
         if wrapper == "float":
             return self._emit_float_relational(op, left_cpp, right_cpp, ordered_na)
@@ -1766,7 +1735,8 @@ class ExprVisitor:
             if closed_trade_accessor(call) not in _CLOSED_TRADE_TEXT_EQUALS:
                 continue
             value = values.plain_string_default(values.immutable_source(text))
-            if value is not None and (call is read or self._same_closed_trade_read(call, read, values)):
+            if (value is not None and "\0" not in value
+                    and (call is read or self._same_closed_trade_read(call, read, values))):
                 return call, value
         return None
 
@@ -1801,9 +1771,8 @@ class ExprVisitor:
         # a 64-bit Pine int (``90 * 24 * 60 * 60 * 1000`` = 7 776 000 000);
         # C++ ``int`` literal arithmetic would wrap it. Fold it here and spell
         # the value as a 64-bit literal. In-range trees are emitted as before.
-        folded = self._pure_int_literal_value(node)
-        if (folded is not None and not self._int_fits_int32(folded)
-                and self._int_fits_int64(folded)):
+        folded = self._rewritten_int_literal(node)
+        if folded is not None:
             return f"static_cast<int64_t>({folded}LL)"
         if node.op in ("%", "/"):
             # Both lower through doubles, which hold an int product's exact
@@ -1926,13 +1895,9 @@ class ExprVisitor:
         return True
 
     def _call_is_order_free(self, node: FuncCall) -> bool:
-        callee = node.callee
-        if isinstance(callee, Identifier):
-            return (callee.name in _ORDER_FREE_CALLS
-                    and callee.name not in self._func_info_map)
-        return (isinstance(callee, MemberAccess)
-                and isinstance(callee.object, Identifier)
-                and callee.object.name in _ORDER_FREE_CALL_NAMESPACES)
+        name, namespace = self._effect_builtin_callee(node)
+        return (namespace in _ORDER_FREE_CALL_NAMESPACES
+                or namespace is None and name in _ORDER_FREE_CALLS)
 
     def _expr_has_ordered_effect(self, node) -> bool:
         """Whether evaluating ``node`` changes what another operand of the same
@@ -2071,8 +2036,7 @@ class ExprVisitor:
                     f"({_as_string(left, lt)} + {_as_string(right, rt)})")
         if (node.op in ("+", "-", "*", "/", "%")
                 and not widened and not na_checked
-                and any(self._integer_na_operand(side)
-                        for side in (node.left, node.right))):
+                and self._arithmetic_checks_integer_na(node)):
             return self._na_arithmetic_cpp(
                 node, left, right,
                 lambda a, b: self._lower_binop(
@@ -2296,7 +2260,13 @@ class ExprVisitor:
             pending = [index_node]
             while pending:
                 part = pending.pop()
-                if isinstance(part, Identifier) and part.name not in known and (
+                binding = (self.ctx.identifier_decl_bindings.get(id(part))
+                           if isinstance(part, Identifier) else None)
+                if binding in getattr(self, "_writes_by_decl", ()) and part.name in known:
+                    # A written declaration supplies the value it holds at this line.
+                    value = self._value_at_line(part, binding, known[part.name])
+                    known[part.name] = NON_CONSTANT if value is None else value
+                elif isinstance(part, Identifier) and part.name not in known and (
                     self.ctx.identifier_binding_nodes.get(id(part)) is not None
                     or part.name in self._current_func_param_types
                     or part.name in self._current_func_series_params
@@ -2361,7 +2331,7 @@ class ExprVisitor:
         analyzer registered no history for it here, while TradingView reads
         the reference the variable held k bars back (fixtures/
         udt_history_tv)."""
-        if isinstance(node.index, NumberLiteral) and node.index.value == 0:
+        if constant_number(self, self.ctx.ast, node.index) == 0:
             return
         spec = self._type_spec_from_expr(node.object)
         if spec is not None and spec.kind in ("array", "matrix"):
@@ -2410,12 +2380,12 @@ class ExprVisitor:
         as a value, so its history would read a changed point's old value,
         and the field write on its history did not compile. A point no field
         write changes reads alike either way."""
-        if isinstance(node.index, NumberLiteral) and node.index.value == 0:
-            return
         if not (isinstance(node.object, Identifier)
                 and node.object.name in self._chart_point_field_written_names()
                 and self._type_spec_from_expr(node.object)
                 == TypeSpec.udt("chart.point")):
+            return
+        if constant_number(self, self.ctx.ast, node.index) == 0:
             return
         self._codegen_error(
             node,

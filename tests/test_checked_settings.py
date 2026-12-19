@@ -9,6 +9,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp, run_emitted_tu
+from tests._legacy_cpp import without_max_unfilled_orders
 
 
 SOURCE = '''//@version=6
@@ -60,6 +61,50 @@ def test_metadata_and_exception_wrappers_are_emitted():
     assert '        _pf_require_settings_ok();\n        _pf_script_state_checkpoint_.reset();' in cpp
     assert 'unknown input key' in cpp and 'unknown override key' in cpp
     assert 'return new GeneratedStrategy();' in cpp
+
+
+_UNFILLED_ORDER_BLOCK = re.compile(
+    r"^ *#ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1\n(.*?)^ *#endif\n",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def test_unfilled_order_limit_guards_the_setter_descriptor_and_receipt():
+    cpp = transpile(SOURCE)
+    blocks = _UNFILLED_ORDER_BLOCK.findall(cpp)
+    assert len(blocks) == 3
+    setter, descriptor, receipt = blocks
+    assert 'else if (key == "max_unfilled_orders")' in setter
+    assert "overrides.max_unfilled_orders = std::stoll(value);" in setter
+    assert 'value.empty() || value.find_first_not_of("0123456789") != std::string::npos' in setter
+    assert "throw std::invalid_argument" in setter
+    assert (
+        '{"max_unfilled_orders", "int", std::to_string(_pf_defaults.max_unfilled_orders), '
+        '{}, 0.0, _pf_nan, _pf_nan, 64},'
+    ) in descriptor
+    assert receipt.startswith("        _pf_document += ',';\n")
+    assert (
+        "describe(_pf_overrides[10], std::to_string((override_.max_unfilled_orders < 0 ? "
+        "config_.max_unfilled_orders : override_.max_unfilled_orders)))"
+    ) in receipt
+    assert "max_unfilled_orders" not in without_max_unfilled_orders(cpp)
+
+
+def test_without_the_unfilled_order_limit_the_generated_strategy_is_unchanged(tmp_path):
+    from tests._e2e import reference_codegen, transpile_json
+
+    # This script has no requests, so the later lookup changes emit no code for it.
+    revision = "0b08e8a61ac9a07c16b2e45ab97f60d483a70a5a"
+    reference = reference_codegen(revision)
+    if reference is None:
+        pytest.skip(f"{revision} is not in this checkout's history")
+    pine = tmp_path / "strategy.pine"
+    pine.write_text(SOURCE, encoding="utf-8")
+    before = transpile_json(pine, root=reference)
+    assert before["ok"], before["diagnostics"]
+    cpp = transpile(SOURCE)
+    assert cpp.count("PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1") == 3
+    assert without_max_unfilled_orders(cpp) == before["cpp"]
 
 
 @pytest.mark.parametrize("optimization", ["-O0", "-O2"])

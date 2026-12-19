@@ -53,6 +53,9 @@ KNOWN_CONSTANTS = {
         "visit_expr.py", "_visit_member_access", "node.member == 'none'"),
     "strategy.commission.percent": (
         "visit_expr.py", "_visit_member_access", "node.member == 'percent'"),
+    "strategy.closedtrades.first_index is zero because trades are not trimmed": (
+        "visit_expr.py", "_visit_member_access",
+        "sub == 'closedtrades' and node.member == 'first_index'"),
     "time() and time_close() without bars_back": (
         "visit_call.py", "offset", "arg is None"),
     "max_bars_back()": (
@@ -62,64 +65,32 @@ KNOWN_CONSTANTS = {
         "visit_call.py", "_visit_color_call", "not effects"),
 }
 
-# Unresolved lowerings, including namespace misses whose status in Pine is
-# not established by the emitter's handwritten member lists.
+# Pine values the emitter cannot yet represent.
 OPEN_GAPS = {
     "read of an omitted table field in a record": (
         "visit_expr.py", "_visit_member_access",
         "ns is None and self._is_omitted_udt_field(node)"),
     "malformed color literal": (
         "color_constants.py", "color_literal_to_int64", "not (digits is not None)"),
-    "unlisted barmerge member shares the off value": (
+    "table.all has no stored snapshot of live tables": (
         "visit_expr.py", "_visit_member_access",
-        "not (node.member in ('gaps_on', 'lookahead_on'))"),
+        "ns == 'table' and node.member == 'all'"),
+    "unlisted drawing style": (
+        "visit_expr.py", "_visit_member_access", "ns in DRAWING_STYLE_NS"),
     "ta call with no lowering": (
         "visit_call.py", "_visit_func_call", "namespace == 'ta'"),
     "syminfo call with no lowering": (
         "visit_call.py", "_visit_func_call", "namespace == 'syminfo'"),
-    "unlisted barstate member": (
-        "visit_expr.py", "_visit_member_access", "ns == 'barstate'"),
-    "unlisted backadjustment or settlement_as_close member": (
-        "visit_expr.py", "_visit_member_access",
-        "ns in ('backadjustment', 'settlement_as_close')"),
-    "unlisted adjustment member": (
-        "visit_expr.py", "_visit_member_access", "ns == 'adjustment'"),
-    "unlisted dayofweek member": (
-        "visit_expr.py", "_visit_member_access", "ns == 'dayofweek'"),
-    "unlisted session member": (
-        "visit_expr.py", "_visit_member_access", "ns == 'session'"),
-    "unlisted display member": (
-        "visit_expr.py", "_visit_member_access", "ns == 'display'"),
-    "unlisted drawing style": (
-        "visit_expr.py", "_visit_member_access", "ns in DRAWING_STYLE_NS"),
-    "unlisted visual member, including table.all": (
-        "visit_expr.py", "_visit_member_access", "ns in SKIP_NAMESPACES"),
-    "unlisted order member (sort direction)": (
-        "visit_expr.py", "_visit_member_access", "ns == 'order'"),
-    "unlisted strategy.oca member": (
-        "visit_expr.py", "_visit_member_access", "sub == 'oca'"),
-    "unlisted strategy.direction member": (
-        "visit_expr.py", "_visit_member_access", "sub == 'direction'"),
-    "unlisted strategy.commission member": (
-        "visit_expr.py", "_visit_member_access", "sub == 'commission'"),
-    "unlisted nested strategy member, including open and closed trades": (
-        "visit_expr.py", "_visit_member_access",
-        "outer_ns == 'strategy'"),
-    "array call with no positional receiver and no matching keyword binding": (
-        "visit_call.py", "_visit_func_call", "not all_nodes"),
-    "array.new_table": (
-        "visit_call.py", "_visit_func_call",
-        "func_name in _UNLOWERED_ARRAY_FUNCTIONS"),
-    "table.*, polyline.*, chart.*, display.*, size.*, position.* calls "
-    "inside an expression": (
+    "visual calls without a stored handle inside an expression": (
         "visit_call.py", "_visit_func_call",
         "namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES"),
     "plot, plotshape, plotchar, plotcandle, plotbar, plotarrow, fill, hline, "
     "barcolor, bgcolor, alert, alertcondition inside an expression": (
         "visit_call.py", "_visit_func_call",
         "func_name in SKIP_FUNC_NAMES and namespace is None"),
-    "request.* without a lowering": (
-        "visit_call.py", "_visit_func_call", "namespace == 'request'"),
+    "request.* returns na for a declared feed without data": (
+        "visit_call.py", "_visit_func_call",
+        "func_name in NO_DATA_REQUEST_FUNCS or func_name in ('economic', 'quandl', 'seed')"),
     "color.new(color) of an older library": (
         "visit_call.py", "_visit_color_call", "func_name == 'new'"),
 }

@@ -200,11 +200,13 @@ def test_offset_window_by_function_and_length(family, source, length, expected):
 
 
 @pytest.mark.parametrize(("call", "family", "expected"), [
-    ("ta.highest(5)", "highest", "pineforge::source::PineFixedHighest"),
-    ("ta.lowest(length=5)", "lowest", "pineforge::source::PineFixedLowest"),
+    # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
+    ("ta.highest(5)", "highest", "_PFExecutedExtreme<true>"),
+    # Both spellings are one call (the one-argument form is high- / low-sourced); differs from earlier main.
+    ("ta.lowest(length=5)", "lowest", "_PFExecutedExtreme<false>"),
     ("ta.highestbars(seriesLen)", "highestbars", "pineforge::source::SeriesHighestBars"),
 ])
-def test_implicit_source_keeps_chart_window(call, family, expected):
+def test_implicit_source_uses_family_window(call, family, expected):
     _assert_member(f"if gate\n    result := {call}", family, expected)
 
 

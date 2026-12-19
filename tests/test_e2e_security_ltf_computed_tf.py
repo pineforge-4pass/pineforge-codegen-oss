@@ -136,7 +136,9 @@ plot(array.size(a))
     cases = (
         (helper, (("((double)(sec) / (double)(60))",
                    integer_arithmetic("sec", "/", "60")),)),
-        (after, ()),
+        # The request runs before the write, while sec holds 300: registration
+        # uses 300 / 60, where earlier builds used the final value 60.
+        (after, (("((double)(60) / (double)(60))", "((double)(300) / (double)(60))"),)),
     )
     for i, (pine, replacements) in enumerate(cases):
         result = transpile_full(pine)
@@ -150,8 +152,8 @@ plot(array.size(a))
         path = tmp_path / f"s{i}.pine"
         path.write_text(pine, encoding="utf-8")
         # Registered as every earlier build registered it.
-        # The helper leaves an integer member read; the later literal write
-        # is already expanded to a non-missing constant in both builds.
+        # The helper leaves an integer member read; the request before the
+        # later literal write reads the initializer.
         pinned = configure
         for previous, expected in replacements:
             pinned = require_numeric_hunk(pinned, previous, expected)
