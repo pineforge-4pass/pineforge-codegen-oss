@@ -95,6 +95,7 @@ from ..ast_nodes import (
     TupleLiteral, VarDecl, WhileStmt,
 )
 from ..analyzer import FuncInfo, TACallSite
+from ..analyzer.qualifiers import entry_direction_setup
 from ..analyzer.value_bindings import ValueBindings
 from ..cpp_names import cpp_identifier_fragment
 from ..symbols import PineType, method_receiver_cpp_token
@@ -1168,12 +1169,43 @@ private:
             lines.append(f"        this->{name} = {value};")
         if not set(constructor_values).issubset(seen) or not udt_state.issubset(seen):
             raise AssertionError("generated lifecycle reset does not cover all constructor/UDT state")
+        self._emit_entry_direction_setup(lines)
         if self._has_precalculated_ta():
             lines.append("        if (allow_precalculation) precalculate(bars, n);")
         else:
             lines.append("        (void)bars; (void)n; (void)allow_precalculation;")
         lines.append("    }")
         return watchdog_reset_at
+
+    def _emit_entry_direction_setup(self, lines: list[str]) -> None:
+        # Input overrides are available now, but the chart declarations have
+        # not run. Evaluate only the rule's dependencies in setup locals.
+        setup = entry_direction_setup(
+            self.ctx.ast.body, self.ctx.identifier_binding_nodes,
+            self._writes_by_decl, self._is_stable_inline_input,
+        )
+        if not setup:
+            return
+        used = set(self._safe_name_occupied)
+        saved = self._pending_decl_outer_alias
+        self._pending_decl_outer_alias = dict(saved)
+        try:
+            for index, stmt in enumerate(setup):
+                if isinstance(stmt, VarDecl):
+                    name = self._allocate_generated_cpp_name(
+                        f"_pf_direction_arg_{index}", used
+                    )
+                    cpp_type = self._type_for_decl(stmt)
+                    value = self._visit_rhs_value(stmt.value, stmt.name, cpp_type)
+                    value = self._coerce_int_slot(
+                        value, stmt.value, self._int_slot_cpp_type(stmt.name, cpp_type)
+                    )
+                    lines.append(f"        const {cpp_type} {name} = {value};")
+                    self._pending_decl_outer_alias[stmt.name] = name
+                else:
+                    self._visit_stmt(stmt, lines, indent=2)
+        finally:
+            self._pending_decl_outer_alias = saved
 
     def _emit_handle_checkpoint_traits(self, lines: list[str]) -> None:
         """Emit recursive rollback adapters for shared-ID collection state.

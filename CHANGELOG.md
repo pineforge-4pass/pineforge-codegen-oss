@@ -24,6 +24,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- Fixed: An allowed entry side set from constants or inputs now holds from the first bar wherever the script sets it.
 - Added: On engines that support `max_unfilled_orders`, both strategy setters accept a limit on open orders with no fills. The effective settings receipt shows the limit, which defaults to 100000.
 - A request of another symbol now finds its installed feed and symbol facts under the key the engine resolves the written symbol string to, when the engine provides that resolver (`PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1`), so the generated chart and data checks agree with the engine's own lookups. With an engine that lacks it, the written string stays the key, as before.
 - A request of another symbol whose string is the chart's bare ticker now reads the chart only when the engine says the chart is that ticker's pro_name listing (`chart_reads_bare_ticker()`, where the engine defines `PINEFORGE_HAS_SYMBOL_PRO_NAME_V1`); on another listing of the ticker it is a request of another symbol. With an engine that lacks the macro, the chart test compares the written string with the chart's ticker id and ticker, as before.
