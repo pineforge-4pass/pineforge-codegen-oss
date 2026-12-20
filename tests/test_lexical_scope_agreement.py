@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from copy import deepcopy
 from dataclasses import FrozenInstanceError, fields
 from pathlib import Path
@@ -206,7 +205,14 @@ CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING = frozenset({
 CPP_CHANGED_BY_REQUEST_HISTORY = frozenset({
     "name_resolution/accept_payload_global",
 })
-CPP_WITH_OWN_PINS = CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING | CPP_CHANGED_BY_REQUEST_HISTORY
+# This script declares a function named ``second``, which is also a built-in.
+# The declared function gets a private name, so a call after the definition
+# reaches it and a call before the definition still means the built-in.
+CPP_CHANGED_BY_PRIVATE_FUNCTION_NAME = frozenset({
+    "name_resolution/accept_separate_functions",
+})
+CPP_WITH_OWN_PINS = (CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING | CPP_CHANGED_BY_REQUEST_HISTORY
+                     | CPP_CHANGED_BY_PRIVATE_FUNCTION_NAME)
 
 # The C++ this code generator emits for those scripts, pinned by hash as
 # main's is for the others: ``{"schema": "pineforge-scope-cpp-changed/v1",
@@ -224,8 +230,6 @@ def _projected_cpp_sha256(probe, source):
     # derived from the rule; the old value had no TradingView reading
     projected = legacy_close_sites(projected, source)
     projected = with_country_derivation(projected)
-    # A script function named like a built-in has a private name.
-    projected = re.sub(r"\bpf_user_(?=second\b)", "", projected)
     return hashlib.sha256(projected.encode()).hexdigest()
 
 

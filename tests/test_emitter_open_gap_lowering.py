@@ -40,9 +40,22 @@ def test_bound_function_supplies_the_direct_and_nested_value(name):
     assert f"quantity = (1.0 + {bound});" in cpp
 
 
-def test_array_element_uses_the_declared_function():
+def test_array_element_before_the_definition_keeps_the_builtin():
     name = NAMES[0]
-    # A call reaches the script's function only after its definition.
+    # A name means the built-in until the script's own definition.
+    source = (
+        HEADER
+        + f"readValue() => array.get(array.from({name}()), 0)\n"
+        + f'{name}() => "bound"\n'
+        + "observed = readValue()\n"
+    )
+    calls = [line.strip() for line in transpile(source).splitlines()
+             if f"pf_user_{name}(" in line and not line.rstrip().endswith("{")]
+    assert calls == []
+
+
+def test_array_element_after_the_definition_uses_the_declared_function():
+    name = NAMES[0]
     source = (
         HEADER
         + f'{name}() => "bound"\n'

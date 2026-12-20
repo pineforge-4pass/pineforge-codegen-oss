@@ -8,6 +8,10 @@
     "name_resolution/accept_payload_global": {
       "source_sha256": "9a0721d268412430c0431afe788e902aaf38bba9b81517b2d76f0a81feb1be51",
       "cpp_sha256": "abbfbca76a11103a76065ac66793a13323d62ace2680c8bc945da3da7d89f7d7"
+    },
+    "name_resolution/accept_separate_functions": {
+      "source_sha256": "682e092f1cbfc4bee73d90fec38d9186dd39285d967dd6295b2e50ffd7511355",
+      "cpp_sha256": "d1505d4da3446b8897130f666a89d096f78b7cafc3e4229b29269c46c0b1c3fb"
     }
   }
 }

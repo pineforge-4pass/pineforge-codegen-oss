@@ -29,7 +29,6 @@ from pineforge_codegen.external_requests import TradeSlice, _Taint
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp
-from tests._legacy_cpp import legacy_settings_freeze
 from tests._e2e import (
     Build, closed_trades, execute_all, ok, reference_codegen, skip_unless_e2e_env, transpile_json,
 )
@@ -202,6 +201,29 @@ def test_inert_tuple_types_a_call_in_the_same_scope_as_its_arguments():
     assert "std::tuple<bool, bool> scan(" in transpile(source)
 
 
+def _with_idle_settings_guard(cpp):
+    """Write today's settings guard into the reference translation.
+
+    Settings are frozen only while a run is open, so a host can change them
+    after a completed run. The guard stands in both setters and no longer
+    reads the number of processed bars. Nothing else may differ.
+    """
+    require = "        ::pineforge::checked_settings::require("
+    setter = "    void _pf_set_input_checked("
+    for count, old, new in (
+        (2, require + 'script_bars_processed() == 0 && stream_phase_ == StreamPhase::IDLE, '
+            '"settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);\n',
+         require + 'stream_phase_ == StreamPhase::IDLE, '
+            '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);\n'),
+        (1, setter, "    // script_bars_processed describes the last run, "
+                    "not whether settings are frozen.\n" + setter),
+        (1, '\\"script_bars_processed\\",', ""),
+    ):
+        assert cpp.count(old) == count, f"expected {count} of {old!r}, got {cpp.count(old)}"
+        cpp = cpp.replace(old, new)
+    return cpp
+
+
 def test_inert_direct_return_keeps_the_same_cpp_bytes(tmp_path):
     base = "28ee81b611076cdc380f31b5e894ff107f551f93"
     reference = reference_codegen(base)
@@ -211,9 +233,8 @@ def test_inert_direct_return_keeps_the_same_cpp_bytes(tmp_path):
     pine.write_text(HEAD + "f() => close > 1\n" + _FOUND, encoding="utf-8")
     before = transpile_json(pine, root=reference)
     after = transpile_json(pine)
-    expected = (before.get("cpp") or "").encode("utf-8")
-    # Only the settings guard differs from the reference: it opens again after a run.
-    actual = legacy_settings_freeze(after.get("cpp") or "").encode("utf-8")
+    expected = _with_idle_settings_guard(before.get("cpp") or "").encode("utf-8")
+    actual = (after.get("cpp") or "").encode("utf-8")
     assert before["ok"] and after["ok"] and expected and actual, (
         "NOT COMPARED: expected two translations with C++; "
         f"base ok={before['ok']} bytes={len(expected)} {before['diagnostics']}, "
