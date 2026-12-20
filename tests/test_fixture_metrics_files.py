@@ -19,9 +19,9 @@ READER_KEYS: tuple[str, ...] = ("trades", "tvTradesCsvHash", "symbol", "interval
 # Derived from every tests/fixtures/**/metrics.json blob on base
 # 9a9151318f38f38bfe3553bbf54b0796e9aa1dfc: all 48 files carried all four keys.
 BASE_METRICS_READER_KEYS: dict[str, tuple[str, ...]] = {
-    "tests/fixtures/bar_magnifier/mi-fx-eth-15/metrics.json": READER_KEYS,
-    "tests/fixtures/bar_magnifier/w9mag-fx-eth-15-off/metrics.json": READER_KEYS,
-    "tests/fixtures/c7_tv_evidence/tv-eth/metrics.json": READER_KEYS,
+    "tests/fixtures/bar_magnifier/mi-fx-us_eq_a-15/metrics.json": READER_KEYS,
+    "tests/fixtures/bar_magnifier/w9mag-fx-us_eq_a-15-off/metrics.json": READER_KEYS,
+    "tests/fixtures/c7_tv_evidence/tv-us_eq_a/metrics.json": READER_KEYS,
     "tests/fixtures/color_tv/color-v5-eth15/metrics.json": READER_KEYS,
     "tests/fixtures/color_tv/color-v6-eth15/metrics.json": READER_KEYS,
     "tests/fixtures/drawing_lifetime/w8b-box-delete-setter/metrics.json": READER_KEYS,
@@ -47,10 +47,10 @@ BASE_METRICS_READER_KEYS: dict[str, tuple[str, ...]] = {
     "tests/fixtures/function_global_history/w9-fn-history-conditional/metrics.json": READER_KEYS,
     "tests/fixtures/function_global_history/w9-fn-history-model/metrics.json": READER_KEYS,
     "tests/fixtures/lazy_call_history/tg-lazyhist-btc15/metrics.json": READER_KEYS,
-    "tests/fixtures/session_ismarket/cgim-flags-eth-60-24x7/metrics.json": READER_KEYS,
+    "tests/fixtures/session_ismarket/cgim-flags-us_eq_a-60-24x7/metrics.json": READER_KEYS,
     "tests/fixtures/session_ismarket/cgs2-flags-hkex700-15/metrics.json": READER_KEYS,
     "tests/fixtures/session_ismarket/cgs2-flags-tse7203-15/metrics.json": READER_KEYS,
-    "tests/fixtures/session_ismarket/hm-g236-eth-60-24x7/metrics.json": READER_KEYS,
+    "tests/fixtures/session_ismarket/hm-g236-us_eq_a-60-24x7/metrics.json": READER_KEYS,
     "tests/fixtures/session_ismarket/ksw-flags-hkex700-240/metrics.json": READER_KEYS,
     "tests/fixtures/session_ismarket/ksw-flags-hkex700-60/metrics.json": READER_KEYS,
     "tests/fixtures/session_ismarket/ksw-flags-tse7203-240/metrics.json": READER_KEYS,
