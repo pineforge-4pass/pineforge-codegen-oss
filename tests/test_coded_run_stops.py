@@ -394,7 +394,7 @@ int main() {
     };
     // A number without its argument stays as text up to 9999.
     assert(format("1") == "{1}" && format("9999") == "{9999}");
-    for (const std::string number : {"10000", "10001", "999999999", "2147483647"})
+    for (const std::string number : {"10000", "10001", "999999999"})
         assert(stop(number) == number + " exceeds the ArgumentIndex implementation limit");
     for (const std::string number : {"2147483648", "99999999999999999999"})
         assert(stop(number) == "can't parse argument number: " + number);

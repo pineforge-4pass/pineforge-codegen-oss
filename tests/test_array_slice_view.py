@@ -82,6 +82,7 @@ def test_slice_free_array_cpp_is_byte_identical_to_base(authored_slice):
     from tests._e2e import reference_codegen, transpile_json
     from tests._legacy_cpp import legacy_tickerid_cpp
     from tests._numeric_expected import prior_array_index_checks
+    from tests._reference_hunks import SUM_A, SUM_B, with_hunk
 
     reference = reference_codegen(BASE)
     assert reference is not None, f"required byte oracle commit {BASE} is missing"
@@ -109,6 +110,10 @@ def test_slice_free_array_cpp_is_byte_identical_to_base(authored_slice):
         path.write_text(pine)
         original = transpile_json(path, root=reference)
     assert original["ok"], original
-    assert prior_array_index_checks(legacy_tickerid_cpp(transpile(pine))) == original["cpp"]
+    expected = original["cpp"]
+    if not authored_slice:
+        # Derived, not measured: each sum skips missing numbers.
+        expected = with_hunk(with_hunk(expected, SUM_A, 1), SUM_B, 1)
+    assert prior_array_index_checks(legacy_tickerid_cpp(transpile(pine))) == expected
 
 

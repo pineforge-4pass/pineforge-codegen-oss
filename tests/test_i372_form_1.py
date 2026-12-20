@@ -13,6 +13,7 @@ from tests._e2e import (
     reference_codegen, skip_unless_e2e_env, transpile_json as reference_transpile_json,
 )
 from tests._legacy_cpp import with_country_derivation
+from tests._reference_hunks import COVARIANCE_AA, FORMAT_INDEX, with_hunk
 
 
 LOCAL_SCRIPT = """//@version=6
@@ -601,7 +602,10 @@ def test_one_forwarded_family_keeps_complete_cpp(first, second, direct, tmp_path
     pine.write_text(source, encoding="utf-8")
     before = reference_transpile_json(pine, root=base)
     assert before["ok"], before["diagnostics"]
-    assert with_country_derivation(transpile(source)) == before["cpp"]
+    # Derived, not measured: the limit of a format index, and covariance over
+    # complete pairs in the three copies of the helper.
+    expected = with_hunk(with_hunk(before["cpp"], FORMAT_INDEX, 1), COVARIANCE_AA, 3)
+    assert with_country_derivation(transpile(source)) == expected
 
 
 @pytest.mark.parametrize(
