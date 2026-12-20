@@ -30,24 +30,26 @@ def _source(name, call):
 @pytest.mark.parametrize("name", NAMES)
 def test_bound_function_supplies_the_direct_and_nested_value(name):
     call = f"{name}(3.0)"
+    # The declared function gets a private name; the built-in keeps its own.
+    bound = f"pf_user_{call}"
     # The analyzer visits this statement before registering the definition.
     source = _source(name, call).replace(HEADER, HEADER + f"{name}(close)\n", 1)
     cpp = transpile(source)
     assert f"{name}(current_bar_.close)" not in cpp
-    assert f"direct = {call};" in cpp
-    assert f"quantity = (1.0 + {call});" in cpp
+    assert f"direct = {bound};" in cpp
+    assert f"quantity = (1.0 + {bound});" in cpp
 
 
-def test_array_element_uses_the_function_bound_after_its_first_visit():
+def test_array_element_uses_the_declared_function():
     name = NAMES[0]
-    # The analyzer revisits the zero-argument element when its definition arrives.
+    # A call reaches the script's function only after its definition.
     source = (
         HEADER
-        + f"readValue() => array.get(array.from({name}()), 0)\n"
         + f'{name}() => "bound"\n'
+        + f"readValue() => array.get(array.from({name}()), 0)\n"
         + "observed = readValue()\n"
     )
-    assert f"std::vector<std::string>{{{name}()}}" in transpile(source)
+    assert f"std::vector<std::string>{{pf_user_{name}()}}" in transpile(source)
 
 
 def test_bound_function_trades_match_its_literal_value(tmp_path):

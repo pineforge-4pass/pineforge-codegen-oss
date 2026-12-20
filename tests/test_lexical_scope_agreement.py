@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from copy import deepcopy
 from dataclasses import FrozenInstanceError, fields
 from pathlib import Path
@@ -223,6 +224,8 @@ def _projected_cpp_sha256(probe, source):
     # derived from the rule; the old value had no TradingView reading
     projected = legacy_close_sites(projected, source)
     projected = with_country_derivation(projected)
+    # A script function named like a built-in has a private name.
+    projected = re.sub(r"\bpf_user_(?=second\b)", "", projected)
     return hashlib.sha256(projected.encode()).hexdigest()
 
 

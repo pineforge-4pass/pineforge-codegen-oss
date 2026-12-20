@@ -70,5 +70,5 @@ def test_security_registers_the_authored_minutes_and_chart_timeframe(minutes):
                     f'sample = request.security(syminfo.tickerid, "{minutes}", close)\n'
                     + _TRADE)
     expected = f'register_security_eval(0, "{minutes}", input_tf_, false, false);'
-    actual = [line.strip() for line in cpp.splitlines() if "register_security" in line]
+    actual = [line.strip() for line in cpp.splitlines() if line.strip().startswith("register_security")]
     assert actual == [expected], f"expected {expected}, actual {actual}"

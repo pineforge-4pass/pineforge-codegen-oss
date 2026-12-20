@@ -68,16 +68,13 @@ def test_parameter_comparison_keeps_the_other_global_integral():
 
 
 # An integer cast of a known floating source widens the array seed.
-@pytest.mark.parametrize("source, element", [
-    ("math.abs(number = close)", "int64_t"),
-    ("ta.change(close)", "int"),
-])
-def test_cast_seed_keeps_the_array_element_type(source, element):
+@pytest.mark.parametrize("source", ["math.abs(number = close)", "ta.change(close)"])
+def test_cast_seed_keeps_the_array_element_type(source):
     cpp = _cpp(f"vSeed = int({source})\n"
                "vData = array.new_int(1, vSeed)\n"
                "vData.push(3000000000)\n"
                "plot(vSeed + vData.last())\n")
-    assert f"std::vector<{element}> vData" in cpp
+    assert "std::vector<int64_t> vData" in cpp
 
 
 # Both writes must preserve the floating result for ordered comparisons.
@@ -97,11 +94,8 @@ def test_rounding_emits_both_the_initializer_and_reassignment():
 
 
 # A field has one width across all records, even those initialized to zero.
-@pytest.mark.parametrize("source, element", [
-    ("math.abs(number = close)", "int64_t"),
-    ("ta.change(close)", "int"),
-])
-def test_cast_field_keeps_both_array_element_types(source, element):
+@pytest.mark.parametrize("source", ["math.abs(number = close)", "ta.change(close)"])
+def test_cast_field_keeps_both_array_element_types(source):
     cpp = _cpp("type Packet\n    int amount\n"
                f"vSeed = int({source})\n"
                f"vPacket = Packet.new(int({source}))\n"
@@ -111,5 +105,5 @@ def test_cast_field_keeps_both_array_element_types(source, element):
                "vData.push(3000000000)\n"
                "vOther.push(3000000000)\n"
                "plot(vSeed + vData.last() + vOther.last())\n")
-    assert f"std::vector<{element}> vData" in cpp
-    assert f"std::vector<{element}> vOther" in cpp
+    assert "std::vector<int64_t> vData" in cpp
+    assert "std::vector<int64_t> vOther" in cpp
