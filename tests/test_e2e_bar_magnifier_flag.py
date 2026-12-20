@@ -6,8 +6,8 @@ strategy library exports ``strategy_declares_bar_magnifier()`` (returning 1)
 exactly when the script declares the magnifier; which feed and run parameters
 realise it is the host's choice. ``fixtures/bar_magnifier`` holds two
 Reference tapes of one synthetic bracket script on one instrument at 15
-(see its README): ``mi-fx-us_eq_a-15`` declares the magnifier, its twin
-``w9mag-fx-us_eq_a-15-off`` does not, and TradingView's exits differ on 7 of their
+(see its README): ``mi-fx-eth-15`` declares the magnifier, its twin
+``w9mag-fx-eth-15-off`` does not, and the reference exits differ on 7 of their
 24 trades.
 
 The test is the host. It builds each script (``transpile_json``, the built
@@ -46,7 +46,7 @@ from tests._e2e import (
 FIXTURES = Path(__file__).parent / "fixtures" / "bar_magnifier"
 # Pre-change baseline (PR #145, before bar-magnifier export was added; originally checked against d7e095f).
 BASE = "fdcdcbb908b9ea6bdbb135802a7e2aed6a7ec3de"
-TAPES = {"mi-fx-us_eq_a-15": True, "w9mag-fx-us_eq_a-15-off": False}  # tape -> declares
+TAPES = {"mi-fx-eth-15": True, "w9mag-fx-eth-15-off": False}  # tape -> declares
 BUILDS = ("lane", "base")
 TAPE_UTC_OFFSET_HOURS = 8
 # TradingView's chart of both tapes: 2026-01-29 .. 2026-02-01.
@@ -175,23 +175,23 @@ def test_every_trade_is_tradingviews(outcomes, tape):
 
 @pytest.mark.needs_reference_engine
 def test_the_pre_lane_build_ran_the_declaring_script_unmagnified(outcomes):
-    outcome = _outcome(outcomes, "mi-fx-us_eq_a-15", "base")
+    outcome = _outcome(outcomes, "mi-fx-eth-15", "base")
     assert outcome.declares is False
-    tape = _tape("mi-fx-us_eq_a-15")
-    assert outcome.engine == _tape("w9mag-fx-us_eq_a-15-off")
+    tape = _tape("mi-fx-eth-15")
+    assert outcome.engine == _tape("w9mag-fx-eth-15-off")
     exits = [(e, t) for e, t in zip(outcome.engine, tape) if e != t]
     assert len(outcome.engine) == len(tape) and len(exits) == 7
 
 
 @pytest.mark.needs_reference_engine
 def test_a_script_that_does_not_declare_it_is_unchanged(outcomes):
-    lane = _outcome(outcomes, "w9mag-fx-us_eq_a-15-off", "lane")
-    base = _outcome(outcomes, "w9mag-fx-us_eq_a-15-off", "base")
+    lane = _outcome(outcomes, "w9mag-fx-eth-15-off", "lane")
+    base = _outcome(outcomes, "w9mag-fx-eth-15-off", "base")
     assert without_nonfinite_float_forms(
         without_ordered_na_predicate(legacy_cpp(legacy_tickerid_cpp(lane.cpp)))
     ) == legacy_cpp(base.cpp)
     assert "strategy_declares_bar_magnifier" not in lane.cpp
-    assert lane.engine == base.engine == _tape("w9mag-fx-us_eq_a-15-off")
+    assert lane.engine == base.engine == _tape("w9mag-fx-eth-15-off")
 
 
 def test_the_tapes_are_the_recorded_exports():
