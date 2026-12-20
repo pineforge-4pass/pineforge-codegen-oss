@@ -893,17 +893,26 @@ int main() {
 
 
 def test_defaulted_matrix_additions_and_zero_row_shapes_restore_exactly():
-    """Default additions preserve typed na and rollback recovers zero-row shapes."""
+    """Removing the last row or column keeps the other dimension until rollback."""
     source = _source(
-        MATRIX + "var empty = matrix.new<int>(0, 0, 0)\n", MATRIX_SEED,
+        MATRIX + "var empty = matrix.new<int>(0, 0, 0)\n"
+        "var narrow = matrix.new<int>(2, 1, 0)\n", MATRIX_SEED,
         "int index, int value, bool erase",
         "m.add_row(index)\nm.add_col(array_id=array.from(value, value, value))\n"
         "empty.add_row(0, array.from(value, value + 1))\n"
-        "if erase\n    empty.remove_row(0)\nempty.rows()", "0, 9, true",
+        "if erase\n    empty.remove_row(0)\n    narrow.remove_col(0)\n"
+        "empty.rows()", "0, 9, true",
     )
+    source += """refill() =>
+    empty.add_row()
+    empty.rows()
+if armed
+    refill()
+"""
     cpp = transpile(source)
     _enrolled(cpp)
     _enrolled(cpp, "empty")
+    _enrolled(cpp, "narrow")
     driver = r'''
 #include <cassert>
 #include <iostream>
@@ -917,7 +926,9 @@ int main() {
         assert((strategy.m.row(0) == std::vector<int>{1, 2}));
         assert((strategy.m.row(1) == std::vector<int>{3, 4}));
         assert(!strategy.empty.is_na());
+        // The checkpoint predates the first insertion into the 0x0 matrix.
         assert(strategy.empty.rows() == 0 && strategy.empty.columns() == 0);
+        assert(strategy.narrow.rows() == 2 && strategy.narrow.columns() == 1);
     };
     baseline();
     strategy.snapshot_script_state();
@@ -926,7 +937,13 @@ int main() {
     assert((strategy.m.row(0) == std::vector<int>{-2147483648, -2147483648, 9}));
     assert((strategy.m.row(1) == std::vector<int>{1, 2, 9}));
     assert((strategy.m.row(2) == std::vector<int>{3, 4, 9}));
-    assert(strategy.empty.rows() == 0 && strategy.empty.columns() == 0);
+    // Adding [9, 10] makes a 1x2 matrix. Removing its only row keeps both
+    // columns. Removing the only column of the 2x1 matrix keeps both rows.
+    assert(strategy.empty.rows() == 0 && strategy.empty.columns() == 2);
+    assert(strategy.narrow.rows() == 2 && strategy.narrow.columns() == 0);
+    // With no values, add_row() adds one row of the two retained columns.
+    assert(strategy.refill() == 1);
+    assert(strategy.empty.rows() == 1 && strategy.empty.columns() == 2);
     strategy.restore_script_state();
     baseline();
     strategy.restore_script_state();
