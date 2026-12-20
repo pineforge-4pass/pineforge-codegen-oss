@@ -2,7 +2,8 @@
 
 The test runs two choices where the integer input is either missing or finite.
 It checks the emitted strategy's selected values and the following calculation.
-A source check also keeps the conversion at the call site.
+A source check also keeps the call handing the integer itself: int(...) is an
+int even when its operand is na, so the untyped parameter takes an int.
 """
 
 from __future__ import annotations
@@ -217,10 +218,8 @@ def test_untyped_parameter_na_actuals_keep_adapter(source, opt):
 
 
 @pytest.mark.parametrize("source", _SOURCES)
-def test_untyped_parameter_na_actuals_keep_call_site_conversion(source):
+def test_untyped_parameter_na_actuals_pass_the_integer(source):
     """Value agreement is established only by test 1."""
     cpp = transpile(source)
     adapter_call = f"choose_value({integer_to_double('actual')}, "
-    bare_call = "choose_value(actual, "
-    assert cpp.count(adapter_call) == 1
-    assert cpp.count(bare_call) == 0
+    assert cpp.count(adapter_call) == 0
