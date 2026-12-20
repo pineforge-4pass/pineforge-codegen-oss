@@ -235,9 +235,16 @@ def test_openprofit_percent_uses_current_equity():
     assert "open_profit(current_bar_.close) / initial_capital_" not in cpp
 
 
-def test_openprofit_percent_divides_even_at_zero_equity():
+def test_openprofit_percent_returns_zero_at_zero_equity():
     cpp = _gen("pct = strategy.openprofit_percent\nplot(pct)\n")
-    assert "= ((open_profit(current_bar_.close) / current_equity()) * 100.0);" in cpp
+    assert ("= ((current_equity() != 0.0) ? "
+            "((open_profit(current_bar_.close) / current_equity()) * 100.0) : 0.0);") in cpp
+
+
+def test_netprofit_percent_returns_zero_at_zero_initial_capital():
+    cpp = _gen("pct = strategy.netprofit_percent\nplot(pct)\n")
+    assert ("= ((initial_capital_ > 0.0) ? "
+            "((net_profit() / initial_capital_) * 100.0) : 0.0);") in cpp
 
 
 def test_country_emits_no_prefix_lookup():

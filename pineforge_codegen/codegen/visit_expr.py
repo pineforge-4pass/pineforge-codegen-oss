@@ -1076,12 +1076,15 @@ class ExprVisitor:
                 if node.member == "netprofit":
                     return "net_profit()"
                 if node.member == "netprofit_percent":
-                    return "((net_profit() / initial_capital_) * 100.0)"
+                    # The percentage is zero unless starting capital is positive.
+                    return ("((initial_capital_ > 0.0) ? "
+                            "((net_profit() / initial_capital_) * 100.0) : 0.0)")
                 if node.member == "openprofit":
                     return "open_profit(current_bar_.close)"
                 if node.member == "openprofit_percent":
-                    # Realized equity is initial capital plus closed-trade net profit.
-                    return "((open_profit(current_bar_.close) / current_equity()) * 100.0)"
+                    # Zero equity gives zero. Negative equity keeps its sign in the divisor.
+                    return ("((current_equity() != 0.0) ? "
+                            "((open_profit(current_bar_.close) / current_equity()) * 100.0) : 0.0)")
                 if node.member == "grossprofit":
                     return "gross_profit()"
                 if node.member == "grossloss":
