@@ -232,6 +232,22 @@ if bar_index == 0
         assert _compile_and_run(cpp + driver) == "1 19.75 1\n"
 
 
+def test_history_receiver_does_not_need_a_bridge_for_an_unrelated_local() -> None:
+    source = """//@version=6
+strategy("Method history")
+method previous(float self) => self[1]
+float sample = close
+prior = sample[1]
+if close > open
+    float sample = open
+    other = sample + 1
+observed = sample.previous()
+"""
+    cpp = transpile(source)
+    assert "Series<double> sample;" in cpp
+    assert "Series<double> _series_arg_" not in cpp
+
+
 def test_untyped_method_history_specializes_both_source_orders_natively() -> None:
     driver = r'''
 #include <iostream>
@@ -461,11 +477,11 @@ int timeOut = second(time)
     cpp = transpile(source)
     assert "int64_t first_cs0(const Series<int64_t>& value)" in cpp
     assert "double first_cs1(const Series<double>& value)" in cpp
-    assert "int64_t second_cs0(const Series<int64_t>& value)" in cpp
-    assert "timeOut = second_cs0(" in cpp
+    assert "int64_t pf_user_second_cs0(const Series<int64_t>& value)" in cpp
+    assert "timeOut = pf_user_second_cs0(" in cpp
     assert "int64_t history_cs1(const Series<int64_t>& src)" in cpp
     decimal = cpp.split("double first_cs1(", 1)[1].split("\n    }", 1)[0]
-    timestamp = cpp.split("int64_t second_cs0(", 1)[1].split("\n    }", 1)[0]
+    timestamp = cpp.split("int64_t pf_user_second_cs0(", 1)[1].split("\n    }", 1)[0]
     call = re.search(r"\b(history_\w+)\(", decimal)
     assert call and f"double {call[1]}(const Series<double>& src)" in cpp
     assert "history_cs1(" in timestamp

@@ -384,8 +384,20 @@ int main() {
     assert(is_na(strategy.overflow));
     assert(strategy.formatted == "text 7");
     assert(strategy.items.size() == 2 && strategy.items[0] == 3);
-    try { pine_str_format_tv("{999999999999999999999999999999}", {_PFTvFormatValue(1)}); assert(false); }
-    catch (const std::exception& error) { assert(std::string(error.what()) == "stoul"); }
+    const auto format = [](const std::string& number) {
+        return pine_str_format_tv("{" + number + "}", {_PFTvFormatValue(1)});
+    };
+    const auto stop = [&](const std::string& number) -> std::string {
+        try { format(number); }
+        catch (const std::exception& error) { return error.what(); }
+        return "no stop";
+    };
+    // A number without its argument stays as text up to 9999.
+    assert(format("1") == "{1}" && format("9999") == "{9999}");
+    for (const std::string number : {"10000", "10001", "999999999"})
+        assert(stop(number) == number + " exceeds the ArgumentIndex implementation limit");
+    for (const std::string number : {"2147483648", "99999999999999999999"})
+        assert(stop(number) == "can't parse argument number: " + number);
     std::cout << "valid operations unchanged; overflow stopped";
 }
 '''

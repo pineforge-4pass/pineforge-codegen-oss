@@ -23,6 +23,7 @@ from ..ast_nodes import (
     TypeDecl, EnumDecl, MethodDef, TypeField,
 )
 from ..symbols import (
+    SCALAR_TYPE_NAMES,
     PineType,
     Symbol,
     SymbolTable,
@@ -44,7 +45,7 @@ from ..security_contexts import (
 from ..session_reads import emitted_session_reads
 from ..collection_history import (
     COLLECTION_HISTORY_ANNOTATION, LEGACY, REFUSED, SUPPORTED,
-    CollectionHistoryChecker, HistoryRead, literal_offset,
+    CollectionHistoryChecker, HistoryRead, history_annotation, history_sources, literal_offset,
 )
 from ..method_binding import (
     BoundMethodArgs,
@@ -186,6 +187,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                  session_clones: frozenset[str] | None = None,
                  excluded_array_history_owners: frozenset[str] = frozenset(),
                  excluded_string_replays: frozenset[int] = frozenset()) -> None:
+        from ..function_overloads import separate_builtin_functions
+
+        separate_builtin_functions(ast, budget)
         self._ast = ast
         self._filename = filename
         self._budget = budget
@@ -705,7 +709,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         trace_calls: list[ExprStmt] = []
         self._trace_statements: list[ExprStmt] = []
         script_names = (self._ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES, {})
+        from ..function_overloads import bind_visible_calls
+
+        authored = (self._ast.annotations or {}).get(AUTHORED_LOCAL_NAMES, {})
+        visible = {authored[name]: name for name in self._func_defs if name in authored}
         for pragma in trace_pragmas or ():
+            if visible:
+                bind_visible_calls(pragma.expr_node, visible, self._budget)
             start = len(trace_calls)
             pending = [pragma.expr_node]
             while pending:
@@ -718,6 +728,21 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                                 and callee.member in TA_CLASS_MAP)):
                         trace_calls.append(ExprStmt(expr=node, loc=node.loc))
                         continue
+                    # A callee names a callable, not a value the trace reads.
+                    pending.extend(child for child in syntax_children(node)
+                                   if child is not callee)
+                    if isinstance(callee, MemberAccess):
+                        pending.append(callee)
+                    continue
+                # A plain read binds where the trace runs: the script's top
+                # level, after its body. That covers every name resolving to a
+                # script declaration there, not only the private spellings of
+                # ``AUTHORED_SCRIPT_NAMES`` (declarations named apart).
+                if (isinstance(node, Identifier)
+                        and (node.name in BUILTIN_VARS or node.name in script_names
+                             or getattr(self._identifier_symbol(node),
+                                        "_pf_decl_node_id", None) is not None)):
+                    self._visit_Identifier(node)
                 if (isinstance(node, Subscript) and isinstance(node.object, Identifier)
                         and (node.object.name in BUILTIN_VARS
                              or node.object.name in script_names)):
@@ -744,11 +769,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 f"The ?: operator requires a bool condition; found {condition_type}.",
                 location,
             )
-        # Reassignments anywhere in the program prevent const qualification.
-        from ..codegen.strategy_declaration import resolve_strategy_declarations
-        self._strategy_params = resolve_strategy_declarations(
-            self._ast, self._global_reassigned_names, self._filename, self._budget,
-        )
         collection_history = self._check_collection_history()
         self._check_direct_terminal_array_temporary_cycles()
         self._register_resolved_direct_terminal_array_forward_calls()
@@ -837,7 +857,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         program = self._ast
         if self._trace_statements:
             program = replace(program, body=[*program.body, *self._trace_statements])
-        return AnalyzerContext(
+        ctx = AnalyzerContext(
             ast=program,
             pf_trace_pragmas=trace_pragmas or [],
             symbols=self._symbols,
@@ -859,7 +879,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             global_expr_map=pure_global_expr_map,
             requested_string_history_globals=self._requested_string_history_globals,
             identifier_binding_scopes=dict(self._identifier_binding_scopes),
-            identifier_decl_bindings=dict(self._identifier_decl_bindings),
+            # Only identifiers visited as values are chart reads. The header
+            # also resolves names, but never visits them as chart expressions.
+            identifier_decl_bindings={
+                read: self._identifier_decl_bindings[read] for read in self._identifier_binding_nodes
+            },
             primitive_block_shadow_types=dict(self._primitive_block_shadow_types),
             for_counter_types=dict(self._for_counter_types),
             identifier_binding_nodes=dict(self._identifier_binding_nodes),
@@ -967,6 +991,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             udt_field_type_specs=dict(self._udt_field_type_specs),
             block_var_renames=dict(self._block_var_renames),
         )
+        # Settings use their source bindings after block shadows are known.
+        from ..codegen.strategy_declaration import resolve_strategy_declarations
+        ctx.strategy_params.update(resolve_strategy_declarations(
+            ctx, self._identifier_decl_bindings, self._global_reassigned_names,
+            self._filename, self._budget,
+        ))
+        return ctx
 
     def _check_forward_tuple_helper_wrappers(self) -> None:
         """Fail before codegen on a tuple wrapper calling a later definition.
@@ -4310,6 +4341,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             name for name, names in self._func_series_vars.items()
             if name in func_defs and not names.isdisjoint(func_defs[name].params)
         }
+        history_reach.update(
+            read.owner for read in self._collection_history_reads
+            if read.owner in func_defs and literal_offset(read.node) != 0
+        )
         exact_reach = session_reach | history_reach
         if exact_reach and method_bindings:
             # A wrapper can acquire a history parameter later, when the
@@ -4560,6 +4595,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         # a script or persistent declaration on behalf of a parameter, even
         # when the declaration occurs later or has owner-qualified storage.
         if self._named_parameter_series:
+            # A deferred collection argument can replace the provisional
+            # scalar series at one formal, but not at a namesake elsewhere.
+            self._named_parameter_series.intersection_update(
+                name for names in self._func_series_vars.values() for name in names)
             self._series_vars.update(self._named_parameter_series.difference(
                 self._direct_program_binding_names,
                 (name for name, _ in self._global_var_decls),
@@ -6234,7 +6273,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         return PineType.VOID
 
     def _visit_StrategyDecl(self, node: StrategyDecl) -> PineType:
-        # Resolve settings after the program's lexical reassignments are known.
+        # Capture the visible declarations now. The header resolver owns the
+        # constant checks and diagnostics after the program has been visited.
+        for read, _ in iter_ast_nodes(node):
+            if isinstance(read, Identifier):
+                self._record_identifier_binding(read, self._symbols.resolve(read.name))
         return PineType.VOID
 
     def _visit_ImportStmt(self, node: ImportStmt) -> PineType:
@@ -6269,9 +6312,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         cal = value.callee
         if not isinstance(cal, MemberAccess) or not isinstance(cal.object, Identifier):
             return None
-        owner = cal.object.name
-        m = cal.member
-        if not (m == "new" or (isinstance(m, str) and m.startswith("new"))):
+        if cal.member != "new":
+            return None
+        owner = ValueBindings.namespace_name(
+            cal.object, symbol=self._identifier_symbol(cal.object))
+        if owner is None:
             return None
         # Drawing-objects-as-data: label.new(...)/line.new(...)/... return a
         # handle of the self-type. These are not in _udt_fields (they are not
@@ -6871,6 +6916,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 if f"{owner_name}.{name}" in self._method_signatures:
                     return
                 namespace = receiver_spec.kind
+                if parameter_types is None:
+                    # Only a resolution in the written scope applies to
+                    # every invocation, independently of caller variants.
+                    ValueBindings.bind_collection_method(node, namespace)
                 arguments.insert(0, receiver)
             else:
                 return
@@ -8053,6 +8102,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
     # UDT visitors
     # ------------------------------------------------------------------
 
+    def _register_field_types(self, node) -> None:
+        self._udt_fields[node.name] = {
+            f.name: self._type_hint_to_pine(f.type_name) for f in node.fields
+        }
+        self._udt_field_type_specs[node.name] = {
+            f.name: self._type_spec_from_hint(f.type_name) for f in node.fields
+            if self._type_spec_from_hint(f.type_name) is not None
+        }
+
     def _visit_TypeDecl(self, node) -> PineType:
         """Register UDT name and field types in symbol table."""
         loc = node.loc or SourceLocation(file=self._filename, line=1, col=1, end_col=1)
@@ -8061,13 +8119,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             is_var=False, is_const=True, const_value=None,
             scope="global", loc=loc,
         ))
-        self._udt_fields[node.name] = {
-            f.name: self._type_hint_to_pine(f.type_name) for f in node.fields
-        }
-        self._udt_field_type_specs[node.name] = {
-            f.name: self._type_spec_from_hint(f.type_name) for f in node.fields
-            if self._type_spec_from_hint(f.type_name) is not None
-        }
+        self._register_field_types(node)
         for f in node.fields:
             if f.default is not None:
                 # Inspect syntax and authored bindings only: builtin members and
@@ -9536,7 +9588,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
             # str.* calls
             if isinstance(obj, Identifier) and obj.name == "str":
-                for arg in node.args:
+                # Keyword values need the same lexical binding as positional
+                # reads, including the missing-value adapter in str.tostring.
+                for arg in (*node.args, *node.kwargs.values()):
                     self._visit(arg)
                 # Most str.* return a string, but predicates and index helpers
                 # are scalar. Keep this aligned with signatures.py and the C++
@@ -9860,6 +9914,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         )
                         return PineType.UNKNOWN
                     return receiver_pine_type
+            # The collection snapshot has an exact TypeSpec. Preserve a
+            # primitive result across a callable boundary rather than letting
+            # the generic VOID fallback give a string element a double slot.
+            receiver = obj
+            if ValueBindings.namespace_name(obj) in ("array", "matrix"):
+                receiver = node.args[0] if node.args else node.kwargs.get("id")
+            if history_annotation(receiver) is not None:
+                result = self._primitive_pine_type_from_spec(self._type_spec_from_expr(node))
+                if result != PineType.UNKNOWN:
+                    return result
             # Matrix method dispatch: ``m.get(0, 0)`` on ``matrix<int>`` must
             # type as INT, not VOID, so ``v = m.get(...)`` propagates the
             # element PineType. ``_type_spec_from_expr`` already carries the
@@ -9960,10 +10024,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             for val in node.kwargs.values():
                 self._visit(val)
 
-            # Unlike time and time_close, timestamp has no variable symbol.
-            # Preserve its integer result through function return inference
-            # so the emitter can follow the epoch across the call boundary.
-            if func_name == "timestamp":
+            # Casts and timestamp have no variable symbol. Keep the signature's
+            # result through aliases and returns, even when the operand is na.
+            if func_name in SCALAR_TYPE_NAMES or func_name == "timestamp":
                 return sigs.get_return_type(None, func_name, len(node.args) + len(node.kwargs))
 
             # Check if it's a known symbol
@@ -10343,17 +10406,23 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 self._reject_unsupported_map_history(object_spec, node)
             if (object_spec is not None
                     and object_spec.kind in ("array", "matrix")):
-                # A parameter given an array or a matrix: its history is a
-                # parameter's, which PineForge does not keep; the earlier
-                # lowering stays where it compiled (collection_history.py).
-                # A selection of one is an expression's history.
-                checker = self._history_checker()
-                if isinstance(node.object, Identifier):
-                    decision = checker.decide_parameter_history(node, object_spec)
-                    if decision.outcome == REFUSED:
-                        self._collection_history_raise(decision, node)
-                else:
+                if self._history_checker().decision_for(node) is not None:
+                    continue
+                # These identifiers were bound in the definition, not in
+                # the caller's scope. A selection must resolve to one formal.
+                sources = {parameter_nodes.get(id(arm)) for arm in history_sources(node.object)}
+                if None in sources or len(sources) != 1:
                     self._refuse_collection_expression_history(node, object_spec)
+                    continue
+                name, = sources
+                self._register_collection_read(HistoryRead(
+                    node=node, name=name, kind=object_spec.kind, spec=object_spec,
+                    in_callable=True, is_parameter=True, is_global=False,
+                    is_var=False, decl_node_id=None,
+                    owner=owner if owner not in self._excluded_array_history_owners else None,
+                ))
+                self._func_series_vars.get(owner, set()).discard(name)
+                self._func_series_history_nodes.pop((owner, name), None)
 
         # Propagate concrete caller specs through wrapper calls.  Each edge is
         # identity-keyed from the definition pass, so a local that shadows a
@@ -10714,16 +10783,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                             node.loc,
                         )
                     # An array's or a matrix's history: copies kept beside
-                    # the variable, not a Series of it (collection_history.py);
-                    # a legacy matrix parameter's read keeps the registration
-                    # below, as it had.
-                    keeps_series = not (
-                        getattr(sym, "type_spec", None) is not None
-                        and sym.type_spec.kind in ("array", "matrix")
-                        and not self._note_collection_history_read(node, name, sym)
-                    )
-                    if keeps_series and (getattr(sym, "type_spec", None) is None
-                                         or sym.type_spec.kind not in ("array", "map")):
+                    # the variable, not a scalar Series of it.
+                    if sym.type_spec is not None and sym.type_spec.kind in ("array", "matrix"):
+                        self._note_collection_history_read(node, name, sym)
+                        return
+                    if sym.type_spec is None or sym.type_spec.kind != "map":
                         sym.is_series = True
                         parameter_owner = getattr(sym, "_pf_parameter_owner", None)
                         if parameter_owner is not None:
@@ -10858,6 +10922,24 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             hint=decision.hint,
         )])
 
+    def _selected_collection_symbol(self, value, spec) -> Symbol | None:
+        """A total selection of one lexical binding has that binding's history."""
+        selected = None
+        for arm in history_sources(value):
+            if not isinstance(arm, Identifier):
+                return None
+            sym = self._identifier_symbol(arm)
+            if (sym is None or sym.type_spec != spec
+                    or (selected is not None and selected is not sym)):
+                return None
+            # The lexical scope of an expression arm may have ended.
+            # Never substitute an outer declaration with the same name.
+            binding = self._identifier_decl_bindings.get(id(arm))
+            if binding is not None and binding[0] != getattr(sym, "_pf_decl_node_id", None):
+                return None
+            selected = sym
+        return selected
+
     def _refuse_collection_expression_history(self, node: Subscript, spec) -> None:
         """The history of an expression whose value is an array or a matrix
         (a call's result, a selection): TradingView reads the copy the
@@ -10867,6 +10949,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         and is refused (collection_history.py)."""
         if (isinstance(node.object, Identifier) or spec is None
                 or spec.kind not in ("array", "matrix")):
+            return
+        selected = self._selected_collection_symbol(node.object, spec)
+        if selected is not None:
+            self._note_collection_history_read(node, selected.name, selected)
             return
         checker = self._history_checker()
         decided = checker.decision_for(node) is not None
@@ -10881,12 +10967,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 node.loc,
             )
 
-    def _note_collection_history_read(self, node: Subscript, name: str, sym) -> bool:
+    def _note_collection_history_read(self, node: Subscript, name: str, sym) -> None:
         """Decide ``a[k]`` of an array or a matrix variable
         (collection_history.py): annotate a supported read, refuse a refused
-        one, and keep a legacy one's earlier lowering. True where that
-        lowering registered a series (a matrix parameter's), which the caller
-        then does as it did."""
+        one, and keep a legacy one's earlier lowering."""
         decl_node_id = getattr(sym, "_pf_decl_node_id", None)
         owner = self._enclosing_func_names[-1] if self._enclosing_func_names else None
         read = HistoryRead(
@@ -10895,15 +10979,17 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             kind=sym.type_spec.kind,
             spec=sym.type_spec,
             in_callable=bool(self._enclosing_func_names),
-            is_parameter=sym.scope != "global" and decl_node_id is None,
+            is_parameter=getattr(sym, "_pf_parameter_owner", None) is not None,
             is_global=sym.scope == "global",
             is_var=bool(sym.is_var),
             decl_node_id=decl_node_id,
             scope_name=sym.scope or "",
-            owner=(owner if decl_node_id is not None and sym.scope != "global"
-                   and owner in self._func_defs and owner not in self._excluded_array_history_owners
-                   else None),
+            owner=owner if owner not in self._excluded_array_history_owners else None,
         )
+        self._register_collection_read(read)
+
+    def _register_collection_read(self, read: HistoryRead) -> None:
+        node = read.node
         decision = self._history_checker().decide(read)
         if node.annotations and COLLECTION_HISTORY_ANNOTATION in node.annotations:
             node.annotations = dict(node.annotations)
@@ -10913,13 +10999,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         if decision.outcome == SUPPORTED:
             node.annotations = dict(node.annotations or {})
             node.annotations[COLLECTION_HISTORY_ANNOTATION] = {
-                "var": name, "kind": read.kind, "use": decision.use,
+                "var": read.name, "kind": read.kind, "use": decision.use,
                 "spec": read.spec, "member": None,
             }
             if not any(r.node is node for r in self._collection_history_reads[-1:]):
                 self._collection_history_reads.append(read)
-            return False
-        return decision.outcome == LEGACY and decision.use == "series"
 
     def _collection_history_is_supported(self, node: Subscript) -> bool:
         """Whether the checker supports the history read ``node`` (decided
@@ -10971,6 +11055,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         scope = (self._symbols.global_scope if (node.annotations or {}).get(GLOBAL_ANNOTATION)
                  else self._symbols.current_scope)
         return scope.resolve(node.name)
+    def _record_identifier_binding(self, node, sym):
+        # A later type query may revisit the read after its scope has unwound.
+        if id(node) not in self._identifier_decl_bindings:
+            declaration = getattr(sym, "_pf_decl_node_id", None)
+            self._identifier_decl_bindings[id(node)] = (
+                (declaration, getattr(sym, "_pf_decl_binding_name", node.name))
+                if declaration is not None else None
+            )
 
     def _visit_Identifier(self, node: Identifier) -> PineType:
         sym = self._identifier_symbol(node)
@@ -10983,14 +11075,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             and getattr(sym, "_pf_decl_node_id", None) is not None
         )
         block_owner = getattr(sym, "_pf_script_block_owner", None)
-        if id(node) not in self._identifier_decl_bindings:
-            # Later type queries can revisit this node after its source scope
-            # unwinds. Preserve the declaration resolved in that source scope.
-            declaration = getattr(sym, "_pf_decl_node_id", None)
-            self._identifier_decl_bindings[id(node)] = (
-                (declaration, getattr(sym, "_pf_decl_binding_name", node.name))
-                if declaration is not None else None
-            )
+        self._record_identifier_binding(node, sym)
         if (id(node) not in self._identifier_binding_scopes
                 and node.name in BUILTIN_VARS
                 and (node.name not in BAR_FIELDS or local_builtin)
@@ -11209,24 +11294,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if ns == "size":
                 return PineType.INT
 
-            # currency.* constants (USD, EUR, TWD, etc.)
-            if ns == "currency":
-                return PineType.STRING
-
             # Sort-direction constants use string storage, including when
             # propagated through helper parameters and return values.
             if ns == "order":
-                return PineType.STRING
-
-            # format.* constants — Pine ``const string`` ("mintick",
-            # "percent", ...). Codegen emits them as std::string literals
-            # (consumed by pine_str_tostring), so bare reads must type STRING
-            # for the declared C++ variable to match.
-            if ns == "format":
-                return PineType.STRING
-
-            # text.* constants (align_left, align_right, etc.)
-            if ns == "text":
                 return PineType.STRING
 
             # extend.* constants (left, right, both, none)

@@ -68,6 +68,7 @@ import re
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import cached_property
 
 from ..ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, BreakStmt, ColorLiteral, ContinueStmt, ExprStmt,
@@ -80,6 +81,7 @@ from ..analyzer import (
     FuncInfo, TACallSite, TA_MULTI_CTOR, TA_NO_CTOR, TA_PERIOD_ARG,
 )
 from ..analyzer.value_bindings import ValueBindings
+from ..collection_history import NA_ARRAY_MESSAGE, history_annotation, requested_history_refusal
 from .. import signatures as sigs
 from ..errors import CompileError, Phase
 from ..external_requests import (
@@ -1029,7 +1031,7 @@ class SecurityEmitter:
         bindings. Expanding its condition here would evaluate it twice
         when the script already bound the timeframe to a name.
         """
-        from ..support_checker import PINE_TF_SUFFIXES
+        from ..support_checker import REQUEST_TF_SUFFIXES
         if item.get("runtime_context"):
             args = [self._visit_expr(tf_node)]
             args.extend(self._visit_expr(item[key]) if item.get(key) is not None else "false"
@@ -1056,7 +1058,7 @@ class SecurityEmitter:
             target += "_"
         value = self._visit_expr(tf_node)
         lines = ["([&]() {", f"    const std::string {target} = {value};"]
-        suffixes = self._cpp_string_escape("".join(PINE_TF_SUFFIXES))
+        suffixes = self._cpp_string_escape("".join(REQUEST_TF_SUFFIXES))
         label = ("request.security_lower_tf" if item.get("is_lower_tf_array")
                  else "request.security")
         # A numeric family's finite remainder can also be na on a runtime
@@ -1221,93 +1223,76 @@ class SecurityEmitter:
 
     def _check_security_tf_arms(self, node, resolving: set[str], *,
                                 validate_literals: bool = True) -> None:
-        """Refuse an invalid timeframe string a registration-time timeframe
-        expression can select: the expression itself, a ternary or switch
-        arm, read through the constants and globals it names.
+        """Validate the result leaves after expanding globals and arm-local lets.
 
-        If/switch arms known to be empty need a measured chart-timeframe
-        value before admission. Scalar ternaries keep their existing route.
+        Empty strings denote the chart timeframe in every selection. Input
+        defaults and the literals in selectors are not result values.
         """
-        def check_empty_selection(value, selection_arm=False) -> None:
-            if isinstance(value, StringLiteral):
-                if selection_arm and value.value == "":
-                    from ..diagnostic_codes import render_diagnostic
+        substituted = self._substitute_tf_input_reads(node, resolving)
+        if not validate_literals:
+            return
 
-                    message, hint = render_diagnostic("PF-E3105", {})
-                    self._codegen_error(value, message, hint=hint)
+        def check(value) -> None:
+            if isinstance(value, StringLiteral):
+                self._refuse_invalid_security_tf(value.value, value)
             elif isinstance(value, Ternary):
-                check_empty_selection(value.true_val, selection_arm)
-                check_empty_selection(value.false_val, selection_arm)
+                check(value.true_val)
+                check(value.false_val)
             elif (isinstance(value, FuncCall) and isinstance(value.callee, Identifier)
-                  and value.callee.name == "string" and len(value.args) == 1
-                  and not value.kwargs):
-                # A typed arm-local string let retains its identity cast.
-                check_empty_selection(value.args[0], selection_arm)
+                  and value.callee.name == "string" and len(value.args) == 1):
+                # bind_builtin_keywords puts string(x=...) in the same slot.
+                check(value.args[0])
             elif isinstance(value, (IfStmt, SwitchStmt)):
                 arms = ((value.body, value.else_body) if isinstance(value, IfStmt)
                         else [body for _, body in value.cases] + [value.default_body])
                 for body in arms:
                     if body:
-                        terminal = body[-1]
-                        check_empty_selection(
-                            terminal.expr if isinstance(terminal, ExprStmt) else terminal,
-                            True,
-                        )
+                        last = body[-1]
+                        check(last.expr if isinstance(last, ExprStmt) else last)
 
-        # Both scalar and block selections reach registration here. Existing
-        # substitution follows constants/globals and resolves block-local lets,
-        # retaining the empty literal's location. Input defaults are not values.
-        substituted = self._substitute_tf_input_reads(node, resolving)
-        check_empty_selection(substituted)
-
-        def check(value) -> None:
-            if isinstance(value, StringLiteral):
-                if validate_literals:
-                    self._refuse_invalid_security_tf(value.value, value)
-            elif isinstance(value, Ternary):
-                check(value.true_val)
-                check(value.false_val)
-            elif isinstance(value, SwitchStmt):
-                arms = [body for _case, body in value.cases]
-                for body in arms + ([value.default_body] if value.default_body else []):
-                    if len(body) == 1 and isinstance(body[0], ExprStmt):
-                        check(self._substitute_tf_input_reads(body[0].expr, resolving))
-
-        if self._security_selection_has_block_arms(node):
-            check(substituted)
-            return
-        check(node if isinstance(node, SwitchStmt)
-              else substituted)
+        check(substituted)
 
     def _security_tf_literal(self, tf: str) -> str:
         """A timeframe string as the C++ string literal registration and the
         evaluator's ``timeframe.*`` reads spell it."""
         return f'"{self._cpp_string_escape(tf)}"'
 
-    def _security_lookahead_value(self, node):
-        """A computed lookahead's value before on_bar initializes its aliases."""
-        if node is None or isinstance(node, MemberAccess):
-            return None
-        from ..security_contexts import ScriptIndex, resolve_barmerge_value
+    def _security_tf_inventory(self):
+        """Reuse the timeframe inventory even when series expansion was skipped."""
+        inventory = getattr(self, "_security_tf_values", None)
+        if inventory is None:
+            from .timeframe_values import TimeframeValues
 
-        index = getattr(self, "_security_barmerge_index", None)
-        if index is None:
-            index = self._security_barmerge_index = ScriptIndex(self.ctx.ast)
-        value = resolve_barmerge_value(index, node, "lookahead_on", "lookahead_off")
-        if value is None:
-            self._codegen_error(
-                node,
-                "request.security lookahead must be barmerge.lookahead_on or barmerge.lookahead_off.",
-                hint="Use barmerge.lookahead_* constants selected by values fixed before the first bar.",
-            )
+            inventory = self._security_tf_values = TimeframeValues(self)
+        return inventory
+
+    def _security_merge_value(self, node, family, error_code):
+        """Resolve the same fixed enum arguments as the support checker."""
+        if node is None:
+            return None
+        from ..security_contexts import resolve_barmerge_value
+        on, off = f"{family}_on", f"{family}_off"
+        value = resolve_barmerge_value(self._security_tf_inventory().index, node, on, off)
+        # A member of an object bound to a declaration or parameter is a field
+        # read at run time, not an unproven merge constant.
+        field_read = (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+                      and ValueBindings.has_value_binding(node.object))
+        if value is None and not field_read:
+            from ..diagnostic_codes import render_diagnostic
+            self._codegen_error(node, *render_diagnostic(error_code, {}))
         return value
 
-    def _security_lookahead_expr(self, value) -> str | None:
-        if value is None:
+    def _security_barmerge_expr(self, value, node, family) -> str | None:
+        if value is None or node is None:
             return None
-        if isinstance(value, MemberAccess):
-            return "true" if value.member == "lookahead_on" else "false"
-        return f"static_cast<bool>({self._security_tf_runtime_expr(value)})"
+        # Registration evaluates the resolved selection whenever a condition
+        # survives the proof, also when its arms name one constant.
+        from ..security_contexts import resolve_barmerge_selection
+        selection = resolve_barmerge_selection(
+            self._security_tf_inventory().index, node, f"{family}_on", f"{family}_off")
+        if selection is None or isinstance(selection, MemberAccess):
+            return None
+        return f"static_cast<bool>({self._security_tf_runtime_expr(selection)})"
 
     def _security_tf_unresolved(self, tf_node, what: str) -> None:
         """Refuse a request.security timeframe registration cannot compute."""
@@ -1869,14 +1854,7 @@ class SecurityEmitter:
                         return self._security_selection_arm_expr(block(info.node.body, bound), value)
                     finally:
                         functions.remove(name)
-                pure = (
-                    (namespace is None and name in self._SECURITY_TF_REPLAY_CALLS)
-                    or (namespace in self._SECURITY_TF_REPLAY_NAMESPACES
-                        and (namespace, name) != ("math", "random"))
-                    or (namespace == "timeframe"
-                        and name in self._SECURITY_TF_REPLAY_TIMEFRAME_CALLS)
-                )
-                if not pure:
+                if not self._security_tf_replay_builtin(value):
                     fail(value, "call", f"call without purity proof {namespace + '.' if namespace else ''}{name}")
                 # Input defaults/options are descriptors, not runtime reads.
                 if namespace == "input" or (namespace is None and name == "input"):
@@ -2031,6 +2009,14 @@ class SecurityEmitter:
     _SECURITY_TF_REPLAY_TIMEFRAME_CALLS = frozenset({"in_seconds", "from_seconds"})
     _SECURITY_TF_REPLAY_MEMBERS = frozenset({"timeframe", "syminfo", "math", "format"})
     _SECURITY_TF_REPLAY_OPS = frozenset({":=", "+=", "-=", "*=", "/=", "%="})
+
+    def _security_tf_replay_builtin(self, call: FuncCall) -> bool:
+        name, namespace = self._effect_builtin_callee(call)
+        return (namespace, name) not in _SECURITY_IMPURE_CALLS and (
+            (namespace is None and name in self._SECURITY_TF_REPLAY_CALLS)
+            or namespace in self._SECURITY_TF_REPLAY_NAMESPACES
+            or (namespace == "timeframe" and name in self._SECURITY_TF_REPLAY_TIMEFRAME_CALLS)
+        )
 
     def _security_tf_replay_prologue(self) -> list[str]:
         """The first bar's computation of the reassigned globals the requests'
@@ -2275,11 +2261,7 @@ class SecurityEmitter:
                     key = ("declaration", id(binding))
                     if key in active:
                         return binding.is_var or binding.is_varip
-                    inventory = getattr(self, "_security_tf_values", None)
-                    if inventory is None:
-                        from .timeframe_values import TimeframeValues
-
-                        inventory = self._security_tf_values = TimeframeValues(self)
+                    inventory = self._security_tf_inventory()
                     writes = inventory.writes.get(inventory._binding(value), ())
                     if ((binding.is_var or binding.is_varip)
                             and any(write.op != ":=" for write in writes)):
@@ -2437,17 +2419,9 @@ class SecurityEmitter:
                 return True
             return self._security_tf_replay_reads(value, reads, seen | {name})
         if isinstance(node, MemberAccess):
-            return (isinstance(node.object, Identifier)
-                    and node.object.name in self._SECURITY_TF_REPLAY_MEMBERS)
+            return ValueBindings.namespace_name(node.object) in self._SECURITY_TF_REPLAY_MEMBERS
         if isinstance(node, FuncCall):
-            func_name, namespace = self._resolve_callee(node.callee)
-            if not (
-                (namespace is None and func_name in self._SECURITY_TF_REPLAY_CALLS)
-                or (namespace in self._SECURITY_TF_REPLAY_NAMESPACES
-                    and (namespace, func_name) != ("math", "random"))
-                or (namespace == "timeframe"
-                    and func_name in self._SECURITY_TF_REPLAY_TIMEFRAME_CALLS)
-            ):
+            if not self._security_tf_replay_builtin(node):
                 return False
             return all(
                 self._security_tf_replay_reads(arg, reads, seen)
@@ -2606,15 +2580,42 @@ class SecurityEmitter:
             "currency_node": None,
         }
 
-    def _security_chart_publication_eligible(
-        self, item: dict, resolved_tf: str | None,
-    ) -> bool:
-        """Select the chart symbol's bare built-in ``close`` for two literal requests.
+    @cached_property
+    def _unread_security_payloads(self) -> set[int]:
+        """A request stored in an unread global needs no chart projection.
 
-        Both require literal ``barmerge.lookahead_on`` and omitted gaps.
-        For ``D`` or ``1D``, the engine decides whether the request is higher
-        than the chart. For ``W`` or ``1W``, only a daily chart registers for
-        publication; other chart timeframes register the plain evaluator.
+        Keep evaluating the request. Only omit the extra published value.
+        A helper's final declaration can return implicitly, and trace reads
+        live outside the program body, so neither is an unused chart result.
+        """
+        index = self._security_tf_inventory().index
+        unused = set(index.decls).difference(index.refs.values(), index.unstable)
+        # A trace read keeps the declaration it is bound to, not every
+        # declaration spelled like it; a callee binds no value.
+        for pragma in self.ctx.pf_trace_pragmas or ():
+            for node, _ in iter_ast_nodes(pragma.expr_node):
+                binding = (self.ctx.identifier_decl_bindings.get(id(node))
+                           if isinstance(node, Identifier) else None)
+                if binding is not None:
+                    unused.discard(index.decl_binding.get(binding))
+        # A discovered request is matched by the identity of its payload node,
+        # which only its own call holds: the declaration's value is that call.
+        discovered = {id(item["expr_node"]) for item in self._security_calls
+                      if item.get("expr_node") is not None}
+        return {
+            id(payload)
+            for stmt in self.ctx.ast.body
+            if isinstance(stmt, VarDecl) and isinstance(stmt.value, FuncCall)
+            and (payload := _request_payload(stmt.value)) is not None
+            and id(payload) in discovered
+            and index.decl_binding.get((id(stmt), stmt.name)) in unused
+        }
+
+    def _security_chart_publication_eligible(self, item: dict) -> bool:
+        """The publisher projects the chart symbol's unshifted close.
+
+        Registration receives both periods. The engine decides whether the
+        requested period is higher, including periods computed at setup.
         """
         if (
             item.get("dead")
@@ -2624,47 +2625,22 @@ class SecurityEmitter:
             or item.get("runtime_context")
             or item.get("series_tf_extra")
             or item.get("series_tf_sites")
-            or item.get("gaps_node") is not None
-            or resolved_tf not in {"D", "1D", "W", "1W"}
+            or id(item["expr_node"]) in self._unread_security_payloads
         ):
             return False
-        expression = item.get("expr_node")
-        if not (
-            isinstance(expression, Identifier)
-            and expression.name == "close"
-            and self.ctx.identifier_binding_nodes.get(id(expression)) is None
-        ):
+        index = self._security_tf_inventory().index
+        expression = index.immutable_source(item["expr_node"])
+        if ValueBindings.namespace_name(expression) != "close":
             return False
-        if resolved_tf in {"W", "1W"}:
-            # A helper's registration can already hold its caller's literal
-            # timeframe. Check the arguments written at the request itself.
-            requests = getattr(self, "_weekly_close_requests", None)
-            if requests is None:
-                requests = self._weekly_close_requests = {
-                    id(node.args[2] if len(node.args) > 2 else node.kwargs.get("expression")): node
-                    for node, _ in iter_ast_nodes(self.ctx.ast)
-                    if isinstance(node, FuncCall)
-                    and self._resolve_callee(node.callee) == ("security", "request")
-                }
-            call = requests.get(id(expression))
-            if call is None:
-                return False
-            symbol = call.args[0] if call.args else call.kwargs.get("symbol")
-            timeframe = call.args[1] if len(call.args) > 1 else call.kwargs.get("timeframe")
-            lookahead = call.kwargs.get("lookahead")
-        else:
-            symbol = item.get("symbol_node")
-            timeframe = item.get("tf_node")
-            lookahead = item.get("lookahead_node")
-        return (
-            is_chart_symbol(symbol)
-            and isinstance(timeframe, StringLiteral)
-            and timeframe.value == resolved_tf
-            and isinstance(lookahead, MemberAccess)
-            and isinstance(lookahead.object, Identifier)
-            and lookahead.object.name == "barmerge"
-            and lookahead.member == "lookahead_on"
-        )
+        from ..request_discovery import _Fold, _fold
+        from ..support_checker import timeframe_syntax_error
+
+        # Request syntax also passes through strings outside the Pine period
+        # grammar. Keep their ordinary registration and their original text.
+        period = _fold(_Fold(self), index.immutable_source(item["tf_node"]))
+        if isinstance(period, str) and period and timeframe_syntax_error(period):
+            return False
+        return is_chart_symbol(index.immutable_source(item.get("symbol_node")))
 
     def _security_ta_tuple_element_field(self, name: str) -> str | None:
         """The result field a global names when a top-level tuple declaration
@@ -2725,6 +2701,9 @@ class SecurityEmitter:
         return f"{self._security_state_name(sec_id, name)}_initialized"
 
     def _security_cpp_type_for_mutable(self, name: str, info) -> str:
+        decl = getattr(info, "decl_node", None)
+        if (id(decl), name) in getattr(self, "_index_int_widths", {}):
+            return "double"
         if getattr(info, "is_series", False):
             return self._series_type_for(name)
         return self._persistent_scalar_cpp_type(name, getattr(info, "pine_type", PineType.FLOAT))
@@ -3009,16 +2988,11 @@ class SecurityEmitter:
             return None
         return None
 
-    # Narrow approximations used only while resolving a request.security()
-    # history index to a literal. This is not chart-scope barstate lowering:
-    # visit_expr emits runtime state for islast/islastconfirmedhistory, whereas
-    # this security-index folder currently treats them as false. Other flags
-    # (isfirst/isnew/isconfirmed) remain unknown and are deliberately absent.
+    # Only batch invariants can select a history offset at translation time.
+    # Other flags use the same runtime reads as ordinary expressions.
     _SECURITY_CONST_BARSTATE = {
         "isrealtime": False,
-        "islast": False,
         "ishistory": True,
-        "islastconfirmedhistory": False,
     }
 
     def _fold_security_const_bool(
@@ -3029,19 +3003,15 @@ class SecurityEmitter:
     ) -> bool | None:
         """Fold a boolean expression to a compile-time constant, or None.
 
-        Only reduces expressions whose non-literal leaves have a narrow
-        request.security history-index approximation above; anything else
-        returns None. Used to resolve a request.security history index
+        Only reduces expressions whose non-literal leaves are fixed in
+        batch mode. Used to resolve a request.security history index
         expressed as ``barstate.isrealtime ? 1 : 0`` and friends."""
         if resolving is None:
             resolving = set()
         if isinstance(node, BoolLiteral):
             return bool(node.value)
-        if (
-            isinstance(node, MemberAccess)
-            and isinstance(node.object, Identifier)
-            and node.object.name == "barstate"
-        ):
+        if (isinstance(node, MemberAccess)
+                and ValueBindings.namespace_name(node.object) == "barstate"):
             return self._SECURITY_CONST_BARSTATE.get(node.member)
         if isinstance(node, UnaryOp) and node.op == "not":
             inner = self._fold_security_const_bool(
@@ -3101,11 +3071,11 @@ class SecurityEmitter:
 
         Extends ``_literal_int_for_security_index`` by also resolving the index
         through helper-parameter bindings and global aliases and constant-folding
-        a ternary whose condition has a security-index barstate approximation
+        a ternary whose condition has a constant batch value
         (e.g. ``idxHigher = barstate.isrealtime ? 1 : 0`` -> 0). A literal index
         short-circuits on the first line, so behaviour is unchanged for every
         already-literal index. Returns None when the index cannot be reduced to
-        a compile-time literal, so the caller keeps its existing rejection."""
+        a compile-time literal, so the caller can emit a dynamic offset."""
         direct = self._literal_int_for_security_index(node)
         if direct is not None:
             return direct
@@ -3722,7 +3692,7 @@ class SecurityEmitter:
             if self._budget is not None:
                 self._budget.check(node.loc, Phase.CODEGEN)
             if (isinstance(node, FuncCall)
-                    and self._resolve_callee(node.callee)[1] == "request"):
+                    and self._effect_builtin_callee(node)[1] == "request"):
                 nested_request = True
             if isinstance(node, Identifier):
                 if (self._security_identifier_is_global_binding(node)
@@ -3781,8 +3751,9 @@ class SecurityEmitter:
                     walk(argument, inventory, result_history, conditional, globals)
                 return
             if isinstance(node, FuncCall):
-                name, namespace = self._resolve_callee(node.callee)
+                name, namespace = self._effect_builtin_callee(node)
                 if (self._get_ta_site(node) is None
+                        and (namespace, name) not in _SECURITY_IMPURE_CALLS
                         and ((namespace is None and name in _SECURITY_PURE_CALLS)
                              or namespace in _SECURITY_PURE_CALL_NAMESPACES)):
                     for argument in (*node.args, *node.kwargs.values()):
@@ -5584,6 +5555,7 @@ class SecurityEmitter:
                 and (
                     (isinstance(n.object, FuncCall)
                      and self._get_ta_site(n.object) is None)
+                    or (history_annotation(n) or {}).get("use") == "requested"
                     or self._is_compound_history_object(n.object)
                     or self._security_global_history_value(n) is not None
                 )
@@ -5789,6 +5761,18 @@ class SecurityEmitter:
             lines.append(f"    int {self._security_bar_index_member(sec_id)} = -1;")
         reads = self._collect_security_expr_hist_subscripts(expr_node)
         for idx, (node, may_skip) in enumerate(reads):
+            name = f"_sec{sec_id}_expr_hist_{idx}"
+            if (history_annotation(node) or {}).get("use") == "requested":
+                plan = self._security_chart_arrays().get(node.object.name)
+                if plan is None:
+                    self._codegen_error(node, requested_history_refusal(node))
+                cpp_t = f"std::shared_ptr<const {self._type_spec_to_cpp(plan[1])}>"
+                self._security_expr_hist_by_node[(sec_id, id(node))] = {
+                    "name": name, "type": cpp_t, "object": node.object,
+                    "may_skip": may_skip, "tuple_global": False,
+                }
+                lines.append(f"    Series<{cpp_t}> {name}{mbb_suffix};")
+                continue
             # A session.* flag is a bool: its history reads false, not na,
             # before the first requested bar.
             value = self._security_global_history_value(node)
@@ -5810,7 +5794,6 @@ class SecurityEmitter:
                 cpp_t = self._infer_type(node.object)
             if cpp_t not in ("double", "int", "int64_t", "bool", "std::string"):
                 cpp_t = "double"
-            name = f"_sec{sec_id}_expr_hist_{idx}"
             self._security_expr_hist_by_node[(sec_id, id(node))] = {
                 "name": name,
                 "type": cpp_t,
@@ -5870,6 +5853,10 @@ class SecurityEmitter:
             lambda arg: arg,
             intrinsic=sigs.get_intrinsic("math", func_name),
         )
+        if func_name == "round" and len(arg_nodes) == 2:
+            literal = self._constant_round_literal(node)
+            if literal is not None:
+                return literal
         intrinsic = sigs.MATH_FUNCTIONS.get(func_name)
         params = (max(intrinsic.signatures, key=lambda sig: len(sig.params)).params
                   if intrinsic is not None else [])
@@ -6177,6 +6164,8 @@ class SecurityEmitter:
 
     def _security_helper_series_type(self, stmt: VarDecl) -> str:
         """Resolve the declaration, not the C++ type of a nullable initializer."""
+        if (id(stmt), stmt.name) in getattr(self, "_index_int_widths", {}):
+            return "double"
         if (stmt.annotations or {}).get(FLOAT_REASSIGNMENT):
             return "double"
         if self._security_helper_var_is_color(stmt):
@@ -8045,6 +8034,107 @@ class SecurityEmitter:
             if idx < len(all_args) and all_args[idx] is not None
         ]
 
+    def _security_ta_ctor_literal(self, placed, final) -> str:
+        """A requested copy needs a proven size even between two writes."""
+        from .constant_values import constant_number
+
+        decl, before, after = placed
+        source = decl
+        if before:
+            source, controls = before[-1]
+            if controls is not None or source.op != ":=":
+                return ""
+        # The numeric final-value cache need not contain a stored flag.
+        if isinstance(source.value, BoolLiteral):
+            return "true" if source.value.value else "false"
+        if not before or not after:
+            return self._ta_ctor_literal(placed, final)
+        # Only the preceding store supplies this read, never an input default
+        # or the right-hand side of a compound assignment.
+        number = constant_number(self, self.ctx.ast, source.value)
+        return str(number) if number is not None else ""
+
+    def _security_ta_ctor_placements(self, at, binding, decl):
+        """Place a callable's read at each top-level call that reaches it."""
+        pending = [at]
+        expanded = set()
+        while pending:
+            point = pending.pop()
+            placed = self._writes_around(point, binding, declaration=decl)
+            if placed is None:
+                owner = self._enclosing_statement(point)
+                if isinstance(owner, (FuncDef, MethodDef)):
+                    # A wrapper can be reached by many paths. Its callers
+                    # give the same set of read positions on every path.
+                    body = id(owner.body)
+                    if body not in expanded:
+                        expanded.add(body)
+                        pending.extend(self._callable_calls().get(body, ()))
+                    continue
+            yield placed
+
+    def _security_ta_ctor_literals(self, item: dict, site: TACallSite,
+                                   stack: tuple) -> dict[int, str]:
+        """Literal constructor slots of a requested copy, before planning it.
+
+        A helper can bind the same slot differently in each request. Resolve
+        the declaration from the bound read. Both request forms evaluate their
+        payload at the request, but a global evaluates its own initializer.
+        """
+        if not site.ctor_args or not self._writes_by_decl:
+            return {}
+        at = item["expr_node"]
+        if stack:
+            # The outermost helper call can itself be in a global initializer.
+            at = next((frame.call for frame in stack
+                       if isinstance(frame, _SecurityHelperArgumentFrame)
+                       and frame.call is not None), at)
+        else:
+            span = item.get("ta_range")
+            if not span or self._ta_index_by_site_id[id(site)] not in range(*span):
+                at = site.node
+        literals = {}
+        nodes = site.ctor_nodes or getattr(site, "_bound_ctor_nodes", ())
+        for pos, node in enumerate(nodes):
+            if not isinstance(node, Identifier):
+                continue
+            read = self._security_helper_bound_ast(node, stack) if stack else node
+            if not isinstance(read, Identifier):
+                continue
+            decl = self._ta_read_declaration(read)
+            binding = (id(decl), read.name)
+            if (binding not in self._writes_by_decl
+                    or id(decl) not in self._direct_program_var_decl_nodes
+                    or decl.is_var or decl.is_varip):
+                continue
+            # An input default is not a final literal. Keep its live reset.
+            final = (None if read.name in self._input_backed_vars
+                     else self._known_vars.get(read.name))
+            values = set()
+            later_write = False
+            for placed in self._security_ta_ctor_placements(at, binding, decl):
+                if placed is None:
+                    values.add(None)
+                    break
+                later_write |= bool(placed[2])
+                values.add(self._security_ta_ctor_literal(placed, final))
+            # All calls share this constructor. Only reads after every write
+            # may fall back to the final runtime expression.
+            literal = values.pop() if len(values) == 1 else None
+            if literal:
+                literals[pos] = literal
+                if later_write and not stack:
+                    self._requested_ctor_reads[id(read)] = literal
+            elif later_write or literal is None:
+                kind = "flag" if self._ta_ctor_arg_is_bool(site, pos) else "length"
+                self._codegen_error(
+                    read,
+                    f"Unsupported requested-context TA constructor {kind} '{read.name}' "
+                    f"for {site.class_name}: another line writes '{read.name}', and "
+                    "its value where the request runs is not known.",
+                )
+        return literals
+
     def _security_ta_ctor_args_for_variant(
         self,
         sec_id: int,
@@ -8062,17 +8152,20 @@ class SecurityEmitter:
         must not share that first snapshot.  Re-lower the constructor AST
         through the exact helper binding stack used to key the variant.
 
-        Calls outside an inlined helper retain the established string path so
-        input-backed runtime resets and direct top-level TA sites stay
-        byte-compatible.  The optional boolean list records, per argument,
-        whether the source AST is a bar-invariant scalar after resolving its
-        exact helper bindings.  Runtime-reset collection uses that provenance
+        A literal at the request takes precedence over the final-value text
+        for both initialization and reset. The optional boolean list records
+        whether each argument is a bar-invariant scalar after resolving its
+        exact helper bindings. Runtime-reset collection uses that provenance
         to reuse trusted lowered C++ without allowing a mixed input + series
         expression merely because it contains a generated ``get_input_*`` call.
         """
         fallback = list(
             site.ctor_args if fallback_args is None else fallback_args
         )
+        signature = self._security_binding_stack_signature(helper_binding_stack)
+        literals = self._security_ta_literals.get((sec_id, id(site), signature), {})
+        for pos, literal in literals.items():
+            fallback[pos] = literal
         if not helper_binding_stack:
             return fallback, None
         arg_nodes = self._security_ta_ctor_arg_nodes(site)
@@ -8091,7 +8184,7 @@ class SecurityEmitter:
         self._security_index_inputs = True
         try:
             lowered = [
-                self._build_security_expr(
+                literals[pos] if pos in literals else self._build_security_expr(
                     sec_id,
                     arg,
                     None,
@@ -8101,7 +8194,7 @@ class SecurityEmitter:
                     helper_binding_stack=helper_binding_stack,
                     emitted_lines=None,
                 )
-                for arg in arg_nodes
+                for pos, arg in enumerate(arg_nodes)
             ]
             stability = [
                 self._security_ta_ctor_arg_is_stable(arg, helper_binding_stack)
@@ -8513,14 +8606,15 @@ class SecurityEmitter:
         self,
         site: TACallSite,
         security_mutable_names: set[str],
-        helper_binding_stack: tuple[dict[str, ASTNode], ...] | None = None,
+        variant: dict,
     ) -> bool:
         # A top-level ``var int L = 5`` is normally classified as mutable by
         # request.security because persistent state is rebound per requested
         # context.  The TA constructor does not read that mutable member when
         # ``L`` passed the declaration-exact stable-literal admission proof:
         # all main/requested-context buffers are sized directly from ``5``.
-        # Remove only those admitted names for this ctor-dependency query.
+        # A slot already sized at the request also needs no mutable read.
+        # Exempt that slot only: another argument can read the same name.
         # Compute arguments and every other security mutability path retain
         # the full set, and helper bindings still resolve transitively before
         # checking the reduced set.
@@ -8531,9 +8625,10 @@ class SecurityEmitter:
             self._expr_depends_on_security_mutables(
                 arg,
                 ctor_mutable_names,
-                helper_binding_stack=helper_binding_stack,
+                helper_binding_stack=variant["binding_stack"],
             )
-            for arg in self._security_ta_ctor_arg_nodes(site)
+            for pos, arg in enumerate(self._security_ta_ctor_arg_nodes(site))
+            if pos not in variant["ctor_literals"]
         )
 
     def _collect_security_ta_binding_stacks(
@@ -10206,26 +10301,15 @@ class SecurityEmitter:
             depends_on_mutables = False
             for variant in variants:
                 helper_binding_stack = variant.get("binding_stack", ())
-                if self._security_ta_ctor_depends_on_mutables(
-                    site,
-                    security_mutable_names,
-                    helper_binding_stack,
-                ) and self._ta_security_plan(
-                    sec_id, site, helper_binding_stack
-                ) is not None:
-                    # The lowered length is read per call (a series one
-                    # through the rebound value): run after the rebinds.
+                if self._security_ta_ctor_depends_on_mutables(site, security_mutable_names, variant):
+                    if self._ta_security_plan(sec_id, site, helper_binding_stack) is None:
+                        self._codegen_error(
+                            site.node or expr_node,
+                            "request.security does not support TA constructor args that depend on rebound mutable globals",
+                            hint="Keep TA constructor arguments immutable/simple inside request.security(), or hoist the TA call outside the security expression.",
+                        )
+                    # A per-call length can read the rebound value.
                     depends_on_mutables = True
-                elif self._security_ta_ctor_depends_on_mutables(
-                    site,
-                    security_mutable_names,
-                    helper_binding_stack,
-                ):
-                    self._codegen_error(
-                        site.node or expr_node,
-                        "request.security does not support TA constructor args that depend on rebound mutable globals",
-                        hint="Keep TA constructor arguments immutable/simple inside request.security(), or hoist the TA call outside the security expression.",
-                    )
                 if self._security_ta_depends_on_mutables(
                     site,
                     security_mutable_names,
@@ -10778,11 +10862,11 @@ class SecurityEmitter:
         return True
 
     def _security_chart_arrays(self) -> dict:
-        """Fresh top-level array.from bindings used exclusively by getters.
+        """Fresh top-level array.from bindings used only by getters and snapshot reads.
 
         A reference used anywhere else can alias, mutate or retain the array.
         Such a binding is deliberately absent, including indirect writes
-        through a helper, a field, an alias or collection history.
+        through a helper, a field or an alias.
         """
         cached = getattr(self, "_security_chart_arrays_cache", None)
         if cached is not None:
@@ -10816,6 +10900,8 @@ class SecurityEmitter:
                     pair = self._security_array_get_nodes(node)
                     if pair is not None and pair[0].name in arrays:
                         allowed.add(id(pair[0]))
+                elif (history_annotation(node) or {}).get("use") == "requested":
+                    allowed.add(id(node.object))
                 elif (isinstance(node, Identifier) and node.name in arrays
                       and self._security_identifier_is_global_binding(node)):
                     references.append(node)
@@ -10837,8 +10923,8 @@ class SecurityEmitter:
             return (*pair, *info)
         return None
 
-    def _build_security_chart_array_get(self, node, plan, args: tuple) -> str:
-        """Build one requested array per evaluation and borrow it at each get."""
+    def _security_array_operands(self, plan, args: tuple, *, index_call=None) -> tuple[str, str]:
+        """Build one requested array per evaluation; keep each index lazy."""
         receiver, index, decl, spec = plan
         sec_id, ta_range, ta_results, resolving, mutable_names, bindings, lines = args
         values = self._security_array_values
@@ -10878,11 +10964,70 @@ class SecurityEmitter:
                 definitions.append(f"        const auto {name} = {value};")
                 values[receiver.name] = name
             index_cpp = self._build_security_expr(
-                sec_id, index, ta_range, ta_results, resolving, mutable_names, bindings, lines)
+                sec_id, index, ta_range, ta_results, resolving, mutable_names, bindings, lines,
+                lower_call=index_call)
         finally:
             self._security_array_inputs_active = active
         self._security_requested_used = True
-        return self._array_method_expr(values[receiver.name], "get", [index_cpp], spec, node)
+        return values[receiver.name], index_cpp
+
+    def _build_security_chart_array_get(self, node, plan, args: tuple) -> str:
+        value, index = self._security_array_operands(
+            plan, args, index_call=self._array_get_index_expr)
+        index = self._stored_get_index(plan[1], index)
+        return self._array_method_expr(value, "get", [index], plan[3], node)
+
+    def _security_array_snapshot(self, node, args: tuple) -> str:
+        meta = self._security_expr_hist_by_node.get((args[0], id(node)))
+        if meta is None or getattr(self, "_security_array_values", None) is None:
+            self._codegen_error(node, requested_history_refusal(node))
+        plan = self._security_chart_arrays()[node.object.name]
+        value, index = self._security_array_operands((node.object, node.index, *plan), args)
+        # Only replayable inputs reach this point. A skipped read can use
+        # the same requested initializer without evaluating its index.
+        inner = f"std::make_shared<const {self._type_spec_to_cpp(plan[1])}>({value})"
+        snapshot = self._security_expression_history_read(
+            args[0], node, meta, inner, index, args[5],
+            fallback=inner if meta["may_skip"] else None)
+        return (f"([&]() {{ auto _pf_prior = {snapshot}; "
+                f'if (!_pf_prior) _PF_COLLECTION_STOP("na_reference", "array", "{NA_ARRAY_MESSAGE}"); '
+                f"return *_pf_prior; }}())")
+
+    def _security_expression_history_read(
+        self, sec_id, node, meta, inner, index_cpp, bindings, fallback,
+    ) -> str:
+        """Use one completed-bar clock for requested expression values."""
+        hist, cpp_t = meta["name"], meta["type"]
+        index_cpp, offset_check = self._history_offset_initializer_cpp(
+            index_cpp, node.index, "_hidx",
+            constant=self._resolve_security_index_literal(node.index, bindings) is not None,
+        )
+        index_cpp = self._coerce_int_slot_with_cast(index_cpp, node.index, "int")
+        pushes = getattr(self, "_security_global_hist_pushes", None)
+        if pushes is not None:
+            # A helper or loop can read the slot repeatedly. Stage the last
+            # value and let _emit_security_evaluator push it once at close.
+            pushes.setdefault((hist, cpp_t), fallback)
+            return (
+                f"([&]() -> {cpp_t} {{ "
+                f"{cpp_t} _hv = ({inner}); "
+                f"if ({self._security_history_complete(sec_id)}) "
+                f"{{ {hist}_next = _hv; {hist}_set = true; }} "
+                f"int _hidx = {index_cpp}; "
+                f"{offset_check}"
+                f"if (is_na(_hidx)) return na<{cpp_t}>(); "
+                f"return (_hidx <= 0) ? _hv : {hist}[_hidx - 1]; }}())"
+            )
+        return (
+            f"([&]() -> {cpp_t} {{ "
+            f"{cpp_t} _hv = ({inner}); "
+            f"int _hidx = {index_cpp}; "
+            f"{offset_check}"
+            f"if (is_na(_hidx)) return na<{cpp_t}>(); "
+            f"{cpp_t} _out = (_hidx <= 0) ? _hv : {hist}[_hidx - 1]; "
+            f"if ({self._security_history_complete(sec_id)}) {hist}.push(_hv); "
+            f"return _out; }}())"
+        )
 
     def _security_refuse_string_global_history(self, node: Subscript) -> None:
         self._codegen_error(
@@ -10891,7 +11036,29 @@ class SecurityEmitter:
             f"'{node.object.name}' with history, which the requested clock does not keep",
         )
 
-    def _build_security_expr(
+    def _build_security_expr(self, sec_id, expr_node, ta_range, ta_results,
+                             resolving=None, security_mutable_names=None,
+                             helper_binding_stack=None, emitted_lines=None, **options):
+        args = (ta_range, ta_results, resolving, security_mutable_names,
+                helper_binding_stack, emitted_lines)
+        if id(expr_node) in getattr(self, "_index_int_stores", ()):
+            # The selected write already handles the producer. Do not
+            # re-enter the getter's inline conversion on the same call.
+            options.pop("lower_call", None)
+
+            def render(operand):
+                return self._build_security_expr(sec_id, operand, *args)
+
+            def ordinary(operand):
+                return self._ordinary_security_expr(sec_id, operand, *args, **options)
+
+            return self._index_int_expr(
+                expr_node, render, ordinary,
+                lambda operand: self._security_emits_double(operand, helper_binding_stack))
+        value = self._ordinary_security_expr(sec_id, expr_node, *args, **options)
+        return self._index_int_read(expr_node, value)
+
+    def _ordinary_security_expr(
         self,
         sec_id: int,
         expr_node,
@@ -10904,8 +11071,14 @@ class SecurityEmitter:
         *,
         expected_type: str | None = None,
         argument_values: dict[int, str] | None = None,
+        lower_call=None,
     ) -> str:
-        """Build C++ expression for a security evaluator."""
+        """Build C++ expression for a security evaluator.
+
+        A consumer's ``lower_call`` follows only names expanded in place.
+        Stored values, shared results and operands of the call keep their
+        ordinary representation, even when another read is an array index.
+        """
         if expected_type in ("std::string", "int64_t") and self._selection_node_is_na(expr_node):
             return f"na<{expected_type}>()"
         if expr_node is None:
@@ -10967,6 +11140,7 @@ class SecurityEmitter:
                     security_mutable_names,
                     bound_stack,
                     emitted_lines,
+                    lower_call=lower_call,
                 )
                 if self._security_float_parameter(expr_node.name, helper_binding_stack):
                     rendered = self._security_float_cpp(rendered, bound, bound_stack)
@@ -11036,7 +11210,7 @@ class SecurityEmitter:
                         return self._build_security_expr(
                             sec_id, expr_node, ta_range, ta_results, resolving,
                             security_mutable_names, helper_binding_stack,
-                            call_clock["lines"])
+                            call_clock["lines"], lower_call=lower_call)
                     finally:
                         self._security_call_clock = call_clock
                         self._security_scope_path = call_scope
@@ -11099,6 +11273,8 @@ class SecurityEmitter:
                         security_mutable_names,
                         (),
                         prelude,
+                        lower_call=(None if shares or expr_node.name in self._security_arg_globals
+                                    else lower_call),
                     )
                 finally:
                     if hoist_shared:
@@ -11161,6 +11337,17 @@ class SecurityEmitter:
                     self._security_arg_global_values[expr_node.name] = resolved
                 return resolved
 
+        if (lower_call is not None and isinstance(expr_node, FuncCall)
+                and self._security_user_call_key(expr_node) is None):
+            def render(operand):
+                return self._build_security_expr(
+                    sec_id, operand, ta_range, ta_results, resolving,
+                    security_mutable_names, helper_binding_stack, emitted_lines)
+
+            return lower_call(
+                expr_node, render,
+                lambda operand: self._security_emits_double(operand, helper_binding_stack))
+
         if (
             isinstance(expr_node, MemberAccess)
             and ValueBindings.namespace_name(expr_node.object) == "timeframe"
@@ -11193,6 +11380,10 @@ class SecurityEmitter:
                     f"return na<double>(); return (double)({member} - _pf_bar_back); }}())")
 
         if isinstance(expr_node, Subscript):
+            if (history_annotation(expr_node) or {}).get("use") == "requested":
+                return self._security_array_snapshot(expr_node, (
+                    sec_id, ta_range, ta_results, resolving,
+                    security_mutable_names, helper_binding_stack, emitted_lines))
             if self._history_capacity is not None:
                 self._check_history_capacity_offset(
                     self._resolve_security_index_literal(expr_node.index, helper_binding_stack),
@@ -11469,14 +11660,6 @@ class SecurityEmitter:
                     helper_binding_stack,
                     emitted_lines,
                 )
-                index_cpp, offset_check = self._history_offset_initializer_cpp(
-                    index_cpp, expr_node.index, "_hidx",
-                    constant=self._resolve_security_index_literal(
-                        expr_node.index, helper_binding_stack) is not None,
-                )
-                index_cpp = self._coerce_int_slot_with_cast(
-                    index_cpp, expr_node.index, "int"
-                )
                 if self._security_reads_global_history(sec_id, expr_node):
                     # Integer consumers of a double history must preserve na
                     # when narrowing (``_security_emits_double``).
@@ -11500,48 +11683,21 @@ class SecurityEmitter:
                     emitted_lines,
                 )
                 pushes = getattr(self, "_security_global_hist_pushes", None)
-                if pushes is not None:
-                    # A helper inlines its argument at every read of its
-                    # parameter and a loop runs one read once per iteration,
-                    # so this read can run more than once on a requested bar:
-                    # each keeps the value, and the evaluator pushes the last
-                    # one once where it closes (``_emit_security_evaluator``),
-                    # after every read has seen the history before this bar.
-                    # TradingView commits one slot per requested bar.
-                    if (hist, cpp_t) not in pushes:
-                        fallback = None
-                        value = self._security_global_history_value(expr_node)
-                        if (meta["may_skip"] and value is not None
-                                and self._security_pure_expr(value, set())):
-                            # The global has a value even on a skipped read.
-                            # Render only its initializer in global scope; the
-                            # index and enclosing branch must stay lazy.
-                            fallback = self._build_security_expr(
-                                sec_id, value, None, ta_results,
-                                security_mutable_names=security_mutable_names,
-                                emitted_lines=self._security_shared_definitions,
-                            )
-                        pushes[hist, cpp_t] = fallback
-                    return (
-                        f"([&]() -> {cpp_t} {{ "
-                        f"{cpp_t} _hv = ({inner}); "
-                        f"if ({self._security_history_complete(sec_id)}) "
-                        f"{{ {hist}_next = _hv; {hist}_set = true; }} "
-                        f"int _hidx = {index_cpp}; "
-                        f"{offset_check}"
-                        f"if (is_na(_hidx)) return na<{cpp_t}>(); "
-                        f"return (_hidx <= 0) ? _hv : {hist}[_hidx - 1]; }}())"
-                    )
-                return (
-                    f"([&]() -> {cpp_t} {{ "
-                    f"{cpp_t} _hv = ({inner}); "
-                    f"int _hidx = {index_cpp}; "
-                    f"{offset_check}"
-                    f"if (is_na(_hidx)) return na<{cpp_t}>(); "
-                    f"{cpp_t} _out = (_hidx <= 0) ? _hv : {hist}[_hidx - 1]; "
-                    f"if ({self._security_history_complete(sec_id)}) {hist}.push(_hv); "
-                    f"return _out; }}())"
-                )
+                fallback = None
+                if pushes is not None and (hist, cpp_t) not in pushes:
+                    value = self._security_global_history_value(expr_node)
+                    if (meta["may_skip"] and value is not None
+                            and self._security_pure_expr(value, set())):
+                        # The global has a value even on a skipped read.
+                        # Render only its initializer in global scope; the
+                        # index and enclosing branch must stay lazy.
+                        fallback = self._build_security_expr(
+                            sec_id, value, None, ta_results,
+                            security_mutable_names=security_mutable_names,
+                            emitted_lines=self._security_shared_definitions,
+                        )
+                return self._security_expression_history_read(
+                    sec_id, expr_node, meta, inner, index_cpp, helper_binding_stack, fallback)
             ta_site = self._get_ta_site(expr_node.object)
             if ta_site is not None:
                 # ``ta.<fn>(...)[k]`` inside request.security(): the inner TA call
@@ -11895,6 +12051,9 @@ class SecurityEmitter:
                 # Every earlier build called the chart method.
                 self._security_requested_used = True
             if func_name is not None:
+                literal = self._constant_round_literal(expr_node)
+                if literal is not None:
+                    return literal
                 if argument_values is None:
                     arguments = self._security_sparse_value_arguments(expr_node, helper_binding_stack)
                     if arguments:
@@ -12796,6 +12955,8 @@ class SecurityEmitter:
 
     def _security_selection_local_member_names(self) -> set[str]:
         """Arm-only ordinary declarations need no chart member storage."""
+        from ..block_locals import decl_key
+
         expressions = getattr(self.ctx, "global_expr_map", {}) or {}
         pending = [node for info in self._security_eval_info
                    for node in (info.get("expr_node"), info.get("tf_node"),
@@ -12803,6 +12964,7 @@ class SecurityEmitter:
         # The evaluator records keep the original payload in the call table.
         pending.extend(item.get("expr_node") for item in self._security_calls)
         seen = set()
+        local_decls = set()
         names = set()
         while pending:
             root = pending.pop()
@@ -12811,11 +12973,22 @@ class SecurityEmitter:
             seen.add(id(root))
             for node, _ in iter_ast_nodes(root):
                 if isinstance(node, (IfStmt, SwitchStmt)):
-                    names.update(child.name for child, _ in iter_ast_nodes(node)
-                                 if isinstance(child, VarDecl)
-                                 and not child.is_var and not child.is_varip)
-                elif isinstance(node, Identifier) and node.name in expressions:
+                    for child, _ in iter_ast_nodes(node):
+                        if isinstance(child, VarDecl) and not child.is_var and not child.is_varip:
+                            local_decls.add(decl_key(child) or id(child))
+                            names.add(child.name)
+                elif (isinstance(node, Identifier) and node.name in expressions
+                      and self._security_identifier_is_global_binding(node)):
                     pending.append(expressions[node.name])
+        # An evaluator may use a copy of the original arm. Keep a chart
+        # member if any other declaration owns the same spelling.
+        if names:
+            for statement in self.ctx.ast.body:
+                if isinstance(statement, (FuncDef, MethodDef)):
+                    continue
+                for decl, _ in iter_ast_nodes(statement):
+                    if isinstance(decl, VarDecl) and (decl_key(decl) or id(decl)) not in local_decls:
+                        names.discard(decl.name)
         return names - self._direct_program_binding_names - set(self.ctx.series_vars)
 
     def _security_root_chart_read(
@@ -12984,6 +13157,8 @@ class SecurityEmitter:
         ``float g = 1`` global is re-emitted as ``1``)."""
         if node is None or depth > 64:
             return False
+        if (width := self._index_int_read_type(node)) is not None:
+            return width == "double"
         series_type = self._security_bound_series_type(node, helper_binding_stack)
         if series_type is not None:
             return series_type == "double"

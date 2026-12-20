@@ -43,8 +43,8 @@ int main() {
     assert _compile_and_run(cpp + driver) == "short-direction-ok\n"
 
 
-_STICKY_PERCENT_SOURCE = '''//@version=6
-strategy("sticky max drawdown percent flag", initial_capital=1000,
+_DRAWDOWN_LIMITS_SOURCE = '''//@version=6
+strategy("two drawdown limits", initial_capital=10000,
     default_qty_type=strategy.fixed, default_qty_value=10)
 strategy.risk.max_drawdown(10, strategy.percent_of_equity)
 strategy.risk.max_drawdown(500, strategy.cash)
@@ -57,16 +57,16 @@ if bar_index == 3
 '''
 
 
-def test_generated_percent_drawdown_flag_stays_sticky_after_cash_call() -> None:
-    cpp = transpile(_STICKY_PERCENT_SOURCE)
+def test_generated_tighter_cash_drawdown_limit_blocks_reentry() -> None:
+    cpp = transpile(_DRAWDOWN_LIMITS_SOURCE)
     driver = r'''
 #include <iostream>
 
 int main() {
-    // The first entry fills at 100, the deferred close fills at 40, and its
-    // 600-cash loss is above the later 500 value. If that later value clears
-    // the percent flag, the risk halt drops the bar-three entry. A sticky
-    // percent flag instead interprets 500 as 500% of peak equity, allowing it.
+    // Both limits apply. At peak equity of 10,000, 10% is 1,000, so the
+    // 500 cash limit is tighter. The entry fills at 100 on bar 1 and the
+    // close at 40 on bar 2 loses 10 * (100 - 40) = 600. That stops trading
+    // on bar 2, leaving one closed trade and no fill for bar 3's entry.
     Bar bars[] = {
         Bar{100.0, 100.0, 100.0, 100.0, 1.0, 60000},
         Bar{100.0, 100.0, 100.0, 100.0, 1.0, 120000},
@@ -78,8 +78,8 @@ int main() {
     strategy.run(bars, 5);
     if (!strategy.last_error().empty()) return 2;
     if (strategy.trade_count() != 1) return 3;
-    if (strategy.live_position_size() != 10.0) return 4;
-    std::cout << "sticky-percent-ok\n";
+    if (strategy.live_position_size() != 0.0) return 4;
+    std::cout << "drawdown-halt-ok\n";
 }
 '''
-    assert _compile_and_run(cpp + driver) == "sticky-percent-ok\n"
+    assert _compile_and_run(cpp + driver) == "drawdown-halt-ok\n"

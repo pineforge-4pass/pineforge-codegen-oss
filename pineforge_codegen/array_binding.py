@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import NoReturn
 
 from . import signatures as sigs
-from .ast_nodes import ASTNode, FuncCall, FuncDef, MemberAccess, MethodDef, Program
+from .ast_nodes import ASTNode, FuncCall, FuncDef, MemberAccess, MethodDef, NaLiteral, Program
 from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from .limits import syntax_children
 from .pine_spelling import expr_start
-from .symbols import SCALAR_TYPE_NAMES, TypeSpec
+from .symbols import SCALAR_TYPE_NAMES, PineType, TypeSpec
 
 
 ARRAY_SCALAR_CTORS = {
@@ -21,6 +22,8 @@ _ARRAY_SAME_TYPE_RESULTS = frozenset({"copy", "slice", "concat"})
 _ARRAY_ELEMENT_RESULTS = frozenset({"get", "first", "last", "pop", "shift", "remove"})
 ARRAY_TYPED_RESULTS = (
     _ARRAY_NEW_RESULT_ELEMENTS.keys() | _ARRAY_SAME_TYPE_RESULTS | _ARRAY_ELEMENT_RESULTS
+    | {name for name, function in sigs.ARRAY_FUNCTIONS.items()
+       if function.primary.return_type == PineType.STRING}
 )
 
 
@@ -66,6 +69,23 @@ def bind_array_namespace_calls(program: Program) -> None:
             call.kwargs = {}
 
 
+def array_from_element_type(
+    arguments: Iterable[tuple[ASTNode, TypeSpec | None]],
+) -> TypeSpec | None:
+    """A bare na takes its peers' type; a cast of na has its own type."""
+    elements = [spec for arg, spec in arguments if not isinstance(arg, NaLiteral)]
+    if not elements:
+        return TypeSpec.primitive("float")
+    kinds = {spec.name if spec.kind == "primitive" else None
+             for spec in elements if spec is not None}
+    if kinds <= {"int", "int64", "float"}:
+        if "float" in kinds:
+            return TypeSpec.primitive("float")
+        if "int64" in kinds and all(elements):
+            return TypeSpec.primitive("int64")
+    return elements[0]
+
+
 def array_result_spec(method: str, receiver: TypeSpec | None) -> TypeSpec | None:
     if receiver is None or receiver.kind != "array":
         return None
@@ -75,6 +95,11 @@ def array_result_spec(method: str, receiver: TypeSpec | None) -> TypeSpec | None
         return receiver.element
     if element := _ARRAY_NEW_RESULT_ELEMENTS.get(method):
         return TypeSpec.array(TypeSpec.primitive(element))
+    # A string needs string storage. Predicate signatures describe Pine
+    # values, but their existing numeric storage and bool adapters still apply.
+    record = sigs.ARRAY_FUNCTIONS.get(method)
+    if record is not None and record.primary.return_type == PineType.STRING:
+        return TypeSpec.primitive(record.primary.return_type.value)
     return None
 
 

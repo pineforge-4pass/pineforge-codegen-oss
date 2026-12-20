@@ -36,16 +36,19 @@ from __future__ import annotations
 
 import json
 
+from .analyzer.types import OperatorTypeQuery
 from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, BreakStmt, ContinueStmt,
     ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, IfStmt,
     MemberAccess, MethodDef, NaLiteral, NumberLiteral, Program, StringLiteral, Subscript,
-    SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
+    SwitchStmt, Ternary, TupleAssign, TupleLiteral, TypeDecl, VarDecl, WhileStmt,
 )
 from .errors import SourceLocation
 from .parser import short_circuits
 from .security_contexts import ScriptIndex, context_key, replace_nodes
+from .signatures import get_intrinsic, resolve_overload
+from .symbols import TypeSpec
 
 
 LOWERING_ANNOTATION = "pf_request_lowering"
@@ -140,10 +143,10 @@ _NA_SAFE_STR = frozenset({
     "tostring", "format", "length", "upper", "lower", "contains", "startswith",
     "endswith", "trim", "replace", "replace_all",
 })
-_BOOL_TA = frozenset({"cross", "crossover", "crossunder", "rising", "falling"})
 
 
 def _call_name(node: FuncCall) -> tuple[str | None, str | None]:
+    """Written call path for request keys and messages."""
     callee = node.callee
     if isinstance(callee, Identifier):
         return None, callee.name
@@ -157,6 +160,26 @@ def _call_name(node: FuncCall) -> tuple[str | None, str | None]:
             parts.append(obj.name)
             return ".".join(reversed(parts)), callee.member
     return None, None
+
+
+def _resolved_call(call: FuncCall, refs=()):
+    """Namespace, function and value receiver, before typed method dispatch.
+
+    Support checking has ScriptIndex references; later lowerings also have
+    the authored ValueBindings. A method is neither a namespace function nor
+    a bare function of the same name.
+    """
+    from .analyzer.base import _BUILTIN_NAMESPACE_NAMES
+
+    callee = call.callee
+    if isinstance(callee, MemberAccess):
+        root = callee.object
+        while isinstance(root, MemberAccess):
+            root = root.object
+        if id(root) in refs or ValueBindings.namespace_name(root) not in _BUILTIN_NAMESPACE_NAMES:
+            return None, None, callee.object
+    ns, name = _call_name(call)
+    return ns, name, None
 
 
 def recorded_key(request: FuncCall) -> tuple[dict | None, str | None]:
@@ -476,11 +499,11 @@ class _Taint:
             if isinstance(node, Identifier) and self.idx.refs.get(id(node)) in self.tainted:
                 return True
             if isinstance(node, FuncCall):
-                ns, name = _call_name(node)
+                ns, name, receiver = _resolved_call(node, self.idx.refs)
                 if ns is None and name in self.returns and name in self.idx.funcs:
                     return True
-                if (isinstance(node.callee, MemberAccess) and name in self.returns
-                        and name in self.s.methods):
+                if (receiver is not None and node.callee.member in self.returns
+                        and node.callee.member in self.s.methods):
                     return True
         return False
 
@@ -493,7 +516,7 @@ class _Taint:
             for node in _nodes(stack.pop()):
                 if not isinstance(node, FuncCall):
                     continue
-                ns, name = _call_name(node)
+                ns, name, _ = _resolved_call(node, self.idx.refs)
                 if ns is None and name in self.idx.funcs:
                     if name not in seen:
                         seen.add(name)
@@ -502,7 +525,7 @@ class _Taint:
                 if self._is_order(ns, name):
                     raise _Unsafe(f"its expression calls {ns}.{name}")
                 if not (self._is_display(node, ns, name) or self._is_pure(ns, name)):
-                    raise _Unsafe(f"its expression calls {_label(ns, name)}")
+                    raise _Unsafe(f"its expression calls {_label(*_call_name(node))}")
 
     # -- statements -------------------------------------------------------------
 
@@ -620,13 +643,12 @@ class _Taint:
                 self._expr(value, guarded)
 
     def _call(self, call: FuncCall, guarded: bool) -> None:
-        ns, name = _call_name(call)
+        ns, name, receiver = _resolved_call(call, self.idx.refs)
         args = list(call.args) + list(call.kwargs.values())
-        receiver = call.callee.object if isinstance(call.callee, MemberAccess) else None
-        if receiver is not None and not (
-                isinstance(receiver, Identifier) and id(receiver) not in self.idx.refs):
+        if receiver is not None:
             # A method call's receiver is an argument (``arr.push(x)``).
             args.append(receiver)
+            self._expr(receiver, guarded)
         tainted_args = [a for a in args if self._reads_taint(a)]
         if ns is None and name in self.idx.funcs:
             fdef = self.idx.funcs[name]
@@ -648,7 +670,7 @@ class _Taint:
             return
         if not tainted_args and self._is_pure(ns, name):
             return
-        raise _Unsafe(f"it reaches {_label(ns, name)}")
+        raise _Unsafe(f"it reaches {_label(*_call_name(call))}")
 
     # -- call families ------------------------------------------------------------
 
@@ -715,67 +737,101 @@ def _nodes(value):
 # Lowering
 # ---------------------------------------------------------------------------
 
-def _na_like(expr, funcs: dict[str, FuncDef], depth: int = 0):
-    """An ``na`` of ``expr``'s shape: a tuple of them for a tuple, ``false``
-    for a bool (TradingView reads an na bool as false), an empty string for
-    a string, else a float ``na``."""
-    if depth > 8:
-        return NaLiteral(loc=getattr(expr, "loc", None))
-    loc = getattr(expr, "loc", None)
-    if isinstance(expr, TupleLiteral):
-        return TupleLiteral(elements=[_na_like(e, funcs, depth + 1) for e in expr.elements], loc=loc)
-    if isinstance(expr, FuncCall):
-        ns, name = _call_name(expr)
-        if ns is None and name in funcs and funcs[name].body:
-            last = funcs[name].body[-1]
-            value = last.expr if isinstance(last, ExprStmt) else None
-            if isinstance(value, TupleLiteral):
-                local = {s.name: s.value for s in funcs[name].body if isinstance(s, VarDecl)}
-                return TupleLiteral(elements=[
-                    _na_scalar(e, local, loc) for e in value.elements], loc=loc)
-            if value is not None:
-                return _na_like(value, funcs, depth + 1)
-    return _na_scalar(expr, {}, loc)
+class _RequestTypes(OperatorTypeQuery):
+    """Read the type of a discarded expression without registering its calls."""
+
+    @classmethod
+    def for_program(cls, program, bindings=None):
+        from .analyzer import Analyzer
+
+        analyzer = Analyzer(program, budget=bindings.budget if bindings else None)
+        if bindings is None:
+            bindings = ValueBindings(program, "<input>")
+            bindings.declaration_bindings = {
+                id(read): ValueBindings.declaration_of(read)
+                for read in _nodes(program) if isinstance(read, Identifier)
+            }
+        analyzer._value_bindings = bindings
+        declarations = {id(node): node for node in _nodes(program) if isinstance(node, VarDecl)}
+        analyzer._identifier_binding_nodes = {
+            read: declarations[key[0]] for read, key in bindings.declaration_bindings.items()
+            if key is not None and key[0] in declarations
+        }
+        for stmt in program.body:
+            if isinstance(stmt, TypeDecl):
+                analyzer._register_field_types(stmt)
+            elif isinstance(stmt, FuncDef):
+                analyzer._func_defs[stmt.name] = stmt
+        return cls(analyzer, {})
+
+    def _value_spec_uncached(self, expr):
+        if isinstance(expr, TupleLiteral):
+            return tuple(self._value_spec(element) for element in expr.elements)
+        return super()._value_spec_uncached(expr)
+
+    def _operand_type(self, value):
+        if isinstance(value, Identifier) and value.name not in self._parameter_types:
+            decl = self._identifier_binding_nodes.get(id(value))
+            if decl is not None:
+                cache = self._operator_types_by_node
+                if id(decl) not in cache:
+                    cache[id(decl)] = None
+                    cache[id(decl)] = _RequestTypes(self._analyzer, {}).body_value_spec([decl])
+                return cache[id(decl)]
+        if isinstance(value, FuncCall):
+            spec = self._type_spec_from_expr(value)
+            if spec is not None:
+                return spec
+        spec = super()._operand_type(value)
+        if spec is None and isinstance(value, FuncCall):
+            ns, name, _ = _resolved_call(value)
+            if name is not None:
+                intrinsic = get_intrinsic(ns, name)
+                if intrinsic is None and ns is not None:
+                    intrinsic = get_intrinsic(None, f"{ns}.{name}")
+                if intrinsic is not None:
+                    arity = len(value.args) + len(value.kwargs)
+                    return self._pine_type_to_spec(resolve_overload(intrinsic, arity).return_type)
+        if spec is None and not isinstance(value, Identifier):
+            return self._pine_type_to_spec(self._certain_scalar_type(value))
+        return spec
+
+    def _type_spec_from_expr_uncached(self, value, **kwargs):
+        if isinstance(value, FuncCall) and isinstance(value.callee, Identifier):
+            definition = self._func_defs.get(value.callee.name)
+            if definition is not None:
+                # Type the arguments here, then read the result in the function's own scope.
+                args = self._bind_callable_args(value, definition.params)
+                defaults = (definition.annotations or {}).get("param_defaults", ())
+                hints = self._param_type_specs_from_def(definition)
+                for i, arg in enumerate(args):
+                    if arg is None and i < len(defaults):
+                        arg = defaults[i]
+                    if hints[i] is None and arg is not None:
+                        hints[i] = self._value_spec(arg)
+                key = (definition.name, tuple(hints))
+                cache = self._callable_return_specs_by_profile
+                if key not in cache:
+                    cache[key] = None
+                    local = dict(zip(definition.params, hints))
+                    cache[key] = _RequestTypes(self._analyzer, local).body_value_spec(definition.body)
+                return cache[key]
+        return super()._type_spec_from_expr_uncached(value, **kwargs)
 
 
-def _na_scalar(expr, local: dict, loc, depth: int = 0):
-    kind = _kind(expr, local, depth)
-    if kind == "bool":
-        return BoolLiteral(value=False, loc=loc)
-    if kind == "string":
-        return StringLiteral(value="", loc=loc)
-    return NaLiteral(loc=loc)
-
-
-def _kind(expr, local: dict, depth: int = 0) -> str:
-    if depth > 8:
-        return "float"
-    if isinstance(expr, BoolLiteral):
-        return "bool"
-    if isinstance(expr, StringLiteral):
-        return "string"
-    if isinstance(expr, UnaryOp) and expr.op == "not":
-        return "bool"
-    if isinstance(expr, BinOp):
-        if expr.op in ("==", "!=", "<", "<=", ">", ">=", "and", "or"):
-            return "bool"
-        if expr.op == "+" and "string" in (_kind(expr.left, local, depth + 1),
-                                           _kind(expr.right, local, depth + 1)):
-            return "string"
-        return "float"
-    if isinstance(expr, Ternary):
-        return _kind(expr.true_val, local, depth + 1)
-    if isinstance(expr, Identifier) and expr.name in local:
-        return _kind(local[expr.name], local, depth + 1)
-    if isinstance(expr, Subscript):
-        return _kind(expr.object, local, depth + 1)
-    if isinstance(expr, FuncCall):
-        ns, name = _call_name(expr)
-        if ns == "ta" and name in _BOOL_TA or (ns, name) == (None, "na"):
-            return "bool"
-        if ns == "str" and name not in ("length", "pos", "tonumber"):
-            return "string"
-    return "float"
+def _na_like(spec: TypeSpec | tuple | None, loc):
+    """Use the missing value of each result slot, including array elements' type."""
+    if isinstance(spec, tuple):
+        return TupleLiteral(elements=[_na_like(item, loc) for item in spec], loc=loc)
+    if spec is not None and spec.kind == "array" and spec.element is not None:
+        ctor = MemberAccess(object=Identifier(name="array", loc=loc), member="new", loc=loc,
+                            annotations={"template_args": [str(spec.element)]})
+        return FuncCall(callee=ctor, loc=loc)
+    kind = spec.name if spec is not None and spec.kind == "primitive" else None
+    if kind in ("int", "color"):
+        return FuncCall(callee=Identifier(name=kind, loc=loc), args=[NaLiteral(loc=loc)], loc=loc)
+    literal = {"bool": BoolLiteral, "string": StringLiteral}.get(kind, NaLiteral)
+    return literal(loc=loc)
 
 
 def unpinned_message(node: FuncCall) -> str:
@@ -798,7 +854,7 @@ def request_stop_marker(node: FuncCall) -> dict:
     }
 
 
-def _na_of(request: FuncCall, funcs: dict[str, FuncDef]) -> ASTNode:
+def _na_of(request: FuncCall, types: _RequestTypes) -> ASTNode:
     """The ``na`` a request lowers to when no data is read for it."""
     payload = None if no_data_request(request) else (
         request.args[2] if len(request.args) > 2 else request.kwargs.get("expression"))
@@ -811,7 +867,9 @@ def _na_of(request: FuncCall, funcs: dict[str, FuncDef]) -> ASTNode:
         return FuncCall(callee=request.callee, kwargs={"expression": payload}, loc=request.loc,
                         annotations={DEAD_ANNOTATION: True,
                                      LOWERING_ANNOTATION: "inert" if lowering == "inert" else "unpinned"})
-    return _na_like(payload, funcs) if payload is not None else NaLiteral(loc=request.loc)
+    if payload is None:
+        return NaLiteral(loc=request.loc)
+    return _na_like(types._value_spec(payload), payload.loc)
 
 
 def _mark_reads(program: Program, index: ScriptIndex, declarations: dict,
@@ -838,7 +896,7 @@ def _mark_reads(program: Program, index: ScriptIndex, declarations: dict,
             node.annotations = {**(node.annotations or {}), UNPINNED_ANNOTATION: marker}
 
 
-def lower_no_data_requests(program: Program) -> Program:
+def lower_no_data_requests(program: Program, bindings: ValueBindings | None = None) -> Program:
     """Replace each request the support checker lowered
     (``annotations[LOWERING_ANNOTATION]``) by its ``na``: an inert one's
     plainly, and an unpinned one's so that its first read stops the run.
@@ -848,7 +906,7 @@ def lower_no_data_requests(program: Program) -> Program:
     stays, and the same reads stop the run only when its data is missing
     when the run begins."""
     read_footprint_deltas(program)
-    funcs = {s.name: s for s in program.body if isinstance(s, FuncDef)}
+    types = None
     swaps: dict[int, ASTNode] = {}
     unpinned: list[FuncCall] = []
     backed: list[FuncCall] = []
@@ -863,7 +921,9 @@ def lower_no_data_requests(program: Program) -> Program:
             _record_unpinned_capability(program, node)
             node.annotations = {**node.annotations, UNPINNED_ANNOTATION: request_stop_marker(node)}
             continue
-        swaps[id(node)] = _na_of(node, funcs)
+        if types is None:
+            types = _RequestTypes.for_program(program, bindings)
+        swaps[id(node)] = _na_of(node, types)
         if lowering == "unpinned":
             _record_unpinned_capability(program, node)
             unpinned.append(node)
@@ -908,7 +968,7 @@ def unpin_requests(program: Program, reasons: dict[int, str]) -> None:
     warning it had. Each is reported with its reason."""
     from .security_contexts import PASS_WARNINGS_ANNOTATION
 
-    funcs = {s.name: s for s in program.body if isinstance(s, FuncDef)}
+    types = _RequestTypes.for_program(program)
     requests = {id(node): node for node in _nodes(program) if id(node) in reasons}
     refs = {id((node.annotations or {}).get(REQUEST_REF_ANNOTATION)) for node in requests.values()}
     chart_refs = {id(node.annotations.get(REQUEST_REF_ANNOTATION)) for node in requests.values()
@@ -929,7 +989,7 @@ def unpin_requests(program: Program, reasons: dict[int, str]) -> None:
                 "symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact "
                 "results."))
             continue
-        lowered = _na_of(request, funcs)
+        lowered = _na_of(request, types)
         _record_unpinned_capability(program, request)
         marker = (request.annotations or {}).get(UNPINNED_ANNOTATION)
         if isinstance(marker, dict):

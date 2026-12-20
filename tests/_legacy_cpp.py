@@ -9,21 +9,166 @@ from pineforge_codegen.codegen.run_stops import (
 )
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
 from tests._cpp_tokens import code_only, regions
+from tests._numeric_expected import integer_store, prior_integer_casts, require_numeric_hunk
 
 
 # Literal from a89a1fd2:pineforge_codegen/codegen/helpers_syminfo.py, preserved in the wire fixture.
 _WIRE_FIXTURE = Path(__file__).parent / "fixtures/diagnostic_notes/product.before.json"
 _FROZEN_CPP = json.loads(json.loads(_WIRE_FIXTURE.read_text())["wire"]["chart_ema"])["cpp"]
 _TICKERID_START = _FROZEN_CPP.index("static inline std::string _pf_derive_main_tickerid(")
-_OLD_TICKERID = _FROZEN_CPP[_TICKERID_START:_FROZEN_CPP.index("\n}", _TICKERID_START) + 2]
+_HELPERS_END_MARKER = "\n// --- end syminfo derivation helpers ---"
+_HELPERS_END = _FROZEN_CPP.index(_HELPERS_END_MARKER, _TICKERID_START)
+_OLD_TICKER_HELPERS = _FROZEN_CPP[_TICKERID_START:_HELPERS_END]
 _CURRENT_TICKERID = _MAIN_TICKERID_CPP.split("\n\n", 1)[1]
 _UNITS_START = "\n".join(TV_STRING_UNITS_CPP.splitlines()[:2])
 
 
+_UNFILLED_ORDER_BLOCKS = (
+    '#ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1\n'
+    '        } else if (key == "max_unfilled_orders") {\n'
+    '            if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)\n'
+    '                throw std::invalid_argument("max_unfilled_orders must be a nonnegative integer");\n'
+    '            overrides.max_unfilled_orders = std::stoll(value);\n'
+    '#endif\n',
+    '    #ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1\n'
+    '            {"max_unfilled_orders", "int", std::to_string(_pf_defaults.max_unfilled_orders), '
+    '{}, 0.0, _pf_nan, _pf_nan, 64},\n'
+    '    #endif\n',
+    '    #ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1\n'
+    "        _pf_document += ',';\n"
+    '        _pf_document += ::pineforge::checked_settings::describe(_pf_overrides[10], '
+    'std::to_string((override_.max_unfilled_orders < 0 ? config_.max_unfilled_orders : '
+    'override_.max_unfilled_orders)));\n'
+    '    #endif\n',
+)
+
+
+def legacy_settings_freeze(cpp: str) -> str:
+    """Restore the two historical guards and their sorted host read."""
+    guard = (
+        '        ::pineforge::checked_settings::require(stream_phase_ == StreamPhase::IDLE, '
+        '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);\n'
+    )
+    if cpp.count(guard) != 2:
+        return cpp
+    cpp = cpp.replace(
+        "    // script_bars_processed describes the last run, not whether settings are frozen.\n",
+        "", 1)
+    cpp = cpp.replace(guard, (
+        '        ::pineforge::checked_settings::require(script_bars_processed() == 0 && '
+        'stream_phase_ == StreamPhase::IDLE, "settings are frozen after execution begins", '
+        'PF_SETTINGS_UNSUPPORTED);\n'
+    ))
+    return re.sub(
+        r'(\\"host_reads\\":\[[^\]]*?\\"run\\",(?:\\"runtime_\w+\\",)*)',
+        lambda match: match[1] + '\\"script_bars_processed\\",',
+        cpp, count=1,
+    )
+
+
+def without_max_unfilled_orders(cpp: str) -> str:
+    """Restore the settings scaffold for comparisons with earlier versions."""
+    cpp = legacy_settings_freeze(cpp)
+    for block in _UNFILLED_ORDER_BLOCKS:
+        cpp = cpp.replace(block, "", 1)
+    return cpp
+
+
+def legacy_literal_get(cpp: str) -> str:
+    """An integer literal never enters the floating index range check."""
+    return require_numeric_hunk(
+        cpp,
+        "__pf_raw_index_wide>(long double)std::numeric_limits<int64_t>::max()) ",
+        "__pf_raw_index_wide>=-(long double)std::numeric_limits<int64_t>::min()) ",
+    )
+
+
+def _legacy_constant_offsets(cpp: str) -> str:
+    """A small numerator and a positive integer divisor cannot reach either limit."""
+    guard = (
+        "([](auto _pf_idx_v) { "
+        "if constexpr (std::is_same_v<decltype(_pf_idx_v), int64_t>) { "
+        "if (_pf_idx_v == std::numeric_limits<int64_t>::max() || "
+        "_pf_idx_v == -std::numeric_limits<int64_t>::max()) return na<int64_t>(); } "
+        "return _pf_idx_v; })"
+    )
+    quotient = r"\(\(double\)\([0-9]{1,9}\) / \(double\)\([1-9][0-9]{0,8}\)\)"
+    store = re.escape(integer_store("quotient")).replace("quotient", quotient)
+    return re.sub(re.escape(guard) + r"\((" + store + r")\)", r"\1", cpp)
+
+
+def _legacy_precalc_offsets(cpp: str) -> str:
+    """Restore the earlier guard only where narrowing cannot change the offset."""
+    return re.sub(
+        r"if \(_use_precalc\) \{ const int _pf_hist_offset = \(int\)\(([0-9]{1,4}|10000)\); "
+        r"if \(is_na\(_pf_hist_offset\) \|\| _pf_hist_offset < 0 \|\| "
+        r"_pf_hist_offset > bar_index_\) return na<double>\(\); "
+        r"const auto _pf_hist_bar = static_cast<std::size_t>\(bar_index_ - _pf_hist_offset\); ",
+        r"if (_use_precalc) { auto _pf_hist_offset_raw = (\1); "
+        "if (is_na(_pf_hist_offset_raw)) return na<double>(); "
+        "long double _pf_hist_offset_numeric = static_cast<long double>(_pf_hist_offset_raw); "
+        "if (bar_index_ < 0 || _pf_hist_offset_numeric < 0.0L || "
+        "_pf_hist_offset_numeric > static_cast<long double>(bar_index_)) return na<double>(); "
+        "std::size_t _pf_hist_offset = static_cast<std::size_t>(_pf_hist_offset_numeric); "
+        "std::size_t _pf_hist_bar = static_cast<std::size_t>(bar_index_) - _pf_hist_offset; ",
+        cpp,
+    )
+
+
 def legacy_tickerid_cpp(cpp: str) -> str:
-    """Restore just the ticker helper and the include before the string units."""
-    cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKERID, cpp, flags=re.M)
+    """Restore the frozen ticker and country helpers for historical comparisons."""
+    cpp = _legacy_constant_offsets(cpp)
+    cpp = prior_integer_casts(without_max_unfilled_orders(cpp))
+    cpp = _legacy_precalc_offsets(cpp)
+    cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKER_HELPERS, cpp, flags=re.M)
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
+
+
+_KEY_BLOCK = ("#ifdef PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1\n        const std::string _pf_symbol_key ="
+              " pineforge::source::PineStrategyHost::resolve_symbol_key(symbol);\n"
+              "#else\n        const std::string& _pf_symbol_key = symbol;\n#endif\n")
+_KEY_NOTE = ("(syminfo.ticker reads the chart). The symbol's facts\n    // and feeds are found under the key the"
+             " engine resolves the written string\n    // to, the written string itself on an engine without the resolver.\n")
+_TICKER_LINE = "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;\n"
+_PRO_NAME_BLOCK = ("#ifdef PINEFORGE_HAS_SYMBOL_PRO_NAME_V1\n"
+                   "        // The chart's ticker reads the chart unless the chart's pro_name fact\n"
+                   "        // names another listing of it.\n"
+                   "        return symbol == syminfo_.tickerid || (symbol == syminfo_.ticker\n"
+                   "            && pineforge::source::PineStrategyHost::chart_reads_bare_ticker());\n"
+                   "#else\n" + _TICKER_LINE + "#endif\n")
+
+
+def legacy_symbol_key_cpp(cpp: str) -> str:
+    """Restore the written-string lookups of the two other-symbol helpers and
+    the chart test's ticker line without the engine's pro_name check."""
+    cpp = without_max_unfilled_orders(cpp)
+    cpp = cpp.replace(_KEY_BLOCK, "").replace(_KEY_NOTE, "(syminfo.ticker reads the chart).\n")
+    cpp = cpp.replace(_PRO_NAME_BLOCK, _TICKER_LINE)
+    cpp = cpp.replace("symbol_facts_.find(_pf_symbol_key)", "symbol_facts_.find(symbol)")
+    return cpp.replace("feed.instrument != _pf_symbol_key", "feed.instrument != symbol")
+
+
+def with_country_derivation(cpp: str) -> str:
+    cpp = prior_integer_casts(without_max_unfilled_orders(cpp))
+    # Restore the exchange lookup and separating blank line removed by c458905.
+    start = _OLD_TICKER_HELPERS.index("\n\nstatic inline std::string _pf_derive_country(")
+    helper = _OLD_TICKER_HELPERS[start:]
+    anchor = _CURRENT_TICKERID + _HELPERS_END_MARKER
+    if helper in cpp or anchor not in cpp:
+        return cpp
+    cpp = cpp.replace(anchor, _CURRENT_TICKERID + helper + _HELPERS_END_MARKER, 1)
+    field = "(syminfo_.country.empty() ? na<std::string>() : syminfo_.country)"
+    if field not in cpp:
+        return cpp
+    # Only generated reads changed, never script text in comments or strings.
+    call = "_pf_derive_country(syminfo_.tickerid)"
+    pieces = []
+    last = 0
+    for _kind, start, end, _value in regions(cpp):
+        pieces.extend((cpp[last:start].replace(field, call), cpp[start:end]))
+        last = end
+    pieces.append(cpp[last:].replace(field, call))
+    return "".join(pieces)
 
 
 def legacy_request_clears(cpp: str, reference: str) -> str:
@@ -149,15 +294,35 @@ def without_loop_watchdog(cpp: str) -> str:
     kind, sites = instances[0].group("type", "sites")
     support = LOOP_WATCHDOG_CPP.replace("@TYPE@", kind) + "\n\n"
     assert cpp.count(support) == 1
-    storage = re.findall(rf"^    ::{kind}::State {sites}\[([1-9]\d*)\]\{{\}};\n", cpp, re.M)
+    storage = re.findall(
+        rf"^    std::array<::{kind}::State, ([1-9]\d*)> {sites}\{{\}};\n", cpp, re.M)
     assert len(storage) == 1
     size = storage[0]
     assert all(m.group("type", "sites") == (kind, sites) and int(m["index"]) < int(size)
                for m in instances)
-    member = f"    ::{kind}::State {sites}[{size}]{{}};\n"
-    reset = f"        std::fill_n(this->{sites}, {size}, ::{kind}::State{{}});\n"
-    assert cpp.count(reset) == 1
-    cpp = cpp.replace(member, "", 1).replace(reset, "", 1)
+    member = f"    std::array<::{kind}::State, {size}> {sites}{{}};\n"
+    reset = f"        this->{sites} = {{}};\n"
+    # The loop state is the last checkpoint field. Remove its declaration
+    # and the corresponding copies without renumbering any script fields.
+    value = f"decltype(GeneratedStrategy::{sites})"
+    field, = re.findall(
+        rf"^        (?:\w+<)?{re.escape(value)}(?:>::snapshot_type)? (_pf_value_\d+);$",
+        cpp, re.M,
+    )
+    saved = f"_pf_script_state_checkpoint_->{field}"
+    trait = re.search(rf"^        (\w+)<{re.escape(value)}>::snapshot_type {field};$", cpp, re.M)
+    if trait:
+        policy = f"{trait[1]}<{value}>"
+        slot = f"        {policy}::snapshot_type {field};\n"
+        take = f"            {policy}::take({sites}),\n"
+        restore = f"        {policy}::restore(this->{sites}, {saved});\n"
+    else:
+        slot = f"        {value} {field};\n"
+        take = f"            {sites},\n"
+        restore = f"        this->{sites} = {saved};\n"
+    for fragment in (member, reset, slot, take, restore):
+        assert cpp.count(fragment) == 1, fragment
+        cpp = cpp.replace(fragment, "", 1)
     cpp = cpp.replace(LOOP_CLOCK_INCLUDE + "\n", "", 1).replace(support, "", 1)
     cpp = declaration.sub("", cpp)
     for timer, count in {m.group("timer", "count") for m in instances}:

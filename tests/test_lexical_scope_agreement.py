@@ -20,7 +20,9 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp
-from tests._legacy_cpp import legacy_close_sites, without_loop_watchdog, without_udt_namespace
+from tests._legacy_cpp import (
+    legacy_close_sites, with_country_derivation, without_loop_watchdog, without_udt_namespace,
+)
 from tests._numeric_expected import prior_array_index_checks
 
 
@@ -203,7 +205,14 @@ CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING = frozenset({
 CPP_CHANGED_BY_REQUEST_HISTORY = frozenset({
     "name_resolution/accept_payload_global",
 })
-CPP_WITH_OWN_PINS = CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING | CPP_CHANGED_BY_REQUEST_HISTORY
+# This script declares a function named ``second``, which is also a built-in.
+# The declared function gets a private name, so a call after the definition
+# reaches it and a call before the definition still means the built-in.
+CPP_CHANGED_BY_PRIVATE_FUNCTION_NAME = frozenset({
+    "name_resolution/accept_separate_functions",
+})
+CPP_WITH_OWN_PINS = (CPP_CHANGED_BY_SCRIPT_VARIABLE_BINDING | CPP_CHANGED_BY_REQUEST_HISTORY
+                     | CPP_CHANGED_BY_PRIVATE_FUNCTION_NAME)
 
 # The C++ this code generator emits for those scripts, pinned by hash as
 # main's is for the others: ``{"schema": "pineforge-scope-cpp-changed/v1",
@@ -220,6 +229,7 @@ def _projected_cpp_sha256(probe, source):
     projected = prior_array_index_checks(projected)
     # derived from the rule; the old value had no TradingView reading
     projected = legacy_close_sites(projected, source)
+    projected = with_country_derivation(projected)
     return hashlib.sha256(projected.encode()).hexdigest()
 
 
@@ -246,6 +256,7 @@ def test_acceptance_changed_on_purpose_keeps_its_own_pinned_cpp(probe, accepted_
         cpp = transpile(source, filename=probe + ".pine")
         projected = without_nonfinite_float_forms(without_loop_watchdog(cpp))
         projected = legacy_close_sites(projected, source)
+        projected = with_country_derivation(projected)
         actual = hashlib.sha256(projected.encode()).hexdigest()
     else:
         actual = _projected_cpp_sha256(probe, source)

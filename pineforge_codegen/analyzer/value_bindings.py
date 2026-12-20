@@ -162,9 +162,39 @@ class ValueBindings(DiagnosticsHelper):
         return isinstance(use, _ValueUse) and use.binding is not None
 
     @staticmethod
+    def unbound_qualifier(callee) -> str | None:
+        """A qualifier proven to have no value at the written call site.
+
+        Synthetic receivers without a lexical lookup still need type dispatch.
+        """
+        if isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier):
+            use = (callee.object.annotations or {}).get(_VALUE_USE)
+            if isinstance(use, _ValueUse) and use.binding is None:
+                return callee.object.name
+        return None
+
+    @staticmethod
     def bind_fieldless_receiver(receiver: Identifier, spec) -> None:
         """Keep the type known to have no fields after its lexical scope ends."""
         receiver.annotations = {**(receiver.annotations or {}), "fieldless_member_type": spec}
+
+    @staticmethod
+    def bind_collection_method(call: FuncCall, namespace: str) -> None:
+        """Retain the intrinsic's owner after the receiver's scope ends."""
+        call.annotations = {**(call.annotations or {}), "collection_method_namespace": namespace}
+
+    @staticmethod
+    def call_namespace(call: FuncCall, binding=None) -> str | None:
+        """The builtin owner of a member call, in either calling convention."""
+        if not isinstance(call.callee, MemberAccess):
+            return None
+        namespace = (call.annotations or {}).get("collection_method_namespace")
+        if namespace is not None:
+            return namespace
+        receiver = call.callee.object
+        if binding is not None or (receiver.annotations or {}).get(GLOBAL_ANNOTATION):
+            return None
+        return ValueBindings.namespace_name(receiver)
 
     @staticmethod
     def namespace_name(receiver, *, symbol=None, owner_spec=None) -> str | None:

@@ -42,7 +42,7 @@ def test_dispersion_uses_the_supplied_divisor(form, method, bias):
     bound = re.search(r"auto (__pf_array_arg_\d+)=\((true|false)\);", line)
     assert bound and bound[2] == bias.split()[-1], line
     assert f"auto _pf_bool_v = ({bound[1]})" in line
-    assert "?(double)values.size():((double)values.size()-1.0)" in line
+    assert "?(double)_pf_n:((double)_pf_n-1.0)" in line
     result = "std::sqrt(__pf_s/__pf_d)" if method == "stdev" else "__pf_s/__pf_d"
     assert f"return __pf_d>0?{result}:na<double>()" in line
     compile_cpp(cpp, label=f"{form} {method} {bias}")
@@ -83,16 +83,18 @@ def test_join_inserts_the_supplied_separator(form, separator):
 
 @pytest.mark.parametrize("form", ("namespace", "method"))
 @pytest.mark.parametrize("receiver,method,args,result_type,expected", (
-    ("values", "stdev", (), "float", "return std::sqrt(__pf_s/values.size());"),
-    ("values", "variance", (), "float", "return __pf_s/values.size();"),
+    ("values", "stdev", (), "float", "return std::sqrt(__pf_s/_pf_n);"),
+    ("values", "variance", (), "float", "return __pf_s/_pf_n;"),
     ("values", "covariance", ("peers",), "float", "return __pf_c/__pf_n;"),
-    ("values", "max", (), "float", "*std::max_element(values.begin(),values.end())"),
-    ("values", "min", (), "float", "*std::min_element(values.begin(),values.end())"),
+    ("values", "max", (), "float", "std::greater<>()"),
+    ("values", "min", (), "float", "std::less<>()"),
     ("words", "join", (), "string", 'if(__pf_i>0)__pf_r+=std::string(",");'),
 ))
 def test_omitting_the_option_keeps_the_default(form, receiver, method, args, result_type, expected):
     cpp, line = _emit(form, receiver, method, *args, result_type=result_type)
     assert expected in line
+    if method in {"max", "min"}:
+        assert "std::min_element(values.begin(),values.end()," in line
     compile_cpp(cpp, label=f"{form} {method} default")
 
 

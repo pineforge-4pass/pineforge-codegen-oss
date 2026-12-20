@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import pytest
 from tests._emitted_member_assertions import assert_int_member, assert_member_type
-from tests._legacy_cpp import legacy_cpp
+from tests._legacy_cpp import legacy_cpp, legacy_literal_get
 from pineforge_codegen import transpile
 
 # Resolve the engine corpus from the sibling checkout (../pineforge-engine)
@@ -40,7 +40,7 @@ def test_matrix_eigen_pca_byte_identical():
     # The golden keeps coded call sites, excluding additive run-failure scaffolds.
     src = MATRIX_EIGEN_FIXTURE.read_text()
     expected = (GOLDEN_ROOT / "matrix_eigen_pca.cpp").read_text()
-    assert legacy_cpp(transpile(src)) == expected
+    assert legacy_literal_get(legacy_cpp(transpile(src))) == expected
 
 
 @pytest.mark.skipif(
@@ -67,9 +67,9 @@ def test_g2_syminfo_main_tickerid_in_output():
 
 
 def test_g2_syminfo_country_in_output():
-    """syminfo.country should emit derivation function call in C++."""
+    """An empty country is missing; otherwise keep the symbol's text."""
     cpp = _gen("x = syminfo.country\n")
-    assert "_pf_derive_country(syminfo_.tickerid)" in cpp
+    assert "(syminfo_.country.empty() ? na<std::string>() : syminfo_.country)" in cpp
     assert "std::string x" in cpp
 
 
@@ -100,7 +100,7 @@ def test_g2_derivation_helpers_always_emitted():
     """Derivation helpers must appear in every generated file (even unused)."""
     cpp = _gen("x = close\n")
     assert "_pf_derive_main_tickerid" in cpp
-    assert "_pf_derive_country" in cpp
+    assert "_pf_derive_prefix" in cpp
     # Helper should appear before class definition
     helper_pos = cpp.find("_pf_derive_main_tickerid")
     class_pos = cpp.find("class GeneratedStrategy")

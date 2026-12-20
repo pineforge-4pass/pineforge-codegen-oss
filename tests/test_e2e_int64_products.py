@@ -27,6 +27,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from tests._compile import compile_cpp
+from tests._numeric_expected import INT64_STORE_BRANCHES, ROUND_WHOLE
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
@@ -98,16 +99,12 @@ def test_a_product_that_can_leave_int32_is_computed_in_64_bits():
     assert "(static_cast<int64_t>(pine_bar_index()) * 7200000)" in cpp
     # The int slot holding such a value is 64-bit, and so is the result.
     # A parameter can be na, and so is the product then: a double the
-    # 64-bit slot narrows na-preserving (and range-checked, like the 32-bit
-    # form: a double outside int64_t reads na, not an undefined conversion).
+    # 64-bit slot narrows while preserving na and bounding overflow.
     assert ("int64_t span = [&](){ auto _pf_v = ([&]() -> double { "
             "auto _pf_wide_l = (n); auto _pf_wide_r = (86400000); "
             "return (is_na(_pf_wide_l) || is_na(_pf_wide_r)) ? na<double>() : "
             "static_cast<double>((static_cast<int64_t>(_pf_wide_l) * _pf_wide_r)); "
-            "}()); if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
-            "return (_pf_v >= -9223372036854775808.0 && _pf_v < 9223372036854775808.0) "
-            "? (int64_t)_pf_v : na<int64_t>(); "
-            "else return is_na(_pf_v) ? na<int64_t>() : (int64_t)_pf_v; }();") in cpp
+            f"}}()); {INT64_STORE_BRANCHES};") in cpp
     assert "int64_t g(int n)" in cpp
     compile_cpp(cpp)
 
@@ -216,10 +213,9 @@ def test_a_double_product_in_an_epoch_array_initializer_narrows():
     compile_cpp(cpp)
 
 
-def test_an_int_array_only_an_epoch_widens():
-    # A value wide only by arithmetic keeps the array's C++ int: a declared
-    # array<int> parameter, result or field (here the parameter and the
-    # method receiver) binds it, which a std::vector<int64_t> did not.
+def test_wide_products_reach_array_parameters_and_receivers():
+    # Both products can exceed 32 bits. Their arrays and shared parameter
+    # must agree on the wider element type.
     full = transpile_full(_script(
         "f(array<int> xs) => xs.size()\n"
         "method total(array<int> xs) => xs.sum()\n"
@@ -228,11 +224,11 @@ def test_an_int_array_only_an_epoch_widens():
         "ids = array.from(bar_index * 7200000, 1)\n"
         "plot(f(bars) + bars.total() + f(ids))\n"))
     cpp = full["cpp"]
-    assert "std::vector<int> bars" in cpp
-    assert "std::vector<int64_t>" not in cpp
+    assert "std::vector<int64_t> bars" in cpp
+    assert "std::vector<int64_t> ids" in cpp
     messages = [d.message for d in full["diagnostics"]]
-    assert sum("An array<int> element is stored as a 32-bit int" in m
-               for m in messages) == 2
+    assert not any("An array<int> element is stored as a 32-bit int" in m
+                   for m in messages)
     compile_cpp(cpp)
 
 
@@ -243,8 +239,8 @@ def test_a_payload_over_a_double_global_keeps_its_double():
         "int n = math.round(ta.sma(close, 20))\n"
         'x = request.security(syminfo.tickerid, "60", n * 1000000)\n'
         "plot(x)\n"))
-    assert "(std::round(_secval_0) * 1000000)" in cpp
-    assert "static_cast<int64_t>(std::round" not in cpp
+    assert f"({ROUND_WHOLE}(_secval_0) * 1000000)" in cpp
+    assert f"static_cast<int64_t>({ROUND_WHOLE}" not in cpp
     compile_cpp(cpp)
 
 

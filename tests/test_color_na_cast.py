@@ -231,7 +231,9 @@ def test_color_selection_order_quantities(opt: str) -> None:
         transpile(_ORDERS_SOURCE), _ORDERS_DRIVER, opt=opt, label="color-selection-orders",
     )
     # Four entries at 5/25/45/65 close at 16/36/56/76, alternating the two quantities.
-    expected = (4.0, 1.89, 5.11, 1.89, 5.11)
+    # No quantity step is declared, so an order keeps its first six digits, cut down:
+    # 1 + 32.11 % 7 is 5.109999999999999 in doubles and trades 5.10999; 1.89 stays.
+    expected = (4.0, 1.89, 5.10999, 1.89, 5.10999)
     assert tuple(float(value) for value in output.split()) == pytest.approx(
         expected, rel=0.0, abs=1e-12,
     )

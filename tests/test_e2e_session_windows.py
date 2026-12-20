@@ -63,9 +63,12 @@ PRIVATE_TAPES = (
 PUBLIC_TAPES = tuple(slug for slug in TAPES if slug not in PRIVATE_TAPES)
 MINUTE = 60_000
 QUARTER = 15 * MINUTE
-TSE = ("0900-1130,1230-1530", "0900-1130,1230-1545")
-HKEX = "0930-1200,1300-1600"
-ZC = "1900-0745,0830-1320"
+# U joins two windows into one session; a comma would start a new one. A0900
+# puts HKEX's 60- and 240-minute bars on their 09:00 grid.
+TSE = ("0900-1130U1230-1530", "0900-1130U1230-1545")
+HKEX = "0930-1200U1300-1600"
+HKEX_GRID = "0930-1200A0900U1300-1600"
+ZC = "1900-1320"
 
 
 @dataclass(frozen=True)
@@ -98,8 +101,8 @@ CASES = (
     # next cell closes the day, the opening cell is also last. Old misses on
     # 60m: F/f at 10:00 ten times each -> {}; on 240m: F/f at 13:00 and
     # L/l at 09:30 ten times each -> {} (plain and regular flags alike).
-    Case("ksw-flags-hkex700-60", HKEX),
-    Case("ksw-flags-hkex700-240", HKEX),
+    Case("ksw-flags-hkex700-60", HKEX_GRID),
+    Case("ksw-flags-hkex700-240", HKEX_GRID),
     *(Case(f"ksw-flags-zc1-{tf}", ZC, feed=feed) for tf in ("60", "240")
       for feed in (None, "cgs2-flags-zc1-15")),
 )

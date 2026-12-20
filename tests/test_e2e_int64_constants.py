@@ -112,10 +112,9 @@ def test_a_parameter_named_like_a_constant_is_not_folded():
     # So does one sharing its spelling with another callable's local.
     ('h() =>\n    var int n = 0\n    n += 1\n    n\ng() =>\n    n = 3000000000\n    n\n'
      'x = request.security(syminfo.tickerid, "60", h())\nplot(x + g())', "int n = na<int>();"),
-    # An int array a literal past int32 is pushed to keeps its element type,
-    # which an array<int> parameter binds to.
+    # The shared array and its parameter must both hold the full literal.
     ('var arr = array.new_int()\narray.push(arr, 3000000000)\n'
-     'f(array<int> a) => array.size(a)\nplot(f(arr))', "std::vector<int> arr;"),
+     'f(array<int> a) => array.size(a)\nplot(f(arr))', "std::vector<int64_t> arr;"),
 ])
 def test_constant_width_widens_only_its_own_slot(body, kept):
     cpp = transpile('//@version=6\nstrategy("constant width")\n' + body)

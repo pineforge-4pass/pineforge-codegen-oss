@@ -455,6 +455,8 @@ def test_history_of_a_value_field_is_refused(spelling):
 
 
 def test_history_of_a_changed_chart_point_is_refused():
+    # A zero offset reads the updated point, even when the offset is
+    # computed. Only the previous bar needs a separate history value.
     # PineForge holds a chart.point as a value: the history of a point the
     # script changes a field of would read the old value.
     error = _refusal(

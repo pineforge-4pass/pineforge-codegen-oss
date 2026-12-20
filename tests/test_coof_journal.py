@@ -81,9 +81,9 @@ def test_array_journal_catalogue_is_closed():
     # A defaulted bounded fill records only after its existing range checks.
     ("a.fill(7, index_to=1)", "this->_pf_array_journal.fill(__pf_array,"),
     # Sort saves the original permutation instead of sorting again during undo.
-    ("a.sort()", "this->_pf_array_journal.sort(a, a.begin(), a.end())"),
-    # Descending sort supplies the greater comparator on its journaled branch.
-    ("a.sort(order.descending)", "this->_pf_array_journal.sort(a, a.begin(), a.end(), std::greater<>())"),
+    ("a.sort()", "this->_pf_array_journal.sort(a, a.begin(), a.end(), []("),
+    # Descending sort reverses the entire range on its journaled branch.
+    ("a.sort(order.descending)", "this->_pf_array_journal.sort(a, a.rbegin(), a.rend(), []("),
     # Reverse uses the same conservative full-preimage policy.
     ("a.reverse()", "this->_pf_array_journal.reverse(a, a.begin(), a.end())"),
     # Legacy assignment records one checked lvalue immediately before the write.
@@ -96,6 +96,15 @@ def test_direct_mutation_has_token_and_one_write_site(operation, fragment):
     _enrolled(cpp)
     assert cpp.count(fragment) == 1  # One source operation emits one mutation-boundary call.
     assert "this->_pf_array_journal.replace(a," in cpp
+
+
+def test_method_for_another_receiver_does_not_hide_array_writes():
+    cpp = transpile(HEADER + """method push(int self, int value) => self + value
+var a = array.from(2, 5)
+a.push(7)
+""")
+    _enrolled(cpp)
+    assert "this->_pf_array_journal.push(a, 7)" in cpp
 
 
 def test_append_records_do_not_move_payload_copying_out_of_the_checkpoint():

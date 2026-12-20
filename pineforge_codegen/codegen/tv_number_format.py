@@ -256,11 +256,18 @@ static std::string pine_str_format_tv(
         }
         size_t index = 0;
         for (char _pf_digit : index_text) {
-            const size_t _pf_value = static_cast<size_t>(_pf_digit - '0');
-            if (index > (std::numeric_limits<size_t>::max() - _pf_value) / 10) {
-                _PF_STRING_STOP("format_index_overflow", "stoul");
+            index = index * 10 + static_cast<size_t>(_pf_digit - '0');
+            // An argument number is a 32-bit integer.
+            if (index > static_cast<size_t>(std::numeric_limits<int>::max())) {
+                _PF_STRING_STOP("format_index_overflow",
+                                ("can't parse argument number: " + index_text).c_str());
             }
-            index = index * 10 + _pf_value;
+        }
+        // Below this limit a number without its argument stays as text.
+        if (index >= 10000) {
+            _PF_STRING_STOP("format_index_overflow",
+                            (std::to_string(index)
+                             + " exceeds the ArgumentIndex implementation limit").c_str());
         }
         if (index >= args.size()) {
             result += format_string.substr(i, end - i + 1);

@@ -19,10 +19,8 @@ matrix (``a[1].size()``: CE10011), the history of an object's array or
 matrix field (``h.xs[1]``, ``(h.xs)[1]``: CE10290), ``==`` on arrays
 (CE10123), an array where a number, a condition or an element is expected
 (CE10123, CE10173, CE10101, CE10122), and so does the transpiler, before
-generating C++. A form TradingView accepts that PineForge does not lower
-keeps the lowering it had where that compiled (an element of the current
-array, a parameter's current array, with a warning), and is refused by name
-where it did not, but for the two gaps CLAUDE.md's array history row names.
+generating C++. A chart callable keeps its own snapshots. Outside tracked
+scopes an element cannot substitute for a collection argument.
 """
 
 from __future__ import annotations
@@ -256,6 +254,40 @@ SHAPES = {
     "dynamic_offset_change": (
         "a = array.from(close)\nint k = bar_index % 2\n"
         "(a[k]).push(open)\nr = a.size()\n"),
+    "matrix_parameter": (
+        "f(matrix<float> x) =>\n    na(x[1]) ? -1.0 : (x[1]).get(0, 0)\n"
+        "m = matrix.new<float>(1, 1, close)\nr = f(m)\n"),
+    "element_namespace_read_in_a_function": (
+        "a = array.from(close, open)\nf() => array.sum(a[1])\nr = f()\n"),
+    "copy_receiver_in_a_function": (
+        "a = array.from(close, open)\nf() => array.copy(a[1]).size()\nr = f()\n"),
+    "copy_returned_by_a_function": (
+        "a = array.from(close, open)\nf() => array.copy(a[1])\nr = array.size(f())\n"),
+    "string_pop_value_used": (
+        "s = array.from(\"a\", \"bc\")\nf() => array.pop(s[1])\nr = str.length(f())\n"),
+    "string_get_returned": (
+        "s = array.from(\"a\", \"bc\")\nf() => array.get(s[1], 0)\nr = str.length(f())\n"),
+    "string_parameter_get_bound": (
+        "f(array<string> x) =>\n    v = array.get(x[1], 0)\n    str.length(v)\n"
+        "s = array.from(\"a\")\nr = f(s)\n"),
+    "string_loop_in_a_function": (
+        "s = array.from(\"x\", \"y\")\nf() =>\n    int n = 0\n"
+        "    for v in s[1]\n        n += 1\n    n\nr = f()\n"),
+    "parameter_loop": (
+        "f(array<float> x) =>\n    float t = 0.0\n    for v in x[1]\n        t += v\n    t\n"
+        "a = array.from(close)\nr = f(a)\n"),
+    "block_var": (
+        "float r = 0.0\nif close > open\n    var bv = array.new<float>()\n"
+        "    bv.push(close)\n    r := na(bv[1]) ? 0.0 : (bv[1]).size()\n"),
+    "block_var_na": (
+        "float r = 0.0\nif close > open\n    var bv = array.new<float>()\n"
+        "    bv.push(close)\n    r := na(bv[1]) ? 0.0 : 1.0\n"),
+    "copy_of_a_block_var": (
+        "float r = 0.0\nif close > open\n    var bv = array.from(close)\n"
+        "    r := array.size(array.copy(bv[1]))\n"),
+    "copy_in_a_request": (
+        "a = array.from(close, open)\n"
+        'r = request.security(syminfo.tickerid, "60", array.sum(array.copy(a[1])))\n'),
 }
 
 
@@ -402,26 +434,26 @@ def test_a_bare_history_statement_is_refused():
     _diag(error, "CE10009")
 
 
-# Forms TradingView accepts that PineForge does not lower; none compiled
-# before (fixtures/array_history_tv ahist_fn, ahist_method: TradingView's
-# answers for a follow-up).
+# Forms TradingView accepts whose collection value PineForge does not keep.
 NOT_SUPPORTED = {
+    # On the first call the parameter has no previous array, even when
+    # the current array contains elements.
     "function_parameter": (
         "f(array<float> x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
+        "a = array.from(close)\nr = f(a)\n", "parameter"),
+    "untyped_parameter": (
+        "f(x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
         "a = array.from(close)\nr = f(a)\n", "parameter"),
     "method_receiver": (
         "method prevSize(array<float> this) =>\n"
         "    na(this[1]) ? -1 : (this[1]).size()\n"
         "a = array.from(close)\nr = a.prevSize()\n", "parameter"),
-    "untyped_parameter": (
-        "f(x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
-        "a = array.from(close)\nr = f(a)\n", "parameter"),
-    "matrix_parameter": (
-        "f(matrix<float> x) =>\n    na(x[1]) ? -1.0 : (x[1]).get(0, 0)\n"
-        "m = matrix.new<float>(1, 1, close)\nr = f(m)\n", "parameter"),
     "global_read_in_a_function": (
         "a = array.from(close)\n"
         "f() =>\n    na(a[1]) ? -1 : (a[1]).size()\nr = f()\n", "function"),
+    "request_security_size": (
+        "a = array.from(close)\n"
+        'r = request.security(syminfo.tickerid, "60", (a[1]).size())\n', "request.security"),
     "call_result": (
         "mk(float k) =>\n    array.from(k)\n"
         "float r = 0.0\nif bar_index > 0\n    r := (mk(close)[1]).get(0)\n", "call"),
@@ -444,10 +476,6 @@ NOT_SUPPORTED = {
     "string_tostring": (
         "a = array.from(\"x\")\n"
         "s = str.tostring(a[1])\nr = str.length(s)\n", "a[1]"),
-    "request_security_size": (
-        "a = array.from(close)\n"
-        'r = request.security(syminfo.tickerid, "60", (a[1]).size())\n',
-        "request.security"),
     "slice_changed": (
         "a = array.from(close, open)\nfloat r = 0.0\n"
         "if bar_index > 0\n    s = (a[1]).slice(0, 1)\n    s.set(0, 5.0)\n"
@@ -456,12 +484,6 @@ NOT_SUPPORTED = {
         "a = array.from(close, open)\nfloat r = 0.0\n"
         "if bar_index > 0\n    s = array.slice(a[1], 0, 1)\n    s.set(0, 5.0)\n"
         "    r := s.get(0)\n", "RE10051"),
-    # The earlier lowering read an element where these need the array: it
-    # did not compile.
-    "element_namespace_read_in_a_function": (
-        "a = array.from(close, open)\nf() => array.sum(a[1])\nr = f()\n", "function"),
-    "copy_receiver_in_a_function": (
-        "a = array.from(close, open)\nf() => array.copy(a[1]).size()\nr = f()\n", "function"),
     "selection_arm_into_a_namespace_call": (
         "a = array.from(close, open)\nb = array.from(high)\n"
         "r = array.sum(close > open ? a[1] : b)\n", "a[1]"),
@@ -473,24 +495,9 @@ NOT_SUPPORTED = {
     "tuple_element_method": (
         "a = array.from(close, open)\nf() => [a[1], 1]\n[x, y] = f()\nr = x.size()\n",
         "function"),
-    "copy_returned_by_a_function": (
-        "a = array.from(close, open)\nf() => array.copy(a[1])\nr = array.size(f())\n",
-        "function"),
     "copy_rendered": (
         "a = array.from(close, open)\nf() => str.length(str.tostring(array.copy(a[1])))\n"
-        "r = f()\n", "function"),
-    "string_pop_value_used": (
-        "s = array.from(\"a\", \"bc\")\nf() => array.pop(s[1])\nr = str.length(f())\n",
-        "function"),
-    "string_get_returned": (
-        "s = array.from(\"a\", \"bc\")\nf() => array.get(s[1], 0)\nr = str.length(f())\n",
-        "function"),
-    "string_parameter_get_bound": (
-        "f(array<string> x) =>\n    v = array.get(x[1], 0)\n    str.length(v)\n"
-        "s = array.from(\"a\")\nr = f(s)\n", "parameter"),
-    "block_var": (
-        "float r = 0.0\nif close > open\n    var bv = array.new<float>()\n"
-        "    bv.push(close)\n    r := na(bv[1]) ? 0.0 : (bv[1]).size()\n", "var"),
+        "r = f()\n", "array.copy"),
     "loop_local": (
         "float r = 0.0\nfor i = 0 to 2\n    la = array.from(close + i)\n"
         "    r += na(la[1]) ? 0.0 : (la[1]).get(0)\n", "loop"),
@@ -529,20 +536,21 @@ def test_a_collection_history_pineforge_does_not_lower_is_refused(name):
 
 @pytest.mark.parametrize("name", ["ahist_fn", "ahist_method", "ahist_bound_push",
                                   "ahist_param_push"])
-def test_the_function_scope_probes_are_refused_by_name(name):
-    error = _refusal((FIXTURES / f"{name}.pine").read_text(encoding="utf-8"))
+def test_function_scope_probe_history(name):
+    source = (FIXTURES / f"{name}.pine").read_text(encoding="utf-8")
+    if name == "ahist_method":
+        cpp = transpile(source)
+        assert cpp.count(".enter(") >= 2  # dense and sparse written receivers
+        compile_cpp(cpp, label=name)
+        return
+    error = _refusal(source)
     assert any(d.location is not None for d in error.diagnostics)
 
 
-# Forms TradingView accepts (checked 2026-10-01) that PineForge does not
-# lower here, whose earlier lowering compiled: they keep it, with its
-# warning. An array variable's history outside the scopes kept, or read
-# through na() or str.tostring() where only an element was lowered, reads an
-# element of the current array; a parameter's reads the parameter's current
-# array.
+# Where the use can still consume an element, retain the warning. In a
+# callable the corresponding collection reads now use the written call's slot.
 CURRENT_ELEMENT = "array history indexing uses the current collection element"
-CURRENT_PARAMETER = "reads the current array in PineForge"
-EARLIER_LOWERING = {
+HISTORY_LOWERING = {
     "tostring": (
         "a = array.from(close)\ns = str.tostring(a[1])\nr = str.length(s)\n",
         CURRENT_ELEMENT),
@@ -560,13 +568,10 @@ EARLIER_LOWERING = {
         'r = request.security(syminfo.tickerid, "60", na(a[1]) ? 0 : 1)\n',
         CURRENT_ELEMENT),
     "global_read_in_a_function_na": (
-        "a = array.from(close)\nf() => na(a[1]) ? 0 : 1\nr = f()\n", CURRENT_ELEMENT),
+        "a = array.from(close)\nf() => na(a[1]) ? 0 : 1\nr = f()\n", None),
     "function_local_tostring": (
         "f(float y) =>\n    la = array.from(y)\n    str.length(str.tostring(la[1]))\n"
         "r = f(close)\n", CURRENT_ELEMENT),
-    "block_var_na": (
-        "float r = 0.0\nif close > open\n    var bv = array.new<float>()\n"
-        "    bv.push(close)\n    r := na(bv[1]) ? 0.0 : 1.0\n", CURRENT_ELEMENT),
     "loop_local_na": (
         "float r = 0.0\nfor i = 0 to 2\n    la = array.from(close + i)\n"
         "    r += na(la[1]) ? 0.0 : 1.0\n", CURRENT_ELEMENT),
@@ -574,41 +579,24 @@ EARLIER_LOWERING = {
         "a = array.from(close)\nb = array.from(open)\n"
         "r = na((close > open ? a : b)[1]) ? 0 : 1\n",
         "element of the selected current array"),
-    "string_loop_in_a_function": (
-        "s = array.from(\"x\", \"y\")\nf() =>\n    int n = 0\n"
-        "    for v in s[1]\n        n += 1\n    n\nr = f()\n", CURRENT_ELEMENT),
     "parameter_namespace_size": (
         "f(array<float> x) => array.size(x[1])\na = array.from(close)\nr = f(a)\n",
-        CURRENT_PARAMETER),
-    "parameter_loop": (
-        "f(array<float> x) =>\n    float t = 0.0\n    for v in x[1]\n        t += v\n    t\n"
-        "a = array.from(close)\nr = f(a)\n", CURRENT_PARAMETER),
+        "reads the current array in PineForge"),
     "receiver_namespace_get": (
         "method prev(array<float> this) => array.get(this[1], 0)\n"
-        "a = array.from(close)\nr = a.prev()\n", CURRENT_PARAMETER),
-    # array.copy of an element built a vector of the element's size: a
-    # namespace call taking it compiled (fixtures/array_history_tv README).
+        "a = array.from(close)\nr = a.prev()\n", None),
     "copy_into_a_namespace_call": (
         "a = array.from(close, open)\nf() => array.size(array.copy(a[1]))\nr = f()\n",
-        CURRENT_ELEMENT),
-    "copy_in_a_request": (
-        "a = array.from(close, open)\n"
-        'r = request.security(syminfo.tickerid, "60", array.sum(array.copy(a[1])))\n',
-        CURRENT_ELEMENT),
-    "copy_of_a_block_var": (
-        "float r = 0.0\nif close > open\n    var bv = array.from(close)\n"
-        "    r := array.size(array.copy(bv[1]))\n", CURRENT_ELEMENT),
-    # A string parameter's element read where a string is expected compiled.
+        None),
     "string_parameter_get_into_a_string_call": (
         "f(array<string> x) => str.length(array.get(x[1], 0))\n"
-        "s = array.from(\"a\")\nr = f(s)\n", CURRENT_PARAMETER),
+        "s = array.from(\"a\")\nr = f(s)\n", None),
     "copy_into_a_function_s_local": (
         "a = array.from(close, open)\nf() =>\n    bb = array.copy(a[1])\n"
-        "    array.size(bb)\nr = f()\n", CURRENT_ELEMENT),
-    # A parameter's new array taken by a namespace call compiled.
+        "    array.size(bb)\nr = f()\n", None),
     "parameter_abs_into_a_namespace_call": (
         "f(array<float> x) => array.sum(array.abs(x[1]))\n"
-        "a = array.from(close, open)\nr = f(a)\n", CURRENT_PARAMETER),
+        "a = array.from(close, open)\nr = f(a)\n", None),
     # An overloaded method took the element through its number overload.
     "overloaded_method_argument": (
         "type T\n    float v\n"
@@ -616,24 +604,28 @@ EARLIER_LOWERING = {
         "method add(T this, float z) => this.v + z\n"
         "a = array.from(close, open)\nt = T.new(1.0)\nr = t.add(a[1])\n",
         CURRENT_ELEMENT),
-    # A string element has std::string's members; a dropped pop compiled.
     "string_pop_statement_in_a_function": (
         "s = array.from(\"a\", \"bc\")\nf() =>\n    array.pop(s[1])\n    1\nr = f()\n",
-        CURRENT_ELEMENT),
+        None),
     "string_clear_in_a_function": (
         "s = array.from(\"a\")\nf() =>\n    array.clear(s[1])\n    1\nr = f()\n",
-        CURRENT_ELEMENT),
+        None),
 }
 
 
-@pytest.mark.parametrize("name", sorted(EARLIER_LOWERING))
-def test_a_form_the_earlier_lowering_compiled_keeps_it(name):
-    body, warning = EARLIER_LOWERING[name]
+@pytest.mark.parametrize("name", sorted(HISTORY_LOWERING))
+def test_history_storage_and_warnings(name):
+    body, warning = HISTORY_LOWERING[name]
     from pineforge_codegen import transpile_full
     result = transpile_full(_script(body))
     messages = [d.message for d in result["diagnostics"]]
-    assert any(warning in m for m in messages), messages
-    assert "_PFCollectionHistory" not in result["cpp"]
+    if warning is None:
+        assert "_PFLocalArrayHistory<" in result["cpp"]
+        assert ".enter(" in result["cpp"]
+        assert not any(CURRENT_ELEMENT in m or "reads the current array" in m for m in messages)
+    else:
+        assert any(warning in m for m in messages), messages
+        assert "_PFCollectionHistory" not in result["cpp"]
     compile_cpp(result["cpp"], label=name)
 
 
@@ -649,9 +641,7 @@ def test_a_function_nothing_calls_keeps_any_history_read():
     compile_cpp(cpp, label="dead function")
 
 
-# The codegen does emit every method, called or not, and every function a
-# call names, the call sitting in a function nothing calls included: a read
-# there is decided as in any emitted body (the reads below never compiled).
+# Registered but unreachable callables still need a type-correct body if emitted.
 EMITTED_UNCALLED = {
     "uncalled_method": (
         "type T\n    float f\n"
@@ -667,8 +657,8 @@ EMITTED_UNCALLED = {
 
 @pytest.mark.parametrize("name", sorted(EMITTED_UNCALLED))
 def test_a_read_in_an_emitted_uncalled_body_is_decided_as_emitted(name):
-    error = _refusal(_script(
-        "a = array.from(close)\n" + EMITTED_UNCALLED[name] + "r = a.size()\n"))
+    source = _script("a = array.from(close)\n" + EMITTED_UNCALLED[name] + "r = a.size()\n")
+    error = _refusal(source)
     diag = _diag(error, "not supported in PineForge")
     assert diag.location is not None
     assert diag.location.line == {"uncalled_method": 6,

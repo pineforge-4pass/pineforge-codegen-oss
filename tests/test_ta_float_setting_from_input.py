@@ -284,6 +284,19 @@ if ta.crossunder(close, level)
     ),
 )
 _SETTING_CASES = (
+    # Derived from the rule; the old value had no TradingView reading.
+    SettingCase(
+        "function-result",
+        _HEADER + '''m = input.float(3, "Mult")
+half(x) => x / 2
+[mid, up, lo] = ta.bb(close, 20, half(m))
+[mid2, up2, lo2] = ta.bb(close, 20, 1.5)
+// @pf-trace a=up
+// @pf-trace b=up2
+''',
+        ("Mult", "5.0"),
+        ("[mid2, up2, lo2] = ta.bb(close, 20, 1.5)", "[mid2, up2, lo2] = ta.bb(close, 20, 2.5)"),
+    ),
     SettingCase(
         "bb-division",
         _HEADER + '''m = input.float(3.0, "Mult")
@@ -710,16 +723,6 @@ _REFUSED_CASES = (
 // @pf-trace b=up2
 ''',
         "nz(m) / 2", id="replacement-division",
-    ),
-    pytest.param(
-        _HEADER + '''m = input.float(3, "Mult")
-half(x) => x / 2
-[mid, up, lo] = ta.bb(close, 20, half(m))
-[mid2, up2, lo2] = ta.bb(close, 20, 1.5)
-// @pf-trace a=up
-// @pf-trace b=up2
-''',
-        "half(m)", id="function-result",
     ),
 )
 _IDENTITY_CASES = (

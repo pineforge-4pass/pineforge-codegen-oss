@@ -95,6 +95,7 @@ from ..ast_nodes import (
     TupleLiteral, VarDecl, WhileStmt,
 )
 from ..analyzer import FuncInfo, TACallSite
+from ..analyzer.qualifiers import entry_direction_setup
 from ..analyzer.value_bindings import ValueBindings
 from ..cpp_names import cpp_identifier_fragment
 from ..symbols import PineType, method_receiver_cpp_token
@@ -123,7 +124,7 @@ from .unicode_case import CASE_MAPPING_CPP, CASE_MAPPING_MARKER
 
 # Keep the late-selected include beside the headers the C++ allowlist reads.
 ENUM_STRING_INCLUDE = '#include <pineforge/source/pine_policy_support.hpp>'
-LOOP_CLOCK_INCLUDE = '#include <chrono>'
+LOOP_CLOCK_INCLUDE = '#include <array>\n#include <chrono>'
 LOOP_WATCHDOG_CPP = """struct @TYPE@ {
     static constexpr unsigned interval = 256;
     struct State {
@@ -693,7 +694,7 @@ class TopLevelEmitter:
         lines.append("")
         lines.extend((ROUND_STEPS_MARKER, ""))
         lines.extend((TIMEFRAME_FROM_SECONDS_MARKER, ""))
-        # Syminfo derivation helpers (_pf_derive_main_tickerid, _pf_derive_country)
+        # Emit the prefix and ticker helpers before the optional request overload.
         from .helpers_syminfo import REQUEST_MAIN_TICKERID_CPP, emit_syminfo_helpers
         lines.extend(emit_syminfo_helpers())
         if self._chart_tickerid_member:
@@ -1028,7 +1029,8 @@ private:
             )
         return name
 
-    def _collect_script_state_members(self, declaration_lines: list[str]) -> list[str]:
+    def _collect_script_state_members(self, declaration_lines: list[str],
+                                      precalc_members: set[str]) -> list[str]:
         """Return every rollback-relevant generated member in declaration order.
 
         Precalculated TA result vectors and their mode flag are immutable once
@@ -1047,7 +1049,7 @@ private:
             name = self._script_state_member_name(line)
             if name is None:
                 continue
-            if name == "_use_precalc" or name.startswith("_precalc_"):
+            if name in precalc_members:
                 continue
             if (getattr(self, "_array_journal_members", {})
                     and name == self._array_journal_member_name):
@@ -1167,12 +1169,43 @@ private:
             lines.append(f"        this->{name} = {value};")
         if not set(constructor_values).issubset(seen) or not udt_state.issubset(seen):
             raise AssertionError("generated lifecycle reset does not cover all constructor/UDT state")
+        self._emit_entry_direction_setup(lines)
         if self._has_precalculated_ta():
             lines.append("        if (allow_precalculation) precalculate(bars, n);")
         else:
             lines.append("        (void)bars; (void)n; (void)allow_precalculation;")
         lines.append("    }")
         return watchdog_reset_at
+
+    def _emit_entry_direction_setup(self, lines: list[str]) -> None:
+        # Input overrides are available now, but the chart declarations have
+        # not run. Evaluate only the rule's dependencies in setup locals.
+        setup = entry_direction_setup(
+            self.ctx.ast.body, self.ctx.identifier_binding_nodes,
+            self._writes_by_decl, self._is_stable_inline_input,
+        )
+        if not setup:
+            return
+        used = set(self._safe_name_occupied)
+        saved = self._pending_decl_outer_alias
+        self._pending_decl_outer_alias = dict(saved)
+        try:
+            for index, stmt in enumerate(setup):
+                if isinstance(stmt, VarDecl):
+                    name = self._allocate_generated_cpp_name(
+                        f"_pf_direction_arg_{index}", used
+                    )
+                    cpp_type = self._type_for_decl(stmt)
+                    value = self._visit_rhs_value(stmt.value, stmt.name, cpp_type)
+                    value = self._coerce_int_slot(
+                        value, stmt.value, self._int_slot_cpp_type(stmt.name, cpp_type)
+                    )
+                    lines.append(f"        const {cpp_type} {name} = {value};")
+                    self._pending_decl_outer_alias[stmt.name] = name
+                else:
+                    self._visit_stmt(stmt, lines, indent=2)
+        finally:
+            self._pending_decl_outer_alias = saved
 
     def _emit_handle_checkpoint_traits(self, lines: list[str]) -> None:
         """Emit recursive rollback adapters for shared-ID collection state.
@@ -1678,15 +1711,17 @@ private:
                 # DO expand to a runtime expr (input-backed / arithmetic-over-input,
                 # incl. function-derived lengths) are safe: the `!_ta_initialized_`
                 # reset overwrites the placeholder before the first compute.
+                ctor_nodes = list(getattr(site, "ctor_nodes", None) or ())
+                ctor_nodes += [None] * (len(site.ctor_args) - len(ctor_nodes))
                 for arg_pos, a in enumerate(site.ctor_args):
-                    r = self._resolve_ta_ctor_arg(a)
+                    r = self._resolve_ta_ctor_arg(a, ctor_nodes[arg_pos])
                     # An argument ``_ta_arg_takes_plan`` sends to the lowering
                     # of ``_ta_dynamic_plan`` that it cannot spell is refused
                     # here, as before string literals were spelled.
                     if ((refusal is not None and arg_pos in refusal["refused"])
                             or (not self._is_compile_time_value(r)
                                 and (self._runtime_ctor_arg_for_reset(a) is None
-                                     or self._ta_arg_takes_plan(site, arg_pos, a)))):
+                                     or self._ta_arg_takes_plan(site, arg_pos)))):
                         # A TA source reached through request.security can have
                         # several helper-bound constructor variants. Validate
                         # only variants of this exact source node before the
@@ -1745,7 +1780,8 @@ private:
                                     "arithmetic over those for TA lengths.")
                         self._codegen_error(getattr(site, "node", None), message, hint=hint)
                 resolved = ([chart_literal] if chart_literal is not None else
-                            [self._resolve_ta_ctor_arg(a) for a in site.ctor_args])
+                            [self._resolve_ta_ctor_arg(a, node)
+                             for a, node in zip(site.ctor_args, ctor_nodes)])
                 # Compile-time placeholder for the init list; the runtime reset
                 # (when the arg is input-derived) overwrites it on the first bar.
                 safe_resolved = []
@@ -1825,7 +1861,7 @@ private:
                     or member_udt_type in DRAWING_TYPE_TO_CPP):
                 continue
             if safe not in self._series_var_member_names:
-                cpp_val = self._resolve_known(init_expr)
+                cpp_val = self._resolve_known(init_expr, self._persistent_scalar_cpp_type(name, ptype))
                 cpp_val = self._typed_na_init(cpp_val, name, ptype)
                 if self._is_compile_time_value(cpp_val):
                     init_parts.append(f"{safe}({cpp_val})")
@@ -1995,6 +2031,14 @@ private:
         lines.append('            else if (value == "cash_per_order" || value == "strategy.commission.cash_per_order" || value == "1") overrides.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);')
         lines.append('            else if (value == "cash_per_contract" || value == "strategy.commission.cash_per_contract" || value == "2") overrides.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);')
         lines.append("            else return;")
+        lines.extend([
+            "#ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1",
+            '        } else if (key == "max_unfilled_orders") {',
+            '            if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)',
+            '                throw std::invalid_argument("max_unfilled_orders must be a nonnegative integer");',
+            "            overrides.max_unfilled_orders = std::stoll(value);",
+            "#endif",
+        ])
         lines.append("        } else {")
         lines.append("            return;")
         lines.append("        }")
@@ -2059,7 +2103,8 @@ private:
                 if tf_expr:
                     la = info.get("lookahead_expr") or (
                         "true" if info["lookahead_on"] else "false")
-                    go = "true" if info.get("gaps_on") else "false"
+                    go = info.get("gaps_expr") or (
+                        "true" if info["gaps_on"] else "false")
                     # Heikin-Ashi same-symbol read: emit the 6th arg only when set
                     # so every non-HA strategy's generated code stays byte-identical
                     # (the engine param defaults to false).
@@ -2081,16 +2126,6 @@ private:
                             f"        {RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, input_tf_);"
                         )
-                    elif info.get("chart_publication") and tf in {"W", "1W"}:
-                        args = f"{sec_id}, {tf_expr}, input_tf_, {la}, {go}"
-                        lines.extend([
-                            '        if (input_tf_ == "D" || input_tf_ == "1D") {',
-                            f"            {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}({args}, false);",
-                            "        } else {",
-                            f"            {RUNTIME_REGISTER_SECURITY_EVAL_FN}({args});",
-                            f"            _chart_sec_{sec_id} = _req_sec_{sec_id};",
-                            "        }",
-                        ])
                     elif info.get("chart_publication"):
                         lines.append(
                             f"        {RUNTIME_REGISTER_SECURITY_CHART_EVAL_FN}"
@@ -2113,17 +2148,47 @@ private:
         """The run-time lookups of another symbol's request:
         whether its symbol string is the chart's, and whether its data is
         installed (``strategy_set_symbol_feed`` / ``_facts``). An engine
-        without the symbol-keyed registration has neither."""
+        without the symbol-keyed registration has neither. Both find the
+        symbol's facts and feeds under the key the engine resolves the
+        written string to (``resolve_symbol_key``, where the engine defines
+        ``PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1``), as its own site lookups
+        do; on an engine without the resolver the written string is the key."""
+        from ..support_checker import PINE_TF_SUFFIXES
+        bare_units = " || ".join(f"tf[0] == '{unit}'" for unit in PINE_TF_SUFFIXES)
+        # One resolution step, the same text in both lookups. The call is
+        # qualified so that a script name cannot hide the host's member.
+        symbol_key = [
+            "#ifdef PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1",
+            "        const std::string _pf_symbol_key ="
+            " pineforge::source::PineStrategyHost::resolve_symbol_key(symbol);",
+            "#else",
+            "        const std::string& _pf_symbol_key = symbol;",
+            "#endif",
+        ]
         lines.extend([
             "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
             "    // A request of another symbol reads the chart when its symbol string is the",
             "    // chart's: the one the requests manifest resolves it to, else the chart's",
-            "    // ticker id or ticker (syminfo.ticker reads the chart).",
+            "    // ticker id or ticker (syminfo.ticker reads the chart). The symbol's facts",
+            "    // and feeds are found under the key the engine resolves the written string",
+            "    // to, the written string itself on an engine without the resolver.",
             "    bool _pf_symbol_is_chart(const std::string& symbol) const {",
-            "        const auto facts = symbol_facts_.find(symbol);",
+            *symbol_key,
+            "        const auto facts = symbol_facts_.find(_pf_symbol_key);",
             "        if (facts != symbol_facts_.end() && !facts->second.canonical.empty())",
             "            return facts->second.canonical == syminfo_.tickerid;",
+            # The chart's bare ticker reads the chart only when the engine says
+            # the chart is that ticker's pro_name listing. The call is qualified
+            # as the resolver's is; without the engine's macro the comparison
+            # is the written-string one it was.
+            "#ifdef PINEFORGE_HAS_SYMBOL_PRO_NAME_V1",
+            "        // The chart's ticker reads the chart unless the chart's pro_name fact",
+            "        // names another listing of it.",
+            "        return symbol == syminfo_.tickerid || (symbol == syminfo_.ticker",
+            "            && pineforge::source::PineStrategyHost::chart_reads_bare_ticker());",
+            "#else",
             "        return symbol == syminfo_.tickerid || symbol == syminfo_.ticker;",
+            "#endif",
             "    }",
             "    // Otherwise it reads the feed installed for (symbol, timeframe), in the",
             "    // engine's timeframe spelling (\"D\" is \"1D\"), holding the named",
@@ -2132,14 +2197,15 @@ private:
             "    bool _pf_symbol_data_installed(const std::string& symbol,",
             "                                   const std::string& timeframe,",
             "                                   const char* column = nullptr) const {",
-            "        const auto facts = symbol_facts_.find(symbol);",
+            *symbol_key,
+            "        const auto facts = symbol_facts_.find(_pf_symbol_key);",
             "        if (facts != symbol_facts_.end() && facts->second.valid && !*facts->second.valid)",
             "            return true;",
             "        std::string tf = timeframe.empty() ? script_tf_ : timeframe;",
-            "        if (tf.size() == 1 && (tf[0] == 'D' || tf[0] == 'W' || tf[0] == 'M' || tf[0] == 'S'))",
+            f"        if (tf.size() == 1 && ({bare_units}))",
             "            tf = \"1\" + tf;",
             "        for (const auto& feed : symbol_feeds_) {",
-            "            if (feed.instrument != symbol || feed.tf != tf) continue;",
+            "            if (feed.instrument != _pf_symbol_key || feed.tf != tf) continue;",
             "            if (column == nullptr) return true;",
             "            for (const auto& named : feed.columns) {",
             "                if (named.name == column) return true;",
@@ -2546,7 +2612,7 @@ private:
                             break
                     continue
                 if self._binding_is_series(name, safe):
-                    cpp_val = self._resolve_known(init_expr)
+                    cpp_val = self._resolve_known(init_expr, self._persistent_scalar_cpp_type(name, ptype))
                     cpp_val = self._typed_na_init(cpp_val, name, ptype)
                     nul_literal = self._first_bar_nul_literal(name)
                     if nul_literal is not None:
@@ -3289,6 +3355,7 @@ private:
                 cpp_t = (f"_PFArrayHistoryValue<{cpp_t}>"
                          if (fi.name, i) in self.ctx.nullable_array_parameters
                          else f"{cpp_t}&")
+            cpp_t = self._index_int_type(cpp_t, (id(node), p))
             param_strs.append(f"{cpp_t} {self._safe_name(p)}")
             self._current_func_param_types[p] = cpp_t
             if spec is not None:
@@ -3350,6 +3417,7 @@ private:
             ret_type = self._type_spec_to_cpp(self._array_return_spec(fi))
         else:
             ret_type = PINE_TYPE_TO_CPP.get(fi.return_type, "double")
+        ret_type = self._index_int_type(ret_type, (id(node), None))
         if (ret_type in self._udt_names_by_cpp_type
                 or self._is_nullable_collection_cpp_type(ret_type)
                 or ret_type in DRAWING_TYPE_TO_CPP.values()
@@ -3465,6 +3533,7 @@ private:
         self._current_func_locals |= self._collect_binding_names(node.body)
 
         lines.append(f"    {ret_type} {func_name}({', '.join(param_strs)}) {{")
+        self._enter_call_collection_history(fi.name, lines)
         self._emit_function_global_history_updates(fi, lines)
         for param in ValueBindings.copied_history_parameters(node):
             member = self._inline_history_member_by_key.get(
@@ -3710,14 +3779,25 @@ private:
             return
 
         checked_precalc = self._has_checked_precalculated_ta()
+        aliases = self._precalc_bar_aliases()
+        used = {
+            key
+            for index, site in enumerate(self.ctx.ta_call_sites)
+            if index not in self._dead_ta_indices and self._ta_site_uses_precalc(site)
+            for key in self._ta_precalc_alias_reads(site)
+        } if aliases else set()
+        replay = []
         replayed_source_series: list[str] = []
         for stmt in self.ctx.ast.body:
             if not isinstance(stmt, VarDecl):
                 continue
             if stmt.name not in self._global_member_vars:
                 continue
-            if not (isinstance(stmt.value, FuncCall) and self._is_source_input(stmt.value)):
+            source = aliases.get(id(stmt)) if id(stmt) in used else None
+            if source is None and not (isinstance(stmt.value, FuncCall)
+                                       and self._is_source_input(stmt.value)):
                 continue
+            replay.append((stmt, source))
             if self._decl_binding_is_series(id(stmt), stmt.name):
                 replayed_source_series.append(self._safe_name(stmt.name))
         replayed_source_series = sorted(set(replayed_source_series))
@@ -3810,18 +3890,17 @@ private:
         # without this replay every is_static site downstream of it would
         # keep reading its ctor-initialized 0.0 for the whole precalculation
         # even with the ``_src_*_`` fix above.
-        for stmt in self.ctx.ast.body:
-            if not isinstance(stmt, VarDecl):
-                continue
-            if stmt.name not in self._global_member_vars:
-                continue
-            if not (isinstance(stmt.value, FuncCall) and self._is_source_input(stmt.value)):
-                continue
+        # Plain aliases read their bound bar field directly, even across a
+        # chain of copies. Only the aliases used by a cached site need storage.
+        for stmt, source in replay:
             safe = self._safe_name(stmt.name)
-            default = self._get_input_default(stmt.value)
-            base = self._source_defval_to_base_series(default)
-            title = self._get_input_title(stmt.value, var_name=stmt.name)
-            cpp_val = f'get_input_source({self._input_key_literal(title)}, {base})[0]'
+            if source is not None:
+                cpp_val = self._visit_expr(source).replace("current_bar_.", "bars[i].")
+            else:
+                default = self._get_input_default(stmt.value)
+                base = self._source_defval_to_base_series(default)
+                title = self._get_input_title(stmt.value, var_name=stmt.name)
+                cpp_val = f'get_input_source({self._input_key_literal(title)}, {base})[0]'
             # A source var subscripted elsewhere in the script (e.g. ``src[1]``)
             # is declared ``Series<double>``, not a scalar double, mirroring
             # the normal per-bar path's ``{safe}.push({cpp_val})`` (see

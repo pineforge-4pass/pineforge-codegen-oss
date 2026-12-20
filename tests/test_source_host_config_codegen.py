@@ -89,6 +89,7 @@ def test_runtime_overrides_use_the_source_host_adapter_entry_for_all_keys():
         "close_entries_rule",
         "default_qty_type",
         "commission_type",
+        "max_unfilled_orders",
     ]
     for field in (
         "initial_capital",
@@ -101,6 +102,7 @@ def test_runtime_overrides_use_the_source_host_adapter_entry_for_all_keys():
         "close_entries_rule",
         "default_qty_type",
         "commission_type",
+        "max_unfilled_orders",
     ):
         assert f"overrides.{field} =" in override
     assert override.count(
@@ -122,6 +124,81 @@ def test_runtime_overrides_use_the_source_host_adapter_entry_for_all_keys():
         assert f"{member} =" not in override
 
 
+def _risk_setters(cpp: str) -> tuple[list[str], list[str]]:
+    setup = cpp.index("    void prepare_script_run(")
+    callback = cpp.index("    void on_source_bar(", setup)
+
+    def calls(start):
+        body = cpp[start:cpp.index("\n    }", start)]
+        return [line.strip() for line in body.splitlines()
+                if line.lstrip().startswith("set_pine_risk_")]
+
+    return calls(setup), calls(callback)
+
+
+_DIRECTION_HEADER = '//@version=6\nstrategy("first bar direction")\n'
+_FIRST_ENTRY = 'if bar_index == 0\n    strategy.entry("F", strategy.{side}, qty = 2)\n'
+_ALLOW_LONG = "strategy.risk.allow_entry_in(strategy.direction.long)\n"
+
+
+@pytest.mark.parametrize("allowed,forbidden,value", [
+    ("long", "short", 1),
+    ("short", "long", -1),
+])
+def test_last_direction_rule_applies_before_the_first_entry(allowed, forbidden, value):
+    cpp = transpile(
+        _DIRECTION_HEADER + _FIRST_ENTRY.format(side=forbidden)
+        + f"strategy.risk.allow_entry_in(strategy.direction.{allowed})\n"
+    )
+    setup, callback = _risk_setters(cpp)
+    assert setup == [f"set_pine_risk_direction({value});"]
+    assert callback == setup
+    assert cpp.index("strategy_entry(", cpp.index("void on_source_bar(")) < cpp.rindex(callback[0])
+
+
+def test_direction_setup_is_independent_of_statement_order():
+    entry = _FIRST_ENTRY.format(side="short")
+    first, _ = _risk_setters(transpile(_DIRECTION_HEADER + _ALLOW_LONG + entry))
+    last, _ = _risk_setters(transpile(_DIRECTION_HEADER + entry + _ALLOW_LONG))
+    assert first == last
+
+
+def test_no_direction_rule_needs_no_setup():
+    cpp = transpile(_DIRECTION_HEADER + _FIRST_ENTRY.format(side="short"))
+    assert _risk_setters(cpp) == ([], [])
+
+
+def test_position_dependent_direction_stays_in_the_callback_only():
+    cpp = transpile(
+        _DIRECTION_HEADER + _FIRST_ENTRY.format(side="short")
+        + "strategy.risk.allow_entry_in(strategy.position_size > 0 ? "
+        "strategy.direction.long : strategy.direction.all)\n"
+    )
+    setup, callback = _risk_setters(cpp)
+    assert setup == []
+    call, = callback
+    assert call.startswith("set_pine_risk_direction(")
+    assert "signed_position_size()" in call
+
+
+def test_setup_selects_each_direction_separately_through_input_aliases():
+    cpp = transpile(
+        _DIRECTION_HEADER
+        + 'useShort = input.bool(false, "Short only")\n'
+        + "useLong = not useShort\n"
+        + "side = useLong ? strategy.direction.long : strategy.direction.short\n"
+        + "strategy.risk.allow_entry_in(strategy.position_size > 0 ? side : strategy.direction.all)\n"
+        + "strategy.risk.allow_entry_in(value = side)\n"
+    )
+    setup, callback = _risk_setters(cpp)
+    assert len(setup) == 1
+    assert len(callback) == 2
+    assert "signed_position_size()" in callback[0]
+    preparation = cpp.split("void prepare_script_run(", 1)[1].split("\n    }", 1)[0]
+    assert "signed_position_size()" not in preparation
+    assert preparation.index('get_input_bool("Short only",') < preparation.index(setup[0])
+
+
 def test_risk_calls_use_explicit_source_host_setters_without_member_writes():
     cpp = transpile('''//@version=6
 strategy("source host risk")
@@ -133,9 +210,8 @@ strategy.risk.max_intraday_loss(5.0, strategy.percent_of_equity)
 strategy.risk.max_intraday_filled_orders(6)
 strategy.risk.max_position_size(7.0)
 ''')
-    calls = [
-        line.strip() for line in cpp.splitlines() if line.lstrip().startswith("set_pine_risk_")
-    ]
+    setup, calls = _risk_setters(cpp)
+    assert setup == ["set_pine_risk_direction(1);"]
     assert calls == [
         "set_pine_risk_direction(1);",
         "set_pine_risk_max_cons_loss_days((int)(2));",
@@ -166,10 +242,8 @@ strategy.risk.allow_entry_in(strategy.direction.long)
 strategy.risk.allow_entry_in(strategy.direction.all)
 ''')
 
-    calls = [
-        line.strip() for line in cpp.splitlines() if line.lstrip().startswith("set_pine_risk_direction(")
-    ]
-    assert calls == [
+    setup, calls = _risk_setters(cpp)
+    assert setup == calls == [
         "set_pine_risk_direction(-1);",
         "set_pine_risk_direction(1);",
         "set_pine_risk_direction(0);",

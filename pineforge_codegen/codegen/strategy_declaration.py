@@ -11,7 +11,9 @@ from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import iter_ast_nodes
 from ..pine_spelling import expr_start
 from ..signatures import MATH_CONSTANTS, STRATEGY_PARAMETERS, STRATEGY_SIZING_CONSTANTS
-from .constant_fold import NON_CONSTANT, NamedConstant, fold_constant_expression
+from .constant_fold import (
+    NON_CONSTANT, NamedConstant, fold_constant_binding, fold_constant_expression,
+)
 from .tables import DAYOFWEEK_MAP, NAME_ECHO_STRING_MEMBERS
 
 
@@ -103,12 +105,13 @@ def declaration_only_constants(program):
     known_values, candidates = {}, {}
     for statement in program.body:
         if isinstance(statement, VarDecl):
-            value, proven = fold_constant_expression(statement.value, known_values, _NAMED_CONSTANTS)
-            if (proven and counts[statement.name] == 1
+            binding = fold_constant_binding(
+                statement.value, known_values, _NAMED_CONSTANTS, declaration=statement)
+            if (binding is not None and counts[statement.name] == 1
                     and not statement.is_var and not statement.is_varip
                     and (statement.annotations or {}).get("qualifier") not in ("series", "simple")):
                 candidates[statement.name] = statement
-                known_values[statement.name] = value
+                known_values[statement.name] = binding
             else:
                 known_values[statement.name] = NON_CONSTANT
         elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
@@ -141,13 +144,50 @@ def declaration_only_constants(program):
     return {id(candidates[name]) for name in allowed - escapes}
 
 
-def resolve_strategy_declarations(program, reassigned_names, filename, budget=None):
+def _binding_value(statement, known_values, reassigned_names, **fold_context):
+    """Keep the typed binding for both specialization and declaration analysis."""
+    if (not isinstance(statement, VarDecl) or statement.is_var or statement.is_varip
+            or statement.name in reassigned_names
+            or (statement.annotations or {}).get("qualifier") in ("series", "simple")):
+        return NON_CONSTANT
+    binding = fold_constant_binding(statement.value, known_values, _NAMED_CONSTANTS, **fold_context)
+    return binding if binding is not None else NON_CONSTANT
+
+
+def strategy_setting(program, statement, name, reassigned_names):
+    """Read one setting during request specialization, before analysis."""
+    values = (statement.annotations or {}).get(DECLARATION_VALUES)
+    if values is not None:
+        return values.get(name)
+    try:
+        argument = strategy_arguments(statement).get(name)
+    except CompileError:
+        # Analysis owns the located declaration diagnostic.
+        return None
+    if argument is None:
+        return None
+    known_values = {}
+    for prior in program.body:
+        if prior is statement:
+            break
+        if isinstance(prior, (VarDecl, FuncDef, EnumDecl, TypeDecl)):
+            known_values[prior.name] = _binding_value(
+                prior, known_values, reassigned_names, declaration=prior)
+    value, proven = fold_constant_expression(argument, known_values, _NAMED_CONSTANTS)
+    return value if proven else None
+
+
+def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, budget=None):
     """Resolve only preceding, nonpersistent, never-reassigned declarations.
 
     Analysis supplies lexical reassignment information after visiting the
     program. Folding still proceeds in source order so a later declaration
     cannot supply a value to an earlier strategy setting.
     """
+    from .base import DeclarationReads
+
+    program = ctx.ast
+    reads = DeclarationReads(ctx, bindings, budget)
     known_values = {}
     parameters = {}
     declaration_only = declaration_only_constants(program)
@@ -155,32 +195,39 @@ def resolve_strategy_declarations(program, reassigned_names, filename, budget=No
         (index for index, node in enumerate(program.body) if isinstance(node, StrategyDecl)),
         default=-1,
     )
+    # A setting can order the original number without changing chart storage.
+    # Its other uses cannot narrow a double the chart already keeps.
+    ordered = reads._ordered_int_reads(
+        program.body, (node for node in program.body if isinstance(node, StrategyDecl)),
+    )
     for index, statement in enumerate(program.body):
         if index > last_declaration:
             break
         if budget is not None and index % 128 == 0:
             budget.check(statement.loc, Phase.ANALYZER)
         if isinstance(statement, VarDecl):
-            value, proven = fold_constant_expression(statement.value, known_values, _NAMED_CONSTANTS)
-            if (not proven or statement.is_var or statement.is_varip
-                    or statement.name in reassigned_names
-                    or (statement.annotations or {}).get("qualifier") in ("series", "simple")):
-                value = NON_CONSTANT
-            elif statement.type_hint == "float" and type(value) is int:
-                value = float(value)
+            binding = _binding_value(
+                statement, known_values, reassigned_names,
+                storage_type=reads.member_type(statement, ordered), reads=reads,
+            )
+            known_values[statement.name] = binding
+            if binding is NON_CONSTANT:
+                continue
+            value = binding.value
             if (id(statement) in declaration_only and isinstance(value, NamedConstant)
                     and value.spelling.startswith("scale.")):
                 statement.annotations = {
                     **(statement.annotations or {}), DECLARATION_ONLY_CONSTANT: True,
                 }
-            known_values[statement.name] = value
+            reads._collect_known_var(statement)
         elif isinstance(statement, (FuncDef, EnumDecl, TypeDecl)):
             known_values[statement.name] = NON_CONSTANT
         elif isinstance(statement, StrategyDecl):
             values = {}
             constants = {}
             for name, argument in strategy_arguments(statement, filename).items():
-                value, proven = fold_constant_expression(argument, known_values, _NAMED_CONSTANTS)
+                value, proven = fold_constant_expression(
+                    argument, known_values, _NAMED_CONSTANTS, reads=reads)
                 if not proven:
                     _error(
                         argument,

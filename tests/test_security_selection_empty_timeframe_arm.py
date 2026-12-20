@@ -1,4 +1,4 @@
-"""Known empty timeframe selection arms stop translation pending value evidence."""
+"""Empty selection arms name the chart; invalid tokens retain their location."""
 
 import json
 from pathlib import Path
@@ -58,19 +58,21 @@ def protocol():
 
 
 @pytest.mark.parametrize("pine,line,col", SOURCES)
-def test_empty_timeframe_selection_arm_refuses_at_literal(protocol, pine, line, col):
-    # Red before the guard: an empty selected timeframe has no measured TV value.
+def test_timeframe_selection_arm_preserves_the_literal_location(protocol, pine, line, col):
+    assert protocol(pine)["ok"]
+    pine = pine.replace('""', '"1Q"')
     # Columns count indentation plus the local declaration prefix, if present.
     ast = Parser(Lexer(pine).tokenize(), source=pine,
                  filename="empty_timeframe.pine").parse()
     literal, = (node for node, _ in iter_ast_nodes(ast)
-                if isinstance(node, StringLiteral) and node.value == "")
+                if isinstance(node, StringLiteral) and node.value == "1Q")
     assert (literal.loc.line, literal.loc.col) == (line, col)
     for translate in (transpile, transpile_full):
         with pytest.raises(CompileError) as caught:
             translate(pine, filename="empty_timeframe.pine")
         diagnostic, = caught.value.diagnostics
-        assert diagnostic.code == "PF-E3105"
+        assert "invalid timeframe literal '1Q'" in diagnostic.message
+        assert diagnostic.code == "PF-E1093"
         assert diagnostic.level is Level.ERROR
         assert diagnostic.phase is Phase.CODEGEN
         assert diagnostic.location.file == "empty_timeframe.pine"
@@ -80,13 +82,13 @@ def test_empty_timeframe_selection_arm_refuses_at_literal(protocol, pine, line, 
     assert not envelope["ok"] and "cpp" not in envelope
     diagnostic, = envelope["diagnostics"]
     assert (diagnostic["code"], diagnostic["line"], diagnostic["col"]) == (
-        "PF-E3105", line, col,
+        "PF-E1093", line, col,
     )
 
 
 @pytest.mark.parametrize("pine,line,col", SOURCES)
 def test_nonempty_timeframe_selection_arm_keeps_translating(pine, line, col):
-    # Preservation control: replacing only the empty arm by "60" avoids the guard.
+    # A nonempty literal takes the same registration path.
     assert isinstance(transpile(pine.replace('""', '"60"')), str)
 
 
@@ -109,7 +111,7 @@ def test_empty_scalar_ternary_timeframe_keeps_translating():
     'if pick\n    string localTf = ""\n    localTf\nelse\n    "240"',
     'if pick\n    localTf = ""\n    switch pick\n        true => localTf\n        => "240"\nelse\n    "60"',
 ))
-def test_bound_and_aliased_selections_share_empty_arm_guard(selection):
+def test_bound_and_aliased_selections_keep_the_empty_arm(selection):
     setup = '//@version=6\nstrategy("Selection aliases")\npick = input.bool(true)\n'
     for prefix, timeframe in (
         (f"chosen = {selection}\n", "chosen"),
@@ -118,10 +120,8 @@ def test_bound_and_aliased_selections_share_empty_arm_guard(selection):
         pine = (setup + prefix +
                 f'value = request.security(syminfo.tickerid, {timeframe}, close)\n'
                 'plot(value)\n')
-        # Red before the guard: binding aliases and local lets keep the empty value.
-        with pytest.raises(CompileError) as caught:
-            transpile(pine)
-        assert caught.value.diagnostics[0].code == "PF-E3105"
+        registration = transpile(pine).split("register_security_eval(0, ", 1)[1]
+        assert 'std::string("")' in registration.split(", input_tf_", 1)[0]
 
 
 def test_runtime_timeframe_arm_is_not_assumed_empty():
@@ -152,7 +152,5 @@ def test_constant_timeframe_arm_is_followed(selection):
             'pick = input.bool(true)\nbaseTf = ""\ninheritedTf = baseTf\n'
             f'tf = {selection}\n'
             'value = request.security(syminfo.tickerid, tf, close)\nplot(value)\n')
-    # Red before the guard: constant aliases still select the empty timeframe.
-    with pytest.raises(CompileError) as caught:
-        transpile(pine)
-    assert caught.value.diagnostics[0].code == "PF-E3105"
+    registration = transpile(pine).split("register_security_eval(0, ", 1)[1]
+    assert 'std::string("")' in registration.split(", input_tf_", 1)[0]

@@ -1,8 +1,8 @@
 """Follow-up rows for request.security replay edge cases (#554, #555).
 
 Covers:
-1. Pre-call replay fallback when a non-var script-level declaration cannot be
-   replayed by the requested evaluator (#554).
+1. Pre-call replay of a non-var script-level declaration whose indicator
+   length is written after the request (#554, #754).
 2. Top-level loop replay refusing loops that mutate arrays, maps, or UDT
    fields without writing a replay target, emitting PF-W2010 instead of
    omitting the mutation (#555).
@@ -14,9 +14,10 @@ Covers:
 
 from __future__ import annotations
 
+import re
+
 from pineforge_codegen import transpile_full
 from pineforge_codegen.analyzer import Analyzer
-from pineforge_codegen.diagnostic_codes import render
 from pineforge_codegen.errors import Level
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
@@ -46,9 +47,9 @@ def _evaluator_body(cpp: str) -> str:
     return cpp[start:end]
 
 
-_SCRIPT_PRE_CALL_REFUSED_DECLARATION = """\
+_SCRIPT_PRE_CALL_LENGTH_WRITTEN_LATER = """\
 //@version=6
-strategy("pre-call declaration refused by requested evaluator")
+strategy("pre-call declaration whose length is written later")
 int len = 3
 float acc = ta.ema(close, len)
 accAlias = acc
@@ -143,18 +144,13 @@ plot(htf + expected)
 """
 
 
-def test_pre_call_refused_declaration_falls_back_with_pf_w2011():
-    cpp, warnings = _replay_warnings(_SCRIPT_PRE_CALL_REFUSED_DECLARATION, "PF-W2011")
-    assert cpp
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"source": "acc"}
-    assert "differ from TradingView's" in warning.message
-    rendered = render(warning.user_message, warning.args)
-    assert rendered is not None and "may differ from TradingView's" in rendered
-    assert warning.location is not None and warning.location.line == 6
-    values = _four_hour_values_after_warmup(_SCRIPT_PRE_CALL_REFUSED_DECLARATION)
+def test_pre_call_declaration_with_a_length_written_later_replays_without_pf_w2011():
+    cpp, warnings = _replay_warnings(_SCRIPT_PRE_CALL_LENGTH_WRITTEN_LATER, "PF-W2011")
+    assert warnings == []
+    # The average runs before the length changes from 3 to 4.
+    sizes = re.findall(r"\b_sec\d+__ta_ema\w*\((\d+)\)", cpp)
+    assert sizes and set(sizes) == {"3"}, sizes
+    values = _four_hour_values_after_warmup(_SCRIPT_PRE_CALL_LENGTH_WRITTEN_LATER)
     assert len(values) == 3
 
 

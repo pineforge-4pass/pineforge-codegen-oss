@@ -55,7 +55,6 @@ _SUPPORT_BODIES = {
     "_emit_ta_compat_shims",
     "_emit_handle_checkpoint_traits",
     "_emit_lazy_source_clock_helper",
-    "_build_country_lookup_cpp",
     "checkpoint_traits",
     "_security_series_tf_value",
 }

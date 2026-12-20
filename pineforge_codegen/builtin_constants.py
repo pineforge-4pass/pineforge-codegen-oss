@@ -88,3 +88,14 @@ def builtin_constant(namespace: str, member: str) -> BuiltinConstant | None:
         if member in values:
             return BuiltinConstant(TypeSpec("enum", name=type_name), values[member])
     return None
+
+
+def constant_value(namespace: str, member: str) -> BuiltinConstant | None:
+    """Type and payload of a constant where the support checker admits it.
+
+    Some namespaces use the member spelling itself as the string value.
+    This does not admit visual options outside their allowed contexts.
+    """
+    if namespace in {"currency", "format", "text"}:
+        return BuiltinConstant(TypeSpec.primitive("string"), member)
+    return builtin_constant(namespace, member)

@@ -9,6 +9,8 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp, run_emitted_tu
+from tests._legacy_cpp import without_max_unfilled_orders
+from tests._numeric_expected import integer_store
 
 
 SOURCE = '''//@version=6
@@ -60,6 +62,50 @@ def test_metadata_and_exception_wrappers_are_emitted():
     assert '        _pf_require_settings_ok();\n        _pf_script_state_checkpoint_.reset();' in cpp
     assert 'unknown input key' in cpp and 'unknown override key' in cpp
     assert 'return new GeneratedStrategy();' in cpp
+
+
+_UNFILLED_ORDER_BLOCK = re.compile(
+    r"^ *#ifdef PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1\n(.*?)^ *#endif\n",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def test_unfilled_order_limit_guards_the_setter_descriptor_and_receipt():
+    cpp = transpile(SOURCE)
+    blocks = _UNFILLED_ORDER_BLOCK.findall(cpp)
+    assert len(blocks) == 3
+    setter, descriptor, receipt = blocks
+    assert 'else if (key == "max_unfilled_orders")' in setter
+    assert "overrides.max_unfilled_orders = std::stoll(value);" in setter
+    assert 'value.empty() || value.find_first_not_of("0123456789") != std::string::npos' in setter
+    assert "throw std::invalid_argument" in setter
+    assert (
+        '{"max_unfilled_orders", "int", std::to_string(_pf_defaults.max_unfilled_orders), '
+        '{}, 0.0, _pf_nan, _pf_nan, 64},'
+    ) in descriptor
+    assert receipt.startswith("        _pf_document += ',';\n")
+    assert (
+        "describe(_pf_overrides[10], std::to_string((override_.max_unfilled_orders < 0 ? "
+        "config_.max_unfilled_orders : override_.max_unfilled_orders)))"
+    ) in receipt
+    assert "max_unfilled_orders" not in without_max_unfilled_orders(cpp)
+
+
+def test_without_the_unfilled_order_limit_the_generated_strategy_is_unchanged(tmp_path):
+    from tests._e2e import reference_codegen, transpile_json
+
+    # This script has no requests, so the later lookup changes emit no code for it.
+    revision = "0b08e8a61ac9a07c16b2e45ab97f60d483a70a5a"
+    reference = reference_codegen(revision)
+    if reference is None:
+        pytest.skip(f"{revision} is not in this checkout's history")
+    pine = tmp_path / "strategy.pine"
+    pine.write_text(SOURCE, encoding="utf-8")
+    before = transpile_json(pine, root=reference)
+    assert before["ok"], before["diagnostics"]
+    cpp = transpile(SOURCE)
+    assert cpp.count("PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1") == 3
+    assert without_max_unfilled_orders(cpp) == before["cpp"]
 
 
 @pytest.mark.parametrize("optimization", ["-O0", "-O2"])
@@ -121,6 +167,37 @@ int main() {
     overridden = {entry["name"]: entry for entry in receipt["overrides"]}["default_qty_value"]
     assert overridden["default"] == "1" and overridden["effective_value"] == "200"
     assert {entry["name"]: entry for entry in receipt["overrides"]}["default_qty_type"]["effective_value"] == "cash"
+
+
+def test_checked_settings_reopen_between_runs_but_not_during_a_stream():
+    source = '''//@version=6
+strategy("Reusable settings")
+amount = input.int(1, "Amount")
+'''
+    driver = r'''
+#include <cassert>
+int main() {
+    auto* strategy = static_cast<GeneratedStrategy*>(strategy_create(nullptr));
+    assert(strategy);
+    char error[256]{};
+    Bar bars[]{{100, 101, 99, 100, 1000, 1577836800000LL}};
+    auto apply = [&](const char* value, int expected) {
+        assert(strategy_set_input_checked(strategy, "Amount", value, error, sizeof(error)) == expected);
+        assert(strategy_set_override_checked(strategy, "default_qty_value", value, error, sizeof(error)) == expected);
+    };
+    strategy->run(bars, 1);
+    assert(strategy->last_error().empty() && strategy->script_bars_processed() == 1);
+    apply("2", PF_SETTINGS_OK);
+    strategy->run(bars, 1);
+    assert(strategy->last_error().empty() && strategy->amount == 2);
+    assert(strategy->stream_begin(bars, 1, "1", "1"));
+    apply("3", PF_SETTINGS_UNSUPPORTED);
+    assert(strategy->stream_end());
+    apply("4", PF_SETTINGS_OK);
+    strategy_free(strategy);
+}
+'''
+    run_emitted_tu(transpile(source), driver, opt="-O0", label="settings between runs")
 
 
 def test_duplicate_input_titles_have_independent_checked_keys():
@@ -337,7 +414,7 @@ def test_unresolved_enum_default_does_not_read_script_member_in_receipt():
     assert ', false,' in metadata
     receipt = cpp.split('std::string _pf_settings_receipt()', 1)[1].split('#endif', 1)[0]
     assert 'defaultSide' not in receipt
-    assert 'get_input_int("Side", defaultSide)' in cpp
+    assert f'get_input_int("Side", {integer_store("defaultSide")})' in cpp
 
 
 def test_legacy_setter_failure_is_readable_and_prevents_execution():

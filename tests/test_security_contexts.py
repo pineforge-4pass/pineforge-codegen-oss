@@ -213,9 +213,9 @@ def test_nested_helper_inputs_register_their_getters():
         'g(tf) => request.security(syminfo.tickerid, tf, close, lookahead=barmerge.lookahead_on)\n'
         'h(tf) => g(tf)\n'
         'a = h(tfA)\nb = h(tfB)\n') + TAIL)
-    assert _registrations(cpp) == [
-        '0, get_input_string("A", std::string("60")), input_tf_, true, false',
-        '1, get_input_string("B", std::string("240")), input_tf_, true, false',
+    assert re.findall(r"register_security_chart_eval\((.*)\);", cpp) == [
+        '0, get_input_string("A", std::string("60")), input_tf_, true, false, false',
+        '1, get_input_string("B", std::string("240")), input_tf_, true, false, false',
     ]
     compile_cpp(cpp, label="nested-inputs")
 
@@ -350,7 +350,7 @@ def test_issue_694_offset_control_keeps_legacy_cpp_byte_identical(monkeypatch):
     monkeypatch.setattr(
         SecurityEmitter,
         "_security_chart_publication_eligible",
-        lambda self, item, resolved_tf: False,
+        lambda self, item: False,
         raising=False,
     )
     expected = transpile(source)
@@ -372,13 +372,8 @@ def _weekly_close_source(request):
 @pytest.mark.parametrize("timeframe, symbol", [("W", "syminfo.tickerid"), ("1W", "syminfo.ticker")])
 def test_weekly_close_registers_chart_publication(timeframe, symbol):
     cpp = transpile(_weekly_close_source(_close_request(f'"{timeframe}"', symbol=symbol)))
-    assert (
-        'if (input_tf_ == "D" || input_tf_ == "1D") {\n'
-        f'            register_security_chart_eval(0, "{timeframe}", input_tf_, true, false, false);\n'
-        '        } else {\n'
-        f'            register_security_eval(0, "{timeframe}", input_tf_, true, false);\n'
-        '            _chart_sec_0 = _req_sec_0;'
-    ) in cpp
+    assert f'register_security_chart_eval(0, "{timeframe}", input_tf_, true, false, false);' in cpp
+    assert not _registrations(cpp)
     assert "public pineforge::source::PineSecurityChartPublisher" in cpp
     assert "double _chart_sec_0 = na<double>();" in cpp
     assert "_req_sec_0 = bar.close;\n        _chart_sec_0 = _req_sec_0;" in cpp
@@ -460,7 +455,7 @@ def test_weekly_close_reads_sundays_close_on_each_daily_bar():
 
 def _plain_close_cpp(source, monkeypatch):
     monkeypatch.setattr(SecurityEmitter, "_security_chart_publication_eligible",
-                        lambda self, item, resolved_tf: False)
+                        lambda self, item: False)
     return transpile(source)
 
 
@@ -471,15 +466,24 @@ def _plain_close_cpp(source, monkeypatch):
     'read_close(tf) => request.security(syminfo.tickerid, tf, close, lookahead = barmerge.lookahead_on)\n'
     'weekly_close = read_close("W")',
     'sym = syminfo.tickerid\n' + _close_request(symbol="sym"),
+    _close_request(merge="gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on"),
+    "mode = barmerge.lookahead_on\n" + _close_request(merge="lookahead = mode"),
+])
+def test_equivalent_close_requests_use_chart_publication(request_body):
+    cpp = transpile(_weekly_close_source(request_body))
+    assert "register_security_chart_eval(" in cpp
+    assert not _registrations(cpp)
+    assert re.search(r"(?:weekly_close =|return) _chart_sec_0;", cpp)
+
+
+@pytest.mark.parametrize("request_body", [
     _close_request(expression="high - low"),
     _close_request(expression="close[1]"),
     _close_request(expression="nz(close[1], close)"),
     "get_close() => close\n" + _close_request(expression="get_close()"),
     _close_request(expression="[close, open]", target="[weekly_close, _]"),
-    _close_request(merge="gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on"),
     _close_request(merge="gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on"),
     _close_request(merge="lookahead = barmerge.lookahead_off"),
-    "mode = barmerge.lookahead_on\n" + _close_request(merge="lookahead = mode"),
     _close_request(symbol="ticker.heikinashi(syminfo.tickerid)"),
     'values = request.security_lower_tf(syminfo.tickerid, "W", close)\n'
     'weekly_close = array.size(values) > 0 ? array.get(values, 0) : na',
@@ -532,12 +536,12 @@ def test_other_symbol_close_request_keeps_plain_cpp(monkeypatch):
     assert "PineSecurityChartPublisher" not in actual
 
 
-def test_weekly_close_on_hourly_chart_matches_plain_request(monkeypatch):
+def test_weekly_close_on_hourly_chart_uses_the_same_weekly_buckets_as_daily():
     source = _weekly_close_source(_close_request())
     feed = _two_week_feed(24)
     actual = _weekly_close_values(transpile(source), "60", feed)
-    expected = _weekly_close_values(_plain_close_cpp(source, monkeypatch), "60", feed)
-    assert actual == pytest.approx(expected, rel=0, abs=0, nan_ok=True)
+    week = 7 * 24
+    assert actual == [feed[hour - hour % week + week - 1][1] for hour in range(len(feed))]
 
 
 def test_paths_of_different_depths_share_a_context():

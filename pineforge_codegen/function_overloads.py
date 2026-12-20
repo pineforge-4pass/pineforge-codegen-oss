@@ -19,6 +19,7 @@ from .ast_nodes import (
 )
 from .errors import Phase, SourceLocation
 from .limits import TimeBudget, syntax_children
+from .signatures import BUILTIN_FUNCTIONS
 from .symbols import PineType, Symbol, SymbolTable
 
 
@@ -242,6 +243,74 @@ class _Binder:
                 self.visit(child)
 
 
+def _identity_allocator(program: Program):
+    """Reserve authored names and the suffix families used for call sites."""
+    occupied: set[str] = set()
+    for node in _nodes(program):
+        name = getattr(node, "name", None)
+        if isinstance(name, str):
+            occupied.add(name)
+        occupied.update(getattr(node, "params", ()))
+        if isinstance(node, TupleAssign):
+            occupied.update(node.names)
+        if isinstance(node, ForStmt):
+            occupied.add(node.var)
+        if isinstance(node, ForInStmt):
+            occupied.update(node.vars or ([node.var] if node.var else []))
+    ordered_names = sorted(occupied)
+
+    def allocate(stem: str) -> str:
+        identity = stem
+        suffix = 2
+        while True:
+            family = identity + "_"
+            index = bisect_left(ordered_names, family)
+            if (identity not in occupied and
+                    (index == len(ordered_names) or not ordered_names[index].startswith(family))):
+                occupied.add(identity)
+                return identity
+            identity = f"{stem}_{suffix}"
+            suffix += 1
+
+    return allocate
+
+
+def bind_visible_calls(root, visible, budget):
+    for node in _nodes(root):
+        if budget is not None:
+            budget.check(node.loc, phase=Phase.ANALYZER)
+        if isinstance(node, FuncCall) and isinstance(node.callee, Identifier):
+            node.callee.name = visible.get(node.callee.name, node.callee.name)
+
+
+def separate_builtin_functions(program: Program, budget: TimeBudget | None = None) -> None:
+    """Bind bare calls before any pass interprets a built-in spelling."""
+    from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
+    from .codegen.tables import SKIP_FUNC_NAMES
+
+    bare = BUILTIN_FUNCTIONS.keys() | SKIP_FUNC_NAMES | _SCALAR_TYPES.keys() | {"barssince"}
+    if not any(isinstance(stmt, FuncDef) and stmt.name in bare for stmt in program.body):
+        return
+    allocate = _identity_allocator(program)
+    visible = {}
+    for statement in program.body:
+        # A definition is visible in its own body, so recursion and repeated
+        # signatures still reach the ordinary declaration checks.
+        if isinstance(statement, FuncDef) and statement.name in bare:
+            name = statement.name
+            if name not in visible:
+                visible[name] = allocate(f"pf_user_{name}")
+            statement.name = visible[name]
+        bind_visible_calls(statement, visible, budget)
+    program.annotations = {
+        **(program.annotations or {}),
+        AUTHORED_LOCAL_NAMES: {
+            **(program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {}),
+            **{private: name for name, private in visible.items()},
+        },
+    }
+
+
 def bind_scalar_overloads(program: Program, *,
                           budget: TimeBudget | None = None) -> Program:
     """Resolve complete, distinct scalar signatures before name-keyed passes.
@@ -251,6 +320,7 @@ def bind_scalar_overloads(program: Program, *,
     distinctions and duplicate signatures also stay on their original path,
     including the existing duplicate-signature diagnostic.
     """
+    separate_builtin_functions(program, budget)
     groups: dict[str, list[FuncDef]] = {}
     last_definition: dict[str, int] = {}
     for index, statement in enumerate(program.body):
@@ -286,42 +356,11 @@ def bind_scalar_overloads(program: Program, *,
     if not groups:
         return program
 
-    # Reserve each authored name's whole suffix family, including call-site
-    # variants, without materializing every prefix of a long identifier.
-    occupied: set[str] = set()
-    for node in _nodes(program):
-        name = getattr(node, "name", None)
-        if isinstance(name, str):
-            occupied.add(name)
-        occupied.update(getattr(node, "params", ()))
-        if isinstance(node, TupleAssign):
-            occupied.update(node.names)
-        if isinstance(node, ForStmt):
-            occupied.add(node.var)
-        if isinstance(node, ForInStmt):
-            occupied.update(node.vars or ([node.var] if node.var else []))
-    ordered_names = sorted(occupied)
-    allocated: set[str] = set()
-
-    def collides(identity: str) -> bool:
-        family = identity + "_"
-        index = bisect_left(ordered_names, family)
-        return (
-            identity in occupied or identity in allocated
-            or (index < len(ordered_names) and ordered_names[index].startswith(family))
-        )
-
+    allocate = _identity_allocator(program)
     identities: dict[int, str] = {}
     for name, definitions in groups.items():
         for ordinal, definition in enumerate(definitions[:-1], 1):
-            stem = f"pf_overload_{name}_{ordinal}"
-            identity = stem
-            suffix = 2
-            while collides(identity):
-                identity = f"{stem}_{suffix}"
-                suffix += 1
-            allocated.add(identity)
-            identities[id(definition)] = identity
+            identities[id(definition)] = allocate(f"pf_overload_{name}_{ordinal}")
         identities[id(definitions[-1])] = name
     binder = _Binder(program, groups, identities, budget)
     for statement in program.body:

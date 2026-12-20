@@ -21,37 +21,37 @@ def _risk_setter_lines(call: str) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("positional", "named", "expected_prefix"),
+    ("positional", "named", "expected_prefix", "count"),
     [
         (
             "strategy.risk.allow_entry_in(strategy.direction.long)",
             "strategy.risk.allow_entry_in(value = strategy.direction.long)",
-            "set_pine_risk_direction(",
+            "set_pine_risk_direction(", 2,  # setup and callback
         ),
         (
             "strategy.risk.max_cons_loss_days(2)",
             "strategy.risk.max_cons_loss_days(count = 2)",
-            "set_pine_risk_max_cons_loss_days(",
+            "set_pine_risk_max_cons_loss_days(", 1,
         ),
         (
             "strategy.risk.max_intraday_filled_orders(6)",
             "strategy.risk.max_intraday_filled_orders(count = 6)",
-            "set_pine_risk_max_intraday_filled_orders(",
+            "set_pine_risk_max_intraday_filled_orders(", 1,
         ),
         (
             "strategy.risk.max_position_size(7.0)",
             "strategy.risk.max_position_size(contracts = 7.0)",
-            "set_pine_risk_max_position_size(",
+            "set_pine_risk_max_position_size(", 1,
         ),
         (
             "strategy.risk.max_drawdown(3.0, strategy.cash)",
             "strategy.risk.max_drawdown(value = 3.0, type = strategy.cash)",
-            "set_pine_risk_max_drawdown(",
+            "set_pine_risk_max_drawdown(", 1,
         ),
         (
             "strategy.risk.max_intraday_loss(5.0, strategy.cash)",
             "strategy.risk.max_intraday_loss(value = 5.0, type = strategy.cash)",
-            "set_pine_risk_max_intraday_loss(",
+            "set_pine_risk_max_intraday_loss(", 1,
         ),
     ],
     ids=[
@@ -64,12 +64,12 @@ def _risk_setter_lines(call: str) -> list[str]:
     ],
 )
 def test_risk_first_argument_by_name_matches_positional(
-    positional: str, named: str, expected_prefix: str
+    positional: str, named: str, expected_prefix: str, count: int
 ) -> None:
     positional_lines = _risk_setter_lines(positional)
     named_lines = _risk_setter_lines(named)
-    assert len(positional_lines) == 1
-    assert positional_lines[0].startswith(expected_prefix)
+    assert len(positional_lines) == count
+    assert all(line.startswith(expected_prefix) for line in positional_lines)
     assert named_lines == positional_lines
 
 

@@ -12,6 +12,7 @@ import pytest
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.ast_nodes import Identifier, MemberAccess
+from pineforge_codegen.builtin_constants import STRING_CONSTANT_VALUES
 from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import Lexer
@@ -44,6 +45,23 @@ def test_constant_member_has_one_string_type_and_value(namespace, member, value)
     expression = MemberAccess(object=Identifier(name=namespace), member=member)
     assert generator._infer_type(expression) == "std::string"
     assert generator._visit_member_access(expression) == f'std::string("{value}")'
+
+
+@pytest.mark.parametrize("name,value", [
+    (f"{namespace}.{member}", value)
+    for namespace in ("line", "label")
+    for member, value in STRING_CONSTANT_VALUES[namespace].items()
+])
+def test_drawing_style_keeps_its_value_through_a_call_and_comparison(name, value):
+    body = (
+        "echoStyle(string style) => style\n"
+        f"string held = echoStyle({name})\n"
+        f"sameStyle = held == {name}\n"
+    )
+    cpp = transpile(HEADER + body)
+    literal = f'std::string("{value}")'
+    assert f"held = echoStyle({literal});" in cpp
+    assert f"(held == {literal})" in cpp
 
 
 STRING_DRIVER = r'''

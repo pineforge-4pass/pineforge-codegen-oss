@@ -92,21 +92,46 @@ def test_integer_division_of_exact_operands_keeps_its_fraction():
     _run_string_comparison(_compared_input("", "bool(7 / 2 - 3.5)"), "B")
 
 
+@pytest.mark.parametrize("expression", [
+    'int(1.0 + 1.0) == 2 ? "A" : "B"',
+    'math.round(1.0 + 0.5) == 2 ? "A" : "B"',
+    'math.abs(-1) == 1 ? "A" : "B"',
+    'true ? "A" : na',
+    'int(9007199254740994.0) > 0 ? "A" : "B"',
+    '2147483647 + 1 > 0 ? "A" : "B"',
+])
+def test_string_input_uses_the_constant_expression(expression):
+    full = transpile_full(
+        '//@version=6\nstrategy("Folded default")\n'
+        f'mode = input({expression}, "Mode")\nplot(str.length(mode))\n'
+    )
+    assert full["inputs"][0]["default"] == "A"
+    assert 'get_input_string("Mode",' in full["cpp"]
+
+
+@pytest.mark.parametrize("condition", [
+    "(9007199254740992 + 1) == 9007199254740992",
+    "math.toradians(1e308) < 1e308",
+    "math.todegrees(1.1e306) < 1e308",
+    "math.avg(1e16, 1.0, -1e16) > 0.1",
+    "math.round(1.005, 2) > 1.005",
+])
+def test_input_and_declaration_use_the_same_constant_rule(condition):
+    full = _compared_input("", condition)
+    declaration = transpile_full(
+        f'//@version=6\nstrategy("Compare", overlay={condition})\nplot(close)\n'
+    )
+    assert full["inputs"][0]["default"] == ("A" if declaration["strategyParams"]["overlay"] else "B")
+    assert 'get_input_string("Mode",' in full["cpp"]
+
+
 @pytest.mark.parametrize("declarations,condition", [
-    ("", "(9007199254740992 + 1) == 9007199254740992"),
-    ("", "math.toradians(1e308) < 1e308"),
-    ("", "math.todegrees(1.1e306) < 1e308"),
-    ("", "math.avg(1e16, 1.0, -1e16) > 0.1"),
-    ("", "math.round(1.005, 2) > 1.005"),
     ("float x = 9007199254740993", "x == 9007199254740992"),
     # Outside a comparison a zero divisor leaves a non-finite quotient, which
     # is not proved, like every other non-finite arithmetic result there.
     ("", "bool(1 / 0)"),
-], ids=["computed-wide-int", "radians", "degrees", "average", "round-precision",
-        "inlined-float-annotation", "zero-divisor"])
+], ids=["inlined-float-annotation", "zero-divisor"])
 def test_unproved_string_keeps_the_historical_numeric_getter(declarations, condition):
-    # Exact integer arithmetic gives B in the first row, but the native
-    # float wrapper gives A. No literal is safe to substitute in that row.
     # Each unproved string uses the same numeric descriptor as older releases.
     # Pins today's declined default: the historical numeric getter, which
     # does not build for a string. A change that selects the string overload
@@ -134,18 +159,20 @@ plot(mode)
     assert float(setting["default"]) == float(setting["effective_value"]) == float(effective) == 0.0
 
 
-def test_alias_with_embedded_nul_keeps_the_unproven_default():
-    # Pins today's declined default: the historical numeric getter, which
-    # does not build for a string. A change that selects the string overload
-    # for this shape must update this row.
+def test_alias_with_embedded_nul_uses_the_string_settings_boundary():
     full = transpile_full(
         '//@version=6\nstrategy("String default")\n'
         'const string seed = "A\0B"\nmode = input(seed, "Mode")\n'
         'plot(str.length(mode))\n'
     )
-    assert full["inputs"][0]["default"] is None
-    with pytest.raises(AssertionError, match=r"error:[^\n]*number"):
-        run_emitted_tu(full["cpp"], DRIVER, opt="-O0", label="unproved string input")
+    # The getter and receipt both take C strings, including for a folded default.
+    receipt, effective = run_emitted_tu(
+        full["cpp"], DRIVER, opt="-O0", label="embedded NUL string input"
+    ).splitlines()
+    setting, = json.loads(receipt)["inputs"]
+    assert setting["type"] == "string"
+    assert full["inputs"][0]["default"] == setting["default"] == "A"
+    assert setting["effective_value"] == effective == "A"
 
 
 def test_fold_and_emission_read_the_same_comparison_band(monkeypatch):

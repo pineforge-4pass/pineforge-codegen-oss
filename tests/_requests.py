@@ -129,13 +129,18 @@ def build(source: str, workdir: Path) -> dict:
 
 
 def run(engine_root: Path, workdir: Path, feed: Path, root: Path | None,
-        tickerid: str = "BINANCE:ETHUSDT", inputs: dict | None = None, tag: str = "run") -> Run:
+        tickerid: str = "BINANCE:ETHUSDT", inputs: dict | None = None, tag: str = "run",
+        start_ms: int | None = None) -> Run:
     """Run the strategy built in ``workdir`` on ``feed``, the chart
     ``tickerid``, under the requests root ``root`` (None: unset) and the
     input overrides ``inputs`` (title -> text); its ``@pf-trace`` values by
-    chart bar."""
-    params = {"runtime_overrides": {"tickerid": tickerid, "ticker": tickerid.split(":")[-1],
-                                    "type": "crypto", "timezone": "UTC", "session": "24x7"},
+    chart bar. ``start_ms`` states the requested history's start: bars from
+    00:00 UTC of its date count (None: the first chart bar's date)."""
+    overrides = {"tickerid": tickerid, "ticker": tickerid.split(":")[-1],
+                 "type": "crypto", "timezone": "UTC", "session": "24x7"}
+    if start_ms is not None:
+        overrides["syminfo_metadata"] = {"security_range_start_ms": start_ms}
+    params = {"runtime_overrides": overrides,
               # Input overrides by title (strategy_set_input).
               **(inputs or {})}
     (workdir / f"inputs_{tag}.json").write_text(json.dumps(params))

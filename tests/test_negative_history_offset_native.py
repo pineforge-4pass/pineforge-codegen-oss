@@ -164,6 +164,12 @@ def test_negative_wide_offset_is_checked_before_narrowing(tmp_path, native_env):
     _assert_negative_stop(tmp_path, native_env, source, -4294967296)
 
 
+def test_precalculated_history_cannot_wrap_a_wide_literal_to_zero():
+    cpp = transpile(HEADER + "observed = ta.highest(high, 3)[4294967296]\nplot(observed)\n")
+    assert "const int _pf_hist_offset = na<int>();" in cpp
+    assert "(int)(4294967296)" not in cpp
+
+
 def test_negative_fraction_is_checked_before_truncation(tmp_path, native_env):
     source = HEADER + (
         'lag = input.float(-0.5, "Lag")\n'

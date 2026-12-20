@@ -936,13 +936,13 @@ def test_array_stdev():
     src = "a = array.from(1.0, 2.0, 3.0)\nx = array.stdev(a)\n"
     cpp = _generate_raw(src)
     assert "std::sqrt" in cpp
-    assert "accumulate" in cpp
+    assert "_pf_sum+=_pf_value" in cpp
 
 
 def test_array_variance():
     src = "a = array.from(1.0, 2.0, 3.0)\nx = array.variance(a)\n"
     cpp = _generate_raw(src)
-    assert "accumulate" in cpp
+    assert "_pf_sum+=_pf_value" in cpp
 
 
 def test_array_mode():
@@ -966,7 +966,7 @@ def test_array_sort_indices():
 def test_array_standardize():
     src = "a = array.from(1.0, 2.0, 3.0)\nx = array.standardize(a)\n"
     cpp = _generate_raw(src)
-    assert "accumulate" in cpp
+    assert "_pf_sum+=_pf_value" in cpp
     assert "std::sqrt" in cpp
 
 
@@ -1703,7 +1703,7 @@ if {var_name}
     "var_name",
     ["barstate.islast", "barstate.islastconfirmedhistory"],
 )
-def test_security_history_index_final_bar_members_currently_fold_false(
+def test_security_history_index_final_bar_members_use_runtime_state(
     var_name: str,
 ):
     cpp = _generate(f"""
@@ -1713,11 +1713,9 @@ secured = request.security(
     close[{var_name} ? 1 : 0])
 plot(secured)
 """)
-    # This intentionally pins the current caveat, not the desired chart-scope
-    # semantics: the security history-index folder selects the false (zero)
-    # branch, so the requested evaluator reads its current bar close.
-    assert "_req_sec_0 = bar.close;" in cpp
-    assert "_sec0_hist_close" not in cpp
+    assert "barstate_islast_" in cpp
+    assert "_sec0_hist_close" in cpp
+    assert "_req_sec_0 = bar.close;" not in cpp
 
 
 def test_last_bar_index_uses_runtime_final_index_accessor():

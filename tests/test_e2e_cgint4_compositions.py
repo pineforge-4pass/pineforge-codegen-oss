@@ -358,8 +358,10 @@ def test_a_foreign_payloads_bar_index_is_its_contexts(tmp_path_factory) -> None:
     cpp = build(source, work)["cpp"]
     assert re.search(r"_sec\d+_bar_index_ = pine_bar_index\(\);", cpp)
     assert re.search(r"if \(security_series_slot_is_new\(\d+\)\) \+\+_sec\d+_bar_index_;", cpp)
+    # The stated start keeps the two earlier bars as the context's history.
     result = run(engine, work, feed_path,
-                 write_root(base, "foreign-bi", "BINANCE:ETHUSDT", "15", [other]))
+                 write_root(base, "foreign-bi", "BINANCE:ETHUSDT", "15", [other]),
+                 start_ms=other.bars[0][0])
     assert result.ok, result.error
     nan = float("nan")
     counts = []
@@ -406,7 +408,7 @@ def test_a_foreign_helpers_source_parameter_reads_each_symbols_bars(tmp_path_fac
     nan = float("nan")
     for overrides, shift in ((None, 0.0), ({"S": "high"}, 1.0)):
         result = run(engine, work, feed_path, root, inputs=overrides,
-                     tag="high" if overrides else "run")
+                     tag="high" if overrides else "run", start_ms=opens[0] - 3 * H1)
         assert result.ok, result.error
         for name, feed in feeds.items():
             series = [bar[2] + shift for bar in feed.bars]   # high = close + 1

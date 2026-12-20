@@ -182,18 +182,18 @@ def _is_feed(request) -> bool:
     return (request.annotations or {}).get(_LOWERING_ANNOTATION) == _FEED_LOWERING
 
 
-def dynamic_requests_enabled(program: Program) -> bool:
+def dynamic_requests_enabled(program: Program, reassigned_names=frozenset()) -> bool:
     """Whether a request's timeframe may be a series string.
 
     Pine v6, the only version PineForge translates (a version 5 script is
-    refused at its first line), has dynamic requests on; a literal
+    refused at its first line), has dynamic requests on; a constant
     ``dynamic_requests = false`` in the ``strategy()`` declaration turns them
     off. Without them the timeframe is registered before the first bar and a
     series timeframe is refused."""
     for stmt in program.body:
         if isinstance(stmt, StrategyDecl):
-            declared = stmt.kwargs.get("dynamic_requests")
-            return not (isinstance(declared, BoolLiteral) and declared.value is False)
+            from .codegen.strategy_declaration import strategy_setting
+            return strategy_setting(program, stmt, "dynamic_requests", reassigned_names) is not False
     return True
 
 
@@ -337,15 +337,45 @@ def _request_payload(node: FuncCall):
 
 
 def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
+    """The barmerge constant, or selection of constants, ``expr`` fixes.
+
+    A selection whose arms all name one constant is that constant. Return
+    None when the proof of :func:`resolve_barmerge_selection` fails. The
+    checker and emitter share the rule.
+    """
+    selection = resolve_barmerge_selection(prog, expr, *allowed)
+    return None if selection is None else _one_barmerge_member(selection)
+
+
+def _one_barmerge_member(selection):
+    """Reduce every selection whose arms name the same constant to it."""
+    if not isinstance(selection, Ternary):
+        return selection
+    true_val = _one_barmerge_member(selection.true_val)
+    false_val = _one_barmerge_member(selection.false_val)
+    if (isinstance(true_val, MemberAccess) and isinstance(false_val, MemberAccess)
+            and true_val.member == false_val.member):
+        return true_val
+    if true_val is selection.true_val and false_val is selection.false_val:
+        return selection
+    return replace(selection, true_val=true_val, false_val=false_val)
+
+
+def resolve_barmerge_selection(prog: ScriptIndex, expr, *allowed: str):
     """Expand a selection of barmerge constants fixed before the first bar.
 
     The leaves must retain their enum family. Conditions may read literals,
     inputs and fixed chart facts through lexical aliases. A persistent scalar
     binding may expand to a fixed input call whose default passes this same
     proof. Writes and persistent enum results retain their refusal; other
-    persistent initializers have no admission here. Return None when the
-    proof fails. The checker and emitter share the rule.
+    persistent initializers have no admission here. A proven condition
+    selects its arm; every other condition stays, also between arms that
+    name the same constant, so registration still evaluates it. If, switch
+    and ternary selections all expand to ternaries. Return None when the
+    proof fails.
     """
+    from .codegen.constant_fold import fold_constant_expression
+
     # Successes are independent of seen; failed or seen-blocked walks are not cached.
     memo: dict[tuple[int, bool], ASTNode] = {}
 
@@ -374,11 +404,16 @@ def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
             return memo[key]
         if isinstance(node, Identifier):
             binding = prog.refs.get(id(node))
-            decl = prog.decls.get(binding)
-            if (binding in seen or binding in prog.reassigned
-                    or decl is None or decl.value is None):
+            if binding is None or binding in seen or binding in prog.reassigned:
                 raise _Unresolvable()
-            result = walk(decl.value, enum, seen | {binding})
+            if binding[0] == "param":
+                source = prog.immutable_source(node)
+            else:
+                decl = prog.decls.get(binding)
+                source = decl.value if decl is not None else None
+            if source is None:
+                raise _Unresolvable()
+            result = walk(source, enum, seen | {binding})
             # Only a scalar input initialization path may cross persistent
             # storage. The recursive proof has checked the scoped aliases,
             # all writes and the input default before this admission.
@@ -440,6 +475,10 @@ def resolve_barmerge_value(prog: ScriptIndex, expr, *allowed: str):
                 result = node
         else:
             raise _Unresolvable()
+        if enum and isinstance(result, Ternary):
+            choice, proven = fold_constant_expression(result.condition, {}, {})
+            if proven and isinstance(choice, bool):
+                result = result.true_val if choice else result.false_val
         memo[key] = result
         return result
 
@@ -562,7 +601,6 @@ class ScriptIndex:
 
     def __init__(self, program: Program, method_bindings: dict | None = None) -> None:
         self.program = program
-        self.dynamic_requests = dynamic_requests_enabled(program)
         self.method_bindings = method_bindings or {}
         targets: dict[int, set[str]] = {}
         for node_id, key in self.method_bindings:
@@ -605,6 +643,8 @@ class ScriptIndex:
         self.requests: dict[str | None, list[FuncCall]] = {}
         self.request_scopes: dict[int, tuple] = {}
         self._index()
+        self.dynamic_requests = dynamic_requests_enabled(
+            program, {key[1] for key in self.reassigned if key[0] == "global"})
         # Global input call id -> the declaration naming it (its key when
         # untitled).
         self.input_names = input_binding_names(program.body)
@@ -734,6 +774,21 @@ class ScriptIndex:
         return any(isinstance(n, Identifier) and self.refs.get(id(n), ("global",))[0]
                    in ("param", "local", "bound") for n in _walk(expr))
 
+    def forwards_parameter(self, expr) -> bool:
+        """Only nonpersistent locals with no writes forward a parameter unchanged."""
+        seen = set()
+        while isinstance(expr, Identifier):
+            binding = self.refs.get(id(expr))
+            if binding is None or binding in self.unstable or binding in seen:
+                break
+            if binding[0] == "param":
+                return True
+            if binding[0] != "local":
+                break
+            seen.add(binding)
+            expr = self.decls[binding].value
+        return False
+
     def local_timeframe_selection(self, expr) -> bool:
         """A local value codegen can inventory after lexical analysis.
 
@@ -802,6 +857,54 @@ class ScriptIndex:
         return context_key(expr), tuple(
             (self.refs.get(id(node)), self.input_names.get(id(node)))
             for node in _walk(expr) if isinstance(node, (Identifier, FuncCall)))
+
+    def immutable_source(self, expr):
+        """Follow aliases and parameters only when every caller supplies one value.
+
+        Callers agree when their actuals agree after each proven condition has
+        selected its arm.
+        """
+        from .codegen.constant_fold import fold_constant_expression
+
+        memo = {}
+
+        def selected(value, active):
+            while isinstance(value, Ternary):
+                choice, proven = fold_constant_expression(value.condition, {}, {})
+                if not proven or not isinstance(choice, bool):
+                    break
+                value = source(value.true_val if choice else value.false_val, active)
+            return value
+
+        def source(value, active):
+            if not isinstance(value, Identifier):
+                return value
+            binding = self.refs.get(id(value))
+            if binding is None:
+                return value
+            if binding in self.unstable or binding in active:
+                return None
+            if binding in memo:
+                return memo[binding]
+            active = active | {binding}
+            if binding[0] == "param":
+                _, func, param = binding
+                if func in self.overloaded:
+                    return None
+                result = None
+                for call in self.calls.get(func, ()):
+                    arg = selected(source(self.param_arg(func, call, param), active), active)
+                    if arg is None or (result is not None
+                                       and self.argument_key(result) != self.argument_key(arg)):
+                        return None
+                    result = arg
+            else:
+                decl = self.decls.get(binding)
+                result = source(decl.value, active) if decl is not None else None
+            memo[binding] = result
+            return result
+
+        return source(expr, frozenset())
 
     def resolve(self, expr, env: dict | None, seen: frozenset = frozenset(), *,
                 per_bar_timeframe: bool = False):
@@ -1034,13 +1137,14 @@ def _error(node, message: str, filename: str) -> Diagnostic:
 
 def specialize_method_security_payloads(
         program: Program, method_bindings: dict, filename: str = "<input>") -> bool:
-    """Resolve payload parameters along typed method call paths only when a
-    request reads one. Scripts without that shape keep their first analysis."""
+    """Bind payload and timeframe parameters along typed method call paths."""
     if not method_bindings:
         return False
     prog = ScriptIndex(program, method_bindings)
     leads = {owner for owner, requests in prog.requests.items() if owner in prog.funcs
-             and any(_payload_params(prog, owner, request) for request in requests)}
+             and any(_payload_params(prog, owner, request)
+                     or (owner in prog.methods and prog.forwards_parameter(_request_args(request)[1]))
+                     for request in requests)}
     changed = True
     while changed:
         callers = {prog.owner[id(call)] for name in leads for call in prog.calls[name]}
@@ -1097,7 +1201,7 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None = 
             local_selection = (
                 not _is_feed(request) and not prog.depends_on_scope(symbol)
                 and prog.local_timeframe_selection(tf))
-            if (owner not in prog.methods or reads) and (
+            if (owner not in prog.methods or reads or prog.forwards_parameter(tf)) and (
                     prog.depends_on_scope(symbol) or prog.depends_on_scope(tf)) and (
                     _is_feed(request) or not (local_selection or (
                         _request_name(request) == "security"
@@ -2054,6 +2158,8 @@ def plan_security_rebind_stmt(
     replay top-level ``switch``, ``for`` and ``while`` statements; writes to
     other targets inside those statements keep their refusal.
     """
+    from .analyzer.value_bindings import ValueBindings
+
     disallowed_cf_targets: frozenset[str] = (
         frozenset()
         if allow_control_flow_names is None
@@ -2286,19 +2392,15 @@ def plan_security_rebind_stmt(
                 callee = child.callee
                 if isinstance(callee, Identifier) and callee.name in pure_loop_value_builtins:
                     continue
-                if (isinstance(callee, MemberAccess)
-                        and isinstance(callee.object, Identifier)
-                        and callee.object.name in pure_loop_value_namespaces):
-                    continue
-                if (isinstance(callee, MemberAccess)
-                        and isinstance(callee.object, Identifier)
-                        and identifier_binding_scopes.get(id(callee.object)) is None
-                        and not (callee.object.annotations or {}).get(GLOBAL_ANNOTATION)
-                        and (callee.object.name, callee.member) in {
-                            ("array", "get"), ("array", "size"),
-                            ("map", "get"), ("map", "size"), ("map", "contains"),
-                        }):
-                    continue
+                if isinstance(callee, MemberAccess):
+                    namespace = ValueBindings.call_namespace(
+                        child, identifier_binding_scopes.get(id(callee.object)),
+                    )
+                    if namespace in pure_loop_value_namespaces or (namespace, callee.member) in {
+                        ("array", "get"), ("array", "size"),
+                        ("map", "get"), ("map", "size"), ("map", "contains"),
+                    }:
+                        continue
                 return True
         return False
 

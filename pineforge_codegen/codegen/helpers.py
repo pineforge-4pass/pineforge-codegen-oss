@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 
 from ..ast_nodes import (
-    Identifier, MemberAccess, TypeDecl, EnumDecl, FuncCall, FuncDef, MethodDef,
+    BinOp, Identifier, MemberAccess, TypeDecl, EnumDecl, FuncCall, FuncDef, MethodDef,
     VarDecl, Assignment, TupleAssign, ForStmt, ForInStmt,
 )
 from ..limits import iter_ast_nodes
@@ -35,6 +35,37 @@ _INT_LITERAL_TEXT = re.compile(
 )
 
 
+# Both the numeric constructor grammar and the chart use this member type.
+NUMERIC_OPERATOR_CPP_TYPE = "double"
+
+
+def operator_cpp_type(node, infer_type) -> str:
+    """The type used for an operator when inferring a destination."""
+    if isinstance(node, BinOp):
+        if node.op in ("==", "!=", ">", "<", ">=", "<=", "and", "or"):
+            return "bool"
+        if "std::string" in (infer_type(node.left), infer_type(node.right)):
+            return "std::string"
+    elif node.op == "not":
+        return "bool"
+    return NUMERIC_OPERATOR_CPP_TYPE
+
+
+def ternary_cpp_type(tt: str, ft: str) -> str:
+    """The common C++ destination for two typed value arms."""
+    if tt.startswith("std::vector") or ft.startswith("std::vector"):
+        return tt if tt.startswith("std::vector") else ft
+    if tt == "std::string" or ft == "std::string":
+        return "std::string"
+    if tt == "double" or ft == "double":
+        return "double"
+    if tt == "int64_t" or ft == "int64_t":
+        return "int64_t"
+    if tt == "bool" and ft == "bool":
+        return "bool"
+    return tt
+
+
 def requested_string_global(ctx, node) -> bool:
     """Does this identifier read the script declaration whose history is requested?"""
     if not isinstance(node, Identifier):
@@ -43,54 +74,52 @@ def requested_string_global(ctx, node) -> bool:
     return decl is not None and ctx.identifier_binding_nodes.get(id(node)) is decl
 
 
+def _int_cast_body(v: str, target: str) -> str:
+    """Return a captured value in the destination width."""
+    # Keep missing values missing. Stop overflow at the nearest non-missing
+    # integer so a bad index cannot become a missing or valid array index.
+    # The upper bound is exclusive: the largest int64 rounds up as a double.
+    limit = 1 << (63 if target == "int64_t" else 31)
+    maximum = f"std::numeric_limits<{target}>::max()"
+    narrow = ""
+    if target == "int":
+        narrow = (
+            f"else if constexpr (sizeof({v}) > sizeof(int)) "
+            f"return is_na({v}) ? na<int>() : "
+            f"(int)std::clamp<int64_t>({v}, -{maximum}, {maximum}); "
+        )
+    return (
+        f"if constexpr (std::is_floating_point_v<decltype({v})>) "
+        f"return {v} < -{limit}.0 ? -{maximum} : {v} >= {limit}.0 ? {maximum} "
+        f": !std::isnan({v}) ? ({target}){v} : na<{target}>(); "
+        f"{narrow}else return is_na({v}) ? na<{target}>() : ({target}){v}; "
+    )
+
+
 def na_preserving_int_cast(value_cpp: str, int_cpp_type: str = "int") -> str:
-    """Narrow a numeric expression to an integer type without losing ``na``.
-
-    An *implicit* ``double`` -> ``int`` conversion of a NaN is undefined
-    behaviour ([conv.fpint]), and compilers disagree in practice: AppleClang
-    arm64 and g++ aarch64 produce 0 at every ``-O``, g++ x86-64 produces
-    ``INT_MIN`` at ``-O0``/``-O1`` and 0 from ``-O2``. The engine's contract
-    (``include/pineforge/na.hpp``) is that an integer ``na`` *is*
-    ``std::numeric_limits<T>::min()``, which is what ``is_na(T)`` tests, so
-    every such narrowing must be spelled out. Check the original value type:
-    converting an ``int64_t`` na sentinel to ``double`` first erases it.
-
-    The value is evaluated exactly once. ``na`` in, ``na<T>()`` out; anything
-    else truncates toward zero exactly as the implicit conversion did, so a
-    non-``na`` result is bit-for-bit what it was before. A floating value
-    outside ``int`` reads ``na<int>()`` too: its conversion is undefined, and
-    x86-64 (``cvttsd2si``: ``INT_MIN``, the ``na`` sentinel) and arm64
-    (``fcvtzs``: saturation) disagreed on an epoch a missed provenance
-    narrowed (64-bit epoch storage); ``na<int>()`` is the x86-64 answer, so
-    Linux runs keep their bits.
-
-    The 64-bit form has the same guard: a floating value outside the range
-    of ``int64_t`` (and a NaN) reads ``na<int64_t>()`` instead of reaching the
-    undefined conversion, which resolves differently on x86-64 (the minimum
-    integer, the ``na`` sentinel) and on arm64 (saturation: a valid-looking
-    maximum). Pine's ``int`` is 64-bit, so ``int(1.7e12)`` is 1700000000000.
-    """
+    """Evaluate once and check missingness in the original width before narrowing."""
     # Integer literals are proven non-``na``. Keep the historical explicit
     # cast for these tiny paths so a helper does not churn every matrix/color
     # call that passes a literal index or channel.
     if _INT_LITERAL_TEXT.fullmatch(value_cpp):
         return f"({int_cpp_type})({value_cpp})"
-    if int_cpp_type == "int64_t":
+    if int_cpp_type in NA_PRESERVING_INT_TYPES:
         return (f"[&](){{ auto _pf_v = ({value_cpp}); "
-                f"if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
-                f"return (_pf_v >= -9223372036854775808.0 "
-                f"&& _pf_v < 9223372036854775808.0) "
-                f"? (int64_t)_pf_v : na<int64_t>(); "
-                f"else return is_na(_pf_v) ? na<int64_t>() : (int64_t)_pf_v; }}()")
-    if int_cpp_type == "int":
-        return (f"[&](){{ auto _pf_v = ({value_cpp}); "
-                f"if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
-                f"return (_pf_v >= -2147483648.0 && _pf_v < 2147483648.0) "
-                f"? (int)_pf_v : na<int>(); "
-                f"else return is_na(_pf_v) ? na<int>() : (int)_pf_v; }}()")
+                f"{_int_cast_body('_pf_v', int_cpp_type)}}}()")
     return (f"[&](){{ auto _pf_v = ({value_cpp}); "
             f"return is_na(_pf_v) ? na<{int_cpp_type}>() : "
             f"({int_cpp_type})_pf_v; }}()")
+
+
+def checked_int_length(value_cpp: str) -> str:
+    """An invalid length must not become a usable window or repeat count."""
+    if _INT_LITERAL_TEXT.fullmatch(value_cpp):
+        return na_preserving_int_cast(value_cpp)
+    return (
+        f"[&](){{ auto _pf_v = ({value_cpp}); "
+        "if (_pf_v < -2147483648.0 || _pf_v >= 2147483648.0) return na<int>(); "
+        f"{_int_cast_body('_pf_v', 'int')}}}()"
+    )
 
 
 # C++ whose evaluation cannot be observed, so reading it twice -- or once per
@@ -162,7 +191,7 @@ def pine_index_int_cast(value_cpp: str) -> str:
         f"using _pf_idx_t = std::decay_t<decltype(_pf_idx_v)>; "
         f"if constexpr (std::is_same_v<_pf_idx_t, bool>) "
         f"return (int)_pf_idx_v; "
-        f"else return is_na(_pf_idx_v) ? na<int>() : (int)_pf_idx_v; }}())"
+        f"else {_int_cast_body('_pf_idx_v', 'int')}}}())"
     )
 
 
@@ -295,7 +324,10 @@ CPP_STANDARD_MACROS = frozenset("""
     PINEFORGE_HAS_EXPLICIT_PINE_CAP_V1
     PINEFORGE_HAS_RUN_FAILURE_CODES_V1 PINEFORGE_HAS_TIMEZONE_STOP_V1
     PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1
+    PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1
     PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1
+    PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1
+    PINEFORGE_HAS_SYMBOL_PRO_NAME_V1
     PINEFORGE_HAS_RUNTIME_CONTEXT_SERVICE_V1
     PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1
     PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1
@@ -493,7 +525,7 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_recorded _pf_symbol_is_chart _pf_symbol_data_installed _pf_symbol_column
     _pf_run_backtest_full_impl _pf_array_id
     _pf_insert_concat_range
-    _pf_derive_prefix _pf_derive_main_tickerid _pf_derive_country
+    _pf_derive_prefix _pf_derive_main_tickerid
     _pf_tv_trim _pf_tv_increment_digits _pf_tv_decimal _pf_tv_pattern
     _pf_tv_number_style
     _pf_u16_length _pf_u16_pos _pf_u16_decode _pf_u16_encode _pf_u16_substr
@@ -581,7 +613,7 @@ _ROUNDING_NAMES = frozenset({
 # variable of that spelling was a second member of one name.
 CPP_TEMPORARY_NAMES = frozenset("""
     _nz_v _nz_y _fixnan_v _pna_l _pna_r _pfc_l _pfc_r _pfc_eq _hv _hidx _sv
-    _out _func_ret _pf_v _pf_idx_v _pf_idx_t _pf_bool_v _pf_bool_t
+    _out _func_ret _pf_v _pf_idx_v _pf_idx_t _pf_bool_v _pf_bool_t _pf_round_v
     _pf_color_v _pf_color_t _pf_color_base _pf_color_alpha _pf_sign_v
     _pf_gradient_v _pf_gradient_lo _pf_gradient_hi _pf_gradient_a _pf_gradient_b
     _pf_fraction _pf_packed _pf_shift _pf_from _pf_to
@@ -603,6 +635,8 @@ CPP_TEMPORARY_NAMES = frozenset("""
     _pf_symbol _pf_colon _pf_color _pf_bar_back _pf_ema_seeding
     _pf_history_array _pf_history_offset _pf_matrix_target
     _pf_array_index_type
+    _pf_i _pf_n _pf_sum _pf_value _pf_peer _pf_low _pf_high _pf_ranked
+    _pf_missing _pf_needle _pf_size _pf_pos _pf_item _pf_first
     _pf_sort_descending _pf_sort_element _pf_sort_indices _pf_sort_i _pf_sort_j
     _pf_sort_left _pf_sort_right _pf_sort_left_na _pf_sort_right_na
 """.split())
@@ -1009,10 +1043,8 @@ class NamingHelper:
     def _collect_binding_names(self, stmts) -> set[str]:
         """Return every name bound by a statement in ``stmts`` (recursively):
         ``var``/plain declarations, assignment targets, tuple-assign names, and
-        ``for`` loop variables. Used to teach the unknown-identifier guard
-        about ordinary function-local scalars, which are emitted inline and are
-        otherwise tracked nowhere (``func_var_members`` only carries vars that
-        become persistent struct members)."""
+        ``for`` loop variables. Used to keep generated names clear of
+        authored names, including locals emitted inline."""
         names: set[str] = set()
         for stmt in stmts or []:
             for n in self._walk_ast(stmt):

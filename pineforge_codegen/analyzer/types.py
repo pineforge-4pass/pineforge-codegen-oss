@@ -40,7 +40,9 @@ from __future__ import annotations
 from typing import Any
 
 from .. import signatures as sigs
-from ..array_binding import ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_result_spec
+from ..array_binding import (
+    ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_from_element_type, array_result_spec,
+)
 from ..ast_nodes import (
     ASTNode, Assignment, BinOp, BoolLiteral, ColorLiteral, ExprStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, StringLiteral, Subscript, Ternary,
@@ -48,7 +50,7 @@ from ..ast_nodes import (
 )
 from ..errors import Phase
 from ..limits import iter_ast_nodes
-from ..builtin_constants import builtin_constant, is_builtin_enum
+from ..builtin_constants import constant_value, is_builtin_enum
 from ..input_defaults import plain_input_default, plain_input_type
 from ..matrix_overloads import matrix_sum_has_rhs
 from ..reference_casts import na_reference_cast_kind
@@ -79,14 +81,6 @@ _MATRIX_RETURNING_METHODS = frozenset({
     "copy", "submatrix", "transpose", "concat", "diff", "mult", "pow",
     "inv", "pinv", "eigenvectors", "kron",
 })
-
-
-def _array_from_element_type(specs: list[TypeSpec | None]) -> TypeSpec | None:
-    """Promote a numeric array as a whole, including during return refresh."""
-    kinds = {s.name if s is not None and s.kind == "primitive" else None for s in specs}
-    if "float" in kinds and kinds <= {"int", "int64", "float"}:
-        return TypeSpec.primitive("float")
-    return specs[0]
 
 
 class TypeHelper:
@@ -206,7 +200,7 @@ class TypeHelper:
         namespace = ValueBindings.namespace_name(node.object)
         if namespace is None:
             return None
-        return builtin_constant(namespace, node.member)
+        return constant_value(namespace, node.member)
 
     def _template_args_from_call(self, node: FuncCall) -> list[str]:
         callee = node.callee
@@ -509,7 +503,6 @@ class TypeHelper:
                 return receiver_spec
             if (receiver_spec is not None
                     and receiver_spec.kind in ("array", "matrix")
-                    and isinstance(value.object, Identifier)
                     and self._collection_history_is_supported(value)):
                 # An array's or a matrix's history is a collection of its
                 # type (fixtures/array_history_tv; pineforge_codegen/
@@ -678,12 +671,11 @@ class TypeHelper:
                     elem = self._type_spec_from_hint(targs[0]) or self._named_element_spec(targs[0])
                     return TypeSpec.array(elem)
                 if func == "from" and value.args:
-                    elem_specs = [
-                        self._array_from_element_spec(arg)
-                        or self._pine_type_to_spec(self._visit(arg))
+                    element = array_from_element_type(
+                        (arg, self._array_from_element_spec(arg)
+                         or self._pine_type_to_spec(self._visit(arg)))
                         for arg in value.args
-                    ]
-                    element = _array_from_element_type(elem_specs)
+                    )
                     if element is not None:
                         return TypeSpec.array(element)
                     first = self._visit(value.args[0])
@@ -1294,9 +1286,11 @@ class TypeHelper:
                 return TypeSpec.array(element)
             return TypeSpec.array(TypeSpec.primitive("float"))
         if producer == "from" and value.args:
-            specs = [self._cached_primitive_expr_spec(arg) for arg in value.args]
+            specs = [(arg, self._cached_primitive_expr_spec(arg)) for arg in value.args]
             # An incomplete cache cannot override the live scope's result.
-            return TypeSpec.array(_array_from_element_type(specs)) if all(specs) else None
+            if all(spec or isinstance(arg, NaLiteral) for arg, spec in specs):
+                return TypeSpec.array(array_from_element_type(specs))
+            return None
         if producer == "copy":
             source = self._direct_namespace_array_copy_source(value)
             if source is not None:
@@ -1551,7 +1545,7 @@ class OperatorTypeQuery(TypeHelper):
                 result = None
             elif isinstance(node, IfStmt):
                 branches = [
-                    OperatorTypeQuery(
+                    type(self)(
                         self._analyzer, dict(self._parameter_types)
                     ).body_value_spec(branch)
                     for branch in (node.body, node.else_body)
@@ -1567,7 +1561,7 @@ class OperatorTypeQuery(TypeHelper):
                 for branch in [
                     *(body for _, body in node.cases), node.default_body
                 ]:
-                    spec = OperatorTypeQuery(
+                    spec = type(self)(
                         self._analyzer, dict(self._parameter_types)
                     ).body_value_spec(branch)
                     result = spec if first else unify_type_specs(

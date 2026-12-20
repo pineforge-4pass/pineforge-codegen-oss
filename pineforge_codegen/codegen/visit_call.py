@@ -132,6 +132,7 @@ all tables it needs come from ``codegen/tables.py``, AST classes from
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cached_property
 
 from . import graph_journal
@@ -158,8 +159,10 @@ from ..collection_history import history_annotation, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..diagnostic_codes import render_diagnostic
 from ..errors import CodegenInvariantError
-from ..pine_spelling import expr_start
-from ..external_requests import RECORDED_KEY_ANNOTATION, request_stop_marker
+from ..pine_spelling import expr_start, member_path, name_span
+from ..external_requests import (
+    NO_DATA_REQUEST_FUNCS, RECORDED_KEY_ANNOTATION, request_stop_marker,
+)
 from ..intrinsic_binding import bind_intrinsic_arguments, validate_intrinsic_keywords
 from ..limits import iter_ast_nodes
 from ..reference_casts import na_reference_cast_kind
@@ -181,7 +184,7 @@ from ..method_binding import (
 )
 from .. import signatures as sigs
 from .color_constants import COLOR_PARAMETERS, color_arguments, literal_color_value
-from .constant_values import ConstantResolver
+from .constant_values import ConstantResolver, constant_number
 from .drawing import ALL_DRAWING_METHODS
 from .helpers import (
     color_alpha_cast, cpp_is_plain_read, evaluate_args_once,
@@ -192,6 +195,7 @@ from .run_stops import request_stop
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_NAME, timeframe_from_seconds
 from .tv_string_trim import TV_STRING_TRIM_NAME
 from .tables import (
+    _integer_get_index,
     ARRAY_NEW_CTORS,
     ARRAY_METHODS,
     ARRAY_OPTIONAL_PARAMS,
@@ -233,12 +237,6 @@ PINEFORGE_MEMBER_NAMES = frozenset(
 ) | frozenset(MAP_METHODS) | frozenset(MATRIX_METHODS) | frozenset(
     ALL_DRAWING_METHODS
 )
-
-# The array.* functions TradingView declares that have no lowering yet (the
-# visual-only typed constructors): the support checker refuses them outside
-# a switch arm, and the emitter keeps them apart from names that are not
-# array functions at all, which it refuses.
-_UNLOWERED_ARRAY_FUNCTIONS = frozenset({"new_table"})
 
 
 def _spec_for_cpp_param(cpp: str | None):
@@ -554,16 +552,16 @@ class CallVisitor:
     def _time_offset_call(self, func_name: str, node: FuncCall) -> str | None:
         """Lower ``time()`` / ``time_close()`` reading another bar.
 
-        A ``bars_back`` / ``timeframe_bars_back`` that is not a literal 0 reads
+        A ``bars_back`` / ``timeframe_bars_back`` not proven zero can read
         another bar's time: the host's ``pine_time_offset`` steps the chart's
         bars and the requested timeframe's (a future bar included, as
         TradingView reads it: tapes te_time_bb_chart / te_time_bb_tf,
         tests/fixtures/tail_e_tv). None when the call reads the current
-        bar -- no offset, or literal-0 offsets -- for the plain lowering."""
+        bar -- no offset, or constant zero offsets -- for the plain lowering."""
         bound = self._bind_time_call(node)
         offsets = [bound[name] for name in ("bars_back", "timeframe_bars_back")
                    if bound[name] is not None]
-        if all(isinstance(o, NumberLiteral) and o.value == 0 for o in offsets):
+        if all(constant_number(self, self.ctx.ast, offset) == 0 for offset in offsets):
             return None
         if self._security_payload_depth:
             self._codegen_error(
@@ -595,7 +593,7 @@ class CallVisitor:
     def _check_time_bars_back(self, func_name: str, node: FuncCall) -> FuncCall:
         """``time()`` / ``time_close()`` reading the current bar, spelled for
         the plain lowering: its timeframe, session and timezone in order,
-        literal-0 offsets dropped (``time_close("", 0)`` read the 0 as its
+        constant zero offsets dropped (``time_close("", 0)`` read the 0 as its
         session)."""
         bound = self._bind_time_call(node)
         if all(bound[name] is None for name in ("bars_back", "timeframe_bars_back")):
@@ -833,11 +831,8 @@ class CallVisitor:
             return self._coerce_bool_expr(rendered, value_node)
         if (store and elem_spec is not None and elem_spec.kind == "primitive"
                 and elem_spec.name == "int"):
-            # A 64-bit value stored in a 32-bit element (an int array only an
-            # epoch widens, ``_wide_int_array_names``; a matrix<int>), or an
-            # int the emission holds as a double (an int that can be na): the
-            # crossing keeps na (quirk 9), and a braced initializer does not
-            # narrow implicitly.
+            # A narrow element must preserve missing values even when the
+            # expression uses a floating-point representation.
             return self._narrow_int_store(rendered, value_node)
         if (store and elem_spec is not None and elem_spec.kind == "primitive"
                 and elem_spec.name == "int64"):
@@ -846,38 +841,31 @@ class CallVisitor:
             return self._coerce_int_slot(rendered, value_node, "int64_t")
         return rendered
 
-    def _array_get_index_expr(self, node: ASTNode) -> str:
-        """Keep infinity distinct from a missing index until the checked read."""
+    def _stored_get_index(self, node: ASTNode, value: str) -> str:
+        """Read the selected double slot only after the receiver is evaluated."""
+        if self._index_int_read_type(node) == "double" or id(node) in self._index_int_stores:
+            return _integer_get_index(value)
+        return value
+
+    def _array_get_index_expr(self, node: ASTNode, render, emits_double) -> str:
+        """Keep infinity distinct from a missing index on the bar doing the read."""
         if not isinstance(node, FuncCall) or len(node.args) != 1 or node.kwargs:
-            return self._visit_expr(node)
+            return render(node)
         name, namespace = self._resolve_callee(node.callee)
         source = node.args[0]
-        if namespace is None and name == "int" and self._emitted_value_is_double(source):
-            # The getter truncates doubles itself. Preserve the cast's missing
-            # result for finite overflow and the reserved minimum integer.
-            owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
-            wide = self._expr_returns_wide_int(
-                node, owner, set(), getattr(self, "_active_call_site_idx", None))
-            width = "int64_t" if wide else "int"
-            return (
-                "([](double _pf_index) { "
-                f"constexpr double _pf_min = std::numeric_limits<{width}>::min(); "
-                "if (std::isfinite(_pf_index) && (_pf_index <= _pf_min || _pf_index >= -_pf_min)) "
-                f"return na<double>(); return _pf_index; }})({self._visit_expr(source)})"
-            )
-        if namespace == "math" and name == "round" and self._emitted_value_is_double(source):
-            return (
-                "([](double _pf_index) { return std::isfinite(_pf_index) "
-                f"? _pf_index : na<double>(); }})({self._visit_expr(node)})"
-            )
-        # floor and ceil already pass their double results to the getter.
-        return self._visit_expr(node)
+        if namespace is None and name == "int" and emits_double(source):
+            return _integer_get_index(render(source))
+        if namespace == "math" and name in ("floor", "ceil", "round") and emits_double(source):
+            return _integer_get_index(render(node))
+        return render(node)
 
     def _array_method_args(
         self, method: str, arg_nodes: list, spec: TypeSpec | None,
     ) -> list[str]:
         if method == "get" and len(arg_nodes) == 1:
-            return [self._array_get_index_expr(arg_nodes[0])]
+            index = arg_nodes[0]
+            value = self._array_get_index_expr(index, self._visit_expr, self._emitted_value_is_double)
+            return [self._stored_get_index(index, value)]
         elem_spec = (
             spec.element
             if spec is not None and spec.kind == "array" and spec.element is not None
@@ -1200,16 +1188,10 @@ class CallVisitor:
         return bound
 
     def _warn_narrow_int_element(self, node, spec, value_node) -> None:
-        """Warn once where a ``map<..., int>`` value, a ``matrix<int>``
-        element or an ``array<int>`` element (of an array no epoch widens,
-        ``_wide_int_array_names``) receives a value that can leave int32 (a
-        constant past it, ``_holds_wide_int_constant``, or a 64-bit value,
-        ``_expr_returns_wide_int``): the handle stores a C++ ``int``, where
-        TradingView's ``int`` is 64-bit. The element type also types the
-        handle's parameters and its ``values()`` / ``keys()`` / ``row()`` /
-        ``col()`` arrays (an array's, the declared ``array<int>`` parameters
-        and fields it is passed to), so it keeps the width it compiles
-        with."""
+        """An array store must agree with its planned element width.
+
+        Maps and matrices retain their existing fixed-width warning.
+        """
         if spec is None or value_node is None:
             return
         element = (spec.value if spec.kind == "map"
@@ -1218,20 +1200,21 @@ class CallVisitor:
         if (element is None or element.kind != "primitive"
                 or element.name != "int"):
             return
-        if not (self._holds_wide_int_constant(value_node)
-                or self._expr_returns_wide_int(value_node, None, set(), None)):
+        owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
+        if self._widen_int_slot("int", value_node, owner) == "int":
             return
+        if spec.kind == "array":
+            self._codegen_error(node, "An array<int> store would truncate a 64-bit integer.")
         warned = getattr(self, "_narrow_int_element_warned", None)
         if warned is None:
             warned = self._narrow_int_element_warned = set()
         if id(node) in warned:
             return
         warned.add(id(node))
-        kind = {"map": "map<..., int> value", "matrix": "matrix<int> element",
-                "array": "array<int> element"}[spec.kind]
+        kind = {"map": "map<..., int> value", "matrix": "matrix<int> element"}[spec.kind]
         self._codegen_warning(
             node,
-            f"{'An' if spec.kind == 'array' else 'A'} {kind} is stored as a "
+            f"A {kind} is stored as a "
             "32-bit int in PineForge; this value can "
             "exceed int32, where TradingView's int is 64-bit, and is truncated "
             "(or read as na) there.",
@@ -1528,33 +1511,28 @@ class CallVisitor:
             return kinds.pop()
         if not isinstance(node, FuncCall) or depth > 8:
             return "keep"
+        if id(node) in self._array_widths.converted_requests:
+            return "fresh"
         callee = node.callee
-        if isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier):
-            key = (callee.object.name, callee.member)
-            if (key == ("array", "slice")
-                    and getattr(self, "_uses_array_slice_views", False)
-                    and self._typed_user_method_info(callee.object, "slice")[1] is None):
-                # A returned view owns its backing lifetime. It can safely
-                # bind to a staged array parameter while retaining sharing.
-                return "fresh"
-            if key in self._FRESH_ARRAY_CALLS or (
-                    key[0] == "array" and key[1].startswith("new")):
-                return "fresh"
         info = None
         if isinstance(callee, Identifier):
             info = self._func_info_map.get(callee.name)
         elif isinstance(callee, MemberAccess):
-            spec = self._type_spec_from_expr(callee.object)
-            if (callee.member == "slice" and spec is not None
-                    and spec.kind == "array"
-                    and getattr(self, "_uses_array_slice_views", False)
-                    and self._typed_user_method_info(callee.object, "slice")[1] is None):
+            spec, info = self._typed_user_method_info(callee.object, callee.member)
+            if info is not None:
+                return self._returned_array_kind(info, depth + 1)
+            namespace = ValueBindings.namespace_name(callee.object)
+            if ((namespace, callee.member) in self._FRESH_ARRAY_CALLS
+                    or (namespace == "array" and callee.member in ARRAY_NEW_CTORS | {"new"})):
+                return "fresh"
+            if (callee.member == "slice"
+                    and (namespace == "array" or (spec is not None and spec.kind == "array"))
+                    and getattr(self, "_uses_array_slice_views", False)):
+                # A returned view owns its backing lifetime while retaining sharing.
                 return "fresh"
             fresh = self._FRESH_ARRAY_METHODS.get(spec.kind if spec is not None else "")
             if fresh is not None:
                 return "fresh" if callee.member in fresh else "keep"
-            receiver = method_receiver_type_name(spec) if spec is not None else None
-            info = self._func_info_map.get(f"{receiver}.{callee.member}") if receiver else None
         if info is None:
             return "keep"
         return self._returned_array_kind(info, depth + 1)
@@ -1884,7 +1862,10 @@ class CallVisitor:
         if live_read is not None:
             return live_read
         callee = node.callee
-        if isinstance(callee, MemberAccess):
+        # Type and storage inventories include later declarations. A namespace
+        # at this position cannot borrow a receiver from one of them.
+        qualifier = ValueBindings.unbound_qualifier(callee)
+        if isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES:
             recv_spec, method_info = self._typed_user_method_info(
                 callee.object,
                 callee.member,
@@ -1981,7 +1962,8 @@ class CallVisitor:
         # ``d.fld.set_y2(v)``, and arbitrary-expr ``d.upln.get(0).delete()``), so
         # it precedes the obj.field.method / identifier branches below AND the
         # generic ``delete`` -> ``_delete_`` rewrites + _resolve_callee.
-        if isinstance(callee, MemberAccess) and callee.member in ALL_DRAWING_METHODS:
+        if (isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES
+                and callee.member in ALL_DRAWING_METHODS):
             recv_spec = self._type_spec_from_expr(callee.object)
             if (recv_spec is not None and recv_spec.kind == "udt"
                     and recv_spec.name in DRAWING_TYPE_TO_CPP):
@@ -2036,7 +2018,7 @@ class CallVisitor:
             return self._emit_chart_point(cp_func, node)
 
         # obj.field.method(args) — must not lower to namespace::method (loses receiver chain).
-        if isinstance(callee, MemberAccess):
+        if isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES:
             obj = callee.object
             if isinstance(obj, MemberAccess):
                 root = obj.object
@@ -2396,7 +2378,7 @@ class CallVisitor:
         # Map method syntax: m.put(key, val) where namespace is the map variable name
         namespace_spec = (
             self._collection_spec_for_name(namespace)
-            if namespace is not None
+            if namespace is not None and qualifier not in BUILTIN_NAMESPACES
             else None
         )
         if (
@@ -2621,7 +2603,15 @@ class CallVisitor:
             ):
                 all_nodes = self._array_function_arg_nodes(func_name, node)
                 if not all_nodes:
-                    return "0"
+                    # A keyword-only call can leave a required slot empty.
+                    # Report the first such slot, even when id1 was supplied.
+                    names = sigs.ARRAY_METHOD_PARAMETERS[func_name]
+                    for keyword in node.kwargs:
+                        if keyword not in names:
+                            self._collection_argument_error(
+                                name_span(node), "array", func_name, "unknown", keyword)
+                    all_nodes = [node.kwargs.get(name) for name in names]
+                    self._require_arguments(f"array.{func_name}", node, names, all_nodes)
                 arr = self._visit_expr(all_nodes[0])
                 spec = self._type_spec_from_expr(all_nodes[0])
                 rest = self._array_method_args(func_name, all_nodes[1:], spec)
@@ -2632,12 +2622,8 @@ class CallVisitor:
                 receiver = "id1" if func_name in ("concat", "covariance") else "id"
                 self._codegen_error(expr_start(node), *render_diagnostic(
                     "PF-E2025", {"key": f"array.{func_name}", "name": receiver}))
-            if func_name in _UNLOWERED_ARRAY_FUNCTIONS:
-                # TradingView declares them; the support checker refuses
-                # them outside a switch arm, and they have no lowering yet.
-                return "0"
-            # Not an array function: the support checker refuses it but
-            # only warns inside a switch arm; refuse it here the same way.
+            # No registered constructor or method lowering, even if the
+            # caller bypassed the support pass.
             self._codegen_error(expr_start(node), *render_diagnostic(
                 "PF-E1056", {"name": func_name}))
 
@@ -2677,8 +2663,13 @@ class CallVisitor:
                      or id(node) in self.ctx.func_inherited_call_names)):
             return self._emit_function_call(node, func_name, namespace)
 
-        # Skip visual/unsupported namespace calls
         if namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES:
+            # Chart point and polyline calls were handled above. Only tables
+            # still have visual methods without a lowering. A receiver can
+            # also be a script value or type with the same spelling.
+            if (namespace not in SKIP_VAR_TYPES and namespace not in self._udt_defs
+                    and ValueBindings.call_namespace(node) == namespace):
+                self._refuse_unknown_function(node)
             return "0"
         if func_name in SKIP_FUNC_NAMES and namespace is None:
             if "bound_user_function" in (node.annotations or {}):
@@ -2814,17 +2805,29 @@ class CallVisitor:
                          if item.get("callsite_idx") == self._active_call_site_idx),
                         candidates[0],
                     )
-                    if chosen.get("series_tf_sites"):
-                        return self._security_series_tf_value(chosen, ltf_all_args[1])
-                    return f"_req_sec_lower_tf_{chosen['sec_id']}"
+                    result = (self._security_series_tf_value(chosen, ltf_all_args[1])
+                              if chosen.get("series_tf_sites")
+                              else f"_req_sec_lower_tf_{chosen['sec_id']}")
+                    if id(node) in self._array_widths.converted_requests:
+                        element = na_preserving_int_cast("_pf_item", "int64_t")
+                        return (
+                            "[](const auto& _pf_values) { std::vector<int64_t> _pf_result; "
+                            "_pf_result.reserve(_pf_values.size()); "
+                            "for (auto _pf_item : _pf_values) "
+                            f"_pf_result.push_back({element}); "
+                            f"return _pf_result; }}({result})"
+                        )
+                    return result
                 return "std::vector<double>{}"
             # request.earnings / dividends / splits / financial reading the
             # series recorded under their key (external_requests).
             if RECORDED_KEY_ANNOTATION in (node.annotations or {}):
                 return (f"_pf_recorded({self._recorded_key_expr(node)}, "
                         f"_pf_rec_missing_{self._recorded_site(node)})")
-            # All other request.* functions
-            return "na<double>()"
+            # Only a declared feed can have a missing data value.
+            if func_name in NO_DATA_REQUEST_FUNCS or func_name in ("economic", "quandl", "seed"):
+                return "na<double>()"
+            self._refuse_unknown_function(node)
 
         # ticker.* calls
         if namespace == "ticker":
@@ -3411,11 +3414,7 @@ class CallVisitor:
                     '([&]() { const std::string _pf_timeframe_arg = '
                     f'({argument_cpp}); return {call}; }}())'
                 )
-            # change, in_seconds and from_seconds are handled above. The
-            # support checker refuses another name but only warns inside a
-            # switch arm; refuse it here the same way.
-            self._codegen_error(expr_start(node), *render_diagnostic(
-                "PF-E1052", {"name": func_name}))
+            self._refuse_unknown_function(node)
 
         # UDT constructor: TypeName.new(field=val, ...)
         if namespace in self._udt_defs and func_name == "new":
@@ -3547,6 +3546,10 @@ class CallVisitor:
 
     def _emit_function_call(self, node: FuncCall, func_name, namespace) -> str:
         """Emit a function call after resolving its callee."""
+        if namespace is None:
+            literal = self._constant_round_literal(node)
+            if literal is not None:
+                return literal
         # Determine which params are series (need Series<double> arg, not scalar)
         _func_series_param_indices: set[int] = set()
         fi_lookup = self._func_info_map.get(func_name)
@@ -3704,17 +3707,7 @@ class CallVisitor:
         else:
             ordered_arg_nodes = list(node.args)
             all_args = [_visit_arg_for_series(a, i) for i, a in enumerate(node.args)]
-        # Drawing-style/visual CONSTANT bound to a user function's
-        # ``string`` parameter: ``label.style_*`` / ``size.*`` / other
-        # DRAWING_STYLE_NS members lower to the bare token ``"0"`` (they only ever
-        # feed dropped visual kwargs). Bound to a ``std::string`` parameter, that
-        # ``0`` constructs ``std::string((char const*)0)`` at the call site -> a
-        # null-pointer ``strlen`` crash at runtime. Coerce such args to
-        # ``std::string("")`` so the (inert, visual-only) value is a valid empty
-        # string. Only touches user functions with a known string param and an
-        # arg that is exactly such a drawing-style constant read.
         if namespace is None and func_name in self._func_names:
-            self._coerce_drawing_style_string_args(func_name, ordered_arg_nodes, all_args)
             fi = self._func_info_map[func_name]
             call_site_idx = self._callable_target_callsite_idx(fi, node)
             # A double-valued argument bound to an integer parameter narrows at
@@ -3811,6 +3804,8 @@ class CallVisitor:
             int_cpp = self._func_param_int_cpp_type(fi, i, call_site_idx)
             if int_cpp is None:
                 continue
+            if i < len(fi.node.params):
+                int_cpp = self._index_int_type(int_cpp, (id(fi.node), fi.node.params[i]))
             all_args[i] = self._coerce_int_slot(all_args[i], arg, int_cpp)
 
     def _coerce_bool_param_args(self, func_name, arg_nodes, all_args,
@@ -3824,32 +3819,6 @@ class CallVisitor:
                 continue
             if self._func_param_is_bool(fi, i, call_site_idx):
                 all_args[i] = self._coerce_bool_expr(all_args[i], arg)
-
-    def _coerce_drawing_style_string_args(self, func_name, arg_nodes, all_args) -> None:
-        """In-place coerce arguments bound to a ``std::string`` user-function
-        parameter that lowered to the bare token ``"0"`` from a drawing-style /
-        visual constant (``label.style_*`` etc.). Such a literal ``0`` binds as
-        ``std::string((char const*)0)`` and segfaults on first use. Replace with
-        ``std::string("")`` (the value is visual-only and inert in a backtest)."""
-        from .tables import DRAWING_STYLE_NS
-        fi = self._func_info_map.get(func_name)
-        if not fi or not getattr(fi, "node", None) or not fi.node.params:
-            return
-        specs = getattr(fi, "param_type_specs", []) or []
-        for i, arg in enumerate(arg_nodes):
-            if i >= len(all_args) or all_args[i] != "0":
-                continue
-            # Only when the destination parameter is a string.
-            spec = specs[i] if i < len(specs) else None
-            is_string_param = spec is not None and getattr(spec, "kind", None) == "primitive" \
-                and getattr(spec, "name", None) == "string"
-            if not is_string_param:
-                continue
-            # Only when the source really is a drawing-style/visual constant read
-            # (so we never silently turn a numeric ``0`` into an empty string).
-            if (isinstance(arg, MemberAccess) and isinstance(arg.object, Identifier)
-                    and arg.object.name in DRAWING_STYLE_NS):
-                all_args[i] = 'std::string("")'
 
     def _visit_fixnan(self, node: FuncCall) -> str:
         """Emit fixnan with persistent state member."""
@@ -3905,9 +3874,10 @@ class CallVisitor:
             self._strategy_call_position(call) for call in self._strategy_calls(("close",))
         }
         positions.discard(None)
-        sites = {position: f", {k}ULL" for k, position in enumerate(sorted(positions), start=1)}
-        sites[None] = ""  # Omit the site; released engines treat zero as no site.
-        return sites
+        ordered = sorted(positions)
+        # Closes without a position share the last site so the others keep their numbers.
+        ordered.append(None)
+        return {position: f", {k}ULL" for k, position in enumerate(ordered, start=1)}
 
     def _strategy_close_site_suffix(self, node: FuncCall) -> str:
         return self._strategy_close_sites[self._strategy_call_position(node)]
@@ -4294,11 +4264,11 @@ class CallVisitor:
 
     def _trade_index_cpp(self, node: FuncCall) -> str:
         """The shared index slot of owning getters and in-place comparisons."""
-        key = f"strategy.{node.callee.object.member}.{node.callee.member}"
-        self._require_arguments(key, node, ("trade_num",), node.args)
+        key = member_path(node.callee)
+        index = node.args[0] if node.args else node.kwargs.get("trade_num")
+        self._require_arguments(key, node, ("trade_num",), (index,))
         # The engine's accessors take an int; preserve na when narrowing a
         # double-valued Pine expression, and evaluate the expression once.
-        index = node.args[0]
         return self._coerce_int_slot(self._visit_expr(index), index, "int")
 
     def _visual_constants(self) -> ConstantResolver:
@@ -4350,27 +4320,49 @@ class CallVisitor:
     _PURE_CALL_NAMESPACES = frozenset({"color", "math", "str"})
     _PURE_CALLS = frozenset({"na", "nz", "int", "float", "bool", "string"})
 
+    def _effect_builtin_callee(self, call: FuncCall) -> tuple[str | None, str | None]:
+        """Like _resolve_callee, but only builtins may inherit effect checks.
+
+        A value method has no bare-function fallback. Keep its receiver
+        visible to the caller's ordinary dependency walk.
+        """
+        callee = call.callee
+        if isinstance(callee, Identifier) and callee.name not in self._func_names:
+            return callee.name, None
+        if isinstance(callee, MemberAccess):
+            if id(call) in self._wide_method_call_bindings():
+                return None, None
+            binding = self.ctx.identifier_decl_bindings.get(id(callee.object))
+            namespace = ValueBindings.call_namespace(call, binding)
+            if namespace is not None:
+                return callee.member, namespace
+        return None, None
+
     def _may_have_effects(self, node) -> bool:
         """Whether evaluating ``node`` can change anything or keep state: it
         calls a user function, a ``ta.*`` / ``request.*`` builtin, an
         array or map method, ... -- anything but a pure builtin."""
         for sub in self._walk_ast(node):
             if isinstance(sub, FuncCall):
-                func_name, namespace = self._resolve_callee(sub.callee)
+                func_name, namespace = self._effect_builtin_callee(sub)
                 if namespace in self._PURE_CALL_NAMESPACES:
                     continue
-                if namespace is None and func_name in self._PURE_CALLS \
-                        and func_name not in self._func_names:
+                if namespace is None and func_name in self._PURE_CALLS:
                     continue
                 return True
         return False
 
-    def _require_arguments(self, key: str, node: FuncCall, parameters, arguments) -> None:
+    def _refuse_unknown_function(self, node: FuncCall) -> None:
+        self._codegen_error(name_span(node), *render_diagnostic(
+            "PF-E5108", {"name": member_path(node.callee)}))
+
+    def _require_arguments(self, key: str, node: FuncCall, parameters, arguments,
+                           *, code: str = "PF-E5107") -> None:
         """Report the first required parameter left empty after binding."""
         for index, parameter in enumerate(parameters):
             if index >= len(arguments) or arguments[index] is None:
-                self._codegen_error(expr_start(node), *render_diagnostic(
-                    "PF-E2025", {"key": key, "name": parameter}))
+                self._codegen_error(name_span(node), *render_diagnostic(
+                    code, {"key": key, "name": parameter}))
 
     def _gradient_color(self, nodes, args) -> str:
         """Interpolate the four packed ARGB bytes, sampling each input once."""
@@ -4429,7 +4421,7 @@ class CallVisitor:
             # function of an older library may still call it, and that
             # one-argument form keeps the lowering it had (an open gap).
             required = required[:1]
-        self._require_arguments(f"color.{func_name}", node, required, arg_nodes)
+        self._require_arguments(f"color.{func_name}", node, required, arg_nodes, code="PF-E2025")
         args = [self._visit_expr(a) for a in arg_nodes]
         if func_name == "from_gradient":
             # Do not materialize an unused helper-local colour's history.
@@ -4731,6 +4723,48 @@ class CallVisitor:
         comment_name = self._cpp_comment_escape(self._cpp_string_escape(func_name))
         return f'std::string("") /* unsupported: str.{comment_name} */'
 
+    def _constant_round_literal(self, node: FuncCall) -> str | None:
+        """Prove a two-argument round at this call site, including simple helpers."""
+        def body(call):
+            if isinstance(call, FuncCall) and isinstance(call.callee, Identifier):
+                definition = self._get_udf_def(call.callee.name)
+                if (definition is not None and len(definition.body) == 1
+                        and isinstance(definition.body[0], ExprStmt)):
+                    return definition.body[0].expr
+            return None
+
+        target = body(node) if isinstance(node.callee, Identifier) else node
+        if not (isinstance(target, FuncCall) and ValueBindings.call_namespace(target) == "math"
+                and target.callee.member == "round" and len(target.args) + len(target.kwargs) == 2):
+            return None
+        resolver = ConstantResolver.for_program(self, self.ctx.ast)
+
+        def inline(call):
+            if body(call) is None:
+                return call
+            name = call.callee.name
+            if name in resolver.index.overloaded or id(call) not in resolver.index.call_ids:
+                return None
+            # Even unused arguments are evaluated. Substitute only proven
+            # numbers so a helper cannot hide an input, a bar read or an effect.
+            values = []
+            for arg in call.args:
+                value = resolver.numeric_value(arg, contract="round")
+                if value is None:
+                    return None
+                values.append(NumberLiteral(value=value, loc=arg.loc))
+            return self._inline_single_expr_udf(replace(call, args=values))
+
+        call = inline(node)
+        if call is None:
+            return None
+        args = [inline(arg) for arg in call.args]
+        kwargs = {key: inline(arg) for key, arg in call.kwargs.items()}
+        if None in args or None in kwargs.values():
+            return None
+        value = resolver.numeric_value(replace(call, args=args, kwargs=kwargs), contract="round")
+        return str(value) if type(value) is float else None
+
     def _visit_math_call(self, func_name: str, node: FuncCall) -> str:
         intrinsic = sigs.get_intrinsic("math", func_name)
         if intrinsic is not None and (intrinsic.keyword_names_verified or intrinsic.variadic):
@@ -4740,6 +4774,10 @@ class CallVisitor:
             lambda arg: arg,
             intrinsic=intrinsic,
         )
+        if func_name == "round" and len(arg_nodes) == 2:
+            literal = self._constant_round_literal(node)
+            if literal is not None:
+                return literal
         intrinsic = sigs.MATH_FUNCTIONS.get(func_name)
         params = (max(intrinsic.signatures, key=lambda sig: len(sig.params)).params
                   if intrinsic is not None else [])

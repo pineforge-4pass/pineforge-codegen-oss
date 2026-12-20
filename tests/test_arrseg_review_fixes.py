@@ -370,7 +370,7 @@ def test_unconsumed_array_keyword_uses_existing_diagnostic(call, message):
 
 def test_array_sort_keyword_keeps_its_previously_compiling_shape():
     source = HEADER + "a = array.from(2.0, 1.0)\narray.sort(a, order = order.descending)\n"
-    assert "std::greater<>()" in transpile(source)
+    assert "std::sort(a.rbegin(), a.rend(), [](" in transpile(source)
 
 
 ARRAY_DESCRIPTION = """//@version=6

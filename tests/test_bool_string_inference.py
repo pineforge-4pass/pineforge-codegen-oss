@@ -23,6 +23,7 @@ from tests._e2e import (
 from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._pine_libraries import Layout
+from tests._reference_hunks import INCLUDES_A_1, with_hunk
 
 
 HEADER = '//@version=6\nstrategy("Bool text", overlay=true)\n'
@@ -631,7 +632,7 @@ def test_order_with_a_bool_text_comment_compiles_and_runs(
     assert float(ran[native_env[2] - 1]) > 0, "the order was placed and filled"
 
 
-def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False):
+def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False, includes=0):
     reference = reference_codegen(NUMERIC_REFERENCE)
     assert reference is not None, "required C++ reference is unavailable"
     pine = tmp_path / "strategy.pine"
@@ -643,6 +644,8 @@ def _assert_reference_cpp(tmp_path, source, *, uses_number_formatter=False):
     expected = previous["cpp"]
     if uses_number_formatter:
         expected = with_number_formatter(expected, reference)
+    if includes:
+        expected = with_hunk(expected, INCLUDES_A_1, includes)
     # derived from the rule; the old value had no TradingView reading
     actual = legacy_close_sites(current["cpp"], source)
     assert without_ordered_na_predicate(legacy_tickerid_cpp(actual)) == expected
@@ -668,7 +671,9 @@ def test_bool_conditions_keep_complete_reference_cpp(tmp_path, initializer):
         + 'selection = flag ? "T" : "F"\n'
         + f"if {initializer}\n    strategy.close(\"L\")\n"
     )
-    _assert_reference_cpp(tmp_path, source)
+    # Derived, not measured: a search skips missing numbers, in both reads.
+    includes = 2 if initializer == "array.includes(a, 1)" else 0
+    _assert_reference_cpp(tmp_path, source, includes=includes)
 
 
 @pytest.mark.parametrize("body,value,condition", (

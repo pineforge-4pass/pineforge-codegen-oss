@@ -934,7 +934,8 @@ def test_ta_precalc_lazy_scope_routes_recursive_ema_only():
     assert len(re.findall(r"std::vector<double> _precalc__ta_ema_", cpp)) == 1
 
 
-def test_precalculated_extrema_direct_history_uses_chart_bar_clock():
+@pytest.mark.parametrize("offset_literal", ["3", "5.5"])
+def test_precalculated_extrema_direct_history_uses_chart_bar_clock(offset_literal):
     """``ta.highest/lowest(...)[k]`` reads the chart-bar clock in every run mode.
 
     Below a lazy edge the site is hoisted: its ``_hist_call_*`` Series is pushed
@@ -947,7 +948,7 @@ def test_precalculated_extrema_direct_history_uses_chart_bar_clock():
         "pred = close > open\n"
         "lo = pred and close < ta.lowest(low, 20)[1]\n"
         "hi = pred and close > ta.highest(high, 10)[2]\n"
-        "flat = close > ta.highest(high, 30)[3]\n"
+        f"flat = close > ta.highest(high, 30)[{offset_literal}]\n"
         "plot((lo or hi or flat) ? 1 : 0)"
     )
 
@@ -977,13 +978,13 @@ def test_precalculated_extrema_direct_history_uses_chart_bar_clock():
     assert "_use_precalc" not in hi_line and "_precalc__" not in hi_line
     # Eager direct history: precalc-indexed read, synthetic-history fallback.
     flat_line = _stmt_line(cpp, "flat = (")
-    assert "static_cast<std::size_t>(bar_index_) - _pf_hist_offset" in flat_line
-    assert "if (is_na(_pf_hist_offset_raw)) return na<double>();" in flat_line
-    assert "_pf_hist_offset_numeric < 0.0L" in flat_line
-    assert (
-        "_pf_hist_offset_numeric > static_cast<long double>(bar_index_)"
-        in flat_line
-    )
+    # The history buffer and the precalculated read must truncate the
+    # offset the same way before checking whether the bar exists.
+    offset = flat_line.split("return _hist_call_3[", 1)[1].split("];", 1)[0]
+    assert offset_literal in offset and "(int)" in offset
+    assert f"const int _pf_hist_offset = {offset};" in flat_line
+    assert "is_na(_pf_hist_offset) || _pf_hist_offset < 0 || _pf_hist_offset > bar_index_" in flat_line
+    assert "static_cast<std::size_t>(bar_index_ - _pf_hist_offset)" in flat_line
     assert (
         "if (_pf_hist_bar >= _precalc__ta_highest_3.size()) "
         "return na<double>();"
@@ -1691,10 +1692,10 @@ def test_nested_array_slice_aggregates_materialize_one_receiver():
     assert mx_line.count("_pf_slice_view<_PFSliceArray<double>>") == 1
     assert mn_line.count("_pf_slice_view<_PFSliceArray<double>>") == 1
     assert re.search(
-        r"std::max_element\((__pf_array_receiver_\d+)\.begin\(\),\1\.end\(\)\)",
+        r"std::min_element\((__pf_array_receiver_\d+)\.begin\(\),\1\.end\(\),",
         mx_line,
     )
     assert re.search(
-        r"std::min_element\((__pf_array_receiver_\d+)\.begin\(\),\1\.end\(\)\)",
+        r"std::min_element\((__pf_array_receiver_\d+)\.begin\(\),\1\.end\(\),",
         mn_line,
     )

@@ -29,7 +29,7 @@ Names are expanded as registration expands them
 (``_substitute_tf_input_reads``: the expression the C++ renders and the run
 evaluates before the first bar), and a ``value`` is computed only over
 ``ScriptIndex.registration_value``'s grammar -- literals, inputs at their
-defaults, ``+ == != and or not``, ternaries and ``ticker.inherit`` /
+defaults, ``+ == != and or not``, float ordering, ternaries and ``ticker.inherit`` /
 ``standard`` -- so discovery states a value where the run computes the same
 one from the same expression.
 
@@ -44,6 +44,7 @@ from .ast_nodes import (
     BinOp, BoolLiteral, ExprStmt, FuncCall, Identifier, MemberAccess, NaLiteral,
     NumberLiteral, StringLiteral, Subscript, SwitchStmt, Ternary, UnaryOp,
 )
+from .codegen.constant_fold import fold_constant_expression
 from .errors import CompileError, Phase
 from .external_requests import FEED_LOWERING, LOWERING_ANNOTATION, _nodes, security_request_key
 from .pine_spelling import is_input_call, pine_string_literal
@@ -51,7 +52,9 @@ from .security_contexts import (
     ScriptIndex, _fixed_input, _reached, context_key, security_arguments, ticker_symbol_arg,
 )
 from .signatures import INPUT_FUNCTIONS
+from .support_checker import BARMERGE_MEMBERS
 from .symbols import PineType
+from .support_checker import PINE_TF_SUFFIXES
 
 # A deferred refusal's lowering (``support_checker._lower_no_data_request``,
 # ``external_requests.unpin_requests``).
@@ -134,7 +137,9 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                 "lookahead": (_guarded(
                     _flag, gen, info.get("lookahead_value"), expand=expand)
                     if info.get("lookahead_expr") else bool(info.get("lookahead_on"))),
-                "gaps": bool(info.get("gaps_on")),
+                "gaps": (_guarded(
+                    _flag, gen, info.get("gaps_value"), expand=expand)
+                    if info.get("gaps_expr") else bool(info.get("gaps_on"))),
                 "ignore_invalid_symbol": _guarded(
                     _flag, gen, info.get("ignore_invalid_node"), expand=expand),
             }
@@ -142,7 +147,7 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                 item = gen._security_calls[info["sec_id"]]
                 entry["currency"] = _guarded(_currency, gen, currency, expand=expand)
                 entry["key"] = security_request_key(
-                    entry, item["expr_node"], item["gaps_node"], item["lookahead_node"],
+                    entry, item["expr_node"], info["gaps_value"], item["lookahead_node"],
                     info["ignore_invalid_node"],
                     identifier_binding_nodes=ctx.identifier_binding_nodes)
             column = gen._security_footprint_column(info["sec_id"])
@@ -280,12 +285,8 @@ def _timeframe(gen, node, expand: bool = True) -> dict:
 
 
 def canonical_timeframe(tf: str) -> str:
-    """The engine's spelling of a feed's timeframe
-    (``canonical_symbol_timeframe``): Pine's bare ``D`` / ``W`` / ``M`` /
-    ``S`` folded to ``1D`` / ``1W`` / ``1M`` / ``1S``, any other text kept
-    as it is (whole minutes ``"240"``, ``<n>D|W|M|S``; a feed matches no
-    other spelling)."""
-    return "1" + tf if tf in ("D", "W", "M", "S") else tf
+    """Expand a bare Pine unit to its feed key; keep every other string."""
+    return "1" + tf if tf in PINE_TF_SUFFIXES else tf
 
 
 def _input(gen, call: FuncCall) -> dict:
@@ -312,8 +313,7 @@ def _computed(gen, node, resolved, *, timeframe: bool) -> dict:
 
 
 def _flag(gen, node, expand: bool = True) -> bool | None:
-    """``ignore_invalid_symbol`` as registration reads it: false when left
-    out, else its value at the inputs' defaults (None when unknown)."""
+    """A registration flag at the inputs' defaults (None when unknown)."""
     if node is None:
         return False
     if not expand:
@@ -394,8 +394,8 @@ def _fold(state: _Fold, node, depth: int = 0):
         return _CHART
     if (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
             and node.object.name == "barmerge"
-            and node.member in ("lookahead_on", "lookahead_off")):
-        return node.member == "lookahead_on"
+            and node.member in BARMERGE_MEMBERS):
+        return node.member.endswith("_on")
     if isinstance(node, Identifier):
         # A name registration expands (a switch's subject: the expansion
         # leaves a switch as written); one it keeps has no value here.
@@ -423,7 +423,8 @@ def _fold(state: _Fold, node, depth: int = 0):
     if isinstance(node, UnaryOp):
         operand = _fold(state, node.operand, depth)
         return (not operand) if node.op == "not" and isinstance(operand, bool) else _UNKNOWN
-    if isinstance(node, BinOp) and node.op in ("+", "==", "!=", "and", "or"):
+    if isinstance(node, BinOp) and node.op in (
+            "+", "==", "!=", "<", "<=", ">", ">=", "and", "or"):
         left = _fold(state, node.left, depth)
         if left is _UNKNOWN or left is _CHART:
             return _UNKNOWN
@@ -440,6 +441,15 @@ def _fold(state: _Fold, node, depth: int = 0):
                 return _UNKNOWN
             return (left and right) if node.op == "and" else (left or right)
         if type(left) is not type(right):
+            return _UNKNOWN
+        if isinstance(left, float):
+            # Registration treats floats at most 1e-10 apart as equal. Fold
+            # the resolved values so input defaults use the same rule.
+            value, proven = fold_constant_expression(
+                BinOp(left=NumberLiteral(value=left), op=node.op,
+                      right=NumberLiteral(value=right)), {}, {})
+            return value if proven else _UNKNOWN
+        if node.op not in ("==", "!="):
             return _UNKNOWN
         return (left == right) if node.op == "==" else (left != right)
     return _UNKNOWN

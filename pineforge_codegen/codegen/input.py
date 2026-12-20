@@ -408,6 +408,9 @@ class InputHelper:
             if proof is not None:
                 return f"0x{proof.value:08X}LL", proof.value
         cpp = self._visit_expr(default) if default is not None else "0"
+        target = self._GETTER_CPP_TYPE.get(getter)
+        if target in ("int", "int64_t") and self._emitted_value_is_double(default):
+            cpp = self._coerce_int_slot(cpp, default, target, value_is_double=True)
         if getter == "get_input_string":
             # An input's default stays a C string, cut at its first NUL as the
             # settings receipt documents; the manifest equals both.

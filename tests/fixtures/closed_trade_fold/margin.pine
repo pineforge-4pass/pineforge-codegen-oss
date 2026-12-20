@@ -28,7 +28,8 @@ if strategy.closedtrades > 0
 
 int marginExit = 0
 if strategy.closedtrades > 0
-    if strategy.closedtrades.exit_id(strategy.closedtrades - 1) == "__margin_call__"
+    lastTrade = strategy.closedtrades - 1
+    if strategy.closedtrades.exit_id(lastTrade) == "Close position order" and strategy.closedtrades.exit_comment(lastTrade) == "Margin call"
         marginExit := 1
 // @pf-trace rows=rows
 // @pf-trace total=total
