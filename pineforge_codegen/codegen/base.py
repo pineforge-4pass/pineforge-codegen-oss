@@ -413,6 +413,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # (None, name) the corresponding class member.
         self._plain_member_types: dict[tuple[int | None, str], str] = {}
         self._nonfinite_int_reads: dict[tuple[int, str], set[int]] = {}
+        self._index_int_widths = {}
+        self._index_int_values = set()
+        self._index_int_stores = set()
+        self._index_int_reads = {}
+        self._index_int_members = {}
+        self._index_int_series = {}
+        self._index_int_calls = {}
         self._body_ops = ctx.ast.dialect.grammar.operations
         self._history_capacity = history_capacity
         self._drawing_capacity = drawing_capacity
@@ -986,13 +993,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 for _n, _, _ in _vlist
                 if _n not in ordinary_global_member_names
             )
-        # Every name bound ANYWHERE in the program (top-level, nested in
-        # if/for/while/switch blocks, or inside function bodies). The
-        # unknown-identifier guard in _visit_ident uses this as a generous
-        # last-resort allow-list: a name bound nowhere AND not a builtin is a
-        # genuinely-undefined read that would emit an undeclared C++ symbol.
-        # Block-scoped locals (e.g. a var declared inside an on_bar for-loop)
-        # are otherwise invisible to the per-scope tracking sets.
+        # Generated names must avoid bindings in every block and callable.
+        # This inventory says nothing about visibility at a particular read.
         self._all_bound_names: set[str] = self._collect_binding_names(ctx.ast.body)
         # Build set of user-defined function names and lookup map
         self._func_names: set[str] = set()
@@ -1772,11 +1774,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     if binding is not None:
                         first_writes.setdefault(binding, position)
 
-        def reads_statement_value(stmt):
+        preamble_links = {}
+
+        def needs_statement_order(stmt):
+            # A block may first run on a later bar, or never run at all.
+            if id(stmt) not in top_level_node_ids:
+                return True
+            effect = stmt.value is not None and self._expr_has_ordered_effect(stmt.value)
             scopes = self.ctx.identifier_binding_scopes
             before = statement_positions.get(id(stmt), -1)
             pending = [(stmt.value, False)]
             visited = set()
+            references = set()
             while pending:
                 value, globals_only = pending.pop()
                 if self._budget is not None:
@@ -1784,13 +1793,17 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 for part in self._walk_ast(value):
                     if (isinstance(part, Identifier)
                             and (binding := ValueBindings.declaration_of(part)) is not None
-                            and (binding in statement_values
-                                 or (id(part) in self._outer_var_init_reads
-                                     and part.name not in self._input_backed_vars)
-                                 or first_writes.get(binding, before) < before)
                             and (not globals_only
                                  or scopes.get(id(part)) == "global")):
-                        return True
+                        if not effect and (
+                            binding in statement_values
+                            or (id(part) in self._outer_var_init_reads
+                                and part.name not in self._input_backed_vars)
+                            or first_writes.get(binding, before) < before
+                        ):
+                            return True
+                        if binding in preamble_links:
+                            references.add(binding)
                     # A helper may read an earlier global without receiving
                     # it as an argument. Use the analyzer's binding identity
                     # so parameters, locals and loop binders cannot capture
@@ -1804,6 +1817,20 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         continue
                     visited.add(owner)
                     pending.append((fi.node, True))
+            # An initializer can be the first write itself. Keep it after
+            # earlier readers, and keep later readers of any alias after it.
+            if effect:
+                while references:
+                    binding = references.pop()
+                    statement_values.add(binding)
+                    references.update(preamble_links.pop(binding, ()))
+                return True
+
+            # A constructor or helper can return a handle it was given.
+            binding = (id(stmt), stmt.name)
+            preamble_links[binding] = references
+            for other in references:
+                preamble_links[other].add(binding)
             return False
 
         for node_id, meta in metadata_by_node.items():
@@ -1880,11 +1907,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     stmt_spec.kind in {"array", "map", "matrix"}
                     or (stmt_spec.kind == "udt" and stmt_spec.name in self._udt_defs)
                 )
-                # A ``var`` aggregate declared inside a block of the script is
-                # built where the block first reaches it, never in the
-                # first-bar preamble (which does not emit it at all).
-                and (reads_statement_value(stmt)
-                     or node_id not in top_level_node_ids)
+                and needs_statement_order(stmt)
             )
             established_decl_site = (
                 (not is_callable_scoped or drawing_cpp is not None)
@@ -5116,7 +5139,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             cpp = "double"
         else:
             cpp = self._infer_type(decl.value)
-        cpp = self._ordered_int_type(cpp, (id(decl), name), self._nonfinite_int_reads)
+        binding = (id(decl), name)
+        if binding in self._index_int_widths:
+            if cpp == "int" and self._is_int64_builtin_init(name, decl):
+                cpp = "int64_t"
+            return self._index_int_type(cpp, binding)
+        cpp = self._ordered_int_type(cpp, binding, self._nonfinite_int_reads)
         if cpp == "int" and self._is_int64_builtin_init(name, decl):
             return "int64_t"
         return cpp

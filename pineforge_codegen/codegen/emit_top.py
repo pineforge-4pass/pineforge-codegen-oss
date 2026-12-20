@@ -3355,6 +3355,7 @@ private:
                 cpp_t = (f"_PFArrayHistoryValue<{cpp_t}>"
                          if (fi.name, i) in self.ctx.nullable_array_parameters
                          else f"{cpp_t}&")
+            cpp_t = self._index_int_type(cpp_t, (id(node), p))
             param_strs.append(f"{cpp_t} {self._safe_name(p)}")
             self._current_func_param_types[p] = cpp_t
             if spec is not None:
@@ -3416,6 +3417,7 @@ private:
             ret_type = self._type_spec_to_cpp(self._array_return_spec(fi))
         else:
             ret_type = PINE_TYPE_TO_CPP.get(fi.return_type, "double")
+        ret_type = self._index_int_type(ret_type, (id(node), None))
         if (ret_type in self._udt_names_by_cpp_type
                 or self._is_nullable_collection_cpp_type(ret_type)
                 or ret_type in DRAWING_TYPE_TO_CPP.values()

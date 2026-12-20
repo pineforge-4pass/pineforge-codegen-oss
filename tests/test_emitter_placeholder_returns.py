@@ -29,9 +29,9 @@ PLACEHOLDERS = frozenset({"false", "0", "na<double>()"})
 # Pine values the returned constant is: na, a direction, a chart property
 # that a batch run on standard bars defines, a default argument.
 KNOWN_CONSTANTS = {
-    "false literal": ("visit_expr.py", "_visit_expr", "not (node.value)"),
+    "false literal": ("visit_expr.py", "_ordinary_expr", "not (node.value)"),
     "constant false read": ("visit_expr.py", "_visit_ident", "not (val)"),
-    "na": ("visit_expr.py", "_visit_expr", "isinstance(node, NaLiteral)"),
+    "na": ("visit_expr.py", "_ordinary_expr", "isinstance(node, NaLiteral)"),
     "na, read as a name": ("visit_expr.py", "_visit_ident", "name == 'na'"),
     "strategy.short": (
         "visit_expr.py", "_visit_member_access", "node.member == 'short'"),
@@ -75,8 +75,6 @@ OPEN_GAPS = {
     "table.all has no stored snapshot of live tables": (
         "visit_expr.py", "_visit_member_access",
         "ns == 'table' and node.member == 'all'"),
-    "unlisted drawing style": (
-        "visit_expr.py", "_visit_member_access", "ns in DRAWING_STYLE_NS"),
     "ta call with no lowering": (
         "visit_call.py", "_visit_func_call", "namespace == 'ta'"),
     "syminfo call with no lowering": (

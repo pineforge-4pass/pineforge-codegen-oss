@@ -171,8 +171,19 @@ def test_each_builtin_constant_family_is_string_or_unsupported(namespace, placem
             transpile(f'//@version=6\nstrategy("constants")\n'
                       f'choice = input.string({arguments})\n', check_support=False)
         return
-    cpp = transpile(f'//@version=6\nstrategy("constants")\n'
-                    f'choice = input.string({arguments})\nplot(close)\n', check_support=False)
+    declaration = f"choice = input.string({arguments})"
+    source = f'//@version=6\nstrategy("constants")\n{declaration}\nplot(close)\n'
+    if namespace == "box":
+        # A box border takes a line style. There is no box style constant.
+        with pytest.raises(CompileError) as caught:
+            transpile(source, check_support=False)
+        diagnostic, = caught.value.diagnostics
+        assert diagnostic.code == "PF-E5105"
+        assert diagnostic.message == f'Undeclared identifier "{constant}"'
+        assert (diagnostic.location.line, diagnostic.location.col) == (
+            3, declaration.index(constant) + 1)
+        return
+    cpp = transpile(source, check_support=False)
     metadata = _metadata(cpp, "Choice")
     assert ", true, {}," in metadata if expected is not None else ", false, {}," in metadata
     if expected is not None:

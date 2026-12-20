@@ -8092,6 +8092,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
     # UDT visitors
     # ------------------------------------------------------------------
 
+    def _register_field_types(self, node) -> None:
+        self._udt_fields[node.name] = {
+            f.name: self._type_hint_to_pine(f.type_name) for f in node.fields
+        }
+        self._udt_field_type_specs[node.name] = {
+            f.name: self._type_spec_from_hint(f.type_name) for f in node.fields
+            if self._type_spec_from_hint(f.type_name) is not None
+        }
+
     def _visit_TypeDecl(self, node) -> PineType:
         """Register UDT name and field types in symbol table."""
         loc = node.loc or SourceLocation(file=self._filename, line=1, col=1, end_col=1)
@@ -8100,13 +8109,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             is_var=False, is_const=True, const_value=None,
             scope="global", loc=loc,
         ))
-        self._udt_fields[node.name] = {
-            f.name: self._type_hint_to_pine(f.type_name) for f in node.fields
-        }
-        self._udt_field_type_specs[node.name] = {
-            f.name: self._type_spec_from_hint(f.type_name) for f in node.fields
-            if self._type_spec_from_hint(f.type_name) is not None
-        }
+        self._register_field_types(node)
         for f in node.fields:
             if f.default is not None:
                 # Inspect syntax and authored bindings only: builtin members and

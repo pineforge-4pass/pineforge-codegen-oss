@@ -109,10 +109,10 @@ def _generate(pine_source: str, check_support: bool, filename: str,
         # it: the lowerings below copy reads into other scopes.
         authored_ast = ast
         _separate_builtin_script_declarations(ast, bindings, pragmas)
-        del bindings
         bind_array_namespace_calls(ast)
         try:
-            ast = lower_no_data_requests(ast)
+            ast = lower_no_data_requests(ast, bindings)
+            del bindings
             ast = specialize_security_contexts(ast, filename=filename)
             ast = expand_finite_choice_extrema_lengths(bind_builtin_keywords(ast))
         except CompileError as error:

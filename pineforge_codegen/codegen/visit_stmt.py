@@ -779,7 +779,12 @@ class StmtVisitor:
                         lines.append(f"{pad}    {flag_expr} = true;")
                         lines.append(f"{pad}}}")
                         return
-                    if target_cpp_type is not None:
+                    retained_source = self._retained_alias_plan.aliases.get(member_name)
+                    if retained_source is not None:
+                        # An alias that follows its source into the body still
+                        # needs a binding to the live array, not a vector copy.
+                        init_cpp = self._retained_alias_plan.binding(self, retained_source)
+                    elif target_cpp_type is not None:
                         init_cpp = self._visit_rhs_value(
                             node.value,
                             member_name,
@@ -1296,6 +1301,8 @@ class StmtVisitor:
         binding = self._assignment_binding(node.target) if target_name is not None else None
         tuple_type = self._lexical_tuple_cpp_type(node.target)
         scalar_type = self._plain_member_types.get(binding) or tuple_type
+        if binding in self._index_int_widths:
+            scalar_type = "double"
         binding_cpp_type = tuple_type or self._nullable_local_array_type(node.target)
 
         # If/switch expression in assignment: x := if cond ...

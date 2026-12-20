@@ -31,7 +31,7 @@ def _assert_refusal(name, suffix, code, message):
     "barstate.isfoo", "session.isfoo", "adjustment.foo", "backadjustment.foo",
     "settlement_as_close.foo", "order.foo", "display.foo", "barmerge.foo",
     "color.foo", "size.foo", "position.foo",
-    "table.foo", "polyline.foo", "chart.foo",
+    "line.foo", "box.foo", "label.foo", "table.foo", "polyline.foo", "chart.foo",
     "strategy.oca.foo", "strategy.direction.foo", "strategy.commission.foo",
 ])
 def test_undeclared_member_names_the_whole_identifier(name):
@@ -96,7 +96,6 @@ def test_visitor_literal_returns_and_value_errors():
         (expr, "node.member == 'percent'", "0"),  # Percentage commission.
         (expr, "sub == 'closedtrades' and node.member == 'first_index'", "0"),  # No trimming.
         (expr, "ns == 'table' and node.member == 'all'", "0"),  # Table snapshots remain open.
-        (expr, "ns in DRAWING_STYLE_NS", "0"),  # Unlisted drawing styles keep their zero value.
         (call, "arg is None", "0"),  # Default time offset.
         (call, "namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES", "0"),  # Visual handles.
         (call, "func_name in SKIP_FUNC_NAMES and namespace is None", "0"),  # Inert plot handle.

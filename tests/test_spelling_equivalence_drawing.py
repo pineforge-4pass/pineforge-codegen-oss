@@ -105,11 +105,10 @@ def test_1678_color_new_transparency():
 
 
 def test_1729_visual_member_string_parameter():
-    # box.style_dashed is an uninventoried, zero-lowered visual member.
     setup = "echoStyle(string style) => style\n"
-    positional = _rhs("echoStyle(box.style_dashed)", setup)
-    named = _rhs("echoStyle(style=box.style_dashed)", setup)
-    assert 'std::string("")' in positional
+    positional = _rhs("echoStyle(line.style_dashed)", setup)
+    named = _rhs("echoStyle(style=line.style_dashed)", setup)
+    assert 'std::string("dsh")' in positional
     assert named == positional
 
 

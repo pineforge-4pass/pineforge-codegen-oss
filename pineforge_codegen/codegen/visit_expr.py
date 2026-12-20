@@ -29,28 +29,20 @@ attributes already established on the host class (``CodeGen``).
 Mixin contract — host class must provide the following attributes
 (all set by ``CodeGen.__init__`` or other mixins):
 
-- ``self.ctx`` (``AnalyzerContext``): symbol table source. The
-  visitors read ``ctx.symbols.resolve`` (``_visit_ident`` /
-  ``_visit_member_access``) to disambiguate ``color`` and UDT
-  identifiers, ``ctx.series_vars`` to decide between current-value
-  reads and history reads, and ``ctx.ta_call_sites`` to find the
-  no-arg TA-property call site (``ta.obv`` / ``ta.accdist`` / ...).
+- ``self.ctx`` (``AnalyzerContext``): exact declaration bindings for
+  authored reads and the symbol table for script-scope declarations.
 - ``self._known_vars`` (``dict[str, bool|int|float|str]``): inlined
   literal constants; consulted by ``_visit_ident``.
 - ``self._input_backed_vars`` (``set[str]``): names backed by
   ``input.*`` calls — these are NOT inlined even when in
   ``_known_vars`` because ``strategy_set_input()`` can override them
   at runtime.
-- ``self._var_names`` (``set[str]``): names declared at module scope.
-  Consulted by ``_visit_ident`` (to decide whether ``color`` is a
-  type name vs a variable), ``_visit_member_access`` (UDT fallback)
-  and ``_visit_subscript`` (generic fallback).
+- ``self._lexical_series_bindings`` (``dict[str, bool]``): storage of
+  each visible declaration, including scalar entries that hide a series.
 - ``self._global_member_vars`` (``set[str]``): non-``var`` global
-  declarations emitted as class members; ``_visit_ident`` uses it as
-  part of the ``color``-as-type-name guard.
+  declarations emitted as class members.
 - ``self._current_func_locals`` (``set[str]``): function-local names
-  emitted in the current function body (used by the ``color``
-  identifier guard in ``_visit_ident``).
+  emitted in the current function body.
 - ``self._current_func_param_types`` (``dict[str, ...]``): parameter
   name → type for the function currently being emitted; used by
   ``_visit_ident``, ``_visit_member_access`` and ``_visit_subscript``
@@ -269,6 +261,11 @@ class ExprVisitor:
             delegated = self._security_fallback_delegate(node)
             if delegated is not None:
                 return delegated
+        if id(node) in getattr(self, "_index_int_stores", ()):
+            return self._index_int_expr(node, self._visit_expr, self._ordinary_expr)
+        return self._ordinary_expr(node)
+
+    def _ordinary_expr(self, node):
         if isinstance(node, NumberLiteral):
             return str(node.value)
         if isinstance(node, StringLiteral):
@@ -280,7 +277,7 @@ class ExprVisitor:
         if isinstance(node, ColorLiteral):
             return _color_literal_to_int64(node.value)
         if isinstance(node, Identifier):
-            return self._visit_ident(node)
+            return self._index_int_read(node, self._visit_ident(node))
         if isinstance(node, MemberAccess):
             return self._visit_member_access(node)
         if isinstance(node, BinOp):
@@ -290,9 +287,9 @@ class ExprVisitor:
         if isinstance(node, Ternary):
             return self._visit_ternary(node)
         if isinstance(node, FuncCall):
-            return self._visit_func_call(node)
+            return self._index_int_read(node, self._visit_func_call(node))
         if isinstance(node, Subscript):
-            return self._visit_subscript(node)
+            return self._index_int_read(node, self._visit_subscript(node))
         if isinstance(node, TupleLiteral):
             elems = ", ".join(
                 self._tuple_literal_element(element) for element in node.elements)
@@ -689,7 +686,9 @@ class ExprVisitor:
             scalar_target = target_cpp_type
             if scalar_target is None and target_name is not None:
                 scalar_target = self._slot_scalar_cpp_type(target_name)
-                if scalar_target is None and target_name in self.ctx.series_vars:
+                if scalar_target is None and self._binding_is_series(
+                    target_name, self._active_var_remap.get(self._safe_name(target_name))
+                ):
                     scalar_target = self._series_type_for(target_name)
             if scalar_target == "double":
                 return self._coerce_double_slot(
@@ -869,7 +868,7 @@ class ExprVisitor:
             return f"{safe}[0]"
         binding = self.ctx.identifier_decl_bindings.get(id(node))
         ordered = self._nonfinite_int_reads.get(binding)
-        if ordered is not None:
+        if ordered is not None and binding not in getattr(self, "_index_int_widths", {}):
             # Only an ordering comparison reads infinity as a number.
             if id(node) in ordered:
                 return safe
@@ -882,7 +881,7 @@ class ExprVisitor:
         # line. Reject loudly. (Like the call-site guard in visit_call.py,
         # this branch only fires on input that already failed to compile, so
         # the all-green corpus never exercises it.)
-        if not self._ident_is_resolvable(name):
+        if binding is None and not self._ident_is_resolvable(name):
             self._unknown_variable_error(node, name)
         return safe
 
@@ -899,12 +898,12 @@ class ExprVisitor:
         )
 
     def _ident_is_resolvable(self, name: str) -> bool:
-        """True when a bare identifier maps to a builtin, constant, parameter,
-        or any declared variable/type/enum/function — i.e. emitting it will not
-        produce an undeclared C++ symbol. Deliberately generous: a missing
-        source here only means a genuinely-unknown name slips through (the
-        pre-existing behavior), whereas a wrong ``True`` is safe. Only a
-        name in NONE of these is rejected."""
+        """Whether a read without an authored binding has a visible source.
+
+        Synthetic reads include declaration tails. A scalar entry in the
+        active block is just as visible as a series; storage reserved for
+        another callable does not declare a variable here.
+        """
         if name == "na" or name == "color":
             return True
         if name in BAR_FIELDS or name in BAR_BUILTINS:
@@ -913,28 +912,17 @@ class ExprVisitor:
             return True
         if name in self._known_vars or name in self._input_backed_vars:
             return True
-        if name in self._var_names or name in self._global_member_vars:
+        if name in self._global_member_vars or name in self._lexical_series_bindings:
             return True
         if name in self._current_func_locals or name in self._current_loop_vars:
             return True
         if name in self._current_func_param_types or name in self._current_func_series_params:
             return True
-        if name in self.ctx.series_vars:
-            return True
-        if (name in self._array_vars or name in self._map_vars
-                or name in self._matrix_specs or name in self._udt_var_types):
+        if name in self._array_vars or name in self._map_vars or name in self._matrix_specs:
             return True
         if name in self._enum_defs or name in self._udt_defs or name in self._func_names:
             return True
-        # Names bound anywhere in the program (block-scoped locals the per-scope
-        # sets above never see — e.g. a var declared inside an on_bar for-loop).
-        if name in self._all_bound_names:
-            return True
-        # Catch-all: the analyzer's symbol table knows every declared name it
-        # retained (globals, inputs, …). Anything it resolves is legitimate.
-        if self.ctx.symbols.resolve(name) is not None:
-            return True
-        return False
+        return self.ctx.symbols.resolve(name) is not None
 
     def _visit_mutable_expr(self, node: ASTNode) -> str:
         """Lower an assignment target with UDT journal capture enabled."""
@@ -1378,9 +1366,6 @@ class ExprVisitor:
             if ns == "table" and node.member == "all":
                 # Table handles have no snapshot storage yet.
                 return "0"
-            # An unlisted drawing style still lowers to zero.
-            if ns in DRAWING_STYLE_NS:
-                return "0"
             if ns == "currency":
                 return f'std::string("{self._cpp_string_escape(node.member)}")'
 
@@ -1422,12 +1407,12 @@ class ExprVisitor:
         if ns in self._enum_defs and node.member in self._enum_defs[ns]:
             return f"{self._safe_name(ns)}_{self._safe_name(node.member)}"
 
-        # A declared enum or drawing collection can also have a namespace
-        # spelling. Only reject the read after those values have been tried.
+        # Try constants, drawing collections and declared enums before
+        # reporting an unknown member. A missing style has no default value.
         if ns == "dayofweek":
             self._refuse_unknown_field(node)
         if (ns in NAMESPACE_CONSTANTS or ns in ENUM_CONSTANT_VALUES
-                or ns in SKIP_NAMESPACES
+                or ns in DRAWING_STYLE_NS or ns in SKIP_NAMESPACES
                 or ns in ("barstate", "session", "color")):
             self._refuse_unknown_member(node)
 
@@ -1909,9 +1894,9 @@ class ExprVisitor:
 
         TA state and ``var`` state belong to their own call site and
         ``math.random`` draws from its call site's own stream, so none of
-        them is such an effect. A method call is judged by its name alone
-        (every UDT method of that name counts), since the receiver's type is
-        not resolved here.
+        them is such an effect. Outside the drawing checks a user method
+        follows the declaration bound at its call site, even when walking
+        a body outside its lexical scope.
 
         The walk is iterative (it adds no recursion depth to the visitor
         that asks) and reuses the answer of every expression asked before:
@@ -1953,31 +1938,25 @@ class ExprVisitor:
             return False
         member = callee.member
         owner = callee.object
-        if member in COLLECTION_MUTATING_METHODS:
-            return True
         if isinstance(owner, Identifier):
-            if (owner.name, member) in _ORDERED_EFFECT_CALLS:
+            _, namespace = self._effect_builtin_callee(node)
+            if (namespace, member) in _ORDERED_EFFECT_CALLS:
                 return True
             if (owner.name in _DRAWING_EFFECT_NAMESPACES
                     and not member.startswith("get_")):
                 return True
         if (isinstance(owner, MemberAccess) and owner.member == "risk"
-                and isinstance(owner.object, Identifier)
-                and owner.object.name == "strategy"):
+                and ValueBindings.namespace_name(owner.object) == "strategy"):
             return True
         if (member.startswith(("set_", "cell_set_"))
                 or member in _DRAWING_EFFECT_METHODS):
             return True
-        methods = getattr(self, "_udt_method_keys_by_name", None)
-        if methods is None:
-            methods = self._udt_method_keys_by_name = {}
-            for key, info in self._func_info_map.items():
-                if getattr(info, "is_udt_method", False):
-                    methods.setdefault(key.rsplit(".", 1)[-1], []).append(key)
-        return any(
-            self._callable_has_ordered_effect(key)
-            for key in methods.get(member, ())
-        )
+        # An extension may shadow a collection operation. Only the bound
+        # receiver's method body can decide whether it writes.
+        methods = self._wide_method_call_bindings().get(id(node))
+        if methods:
+            return any(self._callable_has_ordered_effect(info.name) for info, _ in methods)
+        return member in COLLECTION_MUTATING_METHODS
 
     def _callable_has_ordered_effect(self, key: str) -> bool:
         """Whether a user function or method's body has an ordered effect."""
@@ -2142,11 +2121,11 @@ class ExprVisitor:
         block holds the read. A top-level read indexes the flag's Series,
         pushed on every chart bar (``_prescan_session_history``); a function
         body's indexes its emitted call site's Series, pushed at the function's
-        entry (``_prepare_inline_history_members``). A request.security
-        expression that reaches the read through its own operators builds it
-        on the requested clock (security.py); one that reaches it through a
-        call's argument or a variable has no such history here and is refused
-        at the read. So is a read emitted in a function the analyzer lists in
+        entry (``_prepare_inline_history_members``). The requested evaluator
+        builds its own history, including reads inside supported builtin
+        arguments (security.py). A payload read that reaches this chart
+        visitor lacks a requested buffer and is refused. So is a read
+        emitted in a function the analyzer lists in
         ``session_history_unsafe`` (an unresolved method, or a function such a
         method, a request.security expression or a UDT field default reaches),
         and one with no registered Series: never shared state. The refusal waits for
@@ -2354,24 +2333,25 @@ class ExprVisitor:
             "TradingView reads the reference it held that many bars back.",
         )
 
-    def _chart_point_field_written_names(self) -> set[str]:
-        """The chart.point variables a field of which the script assigns
-        (``p.price := x``). Cached."""
+    def _field_owner_binding(self, receiver: Identifier) -> tuple[int | str, str]:
+        """Identify the declaration, or the owning scope for a parameter."""
+        return (self.ctx.identifier_decl_bindings.get(id(receiver))
+                or ValueBindings.declaration_of(receiver)
+                or (self.ctx.identifier_binding_scopes.get(id(receiver)) or id(receiver),
+                    receiver.name))
+
+    def _field_written_bindings(self) -> set[tuple[int | str, str]]:
+        """The declarations whose fields the script writes across all scopes."""
         cached = getattr(self, "_chart_point_writes_cache", None)
-        if cached is not None:
-            return cached
-        point = TypeSpec.udt("chart.point")
-        names: set[str] = set()
-        for node in self._walk_ast(self.ctx.ast):
-            if (isinstance(node, Assignment)
-                    and isinstance(node.target, MemberAccess)
-                    and isinstance(node.target.object, Identifier)
-                    and any(getattr(scope.symbols.get(node.target.object.name),
-                                    "type_spec", None) == point
-                            for scope in self.ctx.symbols.all_scopes)):
-                names.add(node.target.object.name)
-        self._chart_point_writes_cache = names
-        return names
+        if cached is None:
+            cached = self._chart_point_writes_cache = {
+                self._field_owner_binding(node.target.object)
+                for node in self._walk_ast(self.ctx.ast)
+                if isinstance(node, Assignment)
+                and isinstance(node.target, MemberAccess)
+                and isinstance(node.target.object, Identifier)
+            }
+        return cached
 
     def _refuse_mutable_chart_point_history(self, node: Subscript) -> None:
         """History of a chart.point variable the script changes a field of.
@@ -2381,7 +2361,7 @@ class ExprVisitor:
         and the field write on its history did not compile. A point no field
         write changes reads alike either way."""
         if not (isinstance(node.object, Identifier)
-                and node.object.name in self._chart_point_field_written_names()
+                and self._field_owner_binding(node.object) in self._field_written_bindings()
                 and self._type_spec_from_expr(node.object)
                 == TypeSpec.udt("chart.point")):
             return
@@ -2523,6 +2503,11 @@ class ExprVisitor:
                         offset_check=offset_check,
                     )
                 return f"{receiver}[{checked_idx}]"
+            # This binding has no history. A namesake in another scope
+            # cannot supply a buffer for the scalar read.
+            obj = self._visit_expr(node.object)
+            self._warn_untracked_reference_history(node)
+            return obj
         # Handle strategy.* history access (e.g., strategy.position_size[1])
         if (isinstance(node.object, MemberAccess)
                 and ValueBindings.namespace_name(node.object.object) == "strategy"):
@@ -2584,22 +2569,18 @@ class ExprVisitor:
                 # established call-local history fallback below.
                 ta_mem = self._ta_member_name(ta_site)
                 precalc = f"_precalc_{ta_mem}"
+                # Both clocks index whole bars. Truncate before asking
+                # whether that bar exists, including at the first valid read.
                 idx_int = self._history_offset_cpp(idx, node.index)
                 return (
                     f"([&]() -> {cpp_t} {{ "
                     f"if (_use_precalc) {{ "
-                    f"auto _pf_hist_offset_raw = ({checked_idx}); "
-                    f"if (is_na(_pf_hist_offset_raw)) return na<{cpp_t}>(); "
-                    f"long double _pf_hist_offset_numeric = "
-                    f"static_cast<long double>(_pf_hist_offset_raw); "
-                    f"if (bar_index_ < 0 || _pf_hist_offset_numeric < 0.0L || "
-                    f"_pf_hist_offset_numeric > "
-                    f"static_cast<long double>(bar_index_)) "
+                    f"const int _pf_hist_offset = {idx_int}; "
+                    f"if (is_na(_pf_hist_offset) || _pf_hist_offset < 0 || "
+                    f"_pf_hist_offset > bar_index_) "
                     f"return na<{cpp_t}>(); "
-                    f"std::size_t _pf_hist_offset = "
-                    f"static_cast<std::size_t>(_pf_hist_offset_numeric); "
-                    f"std::size_t _pf_hist_bar = "
-                    f"static_cast<std::size_t>(bar_index_) - _pf_hist_offset; "
+                    f"const auto _pf_hist_bar = "
+                    f"static_cast<std::size_t>(bar_index_ - _pf_hist_offset); "
                     f"if (_pf_hist_bar >= {precalc}.size()) "
                     f"return na<{cpp_t}>(); "
                     f"return {precalc}[(std::size_t)_pf_hist_bar]; }} "
@@ -2643,15 +2624,6 @@ class ExprVisitor:
                     f"return {compound_member}[{idx_int}]; }}())"
                 )
         obj = self._visit_expr(node.object)
-        # If subscripting a non-series variable (e.g., function parameter),
-        # src[0] → src (current value), src[N>0] → src (can't access history)
-        if isinstance(node.object, Identifier):
-            name = node.object.name
-            if (name not in BAR_FIELDS and name not in BAR_SERIES_PUSH
-                    and name not in self.ctx.series_vars
-                    and name not in self._var_names):
-                self._warn_untracked_reference_history(node)
-                return obj
         idx_int = self._history_offset_cpp(idx, node.index)
         object_spec = self._type_spec_from_expr(node.object)
         if object_spec is not None and object_spec.kind == "array":

@@ -105,6 +105,8 @@ def test_only_a_floor_fed_global_keeps_the_double():
     assert "double shares = 0.0;" in cpp
     assert "shares = std::floor(" in cpp
     # The ordering operand reads the number; the quantity reads na for it.
+    # A parameter with the same name cannot change how the global
+    # behaves in comparisons or missing-value checks.
     assert "auto _pna_l = (shares);" in cpp
     assert "(std::isfinite(shares) ? shares : na<double>())" in cpp
     for body in (

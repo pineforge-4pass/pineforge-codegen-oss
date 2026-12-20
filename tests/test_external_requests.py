@@ -29,7 +29,9 @@ from pineforge_codegen.external_requests import TradeSlice, _Taint
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp
-from tests._e2e import Build, closed_trades, execute_all, ok, skip_unless_e2e_env
+from tests._e2e import (
+    Build, closed_trades, execute_all, ok, reference_codegen, skip_unless_e2e_env, transpile_json,
+)
 from tests._security_tapes import TAPE_TZ, source, tape_feed
 
 
@@ -156,6 +158,65 @@ def test_lowered_helper_tuple_keeps_its_element_types():
         'if b1 or r1\n    alert("x", alert.freq_once_per_bar)\n') + TRADE)
     assert "std::tuple<bool, bool> scan(" in cpp
     compile_cpp(cpp, label="lowered-helper-tuple")
+
+
+_REQUEST = 'request.security("SYNTH:OTHER", "60", f())'
+_FOUND = f'bool found = {_REQUEST}\nplot(found ? 1 : 0)\n'
+
+
+@pytest.mark.parametrize("helper", [
+    pytest.param("f() =>\n    b = close > 1\n    b\n", id="local"),
+    pytest.param("f() =>\n    b = close > 1\n    copy = b\n    copy\n", id="alias"),
+    pytest.param("f() =>\n    if close > open\n        b = high > 1\n        b\n"
+                 "    else\n        false\n", id="if"),
+    pytest.param("f() =>\n    switch\n        close > open => high > 1\n"
+                 "        => false\n", id="switch"),
+    pytest.param("type Signal\n    bool active\nsignal = Signal.new(close > 1)\n"
+                 "f() => signal.active\n", id="field"),
+    pytest.param("inner(x) => x\nf() =>\n    b = inner(close > 1)\n    b\n", id="call"),
+])
+def test_inert_helper_returns_a_boolean(helper):
+    source = HEAD + helper + _FOUND
+    result = transpile_full(source)
+    assert any("value reaches only display/alert sinks" in d.message for d in result["diagnostics"])
+    assert result["cpp"] == transpile(source.replace(_REQUEST, "false"))
+
+
+@pytest.mark.parametrize("value, use, missing", [
+    pytest.param('"yes"', "plot(str.length(found))", '""', id="string"),
+    pytest.param("color.red", "plot(close, color=found)", "color(na)", id="color"),
+    pytest.param("42", "plot(found)", "int(na)", id="int"),
+    pytest.param('str.split("a,b", ",")', "plot(na(found) ? 1 : 0)",
+                 "array.new<string>()", id="array"),
+])
+def test_inert_helper_preserves_the_inferred_type(value, use, missing):
+    source = HEAD + f"f() =>\n    item = {value}\n    item\nfound = {_REQUEST}\n{use}\n"
+    assert transpile(source) == transpile(source.replace(_REQUEST, missing))
+
+
+def test_inert_tuple_types_a_call_in_the_same_scope_as_its_arguments():
+    source = HEAD + (
+        "inner(x) => x\nf() =>\n    b = close > 1\n    [inner(b), b]\n"
+        f"scan() => {_REQUEST}\n[leftFlag, rightFlag] = scan()\nplot(leftFlag or rightFlag ? 1 : 0)\n")
+    assert "std::tuple<bool, bool> scan(" in transpile(source)
+
+
+def test_inert_direct_return_keeps_the_same_cpp_bytes(tmp_path):
+    base = "28ee81b611076cdc380f31b5e894ff107f551f93"
+    reference = reference_codegen(base)
+    if reference is None:
+        pytest.skip(f"NOT COMPARED: expected reference {base}, got no checkout")
+    pine = tmp_path / "direct.pine"
+    pine.write_text(HEAD + "f() => close > 1\n" + _FOUND, encoding="utf-8")
+    before = transpile_json(pine, root=reference)
+    after = transpile_json(pine)
+    expected = (before.get("cpp") or "").encode("utf-8")
+    actual = (after.get("cpp") or "").encode("utf-8")
+    assert before["ok"] and after["ok"] and expected and actual, (
+        "NOT COMPARED: expected two translations with C++; "
+        f"base ok={before['ok']} bytes={len(expected)} {before['diagnostics']}, "
+        f"head ok={after['ok']} bytes={len(actual)} {after['diagnostics']}")
+    assert actual == expected
 
 
 PINNED = "no data is pinned for this request, and its value was read"

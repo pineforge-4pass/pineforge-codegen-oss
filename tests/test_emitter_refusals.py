@@ -63,6 +63,9 @@ def test_string_input_reports_the_member_refusal(arguments: str) -> None:
     ("settlement_as_close.unlisted", "PF-E5105", "settlement_as_close.unlisted", 13),
     ("adjustment.unlisted", "PF-E5105", "adjustment.unlisted", 13),
     ("dayofweek.unlisted", "PF-E5106", "unlisted", 13),
+    ("na(line.unlisted)", "PF-E5105", "line.unlisted", 16),
+    ("na(box.unlisted)", "PF-E5105", "box.unlisted", 16),
+    ("na(label.unlisted)", "PF-E5105", "label.unlisted", 16),
     ("na(table.unlisted)", "PF-E5105", "table.unlisted", 16),
     ("strategy.oca.unlisted", "PF-E5105", "strategy.oca.unlisted", 13),
     ("strategy.direction.unlisted", "PF-E5105", "strategy.direction.unlisted", 13),
@@ -76,13 +79,16 @@ def test_unlisted_read_is_refused_before_a_later_chart_error(
                     code, {"name": name}, 3, col)
 
 
-@pytest.mark.parametrize("read", [
-    "na(line.unlisted)",
-])
-def test_unlisted_read_does_not_mask_a_later_chart_error(read: str) -> None:
-    """The handwritten tables cannot establish a refusal at the first read."""
-    _assert_refused(_script(f"firstRead = {read}", "x = na(chart.nonexistent)"),
+def test_table_collection_does_not_mask_a_later_chart_error() -> None:
+    _assert_refused(_script("firstRead = table.all", "x = na(chart.nonexistent)"),
                     "PF-E5105", {"name": "chart.nonexistent"}, 4, 8)
+
+
+@pytest.mark.parametrize("argument", ["box.style_dashed", "style=box.style_dashed"])
+def test_unknown_style_is_refused_at_the_string_argument(argument: str) -> None:
+    call = f"held = echoStyle({argument})"
+    _assert_refused(_script("echoStyle(string style) => style", call),
+                    "PF-E5105", {"name": "box.style_dashed"}, 4, call.index("box.") + 1)
 
 
 def test_unknown_color_function_is_refused() -> None:

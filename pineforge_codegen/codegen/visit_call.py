@@ -842,13 +842,13 @@ class CallVisitor:
             return self._coerce_int_slot(rendered, value_node, "int64_t")
         return rendered
 
-    def _array_get_index_expr(self, node: ASTNode) -> str:
+    def _array_get_index_expr(self, node: ASTNode, render, emits_double) -> str:
         """Keep infinity distinct from a missing index until the checked read."""
         if not isinstance(node, FuncCall) or len(node.args) != 1 or node.kwargs:
-            return self._visit_expr(node)
+            return render(node)
         name, namespace = self._resolve_callee(node.callee)
         source = node.args[0]
-        if namespace is None and name == "int" and self._emitted_value_is_double(source):
+        if namespace is None and name == "int" and emits_double(source):
             # The getter truncates doubles itself. Preserve the cast's missing
             # result for finite overflow and the reserved minimum integer.
             owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
@@ -859,21 +859,22 @@ class CallVisitor:
                 "([](double _pf_index) { "
                 f"constexpr double _pf_min = std::numeric_limits<{width}>::min(); "
                 "if (std::isfinite(_pf_index) && (_pf_index <= _pf_min || _pf_index >= -_pf_min)) "
-                f"return na<double>(); return _pf_index; }})({self._visit_expr(source)})"
+                f"return na<double>(); return _pf_index; }})({render(source)})"
             )
-        if namespace == "math" and name == "round" and self._emitted_value_is_double(source):
+        if namespace == "math" and name == "round" and emits_double(source):
             return (
                 "([](double _pf_index) { return std::isfinite(_pf_index) "
-                f"? _pf_index : na<double>(); }})({self._visit_expr(node)})"
+                f"? _pf_index : na<double>(); }})({render(node)})"
             )
         # floor and ceil already pass their double results to the getter.
-        return self._visit_expr(node)
+        return render(node)
 
     def _array_method_args(
         self, method: str, arg_nodes: list, spec: TypeSpec | None,
     ) -> list[str]:
         if method == "get" and len(arg_nodes) == 1:
-            return [self._array_get_index_expr(arg_nodes[0])]
+            return [self._array_get_index_expr(
+                arg_nodes[0], self._visit_expr, self._emitted_value_is_double)]
         elem_spec = (
             spec.element
             if spec is not None and spec.kind == "array" and spec.element is not None
@@ -3704,17 +3705,7 @@ class CallVisitor:
         else:
             ordered_arg_nodes = list(node.args)
             all_args = [_visit_arg_for_series(a, i) for i, a in enumerate(node.args)]
-        # Drawing-style/visual CONSTANT bound to a user function's
-        # ``string`` parameter: ``label.style_*`` / ``size.*`` / other
-        # DRAWING_STYLE_NS members lower to the bare token ``"0"`` (they only ever
-        # feed dropped visual kwargs). Bound to a ``std::string`` parameter, that
-        # ``0`` constructs ``std::string((char const*)0)`` at the call site -> a
-        # null-pointer ``strlen`` crash at runtime. Coerce such args to
-        # ``std::string("")`` so the (inert, visual-only) value is a valid empty
-        # string. Only touches user functions with a known string param and an
-        # arg that is exactly such a drawing-style constant read.
         if namespace is None and func_name in self._func_names:
-            self._coerce_drawing_style_string_args(func_name, ordered_arg_nodes, all_args)
             fi = self._func_info_map[func_name]
             call_site_idx = self._callable_target_callsite_idx(fi, node)
             # A double-valued argument bound to an integer parameter narrows at
@@ -3811,6 +3802,8 @@ class CallVisitor:
             int_cpp = self._func_param_int_cpp_type(fi, i, call_site_idx)
             if int_cpp is None:
                 continue
+            if i < len(fi.node.params):
+                int_cpp = self._index_int_type(int_cpp, (id(fi.node), fi.node.params[i]))
             all_args[i] = self._coerce_int_slot(all_args[i], arg, int_cpp)
 
     def _coerce_bool_param_args(self, func_name, arg_nodes, all_args,
@@ -3824,32 +3817,6 @@ class CallVisitor:
                 continue
             if self._func_param_is_bool(fi, i, call_site_idx):
                 all_args[i] = self._coerce_bool_expr(all_args[i], arg)
-
-    def _coerce_drawing_style_string_args(self, func_name, arg_nodes, all_args) -> None:
-        """In-place coerce arguments bound to a ``std::string`` user-function
-        parameter that lowered to the bare token ``"0"`` from a drawing-style /
-        visual constant (``label.style_*`` etc.). Such a literal ``0`` binds as
-        ``std::string((char const*)0)`` and segfaults on first use. Replace with
-        ``std::string("")`` (the value is visual-only and inert in a backtest)."""
-        from .tables import DRAWING_STYLE_NS
-        fi = self._func_info_map.get(func_name)
-        if not fi or not getattr(fi, "node", None) or not fi.node.params:
-            return
-        specs = getattr(fi, "param_type_specs", []) or []
-        for i, arg in enumerate(arg_nodes):
-            if i >= len(all_args) or all_args[i] != "0":
-                continue
-            # Only when the destination parameter is a string.
-            spec = specs[i] if i < len(specs) else None
-            is_string_param = spec is not None and getattr(spec, "kind", None) == "primitive" \
-                and getattr(spec, "name", None) == "string"
-            if not is_string_param:
-                continue
-            # Only when the source really is a drawing-style/visual constant read
-            # (so we never silently turn a numeric ``0`` into an empty string).
-            if (isinstance(arg, MemberAccess) and isinstance(arg.object, Identifier)
-                    and arg.object.name in DRAWING_STYLE_NS):
-                all_args[i] = 'std::string("")'
 
     def _visit_fixnan(self, node: FuncCall) -> str:
         """Emit fixnan with persistent state member."""

@@ -1550,7 +1550,7 @@ class OperatorTypeQuery(TypeHelper):
                 result = None
             elif isinstance(node, IfStmt):
                 branches = [
-                    OperatorTypeQuery(
+                    type(self)(
                         self._analyzer, dict(self._parameter_types)
                     ).body_value_spec(branch)
                     for branch in (node.body, node.else_body)
@@ -1566,7 +1566,7 @@ class OperatorTypeQuery(TypeHelper):
                 for branch in [
                     *(body for _, body in node.cases), node.default_body
                 ]:
-                    spec = OperatorTypeQuery(
+                    spec = type(self)(
                         self._analyzer, dict(self._parameter_types)
                     ).body_value_spec(branch)
                     result = spec if first else unify_type_specs(

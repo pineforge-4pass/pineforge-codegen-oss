@@ -436,6 +436,8 @@ def test_a_bare_history_statement_is_refused():
 
 # Forms TradingView accepts whose collection value PineForge does not keep.
 NOT_SUPPORTED = {
+    # On the first call the parameter has no previous array, even when
+    # the current array contains elements.
     "function_parameter": (
         "f(array<float> x) =>\n    na(x[1]) ? -1 : (x[1]).size()\n"
         "a = array.from(close)\nr = f(a)\n", "parameter"),

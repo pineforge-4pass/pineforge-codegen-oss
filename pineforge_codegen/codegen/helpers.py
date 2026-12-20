@@ -1043,10 +1043,8 @@ class NamingHelper:
     def _collect_binding_names(self, stmts) -> set[str]:
         """Return every name bound by a statement in ``stmts`` (recursively):
         ``var``/plain declarations, assignment targets, tuple-assign names, and
-        ``for`` loop variables. Used to teach the unknown-identifier guard
-        about ordinary function-local scalars, which are emitted inline and are
-        otherwise tracked nowhere (``func_var_members`` only carries vars that
-        become persistent struct members)."""
+        ``for`` loop variables. Used to keep generated names clear of
+        authored names, including locals emitted inline."""
         names: set[str] = set()
         for stmt in stmts or []:
             for n in self._walk_ast(stmt):

@@ -228,6 +228,8 @@ def test_int_cast_propagates_na():
 # ---------------------------------------------------------------------------
 
 def test_openprofit_percent_uses_current_equity():
+    # Open profit is a percentage of current equity. This checks the
+    # denominator; the closing price is not the intrabar mark.
     cpp = _gen("x = strategy.openprofit_percent\nplot(x)\n")
     assert "open_profit(current_bar_.close) / current_equity()" in cpp
     assert "open_profit(current_bar_.close) / initial_capital_" not in cpp

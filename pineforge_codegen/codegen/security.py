@@ -2701,6 +2701,9 @@ class SecurityEmitter:
         return f"{self._security_state_name(sec_id, name)}_initialized"
 
     def _security_cpp_type_for_mutable(self, name: str, info) -> str:
+        decl = getattr(info, "decl_node", None)
+        if (id(decl), name) in getattr(self, "_index_int_widths", {}):
+            return "double"
         if getattr(info, "is_series", False):
             return self._series_type_for(name)
         return self._persistent_scalar_cpp_type(name, getattr(info, "pine_type", PineType.FLOAT))
@@ -6157,6 +6160,8 @@ class SecurityEmitter:
 
     def _security_helper_series_type(self, stmt: VarDecl) -> str:
         """Resolve the declaration, not the C++ type of a nullable initializer."""
+        if (id(stmt), stmt.name) in getattr(self, "_index_int_widths", {}):
+            return "double"
         if (stmt.annotations or {}).get(FLOAT_REASSIGNMENT):
             return "double"
         if self._security_helper_var_is_color(stmt):
@@ -11024,7 +11029,25 @@ class SecurityEmitter:
             f"'{node.object.name}' with history, which the requested clock does not keep",
         )
 
-    def _build_security_expr(
+    def _build_security_expr(self, sec_id, expr_node, ta_range, ta_results,
+                             resolving=None, security_mutable_names=None,
+                             helper_binding_stack=None, emitted_lines=None, **options):
+        args = (ta_range, ta_results, resolving, security_mutable_names,
+                helper_binding_stack, emitted_lines)
+        if id(expr_node) in getattr(self, "_index_int_stores", ()):
+            def render(operand):
+                return self._build_security_expr(sec_id, operand, *args)
+
+            def ordinary(operand):
+                return self._ordinary_security_expr(sec_id, operand, *args, **options)
+
+            return self._index_int_expr(
+                expr_node, render, ordinary,
+                lambda operand: self._security_emits_double(operand, helper_binding_stack))
+        value = self._ordinary_security_expr(sec_id, expr_node, *args, **options)
+        return self._index_int_read(expr_node, value)
+
+    def _ordinary_security_expr(
         self,
         sec_id: int,
         expr_node,
@@ -13100,6 +13123,8 @@ class SecurityEmitter:
         ``float g = 1`` global is re-emitted as ``1``)."""
         if node is None or depth > 64:
             return False
+        if (width := self._index_int_read_type(node)) is not None:
+            return width == "double"
         series_type = self._security_bound_series_type(node, helper_binding_stack)
         if series_type is not None:
             return series_type == "double"
