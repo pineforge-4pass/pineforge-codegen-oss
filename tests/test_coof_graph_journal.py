@@ -944,6 +944,8 @@ int main() {
     // With no values, add_row() adds one row of the two retained columns.
     assert(strategy.refill() == 1);
     assert(strategy.empty.rows() == 1 && strategy.empty.columns() == 2);
+    // Both cells of the added row are na; the start value 0 is not used.
+    assert((strategy.empty.row(0) == std::vector<int>{-2147483648, -2147483648}));
     strategy.restore_script_state();
     baseline();
     strategy.restore_script_state();
