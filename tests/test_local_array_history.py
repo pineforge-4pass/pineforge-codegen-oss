@@ -181,8 +181,7 @@ def _fill_frames(body, closed_by_bar):
     fields = ["bar_index_", "bar.timestamp", "history_advances_new_bar()", "calls", "walks",
               "held", "closedCount", "exitBar", "exitPrice", "marginExit", "reached",
               "bar.volume", "sampled", "r"]
-    configure = """probe.set_margin_call_enabled(true);
-    probe.set_syminfo_metadata("qty_step", 1);
+    configure = """probe.set_syminfo_metadata("qty_step", 1);
     probe.set_syminfo_pointvalue(1);
     probe.set_syminfo_mintick(1.0 / 128);"""
     rows = _observe(FILL_SOURCE.replace("BODY", body), fields, bars=FILL_BARS, configure=configure)
