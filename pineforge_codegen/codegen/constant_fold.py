@@ -70,10 +70,10 @@ def _whole_steps(value: float, step: float) -> float:
     return math.copysign(steps, value)
 
 
-def _pine_round(value: int | float, precision: int | float | None = None):
+def _bar_round(value: int | float, precision: int | float | None = None):
     number = float(value)
     if precision is None:
-        return _round_whole(number)
+        return math.nan if math.isinf(number) else _round_whole(number)
     digits = float(precision)
     if math.isnan(digits):
         return digits
@@ -87,9 +87,33 @@ def _pine_round(value: int | float, precision: int | float | None = None):
     return _float_arithmetic("/", _whole_steps(number, step), scale)
 
 
+def _round_ratio(numerator: int, denominator: int) -> int:
+    whole, remainder = divmod(numerator, denominator)
+    return whole + (2 * remainder >= denominator)
+
+
+def _pine_round(value: int | float, precision: int | float | None = None):
+    if precision is None or precision <= 0 or not float(precision).is_integer():
+        return _bar_round(value, precision)
+    try:
+        scale = math.pow(10.0, precision)
+    except OverflowError:
+        return _bar_round(value, precision)
+    scaled = abs(float(value)) * scale
+    if not math.isfinite(scaled):
+        return _bar_round(value, precision)
+
+    # Round the exact scaled double to the requested decimal places, then
+    # to a whole number. Both ties go away from zero, with no float in between.
+    numerator, denominator = scaled.as_integer_ratio()
+    places = 10 ** int(precision)
+    first = _round_ratio(numerator * places, denominator)
+    return math.copysign(_round_ratio(first, places) / scale, value)
+
+
 _FUNCTIONS = {
     "abs": abs,
-    "round": _pine_round,
+    "round": _bar_round,
     "math.abs": abs,
     "math.round": _pine_round,
     # sqrt/ceil/floor previously took a failed import rewrite and did not
@@ -137,7 +161,7 @@ def _spelling(node: ast.AST) -> str:
 
 
 def fold_numeric_expression(
-    expression: str, known_values: Mapping[str, object], *, destination=None,
+    expression: str, known_values: Mapping[str, object], *, destination=None, input_names=(),
 ) -> int | float | bool | None:
     """Return a numeric constant, or None when the syntax cannot be folded.
 
@@ -171,6 +195,12 @@ def fold_numeric_expression(
             spelling = _spelling(node.func)
             function = _FUNCTIONS[spelling]
             args = [visit(arg, depth + 1)[0] for arg in node.args]
+            # Defaults can size a constructor, but a call that reads one
+            # must use the same rounding as its later input override.
+            if function is _pine_round and input_names and any(
+                    isinstance(part, ast.Name) and part.id in input_names
+                    for arg in node.args for part in ast.walk(arg)):
+                function = _bar_round
             return _numeric(function(*args)), _call_cpp_types(node)[0]
         raise ValueError("not numeric expression syntax")
 
@@ -274,7 +304,7 @@ def _float_arithmetic(op, left, right):
 
 
 _ROUNDING_FUNCTIONS = {
-    "round": _pine_round,
+    "round": _bar_round,
     "math.round": _pine_round,
     "math.ceil": lambda value: _integral_double(math.ceil, value),
     "math.floor": lambda value: _integral_double(math.floor, value),
@@ -317,6 +347,10 @@ def _stored_value(value, cpp_type, missing=None):
     if type(value) is not float or cpp_type not in NA_PRESERVING_INT_TYPES:
         return value
     minimum = _INT_LIMITS[cpp_type]
+    if value < minimum:
+        return minimum + 1
+    if value >= -minimum:
+        return -minimum - 1
     return int(value) if minimum < value < -minimum else missing
 
 

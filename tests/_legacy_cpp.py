@@ -9,6 +9,7 @@ from pineforge_codegen.codegen.run_stops import (
 )
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
 from tests._cpp_tokens import code_only, regions
+from tests._numeric_expected import prior_integer_casts
 
 
 # Literal from a89a1fd2:pineforge_codegen/codegen/helpers_syminfo.py, preserved in the wire fixture.
@@ -51,7 +52,7 @@ def without_max_unfilled_orders(cpp: str) -> str:
 
 def legacy_tickerid_cpp(cpp: str) -> str:
     """Restore the frozen ticker and country helpers for historical comparisons."""
-    cpp = without_max_unfilled_orders(cpp)
+    cpp = prior_integer_casts(without_max_unfilled_orders(cpp))
     cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKER_HELPERS, cpp, flags=re.M)
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 
@@ -81,7 +82,7 @@ def legacy_symbol_key_cpp(cpp: str) -> str:
 
 
 def with_country_derivation(cpp: str) -> str:
-    cpp = without_max_unfilled_orders(cpp)
+    cpp = prior_integer_casts(without_max_unfilled_orders(cpp))
     # Restore the exchange lookup and separating blank line removed by c458905.
     start = _OLD_TICKER_HELPERS.index("\n\nstatic inline std::string _pf_derive_country(")
     helper = _OLD_TICKER_HELPERS[start:]

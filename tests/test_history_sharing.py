@@ -15,6 +15,7 @@ from pineforge_codegen.collection_history import ARRAY_CHANGING_METHODS
 from tests._compile import run_emitted_tu
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
 from tests._engine_interface import expected
+from tests._numeric_expected import INT_STORE_BRANCHES
 from tests import test_e2e_security_coof_restore_witness as schedule
 
 
@@ -76,7 +77,7 @@ def test_history_sharing_does_not_require_a_fill_checkpoint(header):
     ("a.clear()", ".clear(a)"),
     ("a.fill(7)", ".fill(a, a.begin(), a.end(), 7)"),
     ("a.fill(7, index_to=1)", ".fill(__pf_array,"),
-    ("a.sort()", ".sort(a, a.begin(), a.end())"),
+    ("a.sort()", ".sort(a, a.begin(), a.end(), []("),
     ("a.reverse()", ".reverse(a, a.begin(), a.end())"),
     # Legacy current-element assignments retain their checked lvalue.
     ("a[1] := 9", ".save_set(_pf_history_array, (size_t)_pf_history_offset)"),
@@ -230,7 +231,7 @@ alias = a
         "const int _pf_history_offset = ([&](){ auto _pf_idx_v = (k); "
         "using _pf_idx_t = std::decay_t<decltype(_pf_idx_v)>; "
         "if constexpr (std::is_same_v<_pf_idx_t, bool>) return (int)_pf_idx_v; "
-        "else return is_na(_pf_idx_v) ? na<int>() : (int)_pf_idx_v; }()); "
+        f"else {INT_STORE_BRANCHES.replace('_pf_v', '_pf_idx_v')}); "
         "if (!is_na(_pf_history_offset) && (_pf_history_offset < 0 || _pf_history_offset > 10000)) "
         'pine_runtime_error(std::string("History reference at line 5: offset ") '
         '+ std::to_string(_pf_history_offset) '

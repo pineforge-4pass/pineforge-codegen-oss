@@ -8,6 +8,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._legacy_cpp import without_loop_watchdog
+from tests._numeric_expected import integer_store
 from tests.test_runtime_var_initialization import _compile_and_run
 
 
@@ -318,10 +319,7 @@ def test_fractional_trade_index_reuses_na_preserving_coercion(requested):
     cpp = transpile(_HEADER + f"result = {value}\n")
     # 0.75 narrows to index 0; the existing cast binds its source exactly once.
     expected = (
-        'closed_trade_entry_id_equals([&](){ auto _pf_v = (0.75); '
-        'if constexpr (std::is_floating_point_v<decltype(_pf_v)>) '
-        'return (_pf_v >= -2147483648.0 && _pf_v < 2147483648.0) '
-        '? (int)_pf_v : na<int>(); else return is_na(_pf_v) ? na<int>() : (int)_pf_v; }(), '
+        f'closed_trade_entry_id_equals({integer_store("0.75")}, '
         'std::string_view("L", sizeof("L") - 1))'
     )
     target = "_req_sec_0" if requested else "result"

@@ -133,7 +133,7 @@ def test_checked_index_rejects_na_nonfinite_and_range_before_integer_cast():
     assert float_test < assignment.index("std::isnan(__pf_raw_index_value)") < int_test
     assert int_test < assignment.index("std::isinf(__pf_raw_index_value)") < integer_cast
     assert assignment.index("std::numeric_limits<int64_t>::min()") < integer_cast
-    assert assignment.index("std::numeric_limits<int64_t>::max()") < integer_cast
+    assert assignment.index("__pf_raw_index_wide>=-(long double)std::numeric_limits<int64_t>::min()") < integer_cast
 
 
 @pytest.mark.parametrize(
@@ -199,7 +199,7 @@ def test_array_index_finite_selection_keeps_checked_get_set(
         assert "return std::isnan(__pf_raw_index_value)" in emitted
         assert "if(std::isinf(__pf_raw_index_value)) _PF_ARRAY_STOP" in emitted
         assert "std::numeric_limits<int64_t>::min()" in emitted
-        assert "std::numeric_limits<int64_t>::max()" in emitted
+        assert "__pf_raw_index_wide>=-(long double)std::numeric_limits<int64_t>::min()" in emitted
         assert (
             "int64_t __pf_array_index=__pf_raw_index<0?"
             "__pf_raw_index+__pf_array_size:__pf_raw_index;"

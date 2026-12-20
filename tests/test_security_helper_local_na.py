@@ -17,6 +17,7 @@ import re
 
 from pineforge_codegen import transpile
 from tests import _compile as compile_env
+from tests._numeric_expected import ROUND_WHOLE
 
 
 def _eval_bodies(cpp: str) -> str:
@@ -66,7 +67,8 @@ plot(v)
     # math.round is a 64-bit int in Pine: the helper's local is int64_t and
     # narrows na-preserving into the 64-bit slot.
     assert re.search(
-        r"int64_t _sec0_f_\d+_k = \[&\]\(\)\{ auto _pf_v = \(std::round\(.*\)\); "
+        r"int64_t _sec0_f_\d+_k = \[&\]\(\)\{ auto _pf_v = \("
+        rf"{re.escape(ROUND_WHOLE)}\(.*\)\); "
         r"if constexpr \(std::is_floating_point_v<decltype\(_pf_v\)>\) .*? "
         r"else return is_na\(_pf_v\) \? na<int64_t>\(\) : \(int64_t\)_pf_v; \}\(\);",
         body,

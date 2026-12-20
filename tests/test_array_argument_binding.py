@@ -86,13 +86,15 @@ def test_join_inserts_the_supplied_separator(form, separator):
     ("values", "stdev", (), "float", "return std::sqrt(__pf_s/values.size());"),
     ("values", "variance", (), "float", "return __pf_s/values.size();"),
     ("values", "covariance", ("peers",), "float", "return __pf_c/__pf_n;"),
-    ("values", "max", (), "float", "*std::max_element(values.begin(),values.end())"),
-    ("values", "min", (), "float", "*std::min_element(values.begin(),values.end())"),
+    ("values", "max", (), "float", "std::greater<>()"),
+    ("values", "min", (), "float", "std::less<>()"),
     ("words", "join", (), "string", 'if(__pf_i>0)__pf_r+=std::string(",");'),
 ))
 def test_omitting_the_option_keeps_the_default(form, receiver, method, args, result_type, expected):
     cpp, line = _emit(form, receiver, method, *args, result_type=result_type)
     assert expected in line
+    if method in {"max", "min"}:
+        assert "std::min_element(values.begin(),values.end()," in line
     compile_cpp(cpp, label=f"{form} {method} default")
 
 

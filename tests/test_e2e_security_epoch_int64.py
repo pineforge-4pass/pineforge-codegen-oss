@@ -117,7 +117,7 @@ def test_every_security_epoch_slot_is_int64():
 _INT_NARROWING = re.compile(
     r"auto _pf_v = \((?P<op>.*?)\); "
     r"(?:if constexpr \(std::is_floating_point_v<decltype\(_pf_v\)>\) "
-    r"return \(_pf_v >= -2147483648\.0"
+    r"return _pf_v < -2147483648\.0"
     r"|return is_na\(_pf_v\) \? na<int>\(\) : \(int\)_pf_v;)"
 )
 _EPOCH_CPP = ("bar.timestamp", "current_bar_.timestamp", "_hist_time[")

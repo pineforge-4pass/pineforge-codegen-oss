@@ -2208,6 +2208,22 @@ class ExprVisitor:
             return safe
         return self._active_var_remap[safe]
 
+    def _history_integer_from_double(self, node) -> bool:
+        """Only a floating conversion can prove the endpoints were overflow."""
+        def floating_write(value):
+            if (isinstance(value, FuncCall) and value.args
+                    and self._resolve_callee(value.callee) == ("int", None)):
+                value = value.args[0]
+            return self._emitted_value_is_double(value)
+
+        if isinstance(node, Identifier):
+            owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
+            binding = self._int_value_binding(node, owner)
+            return bool(binding and binding[1]) and all(
+                floating_write(value) for value, _ in binding[1]
+            )
+        return not self._emitted_value_is_double(node) and floating_write(node)
+
     def _checked_history_offset_cpp(
         self, idx: str, index_node, *, constant: bool | None = None,
     ) -> str:
@@ -2227,6 +2243,17 @@ class ExprVisitor:
             if capacity is not None:
                 self._check_history_capacity_offset(literal_history_offset(index_node), index_node)
             return idx
+        # Neither signed endpoint can come from an in-range double. A stored
+        # overflow used to be missing here; raw offsets still face the range check.
+        if (self._infer_type(index_node) in ("int", "int64_t")
+                and self._history_integer_from_double(index_node)):
+            idx = (
+                "([](auto _pf_idx_v) { "
+                "if constexpr (std::is_same_v<decltype(_pf_idx_v), int64_t>) { "
+                "if (_pf_idx_v == std::numeric_limits<int64_t>::max() || "
+                "_pf_idx_v == -std::numeric_limits<int64_t>::max()) return na<int64_t>(); } "
+                f"return _pf_idx_v; }})({idx})"
+            )
         if constant is None:
             known = {
                 name: value for name, value in self._known_vars.items()

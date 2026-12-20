@@ -74,54 +74,52 @@ def requested_string_global(ctx, node) -> bool:
     return decl is not None and ctx.identifier_binding_nodes.get(id(node)) is decl
 
 
+def _int_cast_body(v: str, target: str) -> str:
+    """Return a captured value in the destination width."""
+    # Keep missing values missing. Stop overflow at the nearest non-missing
+    # integer so a bad index cannot become a missing or valid array index.
+    # The upper bound is exclusive: the largest int64 rounds up as a double.
+    limit = 1 << (63 if target == "int64_t" else 31)
+    maximum = f"std::numeric_limits<{target}>::max()"
+    narrow = ""
+    if target == "int":
+        narrow = (
+            f"else if constexpr (sizeof({v}) > sizeof(int)) "
+            f"return is_na({v}) ? na<int>() : "
+            f"(int)std::clamp<int64_t>({v}, -{maximum}, {maximum}); "
+        )
+    return (
+        f"if constexpr (std::is_floating_point_v<decltype({v})>) "
+        f"return {v} < -{limit}.0 ? -{maximum} : {v} >= {limit}.0 ? {maximum} "
+        f": !std::isnan({v}) ? ({target}){v} : na<{target}>(); "
+        f"{narrow}else return is_na({v}) ? na<{target}>() : ({target}){v}; "
+    )
+
+
 def na_preserving_int_cast(value_cpp: str, int_cpp_type: str = "int") -> str:
-    """Narrow a numeric expression to an integer type without losing ``na``.
-
-    An *implicit* ``double`` -> ``int`` conversion of a NaN is undefined
-    behaviour ([conv.fpint]), and compilers disagree in practice: AppleClang
-    arm64 and g++ aarch64 produce 0 at every ``-O``, g++ x86-64 produces
-    ``INT_MIN`` at ``-O0``/``-O1`` and 0 from ``-O2``. The engine's contract
-    (``include/pineforge/na.hpp``) is that an integer ``na`` *is*
-    ``std::numeric_limits<T>::min()``, which is what ``is_na(T)`` tests, so
-    every such narrowing must be spelled out. Check the original value type:
-    converting an ``int64_t`` na sentinel to ``double`` first erases it.
-
-    The value is evaluated exactly once. ``na`` in, ``na<T>()`` out; anything
-    else truncates toward zero exactly as the implicit conversion did, so a
-    non-``na`` result is bit-for-bit what it was before. A floating value
-    outside ``int`` reads ``na<int>()`` too: its conversion is undefined, and
-    x86-64 (``cvttsd2si``: ``INT_MIN``, the ``na`` sentinel) and arm64
-    (``fcvtzs``: saturation) disagreed on an epoch a missed provenance
-    narrowed (64-bit epoch storage); ``na<int>()`` is the x86-64 answer, so
-    Linux runs keep their bits.
-
-    The 64-bit form has the same guard: a floating value outside the range
-    of ``int64_t`` (and a NaN) reads ``na<int64_t>()`` instead of reaching the
-    undefined conversion, which resolves differently on x86-64 (the minimum
-    integer, the ``na`` sentinel) and on arm64 (saturation: a valid-looking
-    maximum). Pine's ``int`` is 64-bit, so ``int(1.7e12)`` is 1700000000000.
-    """
+    """Evaluate once and check missingness in the original width before narrowing."""
     # Integer literals are proven non-``na``. Keep the historical explicit
     # cast for these tiny paths so a helper does not churn every matrix/color
     # call that passes a literal index or channel.
     if _INT_LITERAL_TEXT.fullmatch(value_cpp):
         return f"({int_cpp_type})({value_cpp})"
-    if int_cpp_type == "int64_t":
+    if int_cpp_type in NA_PRESERVING_INT_TYPES:
         return (f"[&](){{ auto _pf_v = ({value_cpp}); "
-                f"if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
-                f"return (_pf_v >= -9223372036854775808.0 "
-                f"&& _pf_v < 9223372036854775808.0) "
-                f"? (int64_t)_pf_v : na<int64_t>(); "
-                f"else return is_na(_pf_v) ? na<int64_t>() : (int64_t)_pf_v; }}()")
-    if int_cpp_type == "int":
-        return (f"[&](){{ auto _pf_v = ({value_cpp}); "
-                f"if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
-                f"return (_pf_v >= -2147483648.0 && _pf_v < 2147483648.0) "
-                f"? (int)_pf_v : na<int>(); "
-                f"else return is_na(_pf_v) ? na<int>() : (int)_pf_v; }}()")
+                f"{_int_cast_body('_pf_v', int_cpp_type)}}}()")
     return (f"[&](){{ auto _pf_v = ({value_cpp}); "
             f"return is_na(_pf_v) ? na<{int_cpp_type}>() : "
             f"({int_cpp_type})_pf_v; }}()")
+
+
+def checked_int_length(value_cpp: str) -> str:
+    """An invalid length must not become a usable window or repeat count."""
+    if _INT_LITERAL_TEXT.fullmatch(value_cpp):
+        return na_preserving_int_cast(value_cpp)
+    return (
+        f"[&](){{ auto _pf_v = ({value_cpp}); "
+        "if (_pf_v < -2147483648.0 || _pf_v >= 2147483648.0) return na<int>(); "
+        f"{_int_cast_body('_pf_v', 'int')}}}()"
+    )
 
 
 # C++ whose evaluation cannot be observed, so reading it twice -- or once per
@@ -193,7 +191,7 @@ def pine_index_int_cast(value_cpp: str) -> str:
         f"using _pf_idx_t = std::decay_t<decltype(_pf_idx_v)>; "
         f"if constexpr (std::is_same_v<_pf_idx_t, bool>) "
         f"return (int)_pf_idx_v; "
-        f"else return is_na(_pf_idx_v) ? na<int>() : (int)_pf_idx_v; }}())"
+        f"else {_int_cast_body('_pf_idx_v', 'int')}}}())"
     )
 
 
@@ -615,7 +613,7 @@ _ROUNDING_NAMES = frozenset({
 # variable of that spelling was a second member of one name.
 CPP_TEMPORARY_NAMES = frozenset("""
     _nz_v _nz_y _fixnan_v _pna_l _pna_r _pfc_l _pfc_r _pfc_eq _hv _hidx _sv
-    _out _func_ret _pf_v _pf_idx_v _pf_idx_t _pf_bool_v _pf_bool_t
+    _out _func_ret _pf_v _pf_idx_v _pf_idx_t _pf_bool_v _pf_bool_t _pf_round_v
     _pf_color_v _pf_color_t _pf_color_base _pf_color_alpha _pf_sign_v
     _pf_gradient_v _pf_gradient_lo _pf_gradient_hi _pf_gradient_a _pf_gradient_b
     _pf_fraction _pf_packed _pf_shift _pf_from _pf_to

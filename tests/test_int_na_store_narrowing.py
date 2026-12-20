@@ -10,6 +10,7 @@ stores na. A store of a present int keeps its spelling.
 import pytest
 
 from pineforge_codegen import transpile
+from tests._numeric_expected import INT_STORE_BRANCHES
 
 HEADER = (
     '//@version=6\nstrategy("int na stores", initial_capital = 100000)\n'
@@ -18,10 +19,7 @@ HEADER = (
 )
 Q_SWITCH = "int q = switch\n    not missing => fixed\n    => na\n"
 # The cast ``na_preserving_int_cast`` spells for a double operand named q.
-Q_CAST = (
-    "auto _pf_v = (q); if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
-    "return (_pf_v >= -2147483648.0 && _pf_v < 2147483648.0) ? (int)_pf_v : na<int>();"
-)
+Q_CAST = "auto _pf_v = (q); " + INT_STORE_BRANCHES
 
 
 def _emitted_line(cpp: str, needle: str) -> str:

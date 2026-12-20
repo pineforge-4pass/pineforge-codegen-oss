@@ -17,7 +17,7 @@ def _generate(body: str) -> str:
         ("array.sum(values)", "std::accumulate"),
         ("array.avg(values)", "std::accumulate"),
         ("array.min(values)", "std::min_element"),
-        ("array.max(values)", "std::max_element"),
+        ("array.max(values)", "std::min_element"),
         ("array.range(values)", "std::max_element"),
         ("array.stdev(values)", "std::sqrt"),
         ("array.stdev(values, false)", "std::sqrt"),
@@ -65,8 +65,8 @@ def test_empty_int_array_aggregate_returns_typed_numeric_na():
         for line in cpp.splitlines()
         if line.startswith("        ki48_result =")
     )
-    assert "values.empty()?na<double>()" in assignment
-    assert "*std::min_element(values.begin(),values.end())" in assignment
+    assert "if(values.empty()) return na<double>()" in assignment
+    assert "std::min_element(values.begin(),values.end()," in assignment
 
 
 def test_empty_temporary_array_aggregate_evaluates_receiver_once():

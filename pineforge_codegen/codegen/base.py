@@ -316,7 +316,7 @@ from .ascii import ascii_cpp
 from .collection_history import CollectionHistoryEmitter
 from .helpers import (
     CPP_RESERVED, INLINE_HISTORY_KINDS, SESSION_FLAG_MEMBERS, NamingHelper,
-    cpp_code_only, na_preserving_int_cast, pine_truth_cast,
+    checked_int_length, cpp_code_only, pine_truth_cast,
 )
 from .constant_fold import FoldedBinding, fold_numeric_expression
 from .session_market import SESSION_MARKET_CPP, SESSION_MARKET_MEMBER
@@ -3933,6 +3933,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if self._is_stable_inline_input(node):
                 return spell_input_call(node, title=self._input_spelling_title(node))
             fn, ns = self._resolve_callee(node.callee)
+            if ns == "math" and fn == "round":
+                # Prove both operands while reads still have their lexical
+                # bindings. The constructor string only retains their names.
+                literal = self._constant_round_literal(node)
+                if literal is not None:
+                    return literal
             if ns is None and fn is not None and self._get_udf_def(fn) is not None:
                 # A call of the same function on the same argument nodes (a
                 # caller's inlined body calling it twice, a diamond of such
@@ -6911,6 +6917,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         calls = self._inline_input_calls(expr)
         if not calls:
             return None
+        defaults = {}
+        original = expr
         for start, end, call in reversed(calls):
             value = self._input_default_value(call)[1]
             if isinstance(value, bool):
@@ -6918,16 +6926,21 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             elif isinstance(value, str):
                 literal = pine_string_literal(value)
             else:
-                literal = str(value)
+                # Keep the read identifiable until its enclosing calls fold.
+                literal = f"_pf_input_{start}"
+                while literal in original or literal in self._known_vars:
+                    literal += "_"
+                defaults[literal] = value
             expr = expr[:start] + literal + expr[end:]
-        return self._resolve_known(expr)
+        folded = self._resolve_known(expr, inline_defaults=defaults)
+        return original if defaults and folded == expr else folded
 
     def _resolve_known_through_inputs(self, expr: str) -> str:
         """``_resolve_known``, reading each inline input call as its defval."""
         folded = self._fold_inline_input_defaults(expr)
         return folded if folded is not None else self._resolve_known(expr)
 
-    def _resolve_known(self, arg_str: str, destination=None) -> str:
+    def _resolve_known(self, arg_str: str, destination=None, *, inline_defaults=None) -> str:
         """Resolve a string arg, replacing known var names with their values.
 
         Handles simple variable names and arithmetic expressions containing
@@ -6935,6 +6948,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         """
         if arg_str == "na":
             return "na<double>()"
+        if inline_defaults and arg_str in inline_defaults:
+            return str(inline_defaults[arg_str])
         # Direct variable lookup
         if (arg_str in self._known_vars
                 and not self._known_var_is_lexically_shadowed(arg_str)):
@@ -6955,7 +6970,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 name: value for name, value in self._known_vars.items()
                 if not self._known_var_is_lexically_shadowed(name)
             }
-            result = fold_numeric_expression(arg_str, values, destination=destination)
+            inputs = self._input_backed_vars
+            if inline_defaults:
+                values.update(inline_defaults)
+                inputs = inputs.union(inline_defaults)
+            result = fold_numeric_expression(
+                arg_str, values, destination=destination, input_names=inputs)
             if result is not None:
                 if isinstance(result, float) and result == int(result):
                     return str(int(result))
@@ -7046,7 +7066,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         "pi": "M_PI", "e": "M_E", "phi": "1.618033988749895",
         "rphi": "0.6180339887498949",
         "abs": "std::abs", "max": "std::max", "min": "std::min",
-        "round": "std::round", "floor": "std::floor", "ceil": "std::ceil",
+        "round": MATH_FUNC_MAP["round"], "floor": "std::floor", "ceil": "std::ceil",
         "sqrt": "std::sqrt", "log": "std::log", "log10": "std::log10",
         "exp": "std::exp", "pow": "std::pow",
         "sin": "std::sin", "cos": "std::cos", "tan": "std::tan",
@@ -7288,7 +7308,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if had_math:
             if pine_type == PineType.FLOAT:
                 return self._coerce_double_slot(rewritten, None)
-            return na_preserving_int_cast(rewritten)
+            return checked_int_length(rewritten)
         return rewritten
 
     def _lower_reset_expr_via_visitor(
@@ -7327,7 +7347,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if pine_type == PineType.FLOAT:
                 # Check an integer's sentinel before promoting it to double.
                 return self._coerce_double_slot(rendered, node)
-            return na_preserving_int_cast(rendered)
+            return checked_int_length(rendered)
         return rendered
 
 

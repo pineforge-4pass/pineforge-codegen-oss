@@ -81,9 +81,9 @@ def test_array_journal_catalogue_is_closed():
     # A defaulted bounded fill records only after its existing range checks.
     ("a.fill(7, index_to=1)", "this->_pf_array_journal.fill(__pf_array,"),
     # Sort saves the original permutation instead of sorting again during undo.
-    ("a.sort()", "this->_pf_array_journal.sort(a, a.begin(), a.end())"),
-    # Descending sort supplies the greater comparator on its journaled branch.
-    ("a.sort(order.descending)", "this->_pf_array_journal.sort(a, a.begin(), a.end(), std::greater<>())"),
+    ("a.sort()", "this->_pf_array_journal.sort(a, a.begin(), a.end(), []("),
+    # Descending sort reverses the entire range on its journaled branch.
+    ("a.sort(order.descending)", "this->_pf_array_journal.sort(a, a.rbegin(), a.rend(), []("),
     # Reverse uses the same conservative full-preimage policy.
     ("a.reverse()", "this->_pf_array_journal.reverse(a, a.begin(), a.end())"),
     # Legacy assignment records one checked lvalue immediately before the write.

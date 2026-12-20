@@ -38,7 +38,7 @@ from tests._compile import (
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
-from tests._numeric_expected import int64_store
+from tests._numeric_expected import int64_store, prior_integer_casts
 
 
 _BASE = "9b17c40e074a1bcab7ec581b5e71f13b171deb42"
@@ -489,7 +489,7 @@ def _with_integer_helper_state(cpp, _reference):
     rhs, = re.findall(rf"{re.escape(target)}\((\(.*\))\);", cpp)
     outer, join, inner = rhs.partition(" ? (1) : (")
     assert join and inner.endswith("))"), rhs
-    widened = int64_store(outer + join + int64_store(inner[:-2]) + "))")
+    widened = prior_integer_casts(int64_store(outer + join + int64_store(inner[:-2]) + "))"))
     return cpp.replace(f"{target}({rhs});", f"{target}({widened});")
 
 

@@ -21,8 +21,7 @@ Where each expected number comes from is stated per group:
 * ARITHMETIC - what a 64-bit integer gives; no TradingView capture covers the row itself
   (a row that puts a measured value into a slot, or that reads a history offset, is
   arithmetic about the slot or the offset, not a measurement of it).
-* DEFINED   - this implementation's choice for an input that does not fit 64 bits
-  (``na``); not a TradingView measurement.
+* DEFINED   - overflow saturates at the nearest non-missing integer.
 """
 
 import pytest
@@ -184,8 +183,7 @@ ROWS = {
         "o2 = nz(int(na), 7)\n",
         [("o0", 1), ("o1", 1), ("o2", 7)],
     ),
-    # DEFINED: beyond 64 bits the result is na on every compiler and architecture (the cast is range-checked).
-    "beyond_64_bits_is_na": (
+    "beyond_64_bits_is_present": (
         "DEFINED",
         "z = 0.0 * bar_index\n"
         "o0 = na(int(1.0e19 + z)) ? 1 : 0\n"
@@ -193,7 +191,7 @@ ROWS = {
         "o2 = na(int(1.0e300 + z)) ? 1 : 0\n"
         "o3 = na(int(9.0e18 + z)) ? 1 : 0\n"
         "o4 = int(9.0e18 + z) / 1000000000\n",
-        [("o0", 1), ("o1", 1), ("o2", 1), ("o3", 0), ("o4", 9000000000)],
+        [("o0", 0), ("o1", 0), ("o2", 0), ("o3", 0), ("o4", 9000000000)],
     ),
 }
 

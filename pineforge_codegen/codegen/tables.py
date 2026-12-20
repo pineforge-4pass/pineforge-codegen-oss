@@ -26,7 +26,7 @@ from ..array_binding import ARRAY_SCALAR_CTORS
 from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, IntrinsicFunc
 from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
-from .helpers import na_preserving_int_cast, pine_index_int_cast, pine_truth_cast
+from .helpers import checked_int_length, pine_index_int_cast, pine_truth_cast
 from .helpers_syminfo import ChartSymbol
 from .tv_string_trim import TV_STRING_TRIM_NAME
 
@@ -768,7 +768,7 @@ def _checked_array_index_prelude(
         f"\"Division by zero encountered in the '{name}' parameter of the 'array.{method}' function.\"); "
         f"long double {raw_wide}=(long double){raw_value}; "
         f"if({raw_wide}<(long double)std::numeric_limits<int64_t>::min()||"
-        f"{raw_wide}>(long double)std::numeric_limits<int64_t>::max()) "
+        f"{raw_wide}>=-(long double)std::numeric_limits<int64_t>::min()) "
         f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", std::string("Index ")+ '
         f"std::to_string((double){raw_value})+"
         "\" is out of bounds. Array size is \"+"
@@ -1099,22 +1099,106 @@ def _array_sort_indices(a: str, args: list[str]) -> str:
     )
 
 
-def _array_extreme(a: str, args: list[str], extreme: str, order: str) -> str:
-    if not args:
-        return f"({a}.empty()?na<double>():*std::{extreme}_element({a}.begin(),{a}.end()))"
-    # Read rank before taking iterators: its expression can change the array.
-    # Keep every element in the private copy. Order missing values last in either
-    # direction so nth_element has a strict weak ordering.
+def _array_na_last(order: str = "less") -> str:
+    # Missing numbers follow all present numbers and compare equal to each other.
     return (
-        f"[&](){{ auto _pf_idx_v=({args[0]}); "
-        f"std::vector _pf_out({a}.begin(),{a}.end()); "
-        "if(!(_pf_idx_v>=0 && _pf_idx_v<(long double)_pf_out.size())) return na<double>(); "
-        "auto _pf_read=_pf_out.begin()+(size_t)_pf_idx_v; "
-        "std::nth_element(_pf_out.begin(),_pf_read,_pf_out.end(),"
-        "[](auto _pf_sort_left,auto _pf_sort_right){ return !is_na(_pf_sort_left) && "
-        f"(is_na(_pf_sort_right) || std::{order}<>()(_pf_sort_left,_pf_sort_right)); }}); "
+        "[](const auto& _pf_sort_left,const auto& _pf_sort_right){ "
+        "using _pf_sort_element=std::decay_t<decltype(_pf_sort_left)>; "
+        "if constexpr(std::is_arithmetic_v<_pf_sort_element> && "
+        "!std::is_same_v<_pf_sort_element,bool>){ "
+        "if(is_na(_pf_sort_left)) return false; "
+        "if(is_na(_pf_sort_right)) return true; } "
+        f"return std::{order}<>()(_pf_sort_left,_pf_sort_right); }}"
+    )
+
+
+def _array_sort(a: str, args: list[str], journal: str | None = None) -> str:
+    sort = f"{journal}.sort({a}, " if journal else "std::sort("
+    compare = _array_na_last()
+    ascending = f"{sort}{a}.begin(), {a}.end(), {compare})"
+    if not args:
+        return ascending
+    # Reverse the whole order, including the position of missing values.
+    descending = f"{sort}{a}.rbegin(), {a}.rend(), {compare})"
+    return (f'[&](){{ if (({args[0]}) == "descending") {descending}; '
+            f"else {ascending}; }}()")
+
+
+def _array_extreme(a: str, args: list[str], order: str) -> str:
+    compare = _array_na_last(order)
+    if not args:
+        # The first value in the requested order is the unranked extreme.
+        select = (
+            f"if({a}.empty()) return na<double>(); "
+            f"auto _pf_read=std::min_element({a}.begin(),{a}.end(),{compare}); "
+        )
+    else:
+        # Read rank before taking iterators: its expression can change the array.
+        select = (
+            f"auto _pf_idx_v=({args[0]}); "
+            f"std::vector _pf_out({a}.begin(),{a}.end()); "
+            "if(!(_pf_idx_v>=0 && _pf_idx_v<(long double)_pf_out.size())) return na<double>(); "
+            "auto _pf_read=_pf_out.begin()+(size_t)_pf_idx_v; "
+            f"std::nth_element(_pf_out.begin(),_pf_read,_pf_out.end(),{compare}); "
+        )
+    return (
+        f"[&](){{ {select}"
         "if(is_na(*_pf_read)) return na<double>(); "
         "return (double)*_pf_read; }()"
+    )
+
+
+def _array_sorted_copy(a: str) -> str:
+    return (
+        f"if({a}.empty()) return na<double>(); auto __pf_c={a}; "
+        f"std::sort(__pf_c.begin(),__pf_c.end(),{_array_na_last()}); "
+    )
+
+
+def _array_median(a: str, args: list[str]) -> str:
+    # Only the median drops the missing tail before finding the middle.
+    return (
+        f"[&](){{ {_array_sorted_copy(a)}"
+        "int __pf_n=__pf_c.size(); "
+        "while(__pf_n && is_na(__pf_c[__pf_n-1])) --__pf_n; "
+        "if(!__pf_n) return na<double>(); "
+        "return __pf_n%2?__pf_c[__pf_n/2]:(__pf_c[__pf_n/2-1]+__pf_c[__pf_n/2])/2.0; }()"
+    )
+
+
+def _array_percentile_position(a: str, percentage: str) -> str:
+    # Count the whole array. Multiply first to keep exact ranks at the missing
+    # boundary; retain the original rounding for arrays with no missing values.
+    return (
+        f"{_array_sorted_copy(a)}double __pf_p=({percentage}); "
+        "double __pf_rank=is_na(__pf_c.back())?__pf_p*__pf_c.size()/100.0:"
+        "(__pf_p/100.0)*__pf_c.size(); "
+    )
+
+
+def _array_percentile_linear(a: str, args: list[str]) -> str:
+    # With any missing value, endpoints and whole positions still select an
+    # element, but interpolation between any two positions gives a missing value.
+    return (
+        f"[&](){{ {_array_percentile_position(a, args[0])}"
+        "double __pf_k=__pf_rank-0.5; "
+        "if(!std::isfinite(__pf_k)) return na<double>(); "
+        "size_t __pf_i=(size_t)std::clamp(__pf_k,0.0,__pf_c.size()-1.0); "
+        "if(is_na(__pf_c[__pf_i])) return na<double>(); "
+        "if(__pf_i+1==__pf_c.size()) return (double)__pf_c[__pf_i]; "
+        "double __pf_f=__pf_k-__pf_i; "
+        "if(is_na(__pf_c.back())) return __pf_f>0.0?na<double>():(double)__pf_c[__pf_i]; "
+        "return __pf_c[__pf_i]*(1-__pf_f)+__pf_c[__pf_i+1]*__pf_f; }()"
+    )
+
+
+def _array_percentile_nearest(a: str, args: list[str]) -> str:
+    return (
+        f"[&](){{ {_array_percentile_position(a, args[0])}"
+        "__pf_rank=is_na(__pf_p)?1.0:std::ceil(__pf_rank); "
+        "if(!std::isfinite(__pf_rank)) return na<double>(); "
+        "int __pf_r=(int)std::clamp(__pf_rank,1.0,(double)__pf_c.size()); "
+        "return is_na(__pf_c[__pf_r-1])?na<double>():(double)__pf_c[__pf_r-1]; }()"
     )
 
 
@@ -1160,10 +1244,7 @@ ARRAY_METHODS = {
     "includes":  lambda a, args: f"(std::find({a}.begin(), {a}.end(), {args[0]}) != {a}.end())",
     "indexof":   lambda a, args: f"[&](){{ auto __pf_it=std::find({a}.begin(),{a}.end(),{args[0]}); return __pf_it!={a}.end()?(double)(__pf_it-{a}.begin()):-1.0; }}()",
     "lastindexof": lambda a, args: f"[&](){{ for(int __pf_i=(int){a}.size()-1;__pf_i>=0;__pf_i--)if({a}[__pf_i]=={args[0]})return(double)__pf_i; return -1.0; }}()",
-    "sort":      lambda a, args: (
-        f"[&](){{ if (({args[0]}) == \"descending\") std::sort({a}.begin(), {a}.end(), std::greater<>()); else std::sort({a}.begin(), {a}.end()); }}()"
-        if args else f"std::sort({a}.begin(), {a}.end())"
-    ),
+    "sort":      _array_sort,
     "reverse":   lambda a, args: f"std::reverse({a}.begin(),{a}.end())",
     "copy":      lambda a, args: f"std::vector<double>({a})",
     "slice":     lambda a, args: checked_array_slice(a, args, result_type="std::vector<double>"),
@@ -1173,8 +1254,8 @@ ARRAY_METHODS = {
         f"{a}.insert({a}.end(), __pf_c.begin(), __pf_c.end()); }}(), {a})"),
     "sum":       lambda a, args: f"({a}.empty()?na<double>():std::accumulate({a}.begin(),{a}.end(),0.0))",
     "avg":       lambda a, args: f"({a}.empty()?na<double>():std::accumulate({a}.begin(),{a}.end(),0.0)/{a}.size())",
-    "min":       lambda a, args: _array_extreme(a, args, "min", "less"),
-    "max":       lambda a, args: _array_extreme(a, args, "max", "greater"),
+    "min":       lambda a, args: _array_extreme(a, args, "less"),
+    "max":       lambda a, args: _array_extreme(a, args, "greater"),
     "range":     lambda a, args: f"({a}.empty()?na<double>():*std::max_element({a}.begin(),{a}.end())-*std::min_element({a}.begin(),{a}.end()))",
     "every":     lambda a, args: f"std::all_of({a}.begin(),{a}.end(),[](auto _pf_raw){{ using _pf_val_t=typename std::decay_t<decltype({a})>::value_type; _pf_val_t v=_pf_raw; if constexpr(std::is_same_v<_pf_val_t,bool>) return v; else return !is_na(v) && v!=0; }})",
     "some":      lambda a, args: f"std::any_of({a}.begin(),{a}.end(),[](auto _pf_raw){{ using _pf_val_t=typename std::decay_t<decltype({a})>::value_type; _pf_val_t v=_pf_raw; if constexpr(std::is_same_v<_pf_val_t,bool>) return v; else return !is_na(v) && v!=0; }})",
@@ -1194,10 +1275,10 @@ ARRAY_METHODS = {
         if args else
         f"[&](){{ if({a}.empty()) return na<double>(); double __pf_m=std::accumulate({a}.begin(),{a}.end(),0.0)/{a}.size(); double __pf_s=0; for(auto v:{a})__pf_s+=(v-__pf_m)*(v-__pf_m); return __pf_s/{a}.size(); }}()"
     ),
-    "median":    lambda a, args: f"[&](){{ if({a}.empty()) return na<double>(); auto __pf_c={a}; std::sort(__pf_c.begin(),__pf_c.end()); int __pf_n=__pf_c.size(); return __pf_n%2?__pf_c[__pf_n/2]:(__pf_c[__pf_n/2-1]+__pf_c[__pf_n/2])/2.0; }}()",
+    "median":    _array_median,
     "mode":      lambda a, args: f"[&](){{ if({a}.empty()) return na<double>(); std::unordered_map<double,int> __pf_m; for(auto v:{a})__pf_m[v]++; double __pf_best=0; int __pf_bc=0; for(auto&[v,c]:__pf_m)if(c>__pf_bc||(c==__pf_bc&&v<__pf_best)){{__pf_bc=c;__pf_best=v;}} return __pf_best; }}()",
-    "percentile_linear_interpolation": lambda a, args: f"[&](){{ if({a}.empty()) return na<double>(); auto __pf_c={a}; std::sort(__pf_c.begin(),__pf_c.end()); double __pf_k=({args[0]}/100.0)*__pf_c.size()-0.5; if(!std::isfinite(__pf_k)) return na<double>(); if(__pf_k>=__pf_c.size()-1.0) return (double)__pf_c.back(); int __pf_i=__pf_k<=0.0?0:(int)__pf_k; double __pf_f=__pf_k-__pf_i; return __pf_c[__pf_i]*(1-__pf_f)+__pf_c[__pf_i+1]*__pf_f; }}()",
-    "percentile_nearest_rank": lambda a, args: f"[&](){{ if({a}.empty()) return na<double>(); auto __pf_c={a}; std::sort(__pf_c.begin(),__pf_c.end()); double __pf_p=({args[0]}); if(is_na(__pf_p)) return (double)__pf_c.front(); double __pf_rank=std::ceil((__pf_p/100.0)*__pf_c.size()); if(!std::isfinite(__pf_rank)) return na<double>(); int __pf_r=(int)std::clamp(__pf_rank,1.0,(double)__pf_c.size()); return (double)__pf_c[__pf_r-1]; }}()",
+    "percentile_linear_interpolation": _array_percentile_linear,
+    "percentile_nearest_rank": _array_percentile_nearest,
     "percentrank": _checked_array_percentrank,
     "abs":       lambda a, args: f"[&](){{ std::vector<double> __pf_r; for(auto v:{a})__pf_r.push_back(std::abs(v)); return __pf_r; }}()",
     "join":      lambda a, args: "[&](){{ std::string __pf_r; for(size_t __pf_i=0;__pf_i<{arr}.size();__pf_i++){{ if(__pf_i>0)__pf_r+={sep}; __pf_r+=std::to_string({arr}[__pf_i]); }} return __pf_r; }}()".format(arr=a, sep=args[0] if args else 'std::string(",")'),
@@ -1242,12 +1323,7 @@ def journal_array_method(a: str, method: str, args: list[str], journal: str) -> 
         return _checked_array_fill_range(
             a, args + [f"(int){a}.size()"] if len(args) == 2 else args, journal)
     if method == "sort":
-        ascending = f"{journal}.sort({a}, {a}.begin(), {a}.end())"
-        if not args:
-            return ascending
-        return (f'[&](){{ if (({args[0]}) == "descending") '
-                f"{journal}.sort({a}, {a}.begin(), {a}.end(), std::greater<>()); "
-                f"else {ascending}; }}()")
+        return _array_sort(a, args, journal)
     if method == "reverse":
         return f"{journal}.reverse({a}, {a}.begin(), {a}.end())"
     if method == "concat":
@@ -1566,7 +1642,10 @@ _MATH_SIGN_CPP_FN = (
 
 MATH_FUNC_MAP = {
     "abs": "std::abs", "max": "std::max", "min": "std::min",
-    "ceil": "std::ceil", "floor": "std::floor", "round": "std::round",
+    "ceil": "std::ceil", "floor": "std::floor",
+    # Rounding an infinity to a whole number yields a missing value.
+    "round": ("([](double _pf_round_v) { return std::isinf(_pf_round_v) "
+              "? na<double>() : std::round(_pf_round_v); })"),
     "sqrt": "std::sqrt", "pow": "std::pow", "log": "std::log",
     "log10": "std::log10", "exp": "std::exp",
     "sin": "std::sin", "cos": "std::cos", "tan": "std::tan",
@@ -1640,9 +1719,9 @@ STR_FUNC_MAP = {
     "upper":       None,  # handled by the Unicode case-mapping helper
     "trim":        lambda args, helper=TV_STRING_TRIM_NAME: f"::{helper}({args[0]})",
     "repeat":      lambda args: (
-        f"[&](){{ std::string __pf_r; for(int __pf_i=0;__pf_i<{na_preserving_int_cast(args[1])};__pf_i++) __pf_r+={args[0]}; return __pf_r; }}()"
+        f"[&](){{ std::string __pf_r; for(int __pf_i=0;__pf_i<{checked_int_length(args[1])};__pf_i++) __pf_r+={args[0]}; return __pf_r; }}()"
         if len(args) < 3 else
-        f"[&](){{ std::string __pf_r; for(int __pf_i=0;__pf_i<{na_preserving_int_cast(args[1])};__pf_i++){{ if(__pf_i>0) __pf_r+={args[2]}; __pf_r+={args[0]}; }} return __pf_r; }}()"
+        f"[&](){{ std::string __pf_r; for(int __pf_i=0;__pf_i<{checked_int_length(args[1])};__pf_i++){{ if(__pf_i>0) __pf_r+={args[2]}; __pf_r+={args[0]}; }} return __pf_r; }}()"
     ),
     "match":       lambda args: f'_pf_u8_match({args[0]}, {args[1]})',
     "split":       _str_split_expr,

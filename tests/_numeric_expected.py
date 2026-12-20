@@ -5,17 +5,63 @@ import re
 
 INT64_STORE_BRANCHES = (
     "if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
-    "return (_pf_v >= -9223372036854775808.0 && _pf_v < 9223372036854775808.0) "
-    "? (int64_t)_pf_v : na<int64_t>(); "
+    "return _pf_v < -9223372036854775808.0 ? -std::numeric_limits<int64_t>::max() "
+    ": _pf_v >= 9223372036854775808.0 ? std::numeric_limits<int64_t>::max() "
+    ": !std::isnan(_pf_v) ? (int64_t)_pf_v : na<int64_t>(); "
     "else return is_na(_pf_v) ? na<int64_t>() : (int64_t)_pf_v; }()"
 )
+
+INT_STORE_BRANCHES = (
+    "if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
+    "return _pf_v < -2147483648.0 ? -std::numeric_limits<int>::max() "
+    ": _pf_v >= 2147483648.0 ? std::numeric_limits<int>::max() "
+    ": !std::isnan(_pf_v) ? (int)_pf_v : na<int>(); "
+    "else if constexpr (sizeof(_pf_v) > sizeof(int)) "
+    "return is_na(_pf_v) ? na<int>() : (int)std::clamp<int64_t>(_pf_v, "
+    "-std::numeric_limits<int>::max(), std::numeric_limits<int>::max()); "
+    "else return is_na(_pf_v) ? na<int>() : (int)_pf_v; }()"
+)
+
+ROUND_WHOLE = (
+    "([](double _pf_round_v) { return std::isinf(_pf_round_v) "
+    "? na<double>() : std::round(_pf_round_v); })"
+)
+
+
+def prior_integer_casts(cpp: str) -> str:
+    """Restore only the exact guard fragments for historical byte comparisons."""
+    cpp = cpp.replace(ROUND_WHOLE, "std::round")
+    cpp = cpp.replace(
+        "if (_pf_v < -2147483648.0 || _pf_v >= 2147483648.0) return na<int>(); "
+        + INT_STORE_BRANCHES, INT_STORE_BRANCHES,
+    )
+    cpp = cpp.replace(
+        "_wide>=-(long double)std::numeric_limits<int64_t>::min()) ",
+        "_wide>(long double)std::numeric_limits<int64_t>::max()) ",
+    )
+    cpp = cpp.replace(
+        INT_STORE_BRANCHES.replace("_pf_v", "_pf_idx_v"),
+        "return is_na(_pf_idx_v) ? na<int>() : (int)_pf_idx_v; }()",
+    )
+    for branches, target, limit in (
+        (INT_STORE_BRANCHES, "int", 2147483648),
+        (INT64_STORE_BRANCHES, "int64_t", 9223372036854775808),
+    ):
+        cpp = cpp.replace(
+            branches,
+            "if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
+            f"return (_pf_v >= -{limit}.0 && _pf_v < {limit}.0) "
+            f"? ({target})_pf_v : na<{target}>(); "
+            f"else return is_na(_pf_v) ? na<{target}>() : ({target})_pf_v; }}()",
+        )
+    return cpp
 
 
 def int64_store(value: str) -> str:
     """The na-preserving store of ``value`` into an ``int64_t`` slot, spelled out.
 
-    A floating value is range-checked against the 64-bit range (a NaN or an
-    out-of-range value reads the integer na); an integral value keeps its na
+    A floating value is range-checked against the 64-bit range (only NaN
+    and the sentinel read as missing); an integral value keeps its na
     through the width change. This is the contract's text, written here by hand;
     it is never produced by a call of the code under test.
     """
@@ -70,13 +116,7 @@ def integer_store(value: str, cpp_type: str = "int") -> str:
             f"[&](){{ auto _pf_v = ({value}); return is_na(_pf_v) "
             f"? na<{cpp_type}>() : ({cpp_type})_pf_v; }}()"
         )
-    return (
-        f"[&](){{ auto _pf_v = ({value}); "
-        "if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
-        "return (_pf_v >= -2147483648.0 && _pf_v < 2147483648.0) "
-        "? (int)_pf_v : na<int>(); "
-        "else return is_na(_pf_v) ? na<int>() : (int)_pf_v; }()"
-    )
+    return f"[&](){{ auto _pf_v = ({value}); " + INT_STORE_BRANCHES
 
 
 def require_numeric_hunk(cpp: str, previous: str, expected: str) -> str:

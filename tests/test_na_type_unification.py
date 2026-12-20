@@ -11,6 +11,7 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.symbols import PineType
 from tests._compile import compile_cpp, have_compile_env, run_emitted_tu
+from tests._numeric_expected import INT_STORE_BRANCHES
 
 
 pytestmark = pytest.mark.skipif(
@@ -267,11 +268,7 @@ def test_na_adopts_each_value_family(
         # An integer return evaluates the NaN selection once and guards its narrowing.
         assert "return [&](){ auto _pf_v = (" in function_body
         assert "na<double>()" in function_body
-        assert (
-            "return (_pf_v >= -2147483648.0 && _pf_v < 2147483648.0) "
-            "? (int)_pf_v : na<int>(); "
-            "else return is_na(_pf_v) ? na<int>() : (int)_pf_v; }();"
-        ) in function_body
+        assert INT_STORE_BRANCHES + ";" in function_body
     elif expected_signature.startswith("double "):
         # A numeric return pairs its concrete arm with double NaN, never an int sentinel.
         assert "na<double>()" in function_body

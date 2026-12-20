@@ -132,6 +132,7 @@ all tables it needs come from ``codegen/tables.py``, AST classes from
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cached_property
 
 from . import graph_journal
@@ -3548,6 +3549,10 @@ class CallVisitor:
 
     def _emit_function_call(self, node: FuncCall, func_name, namespace) -> str:
         """Emit a function call after resolving its callee."""
+        if namespace is None:
+            literal = self._constant_round_literal(node)
+            if literal is not None:
+                return literal
         # Determine which params are series (need Series<double> arg, not scalar)
         _func_series_param_indices: set[int] = set()
         fi_lookup = self._func_info_map.get(func_name)
@@ -4721,6 +4726,48 @@ class CallVisitor:
         comment_name = self._cpp_comment_escape(self._cpp_string_escape(func_name))
         return f'std::string("") /* unsupported: str.{comment_name} */'
 
+    def _constant_round_literal(self, node: FuncCall) -> str | None:
+        """Prove a two-argument round at this call site, including simple helpers."""
+        def body(call):
+            if isinstance(call, FuncCall) and isinstance(call.callee, Identifier):
+                definition = self._get_udf_def(call.callee.name)
+                if (definition is not None and len(definition.body) == 1
+                        and isinstance(definition.body[0], ExprStmt)):
+                    return definition.body[0].expr
+            return None
+
+        target = body(node) if isinstance(node.callee, Identifier) else node
+        if not (isinstance(target, FuncCall) and ValueBindings.call_namespace(target) == "math"
+                and target.callee.member == "round" and len(target.args) + len(target.kwargs) == 2):
+            return None
+        resolver = ConstantResolver.for_program(self, self.ctx.ast)
+
+        def inline(call):
+            if body(call) is None:
+                return call
+            name = call.callee.name
+            if name in resolver.index.overloaded or id(call) not in resolver.index.call_ids:
+                return None
+            # Even unused arguments are evaluated. Substitute only proven
+            # numbers so a helper cannot hide an input, a bar read or an effect.
+            values = []
+            for arg in call.args:
+                value = constant_number(self, self.ctx.ast, arg)
+                if value is None:
+                    return None
+                values.append(NumberLiteral(value=value, loc=arg.loc))
+            return self._inline_single_expr_udf(replace(call, args=values))
+
+        call = inline(node)
+        if call is None:
+            return None
+        args = [inline(arg) for arg in call.args]
+        kwargs = {key: inline(arg) for key, arg in call.kwargs.items()}
+        if None in args or None in kwargs.values():
+            return None
+        value = constant_number(self, self.ctx.ast, replace(call, args=args, kwargs=kwargs))
+        return str(value) if type(value) is float else None
+
     def _visit_math_call(self, func_name: str, node: FuncCall) -> str:
         intrinsic = sigs.get_intrinsic("math", func_name)
         if intrinsic is not None and (intrinsic.keyword_names_verified or intrinsic.variadic):
@@ -4730,6 +4777,10 @@ class CallVisitor:
             lambda arg: arg,
             intrinsic=intrinsic,
         )
+        if func_name == "round" and len(arg_nodes) == 2:
+            literal = self._constant_round_literal(node)
+            if literal is not None:
+                return literal
         intrinsic = sigs.MATH_FUNCTIONS.get(func_name)
         params = (max(intrinsic.signatures, key=lambda sig: len(sig.params)).params
                   if intrinsic is not None else [])

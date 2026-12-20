@@ -5853,6 +5853,10 @@ class SecurityEmitter:
             lambda arg: arg,
             intrinsic=sigs.get_intrinsic("math", func_name),
         )
+        if func_name == "round" and len(arg_nodes) == 2:
+            literal = self._constant_round_literal(node)
+            if literal is not None:
+                return literal
         intrinsic = sigs.MATH_FUNCTIONS.get(func_name)
         params = (max(intrinsic.signatures, key=lambda sig: len(sig.params)).params
                   if intrinsic is not None else [])
@@ -12020,6 +12024,9 @@ class SecurityEmitter:
                 # Every earlier build called the chart method.
                 self._security_requested_used = True
             if func_name is not None:
+                literal = self._constant_round_literal(expr_node)
+                if literal is not None:
+                    return literal
                 if argument_values is None:
                     arguments = self._security_sparse_value_arguments(expr_node, helper_binding_stack)
                     if arguments:

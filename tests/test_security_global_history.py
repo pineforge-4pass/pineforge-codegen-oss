@@ -36,6 +36,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from tests._compile import compile_cpp
+from tests._numeric_expected import ROUND_WHOLE
 from tests._e2e import Build, closed_trades, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
 
@@ -141,7 +142,7 @@ def test_cast_of_a_helper_local_in_a_ta_length_is_lowered():
         'x = held(syminfo.tickerid, "120", hs)\n' + TRADE)
     assert not _warnings(result)
     evaluator = _evaluators(result["cpp"])[0]
-    assert 'std::round(((double)(get_input_int("Len", 4)) / (double)(2.0)))' in evaluator
+    assert f'{ROUND_WHOLE}(((double)(get_input_int("Len", 4)) / (double)(2.0)))' in evaluator
     compile_cpp(result["cpp"], label="cast of a helper local")
 
 

@@ -9,6 +9,7 @@ from pineforge_codegen import Analyzer, CodeGen, Lexer, Parser, transpile, trans
 from pineforge_codegen.codegen import constant_fold
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
+from tests._numeric_expected import ROUND_WHOLE, integer_store
 
 
 def _generator(body: str = "") -> CodeGen:
@@ -79,7 +80,7 @@ _COMPARISONS = (
     ("1.0 % 0.0 != 0", "close % zeroValue != 0", False),
     ("(1.0 / 0.0 + 1) > 0", "(close / zeroValue + 1) > 0", True),
     ("-(1.0 / 0.0) < 0", "-(close / zeroValue) < 0", True),
-    ("int(1e30) != 0", "int(close * 1e30) != 0", False),
+    ("int(1e30) != 0", "int(close * 1e30) != 0", True),
     ("bool(0.0 / 0.0) == false", "bool(zeroValue / zeroValue) == false", True),
     ("math.max(1, 0.0 / 0.0) > 0", "math.max(1, zeroValue / zeroValue) > 0", False),
     ("math.min(1, 0.0 / 0.0) > 0", "math.min(1, zeroValue / zeroValue) > 0", False),
@@ -219,7 +220,7 @@ def test_integer_selection_keeps_the_selected_integer_exact():
 def test_integer_selection_stores_only_the_chosen_arm():
     value, proven = _fold("false ? 1 : math.round(2.5)")
     assert proven and type(value) is int and value == 3
-    assert _fold("(true ? math.ceil(9223372036854775808.0) : 1) > 0") == (False, True)
+    assert _fold("(true ? math.ceil(9223372036854775808.0) : 1) > 0") == (True, True)
     assert _fold("false ? math.floor(1.0 / 0.0) : 7") == (7, True)
 
 
@@ -249,11 +250,12 @@ amount = input.int(-math.round(9223372036854775808.0), "Amount")
 plot(amount)
 ''')
     # Derived from the rule; the old value had no TradingView reading.
-    assert 'amount = get_input_int("Amount", (-std::round(9.223372036854776e+18)));' in cpp
+    default = integer_store(f"(-{ROUND_WHOLE}(9.223372036854776e+18))")
+    assert f'amount = get_input_int("Amount", {default});' in cpp
 
 
 @pytest.mark.parametrize("number, present", [
-    ("9223372036854775808.0", False),
+    ("9223372036854775808.0", True),
     ("-9223372036854775808.0", False),
     ("9223372036854774784.0", True),
 ])
@@ -266,10 +268,10 @@ plot(n == n ? 1 : 0)
     assert transpile_full(source)["strategyParams"]["overlay"] is present
 
 
-def test_constructor_keeps_only_representable_integer_results():
+def test_constructor_bounds_overflow_and_keeps_representable_integer_results():
     gen = _generator()
     outside = "math.round(9223372036854775808.0)"
-    assert gen._resolve_known(outside) == outside
+    assert gen._resolve_known(outside) == "9223372036854775807"
     inside = "math.round(9223372036854774784.0)"
     assert gen._resolve_known(inside) == "9223372036854774784"
     value, proven = _fold(inside)
@@ -296,9 +298,11 @@ def test_input_proof_uses_the_bound_keyword_argument():
     assert _fold("math.sign(number=1) > 0", for_input_default=True) == (True, True)
 
 
-def test_overflowing_input_cast_preserves_the_missing_integer():
-    assert _fold("int(1e30)", for_input_default=True) == (constant_fold.MISSING_INT64, True)
-    assert _fold("int(1e30) != 0", for_input_default=True) == (False, True)
+def test_overflowing_input_cast_preserves_sign_and_missingness():
+    assert _fold("int(1e30)", for_input_default=True) == (2**63 - 1, True)
+    assert _fold("int(-1e30)", for_input_default=True) == (1 - 2**63, True)
+    assert _fold("int(1e30) != 0", for_input_default=True) == (True, True)
+    assert _fold("int(0.0 / 0.0)", for_input_default=True) == (constant_fold.MISSING_INT64, True)
 
 
 def test_declaration_division_uses_the_same_operands_as_comparison():
@@ -731,7 +735,7 @@ value = ta.sma(close, math.round(math.sqrt(6.25)))
     cpp = transpile(source)
     assert "PineFixedSma(2)" not in cpp
     assert "pineforge::source::FirstCallBound<pineforge::source::PineFixedSma>" in cpp
-    assert "std::round(std::sqrt(6.25))" in cpp
+    assert f"{ROUND_WHOLE}(std::sqrt(6.25))" in cpp
 
 
 @pytest.mark.parametrize("name", ["round", "math.round"])

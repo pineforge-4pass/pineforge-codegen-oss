@@ -1692,10 +1692,10 @@ def test_nested_array_slice_aggregates_materialize_one_receiver():
     assert mx_line.count("_pf_slice_view<_PFSliceArray<double>>") == 1
     assert mn_line.count("_pf_slice_view<_PFSliceArray<double>>") == 1
     assert re.search(
-        r"std::max_element\((__pf_array_receiver_\d+)\.begin\(\),\1\.end\(\)\)",
+        r"std::min_element\((__pf_array_receiver_\d+)\.begin\(\),\1\.end\(\),",
         mx_line,
     )
     assert re.search(
-        r"std::min_element\((__pf_array_receiver_\d+)\.begin\(\),\1\.end\(\)\)",
+        r"std::min_element\((__pf_array_receiver_\d+)\.begin\(\),\1\.end\(\),",
         mn_line,
     )
