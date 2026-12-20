@@ -30,7 +30,8 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp
 from tests._e2e import (
-    Build, closed_trades, execute_all, ok, reference_codegen, skip_unless_e2e_env, transpile_json,
+    CORPUS_QTY_STEP, Build, closed_trades, execute_all, ok, reference_codegen,
+    skip_unless_e2e_env, transpile_json,
 )
 from tests._security_tapes import TAPE_TZ, source, tape_feed
 
@@ -330,8 +331,10 @@ def test_watchlist_trades_like_the_strategy_without_it(tmp_path_factory):
     for key in runs:
         ok(runs, key)
     assert runs["watch"].trades["default"] == runs["plain"].trades["default"]
+    # The recording sizes its orders on the symbol's quantity step.
     engine_trades = {(t["entry_time"], t["exit_time"]): (t["entry_price"], t["exit_price"])
-                     for t in closed_trades(engine, base / "watch", feed)}
+                     for t in closed_trades(engine, base / "watch", feed,
+                                            syminfo_metadata={"qty_step": CORPUS_QTY_STEP})}
     tape = _tape_trades("xa_watchlist")
     assert len(tape) == 22
     missed = [t for t in tape if engine_trades.get(t[:2]) != pytest.approx(t[2:])]
