@@ -15,7 +15,7 @@ build to run.
 
 The COOF case covers a measured ``coof-sensitive.py`` contract: signal on bar
 4, CSV entry fill and extra callback on bar 5 after history is finite, and an
-ordinary close on bar 6.  The off/on sources differ only in the COOF flag.  The
+immediate close on bar 6.  The off/on sources differ only in the COOF flag.  The
 original feed, source factory and arithmetic oracle are retained; older
 margin attempts remain historical evidence and are not credited by this case.
 A position transition between the two fill-bar callbacks is not a precondition:
@@ -362,15 +362,13 @@ def _assert_coof_fill_witness(
             assert row["is_new"] == 1
             # Unlike varip callbacks, chartPasses is rolled back before recalc.
             assert row["chart_passes"] == index + 1
-            # Without calculation on fills the immediate close trades right
-            # after bar 6's calculation, so bar 6 still shows the position and
-            # the close shows from bar 7; with it, the close shows inside bar 6.
-            seen_from = COOF_CLOSE_BAR if coof else COOF_CLOSE_BAR + 1
-            expected_position = (
-                2 if COOF_FILL_BAR <= index < seen_from else 0
-            )
+            # Bar 4 orders two units that fill on bar 5. Even with recalculation
+            # on fills, the immediate close fills after bar 6's row, which still
+            # shows two units. Bar 7 first shows zero and one trade closed at
+            # bar 6's closing price.
+            expected_position = 2 if COOF_FILL_BAR <= index <= COOF_CLOSE_BAR else 0
             assert row["position"] == expected_position
-            after_close = index >= seen_from
+            after_close = index > COOF_CLOSE_BAR
             assert row["closed"] == (1 if after_close else 0)
             assert row["margin"] == 0
             assert row["margin_price"] == (
