@@ -9,7 +9,7 @@ from pineforge_codegen.codegen.run_stops import (
 )
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
 from tests._cpp_tokens import code_only, regions
-from tests._numeric_expected import prior_integer_casts
+from tests._numeric_expected import integer_store, prior_integer_casts, require_numeric_hunk
 
 
 # Literal from a89a1fd2:pineforge_codegen/codegen/helpers_syminfo.py, preserved in the wire fixture.
@@ -43,16 +43,83 @@ _UNFILLED_ORDER_BLOCKS = (
 )
 
 
+def legacy_settings_freeze(cpp: str) -> str:
+    """Restore the two historical guards and their sorted host read."""
+    guard = (
+        '        ::pineforge::checked_settings::require(stream_phase_ == StreamPhase::IDLE, '
+        '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);\n'
+    )
+    if cpp.count(guard) != 2:
+        return cpp
+    cpp = cpp.replace(
+        "    // script_bars_processed describes the last run, not whether settings are frozen.\n",
+        "", 1)
+    cpp = cpp.replace(guard, (
+        '        ::pineforge::checked_settings::require(script_bars_processed() == 0 && '
+        'stream_phase_ == StreamPhase::IDLE, "settings are frozen after execution begins", '
+        'PF_SETTINGS_UNSUPPORTED);\n'
+    ))
+    return re.sub(
+        r'(\\"host_reads\\":\[[^\]]*?\\"run\\",(?:\\"runtime_\w+\\",)*)',
+        lambda match: match[1] + '\\"script_bars_processed\\",',
+        cpp, count=1,
+    )
+
+
 def without_max_unfilled_orders(cpp: str) -> str:
-    """Remove only the setter, descriptor and receipt additions for older comparisons."""
+    """Restore the settings scaffold for comparisons with earlier versions."""
+    cpp = legacy_settings_freeze(cpp)
     for block in _UNFILLED_ORDER_BLOCKS:
         cpp = cpp.replace(block, "", 1)
     return cpp
 
 
+def legacy_literal_get(cpp: str) -> str:
+    """An integer literal never enters the floating index range check."""
+    return require_numeric_hunk(
+        cpp,
+        "__pf_raw_index_wide>(long double)std::numeric_limits<int64_t>::max()) ",
+        "__pf_raw_index_wide>=-(long double)std::numeric_limits<int64_t>::min()) ",
+    )
+
+
+def _legacy_constant_offsets(cpp: str) -> str:
+    """A small numerator and a positive integer divisor cannot reach either limit."""
+    guard = (
+        "([](auto _pf_idx_v) { "
+        "if constexpr (std::is_same_v<decltype(_pf_idx_v), int64_t>) { "
+        "if (_pf_idx_v == std::numeric_limits<int64_t>::max() || "
+        "_pf_idx_v == -std::numeric_limits<int64_t>::max()) return na<int64_t>(); } "
+        "return _pf_idx_v; })"
+    )
+    quotient = r"\(\(double\)\([0-9]{1,9}\) / \(double\)\([1-9][0-9]{0,8}\)\)"
+    store = re.escape(integer_store("quotient")).replace("quotient", quotient)
+    return re.sub(re.escape(guard) + r"\((" + store + r")\)", r"\1", cpp)
+
+
+def _legacy_precalc_offsets(cpp: str) -> str:
+    """Restore the earlier guard only where narrowing cannot change the offset."""
+    return re.sub(
+        r"if \(_use_precalc\) \{ const int _pf_hist_offset = \(int\)\(([0-9]{1,4}|10000)\); "
+        r"if \(is_na\(_pf_hist_offset\) \|\| _pf_hist_offset < 0 \|\| "
+        r"_pf_hist_offset > bar_index_\) return na<double>\(\); "
+        r"const auto _pf_hist_bar = static_cast<std::size_t>\(bar_index_ - _pf_hist_offset\); ",
+        r"if (_use_precalc) { auto _pf_hist_offset_raw = (\1); "
+        "if (is_na(_pf_hist_offset_raw)) return na<double>(); "
+        "long double _pf_hist_offset_numeric = static_cast<long double>(_pf_hist_offset_raw); "
+        "if (bar_index_ < 0 || _pf_hist_offset_numeric < 0.0L || "
+        "_pf_hist_offset_numeric > static_cast<long double>(bar_index_)) return na<double>(); "
+        "std::size_t _pf_hist_offset = static_cast<std::size_t>(_pf_hist_offset_numeric); "
+        "std::size_t _pf_hist_bar = static_cast<std::size_t>(bar_index_) - _pf_hist_offset; ",
+        cpp,
+    )
+
+
 def legacy_tickerid_cpp(cpp: str) -> str:
     """Restore the frozen ticker and country helpers for historical comparisons."""
+    cpp = _legacy_constant_offsets(cpp)
     cpp = prior_integer_casts(without_max_unfilled_orders(cpp))
+    cpp = _legacy_precalc_offsets(cpp)
     cpp = re.sub(r"^" + re.escape(_CURRENT_TICKERID) + "$", _OLD_TICKER_HELPERS, cpp, flags=re.M)
     return re.sub(r"^#include <regex>\n(?=" + re.escape(_UNITS_START) + "$)", "", cpp, flags=re.M)
 

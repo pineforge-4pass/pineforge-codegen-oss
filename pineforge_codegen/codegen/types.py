@@ -2609,13 +2609,8 @@ class TypeInferer:
         ``int64_t`` (TypeSpec primitive ``int64``): Pine's ``int`` holds the
         epoch, ``std::vector<int>`` truncates it. Cached on the instance.
 
-        Only an epoch widens an array (the scan runs in the epoch-only mode):
-        a declared ``array<int>`` parameter, result or field stays
-        ``std::vector<int>``, which a widened argument does not bind to, so a
-        value that is wide only by 64-bit arithmetic or a constant past int32
-        (``bars.push(bar_index * 1000)``) keeps the array's C++ ``int``, is
-        narrowed na-preserving where it is stored and warns
-        (``_array_init_value_expr``)."""
+        The fallback for reads without a planned declaration uses the same
+        element width as the connected storage plan."""
         cached = getattr(self, "_wide_int_array_cache", None)
         if cached is not None:
             return cached
@@ -2631,9 +2626,8 @@ class TypeInferer:
             for child in nodes:
                 if isinstance(child, FuncCall):
                     pair = self._array_receiver_and_value(child)
-                    if pair is not None and self._expr_returns_wide_int(
-                        pair[1], owner_info, set(), None
-                    ):
+                    if (pair is not None
+                            and self._widen_int_slot("int", pair[1], owner_info) == "int64_t"):
                         names.add(pair[0])
                     continue
                 target = None
@@ -2661,12 +2655,12 @@ class TypeInferer:
                         candidates.append(value.kwargs["initial_value"])
                 elif fn == "from":
                     candidates = list(value.args)
-                if any(self._expr_returns_wide_int(c, owner_info, set(), None)
+                if any(self._widen_int_slot("int", c, owner_info) == "int64_t"
                        for c in candidates):
                     names.add(target)
 
         ast = getattr(self.ctx, "ast", None)
-        with self._int_width_scan(epoch_only=True):
+        with self._int_width_scan(epoch_only=False):
             for _round in range(8):
                 before = len(names)
                 if ast is not None:
@@ -4808,6 +4802,12 @@ class TypeInferer:
                 if key in seen:
                     return False
                 seen.add(key)
+                # A read carries the width of its own initializer and writes,
+                # including a literal that has no built-in source.
+                if (not getattr(self, "_wide_int_epoch_only", False)
+                        and declaration in self._wide_constant_bindings
+                        and declaration[0] not in self._security_series_tf_local_decls):
+                    return True
                 tuple_binding = self._direct_program_tuple_bindings.get(expr.name)
                 if (not getattr(self, "_wide_int_epoch_only", False)
                         and tuple_binding is not None
@@ -4816,7 +4816,7 @@ class TypeInferer:
                              or self._tuple_member_source_type(*tuple_binding)) == "int64_t"):
                     # A later Pine consumer reads this exact member's width,
                     # including a selected tuple or a typed method result.
-                    # Width alone does not prove epoch provenance for arrays.
+                    # Width alone does not prove an epoch in a request.
                     return True
                 return any(self._expr_returns_wide_int(
                     value, lexical_owner, seen, call_site_idx)
@@ -4829,11 +4829,14 @@ class TypeInferer:
                     or expr.name in self._wide_int_provenance()[0])
         if self._expr_is_int64_builtin(expr):
             return True
+        epoch_only = getattr(self, "_wide_int_epoch_only", False)
+        if isinstance(expr, NumberLiteral):
+            # A literal can also reach a store through a cast or an operand.
+            return not epoch_only and self._holds_wide_int_constant(expr)
         if isinstance(expr, (BinOp, UnaryOp)) and self._literal_overflows_int32(expr):
             # ``90 * 24 * 60 * 60 * 1000``: an int-literal product beyond
             # int32 is a 64-bit value in Pine (``_pure_int_literal_value``).
             return True
-        epoch_only = getattr(self, "_wide_int_epoch_only", False)
         if isinstance(expr, MemberAccess):
             # A UDT ``int`` field is ``int64_t`` storage; a read of one some
             # write fills with a wide value keeps it (``_wide_udt_int_fields``).
@@ -5281,9 +5284,11 @@ class TypeInferer:
             key, values = binding
             seen = {("binding", key, None)}
             # A requested helper's state map keeps its typed integer slot.
-            if (key in self._wide_constant_bindings
-                    and key[0] not in self._security_series_tf_local_decls):
-                return True
+            if key in self._wide_constant_bindings:
+                if key[0] not in self._security_series_tf_local_decls:
+                    return True
+                values = [(value, lexical_owner) for value, lexical_owner in values
+                          if not isinstance(value, NumberLiteral)]
             return any(self._expr_returns_wide_int(
                 value, lexical_owner, seen, None)
                 for value, lexical_owner in values)
@@ -5742,16 +5747,12 @@ class TypeInferer:
             yes = self._index_int_expr(node.true_val, render, ordinary, emits_double)
             no = self._index_int_expr(node.false_val, render, ordinary, emits_double)
             return f"(({cond}) ? ({yes}) : ({no}))"
-        if isinstance(node, FuncCall) and len(node.args) == 1 and not node.kwargs:
-            callee = self._resolve_callee(node.callee)
-            if (callee == ("int", None) and id(node) in self._index_int_values
-                    or callee == ("round", "math")):
-                # Use the index conversion on the original operand. The
-                # fallback renders this node without entering the store again.
-                value = self._array_get_index_expr(
-                    node, lambda arg: ordinary(arg) if arg is node else render(arg),
-                    emits_double or self._emitted_value_is_double)
-                return self._index_int_store(value)
+        if (isinstance(node, FuncCall) and len(node.args) == 1 and not node.kwargs
+                and self._resolve_callee(node.callee) == ("int", None)
+                and id(node) in self._index_int_values
+                and (emits_double or self._emitted_value_is_double)(node.args[0])):
+            # Truncate the operand here, but only a read may stop on infinity.
+            return self._index_int_store(render(node.args[0]))
         return self._index_int_store(ordinary(node))
 
     @staticmethod
@@ -5760,8 +5761,7 @@ class TypeInferer:
         return (
             "([](auto _pf_v) -> double { "
             "if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
-            "return std::isfinite(_pf_v) && (_pf_v <= -9223372036854775808.0 "
-            "|| _pf_v >= 9223372036854775808.0) ? na<double>() : std::trunc(_pf_v); "
+            "return _pf_v == -9223372036854775808.0 ? na<double>() : std::trunc(_pf_v); "
             "else return is_na(_pf_v) ? na<double>() : (double)_pf_v; "
             f"}})({cpp})"
         )

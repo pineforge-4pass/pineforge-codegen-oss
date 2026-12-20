@@ -38,15 +38,17 @@ def test_nonfinite_arithmetic_and_missing_casts_at_a_comparison():
     infinity = BinOp(op="/", left=number(1.0), right=number(0.0))
     nan = BinOp(op="/", left=number(0.0), right=number(0.0))
     overflow = BinOp(op="*", left=number(-1e308), right=number(1e308))
-    missing_int = FuncCall(callee=Identifier(name="int"), args=[infinity])
+    saturated_int = FuncCall(callee=Identifier(name="int"), args=[infinity])
+    missing_int = FuncCall(callee=Identifier(name="int"), args=[nan])
     minimum = number(float(-2**63))
     sentinel = FuncCall(callee=Identifier(name="int"), args=[minimum])
-    # == / !=: #607 and engine #1500. Division by zero or overflow yields
-    # IEEE values; narrowing an infinity yields the missing integer.
+    # An integer cast caps infinity at the last usable integer. NaN and
+    # the reserved minimum stay missing, so neither comparison holds.
     for op, left, right, expected in (
         ("==", infinity, infinity, False),
         ("!=", nan, number(1), False),
         ("<", overflow, number(-1), True),  # unchanged by this PR, not measured
+        ("!=", saturated_int, number(1.0), True),
         ("!=", missing_int, number(1.0), False),
         ("==", sentinel, minimum, False),
     ):

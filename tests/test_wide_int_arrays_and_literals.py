@@ -8,7 +8,9 @@ creation times in ``array.new_int()`` and expires a level when
 -813 934 592 in C++ ``int`` arithmetic, so every nearby level "expired" one
 day after creation where TradingView blocks the duplicate for three months.
 """
-from pineforge_codegen import transpile
+import pytest
+
+from pineforge_codegen import transpile, transpile_full
 
 
 def _gen(body: str) -> str:
@@ -71,7 +73,37 @@ if times.size() > 0 and time - times.get(0) > 30 * 24 * 60 * 60 * 1000
     assert "static_cast<int64_t>(2592000000LL)" in cpp
 
 
-def test_int_array_without_epoch_values_stays_narrow():
+@pytest.mark.parametrize("constructor, write", [
+    ("array.new_int(1, 4294967297)", ""),
+    ("array.new<int>(initial_value = 4294967297, size = 1)", ""),
+    ("array.new_int()", "array.push(items, 4294967297)"),
+    ("array.new_int()", "items.push(int(4294967297))"),
+    ("array.new_int()", "items.push(bar_index + 4294967297)"),
+    ("array.new_int(1)", "items.set(0, wide)"),
+    ("array.new_int()", "array.insert(items, 0, wide)"),
+    ("array.new_int()", "items.unshift(wide)"),
+    ("array.new_int(1)", "items.fill(wide)"),
+    ("array.from(wide)", ""),
+])
+def test_integer_writes_and_copies_keep_all_bits(constructor, write):
+    result = transpile_full(f'''//@version=6
+strategy("Wide elements")
+const int wide = 4294967297
+var array<int> items = {constructor}
+{write}
+array<int> copied = array.copy(items)
+int saved = copied.get(0)
+plot(saved)
+''')
+    cpp = result["cpp"]
+    assert "std::vector<int64_t> items;" in cpp
+    assert "std::vector<int64_t> copied" in cpp
+    assert "int64_t saved" in cpp
+    assert not any("array<int> element is stored as a 32-bit int" in d.message
+                   for d in result["diagnostics"])
+
+
+def test_int_array_with_small_elements_stays_narrow():
     cpp = _gen('''
 var int[] counts = array.new_int()
 array.push(counts, 3)

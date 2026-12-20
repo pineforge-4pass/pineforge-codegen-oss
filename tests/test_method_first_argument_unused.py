@@ -101,6 +101,36 @@ def test_receiver_read_anywhere_in_method_body_translates(use, check_support):
     assert transpile(source, check_support=check_support)
 
 
+def test_method_timeframe_alias_chain_registers_the_callers_values():
+    source = SOURCE.replace(
+        "    string method_span = tf\n",
+        "    int consumed = tag + 1\n"
+        "    string first_span = tf\n"
+        "    string method_span = first_span\n",
+    )
+    registrations = [
+        line.strip() for line in transpile(source).splitlines()
+        if line.strip().startswith("register_security_eval(")
+    ]
+    assert {line.split(", ")[1] for line in registrations} == {
+        "script_tf_", '"420"', '"480"',
+    }
+
+
+def test_reassigned_method_timeframe_is_not_a_parameter_at_registration():
+    source = '''//@version=6
+strategy("Fixed requests", dynamic_requests=false)
+method read(int tag, string tf) =>
+    string span = tf
+    span := tag > 0 ? "60" : "30"
+    request.security(syminfo.tickerid, span, bar_index)
+int key = 1
+result = key.read("15")
+'''
+    with pytest.raises(CompileError, match="timeframe 'span' cannot be resolved before the first bar"):
+        transpile(source)
+
+
 def test_receiver_style_call_counts_as_a_use():
     source = '''//@version=6
 strategy("receiver calls")

@@ -2323,6 +2323,11 @@ class ExprVisitor:
         cast does.
         """
         idx = self._checked_history_offset_cpp(idx, index_node)
+        # A literal outside the index width cannot name a stored bar.
+        # Casting it directly could wrap it back to the current bar.
+        if self._INTEGRAL_CPP_TEXT.fullmatch(idx) and self._literal_overflows_int32(
+                index_node, names=True):
+            return "na<int>()"
         idx_int = self._coerce_int_slot(idx, index_node, "int")
         if (idx_int == idx
                 and not self._emitted_value_is_double(index_node)):

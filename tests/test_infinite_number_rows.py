@@ -129,6 +129,35 @@ plot(observed)
         assert finished == "0"
 
 
+# The requested evaluator expands the index on its own bar. Keep the same
+# distinction as the recorded chart reads, including through an inlined name.
+@pytest.mark.parametrize("declaration, access, expected", [
+    pytest.param("idx = int(x)", "array.get(values, idx)", INDEX_ERROR, id="int-cast"),
+    pytest.param("", "values.get(math.round(-x))", None, id="round"),
+])
+def test_requested_array_get_index(declaration, access, expected):
+    pine = f"""//@version=6
+strategy("Requested checked read")
+values = array.from(close, high, low)
+x = {INF}
+{declaration}
+float observed = request.security(syminfo.tickerid, "60", nz({access}, -1.0))
+finished = true
+plot(observed)
+"""
+    error, finished, value = run_emitted_tu(
+        transpile(pine), LOOP_DRIVER, opt="-O2", label=access,
+    ).splitlines()
+    if expected is None:
+        assert error == ""
+        assert finished == "1"
+        # Only a missing read *inside* the request produces the replacement.
+        assert float(value) == -1.0
+    else:
+        assert error == expected
+        assert finished == "0"
+
+
 # Derived, not measured: finite indices still truncate or round before the read.
 @pytest.mark.parametrize("index", ["int(2.7)", "math.round(1.6)"])
 def test_array_get_finite_index(index):

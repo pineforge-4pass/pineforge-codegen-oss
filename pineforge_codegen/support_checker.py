@@ -610,6 +610,9 @@ class SupportChecker:
     )
 
     def __init__(self, ast: Program, filename: str = "<input>") -> None:
+        from .function_overloads import separate_builtin_functions
+
+        separate_builtin_functions(ast)
         self._ast = ast
         self._filename = filename
         self._diagnostics: list[Diagnostic] = []

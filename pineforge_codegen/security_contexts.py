@@ -774,6 +774,21 @@ class ScriptIndex:
         return any(isinstance(n, Identifier) and self.refs.get(id(n), ("global",))[0]
                    in ("param", "local", "bound") for n in _walk(expr))
 
+    def forwards_parameter(self, expr) -> bool:
+        """Only nonpersistent locals with no writes forward a parameter unchanged."""
+        seen = set()
+        while isinstance(expr, Identifier):
+            binding = self.refs.get(id(expr))
+            if binding is None or binding in self.unstable or binding in seen:
+                break
+            if binding[0] == "param":
+                return True
+            if binding[0] != "local":
+                break
+            seen.add(binding)
+            expr = self.decls[binding].value
+        return False
+
     def local_timeframe_selection(self, expr) -> bool:
         """A local value codegen can inventory after lexical analysis.
 
@@ -1122,13 +1137,14 @@ def _error(node, message: str, filename: str) -> Diagnostic:
 
 def specialize_method_security_payloads(
         program: Program, method_bindings: dict, filename: str = "<input>") -> bool:
-    """Resolve payload parameters along typed method call paths only when a
-    request reads one. Scripts without that shape keep their first analysis."""
+    """Bind payload and timeframe parameters along typed method call paths."""
     if not method_bindings:
         return False
     prog = ScriptIndex(program, method_bindings)
     leads = {owner for owner, requests in prog.requests.items() if owner in prog.funcs
-             and any(_payload_params(prog, owner, request) for request in requests)}
+             and any(_payload_params(prog, owner, request)
+                     or (owner in prog.methods and prog.forwards_parameter(_request_args(request)[1]))
+                     for request in requests)}
     changed = True
     while changed:
         callers = {prog.owner[id(call)] for name in leads for call in prog.calls[name]}
@@ -1185,7 +1201,7 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None = 
             local_selection = (
                 not _is_feed(request) and not prog.depends_on_scope(symbol)
                 and prog.local_timeframe_selection(tf))
-            if (owner not in prog.methods or reads) and (
+            if (owner not in prog.methods or reads or prog.forwards_parameter(tf)) and (
                     prog.depends_on_scope(symbol) or prog.depends_on_scope(tf)) and (
                     _is_feed(request) or not (local_selection or (
                         _request_name(request) == "security"

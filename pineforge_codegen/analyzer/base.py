@@ -186,6 +186,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                  session_clones: frozenset[str] | None = None,
                  excluded_array_history_owners: frozenset[str] = frozenset(),
                  excluded_string_replays: frozenset[int] = frozenset()) -> None:
+        from ..function_overloads import separate_builtin_functions
+
+        separate_builtin_functions(ast, budget)
         self._ast = ast
         self._filename = filename
         self._budget = budget
@@ -705,7 +708,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         trace_calls: list[ExprStmt] = []
         self._trace_statements: list[ExprStmt] = []
         script_names = (self._ast.annotations or {}).get(AUTHORED_SCRIPT_NAMES, {})
+        from ..function_overloads import bind_visible_calls
+
+        authored = (self._ast.annotations or {}).get(AUTHORED_LOCAL_NAMES, {})
+        visible = {authored[name]: name for name in self._func_defs if name in authored}
         for pragma in trace_pragmas or ():
+            if visible:
+                bind_visible_calls(pragma.expr_node, visible, self._budget)
             start = len(trace_calls)
             pending = [pragma.expr_node]
             while pending:

@@ -10,6 +10,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._legacy_cpp import without_max_unfilled_orders
+from tests._numeric_expected import integer_store
 
 
 SOURCE = '''//@version=6
@@ -166,6 +167,37 @@ int main() {
     overridden = {entry["name"]: entry for entry in receipt["overrides"]}["default_qty_value"]
     assert overridden["default"] == "1" and overridden["effective_value"] == "200"
     assert {entry["name"]: entry for entry in receipt["overrides"]}["default_qty_type"]["effective_value"] == "cash"
+
+
+def test_checked_settings_reopen_between_runs_but_not_during_a_stream():
+    source = '''//@version=6
+strategy("Reusable settings")
+amount = input.int(1, "Amount")
+'''
+    driver = r'''
+#include <cassert>
+int main() {
+    auto* strategy = static_cast<GeneratedStrategy*>(strategy_create(nullptr));
+    assert(strategy);
+    char error[256]{};
+    Bar bars[]{{100, 101, 99, 100, 1000, 1577836800000LL}};
+    auto apply = [&](const char* value, int expected) {
+        assert(strategy_set_input_checked(strategy, "Amount", value, error, sizeof(error)) == expected);
+        assert(strategy_set_override_checked(strategy, "default_qty_value", value, error, sizeof(error)) == expected);
+    };
+    strategy->run(bars, 1);
+    assert(strategy->last_error().empty() && strategy->script_bars_processed() == 1);
+    apply("2", PF_SETTINGS_OK);
+    strategy->run(bars, 1);
+    assert(strategy->last_error().empty() && strategy->amount == 2);
+    assert(strategy->stream_begin(bars, 1, "1", "1"));
+    apply("3", PF_SETTINGS_UNSUPPORTED);
+    assert(strategy->stream_end());
+    apply("4", PF_SETTINGS_OK);
+    strategy_free(strategy);
+}
+'''
+    run_emitted_tu(transpile(source), driver, opt="-O0", label="settings between runs")
 
 
 def test_duplicate_input_titles_have_independent_checked_keys():
@@ -382,7 +414,7 @@ def test_unresolved_enum_default_does_not_read_script_member_in_receipt():
     assert ', false,' in metadata
     receipt = cpp.split('std::string _pf_settings_receipt()', 1)[1].split('#endif', 1)[0]
     assert 'defaultSide' not in receipt
-    assert 'get_input_int("Side", defaultSide)' in cpp
+    assert f'get_input_int("Side", {integer_store("defaultSide")})' in cpp
 
 
 def test_legacy_setter_failure_is_readable_and_prevents_execution():

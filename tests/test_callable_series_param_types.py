@@ -477,11 +477,11 @@ int timeOut = second(time)
     cpp = transpile(source)
     assert "int64_t first_cs0(const Series<int64_t>& value)" in cpp
     assert "double first_cs1(const Series<double>& value)" in cpp
-    assert "int64_t second_cs0(const Series<int64_t>& value)" in cpp
-    assert "timeOut = second_cs0(" in cpp
+    assert "int64_t pf_user_second_cs0(const Series<int64_t>& value)" in cpp
+    assert "timeOut = pf_user_second_cs0(" in cpp
     assert "int64_t history_cs1(const Series<int64_t>& src)" in cpp
     decimal = cpp.split("double first_cs1(", 1)[1].split("\n    }", 1)[0]
-    timestamp = cpp.split("int64_t second_cs0(", 1)[1].split("\n    }", 1)[0]
+    timestamp = cpp.split("int64_t pf_user_second_cs0(", 1)[1].split("\n    }", 1)[0]
     call = re.search(r"\b(history_\w+)\(", decimal)
     assert call and f"double {call[1]}(const Series<double>& src)" in cpp
     assert "history_cs1(" in timestamp

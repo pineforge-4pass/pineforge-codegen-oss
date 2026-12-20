@@ -26,7 +26,7 @@ from ..array_binding import ARRAY_SCALAR_CTORS
 from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, IntrinsicFunc
 from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
-from .helpers import checked_int_length, pine_index_int_cast, pine_truth_cast
+from .helpers import _int_cast_body, checked_int_length, pine_index_int_cast, pine_truth_cast
 from .helpers_syminfo import ChartSymbol
 from .tv_string_trim import TV_STRING_TRIM_NAME
 
@@ -722,6 +722,22 @@ def _end_relative_index(raw: str, size: str) -> str:
     return f"{raw}<0?{raw}+{size}:{raw}"
 
 
+def _infinite_index_stop(method: str, name: str) -> str:
+    return (
+        f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", '
+        f"\"Division by zero encountered in the '{name}' parameter of the 'array.{method}' function.\"); "
+    )
+
+
+def _integer_get_index(value: str) -> str:
+    """At the read, report infinity before capping finite integer overflow."""
+    return (
+        "([](double _pf_v) { "
+        f"if (std::isinf(_pf_v)) {_infinite_index_stop('get', 'index')}"
+        f"{_int_cast_body('_pf_v', 'int64_t')}}})({value})"
+    )
+
+
 def _checked_array_index_prelude(
     *,
     method: str,
@@ -763,9 +779,7 @@ def _checked_array_index_prelude(
         f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", std::string("Index na is out of bounds. Array size is ")+ '
         "std::to_string((int64_t)__pf_array.size())); } "
         f"if constexpr(std::is_floating_point_v<{raw_type}>) {{ "
-        f"if(std::isinf({raw_value})) "
-        f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", '
-        f"\"Division by zero encountered in the '{name}' parameter of the 'array.{method}' function.\"); "
+        f"if(std::isinf({raw_value})) {_infinite_index_stop(method, name)}"
         f"long double {raw_wide}=(long double){raw_value}; "
         f"if({raw_wide}<(long double)std::numeric_limits<int64_t>::min()||"
         f"{raw_wide}>=-(long double)std::numeric_limits<int64_t>::min()) "

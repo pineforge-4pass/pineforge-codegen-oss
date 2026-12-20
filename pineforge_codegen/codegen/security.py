@@ -10923,7 +10923,7 @@ class SecurityEmitter:
             return (*pair, *info)
         return None
 
-    def _security_array_operands(self, plan, args: tuple) -> tuple[str, str]:
+    def _security_array_operands(self, plan, args: tuple, *, index_call=None) -> tuple[str, str]:
         """Build one requested array per evaluation; keep each index lazy."""
         receiver, index, decl, spec = plan
         sec_id, ta_range, ta_results, resolving, mutable_names, bindings, lines = args
@@ -10964,14 +10964,17 @@ class SecurityEmitter:
                 definitions.append(f"        const auto {name} = {value};")
                 values[receiver.name] = name
             index_cpp = self._build_security_expr(
-                sec_id, index, ta_range, ta_results, resolving, mutable_names, bindings, lines)
+                sec_id, index, ta_range, ta_results, resolving, mutable_names, bindings, lines,
+                lower_call=index_call)
         finally:
             self._security_array_inputs_active = active
         self._security_requested_used = True
         return values[receiver.name], index_cpp
 
     def _build_security_chart_array_get(self, node, plan, args: tuple) -> str:
-        value, index = self._security_array_operands(plan, args)
+        value, index = self._security_array_operands(
+            plan, args, index_call=self._array_get_index_expr)
+        index = self._stored_get_index(plan[1], index)
         return self._array_method_expr(value, "get", [index], plan[3], node)
 
     def _security_array_snapshot(self, node, args: tuple) -> str:
@@ -11039,6 +11042,10 @@ class SecurityEmitter:
         args = (ta_range, ta_results, resolving, security_mutable_names,
                 helper_binding_stack, emitted_lines)
         if id(expr_node) in getattr(self, "_index_int_stores", ()):
+            # The selected write already handles the producer. Do not
+            # re-enter the getter's inline conversion on the same call.
+            options.pop("lower_call", None)
+
             def render(operand):
                 return self._build_security_expr(sec_id, operand, *args)
 
@@ -11064,8 +11071,14 @@ class SecurityEmitter:
         *,
         expected_type: str | None = None,
         argument_values: dict[int, str] | None = None,
+        lower_call=None,
     ) -> str:
-        """Build C++ expression for a security evaluator."""
+        """Build C++ expression for a security evaluator.
+
+        A consumer's ``lower_call`` follows only names expanded in place.
+        Stored values, shared results and operands of the call keep their
+        ordinary representation, even when another read is an array index.
+        """
         if expected_type in ("std::string", "int64_t") and self._selection_node_is_na(expr_node):
             return f"na<{expected_type}>()"
         if expr_node is None:
@@ -11127,6 +11140,7 @@ class SecurityEmitter:
                     security_mutable_names,
                     bound_stack,
                     emitted_lines,
+                    lower_call=lower_call,
                 )
                 if self._security_float_parameter(expr_node.name, helper_binding_stack):
                     rendered = self._security_float_cpp(rendered, bound, bound_stack)
@@ -11196,7 +11210,7 @@ class SecurityEmitter:
                         return self._build_security_expr(
                             sec_id, expr_node, ta_range, ta_results, resolving,
                             security_mutable_names, helper_binding_stack,
-                            call_clock["lines"])
+                            call_clock["lines"], lower_call=lower_call)
                     finally:
                         self._security_call_clock = call_clock
                         self._security_scope_path = call_scope
@@ -11259,6 +11273,8 @@ class SecurityEmitter:
                         security_mutable_names,
                         (),
                         prelude,
+                        lower_call=(None if shares or expr_node.name in self._security_arg_globals
+                                    else lower_call),
                     )
                 finally:
                     if hoist_shared:
@@ -11320,6 +11336,17 @@ class SecurityEmitter:
                         resolved = name
                     self._security_arg_global_values[expr_node.name] = resolved
                 return resolved
+
+        if (lower_call is not None and isinstance(expr_node, FuncCall)
+                and self._security_user_call_key(expr_node) is None):
+            def render(operand):
+                return self._build_security_expr(
+                    sec_id, operand, ta_range, ta_results, resolving,
+                    security_mutable_names, helper_binding_stack, emitted_lines)
+
+            return lower_call(
+                expr_node, render,
+                lambda operand: self._security_emits_double(operand, helper_binding_stack))
 
         if (
             isinstance(expr_node, MemberAccess)

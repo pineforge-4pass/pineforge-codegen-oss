@@ -5,6 +5,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.codegen.helpers import na_preserving_int_cast, pine_index_int_cast
 from tests._compile import run_emitted_tu
+from tests.test_infinite_number_rows import INDEX_ERROR
 
 
 def _source(operation, value):
@@ -25,14 +26,34 @@ continued = bar_index + 1
 ])
 def test_stored_index_checks_range_before_cast(operation, value):
     cpp = transpile(_source(operation, value))
-    store = next(line for line in cpp.splitlines() if "storedIndex = [&]" in line)
+    store, = (line for line in cpp.splitlines()
+              if "storedIndex = " in line and "rawValue" in line)
+    read, = (line for line in cpp.splitlines() if "__pf_raw_index_value" in line)
     assert store.count("rawValue") == 1
-    assert ("std::isinf(_pf_round_v)" in store) == (operation == "math.round")
-    assert "-std::numeric_limits<int64_t>::max()" in store
-    assert "9223372036854775808.0 ? std::numeric_limits<int64_t>::max()" in store
-    assert store.index("std::isnan(_pf_v)") < store.index("(int64_t)_pf_v")
-    read = next(line for line in cpp.splitlines() if "__pf_raw_index_value" in line)
-    assert "storedIndex" in read
+    assert read.count("storedIndex") == 1
+    # Round loses infinity at the store. Other producers keep it until the read.
+    rounded = operation == "math.round"
+    assert ("std::isinf(_pf_round_v) ? na<double>()" in store) == rounded
+    assert ("storedIndex = ([](auto _pf_v) -> double" in store) != rounded
+    assert ("== -9223372036854775808.0 ? na<double>() : std::trunc(_pf_v)" in store) != rounded
+    assert ("(int64_t)" in store) == rounded
+    assert "static_cast<int" not in store
+    conversion = store + read
+    assert ("std::isinf(_pf_v)" in read) != rounded
+    assert (
+        conversion.index("std::isinf(_pf_")
+        < conversion.index("_pf_v < -9223372036854775808.0 ? -std::numeric_limits<int64_t>::max()")
+        < conversion.index("_pf_v >= 9223372036854775808.0 ? std::numeric_limits<int64_t>::max()")
+        < conversion.index("!std::isnan(_pf_v)")
+        < conversion.index("(int64_t)_pf_v")
+    )
+    assert (
+        read.index("std::isnan(__pf_raw_index_value)")
+        < read.index("std::isinf(__pf_raw_index_value)")
+        < read.index("__pf_raw_index_wide<(long double)std::numeric_limits<int64_t>::min()")
+        < read.index("__pf_raw_index_wide>=-(long double)std::numeric_limits<int64_t>::min()")
+        < read.index("(int64_t)__pf_raw_index_value")
+    )
     assert "return na<__pf_array_value_type>();" in read
     assert '_PF_ARRAY_STOP("index_out_of_bounds", "get",' in read
 
@@ -63,8 +84,8 @@ int main() {
     low = "0 Index -9223372036854775807 is out of bounds. Array size is 2"
     high = "0 Index 9223372036854775807 is out of bounds. Array size is 2"
     rows = run_emitted_tu(cpp, driver, opt="-O2", label=operation).splitlines()
-    assert rows == [low, missing if operation == "math.round" else low, missing,
-                    missing if operation == "math.round" else high, high]
+    infinity = missing if operation == "math.round" else "0 " + INDEX_ERROR
+    assert rows == [low, infinity, missing, infinity, high]
 
 
 def test_narrow_index_and_store_preserve_sign_and_missingness():

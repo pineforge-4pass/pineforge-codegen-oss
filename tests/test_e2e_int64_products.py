@@ -213,10 +213,9 @@ def test_a_double_product_in_an_epoch_array_initializer_narrows():
     compile_cpp(cpp)
 
 
-def test_an_int_array_only_an_epoch_widens():
-    # A value wide only by arithmetic keeps the array's C++ int: a declared
-    # array<int> parameter, result or field (here the parameter and the
-    # method receiver) binds it, which a std::vector<int64_t> did not.
+def test_wide_products_reach_array_parameters_and_receivers():
+    # Both products can exceed 32 bits. Their arrays and shared parameter
+    # must agree on the wider element type.
     full = transpile_full(_script(
         "f(array<int> xs) => xs.size()\n"
         "method total(array<int> xs) => xs.sum()\n"
@@ -225,11 +224,11 @@ def test_an_int_array_only_an_epoch_widens():
         "ids = array.from(bar_index * 7200000, 1)\n"
         "plot(f(bars) + bars.total() + f(ids))\n"))
     cpp = full["cpp"]
-    assert "std::vector<int> bars" in cpp
-    assert "std::vector<int64_t>" not in cpp
+    assert "std::vector<int64_t> bars" in cpp
+    assert "std::vector<int64_t> ids" in cpp
     messages = [d.message for d in full["diagnostics"]]
-    assert sum("An array<int> element is stored as a 32-bit int" in m
-               for m in messages) == 2
+    assert not any("An array<int> element is stored as a 32-bit int" in m
+                   for m in messages)
     compile_cpp(cpp)
 
 

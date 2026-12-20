@@ -380,16 +380,18 @@ def prepare_array_widths(gen):
                 if (type_name, field.name) in fields:
                     connect({("field", type_name, field.name)}, slots(field.default, None))
 
-    with gen._int_width_scan(epoch_only=True):
+    # An element needs the same width as a scalar receiving that value.
+    # Copies and parameters share the element type through the graph.
+    with gen._int_width_scan(epoch_only=False):
         while True:
             before = len(wide)
             for storage, value, owner in seeds:
-                if gen._expr_returns_wide_int(value, owner, set(), None):
+                if storage and gen._widen_int_slot("int", value, owner) == "int64_t":
                     wide.update(storage)
             if requested:
                 # As for request tuples, preserve epoch width without changing
                 # the result family of arithmetic on floating point inputs.
-                with gen._int_width_scan(float_origins=False):
+                with gen._int_width_scan(epoch_only=True, float_origins=False):
                     for payload, owner in requested:
                         if gen._expr_returns_wide_int(payload, owner, set()):
                             wide.add(("lower_tf", id(payload)))

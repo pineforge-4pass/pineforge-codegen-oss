@@ -16,6 +16,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._e2e import reference_codegen, transpile_json
+from tests._legacy_cpp import legacy_literal_get, legacy_settings_freeze
 
 HEADER = '//@version=6\nstrategy("var aggregate init", initial_capital = 100000)\n'
 
@@ -215,4 +216,5 @@ plot(b.size() + draws.size())
         (before["ok"], len(before.get("cpp") or ""), before.get("diagnostics")),
         (after["ok"], len(after.get("cpp") or ""), after.get("diagnostics")),
     )
-    assert after["cpp"].encode() == before["cpp"].encode()
+    projected = legacy_literal_get(legacy_settings_freeze(after["cpp"]))
+    assert projected.encode() == before["cpp"].encode()

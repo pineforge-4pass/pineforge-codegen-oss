@@ -195,6 +195,7 @@ from .run_stops import request_stop
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_NAME, timeframe_from_seconds
 from .tv_string_trim import TV_STRING_TRIM_NAME
 from .tables import (
+    _integer_get_index,
     ARRAY_NEW_CTORS,
     ARRAY_METHODS,
     ARRAY_OPTIONAL_PARAMS,
@@ -830,11 +831,8 @@ class CallVisitor:
             return self._coerce_bool_expr(rendered, value_node)
         if (store and elem_spec is not None and elem_spec.kind == "primitive"
                 and elem_spec.name == "int"):
-            # A 64-bit value stored in a 32-bit element (an int array only an
-            # epoch widens, ``_wide_int_array_names``; a matrix<int>), or an
-            # int the emission holds as a double (an int that can be na): the
-            # crossing keeps na (quirk 9), and a braced initializer does not
-            # narrow implicitly.
+            # A narrow element must preserve missing values even when the
+            # expression uses a floating-point representation.
             return self._narrow_int_store(rendered, value_node)
         if (store and elem_spec is not None and elem_spec.kind == "primitive"
                 and elem_spec.name == "int64"):
@@ -843,39 +841,31 @@ class CallVisitor:
             return self._coerce_int_slot(rendered, value_node, "int64_t")
         return rendered
 
+    def _stored_get_index(self, node: ASTNode, value: str) -> str:
+        """Read the selected double slot only after the receiver is evaluated."""
+        if self._index_int_read_type(node) == "double" or id(node) in self._index_int_stores:
+            return _integer_get_index(value)
+        return value
+
     def _array_get_index_expr(self, node: ASTNode, render, emits_double) -> str:
-        """Keep infinity distinct from a missing index until the checked read."""
+        """Keep infinity distinct from a missing index on the bar doing the read."""
         if not isinstance(node, FuncCall) or len(node.args) != 1 or node.kwargs:
             return render(node)
         name, namespace = self._resolve_callee(node.callee)
         source = node.args[0]
         if namespace is None and name == "int" and emits_double(source):
-            # The getter truncates doubles itself. Preserve the cast's missing
-            # result for finite overflow and the reserved minimum integer.
-            owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
-            wide = self._expr_returns_wide_int(
-                node, owner, set(), getattr(self, "_active_call_site_idx", None))
-            width = "int64_t" if wide else "int"
-            return (
-                "([](double _pf_index) { "
-                f"constexpr double _pf_min = std::numeric_limits<{width}>::min(); "
-                "if (std::isfinite(_pf_index) && (_pf_index <= _pf_min || _pf_index >= -_pf_min)) "
-                f"return na<double>(); return _pf_index; }})({render(source)})"
-            )
-        if namespace == "math" and name == "round" and emits_double(source):
-            return (
-                "([](double _pf_index) { return std::isfinite(_pf_index) "
-                f"? _pf_index : na<double>(); }})({render(node)})"
-            )
-        # floor and ceil already pass their double results to the getter.
+            return _integer_get_index(render(source))
+        if namespace == "math" and name in ("floor", "ceil", "round") and emits_double(source):
+            return _integer_get_index(render(node))
         return render(node)
 
     def _array_method_args(
         self, method: str, arg_nodes: list, spec: TypeSpec | None,
     ) -> list[str]:
         if method == "get" and len(arg_nodes) == 1:
-            return [self._array_get_index_expr(
-                arg_nodes[0], self._visit_expr, self._emitted_value_is_double)]
+            index = arg_nodes[0]
+            value = self._array_get_index_expr(index, self._visit_expr, self._emitted_value_is_double)
+            return [self._stored_get_index(index, value)]
         elem_spec = (
             spec.element
             if spec is not None and spec.kind == "array" and spec.element is not None
@@ -1198,16 +1188,10 @@ class CallVisitor:
         return bound
 
     def _warn_narrow_int_element(self, node, spec, value_node) -> None:
-        """Warn once where a ``map<..., int>`` value, a ``matrix<int>``
-        element or an ``array<int>`` element (of an array no epoch widens,
-        ``_wide_int_array_names``) receives a value that can leave int32 (a
-        constant past it, ``_holds_wide_int_constant``, or a 64-bit value,
-        ``_expr_returns_wide_int``): the handle stores a C++ ``int``, where
-        TradingView's ``int`` is 64-bit. The element type also types the
-        handle's parameters and its ``values()`` / ``keys()`` / ``row()`` /
-        ``col()`` arrays (an array's, the declared ``array<int>`` parameters
-        and fields it is passed to), so it keeps the width it compiles
-        with."""
+        """An array store must agree with its planned element width.
+
+        Maps and matrices retain their existing fixed-width warning.
+        """
         if spec is None or value_node is None:
             return
         element = (spec.value if spec.kind == "map"
@@ -1216,20 +1200,21 @@ class CallVisitor:
         if (element is None or element.kind != "primitive"
                 or element.name != "int"):
             return
-        if not (self._holds_wide_int_constant(value_node)
-                or self._expr_returns_wide_int(value_node, None, set(), None)):
+        owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
+        if self._widen_int_slot("int", value_node, owner) == "int":
             return
+        if spec.kind == "array":
+            self._codegen_error(node, "An array<int> store would truncate a 64-bit integer.")
         warned = getattr(self, "_narrow_int_element_warned", None)
         if warned is None:
             warned = self._narrow_int_element_warned = set()
         if id(node) in warned:
             return
         warned.add(id(node))
-        kind = {"map": "map<..., int> value", "matrix": "matrix<int> element",
-                "array": "array<int> element"}[spec.kind]
+        kind = {"map": "map<..., int> value", "matrix": "matrix<int> element"}[spec.kind]
         self._codegen_warning(
             node,
-            f"{'An' if spec.kind == 'array' else 'A'} {kind} is stored as a "
+            f"A {kind} is stored as a "
             "32-bit int in PineForge; this value can "
             "exceed int32, where TradingView's int is 64-bit, and is truncated "
             "(or read as na) there.",

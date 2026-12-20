@@ -29,7 +29,7 @@ Names are expanded as registration expands them
 (``_substitute_tf_input_reads``: the expression the C++ renders and the run
 evaluates before the first bar), and a ``value`` is computed only over
 ``ScriptIndex.registration_value``'s grammar -- literals, inputs at their
-defaults, ``+ == != and or not``, ternaries and ``ticker.inherit`` /
+defaults, ``+ == != and or not``, float ordering, ternaries and ``ticker.inherit`` /
 ``standard`` -- so discovery states a value where the run computes the same
 one from the same expression.
 
@@ -44,6 +44,7 @@ from .ast_nodes import (
     BinOp, BoolLiteral, ExprStmt, FuncCall, Identifier, MemberAccess, NaLiteral,
     NumberLiteral, StringLiteral, Subscript, SwitchStmt, Ternary, UnaryOp,
 )
+from .codegen.constant_fold import fold_constant_expression
 from .errors import CompileError, Phase
 from .external_requests import FEED_LOWERING, LOWERING_ANNOTATION, _nodes, security_request_key
 from .pine_spelling import is_input_call, pine_string_literal
@@ -422,7 +423,8 @@ def _fold(state: _Fold, node, depth: int = 0):
     if isinstance(node, UnaryOp):
         operand = _fold(state, node.operand, depth)
         return (not operand) if node.op == "not" and isinstance(operand, bool) else _UNKNOWN
-    if isinstance(node, BinOp) and node.op in ("+", "==", "!=", "and", "or"):
+    if isinstance(node, BinOp) and node.op in (
+            "+", "==", "!=", "<", "<=", ">", ">=", "and", "or"):
         left = _fold(state, node.left, depth)
         if left is _UNKNOWN or left is _CHART:
             return _UNKNOWN
@@ -439,6 +441,15 @@ def _fold(state: _Fold, node, depth: int = 0):
                 return _UNKNOWN
             return (left and right) if node.op == "and" else (left or right)
         if type(left) is not type(right):
+            return _UNKNOWN
+        if isinstance(left, float):
+            # Registration treats floats at most 1e-10 apart as equal. Fold
+            # the resolved values so input defaults use the same rule.
+            value, proven = fold_constant_expression(
+                BinOp(left=NumberLiteral(value=left), op=node.op,
+                      right=NumberLiteral(value=right)), {}, {})
+            return value if proven else _UNKNOWN
+        if node.op not in ("==", "!="):
             return _UNKNOWN
         return (left == right) if node.op == "==" else (left != right)
     return _UNKNOWN
