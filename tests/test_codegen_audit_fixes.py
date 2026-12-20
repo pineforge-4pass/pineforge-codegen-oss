@@ -274,7 +274,7 @@ def test_array_stdev_biased_arg():
     assert f"auto {token}=(false);" in assignment
     assert f"_pf_bool_v = ({token})" in assignment
     assert "is_na(_pf_bool_v) ? false" in assignment
-    assert assignment.index("(false)") < assignment.index("arr.empty()")
+    assert assignment.index("(false)") < assignment.index("if(!_pf_n)")
 
 
 def test_array_stdev_no_arg_unchanged():
@@ -283,7 +283,7 @@ def test_array_stdev_no_arg_unchanged():
         "v = array.stdev(arr)\nplot(v)\n"
     )
     assert "_d=" not in cpp
-    assert "std::sqrt(__pf_s/arr.size())" in cpp
+    assert "std::sqrt(__pf_s/_pf_n)" in cpp
 
 
 def test_array_variance_biased_arg():

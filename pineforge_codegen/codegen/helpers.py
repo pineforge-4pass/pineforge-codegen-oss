@@ -635,6 +635,8 @@ CPP_TEMPORARY_NAMES = frozenset("""
     _pf_symbol _pf_colon _pf_color _pf_bar_back _pf_ema_seeding
     _pf_history_array _pf_history_offset _pf_matrix_target
     _pf_array_index_type
+    _pf_i _pf_n _pf_sum _pf_value _pf_peer _pf_low _pf_high _pf_ranked
+    _pf_missing _pf_needle _pf_size _pf_pos _pf_item _pf_first
     _pf_sort_descending _pf_sort_element _pf_sort_indices _pf_sort_i _pf_sort_j
     _pf_sort_left _pf_sort_right _pf_sort_left_na _pf_sort_right_na
 """.split())

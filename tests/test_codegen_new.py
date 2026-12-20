@@ -936,13 +936,13 @@ def test_array_stdev():
     src = "a = array.from(1.0, 2.0, 3.0)\nx = array.stdev(a)\n"
     cpp = _generate_raw(src)
     assert "std::sqrt" in cpp
-    assert "accumulate" in cpp
+    assert "_pf_sum+=_pf_value" in cpp
 
 
 def test_array_variance():
     src = "a = array.from(1.0, 2.0, 3.0)\nx = array.variance(a)\n"
     cpp = _generate_raw(src)
-    assert "accumulate" in cpp
+    assert "_pf_sum+=_pf_value" in cpp
 
 
 def test_array_mode():
@@ -966,7 +966,7 @@ def test_array_sort_indices():
 def test_array_standardize():
     src = "a = array.from(1.0, 2.0, 3.0)\nx = array.standardize(a)\n"
     cpp = _generate_raw(src)
-    assert "accumulate" in cpp
+    assert "_pf_sum+=_pf_value" in cpp
     assert "std::sqrt" in cpp
 
 

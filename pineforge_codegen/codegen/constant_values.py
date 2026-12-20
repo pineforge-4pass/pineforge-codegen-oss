@@ -67,10 +67,7 @@ def constant_number(owner, program, expr) -> int | float | None:
     if resolver is None:
         resolver = owner._constant_default_resolver = ConstantResolver(
             program, getattr(owner, "_budget", None))
-    proof = resolver._scalar(expr, 0, contract="number")
-    if proof is not None and proof.pine_type in (PineType.INT, PineType.FLOAT):
-        return proof.value
-    return None
+    return resolver.numeric_value(expr, contract="number")
 
 
 class ConstantResolver:
@@ -225,18 +222,30 @@ class ConstantResolver:
         proof = self.expression(default)
         return proof if proof is not None and proof.pine_type == contract.pine_type else None
 
+    def numeric_value(self, expr, *, contract):
+        proof = self._scalar(expr, 0, contract=contract)
+        if proof is not None and proof.pine_type in (PineType.INT, PineType.FLOAT):
+            return proof.value
+        return None
+
     def _binding(self, read, depth, *, contract="const"):
         binding = self.index.refs.get(id(read))
         declaration = self.index.decls.get(binding)
-        if (declaration is None or binding in self.index.unstable or binding in self.ambiguous
+        if (declaration is None or binding in self.ambiguous
                 or self.order[id(declaration)] >= self.order[id(read)]
                 or binding in self.active):
+            return None
+        # Only rounding can follow a var whose initializer is constant and
+        # whose value is never assigned again. A varip is always a runtime read.
+        if binding in self.index.unstable and not (
+                contract == "round" and declaration.is_var and not declaration.is_varip
+                and binding not in self.index.reassigned):
             return None
         qualifier = (declaration.annotations or {}).get("qualifier")
         explicit = qualifier == "const" and declaration.type_hint is not None
         inferred = (self.declaration_counts[binding] == 1 and (
             (contract == "input" and not qualifier and binding[0] == "global")
-            or (contract == "number" and qualifier in (None, "const"))
+            or (contract in ("number", "round") and qualifier in (None, "const"))
         ))
         if not (explicit or inferred):
             return None

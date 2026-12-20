@@ -4737,7 +4737,7 @@ class CallVisitor:
             # numbers so a helper cannot hide an input, a bar read or an effect.
             values = []
             for arg in call.args:
-                value = constant_number(self, self.ctx.ast, arg)
+                value = resolver.numeric_value(arg, contract="round")
                 if value is None:
                     return None
                 values.append(NumberLiteral(value=value, loc=arg.loc))
@@ -4750,7 +4750,7 @@ class CallVisitor:
         kwargs = {key: inline(arg) for key, arg in call.kwargs.items()}
         if None in args or None in kwargs.values():
             return None
-        value = constant_number(self, self.ctx.ast, replace(call, args=args, kwargs=kwargs))
+        value = resolver.numeric_value(replace(call, args=args, kwargs=kwargs), contract="round")
         return str(value) if type(value) is float else None
 
     def _visit_math_call(self, func_name: str, node: FuncCall) -> str:

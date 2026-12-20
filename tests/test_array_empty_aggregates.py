@@ -14,20 +14,20 @@ def _generate(body: str) -> str:
 @pytest.mark.parametrize(
     ("expression", "unsafe_operation"),
     [
-        ("array.sum(values)", "std::accumulate"),
-        ("array.avg(values)", "std::accumulate"),
+        ("array.sum(values)", "return _pf_sum;"),
+        ("array.avg(values)", "return _pf_sum/_pf_n;"),
         ("array.min(values)", "std::min_element"),
         ("array.max(values)", "std::min_element"),
-        ("array.range(values)", "std::max_element"),
+        ("array.range(values)", "_pf_high-_pf_low"),
         ("array.stdev(values)", "std::sqrt"),
         ("array.stdev(values, false)", "std::sqrt"),
-        ("array.variance(values)", "std::accumulate"),
-        ("array.variance(values, false)", "std::accumulate"),
+        ("array.variance(values)", "_pf_sum/_pf_n"),
+        ("array.variance(values, false)", "_pf_sum/_pf_n"),
         ("array.median(values)", "std::sort"),
-        ("array.mode(values)", "std::unordered_map"),
+        ("array.mode(values)", "return __pf_best;"),
         ("array.percentile_linear_interpolation(values, 50)", "c.back()"),
         ("array.percentile_nearest_rank(values, 50)", "__pf_c[__pf_r-1]"),
-        ("array.percentrank(values, 0)", "double v=__pf_array"),
+        ("array.percentrank(values, 0)", "auto _pf_ranked=__pf_array"),
         ("array.covariance(values, peers)", "__pf_ma/=__pf_n"),
     ],
 )
@@ -89,8 +89,8 @@ def test_empty_temporary_array_aggregate_evaluates_receiver_once():
 @pytest.mark.parametrize(
     ("expression", "argument_call", "guard"),
     [
-        ("array.stdev(values, biased())", "biased()", "values.empty()"),
-        ("array.variance(values, biased())", "biased()", "values.empty()"),
+        ("array.stdev(values, biased())", "biased()", "if(!_pf_n)"),
+        ("array.variance(values, biased())", "biased()", "if(!_pf_n)"),
         (
             "array.percentile_linear_interpolation(values, percentage())",
             "percentage()",
