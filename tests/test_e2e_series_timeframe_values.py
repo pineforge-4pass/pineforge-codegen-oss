@@ -34,61 +34,16 @@ START_MS = 1704067200000  # 2024-01-01 00:00 UTC
 END_MS = 1709251200000  # 2024-03-01 00:00 UTC, inclusive
 HOUR_MS = 3_600_000
 
-# Known pre-existing engine difference (a missing second fill), measured on
-# the v1.9.1 tag, main and every head. Cause, decoded on a literal na-quantity
-# source (the placed set of 178 entries and every quantity equal): the quantity
-# of that order is na (the daily request is na on the first day), so it is
-# sized at the full equity. TradingView cuts that quantity to the symbol's
-# quantity step and then checks that the order is affordable at the fill; the
-# engine applies no quantity step in a plain run, so the uncut quantity costs
-# slightly more than the equity at the fill and the order is declined (the same
-# happens for a literal na quantity with no request at all). This pin MUST FLIP
-# to plain equality, by emptying the table, when the engine applies the step.
-# Every other cell must remain exactly equal.
-KNOWN_TAPE_ONLY = {
-    "explicit-parity": (1704132000000,),
-    "if-parity": (1704132000000,),
-}
+# The run applies the symbol's quantity step, so every entry the tape lists
+# is also an engine entry: no source has a known tape-only cell. The name
+# stays for the join check and its self-check.
+KNOWN_TAPE_ONLY: dict[str, tuple[int, ...]] = {}
 STATE_SOURCES = ("history-parity", "sma-parity")
 
-# Values are measured on the native run (engine a3e7822e, the BTCUSDT hourly
-# feed of 1,441 bars); this pin is exact in both directions. Keys: the six
-# reports below. Each value has equal (int), different (int), and
-# different_sha256 (hex str: sha256 of the sorted different entry times as
-# decimal milliseconds, one per line). In these logs the engine's raw quantity
-# is above the tape's on every different entry (never below) and by at most
-# one unit of the tape's last digit. This MUST become plain equality (empty
-# this table and turn the reports into exact assertions, 477 equal and 0
-# different) when the engine's quantity computation is fixed at its root (the
-# order quantity cut to the symbol's quantity step). The pin also moves with
-# ANY change of the engine's order-quantity rounding: a change of these
-# numbers means verify the fix, then re-measure and update or empty the pin.
-LAST_DIGIT_BASELINE: dict[str, dict] = {
-    "history-parity": {
-        "equal": 226, "different": 251,
-        "different_sha256": "9b48153973aa82d14d8e1d2a89acaad38215086de4624f10101241383497f261",
-    },
-    "history-fixed-60": {
-        "equal": 240, "different": 237,
-        "different_sha256": "7b33fe3eba1402876117b22d2ae9886b2497d624f56c41557e78ce0555f28376",
-    },
-    "history-fixed-240": {
-        "equal": 227, "different": 250,
-        "different_sha256": "a32bfbdae576d58918a3074abcb2983e63b5368a1759cfaa1190b2b03eab23cd",
-    },
-    "sma-parity": {
-        "equal": 254, "different": 223,
-        "different_sha256": "d81b0b67ea825ae98b1c12a1e29bbb5a731846b314329cbb0da09f96b0241172",
-    },
-    "sma-fixed-60": {
-        "equal": 255, "different": 222,
-        "different_sha256": "fd80e1e9ee8462bcb421d8721d0686741d364285c638a219e9855583ad8caa97",
-    },
-    "sma-fixed-240": {
-        "equal": 232, "different": 245,
-        "different_sha256": "0ade63cc2a5a99971f62bf8879372f7e891fcefd9b188af34c19c5006591a253",
-    },
-}
+# The run applies the symbol's quantity step (runtime_overrides qty_step),
+# so the state reports are plain equality and no last-digit table remains.
+# The name stays for the self-checks, which pass their own synthetic table.
+LAST_DIGIT_BASELINE: dict[str, dict] = {}
 
 
 @dataclass(frozen=True)
@@ -443,7 +398,10 @@ def native_entries(native_inputs, tmp_path_factory):
             assert result["ok"], result.get("diagnostics")
             build_strategy_library(result["cpp"], directory)
             blob, _, stderr = run_strategy(
-                engine, directory, feed, {"input_tf": "60", "script_tf": "60"}, "values")
+                engine, directory, feed,
+                {"input_tf": "60", "script_tf": "60",
+                 "runtime_overrides": {"qty_step": 0.00001}},
+                "values")
             (directory / "run.stderr").write_text(stderr, encoding="utf-8")
             cache[source] = _engine_entries(blob)
         return cache[source]
@@ -460,10 +418,8 @@ def test_native_entry_quantities_match_committed_tape_rules(
     log = _join_log(entries, tape, comparison)
     destination = _write_log(tmp_path, case.fixture, log)
     if case.fixture in STATE_SOURCES:
-        # Disclosed pre-existing difference of the engine's quantity computation
-        # against TradingView (last digit). This MUST FLIP to equality, by
-        # turning the report into an exact assertion, when its root fix lands.
-        # Do not invent or pin counts before the native measurement.
+        # The run applies the symbol's quantity step, so every report must
+        # match the tape exactly: all 477 entries equal, none different.
         reports = [(case.fixture, comparison)]
         for arm in ("60", "240"):
             source = f"{case.fixture.removesuffix('-parity')}-fixed-{arm}"
@@ -477,7 +433,8 @@ def test_native_entry_quantities_match_committed_tape_rules(
         # Report every source before any assertion, retaining all cells.
         for source, report in reports:
             _assert_state_structure(report, source)
-            _assert_last_digit_baseline(report, source, LAST_DIGIT_BASELINE, source)
+            assert report.equal == 477 and report.different == (), (
+                f"{source}: {report.summary()}")
     else:
         # No warm-up entries are excluded, including the first scheduled fill.
         _assert_matches(comparison, f"{case.fixture}; join-log={destination}")
@@ -799,8 +756,11 @@ def test_join_self_check_reports_changed_entry_set(case: Case, change: str) -> N
         _join_log(engine, tape, comparison).decode("utf-8"))
 
 
-@pytest.mark.parametrize("source", tuple(KNOWN_TAPE_ONLY))
-def test_join_self_check_requires_exact_known_missing_cell(source: str) -> None:
+@pytest.mark.parametrize("source", ("explicit-parity", "if-parity"))
+def test_join_self_check_requires_exact_known_missing_cell(
+        source: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The table is empty now; the check still covers a known missing cell.
+    monkeypatch.setitem(KNOWN_TAPE_ONLY, source, (1704132000000,))
     case = next(case for case in CASES if case.fixture == source)
     engine, tape = _tape_control(case)
     known = (1704132000000,)
