@@ -5,7 +5,7 @@ bar magnifier and one that does not on the chart bars alone. The generated
 strategy library exports ``strategy_declares_bar_magnifier()`` (returning 1)
 exactly when the script declares the magnifier; which feed and run parameters
 realise it is the host's choice. ``fixtures/bar_magnifier`` holds two
-TradingView tapes of one synthetic bracket script on BINANCE:ETHUSDT.P 15
+Reference tapes of one synthetic bracket script on one instrument at 15
 (see its README): ``mi-fx-us_eq_a-15`` declares the magnifier, its twin
 ``w9mag-fx-us_eq_a-15-off`` does not, and TradingView's exits differ on 7 of their
 24 trades.
@@ -51,7 +51,7 @@ BUILDS = ("lane", "base")
 TAPE_UTC_OFFSET_HOURS = 8
 # TradingView's chart of both tapes: 2026-01-29 .. 2026-02-01.
 WINDOW_MS = (1769644800000, 1769904000000)
-MINTICK = 0.01  # BINANCE:ETHUSDT.P; the bracket is +-400 ticks
+MINTICK = 0.01  # the instrument's tick; the bracket is +-400 ticks
 
 
 def _window(src: Path, out: Path) -> Path:
