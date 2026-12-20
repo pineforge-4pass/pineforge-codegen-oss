@@ -23,6 +23,7 @@ from ..ast_nodes import (
     TypeDecl, EnumDecl, MethodDef, TypeField,
 )
 from ..symbols import (
+    SCALAR_TYPE_NAMES,
     PineType,
     Symbol,
     SymbolTable,
@@ -10023,10 +10024,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             for val in node.kwargs.values():
                 self._visit(val)
 
-            # Unlike time and time_close, timestamp has no variable symbol.
-            # Preserve its integer result through function return inference
-            # so the emitter can follow the epoch across the call boundary.
-            if func_name == "timestamp":
+            # Casts and timestamp have no variable symbol. Keep the signature's
+            # result through aliases and returns, even when the operand is na.
+            if func_name in SCALAR_TYPE_NAMES or func_name == "timestamp":
                 return sigs.get_return_type(None, func_name, len(node.args) + len(node.kwargs))
 
             # Check if it's a known symbol
@@ -11294,24 +11294,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if ns == "size":
                 return PineType.INT
 
-            # currency.* constants (USD, EUR, TWD, etc.)
-            if ns == "currency":
-                return PineType.STRING
-
             # Sort-direction constants use string storage, including when
             # propagated through helper parameters and return values.
             if ns == "order":
-                return PineType.STRING
-
-            # format.* constants — Pine ``const string`` ("mintick",
-            # "percent", ...). Codegen emits them as std::string literals
-            # (consumed by pine_str_tostring), so bare reads must type STRING
-            # for the declared C++ variable to match.
-            if ns == "format":
-                return PineType.STRING
-
-            # text.* constants (align_left, align_right, etc.)
-            if ns == "text":
                 return PineType.STRING
 
             # extend.* constants (left, right, both, none)

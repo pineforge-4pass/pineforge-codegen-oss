@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import NoReturn
 
 from . import signatures as sigs
-from .ast_nodes import ASTNode, FuncCall, FuncDef, MemberAccess, MethodDef, Program
+from .ast_nodes import ASTNode, FuncCall, FuncDef, MemberAccess, MethodDef, NaLiteral, Program
 from .diagnostic_codes import render_diagnostic
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from .limits import syntax_children
@@ -66,6 +67,23 @@ def bind_array_namespace_calls(program: Program) -> None:
         if bound is not None:
             call.args = bound
             call.kwargs = {}
+
+
+def array_from_element_type(
+    arguments: Iterable[tuple[ASTNode, TypeSpec | None]],
+) -> TypeSpec | None:
+    """A bare na takes its peers' type; a cast of na has its own type."""
+    elements = [spec for arg, spec in arguments if not isinstance(arg, NaLiteral)]
+    if not elements:
+        return TypeSpec.primitive("float")
+    kinds = {spec.name if spec.kind == "primitive" else None
+             for spec in elements if spec is not None}
+    if kinds <= {"int", "int64", "float"}:
+        if "float" in kinds:
+            return TypeSpec.primitive("float")
+        if "int64" in kinds and all(elements):
+            return TypeSpec.primitive("int64")
+    return elements[0]
 
 
 def array_result_spec(method: str, receiver: TypeSpec | None) -> TypeSpec | None:

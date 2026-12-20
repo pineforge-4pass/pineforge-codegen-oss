@@ -433,8 +433,9 @@ def test_payload_runs_on_the_symbols_own_bars(tmp_path_factory, lookahead):
         + TRADE))
     work = base / "xe-context"
     build(source, work)
+    # The stated start keeps the two earlier bars as the context's history.
     result = run(engine, work, feed_path, write_root(base, "xe-context", "BINANCE:ETHUSDT", "15",
-                                                    [other]))
+                                                    [other]), start_ms=other.bars[0][0])
     assert result.ok, result.error
     closes = [bar[2] for bar in other.bars]
     ema = _sma_seeded_ema(closes, 3)

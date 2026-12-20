@@ -372,7 +372,10 @@ public:
         row.exit_time = bar.timestamp;
         row.entry_bar_index = row.exit_bar_index = 0;
         row.entry_id = row.exit_id = row.entry_comment = row.exit_comment = text_;
-        record_close_trade(std::move(row));
+        // A whole close with no surviving lot: the booked profit is the
+        // row's own pnl and no entry fee stays outstanding.
+        const double booked = row.pnl;
+        record_close_trade(std::move(row), booked, 0.0, text_);
         GeneratedStrategy::on_source_bar(bar);
     }
 };

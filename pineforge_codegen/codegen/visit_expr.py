@@ -92,7 +92,7 @@ from ..limits import iter_ast_nodes
 from ..parser import short_circuits
 from ..pine_spelling import expr_start, member_path, name_span
 from ..symbols import TypeSpec
-from ..builtin_constants import ENUM_CONSTANT_VALUES, builtin_constant
+from ..builtin_constants import ENUM_CONSTANT_VALUES, constant_value
 from ..external_requests import UNPINNED_ANNOTATION
 from ..ast_nodes import (
     ASTNode,
@@ -1030,7 +1030,7 @@ class ExprVisitor:
             sizing = self._builtin_sizing_constant(node)
             if sizing is not None:
                 return self._visit_expr(StringLiteral(value=sizing.value))
-            constant = builtin_constant(ns, node.member)
+            constant = constant_value(ns, node.member)
             if constant is not None:
                 return f'std::string("{self._cpp_string_escape(constant.value)}")'
             constants = NAMESPACE_CONSTANTS.get(ns)
@@ -1369,8 +1369,6 @@ class ExprVisitor:
             if ns == "table" and node.member == "all":
                 # Table handles have no snapshot storage yet.
                 return "0"
-            if ns == "currency":
-                return f'std::string("{self._cpp_string_escape(node.member)}")'
 
         # Handle nested member access: strategy.oca.reduce, strategy.closedtrades.profit(), etc.
         if isinstance(node.object, MemberAccess):

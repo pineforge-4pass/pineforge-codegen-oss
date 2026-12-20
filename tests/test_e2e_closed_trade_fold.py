@@ -238,7 +238,8 @@ def _assert_witnesses(name: str, report: dict, coof: bool) -> None:
             assert len({row["exit_id"] for row in group}) == 2  # Both legs filled.
         assert max(row["value"] for row in _trace(report, "sameBarPair")) == 1.0
         _assert_last_literals(report, {
-            "rows": 1800.0,  # 600 * (two bracket slices + one spare lot).
+            # The last spare lot closes immediately on the last bar, after its calculation.
+            "rows": 1799.0,  # 600 * (two bracket slices + one spare lot) - 1.
             "positive": 1200.0,  # Both bracket legs win; spare lots close flat.
             "total": 3600.0,  # 600 * (2 * 1 + 2 * 2), plus flat spare lots.
         })
@@ -273,18 +274,23 @@ def _assert_witnesses(name: str, report: dict, coof: bool) -> None:
         assert trades[-1]["exit_comment"] == "flatten"
         _assert_last_literals(report, {
             "longRows": 300.0,  # 600 alternating entries start with a long.
-            "shortRows": 300.0,  # The final flatten closes the 300th short.
+            # The final flatten closes the 300th short after the last calculation.
+            "shortRows": 299.0,
         })
     elif name == "immediate_close":
         before = _trace(report, "beforeClose")
         after = _trace(report, "afterClose")
         deltas = [right["value"] - left["value"] for left, right in zip(before, after)]
         assert len(before) == len(after)
-        assert set(deltas) == {0.0, 1.0}  # Only the one-unit immediate close adds a row.
-        assert deltas.count(1.0) == 600  # Exactly one close before the loop per four bars.
+        assert set(deltas) == {0.0}  # An immediate close is booked after the calculation.
+        rises = [right["value"] - left["value"] for left, right in zip(after, before[1:])]
+        assert set(rises) == {0.0, 1.0}
+        assert rises.count(1.0) == 600  # Each close shows at the next calculation: one per four bars.
     elif name == "margin":
         # 50% margin on 19900 * 100 uses 995000; a drop to 20 exhausts equity.
-        assert any(row["exit_id"] == "__margin_call__" for row in trades)
+        # A margin call closes the position under the close-all name, with its own comment.
+        assert any(row["exit_id"] == "Close position order"
+                   and row["exit_comment"] == "Margin call" for row in trades)
         assert max(row["value"] for row in _trace(report, "marginExit")) == 1.0
         assert len(trades) >= 601  # 600 ordinary trades plus at least one liquidation.
 
@@ -308,7 +314,7 @@ def _assert_witnesses(name: str, report: dict, coof: bool) -> None:
     ("partial_close", 3000, 1200, 1),  # 3000 / 5 * two slices per entry.
     ("close_all", 2400, 1200, 1),  # 2400 / 4 * two pyramided entry IDs.
     ("reversals", 2400, 600, 1),  # 599 reversals and one immediate final flatten.
-    ("immediate_close", 2400, 600, 1),  # 2400 / 4 closes booked inside the body.
+    ("immediate_close", 2400, 600, 1),  # 2400 / 4 closes, each booked after its calculation.
     ("margin", 2408, None, 1),  # 600 regular closes, then a variable number of margin slices.
 ])
 def test_closed_trade_folds_match_plain_at_every_calculation(
@@ -339,7 +345,7 @@ def test_fold_matches_plain_on_an_aggregated_chart(native_runner, tmp_path):
     _assert_witnesses("summation_loop", actual, False)
 
 
-def test_trailing_exit_order_can_change_without_a_new_trade(native_runner, tmp_path):
+def test_trailing_exit_order_stays_without_a_new_trade(native_runner, tmp_path):
     source = _source("exit_key_change")
     feed = _write_feed(tmp_path / "bars.csv", 2400, kind="exit_key_change")
     fast = _build(native_runner, source, tmp_path / "fast", fast=True)
@@ -352,29 +358,14 @@ def test_trailing_exit_order_can_change_without_a_new_trade(native_runner, tmp_p
             assert _at(report, "closedCount", bar) == 2.0  # No fill joins the trailing pair.
         assert _at(report, "firstExit", 2) == 1.0  # The global X was placed before paired Y.
         assert _at(report, "firstExit", 3) == 1.0  # X is reissued after this publication.
-        assert _at(report, "firstExit", 4) == 2.0  # Paired X now sorts after paired Y.
+        # X (101) closes before Y (102) on the way up, and a closed row keeps its place.
+        assert _at(report, "firstExit", 4) == 1.0  # The reissued X works on the open rest only.
         # ((2**53 + 1) + 2) rounds to 2**53 + 2, whose low mantissa bit is one.
         assert _bits(_at(report, "seededProfit", 3)) == 0x4340000000000001
-        # ((2**53 + 2) + 1) ties upward to 2**53 + 4 after the two rows swap.
-        assert _bits(_at(report, "seededProfit", 4)) == 0x4340000000000002
-        assert _at(report, "total", 4) == 3.0  # Both row orders still have profit 1 + 2.
-
-    # A cursor that settles every previously seen row must miss the changed order.
-    mutant_cpp, replacements = re.subn(
-        r"(?m)^([ \t]*)if \(_pf_ctf0_n < _pf_ctf0_seen",
-        r"\1_pf_ctf0_limit = _pf_ctf0_final;\n\1if (_pf_ctf0_n < _pf_ctf0_seen",
-        fast.cpp)
-    assert replacements == 1
-    directory = tmp_path / "settle_entire_previous_count"
-    directory.mkdir()
-    build_strategy_library("#undef PINEFORGE_CLOSED_TRADE_FOLD_VERIFY\n" + mutant_cpp,
-                           directory)
-    mutant = Compiled(native_runner.Strategy(directory / "strategy.so"), mutant_cpp)
-    broken = _run(mutant, feed)
-    assert _at(broken, "firstExit", 4) == 2.0  # Ledger still swaps; only the cursor changed.
-    # The incorrect prefix preserves the pre-swap 2**53 + 2 instead of 2**53 + 4.
-    assert _bits(_at(broken, "seededProfit", 4)) == 0x4340000000000001
-    assert _bits(_at(broken, "seededProfit", 4)) != _bits(_at(expected, "seededProfit", 4))
+        assert _bits(_at(report, "seededProfit", 4)) == 0x4340000000000001  # Same rows, same order.
+        assert _at(report, "total", 4) == 3.0  # Profit 1 + 2.
+    # No checks on a cursor that settles every previously seen row: the closed rows never swap,
+    # so such a cursor gives the same values as the fold, and only the comparison above holds.
 
 
 def _instrument_steps(cpp: str) -> str:

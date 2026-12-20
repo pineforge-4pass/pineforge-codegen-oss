@@ -2849,6 +2849,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # element type. The original declaration must remain the compatibility
         # baseline used to reject matrix<int> := matrix<float>.
         gem = getattr(self.ctx, "global_expr_map", {}) or {}
+        array_hints = {}
         for stmt, _in_loop in self._walk_global_scope_with_loopflag(
             getattr(self.ctx.ast, "body", []), False
         ):
@@ -2857,6 +2858,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             from_selection = False
             if stmt.type_hint:
                 declared_spec = self._type_spec_from_hint_name(stmt.type_hint)
+                if declared_spec is not None and declared_spec.kind == "array":
+                    # Match the constructor's destination, including an
+                    # explicit float array initialized entirely from ints.
+                    array_hints[id(stmt.value)] = declared_spec
             elif isinstance(stmt.value, (Ternary, IfStmt, SwitchStmt)):
                 declared_spec = self._type_spec_from_expr(stmt.value)
                 if declared_spec is None:
@@ -2921,7 +2926,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._array_vars.add(name)
                 spec = self._widen_array_spec_for_name(
                     name,
-                    self._type_spec_from_expr(expr) or self._array_spec_for_name(name),
+                    array_hints.get(id(expr)) or self._type_spec_from_expr(expr)
+                    or self._array_spec_for_name(name),
                 )
                 self._collection_types[name] = spec
             elif ns == "map" and fn == "new":
@@ -2944,7 +2950,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._array_vars.add(name)
                 spec2 = self._widen_array_spec_for_name(
                     name,
-                    self._type_spec_from_expr(expr) or self._array_spec_for_name(name),
+                    array_hints.get(id(expr)) or self._type_spec_from_expr(expr)
+                    or self._array_spec_for_name(name),
                 )
                 self._collection_types[name] = spec2
                 continue

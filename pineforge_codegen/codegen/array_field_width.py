@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 
+from ..array_binding import array_from_element_type
 from ..ast_nodes import (
     Assignment, BinOp, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, Subscript, SwitchStmt,
@@ -194,17 +195,13 @@ def prepare_array_widths(gen):
             if gen._expr_is_int64_builtin(expr):
                 return TypeSpec.primitive("int")
             if ns == "array" and fn == "from" and expr.args:
-                elements = [spec_of(arg, owner, seen)
-                            or gen._array_from_element_spec(arg) for arg in expr.args]
-                known = [spec for spec in elements if spec is not None]
-                if known and all(spec.kind == "primitive" and spec.name in {
-                        "int", "int64", "float"} for spec in known):
-                    name = ("float" if any(spec.name == "float" for spec in known)
-                            else "int64" if any(spec.name == "int64" for spec in known)
-                            else "int")
-                    return TypeSpec.array(TypeSpec.primitive(name))
+                # Width planning can see only part of a lexical scope. Keep
+                # the known elements so a later wide integer still seeds it.
+                known = [(arg, spec) for arg in expr.args
+                         if (spec := spec_of(arg, owner, seen)
+                             or gen._array_from_element_spec(arg)) is not None]
                 if known:
-                    return TypeSpec.array(known[0])
+                    return TypeSpec.array(array_from_element_type(known))
             callees = gen._wide_callable_args(expr)
             if callees:
                 info = callees[0][0]

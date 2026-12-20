@@ -54,7 +54,7 @@ from ..cpp_names import cpp_identifier_fragment
 from ..errors import CodegenInvariantError, Phase
 from ..external_requests import UNPINNED_ANNOTATION
 from ..limits import iter_ast_nodes, syntax_children
-from ..builtin_constants import BUILTIN_ENUM_STORAGE, builtin_constant, is_builtin_enum
+from ..builtin_constants import BUILTIN_ENUM_STORAGE, constant_value, is_builtin_enum
 from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type
 from ..matrix_overloads import matrix_sum_has_rhs
 from ..reference_casts import na_reference_cast_kind
@@ -76,7 +76,10 @@ from .helpers import (
     ternary_cpp_type,
 )
 from .. import signatures as sigs
-from ..array_binding import ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_arguments, array_result_spec
+from ..array_binding import (
+    ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_arguments, array_from_element_type,
+    array_result_spec,
+)
 from .tables import (
     ALERT_FREQ_VALUES,
     ARRAY_ARGS_READ_REPEATEDLY,
@@ -2885,6 +2888,15 @@ class TypeInferer:
         spec = self._type_spec_from_expr(node)
         if spec is not None:
             return spec
+        if isinstance(node, Identifier):
+            # The global UDT registry masks primitive names after member
+            # planning. A temporary array (e.g. a function return) has no
+            # target declaration to restore the element type at emission.
+            binding = self.ctx.identifier_decl_bindings.get(id(node))
+            symbol = self.ctx.symbols.resolve(node.name)
+            if (binding is not None and getattr(symbol, "_pf_decl_node_id", None) == binding[0]
+                    and symbol.pine_type.value in SCALAR_TYPE_NAMES):
+                return TypeSpec.primitive(symbol.pine_type.value)
         if isinstance(node, FuncCall):
             func_name, namespace = self._resolve_callee(node.callee)
             # Scalar builtin results need not carry a TypeSpec. Recover a
@@ -3375,7 +3387,7 @@ class TypeInferer:
             if ns is not None:
                 if self._builtin_sizing_constant(node) is not None:
                     return TypeSpec.primitive("string")
-                constant = builtin_constant(ns, node.member)
+                constant = constant_value(ns, node.member)
                 if constant is not None:
                     return constant.type_spec
             return None
@@ -3502,30 +3514,10 @@ class TypeInferer:
                 if targs:
                     return TypeSpec.array(self._type_spec_from_hint_name(targs[0]) or TypeSpec.udt(targs[0]))
                 if func_name == "from" and node.args:
-                    elem_specs = [
-                        self._array_from_element_spec(arg)
-                        for arg in node.args
-                    ]
-                    if any(
-                        s is not None and s.kind == "primitive" and s.name == "float"
-                        for s in elem_specs
-                    ) and all(
-                        (s is None or (s.kind == "primitive" and s.name in ("int", "int64", "float")))
-                        for s in elem_specs
-                    ):
-                        return TypeSpec.array(TypeSpec.primitive("float"))
-                    if any(
-                        s is not None and s.kind == "primitive" and s.name == "int64"
-                        for s in elem_specs
-                    ) and all(
-                        s is not None and s.kind == "primitive" and s.name in ("int", "int64")
-                        for s in elem_specs
-                    ):
-                        return TypeSpec.array(TypeSpec.primitive("int64"))
-                    return TypeSpec.array(
-                        elem_specs[0]
-                        or TypeSpec.primitive("float")
+                    element = array_from_element_type(
+                        (arg, self._array_from_element_spec(arg)) for arg in node.args
                     )
+                    return TypeSpec.array(element or TypeSpec.primitive("float"))
                 return TypeSpec.array(TypeSpec.primitive("float"))
             if namespace == "array" and func_name in ARRAY_TYPED_RESULTS:
                 receiver_key = "id1" if func_name == "concat" else "id"
@@ -7020,7 +7012,7 @@ class TypeInferer:
                     and (owner is None or owner.kind != "udt")):
                 return "std::string"
             if ename is not None:
-                constant = builtin_constant(ename, node.member)
+                constant = constant_value(ename, node.member)
                 if constant is not None:
                     return self._type_spec_to_cpp(constant.type_spec)
             if ename == "color":
@@ -7032,9 +7024,7 @@ class TypeInferer:
                 return "int"
             if ename == "strategy" and node.member == "account_currency":
                 return "std::string"
-            # format.* constants emit std::string literals (consumed by
-            # pine_str_tostring); bare reads must declare std::string.
-            if ename in ("format", "currency", "order"):
+            if ename == "order":
                 return "std::string"
             if ename == "session" and node.member in ("regular", "extended"):
                 return "std::string"

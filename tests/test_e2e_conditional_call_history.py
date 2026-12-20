@@ -265,11 +265,12 @@ def test_control_strategy_state_reader_stays_in_its_arm(engine, tmp_path):
     # CONTROL: the condition closes the position at once and the callee reads
     # the closed trade count, so the read keeps its in-arm lowering and gives
     # the plain call's values. The entries of bars 0 and 4 fill at the next
-    # bar's open. On bars 2 and 6 the close is booked before the plain call
-    # runs (tests/test_e2e_closed_trade_fold.py pins that booking), so the
-    # call adds a count of 1, then of 2: 1 and 1 + 2; the other bars read -1.
-    # Sampling the call before the statement would add the count from before
-    # the close. TradingView's order for this shape is not measured.
+    # bar's open. An immediate close trades right after the calculation that
+    # sends it, not inside it, so on bars 2 and 6 the call still reads the
+    # count from before the close: 0, then 0 + 1; the other bars read -1.
+    # Because the count is the same before and after the statement, this
+    # control shows the read stays in its arm but cannot tell it from a read
+    # sampled before the statement. The order is not measured on the platform.
     definitions = """flatten() =>
     strategy.close("L", immediately = true)
     true
@@ -290,7 +291,7 @@ count() =>
     subject = _trace(runs, "boundary", bars)
     control = _trace(runs, "plain", bars)
     assert [row["value"] for row in control] == [
-        -1.0, -1.0, 1.0, -1.0, -1.0, -1.0, 3.0, -1.0,
+        -1.0, -1.0, 0.0, -1.0, -1.0, -1.0, 1.0, -1.0,
     ]
     compared, missed, first = per_bar_mismatches(subject, control)
     assert compared == bars

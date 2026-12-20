@@ -79,6 +79,48 @@ string joined = values.join("|")
     assert [nan if x == "na" else float(x) for x in actual] == pytest.approx(expected, nan_ok=True)
 
 
+@pytest.mark.parametrize("items", ["na, 2, 6", "2, na, 6", "2, 6, na", "2, int(na), 6"])
+def test_array_from_missing_position_keeps_the_integer_type(items):
+    # Bare na takes the present ints' type; int(na) already has it.
+    # The joins are NaN|2|6, 2|NaN|6, 2|6|NaN and 2|NaN|6.
+    source = f'//@version=6\nstrategy("Gaps")\nreadings = array.from({items})\n'
+    program = Parser(Lexer(source).tokenize(), source=source).parse()
+    ctx = Analyzer(program).analyze()
+    assert str(ctx.collection_types["readings"]) == "array<int>"
+    cpp = CodeGen(ctx).generate()
+    assert "std::vector<int> readings;" in cpp
+    assert "readings = std::vector<int>{" in cpp
+    assert "na<int>()" in cpp
+
+
+def test_returned_array_keeps_cast_element_types():
+    # int(na) is a missing int and int(6) is 6. Returning the array does
+    # not promote either element: joining it with "|" gives NaN|6.
+    cpp = transpile("""//@version=6
+strategy("Returned gaps")
+gap = int(na)
+six = int(6)
+makeReadings() => array.from(gap, six)
+readings = makeReadings()
+plot(readings.size())
+""")
+    assert "std::vector<int> makeReadings" in cpp
+    assert "std::vector<int>{" in cpp
+    assert "std::vector<int> readings;" in cpp
+
+
+def test_float_array_destination_promotes_integer_elements():
+    # The declared element type converts 6 to 6.0 and keeps na missing:
+    # the float join is NaN|6.000000.
+    cpp = transpile("""//@version=6
+strategy("Float destination")
+array<float> readings = array.from(int(na), 6)
+plot(readings.size())
+""")
+    assert "std::vector<double> readings;" in cpp
+    assert "readings = std::vector<double>{" in cpp
+
+
 def test_equal_decimals_with_a_gap_standardize_to_ones():
     # The sum of three copies divided by three need not equal the original.
     actual = _observe("float", """

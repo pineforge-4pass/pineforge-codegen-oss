@@ -164,6 +164,20 @@ def test_what_the_checker_finds_in_an_arm_warns():
     compile_cpp(out["cpp"], label="text constant in an arm")
 
 
+@pytest.mark.parametrize("value", [
+    "if close > open\n            text.align_center\n        else\n            text.align_right",
+    "close > open ? text.align_center : text.align_right",
+])
+def test_nested_selection_of_text_constants_keeps_string_storage(value):
+    # Both alternatives are strings, so the inner selection and the outer
+    # switch must store "align_center" or "align_right" in a string.
+    cpp = transpile(HEAD + f"alignment = switch\n    barstate.islast =>\n        {value}\n"
+                    '    => "fallback"\nx = 1\n' + TAIL)
+    assert "std::string alignment =" in cpp
+    assert 'std::string("align_center")' in cpp
+    assert 'std::string("align_right")' in cpp
+
+
 def test_a_library_keyword_binds_by_its_spelled_name():
     """A library's own keyword call binds by the parameter's spelled name,
     whichever function the inliner renamed first: ``f(n = 2)`` read the
