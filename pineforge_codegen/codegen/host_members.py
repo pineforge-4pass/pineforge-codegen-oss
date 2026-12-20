@@ -48,6 +48,7 @@ HOST_MEMBER_NAMES = frozenset({
     "closed_trade_exit_id_equals",
     "closed_trade_exit_price",
     "closed_trade_exit_time",
+    "closed_trade_index",
     "closed_trade_max_drawdown",
     "closed_trade_max_drawdown_percent",
     "closed_trade_max_runup",

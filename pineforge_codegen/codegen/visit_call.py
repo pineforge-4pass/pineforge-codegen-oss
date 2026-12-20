@@ -1511,6 +1511,8 @@ class CallVisitor:
             return kinds.pop()
         if not isinstance(node, FuncCall) or depth > 8:
             return "keep"
+        if id(node) in self._array_widths.converted_requests:
+            return "fresh"
         callee = node.callee
         info = None
         if isinstance(callee, Identifier):
@@ -2803,9 +2805,19 @@ class CallVisitor:
                          if item.get("callsite_idx") == self._active_call_site_idx),
                         candidates[0],
                     )
-                    if chosen.get("series_tf_sites"):
-                        return self._security_series_tf_value(chosen, ltf_all_args[1])
-                    return f"_req_sec_lower_tf_{chosen['sec_id']}"
+                    result = (self._security_series_tf_value(chosen, ltf_all_args[1])
+                              if chosen.get("series_tf_sites")
+                              else f"_req_sec_lower_tf_{chosen['sec_id']}")
+                    if id(node) in self._array_widths.converted_requests:
+                        element = na_preserving_int_cast("_pf_item", "int64_t")
+                        return (
+                            "[](const auto& _pf_values) { std::vector<int64_t> _pf_result; "
+                            "_pf_result.reserve(_pf_values.size()); "
+                            "for (auto _pf_item : _pf_values) "
+                            f"_pf_result.push_back({element}); "
+                            f"return _pf_result; }}({result})"
+                        )
+                    return result
                 return "std::vector<double>{}"
             # request.earnings / dividends / splits / financial reading the
             # series recorded under their key (external_requests).

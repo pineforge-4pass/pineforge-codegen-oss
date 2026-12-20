@@ -2677,13 +2677,12 @@ class TypeInferer:
         return names
 
     def _widen_array_spec_for_name(self, name, spec):
-        """``array<int>`` -> ``array<int64>`` when ``name`` is a wide int
-        array. A wide tuple binding may supply an otherwise absent spec."""
+        """Use the storage chosen for a Pine int array, including request results."""
         plan = getattr(self, "_array_widths", None)
         owner = getattr(self, "_active_func_name", None) or ""
         storage = plan.names.get((owner, name), ()) if plan is not None else ()
         if plan is not None:
-            if not plan.wide.isdisjoint(storage):
+            if plan.element_type(storage):
                 # The plan resolves Pine integer expressions before lexical
                 # loop scopes unwind; a captured float fallback is not a
                 # competing element type for that same constructor.
@@ -3161,10 +3160,10 @@ class TypeInferer:
         plan = getattr(self, "_array_widths", None)
         if plan is None:
             return spec
-        if not plan.wide.isdisjoint(plan.elements.get(id(node), ())):
-            return TypeSpec.primitive("int64")
+        if element := plan.element_type(plan.elements.get(id(node), ())):
+            return TypeSpec.primitive(element)
         storage = plan.nodes.get(id(node), ())
-        if not plan.wide.isdisjoint(storage):
+        if plan.element_type(storage):
             # Outside the callable's emission scope, an array-valued tuple
             # element still needs the type resolved in its lexical owner.
             return plan.widen(plan.specs.get(id(node), spec), storage)
@@ -3393,6 +3392,12 @@ class TypeInferer:
             return None
         if isinstance(node, FuncCall):
             func_name, namespace = self._resolve_callee(node.callee)
+            if (namespace == "request" and func_name == "security_lower_tf"
+                    and not (node.annotations or {}).get("lower_tf_tuple_element_types")
+                    and getattr(self, "_array_widths", None) is not None):
+                element = self._lower_tf_element_cpp_type(self._security_payload_node(node))
+                name = {"double": "float", "int64_t": "int64"}.get(element, element)
+                return TypeSpec.array(TypeSpec.primitive(name))
             if (namespace == "timeframe" and func_name == "from_seconds"
                     and isinstance(node.callee.object, Identifier)
                     and not ValueBindings.has_value_binding(node.callee.object)):
@@ -6751,8 +6756,7 @@ class TypeInferer:
         if (width := self._index_int_read_type(node)) is not None:
             return width
         plan = getattr(self, "_array_widths", None)
-        if plan is not None and not plan.wide.isdisjoint(
-                plan.nodes.get(id(node), ())):
+        if plan is not None and plan.element_type(plan.nodes.get(id(node), ())):
             spec = self._type_spec_from_expr(node)
             if spec is not None and spec.kind == "array":
                 return self._type_spec_to_cpp(spec)
@@ -6898,6 +6902,12 @@ class TypeInferer:
                 return "int64_t"
             if func_name == "timestamp" and namespace is None:
                 return "int64_t"
+            if func_name == "fixnan" and namespace is None:
+                # Both branches return the carry slot. Inferring double here
+                # would turn its initial integer na into a finite number.
+                site = self._fixnan_site_map.get(id(node))
+                if site is not None and site.pine_type == PineType.INT:
+                    return self._fixnan_site_cpp_type(site)
             if self._is_int_valued_math_call(node):
                 # ``math.floor(x)`` and its kin are 64-bit ints in Pine: the
                 # slot that stores one is ``int64_t``, narrowed from the

@@ -1,4 +1,4 @@
-"""Keep connected integer arrays at one width, including callable boundaries."""
+"""Keep connected Pine integer arrays in one C++ element type."""
 
 from dataclasses import dataclass, field
 
@@ -14,6 +14,8 @@ from ..symbols import PineType, TypeSpec
 @dataclass
 class ArrayWidths:
     wide: set = field(default_factory=set)
+    floating: set = field(default_factory=set)
+    converted_requests: set = field(default_factory=set)
     nodes: dict = field(default_factory=dict)
     names: dict = field(default_factory=dict)
     specs: dict = field(default_factory=dict)
@@ -21,9 +23,16 @@ class ArrayWidths:
     bindings: dict = field(default_factory=dict)
     elements: dict = field(default_factory=dict)
 
+    def element_type(self, slots):
+        if not self.wide.isdisjoint(slots):
+            return "int64"
+        if not self.floating.isdisjoint(slots):
+            return "float"
+        return None
+
     def widen(self, spec, slots):
-        if _int_array(spec) and not self.wide.isdisjoint(slots):
-            return TypeSpec.array(TypeSpec.primitive("int64"))
+        if _int_array(spec) and (element := self.element_type(slots)):
+            return TypeSpec.array(TypeSpec.primitive(element))
         return spec
 
 
@@ -264,6 +273,7 @@ def prepare_array_widths(gen):
     graph = {}
     seeds = []
     requested = []
+    integer_targets = {("field", *key) for key in fields}
     wide = result.wide
 
     def connect(left, right):
@@ -271,6 +281,14 @@ def prepare_array_widths(gen):
             graph.setdefault(a, set()).update(right)
         for b in right:
             graph.setdefault(b, set()).update(left)
+
+    def propagate(storage):
+        pending = list(storage)
+        while pending:
+            for adjacent in graph.get(pending.pop(), ()):
+                if adjacent not in storage:
+                    storage.add(adjacent)
+                    pending.append(adjacent)
 
     with gen._int_width_scan(epoch_only=True):
         for node, owner in nodes:
@@ -283,6 +301,8 @@ def prepare_array_widths(gen):
                 if _int_array(spec, include_wide=True):
                     result.specs[id(node)] = spec
             if isinstance(node, VarDecl):
+                if node.type_hint:
+                    integer_targets.update(node_slots)
                 scope = owner.name if owner else ""
                 key = (scope, node.name)
                 if (key not in parameter_keys
@@ -322,12 +342,14 @@ def prepare_array_widths(gen):
                 for index, actual in bound:
                     if index < len(info.param_type_specs) and _int_array(
                             info.param_type_specs[index], include_wide=True):
-                        connect({("name", info.name, info.node.params[index])},
-                                slots(actual, owner))
                         key = (info.name, info.node.params[index])
+                        parameter = ("name", *key)
+                        connect({parameter}, slots(actual, owner))
+                        declared = gen.ctx.func_declared_param_type_specs.get(info.name, ())
+                        if index < len(declared) and _int_array(declared[index]):
+                            integer_targets.add(parameter)
                         if key not in declaration_keys:
-                            result.names.setdefault(key, set()).add(
-                                ("name", *key))
+                            result.names.setdefault(key, set()).add(parameter)
             if callees:
                 continue
             if _integer_lower_tf_array(node):
@@ -335,7 +357,7 @@ def prepare_array_widths(gen):
                 # node. Its intrabar writes feed the same array as the caller.
                 payload = gen._security_payload_node(node)
                 connect(node_slots, {("lower_tf", id(payload))})
-                requested.append((payload, owner))
+                requested.append((node, payload, owner))
             if ns in gen._udt_defs and fn == "new":
                 for index, field in enumerate(gen._udt_defs[ns]):
                     if (ns, field.name) not in fields:
@@ -389,16 +411,10 @@ def prepare_array_widths(gen):
                 # As for request tuples, preserve epoch width without changing
                 # the result family of arithmetic on floating point inputs.
                 with gen._int_width_scan(epoch_only=True, float_origins=False):
-                    for payload, owner in requested:
+                    for _call, payload, owner in requested:
                         if gen._expr_returns_wide_int(payload, owner, set()):
                             wide.add(("lower_tf", id(payload)))
-            pending = list(wide)
-            while pending:
-                current = pending.pop()
-                for adjacent in graph.get(current, ()):
-                    if adjacent not in wide:
-                        wide.add(adjacent)
-                        pending.append(adjacent)
+            propagate(wide)
             if len(wide) == before:
                 break
             # Scalar reads/returns can now obtain width from an array element.
@@ -407,29 +423,52 @@ def prepare_array_widths(gen):
                          "_wide_int_epoch_arith_provenance_cache",
                          "_wide_udt_int_field_cache"):
                 gen.__dict__.pop(attr, None)
+
+    # Pine integer arithmetic can feed a double accumulator. Once epoch
+    # widths are known, let inferred arrays and their aliases use its type.
+    for _call, payload, _owner in requested:
+        slot = ("lower_tf", id(payload))
+        if gen._lower_tf_element_cpp_type(payload) == "double":
+            result.floating.add(slot)
+        else:
+            integer_targets.add(slot)
+    propagate(result.floating)
+    # An explicit integer array or another integer accumulator needs an
+    # integer result. Convert at the read, keeping the accumulator intact.
+    # The chart needs 64 bits: a present result can equal the int32 na.
+    pinned = result.floating & integer_targets
+    if pinned:
+        propagate(pinned)
+        result.converted_requests = {
+            id(call) for call, payload, _owner in requested
+            if ("lower_tf", id(payload)) in pinned
+        }
+        wide.update(slot for slot in pinned if slot[0] != "lower_tf")
+        result.floating.difference_update(pinned)
+
     # Captured declarations are used directly for persistent member layout,
     # tuple inference and lexical overlays; specialize these private copies.
     result.bindings = {
         key: result.widen(spec, storage)
         for key, (spec, storage) in result.bindings.items()
-        if not wide.isdisjoint(storage)
+        if result.element_type(storage)
     }
     for node_id, spec in gen._callable_collection_bindings.items():
         storage = result.nodes.get(node_id, ())
-        if not wide.isdisjoint(storage):
+        if result.element_type(storage):
             spec = result.specs.get(node_id, spec)
         gen._callable_collection_bindings[node_id] = result.widen(spec, storage)
     for owner, specs in gen._func_collection_types.items():
         for name, spec in specs.items():
             storage = result.names.get((owner, name), ())
-            if not wide.isdisjoint(storage):
+            if result.element_type(storage):
                 spec = result.name_specs.get((owner, name), spec)
             specs[name] = result.widen(spec, storage)
     for block_id, specs in gen._block_collection_types.items():
         for name, spec in specs.items():
             decl = block_declarations.get((block_id, name))
             storage = result.nodes.get(id(decl), ())
-            if not wide.isdisjoint(storage):
+            if result.element_type(storage):
                 spec = result.specs.get(id(decl), spec)
             specs[name] = result.widen(spec, storage)
     # Chart blocks lack callable collection metadata. Open the same lexical
@@ -437,7 +476,7 @@ def prepare_array_widths(gen):
     # sibling block that happens to reuse the spelling.
     for (block_id, name), decl in block_declarations.items():
         storage = result.nodes.get(id(decl), ())
-        if not wide.isdisjoint(storage):
+        if result.element_type(storage):
             gen._block_collection_types.setdefault(block_id, {})[name] = result.widen(
                 result.specs[id(decl)], storage)
     for attr in ("_wide_int_provenance_cache",
