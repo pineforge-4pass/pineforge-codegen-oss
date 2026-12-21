@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
+import subprocess
+from pathlib import Path
 
 import pytest
 
 from pineforge_codegen import transpile
+from tests import _compile as compile_env
 from tests._legacy_cpp import without_loop_watchdog
 from tests._numeric_expected import integer_store
 from tests.test_runtime_var_initialization import _compile_and_run
@@ -332,12 +335,8 @@ _RUNTIME_ROWS = [
     ('std::string("L")', '"L"', "0", "1010 1010 1010 1010\n"),
     # Different fields make both equalities false and both inequalities true.
     ('std::string("other")', '"L"', "0", "0101 0101 0101 0101\n"),
-    # Empty stored fields and empty literals compare equal.
-    ('std::string()', '""', "0", "1010 1010 1010 1010\n"),
-    # Empty stored fields differ from a nonempty literal.
-    ('std::string()', '"L"', "0", "0101 0101 0101 0101\n"),
-    # The six stored bytes L, NUL, t, a, i, l differ from the one-byte literal.
-    (r'std::string("L\0tail", 6)', '"L"', "0", "0101 0101 0101 0101\n"),
+    # At index zero the stored L differs from the empty literal in both orders.
+    ('std::string("L")', '""', "0", "0101 0101 0101 0101\n"),
     # Two plus three UTF-8 bytes compare equal using their explicit extent.
     ('std::string("é猫")', '"é猫"', "0", "1010 1010 1010 1010\n"),
     # Both spellings decode to a, quote, backslash, newline and tab.
@@ -350,8 +349,21 @@ _RUNTIME_ROWS = [
     ('std::string("L")', '"L"', "0.75", "1010 1010 1010 1010\n"),
     # A literal with a NUL keeps its six bytes, so it differs from the stored L.
     ('std::string("L")', '"L\0tail"', "0", "0101 0101 0101 0101\n"),
-    # The six stored bytes equal the literal that keeps its NUL and its tail.
-    (r'std::string("L\0tail", 6)', '"L\0tail"', "0", "1010 1010 1010 1010\n"),
+]
+
+_EMPTY_ID_REFUSAL = (
+    "The 'strategy.entry' call requires a non-empty 'id'.",
+    ('"argument":"RE10131"',),
+)
+_NUL_ID_REFUSAL = (
+    "strategy identifiers cannot contain NUL or unit separator",
+    ('"argument":"id"', '"rule":"unsupported_combination"'),
+)
+_REFUSAL_ROWS = [
+    ('std::string()', '""', "0", *_EMPTY_ID_REFUSAL),
+    ('std::string()', '"L"', "0", *_EMPTY_ID_REFUSAL),
+    (r'std::string("L\0tail", 6)', '"L"', "0", *_NUL_ID_REFUSAL),
+    (r'std::string("L\0tail", 6)', '"L\0tail"', "0", *_NUL_ID_REFUSAL),
 ]
 
 _FIELDS = ("entry_id", "exit_id", "entry_comment", "exit_comment")
@@ -359,26 +371,46 @@ _FORMS = (("eq", "{read} == {literal}"), ("ne", "{read} != {literal}"),
           ("req", "{literal} == {read}"), ("rne", "{literal} != {read}"))
 
 _SEEDED_HOST = r'''
+#include <iostream>
+#include <utility>
+#include <pineforge/run_failure.hpp>
+
 class TextStrategy : public GeneratedStrategy {
     std::string text_;
 public:
     explicit TextStrategy(std::string text) : text_(std::move(text)) {}
     void on_source_bar(const Bar& bar) override {
-        Trade row{};
-        row.entry_price = row.exit_price = 100.0;
-        row.qty = 1.0;
-        row.is_long = true;
-        row.entry_time = bar.timestamp - 60000;
-        row.exit_time = bar.timestamp;
-        row.entry_bar_index = row.exit_bar_index = 0;
-        row.entry_id = row.exit_id = row.entry_comment = row.exit_comment = text_;
-        // A whole close with no surviving lot: the booked profit is the
-        // row's own pnl and no entry fee stays outstanding.
-        const double booked = row.pnl;
-        record_close_trade(std::move(row), booked, 0.0, text_);
+        if (bar_index_ == 0) {
+            strategy_entry(text_, true, na<double>(), na<double>(), 1.0, text_, "", 0, -1);
+        } else if (bar_index_ == 1) {
+            // Sell the one unit with our own exit ID. strategy_close would relabel it.
+            strategy_order(text_, false, 1.0, na<double>(), na<double>(), "", 0, text_);
+        }
         GeneratedStrategy::on_source_bar(bar);
     }
 };
+'''
+
+
+def _seeded_driver(stored: str, output: str) -> str:
+    return _SEEDED_HOST + rf'''
+int main() {{
+    Bar bars[] = {{
+        Bar{{100.0, 100.0, 100.0, 100.0, 1.0, 60000}},
+        Bar{{100.0, 100.0, 100.0, 100.0, 1.0, 120000}},
+        Bar{{100.0, 100.0, 100.0, 100.0, 1.0, 180000}},
+    }};
+    TextStrategy strategy{{{stored}}};
+    strategy.run(bars, 3);
+    if (!strategy.last_error().empty()) {{
+        std::cerr << "LASTERR " << strategy.last_error() << "\n";
+        std::cerr << "ARGS " << pineforge::run_failure_args_of(strategy) << "\n";
+        std::cerr << "TRADES " << strategy.trade_count() << "\n";
+        return 2;
+    }}
+    if (strategy.trade_count() != 1) return 3;
+    std::cout{output} << "\n";
+}}
 '''
 
 
@@ -388,24 +420,11 @@ def test_loop_variable_comparisons_execute_in_source_host(
 ):
     cpp = transpile(_HEADER + _LOOP_SOURCE.format(expression=expression))
     _assert_loop_comparison(cpp, expected_cpp)
-    driver = (
-        '#include <iostream>\n#include <utility>\n' + _SEEDED_HOST
-        + r'''
-int main() {
-    Bar bars[] = {Bar{100.0, 100.0, 100.0, 100.0, 1.0, 60000}};
-    TextStrategy strategy{std::string("L")};
-    strategy.run(bars, 1);
-    if (!strategy.last_error().empty()) return 2;
-    if (strategy.trade_count() != 1) return 3;
-    std::cout << strategy.matches << "\n";
-}
-'''
-    )
+    driver = _seeded_driver('std::string("L")', " << strategy.matches")
     assert _compile_and_run(cpp + driver) == expected_stdout
 
 
-@pytest.mark.parametrize("stored, literal, index, expected", _RUNTIME_ROWS)
-def test_comparisons_execute_in_source_host(stored, literal, index, expected):
+def _comparison_program(stored: str, literal: str, index: str) -> str:
     body = []
     output = []
     for field in _FIELDS:
@@ -418,18 +437,42 @@ def test_comparisons_execute_in_source_host(stored, literal, index, expected):
     cpp = transpile(_HEADER + _FAST_SOURCE + "".join(body))
     assert f"optimized = {_FAST_CPP};" in cpp
     _assert_retains_rows(cpp)
-    driver = (
-        '#include <iostream>\n#include <utility>\n' + _SEEDED_HOST
-        + '\nint main() {\n'
-        + '    Bar bars[] = {Bar{100.0, 100.0, 100.0, 100.0, 1.0, 60000}};\n'
-        + f'    TextStrategy strategy{{{stored}}};\n'
-        + '    strategy.run(bars, 1);\n'
-        + '    if (!strategy.last_error().empty()) return 2;\n'
-        + '    if (strategy.trade_count() != 1) return 3;\n'
-        + '    std::cout' + "".join(output[:-1]) + ' << "\\n";\n'
-        + '}\n'
-    )
-    assert _compile_and_run(cpp + driver) == expected
+    return cpp + _seeded_driver(stored, "".join(output[:-1]))
+
+
+@pytest.mark.parametrize("stored, literal, index, expected", _RUNTIME_ROWS)
+def test_comparisons_execute_in_source_host(stored, literal, index, expected):
+    assert _compile_and_run(_comparison_program(stored, literal, index)) == expected
+
+
+def _run_for_refusal(program: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    # A build failure is fatal, but the test needs the driver's exit code and stderr.
+    compile_env.skip_if_no_engine_lib()
+    assert compile_env._COMPILER is not None and compile_env._ENGINE_LIB is not None
+    source = tmp_path / "closed_trade.cpp"
+    executable = tmp_path / "closed_trade"
+    source.write_text(program)
+    subprocess.run([
+        compile_env._COMPILER, "-std=c++17", "-O0", *compile_env.STRATEGY_FP_FLAGS,
+        *compile_env._include_flags(isolate_headers=False),
+        str(source), str(compile_env._ENGINE_LIB), "-pthread", "-o", str(executable),
+    ], check=True)
+    return subprocess.run([str(executable)], capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("stored, literal, index, message, arg_fragments", _REFUSAL_ROWS)
+def test_invalid_entry_id_refused_in_source_host(
+    stored, literal, index, message, arg_fragments, tmp_path,
+):
+    run = _run_for_refusal(_comparison_program(stored, literal, index), tmp_path)
+    assert run.returncode == 2, run.stderr
+    lines = run.stderr.splitlines()
+    assert any(line.startswith("LASTERR ") and message in line for line in lines), run.stderr
+    assert any(
+        line.startswith("ARGS ") and all(part in line for part in arg_fragments)
+        for line in lines
+    ), run.stderr
+    assert "TRADES 0" in lines
 
 
 @pytest.mark.parametrize("expression, expected_cpp, expected_stdout", [
