@@ -233,6 +233,38 @@ def is_chart_symbol(node) -> bool:
             and isinstance(SYMINFO_MEMBER_MAP.get(node.member), ChartSymbol))
 
 
+def is_ticker_new(node):
+    return (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+            and isinstance(node.callee.object, Identifier)
+            and node.callee.object.name == "ticker" and node.callee.member == "new")
+
+
+def bind_ticker_new(node):
+    """Keep unspecified modifiers distinct from every explicit value."""
+    from .method_binding import bind_method_call, signature_from_callable
+
+    names = ("prefix", "ticker", "session", "adjustment", "backadjustment",
+             "settlement_as_close")
+    omitted = NaLiteral()
+    signature = signature_from_callable("ticker.new", names, (None, None) + (omitted,) * 4)
+    bound = bind_method_call(signature, node)
+    return {key: arg for key, arg in zip(names, bound.args_by_param) if arg is not omitted}
+
+
+def chart_ticker_new(index, node):
+    """A chart-derived pair keeps the chart's close publication timing."""
+    if not is_ticker_new(node):
+        return False
+    for i, name in enumerate(("prefix", "ticker")):
+        arg = node.args[i] if i < len(node.args) else node.kwargs.get(name)
+        value = index.immutable_source(arg)
+        if not (isinstance(value, MemberAccess) and value.member == name
+                and isinstance(value.object, Identifier) and value.object.name == "syminfo"
+                and id(value.object) not in index.refs):
+            return False
+    return True
+
+
 def ticker_symbol_arg(node: FuncCall):
     """The symbol argument of ``ticker.inherit`` / ``standard`` /
     ``heikinashi``: ``ticker.inherit(from_tickerid, symbol)`` names the
@@ -285,7 +317,9 @@ def resolve_ticker(expr, binding=None) -> ResolvedTicker:
         elif (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
               and ValueBindings.namespace_name(node.callee.object) == "ticker"):
             member = node.callee.member
-            if member in ("inherit", "standard", "heikinashi"):
+            if member == "new":
+                value = ResolvedTicker(node)
+            elif member in ("inherit", "standard", "heikinashi"):
                 target = ticker_symbol_arg(node)
                 inner = resolve(target)
                 if inner is not None:
@@ -1101,10 +1135,18 @@ class ScriptIndex:
             return (decl is not None and decl.value is not None
                     and self.registration_value(decl.value, seen | {binding}))
         if isinstance(expr, MemberAccess):
+            from .codegen.tables import ADJUSTMENT_MAP, ON_OFF_INHERIT_MAP
             return (isinstance(expr.object, Identifier) and id(expr.object) not in self.refs
                     and ((expr.object.name, expr.member) in _REGISTRATION_MEMBERS
+                         or (expr.object.name == "session" and expr.member in ("regular", "extended"))
+                         or (expr.object.name == "adjustment" and expr.member in ADJUSTMENT_MAP)
+                         or (expr.object.name in ("backadjustment", "settlement_as_close")
+                             and expr.member in ON_OFF_INHERIT_MAP)
                          or is_chart_symbol(expr)))
         if isinstance(expr, FuncCall):
+            if is_ticker_new(expr):
+                return all(self.registration_value(arg, seen)
+                           for arg in (*expr.args, *expr.kwargs.values()))
             callee = expr.callee
             if isinstance(callee, Identifier):
                 return callee.name == "input" and id(callee) not in self.refs

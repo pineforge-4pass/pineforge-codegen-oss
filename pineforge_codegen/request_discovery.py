@@ -236,7 +236,17 @@ def _symbol(gen, node, expand: bool = True) -> dict:
         return _input(gen, resolved)
     if not expand:
         return {"kind": "computed", "expr": _spell(node)}
-    return _computed(gen, node, resolved, timeframe=False)
+    from .security_contexts import bind_ticker_new, is_ticker_new
+    result = _computed(gen, node, resolved, timeframe=False)
+    if is_ticker_new(resolved):
+        # Feed lookup uses the plain pair, never the serialized modifiers.
+        args = bind_ticker_new(resolved)
+        state = _Fold(gen)
+        prefix, ticker = (_fold(state, args[key]) for key in ("prefix", "ticker"))
+        if (isinstance(prefix, str) and isinstance(ticker, str)
+                and len(prefix) + len(ticker) + 1 <= _MAX_VALUE_CHARS):
+            result["value"] = prefix + ":" + ticker
+    return result
 
 
 def _currency(gen, node, expand: bool = True) -> dict:

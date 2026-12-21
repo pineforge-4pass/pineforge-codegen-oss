@@ -253,9 +253,9 @@ def test_varip_accepted_in_batch_backtests():
     assert not [d for d in _check(src) if "varip" in d.message]
 
 
-def test_ticker_namespace_rejected():
-    src = PRELUDE + 't = ticker.new(syminfo.prefix, syminfo.ticker)\n'
-    _expect_error(src, "ticker")
+def test_ticker_new_requires_ticker():
+    src = PRELUDE + 't = ticker.new(prefix="X")\n'
+    _expect_error(src, "ticker.new: missing required argument 'ticker'")
 
 
 # ---------------------------------------------------------------------------
@@ -972,11 +972,10 @@ def test_hard_reject_namespace_includes_ticker():
     # ticker.heikinashi is contextually supported for the chart's own symbol
     # (handled in _visit_FuncCall), so it is NOT in the blanket hard-reject set.
     assert "ticker.heikinashi" not in HARD_REJECT_FUNC
-    # The remaining 6 chart-type modifier / cross-symbol construction functions
-    # stay hard-rejected.
+    assert "ticker.new" not in HARD_REJECT_FUNC
     for fn in (
         "ticker.renko", "ticker.kagi", "ticker.linebreak",
-        "ticker.pointfigure", "ticker.new", "ticker.modify",
+        "ticker.pointfigure", "ticker.modify",
     ):
         assert fn in HARD_REJECT_FUNC, f"{fn} should be hard-rejected per G2 spec"
 
@@ -1021,9 +1020,13 @@ def test_ticker_renko_rejected():
     _expect_error(src, "ticker.renko")
 
 
-def test_ticker_new_rejected():
+def test_ticker_new_chart_symbol_compiles():
+    from pineforge_codegen import transpile
+    from tests._compile import compile_cpp
+
     src = PRELUDE + 't = ticker.new(syminfo.prefix, syminfo.ticker)\n'
-    _expect_error(src, "ticker.new")
+    assert _errors(src) == []
+    compile_cpp(transpile(src), label="ticker_new_chart")
 
 
 def test_ticker_modify_rejected():

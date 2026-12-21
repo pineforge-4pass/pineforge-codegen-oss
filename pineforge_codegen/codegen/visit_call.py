@@ -1857,6 +1857,102 @@ class CallVisitor:
             rest_index + 1,
         )
 
+    def _ticker_new(self, node, *, request=False):
+        """Render an id, or validate its options and return its plain feed key."""
+        from ..security_contexts import bind_ticker_new
+        from .tables import ADJUSTMENT_MAP, ON_OFF_INHERIT_MAP
+
+        try:
+            args = bind_ticker_new(node)
+        except MethodBindError as exc:
+            self._codegen_error(node, str(exc))
+        render = self._security_tf_runtime_expr if request else self._visit_expr
+        body = ["([&]() -> std::string {"]
+        numeric_adjustment = all(code.isdecimal() for code in ADJUSTMENT_MAP.values())
+        for name, arg in args.items():
+            if request and not self._security_tf_inventory().index.registration_value(arg):
+                slot = "symbol" if name in ("prefix", "ticker") else name
+                self._codegen_error(arg, *render_diagnostic("PF-E3079", {
+                    "request_name": "security",
+                    "expr": f"ticker.new.{slot}",
+                }))
+            kind = self._infer_type(arg)
+            flag = name in ("backadjustment", "settlement_as_close")
+            allowed = {"int", "int64_t"} if flag else {"std::string"}
+            if name == "adjustment" and numeric_adjustment:
+                allowed.update(("int", "int64_t"))
+            if kind not in allowed:
+                expected = name if flag else "string"
+                self._codegen_error(arg, *render_diagnostic("PF-E2095", {
+                    "function_name": "ticker.new", "argument_type": kind,
+                    "parameter_type": expected, "name": name,
+                }))
+            cpp_type = "std::string" if kind == "std::string" else "auto"
+            body.append(f"const {cpp_type} _pf_{name} = {render(arg)};")
+            if flag:
+                valid = " || ".join(f"_pf_{name} == {v}" for v in ON_OFF_INHERIT_MAP.values())
+                body.append(f"if (!({valid})) "
+                            f'pine_runtime_error(std::string("ticker.new: invalid {name}"));')
+        body.append('const auto _pf_symbol = _pf_prefix + ":" + _pf_ticker;')
+        if not request:
+            body.append("std::string _pf_keys;")
+
+        def key(condition, name, value=None):
+            # An explicit choice can require data even when the id omits its key.
+            if request:
+                action = (f'pine_runtime_error(std::string("request.security: no data for '
+                          f'ticker.new {name}"));')
+            elif value is None:
+                return
+            else:
+                field = self._cpp_string_escape(f',"{name}":{value}')
+                action = f'_pf_keys += "{field}";'
+            body.append(f"if ({condition}) {action}")
+
+        if "session" in args:
+            key('_pf_session == "regular"', "session")
+            key('_pf_session == "extended"', "session", '"extended"')
+            body.append('else if (_pf_session != "regular") '
+                        'pine_runtime_error(std::string("ticker.new: invalid session"));')
+        if "adjustment" in args:
+            # Compare the actual emitted representation, including string-valued tables.
+            text = self._infer_type(args["adjustment"]) == "std::string"
+            matches = []
+            for name, code in ADJUSTMENT_MAP.items():
+                value = f'"{name}"' if text and numeric_adjustment else code
+                match = f"_pf_adjustment == {value}"
+                matches.append(match)
+                if not request or name != "inherit":
+                    key(match, "adjustment", f'"{name}"')
+            body.append(f"if (!({' || '.join(matches)})) "
+                        'pine_runtime_error(std::string("ticker.new: invalid adjustment"));')
+        on, off = ON_OFF_INHERIT_MAP["on"], ON_OFF_INHERIT_MAP["off"]
+        if "backadjustment" in args:
+            key(f"_pf_backadjustment == {off}", "backadjustment")
+            key(f"_pf_backadjustment == {on}", "backadjustment", '"default"')
+        if "settlement_as_close" in args:
+            key(f"_pf_settlement_as_close == {on}", "settlement-as-close", "true")
+            key(f"_pf_settlement_as_close == {off}", "settlement-as-close", "false")
+        if request:
+            body.append("return _pf_symbol;")
+        else:
+            body.extend(r'''
+                if (_pf_keys.empty()) return _pf_symbol;
+                std::string _pf_id = "={\"symbol\":\"";
+                for (unsigned char _pf_c : _pf_symbol) {
+                    if (_pf_c < 32) {
+                        _pf_id += "\\u00";
+                        _pf_id += "0123456789abcdef"[_pf_c >> 4];
+                        _pf_id += "0123456789abcdef"[_pf_c & 15];
+                    } else {
+                        if (_pf_c == '"' || _pf_c == '\\') _pf_id += '\\';
+                        _pf_id += _pf_c;
+                    }
+                }
+                return _pf_id + '"' + _pf_keys + '}';
+            '''.splitlines())
+        return " ".join([*body, "}())"])
+
     def _visit_func_call(self, node: FuncCall) -> str:
         live_read = self._emit_drawing_all_read(node)
         if live_read is not None:
@@ -2831,6 +2927,8 @@ class CallVisitor:
 
         # ticker.* calls
         if namespace == "ticker":
+            if func_name == "new":
+                return self._ticker_new(node)
             # Only the target is a string. The analyzer carries its modifiers
             # separately to the engine's request registration.
             symbol = resolve_ticker(node).symbol

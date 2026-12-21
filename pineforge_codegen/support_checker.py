@@ -8,7 +8,7 @@ own analyzer/codegen/signatures modules so the checker cannot drift.
 Buckets:
 
 * HARD_REJECT_FUNC / HARD_REJECT_NAMESPACE - calls that have no PineForge
-  semantics at all (e.g. ``request.seed``, ``ticker.new``).
+  semantics at all (e.g. ``request.seed``, ``ticker.modify``).
 * NO_DATA_REQUEST_FUNC - requests PineForge has no data for
   (``request.financial``, ...): refused only when their value can reach a
   trade; one that reaches display and alert sinks only is lowered to na
@@ -69,6 +69,7 @@ from .external_requests import (
 )
 from .external_requests import _nodes as _walk_nodes
 from .security_contexts import (
+    bind_ticker_new, chart_ticker_new, is_ticker_new,
     ScriptIndex, _request_payload, is_chart_symbol, resolve_barmerge_value, ticker_symbol_arg,
 )
 from . import signatures as sigs
@@ -214,10 +215,6 @@ HARD_REJECT_FUNC: dict[str, str] = {
     ),
     "ticker.pointfigure":        (
         "ticker.pointfigure() chart-type modifier / cross-symbol construction not supported — "
-        "PineForge runs same-symbol MTF only via request.security with the chart's own tickerid."
-    ),
-    "ticker.new":                (
-        "ticker.new() chart-type modifier / cross-symbol construction not supported — "
         "PineForge runs same-symbol MTF only via request.security with the chart's own tickerid."
     ),
     "ticker.modify":             (
@@ -1672,6 +1669,15 @@ class SupportChecker:
             self._visit_children(node)
             return
 
+        if full == "ticker.new":
+            from .method_binding import MethodBindError
+            try:
+                bind_ticker_new(node)
+            except MethodBindError as exc:
+                self._err(node, str(exc), allow_switch_warning=False)
+            self._visit_children(node)
+            return
+
         # Heikin-Ashi: supported for the chart's OWN symbol only. The engine
         # applies the HA candle transform inside the same-symbol security eval
         # (request.security(ticker.heikinashi(syminfo.tickerid), ...)); a
@@ -2949,6 +2955,16 @@ class SupportChecker:
         # Keep incomplete calls intact for the analyzer's argument diagnostic.
         if symbol_node is None or _request_payload(node) is None:
             return
+        if node.callee.member == "security":
+            index = self._request_value_index()
+            source = index.immutable_source(symbol_node)
+            if is_ticker_new(source):
+                # The id may equal the chart even when written literally. Resolve
+                # it before the first bar, including requests used only for display.
+                if not chart_ticker_new(index, source):
+                    self._mark_feed(node)
+                return
+
         if not self._is_current_symbol_expr(symbol_node):
             self._lower_foreign_request(node, symbol_node)
         elif not self._is_current_symbol_expr(symbol_node, require_all_paths=True):
