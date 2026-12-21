@@ -1859,8 +1859,9 @@ class CallVisitor:
 
     def _ticker_new(self, node, *, request=False):
         """Render an id, or validate its options and return its plain feed key."""
+        from ..builtin_constants import STRING_CONSTANT_VALUES
         from ..security_contexts import bind_ticker_new
-        from .tables import ADJUSTMENT_MAP, ON_OFF_INHERIT_MAP
+        from .tables import ON_OFF_INHERIT_MAP
 
         try:
             args = bind_ticker_new(node)
@@ -1868,7 +1869,6 @@ class CallVisitor:
             self._codegen_error(node, str(exc))
         render = self._security_tf_runtime_expr if request else self._visit_expr
         body = ["([&]() -> std::string {"]
-        numeric_adjustment = all(code.isdecimal() for code in ADJUSTMENT_MAP.values())
         for name, arg in args.items():
             if request and not self._security_tf_inventory().index.registration_value(arg):
                 slot = "symbol" if name in ("prefix", "ticker") else name
@@ -1879,8 +1879,6 @@ class CallVisitor:
             kind = self._infer_type(arg)
             flag = name in ("backadjustment", "settlement_as_close")
             allowed = {"int", "int64_t"} if flag else {"std::string"}
-            if name == "adjustment" and numeric_adjustment:
-                allowed.update(("int", "int64_t"))
             if kind not in allowed:
                 expected = name if flag else "string"
                 self._codegen_error(arg, *render_diagnostic("PF-E2095", {
@@ -1915,12 +1913,9 @@ class CallVisitor:
             body.append('else if (_pf_session != "regular") '
                         'pine_runtime_error(std::string("ticker.new: invalid session"));')
         if "adjustment" in args:
-            # Compare the actual emitted representation, including string-valued tables.
-            text = self._infer_type(args["adjustment"]) == "std::string"
             matches = []
-            for name, code in ADJUSTMENT_MAP.items():
-                value = f'"{name}"' if text and numeric_adjustment else code
-                match = f"_pf_adjustment == {value}"
+            for name, value in STRING_CONSTANT_VALUES["adjustment"].items():
+                match = f'_pf_adjustment == "{value}"'
                 matches.append(match)
                 if not request or name != "inherit":
                     key(match, "adjustment", f'"{name}"')

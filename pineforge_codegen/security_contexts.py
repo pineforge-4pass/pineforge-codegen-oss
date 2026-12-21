@@ -1135,11 +1135,13 @@ class ScriptIndex:
             return (decl is not None and decl.value is not None
                     and self.registration_value(decl.value, seen | {binding}))
         if isinstance(expr, MemberAccess):
-            from .codegen.tables import ADJUSTMENT_MAP, ON_OFF_INHERIT_MAP
+            from .builtin_constants import STRING_CONSTANT_VALUES
+            from .codegen.tables import ON_OFF_INHERIT_MAP
             return (isinstance(expr.object, Identifier) and id(expr.object) not in self.refs
                     and ((expr.object.name, expr.member) in _REGISTRATION_MEMBERS
                          or (expr.object.name == "session" and expr.member in ("regular", "extended"))
-                         or (expr.object.name == "adjustment" and expr.member in ADJUSTMENT_MAP)
+                         or (expr.object.name == "adjustment"
+                             and expr.member in STRING_CONSTANT_VALUES["adjustment"])
                          or (expr.object.name in ("backadjustment", "settlement_as_close")
                              and expr.member in ON_OFF_INHERIT_MAP)
                          or is_chart_symbol(expr)))
