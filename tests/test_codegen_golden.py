@@ -143,7 +143,6 @@ def test_g2_authored_instance_named_like_an_adjustment_namespace(name):
     assert f"v = _pf_udt_Holder.read({name}).factor;" in cpp
 
 
-def test_g2_adjustment_dividends_no_string():
-    """adjustment.dividends should emit integer constant, not a string."""
+def test_g2_adjustment_dividends_emits_string_value():
     cpp = _gen("x = adjustment.dividends\n")
-    assert '"dividends"' not in cpp  # should NOT emit string literal
+    assert 'x = std::string("dividends");' in cpp

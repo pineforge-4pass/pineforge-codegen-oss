@@ -442,10 +442,8 @@ SECURITY_PARAM_ORDER: tuple[str, ...] = (
 SECURITY_MAX_POSITIONAL: int = 5  # symbol, timeframe, expression, gaps, lookahead
 
 # Per-kwarg allowed values for request.security data-adjustment params.
-# Values NOT in this list cause silent wrong-result backtests: codegen
-# emits a numeric constant which the engine ignores entirely, producing
-# a different price series from TradingView with no warning. Reject
-# loudly when the script passes anything outside the no-op set.
+# Request binding drops these kwargs. Reject active settings by member
+# name before lowering, since ignoring them would change the price series.
 #
 # (off / none = the engine's de-facto behavior; inherit = "follow chart
 # settings" which, in batch mode with a single data source, is also a
@@ -2366,10 +2364,7 @@ class SupportChecker:
                 hint="The safe non-repainting form pairs lookahead_on with a [1] offset (e.g. close[1]) to read only completed prior HTF bars.",
             )
 
-        # Data-adjustment kwargs: codegen emits a numeric constant but the
-        # engine ignores it entirely. Only the no-op values are honored
-        # implicitly; reject anything else loudly to surface the silent-
-        # wrong-result bug. See SECURITY_ADJUSTMENT_ALLOWED_VALUES.
+        # Only the no-op settings in SECURITY_ADJUSTMENT_ALLOWED_VALUES may be dropped.
         self._check_security_adjustment_kwargs(node)
 
     def _lower_no_data_request(self, node: FuncCall, at: ASTNode, why: str,

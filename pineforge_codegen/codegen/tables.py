@@ -669,23 +669,16 @@ DAYOFWEEK_MAP = {
 # drops them from request.security kwargs).
 ON_OFF_INHERIT_MAP = {"on": "1", "off": "0", "inherit": "2"}
 
-# adjustment.* constants — none/dividends/splits. Emitted as integer constants
-# (engine ignores them; codegen drops them from request.security kwargs).
-ADJUSTMENT_MAP = {"none": "0", "dividends": "1", "splits": "2"}
-
-# display.* (plot_display) constants — ints for C++. TV uses these in chart
-# settings; the backtest ignores them.
-# The integer codes are inert downstream (no engine consumer); they only need
-# to be distinct so constant-equality comparisons behave.
+# Each display destination occupies one bit. Adding distinct destinations
+# forms their union, so subtracting a member of the set clears only its bit.
 DISPLAY_MAP = {
-    "all": "0", "none": "1", "pane": "2",
-    "data_window": "3", "status_line": "4", "price_scale": "5",
-    "pine_screener": "6",
+    "none": "0", "data_window": "1", "pane": "2",
+    "status_line": "4", "price_scale": "8", "pine_screener": "16",
 }
+DISPLAY_MAP["all"] = str(sum(map(int, DISPLAY_MAP.values())))
 
 # Values held or compared in expressions. Request arguments bind separately.
 NAMESPACE_CONSTANTS = {
-    "adjustment": ADJUSTMENT_MAP,
     "backadjustment": ON_OFF_INHERIT_MAP,
     "settlement_as_close": ON_OFF_INHERIT_MAP,
     "barmerge": {"gaps_on": "1", "lookahead_on": "1", "gaps_off": "0", "lookahead_off": "0"},

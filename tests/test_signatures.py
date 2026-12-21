@@ -7,7 +7,7 @@ for every registered intrinsic function.
 """
 
 import pytest
-from tests._emitted_member_assertions import assert_int_member
+from tests._emitted_member_assertions import assert_int_member, assert_member_type
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.analyzer import Analyzer
@@ -109,6 +109,7 @@ class TestSignaturesRegistry:
     def test_display_constants_registered(self):
         assert sigs.is_intrinsic_variable("display", "all")
         assert sigs.is_intrinsic_variable("display", "none")
+        assert sigs.is_intrinsic_variable("display", "pine_screener")
 
     def test_math_constants(self):
         assert "pi" in sigs.MATH_CONSTANTS
@@ -804,7 +805,9 @@ class TestInputKwargs:
 
     def test_display_none_emits_int(self):
         cpp = _generate(_pine('x = display.none'))
-        assert "1" in cpp  # display.none -> 1 in codegen map
+        assert_int_member(cpp, "x")
+        body = cpp.split("void on_source_bar(", 1)[1].split("\n    }", 1)[0]
+        assert "x = 0;" in (line.strip() for line in body.splitlines())
 
 
 class TestStrategyKwargs:
@@ -1070,13 +1073,13 @@ class TestG2CodegenHelpers:
         cpp = self._generate('settlement_off = settlement_as_close.off\n')
         assert_int_member(cpp, "settlement_off")
 
-    def test_adjustment_dividends_emits_int(self):
+    def test_adjustment_dividends_emits_string(self):
         cpp = self._generate('adjust_dividends = adjustment.dividends\n')
-        assert_int_member(cpp, "adjust_dividends")
+        assert_member_type(cpp, "adjust_dividends", "std::string")
 
-    def test_adjustment_splits_emits_int(self):
+    def test_adjustment_splits_emits_string(self):
         cpp = self._generate('adjust_splits = adjustment.splits\n')
-        assert_int_member(cpp, "adjust_splits")
+        assert_member_type(cpp, "adjust_splits", "std::string")
 
     def test_syminfo_prefix_emits_derivation(self):
         cpp = self._generate('x = syminfo.prefix\n')
