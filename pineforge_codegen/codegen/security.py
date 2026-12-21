@@ -2640,7 +2640,9 @@ class SecurityEmitter:
         period = _fold(_Fold(self), index.immutable_source(item["tf_node"]))
         if isinstance(period, str) and period and timeframe_syntax_error(period):
             return False
-        return is_chart_symbol(index.immutable_source(item.get("symbol_node")))
+        from ..security_contexts import chart_ticker_new
+        symbol = index.immutable_source(item.get("symbol_node"))
+        return is_chart_symbol(symbol) or chart_ticker_new(index, symbol)
 
     def _security_ta_tuple_element_field(self, name: str) -> str | None:
         """The result field a global names when a top-level tuple declaration

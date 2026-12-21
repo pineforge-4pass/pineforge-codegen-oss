@@ -632,7 +632,7 @@ CPP_TEMPORARY_NAMES = frozenset("""
     _pf_substring_text _pf_substring_begin _pf_substring_end _pf_substring_error
     _pf_array_new_size _pf_array_new_value _pf_array_new_size_type _pf_array_new_error
     _pf_read _pf_v5_l _pf_v5_r _pf_wide_l _pf_wide_r _pf_w
-    _pf_symbol _pf_colon _pf_color _pf_bar_back _pf_ema_seeding
+    _pf_symbol _pf_keys _pf_colon _pf_color _pf_bar_back _pf_ema_seeding
     _pf_history_array _pf_history_offset _pf_matrix_target
     _pf_array_index_type
     _pf_i _pf_n _pf_sum _pf_value _pf_peer _pf_low _pf_high _pf_ranked

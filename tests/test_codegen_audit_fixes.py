@@ -16,8 +16,9 @@ def _gen(body: str) -> str:
 # ---------------------------------------------------------------------------
 
 def test_display_pine_screener_distinct_value():
-    cpp = _gen("d = display.pine_screener\nplot(close)\n")
-    assert "= 6;" in cpp  # distinct from display.all (0)
+    cpp = _gen("d = display.pine_screener\nwhole = display.all\nplot(close)\n")
+    assert "d = 16;" in cpp
+    assert "whole = 31;" in cpp
 
 
 # ---------------------------------------------------------------------------

@@ -11331,8 +11331,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if ns == "barmerge":
                 return PineType.INT
 
-            # adjustment.*, session.* constants
-            if ns in ("adjustment", "session"):
+            # session.* constants
+            if ns == "session":
                 return PineType.INT
 
             # scale.*, font.*, backadjustment.*, settlement_as_close.* constants

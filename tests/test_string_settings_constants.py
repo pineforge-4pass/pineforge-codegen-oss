@@ -49,7 +49,7 @@ CONSTANT_FAMILIES = {
     "barmerge": ("gaps_on", None),
     "display": ("all", None),
     "dayofweek": ("monday", None),
-    "adjustment": ("none", None),
+    "adjustment": ("none", "none"),
     "backadjustment": ("on", None),
     "settlement_as_close": ("off", None),
     "strategy": ("oca.none", None),
