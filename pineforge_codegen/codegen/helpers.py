@@ -651,7 +651,7 @@ _CPP_TEMPORARY_PATTERN = re.compile(
     r"|_pf_(?:str|array|round)_a\d+|_pf_slot_open_\d+"
     r"|_pf_every_bar_ta_\d+|_pf_shared_\d+_\d+|__pf_array\w*|__pf_raw_\w+"
     r"|_pf_collection_hist_\w+"
-    r"|_pf_substring_arg\d+|_pf_case_arg\d+"
+    r"|_pf_substring_arg\d+|_pf_case_arg\d+|_pf_held_arg\d+"
     r"|_pf_w_+"
     r"|_req_sec_(?:lower_tf_)?\d+(?:_\d+)?|_precalc_\w+|_sec\d+_\w+"
     r"|_pf_(?:sec|rec)_missing_\d+|_eval_security_\d+|_chart_sec_\d+"

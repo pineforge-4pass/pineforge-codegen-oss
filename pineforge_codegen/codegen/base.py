@@ -46,6 +46,7 @@ from ..pine_spelling import (
     input_call_spans, pine_string_literal,
     spell_input_call, sub_identifiers, sub_outside_literals,
 )
+from ..written_types import compact_type
 
 
 @dataclass(frozen=True)
@@ -79,7 +80,6 @@ from .tables import (
     PINE_TYPE_TO_CPP,
     SKIP_FUNC_NAMES,
     SKIP_NAMESPACES,
-    SKIP_VAR_TYPES,
     SYMINFO_MEMBER_MAP,
     COLOR_CONST_MAP,
     ARRAY_NEW_CTORS,
@@ -1234,29 +1234,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._map_vars.add(_name)
             elif _spec.kind == "udt" and _spec.name:
                 self._udt_var_types.setdefault(_name, _spec.name)
-        # Table variables and params have NO C++ representation
-        # (SKIP_VAR_TYPES). A *method* call on such a receiver
-        # (``panel.cell(...)``, ``dash.merge_cells(...)``) is a visual no-op
-        # that must be dropped — but unlike the namespace form
-        # (``table.cell(...)``) the receiver is a bare var/param the
-        # namespace-based skip cannot see. Collect those names so
-        # ``_is_skip_expr`` can drop their method calls.
-        _SKIP_DECL_TYPES = set(SKIP_VAR_TYPES)
-        self._visual_drop_vars: set[str] = set()
-        for _node in self._walk_ast(self.ctx.ast):
-            if isinstance(_node, VarDecl):
-                if _node.type_hint in _SKIP_DECL_TYPES:
-                    self._visual_drop_vars.add(_node.name)
-                elif isinstance(_node.value, FuncCall):
-                    _fn, _ns = self._resolve_callee(_node.value.callee)
-                    if _fn == "new" and _ns in _SKIP_DECL_TYPES:
-                        self._visual_drop_vars.add(_node.name)
-            elif isinstance(_node, (FuncDef, MethodDef)):
-                _hints = (getattr(_node, "annotations", None) or {}).get("param_type_hints") or []
-                for _i, _p in enumerate(getattr(_node, "params", []) or []):
-                    _h = _hints[_i] if _i < len(_hints) else None
-                    if _h and str(_h).replace(" ", "") in _SKIP_DECL_TYPES:
-                        self._visual_drop_vars.add(_p)
         # Build the authored/analyzer data-member inventory for callable name
         # collisions. It precedes the security metadata below: a timeframe
         # computed by a user function (``tf = tfFromLabel(choice)``) renders
@@ -1540,6 +1517,17 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             or na_reference_cast_kind(node) is not None
         )
 
+    def _declares_inert_table(self, stmt: VarDecl) -> bool:
+        """``table t = ...`` or ``t = table.new(...)``: a table has no C++
+        value to initialize, so only an effect of the right side needs code."""
+        if stmt.type_hint:
+            declares = compact_type(stmt.type_hint) == "table"
+        else:
+            declares = self._is_table_call(stmt.value) and stmt.value.callee.member == "new"
+        return declares and (
+            stmt.value is None
+            or not self._expr_has_ordered_effect(stmt.value, tables=False))
+
     def _is_runtime_scalar_var_initializer(
             self, name: str, ptype, init_str: str, init_ast,
             drawing_cpp: str | None = None,
@@ -1553,8 +1541,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         on-bar-scope members that need declaration-site once guards.
         """
         if init_ast is None:
-            return False
-        if name in self._visual_drop_vars:
             return False
         if name in self._array_vars or name in self._map_vars \
                 or name in self._matrix_specs:
@@ -1915,9 +1901,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 and (
                     statement_ordered_aggregate
                     or nullable_collection_selection_decl_site
-                    or self._is_runtime_scalar_var_initializer(
-                        member_name, ptype, init_str, stmt.value, drawing_cpp,
-                        is_series, node_id in top_level_node_ids
+                    or (
+                        not self._declares_inert_table(stmt)
+                        and self._is_runtime_scalar_var_initializer(
+                            member_name, ptype, init_str, stmt.value, drawing_cpp,
+                            is_series, node_id in top_level_node_ids
+                        )
                     )
                 )
             )
@@ -7014,15 +7003,19 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if namespace is None and func_name in SKIP_FUNC_NAMES:
                 return ("bound_user_function" not in (node.annotations or {})
                         and not self._visual_effect_args(node))
-            if namespace in SKIP_NAMESPACES:
-                return True
-            if namespace in SKIP_VAR_TYPES:
-                return True
-            # Method call on a table-typed receiver var/param
-            # (``panel.cell(...)``). These types have no C++ representation, so
-            # the call is a visual no-op — drop it (mirrors the namespace form).
-            if namespace in self._visual_drop_vars:
-                return True
+            if isinstance(node.callee, MemberAccess):
+                # A table has no C++ representation, so its methods
+                # (``panel.cell(...)``) are visual no-ops like the functions
+                # of the visual namespaces. The receiver's own type decides,
+                # not its name: a script can give an array the name of a
+                # table, or of a namespace. A receiver or an argument that
+                # changes something (``make().cell(...)``) still runs.
+                if self._is_table_call(node):
+                    return not self._visual_effect_args(node)
+                root = node.callee.object
+                while isinstance(root, MemberAccess):
+                    root = root.object
+                return ValueBindings.namespace_name(root) in SKIP_NAMESPACES
             # strategy.risk.* — handled in _visit_stmt, not skipped
         if isinstance(node, MemberAccess):
             if ValueBindings.namespace_name(node.object) in SKIP_NAMESPACES:

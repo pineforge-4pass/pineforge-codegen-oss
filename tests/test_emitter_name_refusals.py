@@ -49,6 +49,9 @@ def test_unknown_field_names_only_the_field(name):
     ("strategy.closedtrades.profit", "()", "trade_num"),
     ("array.covariance", "(id2 = other)", "id1"),
     ("array.covariance", "(id1 = other)", "id2"),
+    ("line.delete", "()", "id"),
+    ("line.get_price", "(ln)", "x"),
+    ("chart.point.copy", "()", "id"),
 ])
 def test_missing_argument_names_the_parameter_and_function(name, arguments, parameter):
     _assert_refusal(name, arguments, "PF-E5107",

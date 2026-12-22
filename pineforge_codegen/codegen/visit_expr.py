@@ -77,6 +77,8 @@ classes from ``..ast_nodes``.
 
 from __future__ import annotations
 
+import re
+
 from . import constant_fold
 from .closed_trade_fold import closed_trade_accessor, closed_trade_count
 from .constant_fold import NON_CONSTANT, fold_constant_expression
@@ -86,7 +88,9 @@ from .capacities import literal_history_offset
 
 from ..diagnostic_codes import render_diagnostic
 from ..analyzer.value_bindings import ValueBindings
+from ..collection_history import history_annotation
 from ..dialects import PeriodFormat
+from ..drawing_all import drawing_all_kind
 from ..errors import CodegenInvariantError, Phase
 from ..limits import iter_ast_nodes
 from ..parser import short_circuits
@@ -238,19 +242,49 @@ class _MemberFallback(str):
     """The legacy C++ string for a member without a scalar lowering."""
 
 
+class _HeldParts:
+    """The parts of one call or tuple that are worked out ahead of it
+    (``ExprVisitor._staged_parts_expr``)."""
+
+    def __init__(self, owner: ASTNode, parts: list) -> None:
+        self.owner = owner
+        self.parts = {id(part): part for part in parts}
+        # What the lowering has asked for: part id -> (name, C++ text).
+        self.texts: dict[int, tuple[str, str]] = {}
+
+
 class ExprVisitor:
     """Expression-level visitor methods shared across the codegen.
 
     Mixed into ``CodeGen``; not intended to be instantiated standalone.
     See the module docstring for the full host-class state contract."""
 
+    # The arguments the call being rendered reads through a local:
+    # ``{id(argument): [local, C++ or None before its first read]}``
+    # (``_call_keeping_effects``).
+    _held_arguments: dict[int, list] | None = None
+
     # ------------------------------------------------------------------
     # Expression visitors
     # ------------------------------------------------------------------
 
+    # The parts held for the call or the tuple being lowered, or None.
+    _held_parts: _HeldParts | None = None
+
     def _visit_expr(self, node: ASTNode | None) -> str:
         if node is None:
             raise CodegenInvariantError(node)
+        if self._holds_part(node):
+            return self._held_part(node, self._visit_expr)
+        held = self._held_arguments
+        if held and id(node) in held:
+            if held[id(node)][1] is None:
+                self._held_arguments = None
+                try:
+                    held[id(node)][1] = self._visit_expr(node)
+                finally:
+                    self._held_arguments = held
+            return held[id(node)][0]
         if self._budget is not None:
             self._budget_visit_count += 1
             if self._budget_visit_count % 128 == 0:
@@ -291,6 +325,10 @@ class ExprVisitor:
         if isinstance(node, Subscript):
             return self._index_int_read(node, self._visit_subscript(node))
         if isinstance(node, TupleLiteral):
+            staged = self._staged_parts_expr(
+                node, node.elements, lambda: self._ordinary_expr(node))
+            if staged is not None:
+                return staged
             elems = ", ".join(
                 self._tuple_literal_element(element) for element in node.elements)
             return f"std::make_tuple({elems})"
@@ -624,6 +662,16 @@ class ExprVisitor:
         A nullable ternary stored in a wide integer must join its arms before
         a floating NaN can round the present arm to binary64.
         """
+        def lower(value):
+            return self._visit_rhs_value(value, target_name, target_cpp_type)
+
+        if self._holds_part(value_node):
+            return self._held_part(value_node, lower)
+        if isinstance(value_node, TupleLiteral):
+            staged = self._staged_parts_expr(
+                value_node, value_node.elements, lambda: lower(value_node))
+            if staged is not None:
+                return staged
         tuple_types = self._tuple_slot_types(target_cpp_type)
         if (tuple_types and isinstance(value_node, TupleLiteral)
                 and any(self._tuple_position_widens_narrow_na(element, cpp_type)
@@ -977,7 +1025,7 @@ class ExprVisitor:
         return timeframe
 
     def _visit_member_access(self, node: MemberAccess) -> str:
-        from ..drawing_all import drawing_all_kind, drawing_all_refusal
+        from ..drawing_all import drawing_all_refusal
         owner_spec = self._type_spec_from_expr(node.object)
         ns = ValueBindings.namespace_name(node.object, owner_spec=owner_spec)
         # UDT field whose type was a drawing primitive (label/line/box/
@@ -1885,7 +1933,7 @@ class ExprVisitor:
         return (namespace in _ORDER_FREE_CALL_NAMESPACES
                 or namespace is None and name in _ORDER_FREE_CALLS)
 
-    def _expr_has_ordered_effect(self, node) -> bool:
+    def _expr_has_ordered_effect(self, node, *, tables: bool = True) -> bool:
         """Whether evaluating ``node`` changes what another operand of the same
         expression can read, or does something whose order is observable: it
         mutates an array, map or matrix (``COLLECTION_MUTATING_METHODS``),
@@ -1899,12 +1947,16 @@ class ExprVisitor:
         follows the declaration bound at its call site, even when walking
         a body outside its lexical scope.
 
+        A table has no C++ representation: with ``tables`` false a call on
+        one is no effect, only what its receiver and arguments do is.
+
         The walk is iterative (it adds no recursion depth to the visitor
         that asks) and reuses the answer of every expression asked before:
         an operator chain asks each of its operands once."""
-        memo = getattr(self, "_ordered_effect_memo", None)
-        if memo is None:
-            memo = self._ordered_effect_memo = {}
+        memos = getattr(self, "_ordered_effect_memo", None)
+        if memos is None:
+            memos = self._ordered_effect_memo = {True: {}, False: {}}
+        memo = memos[tables]
         hit = memo.get(id(node))
         if hit is not None and hit[0] is node:
             return hit[1]
@@ -1919,7 +1971,7 @@ class ExprVisitor:
                     break
                 continue
             if (isinstance(current, FuncCall)
-                    and self._call_has_ordered_effect(current)) or (
+                    and self._call_has_ordered_effect(current, tables=tables)) or (
                     isinstance(current, Assignment)
                     and isinstance(current.target, MemberAccess)):
                 result = True
@@ -1928,17 +1980,19 @@ class ExprVisitor:
         memo[id(node)] = (node, result)
         return result
 
-    def _call_has_ordered_effect(self, node: FuncCall) -> bool:
+    def _call_has_ordered_effect(self, node: FuncCall, *, tables: bool = True) -> bool:
         """The call itself (not its arguments) is an ordered effect."""
         callee = node.callee
         if isinstance(callee, Identifier):
             if callee.name in self._func_info_map:
-                return self._callable_has_ordered_effect(callee.name)
+                return self._callable_has_ordered_effect(callee.name, tables=tables)
             return callee.name == "alert"
         if not isinstance(callee, MemberAccess):
             return False
         member = callee.member
         owner = callee.object
+        if not tables and self._is_table_call(node):
+            return False
         if isinstance(owner, Identifier):
             _, namespace = self._effect_builtin_callee(node)
             if (namespace, member) in _ORDERED_EFFECT_CALLS:
@@ -1956,21 +2010,238 @@ class ExprVisitor:
         # receiver's method body can decide whether it writes.
         methods = self._wide_method_call_bindings().get(id(node))
         if methods:
-            return any(self._callable_has_ordered_effect(info.name) for info, _ in methods)
+            return any(self._callable_has_ordered_effect(info.name, tables=tables)
+                       for info, _ in methods)
         return member in COLLECTION_MUTATING_METHODS
 
-    def _callable_has_ordered_effect(self, key: str) -> bool:
+    def _callable_has_ordered_effect(self, key: str, *, tables: bool = True) -> bool:
         """Whether a user function or method's body has an ordered effect."""
-        memo = getattr(self, "_callable_effect_memo", None)
-        if memo is None:
-            memo = self._callable_effect_memo = {}
+        memos = getattr(self, "_callable_effect_memo", None)
+        if memos is None:
+            memos = self._callable_effect_memo = {True: {}, False: {}}
+        memo = memos[tables]
         if key not in memo:
             memo[key] = False  # while its body is walked
             func_node = getattr(self._func_info_map.get(key), "node", None)
             memo[key] = func_node is not None and any(
-                self._expr_has_ordered_effect(stmt) for stmt in func_node.body
+                self._expr_has_ordered_effect(stmt, tables=tables)
+                for stmt in func_node.body
             )
         return memo[key]
+
+    @staticmethod
+    def _is_table_call(node) -> bool:
+        """Whether ``node`` calls a method of a table or a function of the
+        ``table`` namespace. Such a call has no C++ value."""
+        return (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+                and ValueBindings.is_table_receiver(node.callee.object))
+
+    def _parts_need_order(self, parts) -> bool:
+        """Whether the ``parts`` of a call or a tuple must be worked out one
+        after the other, as Pine does: one of them has an effect
+        (``_expr_has_ordered_effect``) that another one can see
+        (``_part_is_order_free``). C++ leaves the order of a call's arguments
+        open. Every place that emits such parts asks this one question."""
+        seeing = [part for part in parts
+                  if part is not None and not self._part_is_order_free(part)]
+        return len(seeing) > 1 and any(
+            self._expr_has_ordered_effect(part) for part in seeing)
+
+    def _part_is_order_free(self, node) -> bool:
+        """``_binop_operand_is_order_free`` for a part of a call or a tuple:
+        whether no effect of another part can change what ``node`` gives.
+
+        It takes in more than an operand's test does: a member of a built-in
+        namespace, a value of an enum, the past of a plain variable, a pure
+        built-in call, and a call of a script function that neither has an
+        effect nor reads what one changes. A variable's own field that holds
+        an array, a map or a matrix is passed as the thing itself, so there is
+        nothing to read early."""
+        if (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+                and drawing_all_kind(node) is None and self._is_collection(node)):
+            return True
+        return not self._sees_effects(node, {})
+
+    def _sees_effects(self, node, specs) -> bool:
+        """Whether ``node`` has an effect or reads what one can change: a
+        field of an object, an array, a map, a matrix, a drawing or the list
+        of all drawings. ``specs`` types the names of the callable ``node``
+        belongs to.
+
+        Iterative, and it keeps the answer for every node of a tree that sees
+        nothing: nested calls ask for each of their parts."""
+        memo = getattr(self, "_sees_effects_memo", None)
+        if memo is None:
+            memo = self._sees_effects_memo = {}
+        hit = memo.get(id(node))
+        if hit is not None and hit[0] is node:
+            return hit[1]
+        pending = [node]
+        walked = []
+        while pending:
+            current = pending.pop()
+            hit = memo.get(id(current))
+            if hit is not None and hit[0] is current:
+                if hit[1]:
+                    break
+                continue
+            walked.append(current)
+            if isinstance(current, FuncCall):
+                if self._call_sees_effects(current, specs):
+                    break
+                pending.extend(current.args)
+                pending.extend(current.kwargs.values())
+                if (isinstance(current.callee, MemberAccess)
+                        and not self._names_a_namespace(current.callee.object)):
+                    pending.append(current.callee.object)
+            elif isinstance(current, MemberAccess):
+                if (drawing_all_kind(current) is not None
+                        or not self._names_a_namespace(current)):
+                    break
+            elif isinstance(current, ForInStmt) or (
+                    isinstance(current, Subscript)
+                    and (history_annotation(current) is not None
+                         or self._is_collection(current.object, specs))):
+                break
+            else:
+                pending.extend(_ast_children(current))
+        else:
+            memo.update((id(seen), (seen, False)) for seen in walked)
+            return False
+        memo[id(node)] = (node, True)
+        return True
+
+    def _call_sees_effects(self, node: FuncCall, specs) -> bool:
+        """The call itself (not its arguments) has an effect or sees one."""
+        if self._call_has_ordered_effect(node):
+            return True
+        callee = node.callee
+        if isinstance(callee, Identifier):
+            if callee.name in self._func_info_map:
+                return self._callable_sees_effects(callee.name)
+        elif not isinstance(callee, MemberAccess):
+            return True
+        else:
+            methods = self._wide_method_call_bindings().get(id(node))
+            if methods:
+                return any(self._callable_sees_effects(info.name) for info, _ in methods)
+            if callee.member == "copy" or not self._names_a_namespace(callee.object):
+                return True
+            _, namespace = self._effect_builtin_callee(node)
+            if callee.member == "from" or callee.member.startswith(("new", "from_")):
+                # A new object keeps what it is given.
+                return False
+            if namespace in ("array", "map", "matrix", *_DRAWING_EFFECT_NAMESPACES):
+                return True
+        # ``str.tostring(a)`` prints a whole array, ``na(l)`` asks for a drawing.
+        return any(self._is_collection(arg, specs, drawings=True)
+                   for arg in (*node.args, *node.kwargs.values()))
+
+    def _callable_sees_effects(self, key: str) -> bool:
+        """Whether a script function or method's body has an effect or reads
+        what one can change."""
+        memo = getattr(self, "_callable_sees_memo", None)
+        if memo is None:
+            memo = self._callable_sees_memo = {}
+        if key not in memo:
+            memo[key] = False  # while its body is walked
+            info = self._func_info_map.get(key)
+            func_node = getattr(info, "node", None)
+            if func_node is not None:
+                specs = dict(zip(func_node.params, info.param_type_specs or ()))
+                specs.update(self._func_collection_types.get(info.name, {}))
+                memo[key] = any(self._sees_effects(stmt, specs) for stmt in func_node.body)
+        return memo[key]
+
+    def _names_a_namespace(self, node) -> bool:
+        """``strategy``, ``strategy.opentrades``, an enum or a type, and their
+        members: names, not values a script can change."""
+        while isinstance(node, MemberAccess):
+            node = node.object
+        name = ValueBindings.namespace_name(node)
+        return name is not None and (
+            name in _BUILTIN_NAMESPACE_NAMES or name == "log"
+            or name in self._enum_defs or name in self._udt_defs)
+
+    def _is_collection(self, node, specs=None, *, drawings: bool = False) -> bool:
+        """``node`` is an array, a map or a matrix, or with ``drawings`` a
+        drawing."""
+        spec = self._map_effect_type_spec(node, specs or {})
+        return spec is not None and (
+            spec.kind in ("array", "map", "matrix")
+            or drawings and spec.kind == "udt" and spec.name in DRAWING_TYPE_TO_CPP)
+
+    def _ordered_part_decl(self, node) -> str:
+        """How a part that is worked out ahead of its call is held. A value is
+        copied, because a later part can change the element or the field it was
+        read from (a bool as bool: a std::vector<bool> element is a proxy). An
+        array, a map or a matrix stays the thing itself. What another part
+        cannot change, and what a script function or a constructor has just
+        made, needs no copy."""
+        if self._part_is_order_free(node) or self._is_collection(node):
+            return "auto&&"
+        if isinstance(node, FuncCall):
+            made = (isinstance(node.callee, MemberAccess)
+                    and node.callee.member in ("new", "copy")
+                    and ValueBindings.namespace_name(node.callee.object) in self._udt_defs)
+            if made or self._map_effect_callable_info(node, {})[1] is not None:
+                return "auto&&"
+        return "bool" if self._infer_type(node) == "bool" else "auto"
+
+    def _staged_parts_expr(self, node, parts, lower) -> str | None:
+        """The C++ of the call or the tuple ``node`` with its ``parts``, given
+        in Pine's order, worked out one after the other ahead of it; ``None``
+        when nothing has to be ordered (``_parts_need_order``).
+
+        ``lower`` renders ``node`` as usual. Where it asks for a part that
+        another one can see or change, it gets a name (``_held_part``). Each
+        name is the parameter of a lambda around that text, the first part's
+        outermost, so C++ has to finish one part before it starts the next."""
+        outer = self._held_parts
+        if (outer is not None and outer.owner is node) or not self._parts_need_order(parts):
+            return None
+        held = self._held_parts = _HeldParts(node, [
+            part for part in parts
+            if part is not None and not self._part_is_order_free(part)])
+        try:
+            lowered = lower()
+        finally:
+            self._held_parts = outer
+        # A call that gives an array, a map or a matrix can give one of its
+        # parts back: the thing itself, not a copy.
+        returns = "->decltype(auto)" if self._is_collection(node) else ""
+        for key, part in reversed(held.parts.items()):
+            name, text = held.texts.get(key, (None, None))
+            if name is not None and re.search(rf"\b{name}\b", lowered):
+                lowered = (f"[&]({self._ordered_part_decl(part)} {name}){returns}{{ "
+                           f"return {lowered}; }}(({text}))")
+        return lowered
+
+    def _staged_call_expr(self, call, lower) -> str:
+        """The C++ ``lower`` gives for ``call``, its parts in Pine's order
+        (``_staged_parts_expr``): for a place that writes the call itself
+        instead of asking ``_visit_func_call``."""
+        parts = self._call_parts(call) if isinstance(call, FuncCall) else ()
+        return self._staged_parts_expr(call, parts, lower) or lower()
+
+    def _holds_part(self, node) -> bool:
+        return self._held_parts is not None and id(node) in self._held_parts.parts
+
+    def _held_part(self, node, render) -> str:
+        """The name ``node``, a part worked out ahead, goes by in its call.
+        ``render`` gives its C++ the first time. That text stands outside the
+        call, where the call's own locals (``_held_arguments``) do not exist."""
+        held = self._held_parts
+        if id(node) not in held.texts:
+            arguments = self._held_arguments
+            self._held_parts = self._held_arguments = None
+            try:
+                text = render(node)
+            finally:
+                self._held_parts, self._held_arguments = held, arguments
+            name, = self._call_arg_tokens(1, text)
+            held.texts[id(node)] = (name, text)
+        return held.texts[id(node)][0]
 
     def _lower_binop(self, node: BinOp, left: str, right: str,
                      widened: bool = False, na_checked: bool = False) -> str:

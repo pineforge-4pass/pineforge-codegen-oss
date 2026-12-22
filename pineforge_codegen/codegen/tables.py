@@ -606,6 +606,17 @@ SKIP_NAMESPACES = {
     "display", "size", "position",
 }
 SKIP_VAR_TYPES = {"table"}
+# The parameters of the ``table.*`` functions (Pine v6), in one order that
+# holds for each of them: ``table.new`` takes ``bgcolor`` after ``rows``,
+# ``table.cell`` after ``text_size``.
+TABLE_PARAMS = (
+    "table_id", "position", "columns", "rows", "column", "row",
+    "start_column", "start_row", "end_column", "end_row",
+    "text", "width", "height", "text_color", "text_halign", "text_valign",
+    "text_size", "bgcolor", "tooltip", "text_font_family", "text_formatting",
+    "frame_color", "frame_width", "border_color", "border_width",
+    "force_overlay",
+)
 
 # ``syminfo.*`` -> runtime member access on the ``syminfo_`` struct.
 SYMINFO_MEMBER_MAP = {

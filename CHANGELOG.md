@@ -24,11 +24,17 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- Fixed: The arguments of a call are worked out from left to right, as on TradingView. A script function that changes an array or an object's field, used twice in one call, gave wrong values. Arguments given by name run in the order of the parameter list, and an argument whose parameter the function never mentions is not worked out.
 - Fixed: `syminfo.session` now gives the kind of session, `"regular"` or `"extended"`. It gave the trading hours, so a comparison with `session.regular` was always false.
 - Fixed: A script whose only `ta.vwap` or `time()` call stands inside a tuple now compiles.
 - Fixed: `max_lines_count`, `max_boxes_count` and `max_labels_count` now also take a constant name or an expression. They were ignored there, and the script got 50 drawings of each kind.
 - Fixed: `matrix.median()` inside an arm of a `switch` now stops the conversion with `PF-E1063`. It gave 0.0 with only a warning. Assign the median to a variable before the `switch` instead.
 - Fixed: An allowed entry side set from constants or inputs now holds from the first bar wherever the script sets it.
+- Fixed: A method call now follows the type of its receiver. An array, a map or an object that shares its name with a table lost its method calls, and so did one named `size`, `position`, `chart`, `display`, `table` or `polyline`.
+- Fixed: A script's own method on a `table` now compiles and runs.
+- Fixed: `line`, `box`, `label` and `linefill` calls, `chart.point.copy` and `na` now take their arguments by name too. A drawing call with its handle by name did nothing or read 0, and `na(x = ta.sma(close, 50))` was always true.
+- Fixed: A call that changes something now also runs inside an argument whose value PineForge drops, in the order of the parameters: in a `table` call, in the color, style, size or tooltip of a new `line`, `box`, `label` or `linefill`, and in the alert arguments of an order call. `table.cell(t, 0, 0, str.tostring(array.shift(queue)))` left the array as it was.
+- Fixed: An object that takes a `table` in its constructor now compiles.
 - Added: On engines that support `max_unfilled_orders`, both strategy setters accept a limit on open orders with no fills. The effective settings receipt shows the limit, which defaults to 100000.
 - A request of another symbol now finds its installed feed and symbol facts under the key the engine resolves the written symbol string to, when the engine provides that resolver (`PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1`), so the generated chart and data checks agree with the engine's own lookups. With an engine that lacks it, the written string stays the key, as before.
 - A request of another symbol whose string is the chart's bare ticker now reads the chart only when the engine says the chart is that ticker's pro_name listing (`chart_reads_bare_ticker()`, where the engine defines `PINEFORGE_HAS_SYMBOL_PRO_NAME_V1`); on another listing of the ticker it is a request of another symbol. With an engine that lacks the macro, the chart test compares the written string with the chart's ticker id and ticker, as before.

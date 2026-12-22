@@ -4682,14 +4682,18 @@ class SecurityEmitter:
         # Argument preludes can themselves read state. Keep them in the
         # cache miss, in the binding scope of this reach.
         body = []
-        scope = self._security_open_scope()
-        try:
+
+        def step() -> str:
             args = self._security_ta_compute_args_for_site(
                 sec_id, site, ta_results, security_mutable_names, stack, emitted_lines=body)
+            return (f"{slot_is_new} ? {member}.compute({args}) "
+                    f": {member}.recompute({args})")
+
+        scope = self._security_open_scope()
+        try:
+            value = self._staged_call_expr(site.node, step)
         finally:
             self._security_scope_path = scope
-        value = (f"{slot_is_new} ? {member}.compute({args}) "
-                 f": {member}.recompute({args})")
         if idx in self._security_ta_hist_idx_by_sec.get(sec_id, ()) and not site.returns_tuple:
             value = self._security_stage_ta_history(member, value)
         body.append(f"            {cached} = {value};")
@@ -5842,6 +5846,13 @@ class SecurityEmitter:
         helper_binding_stack: tuple[dict[str, ASTNode], ...],
         emitted_lines: list[str] | None,
     ) -> str:
+        staged = self._staged_parts_expr(
+            node, self._call_parts(node),
+            lambda: self._build_security_math_call(
+                sec_id, func_name, node, ta_range, ta_results, resolving,
+                security_mutable_names, helper_binding_stack, emitted_lines))
+        if staged is not None:
+            return staged
         visit = lambda arg: self._build_security_expr(
             sec_id,
             arg,
@@ -9936,19 +9947,25 @@ class SecurityEmitter:
         # Its arguments are built in the evaluator's own lines: a bound
         # global first read by this variant is declared after the lines the
         # arguments have emitted, and ahead of any block still open.
-        compute_args = self._security_ta_compute_args_for_site(
-            sec_id,
-            self.ctx.ta_call_sites[idx],
-            ta_results,
-            security_mutable_names,
-            variant.get("binding_stack", ()),
-            emitted_lines=lines,
-        )
+        site = self.ctx.ta_call_sites[idx]
         var_name = variant["result_name"]
         sec_name = variant["member_name"]
-        lines.append(f"        auto {var_name} = security_series_slot_is_new({sec_id}) "
-                     f"? {sec_name}.compute({compute_args}) "
-                     f": {sec_name}.recompute({compute_args});")
+
+        def step() -> str:
+            compute_args = self._security_ta_compute_args_for_site(
+                sec_id,
+                site,
+                ta_results,
+                security_mutable_names,
+                variant.get("binding_stack", ()),
+                emitted_lines=lines,
+            )
+            return (f"security_series_slot_is_new({sec_id}) "
+                    f"? {sec_name}.compute({compute_args}) "
+                    f": {sec_name}.recompute({compute_args})")
+
+        value = self._staged_call_expr(site.node, step)
+        lines.append(f"        auto {var_name} = {value};")
         ta_results[(idx, variant["signature"])] = var_name
 
     def _security_note_ta_read(self, key: tuple) -> None:
@@ -11047,6 +11064,10 @@ class SecurityEmitter:
                              helper_binding_stack=None, emitted_lines=None, **options):
         args = (ta_range, ta_results, resolving, security_mutable_names,
                 helper_binding_stack, emitted_lines)
+        if self._holds_part(expr_node):
+            return self._held_part(
+                expr_node,
+                lambda part: self._build_security_expr(sec_id, part, *args, **options))
         if id(expr_node) in getattr(self, "_index_int_stores", ()):
             # The selected write already handles the producer. Do not
             # re-enter the getter's inline conversion on the same call.
@@ -12011,6 +12032,13 @@ class SecurityEmitter:
             # ``f(src) => [src, src + 1]``) and can emit an undeclared ``src``.
             # Recursive lowering also composes helper locals, HTF history, and
             # TA results for arbitrary supported tuple arity.
+            staged = self._staged_parts_expr(
+                expr_node, expr_node.elements,
+                lambda: self._ordinary_security_expr(
+                    sec_id, expr_node, ta_range, ta_results, resolving,
+                    security_mutable_names, helper_binding_stack, emitted_lines))
+            if staged is not None:
+                return staged
             elements = [
                 self._build_security_expr(
                     sec_id,
@@ -12345,16 +12373,20 @@ class SecurityEmitter:
                 (sec_id, idx, sig),
                 f"_sec{sec_id}_{site.member_name}",
             )
-            compute_args = self._security_ta_compute_args_for_site(
-                sec_id,
-                site,
-                ta_results,
-                security_mutable_names,
-                helper_binding_stack,
-                emitted_lines,
-            )
-            is_new = self._security_slot_is_new_cpp(sec_id)
-            return f"({is_new} ? {sec_name}.compute({compute_args}) : {sec_name}.recompute({compute_args}))"
+
+            def step() -> str:
+                compute_args = self._security_ta_compute_args_for_site(
+                    sec_id,
+                    site,
+                    ta_results,
+                    security_mutable_names,
+                    helper_binding_stack,
+                    emitted_lines,
+                )
+                is_new = self._security_slot_is_new_cpp(sec_id)
+                return f"({is_new} ? {sec_name}.compute({compute_args}) : {sec_name}.recompute({compute_args}))"
+
+            return self._staged_call_expr(expr_node, step)
 
         # The expression visitor renders this node on the chart's terms. Every
         # node below it that this builder lowers itself -- a user function or
@@ -12879,6 +12911,7 @@ class SecurityEmitter:
                         return functions[key]
                 name, namespace = self._resolve_callee(value.callee)
                 return (self._call_is_void(value) or self._is_skip_expr(value)
+                        or self._is_table_call(value)
                         or sigs.get_return_type(namespace, name, len(value.args)) == PineType.VOID)
             return False
 

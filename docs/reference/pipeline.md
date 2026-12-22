@@ -63,6 +63,11 @@ existing parser grammar.
   private spelling is the analysis's: the C++ member keeps the name the
   script wrote unless the class needs that name for something else, such as
   the built-in's own history (`NamingHelper._initialise_safe_names`).
+  `ValueBindings` also records the written type of each method call's receiver
+  (`written_types.WrittenTypes`), which tells a table's methods from those of
+  another value that shares its name. `function_overloads.bind_table_methods`
+  then makes a script's own method on a table a function whose first parameter
+  is the table: a table has no C++ value to dispatch on.
 5. `Analyzer.analyze()` → `AnalyzerContext` (type inference, scope
   resolution, per-call-site TA bookkeeping, security registration). Four
   AST passes run before it: `external_requests.lower_no_data_requests`

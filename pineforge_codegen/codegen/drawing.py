@@ -6,8 +6,9 @@ emitted when ``self._uses_drawing`` is True; opaque polyline value support is
 emitted when that type is used. Non-drawing strategies need neither block.
 
 The geometry of a drawing object becomes REAL C++ state (per-type arena in
-``pineforge/drawing.hpp``); every VISUAL kwarg/method (color / style / width /
-bgcolor / text_* / extend-as-visual / force_overlay) is accepted-and-DROPPED.
+``pineforge/drawing.hpp``); the value of every VISUAL kwarg/method (color /
+style / width / bgcolor / text_* / extend-as-visual / force_overlay) is
+accepted-and-DROPPED, but an argument with an effect still runs.
 Polyline geometry remains visual-only; its typed IDs and argument effects
 survive assignments, collections and calls.
 
@@ -156,6 +157,17 @@ _LABEL_CTOR = ["x", "y", "text", "xloc", "yloc", "color", "style", "textcolor",
 _LABEL_CTOR_PTS = ["point", "text", "xloc", "yloc", "color", "style",
                    "textcolor", "size", "textalign", "tooltip",
                    "text_font_family", "force_overlay"]
+# Each overload, keyed by (type, built from chart points): its parameters and
+# those whose value reaches the arena.
+_DRAWING_CTORS = {
+    ("line", False): (_LINE_CTOR, {"x1", "y1", "x2", "y2", "xloc", "extend"}),
+    ("line", True): (_LINE_CTOR_PTS, {"first_point", "second_point", "xloc"}),
+    ("box", False): (_BOX_CTOR, {"left", "top", "right", "bottom", "xloc"}),
+    ("box", True): (_BOX_CTOR_PTS, {"top_left", "bottom_right", "xloc"}),
+    ("label", False): (_LABEL_CTOR, {"x", "y", "text", "xloc", "yloc"}),
+    ("label", True): (_LABEL_CTOR_PTS, {"point", "text", "yloc"}),
+    ("linefill", False): (["line1", "line2", "color"], {"line1", "line2"}),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +207,29 @@ LABEL_NOOP = frozenset({
 
 LINEFILL_METHODS = frozenset({"get_line1", "get_line2", "delete"})
 LINEFILL_NOOP = frozenset({"set_color"})
+
+# The parameters a geometry method takes after its handle ``id``, in Pine's
+# order. A method without an entry takes the handle alone.
+_DRAWING_METHOD_PARAMS = {
+    ("line", "get_price"): ("x",),
+    ("line", "set_x1"): ("x",), ("line", "set_x2"): ("x",),
+    ("line", "set_y1"): ("y",), ("line", "set_y2"): ("y",),
+    ("line", "set_xy1"): ("x", "y"), ("line", "set_xy2"): ("x", "y"),
+    ("line", "set_first_point"): ("point",),
+    ("line", "set_second_point"): ("point",),
+    ("line", "set_xloc"): ("x1", "x2", "xloc"),
+    ("box", "set_left"): ("left",), ("box", "set_right"): ("right",),
+    ("box", "set_top"): ("top",), ("box", "set_bottom"): ("bottom",),
+    ("box", "set_lefttop"): ("left", "top"),
+    ("box", "set_rightbottom"): ("right", "bottom"),
+    ("box", "set_top_left_point"): ("point",),
+    ("box", "set_bottom_right_point"): ("point",),
+    ("box", "set_xloc"): ("left", "right", "xloc"),
+    ("label", "set_x"): ("x",), ("label", "set_y"): ("y",),
+    ("label", "set_xy"): ("x", "y"), ("label", "set_point"): ("point",),
+    ("label", "set_xloc"): ("x", "xloc"), ("label", "set_yloc"): ("yloc",),
+    ("label", "set_text"): ("text",),
+}
 
 # Scalar getter -> C++ return type. (linefill.get_line1/2 return a Line handle,
 # typed via _type_spec_from_expr -> udt, not here.) x-coords are int64_t,
@@ -364,6 +399,17 @@ class DrawingVisitor:
                 return True
         return False
 
+    def _drawing_ctor_parameters(self, dtype: str, node: FuncCall) -> list[str]:
+        """The parameter list of the ``<dtype>.new`` overload ``node`` calls."""
+        if dtype == "linefill":
+            return ["line1", "line2", "color"]
+        scalar, points = {
+            "line": (_LINE_CTOR, _LINE_CTOR_PTS),
+            "box": (_BOX_CTOR, _BOX_CTOR_PTS),
+            "label": (_LABEL_CTOR, _LABEL_CTOR_PTS),
+        }[dtype]
+        return points if self._drawing_ctor_is_points(node) else scalar
+
     @staticmethod
     def _collected(dtype: str, handle: str) -> str:
         """A new drawing of a collected kind passes through its collector."""
@@ -371,7 +417,13 @@ class DrawingVisitor:
         return f"{collector}({handle})" if collector else handle
 
     def _emit_drawing_ctor(self, dtype: str, node: FuncCall) -> str:
-        return self._collected(dtype, self._emit_drawing_alloc(dtype, node))
+        from_points = dtype != "linefill" and self._drawing_ctor_is_points(node)
+        params, read = _DRAWING_CTORS[dtype, from_points]
+        unread = [arg for name, arg in self._merge_drawing_args(node, params).items()
+                  if name not in read]
+        return self._call_keeping_effects(
+            node, params, unread,
+            lambda: self._collected(dtype, self._emit_drawing_alloc(dtype, node)))
 
     def _emit_polyline_call(self, method: str, node: FuncCall, receiver=None) -> str:
         """Keep opaque handle flow and evaluate every supplied argument once.
@@ -476,8 +528,9 @@ class DrawingVisitor:
     # ------------------------------------------------------------------
     def _emit_chart_point(self, func_name: str, node: FuncCall) -> str:
         if func_name == "copy":
-            inner = self._visit_expr(node.args[0]) if node.args else "ChartPoint{}"
-            return f"ChartPoint({inner})"
+            source = self._merge_drawing_args(node, ["id"]).get("id")
+            self._require_arguments("chart.point.copy", node, ("id",), (source,))
+            return f"ChartPoint({self._visit_expr(source)})"
         if func_name == "now":
             vals = self._merge_drawing_args(node, ["price"])
             price = (self._visit_expr(vals["price"]) if vals.get("price") is not None
@@ -544,10 +597,13 @@ class DrawingVisitor:
                 "pf_noop", operands, [self._visit_expr(arg) for arg in operands],
                 force_stage=self._may_have_effects(receiver),
             )
-        if receiver is None:
-            if not node.args:
-                return "0"
-            receiver, *arg_nodes = node.args
+        params = ("id", *_DRAWING_METHOD_PARAMS.get((dtype, method), ()))
+        bound = self._merge_drawing_args(node, params if receiver is None else params[1:])
+        if receiver is not None:
+            bound["id"] = receiver
+        operands = [bound.get(name) for name in params]
+        self._require_arguments(f"{dtype}.{method}", node, params, operands)
+        receiver, *arg_nodes = operands
         recv = self._visit_expr(receiver)
         av = [self._visit_expr(a) for a in arg_nodes]
         if dtype == "line":

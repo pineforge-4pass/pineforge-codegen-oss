@@ -21,7 +21,7 @@ from .errors import (
 from .external_requests import lower_no_data_requests
 from .builtin_keywords import bind_builtin_keywords
 from .finite_ta_length import expand_finite_choice_extrema_lengths
-from .function_overloads import bind_scalar_overloads
+from .function_overloads import bind_scalar_overloads, bind_table_methods
 from .input_keys import assign_input_keys
 from .library_inline import inline_libraries
 from .limits import (
@@ -110,6 +110,7 @@ def _generate(pine_source: str, check_support: bool, filename: str,
         authored_ast = ast
         _separate_builtin_script_declarations(ast, bindings, pragmas)
         bind_array_namespace_calls(ast)
+        bind_table_methods(ast, budget)
         try:
             ast = lower_no_data_requests(ast, bindings)
             del bindings

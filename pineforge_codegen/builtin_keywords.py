@@ -20,7 +20,9 @@ The calls whose single parameter is a timeframe or a trade number
 ``strategy.closedtrades`` and ``strategy.opentrades``) take the same route: the
 lowering reads their argument by position, so a keyword spelling was read as a
 call without its argument (the chart's timeframe, trade 0) and raised no
-diagnostic. So does ``matrix.new``, whose lowering read ``rows``, ``columns``
+diagnostic. So does ``na``: the analyzer visits its argument by position, and a
+``ta`` call it doesn't visit has no state to compute from.
+So does ``matrix.new``, whose lowering read ``rows``, ``columns``
 and ``initial_value`` by position (``matrix.new<float>(rows = 2, columns = 3)``
 built a matrix with no rows and no columns); a count it skips takes its default
 (0). A keyword none of them declares is refused with the unknown-keyword code,
@@ -46,6 +48,7 @@ POSITIONAL_BUILTINS = {
 
 # Calls whose lowering reads its arguments by position (see above).
 KEYWORD_ONLY_BOUND_BUILTINS = {
+    "na": sigs.BUILTIN_FUNCTIONS["na"],
     "string": sigs.BUILTIN_FUNCTIONS["string"],
     "timeframe.change": sigs.BUILTIN_FUNCTIONS["timeframe.change"],
     "timeframe.in_seconds": sigs.BUILTIN_FUNCTIONS["timeframe.in_seconds"],

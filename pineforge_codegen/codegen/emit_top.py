@@ -3596,13 +3596,15 @@ private:
                 self._clear_lazy_call_history_hoists(hoisted)
                 hoisted = self._emit_lazy_call_history_hoists(s, lines, indent=2)
                 if i == len(node.body) - 1 and isinstance(s, ExprStmt):
-                    # A void drawing setter / delete / visual-noop, or a dropped
+                    # A void drawing setter / delete / visual-noop, or a
                     # table/polyline method call (``panel.cell(...)``), used as
                     # the last statement cannot be the return value (it lowers to
                     # a void / no-op C++ call). Emit it as a plain statement
-                    # (which ``_is_skip_expr`` drops) and let the default-return
-                    # path below supply the function's result.
-                    if self._call_is_void(s.expr) or self._is_skip_expr(s.expr):
+                    # (which ``_is_skip_expr`` drops unless an argument has an
+                    # effect) and let the default-return path below supply the
+                    # function's result.
+                    if (self._call_is_void(s.expr) or self._is_skip_expr(s.expr)
+                            or self._is_table_call(s.expr)):
                         self._visit_stmt(s, lines, indent=2)
                     else:
                         ret_cpp = self._coerce_int_slot(

@@ -74,6 +74,7 @@ from .security_contexts import (
 )
 from . import signatures as sigs
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
+from .written_types import WrittenTypes
 from .analyzer import SKIP_FUNCS, TA_CLASS_MAP
 from .codegen import (
     MATH_FUNC_MAP, STR_FUNC_MAP,
@@ -165,10 +166,10 @@ _DRAWING_SUPPORTED_BY_NS: dict[str, frozenset[str]] = {
 _DRAWING_TYPE_NAMES: frozenset[str] = frozenset({"line", "box", "label", "linefill"})
 # Scalar visual-container types whose *method* calls (``panel.cell(...)``,
 # ``ln.set_xy1(...)``) legitimately carry visual-constant args (``text.align_*``,
-# ``size.*``). A method on a receiver of one of these types — including a
-# table/box/line/label/linefill PARAMETER — is a visual sink, so its argument
-# subtree is visited with constant-namespace reads allowed (mirrors the
-# namespace-form ``table.cell``/``label.new`` handling).
+# ``size.*``). A method on a receiver of one of these types (``WrittenTypes``)
+# is a visual sink, so its argument subtree is visited with constant-namespace
+# reads allowed (mirrors the namespace-form ``table.cell``/``label.new``
+# handling).
 _VISUAL_CONTAINER_TYPES: frozenset[str] = _DRAWING_TYPE_NAMES | frozenset({"table"})
 SUPPORTED_COLOR_CONST: frozenset[str] = frozenset(COLOR_CONST_MAP)
 SUPPORTED_COLOR_FUNC: frozenset[str] = frozenset(COLOR_PARAMETERS)
@@ -632,11 +633,6 @@ class SupportChecker:
         # until those containers have recursive checkpoint adapters.
         self._udt_field_type_names: dict[str, dict[str, str]] = {}
         self._map_bearing_udts: set[str] = set()
-        # Names (vars and function params) declared as a scalar visual-container
-        # type (table/box/line/label/linefill). A method call on one of these
-        # (``panel.cell(...)``) is a visual sink whose args may carry visual
-        # constants, so it routes through ``_visit_children_const_ok``.
-        self._visual_container_vars: set[str] = set()
         # User helpers whose body is only a visual sink (for example
         # ``cell(table t, ..., align) => t.cell(..., text_halign=align)``).
         # A call to such a helper is itself a visual context, so style
@@ -729,10 +725,11 @@ class SupportChecker:
         )
         for node, kind in refused:
             self._err(node, drawing_all_refusal(kind), allow_switch_warning=False)
+        self._index_security_symbol_bindings()
+        self._written_types = WrittenTypes(self._ast, self._declaration_of)
         self._collect_user_definitions(self._ast)
         self._collect_user_calls()
         self._collect_scalar_rebinds(self._ast)
-        self._index_security_symbol_bindings()
         self._count_bindings(self._ast)
         from .codegen.strategy_declaration import declaration_only_constants
         self._strategy_constant_decls = declaration_only_constants(self._ast)
@@ -973,12 +970,10 @@ class SupportChecker:
                 tuple_returns = self._single_expr_tuple_drawing_mask(stmt)
                 if tuple_returns:
                     self._func_tuple_drawing_returns[stmt.name] = tuple_returns
-                self._collect_visual_container_params(stmt)
                 if self._func_body_is_visual_sink(stmt):
                     self._visual_sink_funcs.add(stmt.name)
             elif isinstance(stmt, MethodDef):
                 self._user_methods.add(stmt.name)
-                self._collect_visual_container_params(stmt)
 
         # Resolve direct and transitively nested map-bearing UDTs. Pine type
         # declarations are normally dependency ordered, but the fixed point
@@ -1121,16 +1116,24 @@ class SupportChecker:
                 context=context,
             )
 
-    def _collect_visual_container_params(self, fn) -> None:
-        """Register a function's parameters that are declared with a scalar
-        visual-container type (``table panel``, ``line ln``) so method calls on
-        them inside the body (``panel.cell(...)``) are treated as visual sinks.
-        """
-        hints = (getattr(fn, "annotations", None) or {}).get("param_type_hints") or []
-        for i, pname in enumerate(getattr(fn, "params", []) or []):
-            hint = hints[i] if i < len(hints) else None
-            if hint and str(hint).replace(" ", "") in _VISUAL_CONTAINER_TYPES:
-                self._visual_container_vars.add(pname)
+    def _declaration_of(self, node: Identifier) -> tuple[int, str] | None:
+        """The declaration a read is bound to, in ``WrittenTypes``' form."""
+        binding = self._security_symbol_refs.get(id(node))
+        if isinstance(binding, tuple):
+            return binding[1:]
+        return None if binding is None else (binding, node.name)
+
+    def _calls_visual_namespace(self, callee: ASTNode) -> bool:
+        """``table.cell`` and the like: a function of a visual namespace, not
+        a method of the script's own value of that name."""
+        return (isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier)
+                and callee.object.name in SKIP_NAMESPACES
+                and id(callee.object) not in self._security_symbol_refs)
+
+    def _calls_visual_container(self, callee: ASTNode) -> bool:
+        """``panel.cell`` and the like: a method of a table or a drawing."""
+        return (isinstance(callee, MemberAccess)
+                and self._written_types.type_of(callee.object) in _VISUAL_CONTAINER_TYPES)
 
     def _visual_name_binds_user_function(self, callee: ASTNode) -> bool:
         # Analyzer._visit_FuncCall handles SKIP_FUNCS before looking up a
@@ -1145,11 +1148,11 @@ class SupportChecker:
         ns, name = _qualified_name(expr.callee)
         if ns is None and name in SKIP_FUNC_NAMES:
             return not self._visual_name_binds_user_function(expr.callee)
-        if ns is not None and ns in SKIP_NAMESPACES:
+        if self._calls_visual_namespace(expr.callee):
             return True
         if ns in _DRAWING_NOOP_BY_NS and name in _DRAWING_NOOP_BY_NS[ns]:
             return True
-        return ns is not None and ns in self._visual_container_vars
+        return self._calls_visual_container(expr.callee)
 
     def _func_body_is_visual_sink(self, fn: FuncDef | MethodDef) -> bool:
         if not fn.body:
@@ -1429,9 +1432,6 @@ class SupportChecker:
             ns, name = _qualified_name(node.value.callee)
             if name == "new" and ns in self._user_types:
                 self._var_udt_types[node.name] = ns
-        # Track scalar visual-container vars (``var table dash = table.new(...)``)
-        # so a direct ``dash.cell(..., text.align_left)`` is treated as a visual
-        # sink (mirrors the table/box/line/label/linefill PARAM tracking).
         decl_hint = str(node.type_hint).replace(" ", "") if node.type_hint else None
         if decl_hint:
             self._validate_declared_type_hint(
@@ -1439,12 +1439,6 @@ class SupportChecker:
                 decl_hint,
                 context=f"variable '{node.name}'",
             )
-        if decl_hint in _VISUAL_CONTAINER_TYPES:
-            self._visual_container_vars.add(node.name)
-        elif isinstance(node.value, FuncCall):
-            vns, vname = _qualified_name(node.value.callee)
-            if vname == "new" and vns in _VISUAL_CONTAINER_TYPES:
-                self._visual_container_vars.add(node.name)
         # ``varip`` is supported: a historical bar executes once, so it keeps
         # its value like ``var``, and codegen leaves it out of the
         # calc_on_order_fills rollback (``_varip_state_member_names``).
@@ -2062,7 +2056,7 @@ class SupportChecker:
             )
             self._visit_children_const_ok(node)
             return
-        if ns is not None and ns in SKIP_NAMESPACES:
+        if self._calls_visual_namespace(node.callee):
             self._note(
                 node,
                 f"{full}(...) has no effect in PineForge backtests (visual only).",
@@ -2072,12 +2066,12 @@ class SupportChecker:
 
         # Method call on a scalar visual-container receiver (``panel.cell(...)``
         # where ``panel`` is a ``table`` param, ``ln.set_xy1(...)`` on a ``line``
-        # var). ``ns`` is the receiver variable/param name, not a namespace, so
+        # var). ``ns`` is the receiver, not a namespace, so
         # the namespace-form drawing/table branches above did not fire. These are
         # visual sinks whose args legitimately carry visual constants
         # (``text.align_*``, ``size.*``), so visit children with const reads
         # allowed instead of tripping the free-expression const-namespace reject.
-        if ns is not None and ns in self._visual_container_vars:
+        if self._calls_visual_container(node.callee):
             self._visit_children_const_ok(node)
             return
 

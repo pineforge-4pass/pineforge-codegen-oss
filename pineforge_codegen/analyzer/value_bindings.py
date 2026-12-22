@@ -19,12 +19,14 @@ from ..errors import Phase
 from ..library_inline import is_source_form
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..security_contexts import GLOBAL_ANNOTATION
+from ..written_types import WrittenTypes
 from .diagnostics import DiagnosticsHelper
 from .tables import BUILTIN_VARS
 
 
 _VALUE_USE = "pf_authored_value_use"
 _WRITE_DECL = "pf_write_declaration"
+_RECEIVER_TYPE = "pf_receiver_type"
 _GLOBAL_ONLY_CALLS = frozenset({"strategy.risk.allow_entry_in"})
 
 
@@ -123,6 +125,7 @@ class ValueBindings(DiagnosticsHelper):
         self.position = 0
         self.scopes: list[_Scope] = []
         self.uses: list[tuple[Identifier, _Scope, int, str]] = []
+        self.receivers: list[ASTNode] = []
         self._local_global_only_calls: dict[int, str] = {}
         self.callable_declarations: dict[str, int] = {}
         self.call_owners: dict[int, str] = {}
@@ -220,6 +223,18 @@ class ValueBindings(DiagnosticsHelper):
             # A synthetic read can still have a resolved symbol or receiver type.
             return None
         return receiver.name
+
+    @staticmethod
+    def is_table(receiver) -> bool:
+        """Whether the receiver of a method call is a table."""
+        return (getattr(receiver, "annotations", None) or {}).get(_RECEIVER_TYPE) == "table"
+
+    @staticmethod
+    def is_table_receiver(receiver) -> bool:
+        """Whether a call on ``receiver`` is a table's own method or a function
+        of the ``table`` namespace: a table has no C++ value."""
+        return (ValueBindings.is_table(receiver)
+                or ValueBindings.namespace_name(receiver) == "table")
 
     @staticmethod
     def declaration_of(node: Identifier) -> tuple[int, str] | None:
@@ -471,6 +486,14 @@ class ValueBindings(DiagnosticsHelper):
                 )
                 node.annotations = {**(node.annotations or {}), _VALUE_USE: origin}
             self.check_use(node)
+        if self.receivers:
+            types = WrittenTypes(self.program, self.ctor_binding)
+            for receiver in self.receivers:
+                if self.budget is not None:
+                    self.budget.check(receiver.loc, Phase.ANALYZER)
+                receiver.annotations = {
+                    **(receiver.annotations or {}), _RECEIVER_TYPE: types.type_of(receiver),
+                }
 
     def _record_local_namespace_call(self, callee: ASTNode) -> None:
         members = []
@@ -590,6 +613,11 @@ class ValueBindings(DiagnosticsHelper):
                 if scope.kind != "global":
                     self._record_local_namespace_call(node.callee)
                 self._visit(node.callee, scope)
+                # Like a read, a receiver copied into another scope keeps
+                # the type it had where it was written.
+                if (isinstance(node.callee, MemberAccess)
+                        and _RECEIVER_TYPE not in (node.callee.object.annotations or {})):
+                    self.receivers.append(node.callee.object)
             order = (node.annotations or {}).get("call_arg_order")
             for arg in order if order is not None else [*node.args, *node.kwargs.values()]:
                 self._visit(arg, scope)

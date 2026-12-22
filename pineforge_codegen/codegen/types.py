@@ -3937,6 +3937,14 @@ class TypeInferer:
                 # can resize/rebind its source. The outer receiver binding
                 # above precedes these source-ordered argument bindings.
                 eager_indices = range(len(args))
+            elif (len(args) == 1 and method in ("unshift", "fill")
+                    and isinstance(node, FuncCall)):
+                # These two write the array's iterators beside the value. A
+                # script function that makes the value can change the array.
+                value = node.kwargs.get("value", node.args[-1] if node.args else None)
+                if (value is not None and self._expr_has_ordered_effect(value)
+                        and self._expr_contains_user_call(value)):
+                    eager_indices = (0,)
             bound_args = list(args)
             arg_bindings: list[tuple[str, str, str]] = []
             occupied = "\n".join((array_expr, *args))

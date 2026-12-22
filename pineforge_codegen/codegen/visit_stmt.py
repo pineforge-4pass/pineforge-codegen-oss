@@ -945,14 +945,17 @@ class StmtVisitor:
                     self._warn_narrow_int_element(
                         node.value, spec, node.value.args[2])
                 if len(node.value.args) >= 2:
-                    r = self._visit_expr(node.value.args[0])
-                    c = self._visit_expr(node.value.args[1])
-                    v = (
-                        self._array_init_value_expr(elem_spec, node.value.args[2])
-                        if len(node.value.args) > 2
-                        else self._default_for_spec(elem_spec)
-                    )
-                    init = f"{cpp_type}::new_({r}, {c}, {v})"
+                    def construct() -> str:
+                        r = self._visit_expr(node.value.args[0])
+                        c = self._visit_expr(node.value.args[1])
+                        v = (
+                            self._array_init_value_expr(elem_spec, node.value.args[2])
+                            if len(node.value.args) > 2
+                            else self._default_for_spec(elem_spec)
+                        )
+                        return f"{cpp_type}::new_({r}, {c}, {v})"
+
+                    init = self._staged_call_expr(node.value, construct)
                 else:
                     init = f"{cpp_type}::new_(0, 0, {self._default_for_spec(elem_spec)})"
                 self._matrix_specs[node.name] = spec
@@ -1025,23 +1028,27 @@ class StmtVisitor:
         # TA call
         site = self._get_ta_site(node.value)
         if site is not None:
-            compute_args = self._ta_compute_args_for_site(site)
+            ta_name = self._ta_member_name(site)
+
+            def step() -> str:
+                compute_args = self._ta_compute_args_for_site(site)
+                # A ta.sma call a loop can run several times on a bar keeps one
+                # sample per bar (``_ta_one_sample_per_bar_cpp``, codegen/ta.py).
+                once_per_bar = self._ta_one_sample_per_bar_cpp(ta_name, compute_args)
+                if once_per_bar is not None:
+                    return once_per_bar
+                return (
+                    f"(history_advances_new_bar() ? {ta_name}.compute({compute_args}) "
+                    f": {ta_name}.recompute({compute_args}))"
+                )
+
+            ta_expr = self._staged_call_expr(node.value, step)
             ret_type = (
                 self._type_for_decl(node)
                 if node.type_hint and not is_global_member
                 else "bool" if self._ta_name_from_site(site) in TA_RETURNS_BOOL
                 else "double"
             )
-            ta_name = self._ta_member_name(site)
-            ta_expr = (
-                f"(history_advances_new_bar() ? {ta_name}.compute({compute_args}) "
-                f": {ta_name}.recompute({compute_args}))"
-            )
-            # A ta.sma call a loop can run several times on a bar keeps one
-            # sample per bar (``_ta_one_sample_per_bar_cpp``, codegen/ta.py).
-            once_per_bar = self._ta_one_sample_per_bar_cpp(ta_name, compute_args)
-            if once_per_bar is not None:
-                ta_expr = once_per_bar
             ta_expr = self._coerce_int_slot(
                 ta_expr,
                 node.value,
@@ -1368,6 +1375,8 @@ class StmtVisitor:
                 recv = self._visit_expr(node.target.object)
                 omitted = self._cpp_comment_escape(f"{recv}.{node.target.member} {node.op}")
                 lines.append(f"{pad}/* drawing field assignment omitted: {omitted} ... */")
+                if self._expr_has_ordered_effect(node.value, tables=False):
+                    lines.append(f"{pad}static_cast<void>({self._visit_expr(node.value)});")
                 return
             # General expression target (e.g., member access)
             target_cpp = self._visit_mutable_expr(node.target)
@@ -1706,14 +1715,17 @@ class StmtVisitor:
 
         site = self._get_ta_site(node.value)
         if site is not None:
-            compute_args = self._ta_compute_args_for_site(site)
             ta_mem = self._ta_member_name(site)
             result_var = f"_result_{ta_mem}"
+
+            def step() -> str:
+                compute_args = self._ta_compute_args_for_site(site)
+                return (f"(history_advances_new_bar() ? "
+                        f"{ta_mem}.compute({compute_args}) : "
+                        f"{ta_mem}.recompute({compute_args}))")
+
             lines.append(
-                f"{pad}auto {result_var} = (history_advances_new_bar() ? "
-                f"{ta_mem}.compute({compute_args}) : "
-                f"{ta_mem}.recompute({compute_args}));"
-            )
+                f"{pad}auto {result_var} = {self._staged_call_expr(node.value, step)};")
 
             ta_name = self._ta_name_from_site(site)
             fields = TA_TUPLE_FIELDS.get(ta_name, [f"field{i}" for i in range(len(node.names))])
@@ -2974,7 +2986,8 @@ class StmtVisitor:
         if self._statement_value_node(last) is None and not isinstance(last, ExprStmt):
             return None
         if isinstance(last, ExprStmt) and (
-                self._call_is_void(last.expr) or self._is_skip_expr(last.expr)):
+                self._call_is_void(last.expr) or self._is_skip_expr(last.expr)
+                or self._is_table_call(last.expr)):
             return None
         if not self._tail_value_fits(last, slot_cpp_type):
             return None
@@ -3066,8 +3079,9 @@ class StmtVisitor:
                         return
                     # A void drawing setter / delete / visual-noop cannot be the
                     # branch's value (it lowers to a void C++ call) — emit it as
-                    # a statement and leave ``target`` at its default.
-                    if self._call_is_void(stmt.expr):
+                    # a statement and leave ``target`` at its default. A
+                    # table's method, kept for its arguments, is no value either.
+                    if self._call_is_void(stmt.expr) or self._is_table_call(stmt.expr):
                         self._visit_stmt(stmt, lines, indent)
                         return
                     cpp = self._coerce_int_slot(

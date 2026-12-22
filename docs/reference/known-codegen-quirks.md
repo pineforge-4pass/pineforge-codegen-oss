@@ -543,10 +543,28 @@ you delete or weaken the special case, the test will tell you.
     keeps its C++ (the 325 corpus, 277 gate and 1,430 population sources are
     byte-identical). TradingView's negative-index tape spells the left-first order
     (`tests/test_e2e_krunerr_array_negative_index.py`);
-    `tests/test_binop_operand_order.py` pins the form and the values. A
-    call's arguments are ordered only where a lowering binds them:
-    `_ordered_user_call_expr` stages a user call with a map effect or a
-    temporary receiver, `helpers.evaluate_args_once` (quirk 16) binds the
-    arguments a template reads more than once, and the checked `array.*`
-    lowerings bind receiver, index and value in turn.
+    `tests/test_binop_operand_order.py` pins the form and the values.
+    The parts of a call or a tuple have one question of their own on top of
+    this one, `visit_expr._parts_need_order`: does one part have an effect
+    that another part can see? Then `_ordered_user_call_expr` (script
+    functions and methods) or `_staged_parts_expr` (built-in calls, tuples,
+    requested expressions) makes each such part the parameter
+    `__pf_call_arg_N` of a lambda, the first part outermost, in the order of
+    the function's parameter list, also when the call names its arguments in
+    another order. A value is copied, because a later part can change the
+    element or the field it was read from; an array, a map or a matrix stays
+    the thing itself. A script function that never mentions a parameter does
+    not get that argument worked out: the missing value of its type stands
+    there instead when the argument has an effect. Both the order and the
+    argument that is left out are recorded on TradingView for functions; a
+    method called with names is not recorded and follows the same rule.
+    `tests/test_argument_order.py` pins the form and the values. A call with
+    at most one such part keeps its C++. Not covered: a script function
+    written out inside a requested expression, whose arguments stand where
+    its body reads them
+    ([#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
+    Some lowerings bind their arguments anyway:
+    `helpers.evaluate_args_once` (quirk 16) those a template reads more than
+    once, and the checked `array.*` lowerings receiver, index and value in
+    turn.
 
