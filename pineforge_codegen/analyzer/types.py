@@ -341,6 +341,16 @@ class TypeHelper:
                 spec = TypeSpec.primitive("color")
             if spec is None:
                 return None
+            # Two different drawing types can share the same C++ string
+            # storage. A selection still needs a single Pine type.
+            if (result is not None and result != spec
+                    and (is_builtin_enum(result) or is_builtin_enum(spec))
+                    and self._is_source_form(node)):
+                from ..diagnostic_codes import render_diagnostic
+                message, _ = render_diagnostic("PF-E2063", {
+                    "first_type": str(result), "certain_type": str(spec),
+                })
+                self._error(message, node.loc)
             # Arrays and matrices carry their element type through the same
             # exact join. A mismatched arm still fails unification below.
             if (not nullable and spec.element is None and spec.kind != "map"

@@ -37,13 +37,15 @@ CONSTANT_FAMILIES = {
     "box": ("style_dashed", None),
     "label": ("style_label_up", "lup"),
     "extend": ("right", "right"),
-    "font": ("family_monospace", None),
+    # Pine's reference lists font families, locations and alignments as
+    # const strings. The other drawing types cannot be string settings.
+    "font": ("family_monospace", "monospace"),
     "hline": ("style_dotted", None),
-    "location": ("abovebar", None),
+    "location": ("abovebar", "abovebar"),
     "plot": ("style_line", None),
     "scale": ("right", None),
     "shape": ("triangleup", "shape_triangle_up"),
-    "text": ("align_left", None),
+    "text": ("align_left", "left"),
     "xloc": ("bar_index", "bar_index"),
     "yloc": ("price", "price"),
     "barmerge": ("gaps_on", None),
@@ -55,9 +57,10 @@ CONSTANT_FAMILIES = {
     # The order group kinds are texts, as docs/codegen-coverage-gaps.md says.
     "strategy": ("oca.none", "none"),
     "color": ("red", None),
-    "earnings": ("actual", None),
-    "dividends": ("gross", None),
-    "splits": ("denominator", None),
+    # The request field names are Pine strings, independent of the data.
+    "earnings": ("actual", "actual"),
+    "dividends": ("gross", "gross"),
+    "splits": ("denominator", "denominator"),
 }
 
 EXPECTED_NAME_ECHO_MEMBERS = {
@@ -167,8 +170,12 @@ def test_each_builtin_constant_family_is_string_or_unsupported(namespace, placem
     constant = f"{namespace}.{member}"
     arguments = (f'{constant}, "Choice"' if placement == "default" else
                  f'"literal", "Choice", options=["literal", {constant}]')
-    if namespace == "order":
-        with pytest.raises(CompileError, match="sort_order"):
+    # The reference gives these options distinct types, even though their
+    # values are stored as strings in C++.
+    nominal = {"order": "sort_order", "plot": "plot_style",
+               "hline": "hline_style", "scale": "scale_type"}
+    if namespace in nominal:
+        with pytest.raises(CompileError, match=nominal[namespace]):
             transpile(f'//@version=6\nstrategy("constants")\n'
                       f'choice = input.string({arguments})\n', check_support=False)
         return

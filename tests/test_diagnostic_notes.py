@@ -856,8 +856,14 @@ ARM_TEXT_CONSTANT = (HEAD + 'm = close > open ? "L" : "R"\nta_ = switch m\n'
 OUTSIDE_ARM_SEED = HEAD + 'x = request.seed("seed_crypto_santiment", "BTC", close)\n' + TAIL
 ARM_CASES = {
     "request.seed": (ARM_SEED, "PF-W1027", "request.seed"),
-    "text constant": (ARM_TEXT_CONSTANT, "PF-W1078", "text.align_left"),
 }
+
+
+def test_alignment_in_a_switch_arm_needs_no_warning():
+    # TradingView accepts the alignment as a string, even outside the label.
+    envelope = json.loads(_glue()(ARM_TEXT_CONSTANT))
+    assert envelope["ok"] is True
+    assert not any(e["code"] == "PF-W1078" for e in envelope["diagnostics"])
 
 
 @pytest.mark.parametrize("name", sorted(ARM_CASES))

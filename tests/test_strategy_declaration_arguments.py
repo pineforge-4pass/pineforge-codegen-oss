@@ -567,17 +567,25 @@ def test_scale_constant_carriers_need_no_runtime_initializer():
     assert trades == [(1.0, 100.0, 100.0, 6.0, 16.0)]
 
 
-@pytest.mark.parametrize("body", [
-    "observed = SIDE\n",
-    "consume(x) =>\n    strategy.entry(\"L\", strategy.long, qty=x)\nunused = consume(SIDE)\n",
-])
-def test_visual_constants_with_runtime_reads_keep_their_existing_error(body):
+def test_scale_constant_can_also_be_read_after_the_declaration():
+    # TradingView lets the same scale supply the setting and a variable.
     source = _source(
-        'strategy("Scale usage", scale=SIDE)', body=body,
+        'strategy("Scale usage", scale=SIDE)', body="observed = SIDE\n",
         prefix="const SIDE = scale.left\n",
     )
-    # A runtime read of a visual constant still has no faithful numeric lowering.
-    with pytest.raises(CompileError, match="visual/style constant"):
+    result = transpile_full(source)
+    assert result["strategyParams"]["scale"] == "scale.left"
+    assert "observed = SIDE;" in result["cpp"]
+
+
+def test_scale_constant_is_not_a_quantity():
+    source = _source(
+        'strategy("Scale usage", scale=SIDE)',
+        body='consume(x) =>\n    strategy.entry("L", strategy.long, qty=x)\nunused = consume(SIDE)\n',
+        prefix="const SIDE = scale.left\n",
+    )
+    # Pine's qty parameter requires a number; a scale has its own type.
+    with pytest.raises(CompileError, match="scale_type as float.*qty"):
         transpile(source)
 
 

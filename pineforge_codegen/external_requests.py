@@ -44,6 +44,7 @@ from .ast_nodes import (
     MemberAccess, MethodDef, NaLiteral, NumberLiteral, Program, StringLiteral, Subscript,
     SwitchStmt, Ternary, TupleAssign, TupleLiteral, TypeDecl, VarDecl, WhileStmt,
 )
+from .builtin_constants import RECORDED_FIELDS
 from .errors import SourceLocation
 from .parser import short_circuits
 from .security_contexts import ScriptIndex, context_key, replace_nodes
@@ -70,14 +71,8 @@ ABSENT_LOWERING = "absent"
 # On a recorded request once lowered: its key's parts but the symbol, which
 # stays the call's only argument (``lower_no_data_requests``).
 RECORDED_KEY_ANNOTATION = "pf_recorded_key"
-# Pine's field constants per recorded function, and each default; the
-# financial periods (the requests manifest's key grammar, workflow
+# Financial periods (the requests manifest's key grammar, workflow
 # campaign/src/probe-requests.mjs formatRecordedKey).
-RECORDED_FIELDS = {
-    "earnings": (("actual", "estimate", "standardized"), "actual"),
-    "dividends": (("gross", "net"), "gross"),
-    "splits": (("denominator", "numerator"), "denominator"),
-}
 FINANCIAL_PERIODS = ("FQ", "FY", "FH", "TTM")
 # Each recorded function's parameters, in order.
 _RECORDED_PARAMS = {

@@ -147,20 +147,21 @@ def test_a_request_of_another_symbol_in_an_arm_is_lowered():
 
 
 def test_what_the_checker_finds_in_an_arm_warns():
-    """The arms it never visited keep the lowering they compiled to: an
-    unsupported call there transpiled silently, a text constant compiled as
-    its string; each now warns."""
+    """An unsupported call in a switch arm still warns."""
     out = transpile_full(HEAD + 'k = bar_index % 2\nx = switch k\n'
                          '    0 => request.seed("seed_crypto_santiment", "BTC", close)\n'
                          '    => 1.0\n' + TAIL)
     (seed,) = [d for d in out["diagnostics"] if "request.seed" in d.message]
     assert seed.level == Level.WARNING
+
+
+def test_text_constants_in_switch_arms_can_supply_label_alignment():
+    # Pine's alignment constants are strings, even outside a label call.
     out = transpile_full(HEAD + 'm = close > open ? "L" : "R"\nta_ = switch m\n'
                          '    "L" => text.align_left\n    "R" => text.align_right\n'
                          'if barstate.islast\n    label.new(bar_index, close, "x", textalign = ta_)\n'
                          'x = 1\n' + TAIL)
-    assert all(d.level == Level.WARNING for d in out["diagnostics"])
-    assert any("text.align_left" in d.message for d in out["diagnostics"])
+    assert not any(d.code == "PF-W1078" for d in out["diagnostics"])
     compile_cpp(out["cpp"], label="text constant in an arm")
 
 

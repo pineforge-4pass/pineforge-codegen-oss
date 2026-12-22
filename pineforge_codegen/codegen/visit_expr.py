@@ -98,7 +98,9 @@ from ..parser import short_circuits
 from ..pine_spelling import expr_start, member_path, name_span
 from ..security_contexts import PAYLOAD_PARAMETER
 from ..symbols import TypeSpec
-from ..builtin_constants import ENUM_CONSTANT_VALUES, constant_value
+from ..builtin_constants import (
+    DRAWING_OPTION_SPELLING, ENUM_CONSTANT_VALUES, STRING_CONSTANT_VALUES, constant_value,
+)
 from ..external_requests import UNPINNED_ANNOTATION
 from ..ast_nodes import (
     ASTNode,
@@ -1104,7 +1106,8 @@ class ExprVisitor:
                 return self._visit_expr(StringLiteral(value=sizing.value))
             constant = constant_value(ns, node.member)
             if constant is not None:
-                return f'std::string("{self._cpp_string_escape(constant.value)}")'
+                value = (node.annotations or {}).get(DRAWING_OPTION_SPELLING, constant.value)
+                return f'std::string("{self._cpp_string_escape(value)}")'
             constants = NAMESPACE_CONSTANTS.get(ns)
             if constants is not None and node.member in constants:
                 return constants[node.member]
@@ -1476,9 +1479,9 @@ class ExprVisitor:
         # reporting an unknown member. A missing style has no default value.
         if ns == "dayofweek":
             self._refuse_unknown_field(node)
-        if (ns in NAMESPACE_CONSTANTS or ns in ENUM_CONSTANT_VALUES
+        if (ns in NAMESPACE_CONSTANTS or ns in ENUM_CONSTANT_VALUES or ns in STRING_CONSTANT_VALUES
                 or ns in DRAWING_STYLE_NS or ns in SKIP_NAMESPACES
-                or ns in ("adjustment", "barstate", "session", "color")):
+                or ns in ("barstate", "session", "color")):
             self._refuse_unknown_member(node)
 
         # No record field or namespace member matched. Only chart.point

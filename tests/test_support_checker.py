@@ -809,12 +809,13 @@ cell(dash, 0, 0, "ok", text.align_right)
     assert _errors(src) == []
 
 
-def test_visual_style_constant_still_rejected_in_non_visual_wrapper():
+def test_text_alignment_passes_through_a_non_visual_wrapper():
     src = PRELUDE + """
 passthrough(x) => x
 v = passthrough(text.align_right)
 """
-    _expect_error(src, "text.align_right")
+    # TradingView accepts alignment as a string outside a drawing call.
+    assert _errors(src) == []
 
 
 def test_udt_drawing_field_history_rejected():

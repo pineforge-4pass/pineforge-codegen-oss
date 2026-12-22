@@ -261,6 +261,8 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: `na` may name a function, a method, a field, a member of an enum, a loop's variable, a parameter or a variable, as on TradingView. PineForge refused such a script. It still refuses a constant of that name (`PF-E2106`) and a variable that TradingView's own orders would read for an argument left out (`PF-E2105`) ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: Of several definitions of one name a call takes the one that fits its arguments best, as on TradingView: `pick(7)` means `pick(simple int n)` rather than `pick(series int n)`. Some calls took the last definition ([#784](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/784)).
 - Changed: Two definitions of one name with the same required parameters are refused (`PF-E2055`), as on TradingView. Until now only those with the same types throughout were ([#784](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/784)).
+- Fixed: The constants of the drawing functions, such as `plot.style_line`, `text.align_left`, `location.abovebar`, `hline.style_dashed`, `scale.right` and `font.family_monospace`, can be kept in a variable, chosen and compared, as on TradingView. PineForge refused them outside a drawing call ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
+- Changed: A choice between drawing constants of two kinds, such as `plot.style_line` in one arm and `hline.style_dashed` in the other, is refused, as on TradingView. Some of these passed with a warning ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 
 ## 1.16.0 — 2026-12-10
 

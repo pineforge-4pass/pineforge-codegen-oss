@@ -22,15 +22,20 @@ PRELUDE = '//@version=6\nstrategy("T")\n'
 # Free-expression reads follow their value contract
 # ---------------------------------------------------------------------------
 
+# TradingView accepts one constant of each family in a plain variable.
+# Strings use their option words; the distinct style types use member keys.
 @pytest.mark.parametrize("expr,expected", [
     ("plot.style_line + 1", None),
     ("extend.both", "both"),
-    ("font.family_monospace", None),
-    ("hline.style_dashed", None),
-    ("location.belowbar", None),
-    ("scale.right", None),
+    ("font.family_monospace", "monospace"),
+    ("hline.style_dashed", "style_dashed"),
+    ("location.belowbar", "belowbar"),
+    ("plot.linestyle_dotted", "linestyle_dotted"),
+    ("scale.right", "right"),
     ("shape.triangleup", "shape_triangle_up"),
-    ("text.align_left", None),
+    ("text.align_left", "left"),
+    ("text.wrap_auto", "auto"),
+    ("text.format_italic", "format_italic"),
     ("xloc.bar_index", "bar_index"),
     ("yloc.price", "price"),
 ])
@@ -44,10 +49,88 @@ def test_const_namespace_free_expression_contract(expr, expected):
         transpile(PRELUDE + f"x = {expr}\n")
 
 
-def test_const_namespace_reassignment_rejected():
+def test_const_namespace_reassignment():
+    # TradingView accepts text.align_left as a string, including in a variable.
     src = PRELUDE + 'var s = "a"\ns := text.align_left\n'
-    with pytest.raises(CompileError, match="text.align_left"):
-        transpile(src)
+    assert 'std::string("left")' in transpile(src)
+
+
+def test_plot_style_switch_keeps_the_orders():
+    # TradingView accepts either arm and still runs both order calls.
+    cpp = transpile(PRELUDE + """pick = input.bool(true)
+style = switch pick
+    true => plot.style_line
+    => plot.style_line
+plot(close, style = style)
+if bar_index == 1
+    strategy.entry("L", strategy.long)
+if bar_index == 2
+    strategy.close("L")
+""")
+    assert 'std::string("style_line")' in cpp
+    assert "strategy_entry(" in cpp and "strategy_close(" in cpp
+
+
+def test_plot_style_passes_through_a_parameter():
+    # A Pine plot style keeps its type through the identity function.
+    cpp = transpile(PRELUDE + """carry(value) => value
+style = carry(plot.style_histogram)
+plot(close, style = style)
+""")
+    assert 'carry(std::string("style_histogram"))' in cpp
+
+
+def test_alignment_values_compare_as_strings():
+    # The Pine reference gives the alignment constants type const string.
+    cpp = transpile(PRELUDE + """same = text.align_left == text.align_left
+different = text.align_left != text.align_right
+""")
+    assert 'std::string("left") == std::string("left")' in cpp
+    assert 'std::string("left") != std::string("right")' in cpp
+
+
+def test_font_family_is_a_string_argument():
+    # The reference gives font.family_monospace type const string. Check
+    # the call, independently of the number of characters in the name.
+    cpp = transpile(PRELUDE + "width = str.length(font.family_monospace)\n")
+    assert 'width = _pf_u16_length(std::string("' in cpp
+
+
+def test_alignment_has_one_value_in_every_switch_arm():
+    # A case, the default and the comparison all read the same Pine string.
+    cpp = transpile(PRELUDE + """side = switch
+    close > open => text.align_left
+    => text.align_left
+same = side == text.align_left
+""")
+    assert 'std::string("align_left")' not in cpp
+    assert 'side == std::string("left")' in cpp
+
+
+def test_visual_setter_keeps_its_argument_spelling():
+    # The visual setter already passed the full member name to pf_noop.
+    cpp = transpile(PRELUDE + """mark = label.new(bar_index, high)
+label.set_textalign(mark, text.align_left)
+""")
+    assert 'std::string("align_left")' in cpp
+
+
+def test_previously_accepted_switch_keeps_its_string_in_a_runtime_read():
+    # The old switch lowering emitted the member spelling in non-default arms.
+    cpp = transpile(PRELUDE + """side = switch
+    close > open => text.align_left
+    => "other"
+width = str.length(side)
+""")
+    assert 'std::string("align_left")' in cpp
+
+
+@pytest.mark.parametrize("expr", ["text.align_sideways", "plot.style_unknown",
+                                  "font.family_unknown", "location.middle"])
+@pytest.mark.parametrize("check_support", [True, False])
+def test_unknown_drawing_constant_is_not_a_value(expr, check_support):
+    with pytest.raises(CompileError, match=expr):
+        transpile(PRELUDE + f"x = {expr}\n", check_support=check_support)
 
 
 @pytest.mark.parametrize("expr, value", [

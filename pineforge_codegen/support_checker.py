@@ -59,7 +59,7 @@ from .array_binding import bind_array_constructor_arguments
 from .builtin_keywords import positional_builtin
 from .intrinsic_binding import intrinsic_keyword_diagnostics
 from .limits import iter_ast_nodes
-from .builtin_constants import builtin_constant
+from .builtin_constants import DRAWING_OPTION_SPELLING, DRAWING_OPTION_VALUES, builtin_constant
 from .diagnostic_codes import render_diagnostic
 from .pine_spelling import expr_start, is_input_call
 from .external_requests import (
@@ -358,15 +358,8 @@ COSMETIC_MEMBERS: dict[tuple[str, str], str] = {
     ("chart", "fg_color"): "chart.fg_color has no meaning in a batch backtest (no chart theme); emits a default color.",
 }
 
-# Constant-only namespaces whose members are drawing/visual style constants
-# (or call-scoped option constants). They are legitimately consumed as
-# ARGUMENTS to parse-and-skip visual calls (plot, plotshape, hline,
-# label.new, table.cell, ...), inside the strategy() declaration, and — for
-# barmerge.* — as request.security gaps/lookahead values. Outside those
-# contexts codegen falls through to ``std::string("<member>")`` while the
-# analyzer types the read INT: a silent type mismatch that at best surfaces
-# as a cryptic C++ error. Reject loudly when the member access survives into
-# non-visual code paths (see ``_const_arg_ctx_depth``).
+# Known options are ordinary values. Keep the existing diagnostics for
+# unrecognized members outside calls that handle their own arguments.
 _CONST_NS_VISUAL_MSG = (
     "is a visual/style constant with no runtime value in PineForge "
     "backtests; it is only accepted as an argument to visual calls "
@@ -737,6 +730,8 @@ class SupportChecker:
         self._collect_scalar_rebinds(self._ast)
         from .codegen.strategy_declaration import declaration_only_constants
         self._strategy_constant_decls = declaration_only_constants(self._ast)
+        self._option_reads: dict[str, list[MemberAccess]] = {}
+        self._value_options: set[str] = set()
         for stmt in self._statements_with_visible_functions(self._ast):
             # The ordinary child walk skips defaults in annotations and
             # TypeField records. Check just their namespace reads here.
@@ -747,7 +742,19 @@ class SupportChecker:
                 for field in stmt.fields:
                     self._check_default_members(field.default)
             self._visit(stmt)
+        # Defaults and non-default switch arms already admitted these
+        # members as their written names. Keep that spelling unless the
+        # family also supplies a free value: a selection and a comparison
+        # must agree on the representation of every choice.
+        for namespace, reads in self._option_reads.items():
+            if namespace not in self._value_options:
+                for read in reads:
+                    self._keep_option_spelling(read)
         return self._diagnostics
+
+    @staticmethod
+    def _keep_option_spelling(node: MemberAccess) -> None:
+        node.annotations = {**(node.annotations or {}), DRAWING_OPTION_SPELLING: node.member}
 
     def check_or_raise(self) -> None:
         diags = self.check()
@@ -2172,6 +2179,9 @@ class SupportChecker:
                 self._callee_node_ids.add(id(node.callee))
             elif isinstance(node, MemberAccess):
                 self._check_constant_member(node)
+                if (isinstance(node.object, Identifier)
+                        and node.member in DRAWING_OPTION_VALUES.get(node.object.name, ())):
+                    self._option_reads.setdefault(node.object.name, []).append(node)
 
     def _check_constant_member(self, node: MemberAccess) -> bool:
         """Handle a named constant or its miss, leaving scoped rules to the caller."""
@@ -2251,25 +2261,32 @@ class SupportChecker:
             lambda k, v: f"{k[0]}.{k[1]}: {v}",
         ):
             return
-        # Namespace-wide variable rejections (e.g. dividends.*, earnings.*),
-        # but for the field argument of the request that reads them.
-        if (isinstance(node.object, Identifier) and self._request_field_ctx_depth == 0
-                and self._reject_if_in(
-                    UNSUPPORTED_NAMESPACE_VARS,
-                    node.object.name,
-                    node,
-                    lambda k, v: f"{k}.{node.member}: {v}",
-                )):
-            return
         if self._check_constant_member(node):
             self._visit_children(node)
             return
-        # Visual and call-scoped constants have a separate restriction on
-        # free expressions. Their argument contexts allow these reads.
+        # A field name like earnings.actual is a constant. Only a read of
+        # the data itself needs the unavailable series.
+        if isinstance(node.object, Identifier):
+            namespace = node.object.name
+            constant = builtin_constant(namespace, node.member)
+            if constant is not None:
+                if namespace in DRAWING_OPTION_VALUES and constant.value != node.member:
+                    if self._const_arg_ctx_depth:
+                        self._keep_option_spelling(node)
+                    elif self._switch_arm_depth:
+                        self._option_reads.setdefault(namespace, []).append(node)
+                    else:
+                        self._value_options.add(namespace)
+                self._visit_children(node)
+                return
+            if self._request_field_ctx_depth == 0 and self._reject_if_in(
+                UNSUPPORTED_NAMESPACE_VARS, namespace, node,
+                lambda k, v: f"{k}.{node.member}: {v}",
+            ):
+                return
         if (
             self._const_arg_ctx_depth == 0
             and isinstance(node.object, Identifier)
-            and builtin_constant(node.object.name, node.member) is None
             and self._reject_if_in(
                 UNSUPPORTED_CONST_NAMESPACES,
                 node.object.name,

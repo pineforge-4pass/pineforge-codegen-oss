@@ -233,6 +233,33 @@ def test_sort_order_reaches_matrix_sort_in_each_binding(call):
                           label="matrix sort order bindings") == "5:3:2:1\n" * 3
 
 
+def test_chosen_plot_style_keeps_its_type_in_comparisons():
+    # Pine's plot_style type supports equality with another plot_style.
+    body = """pick = input.bool(true)
+style = pick ? plot.style_line : plot.style_histogram
+lineChosen = style == plot.style_line
+otherChosen = style != plot.style_line
+"""
+    context = analyze(body)
+    assert context.symbols.resolve("style").type_spec == TypeSpec("enum", name="plot_style")
+    cpp = transpile(HEADER + body)
+    assert 'style == std::string("style_line")' in cpp
+    assert 'style != std::string("style_line")' in cpp
+
+
+@pytest.mark.parametrize("expression,kind", [
+    ("plot.style_line == plot.linestyle_solid", "plot_style"),
+    ("plot.linestyle_dashed == hline.style_dashed", "plot_linestyle"),
+    ("switch\n    close > open => plot.style_line\n    => hline.style_dashed", "plot_style"),
+    ("str.length(text.format_bold)", "text_format"),
+    ("hline.style_dotted < hline.style_solid", "hline_style"),
+])
+def test_drawing_types_are_distinct_from_each_other_and_strings(expression, kind):
+    # Pine's reference gives each family its own type, not the storage type.
+    with pytest.raises(CompileError, match=kind):
+        transpile(HEADER + f"x = {expression}\n")
+
+
 def test_sort_order_preserves_nominal_identity_and_native_selection():
     body = """pick(array<float> values, direction = order.descending) =>
     direction == order.ascending ? values.min() : values.max()

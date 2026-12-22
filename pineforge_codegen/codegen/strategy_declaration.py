@@ -7,6 +7,7 @@ from dataclasses import replace
 from ..ast_nodes import (
     EnumDecl, FuncDef, Identifier, NumberLiteral, StrategyDecl, TypeDecl, UnaryOp, VarDecl,
 )
+from ..builtin_constants import ENUM_CONSTANT_VALUES
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import iter_ast_nodes
 from ..pine_spelling import expr_start
@@ -40,7 +41,7 @@ _NAMED_CONSTANTS.update({
 })
 _NAMED_CONSTANTS.update({
     f"scale.{member}": NamedConstant(f"scale.{member}", member)
-    for member in ("left", "right", "none")
+    for member in ENUM_CONSTANT_VALUES["scale"]
 })
 _NAMED_CONSTANTS.update({f"math.{name}": value for name, value in MATH_CONSTANTS.items()})
 _NAMED_CONSTANTS.update({f"dayofweek.{name}": int(value) for name, value in DAYOFWEEK_MAP.items()})

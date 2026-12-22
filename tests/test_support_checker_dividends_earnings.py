@@ -1,5 +1,6 @@
-"""Phase B: dividends.* / earnings.* / splits.* must be rejected (no fundamental data source)."""
+"""A field name is a string. Reading the data itself needs a data source."""
 import pytest
+from pineforge_codegen import transpile
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from pineforge_codegen.support_checker import SupportChecker
@@ -7,14 +8,22 @@ from pineforge_codegen.errors import CompileError
 
 
 @pytest.mark.parametrize("ref", [
-    "dividends.gross",
-    "dividends.net",
+    "dividends.gross", "dividends.net",
+    "earnings.actual", "earnings.estimate", "earnings.standardized",
+    "splits.numerator", "splits.denominator",
+])
+def test_request_field_names_are_strings(ref):
+    # TradingView lets a variable hold the field name without making a request.
+    cpp = transpile(f'//@version=6\nstrategy("Fields")\nstring fieldName = {ref}\n')
+    assert f'fieldName = std::string("{ref.split(".")[1]}");' in cpp
+
+
+@pytest.mark.parametrize("ref", [
     "dividends.future_amount",
     "earnings.future_eps",
     "earnings.eps",
     "earnings.revenue",
-    "splits.numerator",
-    "splits.denominator",
+    "splits.unknown",
 ])
 def test_fundamental_data_refs_rejected(ref):
     src = f'''//@version=6

@@ -10,8 +10,35 @@ from dataclasses import dataclass
 from .symbols import PineType, TypeSpec
 
 
+# Previously accepted drawing options used their written member as storage.
+DRAWING_OPTION_SPELLING = "pf_drawing_option_spelling"
+
+# Each request takes one of these field names and has a default field.
+# Holding the name itself doesn't read any data.
+RECORDED_FIELDS = {
+    "earnings": (("actual", "estimate", "standardized"), "actual"),
+    "dividends": (("gross", "net"), "gross"),
+    "splits": (("denominator", "numerator"), "denominator"),
+}
+
+DRAWING_OPTION_VALUES = {
+    "font": {"family_default": "default", "family_monospace": "monospace"},
+    "location": {
+        "abovebar": "abovebar", "belowbar": "belowbar", "absolute": "absolute",
+        "top": "top", "bottom": "bottom",
+    },
+    "text": {
+        "align_left": "left", "align_center": "center", "align_right": "right",
+        "align_top": "top", "align_bottom": "bottom",
+        "wrap_none": "none", "wrap_auto": "auto",
+    },
+}
+
 STRING_CONSTANT_VALUES = {
     "adjustment": {name: name for name in ("none", "splits", "dividends")},
+    **{namespace: {name: name for name in fields}
+       for namespace, (fields, _) in RECORDED_FIELDS.items()},
+    **DRAWING_OPTION_VALUES,
     # Drawing options travel as strings until the arena call, including
     # through aliases, function parameters and conditional expressions.
     "xloc": {name: name for name in ("bar_index", "bar_time")},
@@ -47,10 +74,28 @@ STRING_CONSTANT_VALUES = {
     },
 }
 
-# Storage is an adapter detail, not an implicit Pine conversion to string.
-BUILTIN_ENUM_STORAGE = {"sort_order": PineType.STRING}
+# The member name is the storage key. Its Pine type belongs to the member,
+# not the namespace: plot has two types and text also has string members.
 ENUM_CONSTANT_VALUES = {
-    "order": ("sort_order", {"ascending": "ascending", "descending": "descending"}),
+    "order": dict.fromkeys(("ascending", "descending"), "sort_order"),
+    "plot": {
+        **dict.fromkeys((
+            "style_line", "style_linebr", "style_stepline", "style_steplinebr",
+            "style_stepline_diamond", "style_histogram", "style_cross",
+            "style_area", "style_areabr", "style_columns", "style_circles",
+        ), "plot_style"),
+        **dict.fromkeys(("linestyle_solid", "linestyle_dashed", "linestyle_dotted"),
+                        "plot_linestyle"),
+    },
+    "hline": dict.fromkeys(("style_solid", "style_dashed", "style_dotted"), "hline_style"),
+    "scale": dict.fromkeys(("left", "right", "none"), "scale_type"),
+    "text": dict.fromkeys(("format_none", "format_bold", "format_italic"), "text_format"),
+}
+
+# Storage is an adapter detail, not an implicit Pine conversion to string.
+BUILTIN_ENUM_STORAGE = {
+    name: PineType.STRING
+    for members in ENUM_CONSTANT_VALUES.values() for name in members.values()
 }
 
 
@@ -83,20 +128,14 @@ def builtin_constant(namespace: str, member: str) -> BuiltinConstant | None:
     values = STRING_CONSTANT_VALUES.get(namespace, {})
     if member in values:
         return BuiltinConstant(TypeSpec.primitive("string"), values[member])
-    enum = ENUM_CONSTANT_VALUES.get(namespace)
-    if enum is not None:
-        type_name, values = enum
-        if member in values:
-            return BuiltinConstant(TypeSpec("enum", name=type_name), values[member])
+    type_name = ENUM_CONSTANT_VALUES.get(namespace, {}).get(member)
+    if type_name is not None:
+        return BuiltinConstant(TypeSpec("enum", name=type_name), member)
     return None
 
 
 def constant_value(namespace: str, member: str) -> BuiltinConstant | None:
-    """Type and payload of a constant where the support checker admits it.
-
-    Some namespaces use the member spelling itself as the string value.
-    This does not admit visual options outside their allowed contexts.
-    """
-    if namespace in {"currency", "format", "text"}:
+    """Type and payload of a constant where the support checker admits it."""
+    if namespace in {"currency", "format"}:
         return BuiltinConstant(TypeSpec.primitive("string"), member)
     return builtin_constant(namespace, member)
