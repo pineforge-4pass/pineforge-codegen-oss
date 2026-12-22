@@ -641,6 +641,11 @@ Pine v6 defaults (100,000, `strategy.percent_of_equity`, 100), where 0.10.4
 leaves the engine's own (1,000,000 and 1 contract). Declaring those in
 `strategy()` books the same 13 trades on 1.3.0.
 
+If a strategy takes longer than you expect, see
+[Scripts that run fast](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/faster-scripts.md):
+it shows ways of writing Pine that cost a lot of time, each beside a faster one
+that gives the same trades.
+
 Since 1.0.0, generated strategies reset persistent Pine state before each new
 batch or stream warmup through the engine's script-run preparation hook. Input
 settings survive a new run, and ticks within one stream preserve accumulated

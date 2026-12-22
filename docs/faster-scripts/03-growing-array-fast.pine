@@ -1,0 +1,26 @@
+//@version=6
+strategy("Growing array (fast)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+period = input.timeframe("60", "A new level every")
+lifetime = input.int(1440, "Bars a level counts", minval = 1)
+
+// The open of every hour is a level. It leaves the list when it is too old.
+var array<float> levels = array.new<float>()
+var array<int> born = array.new<int>()
+if timeframe.change(period)
+    levels.push(open)
+    born.push(bar_index)
+while born.size() > 0 and bar_index - born.first() > lifetime
+    levels.shift()
+    born.shift()
+
+// Are more of the young levels below the close, or above it?
+int score = 0
+if levels.size() > 0
+    for i = 0 to levels.size() - 1
+        score += close > levels.get(i) ? 1 : -1
+
+if score > 0
+    strategy.entry("Long", strategy.long)
+if score < 0
+    strategy.close("Long")

@@ -630,6 +630,9 @@ Scripts with no generated Pine loops need no clock.
 The worst case for the added clock overhead is a short inner loop inside a
 tight outer loop: every inner entry costs one clock read.
 
+[Scripts that run fast](faster-scripts.md) shows loops that a script can do
+without, and what to write instead.
+
 History retention depends on the source and these parameters, never the
 number of bars or trades. With `history_capacity=None`, existing Pine
 `max_bars_back` directives and literal-sized stores keep their capacities.

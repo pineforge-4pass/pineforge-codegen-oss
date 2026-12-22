@@ -1,0 +1,21 @@
+//@version=6
+strategy("Closed trades (slow)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+barsBetween = input.int(100, "Bars from one trade to the next", minval = 2)
+
+// Money won and lost so far, added up from the first trade on every bar.
+float won = 0.0
+float lost = 0.0
+if strategy.closedtrades > 0
+    for i = 0 to strategy.closedtrades - 1
+        profit = strategy.closedtrades.profit(i)
+        if profit > 0
+            won += profit
+        else
+            lost -= profit
+
+// The next trade is twice as big while the script is ahead.
+if bar_index % barsBetween == 0
+    strategy.entry("Long", strategy.long, qty = won > lost ? 2 : 1)
+if strategy.position_size > 0
+    strategy.close("Long")
