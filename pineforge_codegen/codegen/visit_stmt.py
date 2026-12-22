@@ -368,7 +368,11 @@ class StmtVisitor:
         elif isinstance(node, TupleAssign):
             written_from = len(lines)
             self._visit_tuple_assign(node, lines, pad)
-            tuple_cpp_types = self._tuple_binding_cpp_types(node)
+            with self._ordinary_int_reads():
+                tuple_cpp_types = self._tuple_binding_cpp_types(node)
+            tuple_cpp_types = [
+                self._index_int_type(cpp_type, (id(node), name))
+                for name, cpp_type in zip(node.names, tuple_cpp_types)]
             note_tuple_lists(self, node, tuple_cpp_types, lines[written_from:], pad)
             tuple_array_specs = {}
             for name, cpp_type in zip(node.names, tuple_cpp_types):

@@ -351,31 +351,55 @@ def test_a_calculation_reads_the_infinity(number, expected, stored):
     pytest.param(f"var int n = 0\nn := {SIZE}\nseen = {_signs('n[1]')}\n", id="var"),
     pytest.param(f"f() =>\n    n = {SIZE}\n    {_signs('n[1]')}\nseen = f()\n", id="function-local"),
     pytest.param(f"n = {SIZE}\nseen = {_signs('(close > 0 ? n : 0)[1]')}\n", id="selection"),
+    pytest.param(f"n = {SIZE}\nf() => [n, 1]\n[part, one] = f()\nseen = {_signs('part[1]')}\n",
+                 id="tuple-part"),
 ])
 def test_a_history_keeps_the_infinity(body):
     assert _answers(body, ("seen",)) == [(111,), (100111,), (1100000,)]
 
 
 # The type of a tuple's part and of a history is asked at the call and in the
-# function: two answers would turn a missing value into a number. A part of a
-# tuple stays a whole number, so it is missing for the infinity.
+# function: two answers would turn a missing value into a number. Recorded on
+# TradingView: a part of a tuple keeps the infinity like any other number.
 @pytest.mark.parametrize("body, expected", [
     # 100 / 0 is infinite, 100 / 1 = 100 and 100 / 2 = 50, whole numbers of 32 bits.
     pytest.param(f"f(int v) => [v, 1]\n[part, one] = f(int(100 / bar_index))\nseen = {_signs('part')}\n",
-                 [(111,), (100000,), (1100000,)], id="tuple-part"),
+                 [(100111,), (100000,), (1100000,)], id="tuple-part"),
     pytest.param("f(int v) => [v, 1]\n[part, one] = if close > 0\n    f(int(100 / bar_index))\n"
                  f"else\n    [0, 1]\nseen = {_signs('part')}\n",
-                 [(111,), (100000,), (1100000,)], id="tuple-part-of-an-arm"),
+                 [(100111,), (100000,), (1100000,)], id="tuple-part-of-an-arm"),
     # The same numbers one bar later, and nothing on bar 0.
     pytest.param(f"f(int v) => {_signs('(close > 0 ? v : 0)[1]')}\nseen = f(int(100 / bar_index))\n",
                  [(111,), (100111,), (100000,)], id="history"),
     pytest.param(f"f(v) => {_signs('(close > 0 ? v : 0)[1]')}\nseen = f(int(100 / bar_index))\n",
                  [(111,), (100111,), (100000,)], id="history-untyped"),
     pytest.param(f"shares = {SIZE}\nf() =>\n    n = shares\n    [n, 1]\n[part, one] = f()\n"
-                 f"seen = {_signs('part')}\n", [(111,), (1100000,), (100000,)], id="copied-tuple-part"),
+                 f"seen = {_signs('part')}\n", [(100111,), (1100000,), (100000,)], id="copied-tuple-part"),
 ])
 def test_a_call_and_its_function_agree_on_the_type(body, expected):
     assert _answers(body, ("seen",)) == expected
+
+
+# A tuple of each kind: from the arms of an if, from a function inside of a
+# function, from a method, from a request, and from a request that selects one.
+@pytest.mark.parametrize("body", [
+    pytest.param("[part, one] = if close > 0\n    [n, 1]\nelse\n    [3, 1]\n", id="arm"),
+    pytest.param("f() => [n, 1]\ng() =>\n    [part, one] = f()\n    [part, one]\n[part, one] = g()\n",
+                 id="handed-on"),
+    pytest.param("method both(int v) => [v, 1]\n[part, one] = n.both()\n", id="method"),
+    pytest.param("[part, one] = request.security(syminfo.tickerid, timeframe.period, [n, 1])\n",
+                 id="request"),
+    pytest.param("f() =>\n    m = n\n    [m, 1]\n"
+                 "[part, one] = request.security(syminfo.tickerid, timeframe.period, f())\n",
+                 id="request-of-a-function"),
+    pytest.param("f() =>\n    switch\n        close > 0 =>\n            m = n * 1\n            [m, 1]\n"
+                 "        => [2 * 3, 1]\n"
+                 "[part, one] = request.security(syminfo.tickerid, timeframe.period, f())\n",
+                 id="request-of-a-switch"),
+])
+def test_a_part_of_each_tuple_keeps_the_infinity(body):
+    assert _answers(f"n = {SIZE}\n{body}seen = {_signs('part')}\n", ("seen",)) == [
+        (100111,), (1100000,), (100000,)]
 
 
 # A float takes the infinity of a whole number, and a request keeps it in a
@@ -410,6 +434,11 @@ def test_an_update_of_a_field_reads_the_number_like_a_difference():
     # 9000000, 4500000 and 3000000 times 1000: each passes 2147483647.
     pytest.param("n = int(9000000 / (bar_index + 1))\nproduct = n * 1000\n", ("product",),
                  [(9000000000,), (4500000000,), (3000000000,)], id="product-past-32-bits"),
+    # One place takes a whole number or a price. The price keeps its fraction:
+    # floor(100 / 10) = 10, then 12.25 and 11.25.
+    pytest.param("f() => [math.floor(100 / close), 1]\n[part, one] = if bar_index == 0\n    f()\n"
+                 "else\n    [close + 0.25, 1]\ncopied = part\n", ("copied",),
+                 [(10,), (12.25,), (11.25,)], id="tuple-of-a-whole-number-or-a-price"),
 ])
 def test_finite_numbers_keep_their_values(body, members, expected):
     assert _answers(body, members) == expected

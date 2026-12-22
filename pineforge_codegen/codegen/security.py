@@ -1833,7 +1833,12 @@ class SecurityEmitter:
                                true_val=expression(value.true_val, env),
                                false_val=expression(value.false_val, env))
             if isinstance(value, TupleLiteral):
-                return replace(value, elements=[expression(part, env) for part in value.elements])
+                # A part that keeps an infinity is a double in the copy too.
+                return replace(value, elements=[
+                    expression(part, env) if self._index_int_place(part) is None
+                    else FuncCall(callee=Identifier(name="float", loc=part.loc),
+                                  args=[expression(part, env)], loc=part.loc)
+                    for part in value.elements])
             if isinstance(value, (IfStmt, SwitchStmt)):
                 return self._security_selection_as_ternary(selection(value, env))
             if isinstance(value, FuncCall):
@@ -10922,6 +10927,7 @@ class SecurityEmitter:
                 fields = TA_TUPLE_FIELDS.get(
                     self._ta_name_from_site(site) if site is not None else "", (),
                 )
+                literals, _always = self._tuple_literals(expr_node, None)
                 for index, ctype in enumerate(self._lower_tf_tuple_cpp_types(
                         item["tuple_element_types"])):
                     value = (
@@ -10929,6 +10935,10 @@ class SecurityEmitter:
                         else f"std::get<{index}>({temp})"
                     )
                     if ctype in ("int", "int64_t"):
+                        if any((id(literal), index) in self._index_int_widths
+                               for literal, _owner in literals):
+                            # The array keeps whole numbers alone.
+                            value = self._finite_or_na(value)
                         value = na_preserving_int_cast(value, ctype)
                     elif ctype == "double":
                         value = (
@@ -12489,8 +12499,9 @@ class SecurityEmitter:
                     security_mutable_names, helper_binding_stack, emitted_lines))
             if staged is not None:
                 return staged
-            elements = [
-                self._index_int_in_slot(element, self._build_security_expr(
+            elements = []
+            for element in expr_node.elements:
+                value = self._build_security_expr(
                     sec_id,
                     element,
                     ta_range,
@@ -12499,9 +12510,12 @@ class SecurityEmitter:
                     security_mutable_names,
                     helper_binding_stack,
                     emitted_lines,
-                ))
-                for element in expr_node.elements
-            ]
+                )
+                # Here ``?:`` joins the tuples of the arms: they have one type.
+                elements.append(
+                    self._index_int_in_slot(element, value)
+                    if self._index_int_place(element) is None
+                    else self._coerce_double_slot(value, None))
             return f"std::make_tuple({', '.join(elements)})"
 
         if (

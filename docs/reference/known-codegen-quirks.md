@@ -178,9 +178,11 @@ you delete or weaken the special case, the test will tell you.
    the closed conversion-site check. An int of TradingView can be infinite:
    it keeps the +Infinity of a division by zero wherever it is stored. One
    question decides the storage of a variable of the script, a function or a
-   block, of a `var`, a history, a field, a parameter and a script function's
-   result: can an infinity be written there (`types._plan_index_int_reads`)?
-   Then it is a `double`. An infinity can be written when a written value
+   block, of a `var`, a history, a field, a parameter, a script function's
+   result and a part of a tuple: can an infinity be written there
+   (`types._plan_index_int_reads`)? Then it is a `double`, and so is every
+   other place that has one type with it: the same part in the tuples of the
+   other arms. An infinity can be written when a written value
    contains a division by anything but a fixed number other than zero, or
    `math.exp` / `log` / `log10` / `pow` of something not fixed, followed
    through names, fields, signs, sums, products, selected values, parameters
@@ -197,11 +199,10 @@ you delete or weaken the special case, the test will tell you.
    script; a loop's bound takes the cast above, and the size of a new array
    and the count of `str.repeat` read na. It is also na where C++ still keeps
    a whole number (`types._index_int_in_slot`): an element of an array, a map
-   or a matrix, a part of a tuple, the variable of `for ... in`, a parameter
-   whose history its function reads, a number whose history a method reads,
-   and the parameters and the result of a method when one call can reach more
-   than one. A number that can never be infinite is an ordinary whole number,
-   whoever reads it.
+   or a matrix, the variable of `for ... in`, a parameter whose history its
+   function reads, a number whose history a method reads, and the parameters
+   and the result of a method when one call can reach more than one. A number
+   that can never be infinite is an ordinary whole number, whoever reads it.
    The other direction: a non-constant integer reaching a user-defined
    record's `float` field (`Cell.new(v = bar_index)`, an epoch) is
    converted where the designated initializer would narrow it, an

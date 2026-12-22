@@ -5457,6 +5457,36 @@ class TypeInferer:
             terminal = terminal.expr
         return self._tuple_element_value(terminal, index, info, depth + 1)
 
+    def _tuple_literals(self, value, owner) -> tuple[list, bool]:
+        """The tuples in brackets a tuple value can be, with their functions:
+        that of each arm, of a request's expression and of the last line of a
+        script function or method. And whether it is always one of them: an
+        indicator gives a tuple of its own."""
+        found, always, seen, pending = [], True, set(), [(value, owner)]
+        while pending:
+            value, owner = pending.pop()
+            for part in _last_values(value):
+                if part is None or id(part) in seen:
+                    continue
+                seen.add(id(part))
+                if self._budget is not None:
+                    self._budget.check(getattr(part, "loc", None), Phase.CODEGEN)
+                if isinstance(part, TupleLiteral):
+                    found.append((part, owner))
+                    continue
+                sources = []
+                if isinstance(part, TupleAssign):
+                    # ``[p, q] = pair(v)`` last hands the parts on.
+                    sources = [(part.value, owner)]
+                elif isinstance(part, FuncCall):
+                    sources = [(info.node, info)
+                               for info, _args in self._wide_callable_args(part)]
+                    if self._resolve_callee(part.callee) == ("security", "request"):
+                        sources = [(self._security_payload_node(part), owner)]
+                always = always and bool(sources)
+                pending.extend(sources)
+        return found, always
+
     def _param_is_integer_scalar(self, fi, index: int) -> bool:
         """Whether parameter ``index`` of ``fi`` is a scalar integer slot:
         declared ``int`` or untyped, not a history parameter (those are
@@ -6055,20 +6085,33 @@ class TypeInferer:
         with self._ordinary_int_reads():
             return not self._emitted_value_is_double(node)
 
+    def _index_int_place(self, node):
+        """The place this value is written to when it keeps an infinity, else
+        None: for any other place and for a value read where it stands."""
+        key = getattr(self, "_index_int_stores", {}).get(id(node), self._INDEX_INT_SPOT)
+        if key == self._INDEX_INT_SPOT or key not in self._index_int_widths:
+            return None
+        return key
+
+    @staticmethod
+    def _finite_or_na(cpp):
+        """The double ``cpp``, or na for an infinity."""
+        return evaluate_args_once(
+            [cpp], {0}, lambda args: f"(std::isfinite({args[0]}) ? {args[0]} : na<double>())",
+            "_pf_round_a")
+
     def _index_int_in_slot(self, node, cpp):
         """``cpp`` for a slot that keeps whole numbers alone: a part of a
-        tuple, an element of an array, a key or a value of a map, a parameter
-        that several methods share and the offset of a history read. An
-        infinity that such a number brings is na there."""
-        if not self._index_int_makes_double(node):
+        tuple that is never infinite, an element of an array, a key or a value
+        of a map, a parameter that several methods share and the offset of a
+        history read. An infinity that such a number brings is na there."""
+        if self._index_int_place(node) is not None or not self._index_int_makes_double(node):
             return cpp
         with self._ordinary_int_reads():
             width = self._infer_type(node)
-        finite = evaluate_args_once(
-            [cpp], {0}, lambda args: f"(std::isfinite({args[0]}) ? {args[0]} : na<double>())",
-            "_pf_round_a")
         # A calculation is done in 64 bits.
-        return f"({na_preserving_int_cast(finite, 'int' if width == 'int' else 'int64_t')})"
+        return "({})".format(na_preserving_int_cast(
+            self._finite_or_na(cpp), "int" if width == "int" else "int64_t"))
 
     def _index_int_expr(self, node, render, ordinary, emits_double=None):
         """Convert a selected write, preserving laziness and the original NA width."""
@@ -6104,11 +6147,12 @@ class TypeInferer:
     def _plan_index_int_reads(self):
         """Find each place an infinite whole number can be written to.
 
-        A variable, a parameter, a function's result and a field is one when
-        a value written to it can be infinite (``_may_be_infinite``), whoever
-        reads it. It is stored as a double, and every read takes the stored
-        number as it is: it calculates and compares like a float. A ``?:`` or
-        an ``int(...)`` that can be infinite is such a number where it stands.
+        A variable, a parameter, a function's result, a field and an element
+        of a tuple is one when a value written to it can be infinite
+        (``_may_be_infinite``), whoever reads it. It is stored as a double,
+        and every read takes the stored number as it is: it calculates and
+        compares like a float. A ``?:`` or an ``int(...)`` that can be
+        infinite is such a number where it stands.
         """
         # Until the end of this walk each type is the ordinary one.
         self._index_int_widths = {}
@@ -6116,6 +6160,8 @@ class TypeInferer:
         writes = {}  # see ``_may_be_infinite``
         reads, calls, forms, updates = {}, {}, [], []
         declarations, parameters, results, histories = {}, {}, {}, {}
+        typed = {}  # a variable or an element -> the nodes that give its type
+        links = []  # places that have one type
         fixed = set()
         fields = {(type_name, field.name): field
                   for type_name, members in self._udt_defs.items() for field in members or ()
@@ -6145,6 +6191,11 @@ class TypeInferer:
                 key = (id(owner.node), node.name)
             return key
 
+        def elements(literals, index):
+            """The element that each of these tuples has here, by its place."""
+            return {(id(literal), index): (literal.elements[index], holder)
+                    for literal, holder in literals if index < len(literal.elements)}
+
         for key, field in fields.items():
             write(key, (field.default,), None)
         bodies = [(fi, fi.node.body) for fi in self.ctx.func_infos if fi.node is not None]
@@ -6161,17 +6212,31 @@ class TypeInferer:
                     if node.type_hint in (None, "int", "float"):
                         key = (id(node), node.name)
                         declarations[key] = node
+                        typed[key] = [node]
                         write(key, _last_values(node.value), owner)
                         if (self._decl_binding_is_series(*key)
                                 and id(node) not in self.ctx.var_member_metadata_by_node):
                             histories.setdefault(node.name, set()).add(key)
+                elif isinstance(node, TupleLiteral):
+                    for index, element in enumerate(node.elements):
+                        typed[id(node), index] = [element]
+                        write((id(node), index), (element,), owner)
                 elif isinstance(node, TupleAssign):
-                    # A part of a tuple keeps its type, and so its buffer.
-                    parts = {(id(node), name) for name in node.names
-                             if self._decl_binding_is_series(id(node), name)}
-                    fixed |= parts
-                    for key in parts:
-                        histories.setdefault(key[1], set()).add(key)
+                    # Its value can be one of several tuples.
+                    literals, always = self._tuple_literals(node.value, owner)
+                    for index, name in enumerate(node.names):
+                        taken = elements(literals, index)
+                        links.append(set(taken))
+                        if not name or name == "_":
+                            continue
+                        key = (id(node), name)
+                        declarations[key] = node
+                        if always:
+                            typed[key] = [element for element, _holder in taken.values()]
+                        links[-1].add(key)
+                        writes.setdefault(key, []).extend(taken.values())
+                        if self._decl_binding_is_series(*key):
+                            histories.setdefault(name, set()).add(key)
                 elif isinstance(node, Assignment):
                     target = node.target
                     key = (self._assignment_binding(target) if isinstance(target, Identifier)
@@ -6230,6 +6295,13 @@ class TypeInferer:
                         for member, value in (*zip(names, node.args), *node.kwargs.items()):
                             if (namespace, member) in fields:
                                 write((namespace, member), (value,), owner)
+                    elif (name, namespace) == ("security_lower_tf", "request"):
+                        literals, _always = self._tuple_literals(
+                            self._security_payload_node(node), owner)
+                        links.extend(
+                            set(elements(literals, index)) for index in range(max(
+                                (len(literal.elements) for literal, _holder in literals),
+                                default=0)))
 
         known = {}
 
@@ -6242,12 +6314,16 @@ class TypeInferer:
         live = {key for key, values in written.items()
                 if any(infinite(value, owner) for value, owner in values)}
         live.update(key for key, update, owner in updates if infinite(update, owner))
-        for keys in histories.values():
-            # One buffer keeps the history of every variable of this name.
-            if not live.isdisjoint(keys):
-                live |= keys
-            if not fixed.isdisjoint(keys):
-                fixed |= keys
+        # One buffer keeps the history of every variable of a name.
+        links.extend(histories.values())
+        spread = None
+        while spread != (len(live), len(fixed)):
+            spread = len(live), len(fixed)
+            for keys in links:
+                if not live.isdisjoint(keys):
+                    live |= keys
+                if not fixed.isdisjoint(keys):
+                    fixed |= keys
         places = live - fixed
         spots = [node for node, owner in forms if infinite(node, owner)]
         if not places and not spots:
@@ -6255,9 +6331,14 @@ class TypeInferer:
         value_type = argument_value_query(
             self._numeric_sources(), self.ctx.identifier_decl_bindings,
             self.ctx.identifier_binding_scopes)
-        whole = TypeSpec.primitive("int")
+        whole, missing = TypeSpec.primitive("int"), TypeSpec.primitive("na")
+
+        def is_whole(nodes):
+            kinds = [kind for kind in map(value_type, nodes) if kind != missing]
+            return bool(kinds) and all(kind == whole for kind in kinds)
+
         # The declarations in their order: each answer is kept for the next.
-        whole_names = {key for key, decl in declarations.items() if value_type(decl) == whole}
+        whole_names = {key for key, nodes in typed.items() if is_whole(nodes)}
         self._index_int_whole = whole_names & places
 
         def width(key):
@@ -6283,7 +6364,7 @@ class TypeInferer:
             if key not in places:
                 continue
             meta = self.ctx.var_member_metadata_by_node.get(id(decl))
-            name = decl.name if meta is None else meta[1]
+            name = key[1] if meta is None else meta[1]
             if meta is not None:
                 self._index_int_members[name] = key
             if self._decl_binding_is_series(*key):
@@ -6986,7 +7067,8 @@ class TypeInferer:
             return False
         families = item.get("tuple_element_types", ()) or (
             payload.annotations or {}).get("pf_tuple_element_types", ())
-        if index >= len(families) or families[index] != PineType.INT:
+        if (index >= len(families) or families[index] != PineType.INT
+                or self._index_int_place(payload.elements[index]) is not None):
             return False
         owner = self._func_info_map.get(item.get("containing_func", ""))
         with self._int_width_scan(epoch_only=True, float_origins=False):
@@ -7026,16 +7108,16 @@ class TypeInferer:
         per-sub-bar accumulator vector would always default to
         ``std::vector<double>`` regardless of the source expression."""
         with self._ordinary_int_reads():
-            if isinstance(node, (FuncCall, Identifier)):
-                spec = self._type_spec_from_expr(node)
-                if spec is not None:
-                    return self._type_spec_to_cpp(spec)
-            inferred = self._infer_type(node)
-        if inferred in ("bool", "int", "double", "std::string"):
-            return inferred
-        if inferred.startswith("std::vector"):
-            return inferred
-        return "double"
+            spec = (self._type_spec_from_expr(node)
+                    if isinstance(node, (FuncCall, Identifier)) else None)
+            if spec is not None:
+                cpp_type = self._type_spec_to_cpp(spec)
+            else:
+                cpp_type = self._infer_type(node)
+                if (cpp_type not in ("bool", "int", "double", "std::string")
+                        and not cpp_type.startswith("std::vector")):
+                    cpp_type = "double"
+        return self._index_int_type(cpp_type, self._index_int_place(node))
 
     def _builtin_sizing_constant(self, node):
         """Resolve registered constants only through an unshadowed namespace."""
@@ -7662,7 +7744,8 @@ class TypeInferer:
                         and (cpp_type != "int64_t"
                              or annotated_type not in ("int", "double"))):
                     cpp_type = annotated_type
-        return self._widen_int_slot(cpp_type, expr, owner_info)
+        return self._index_int_type(
+            self._widen_int_slot(cpp_type, expr, owner_info), self._index_int_place(expr))
 
     def _infer_tuple_types(self, func_node: FuncDef, count: int) -> list[str]:
         """Infer the C++ type of each element returned by a tuple-returning function.
@@ -7700,12 +7783,11 @@ class TypeInferer:
                     local_types[stmt.name] = self._infer_type(stmt.value)
             elif (isinstance(stmt, TupleAssign)
                     and isinstance(stmt.value, (IfStmt, SwitchStmt))):
-                for name, cpp_t in zip(
-                    stmt.names,
-                    self._infer_selection_tuple_types(
+                with self._ordinary_int_reads():
+                    selected = self._infer_selection_tuple_types(
                         stmt.value, len(stmt.names), local_types, owner_info
-                    ),
-                ):
+                    )
+                for name, cpp_t in zip(stmt.names, selected):
                     if name != "_":
                         local_types[name] = cpp_t
 
