@@ -705,6 +705,7 @@ class StmtVisitor:
                 # spell the same type (visit_call array.new_* / array.from).
                 previous_ctor_target = getattr(self, "_array_ctor_target_name", None)
                 previous_ctor_expected = getattr(self, "_array_ctor_expected", None)
+                previous_slot = getattr(self, "_selection_slot", None)
                 self._array_ctor_target_name = node.name
                 try:
                     type_spec = info.get("type_spec")
@@ -757,6 +758,12 @@ class StmtVisitor:
                         selection_cpp_type = (
                             target_cpp_type or self._int_slot_cpp_type(member_name)
                         )
+                        handle = self._handle_spec(
+                            self._widen_array_spec_for_name(node.name, type_spec))
+                        slot_cpp_type = (
+                            selection_cpp_type if handle is None
+                            else self._type_spec_to_cpp(handle)
+                        )
                         indent = len(pad) // 4 + 1
                         lines.append(f"{pad}if (!{flag_expr}) {{")
                         if info.get("is_series"):
@@ -766,12 +773,14 @@ class StmtVisitor:
                             # reach, which an arm no case selects keeps.
                             selected = f"_pf_selection_{flag}"
                             lines.append(f"{pad}    auto {selected} = {target_expr}[0];")
+                            self._selection_slot = (selected, slot_cpp_type, False)
                             self._visit_if_switch_expr(
                                 node.value, selected, lines, indent,
                                 target_cpp_type=selection_cpp_type,
                             )
                             lines.append(f"{pad}    {target_expr}.update({selected});")
                         else:
+                            self._selection_slot = (target_expr, slot_cpp_type, False)
                             self._visit_if_switch_expr(
                                 node.value, target_expr, lines, indent,
                                 target_cpp_type=selection_cpp_type,
@@ -804,6 +813,7 @@ class StmtVisitor:
                     self._current_input_var_name = previous_input_name
                     self._array_ctor_target_name = previous_ctor_target
                     self._array_ctor_expected = previous_ctor_expected
+                    self._selection_slot = previous_slot
                 if (info.get("drawing_cpp") is None
                         and not info.get("statement_ordered_aggregate")):
                     init_cpp = self._typed_na_init(
@@ -2082,11 +2092,11 @@ class StmtVisitor:
                  if getattr(self, "_security_selection_context", None) is not None else None)
         unmatched = getattr(self, "_unmatched_value_na", None)
         series = getattr(self, "_selection_series_target", None)
+        slot = getattr(self, "_selection_slot", None)
         try:
             # Bind the destination while it still names the outer slot. A
             # declaration can hide it at the tail or before a nested selection.
-            if ((target_cpp_type is None or target_cpp_type in self._UNMATCHED_NA_SLOTS)
-                    and self._block_shadows_target(body, target)):
+            if self._block_shadows_target(body, target):
                 alias = self._generated_helper_name(
                     ("selection-target", id(body)),
                     f"_pf_selection_target_{self._switch_counter}",
@@ -2097,6 +2107,8 @@ class StmtVisitor:
                     self._unmatched_value_na = (alias, unmatched[1])
                 if series == target:
                     self._selection_series_target = alias
+                if slot is not None and slot[0] == target:
+                    self._selection_slot = (alias, *slot[1:])
                 target = alias
             self._emit_body_with_assign(
                 body,
@@ -2108,6 +2120,7 @@ class StmtVisitor:
         finally:
             self._unmatched_value_na = unmatched
             self._selection_series_target = series
+            self._selection_slot = slot
             if scope is not None:
                 self._security_scope_path = scope
             self._pop_block_var_remap(saved)
@@ -2831,8 +2844,8 @@ class StmtVisitor:
         }[type(node)]
         value_cpp = self._loop_value_cpp_type(node, target_cpp_type)
         if value_cpp is None:
-            # No scalar or string value to leave (a drawing call, a void
-            # call, a handle): the loop is the plain statement it always was.
+            # No value the slot can take (a void call, another type): the
+            # loop is a plain statement.
             visit(node, lines, indent)
             return
         if reset:
@@ -2859,9 +2872,10 @@ class StmtVisitor:
         indent: int,
         target_cpp_type: str | None = None,
         slot_cpp_type: str | None = None,
+        function_result: bool = False,
     ) -> None:
         """An if/switch whose value a declaration, a reassignment or a
-        function's last statement takes.
+        function's last statement (``function_result``) takes.
 
         TradingView: an if without else, an else-if chain without a final
         else or a switch without default is na when no arm runs -- a numeric
@@ -2875,11 +2889,13 @@ class StmtVisitor:
         widened there is a value, not na (quirk 9).
         """
         saved = getattr(self, "_unmatched_value_na", None)
+        saved_slot = getattr(self, "_selection_slot", None)
         if slot_cpp_type == "int" and target_cpp_type == "int64_t":
             slot_cpp_type = "int64_t"
         if slot_cpp_type in self._UNMATCHED_NA_SLOTS:
             self._unmatched_value_na = (
                 target, self._na_value_for_type(slot_cpp_type))
+        self._selection_slot = (target, slot_cpp_type, function_result)
         try:
             effective_target_cpp_type = target_cpp_type
             if (effective_target_cpp_type is None
@@ -2894,6 +2910,32 @@ class StmtVisitor:
             )
         finally:
             self._unmatched_value_na = saved
+            self._selection_slot = saved_slot
+
+    def _selection_slot_cpp_type(self, target: str, target_cpp_type: str | None) -> str | None:
+        """The C++ type of the variable an if/switch arm writes its value to.
+
+        ``target_cpp_type`` is the type the arms convert to. It is None where
+        an arm needs no conversion (an array, a double); the variable's own
+        type is then the one ``_visit_selection_value`` was given.
+        """
+        slot = getattr(self, "_selection_slot", None)
+        if slot is not None and slot[0] == target and slot[1] is not None:
+            return slot[1]
+        return target_cpp_type
+
+    def _result_has_no_place_for(self, value, target: str) -> bool:
+        """Whether ``value``, an arm of a function's last if/switch, is a
+        collection, a drawing or an object while the function returns a scalar
+        or a string.
+
+        The arms can differ in type as long as no caller reads the value, so
+        such an arm is run for its effect and the result keeps its default.
+        """
+        slot = getattr(self, "_selection_slot", None)
+        return (slot is not None and slot[0] == target and slot[2]
+                and (slot[1] in self._TAIL_SCALAR_CPP or slot[1] == "std::string")
+                and self._handle_spec(self._type_spec_from_expr(value)) is not None)
 
     def _na_value_for_type(self, cpp_type: str | None) -> str:
         """``na`` of a value slot: a numeric or string na, else its default."""
@@ -2906,13 +2948,21 @@ class StmtVisitor:
     _TAIL_SCALAR_CPP = ("double", "int", "int64_t", "bool")
 
     def _tail_value_cpp_type(self, stmt) -> str | None:
-        """C++ type of the value a value-producing last statement leaves, or
-        None when it is a drawing, UDT or collection handle (or unknown).
+        """C++ type of the value a value-producing last statement leaves: a
+        scalar, a string or the handle of a collection, a drawing or an
+        object. None for any other value.
 
         Judged from the statement itself -- a declaration's type hint and
         right-hand side, an assignment's target and right-hand side -- so the
         answer does not depend on whether its local has been emitted yet.
         """
+        handle = self._handle_spec(self._type_spec_from_expr(
+            stmt.expr if isinstance(stmt, ExprStmt) else stmt))
+        if handle is not None:
+            if (isinstance(stmt, Assignment)
+                    and self._receiver_must_run_once(stmt.target)):
+                return None
+            return self._type_spec_to_cpp(handle)
         if isinstance(stmt, ExprStmt):
             parts, typed = [stmt.expr], stmt.expr
         elif isinstance(stmt, VarDecl) and stmt.name:
@@ -2938,22 +2988,36 @@ class StmtVisitor:
             return value_cpp
         return None
 
+    def _receiver_must_run_once(self, target) -> bool:
+        """Whether reading a field back would repeat what its receiver does:
+        ``marks.pop().tag`` removes another element, and a function of the
+        script can keep state from call to call."""
+        return isinstance(target, MemberAccess) and any(
+            isinstance(part, FuncCall)
+            and (self._call_has_ordered_effect(part)
+                 or bool(self._wide_callable_args(part)))
+            for part in self._walk_ast(target.object)
+        )
+
     def _tail_value_fits(self, stmt, slot_cpp_type: str | None) -> bool:
         """Whether the value a last statement leaves fits the slot it feeds.
 
-        Only a scalar (numeric or bool) or a string is returned; a drawing,
-        UDT or collection handle keeps the statement-then-default lowering,
-        which is what every such tail compiled to before the value was
-        returned. ``slot_cpp_type`` None is a double or string slot.
+        A scalar (numeric or bool) fits every scalar slot. A string and the
+        handle of a collection, a drawing or an object convert to nothing
+        else: they fit a slot of their own C++ type, and an array also one
+        that can be na. A statement whose value does not fit is run, and its
+        slot keeps the default. ``slot_cpp_type`` None is a double or string
+        slot.
         """
         value_cpp = self._tail_value_cpp_type(stmt)
         if value_cpp is None:
             return False
+        scalar = value_cpp in self._TAIL_SCALAR_CPP
         if slot_cpp_type is None:
-            return True
+            return scalar or value_cpp == "std::string"
         if slot_cpp_type in self._TAIL_SCALAR_CPP:
-            return value_cpp in self._TAIL_SCALAR_CPP
-        return slot_cpp_type == "std::string" == value_cpp
+            return scalar
+        return slot_cpp_type in (value_cpp, f"_PFArrayHistoryValue<{value_cpp}>")
 
     def _loop_value_cpp_type(self, node, slot_cpp_type: str | None) -> str | None:
         """C++ type of the value a loop leaves, when its body's last statement
@@ -3081,7 +3145,8 @@ class StmtVisitor:
                     # branch's value (it lowers to a void C++ call) — emit it as
                     # a statement and leave ``target`` at its default. A
                     # table's method, kept for its arguments, is no value either.
-                    if self._call_is_void(stmt.expr) or self._is_table_call(stmt.expr):
+                    if (self._call_is_void(stmt.expr) or self._is_table_call(stmt.expr)
+                            or self._result_has_no_place_for(stmt.expr, target)):
                         self._visit_stmt(stmt, lines, indent)
                         return
                     cpp = self._coerce_int_slot(
@@ -3112,9 +3177,13 @@ class StmtVisitor:
                         target_cpp_type=target_cpp_type,
                     )
                 elif (self._statement_value_node(stmt) is not None
-                        and self._tail_value_fits(stmt, target_cpp_type)):
-                    # ``y := v * 5`` / ``y += v`` / ``float y = v`` as the
-                    # value: run the statement, then read what it left.
+                        and (self._tail_value_fits(stmt, target_cpp_type)
+                             or self._tail_value_fits(
+                                 stmt, self._selection_slot_cpp_type(
+                                     target, target_cpp_type)))):
+                    # ``y := v * 5`` / ``y += v`` / ``float y = v`` /
+                    # ``line l = line.new(...)`` as the value: run the
+                    # statement, then read what it left.
                     self._visit_stmt(stmt, lines, indent)
                     value = self._statement_value_node(stmt)
                     cpp = self._coerce_int_slot(

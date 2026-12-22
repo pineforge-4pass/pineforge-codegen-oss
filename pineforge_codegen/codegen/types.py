@@ -646,7 +646,8 @@ class TypeInferer:
             return "false"
         if cpp_type in ("int", "int64_t"):
             return "0"
-        if cpp_type in DRAWING_TYPE_TO_CPP.values():
+        if (cpp_type in DRAWING_TYPE_TO_CPP.values()
+                or cpp_type in getattr(self, "_udt_names_by_cpp_type", ())):
             return f"{cpp_type}{{}}"
         if cpp_type.startswith("std::vector") or cpp_type.startswith("PineMap"):
             return f"{cpp_type}()"
@@ -3067,6 +3068,32 @@ class TypeInferer:
                 return None
         return result
 
+    def _handle_spec(self, spec: TypeSpec | None) -> TypeSpec | None:
+        """``spec`` when it is a collection, a drawing or an object of the
+        script's own type; None for a scalar, a string, an enum and a type
+        without a C++ value."""
+        if spec is None:
+            return None
+        if spec.kind in {"array", "map", "matrix"}:
+            return spec
+        if spec.kind == "udt" and (spec.name in DRAWING_TYPE_TO_CPP
+                                   or spec.name in self._udt_defs):
+            return spec
+        return None
+
+    def _left_value_spec(self, stmt: VarDecl | Assignment) -> TypeSpec | None:
+        """The collection, drawing or object a body's last statement leaves:
+        the analyzer's rule (``TypeHelper._left_value_spec``) with the types
+        the emitter gives the same names."""
+        spec = None
+        if isinstance(stmt, VarDecl):
+            spec = (self._type_spec_from_hint_name(stmt.type_hint) if stmt.type_hint
+                    else self._type_spec_from_expr(stmt.value))
+        elif isinstance(stmt.target, (Identifier, MemberAccess)):
+            spec = (self._type_spec_from_expr(stmt.target)
+                    or self._type_spec_from_expr(stmt.value))
+        return self._handle_spec(spec)
+
     def _array_selection_spec(self, node) -> TypeSpec | None:
         """The one array type every value arm of a selection returns, else None.
 
@@ -3375,6 +3402,8 @@ class TypeInferer:
                 self._type_spec_from_expr(default_terminal),
             ))
             return self._selection_type_spec(branches)
+        if isinstance(node, (VarDecl, Assignment)):
+            return self._left_value_spec(node)
         if isinstance(node, MemberAccess):
             owner = self._type_spec_from_expr(node.object)
             ns = ValueBindings.namespace_name(node.object, owner_spec=owner)
@@ -7112,13 +7141,7 @@ class TypeInferer:
                 ):
                     return "int64_t"
                 return cpp_type
-            if node.body:
-                last = node.body[-1]
-                if isinstance(last, ExprStmt):
-                    return self._infer_type(last.expr)
-                if isinstance(last, (IfStmt, SwitchStmt)):
-                    return self._infer_type(last)
-            return "double"
+            return self._first_arm_cpp_type(node.body)
         if isinstance(node, SwitchStmt):
             if self._selection_contains_na(node):
                 block_spec = self._type_spec_from_expr(node)
@@ -7131,15 +7154,20 @@ class TypeInferer:
                     ):
                         return "int64_t"
                     return cpp_type
-            if node.cases:
-                _, case_body = node.cases[0]
-                if case_body:
-                    last = case_body[-1]
-                    if isinstance(last, ExprStmt):
-                        return self._infer_type(last.expr)
-                    if isinstance(last, (IfStmt, SwitchStmt)):
-                        return self._infer_type(last)
-            return "double"
+            return self._first_arm_cpp_type(node.cases[0][1] if node.cases else None)
+        return "double"
+
+    def _first_arm_cpp_type(self, body: list[ASTNode] | None) -> str:
+        """The type of the value the first arm of an if/switch leaves."""
+        last = body[-1] if body else None
+        if isinstance(last, ExprStmt):
+            return self._infer_type(last.expr)
+        if isinstance(last, (IfStmt, SwitchStmt)):
+            return self._infer_type(last)
+        if isinstance(last, (VarDecl, Assignment)):
+            spec = self._type_spec_from_expr(last)
+            if spec is not None:
+                return self._type_spec_to_cpp(spec)
         return "double"
 
     def _tuple_element_has_float_arithmetic(self, expr) -> bool:

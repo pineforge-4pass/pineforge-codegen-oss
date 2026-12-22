@@ -3393,14 +3393,12 @@ private:
             # Infer actual tuple element types from function body's last expression
             tuple_types_list = self._infer_tuple_types(node, fi.tuple_element_count)
             ret_type = f"std::tuple<{', '.join(tuple_types_list)}>"
-        elif return_udt_name:
+        elif return_udt or return_udt_name in DRAWING_TYPE_TO_CPP:
             # A function returning a drawing handle must emit the C++ handle
             # struct (Line/Box/Label/Linefill), not the unknown lowercase name.
+            # A table is no value in the C++, so its function returns a number.
             ret_type = DRAWING_TYPE_TO_CPP.get(
-                return_udt_name,
-                self._udt_handle_cpp_type(return_udt_name)
-                if return_udt
-                else return_udt_name,
+                return_udt_name, self._udt_handle_cpp_type(return_udt_name),
             )
         elif self._func_int_return_uses_wide_history(
             fi, call_site_idx=call_site_idx
@@ -3642,6 +3640,7 @@ private:
                             else self._int_slot_cpp_type(None, ret_type)
                         ),
                         slot_cpp_type=None if fi.returns_tuple else ret_type,
+                        function_result=True,
                     )
                     lines.append("        return _func_ret;")
                     emitted_return = True

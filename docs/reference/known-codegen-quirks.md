@@ -482,13 +482,17 @@ you delete or weaken the special case, the test will tell you.
     default ending the body is `na` after an iteration that ran no arm).
     `emit_top`'s function emitter and `visit_stmt._emit_body_with_assign`
     handle each through `_statement_value_node` / `_emit_loop_with_assign`,
-    and return only a scalar or string value that fits the slot
-    (`_tail_value_fits`, judged from the statement, not its emitted local):
-    a drawing, UDT or collection handle keeps the statement-then-default
-    lowering it always compiled to. Any other last statement falls through
-    to the default return. An if without else (an else-if chain without a
-    final else, a switch without default) that runs no arm is `na` -- a
-    numeric or string na, false for a bool, `na<int64_t>()` for an `int` an
+    and return a value that fits the slot (`_tail_value_fits`, judged from
+    the statement, not its emitted local): a scalar in a scalar slot, a
+    string, and the handle of a drawing, an object or a collection in a slot
+    of its own type (`_left_value_spec` types the function and the arm with
+    it, `tests/test_declared_function_values.py`). A loop as a function's
+    last statement has no such type yet: a handle it leaves is dropped. So
+    is a handle in one arm of a function whose other arms return a scalar:
+    the arm runs, the result keeps its default. Any other last statement
+    falls through to the default return. An if without else (an else-if chain
+    without a final else, a switch without default) that runs no arm is `na` --
+    a numeric or string na, false for a bool, `na<int64_t>()` for an `int` an
     epoch reaches (see "Epoch ints") -- as a function's last statement,
     nested in a taken arm, and as the value a global, reassigned or local
     variable takes, which does not keep its previous bar's value
@@ -562,6 +566,12 @@ you delete or weaken the special case, the test will tell you.
     at most one such part keeps its C++. Not covered: a script function
     written out inside a requested expression, whose arguments stand where
     its body reads them
+    ([#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
+    Nor, in the constructor of an object with a `table` field, an earlier
+    `int` argument written as a conditional `na` (`c ? f() : na`): it runs
+    after an effect in the table's argument
+    ([#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
+    There an earlier array that a call with an effect makes runs after it too
     ([#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
     Some lowerings bind their arguments anyway:
     `helpers.evaluate_args_once` (quirk 16) those a template reads more than

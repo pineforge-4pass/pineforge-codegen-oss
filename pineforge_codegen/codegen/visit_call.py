@@ -1796,6 +1796,10 @@ class CallVisitor:
         ("array", "new"), ("array", "from"), ("math", "min"), ("math", "max"),
         ("str", "pos"), ("str", "split"), ("color", "new"), ("color", "from_gradient"),
         *(("array", name) for name in ARRAY_NEW_CTORS),
+        # ``concat`` gives its first array back and ``get`` an element of its
+        # array, as a value when the call has just made that array: a name
+        # would hide that.
+        ("array", "concat"), ("array", "get"),
     })
 
     def _call_parts(self, node: FuncCall) -> list:
