@@ -311,7 +311,12 @@ ROUND_TO_MINTICK_HELPER_CPP = """    double _pf_round_to_mintick_(double price) 
         if (!std::isfinite(price)) return price;
         const double tick = price_tick_at(price);
         if (tick <= 0.0) return price;
-        return ::_pf_whole_steps(price, tick) * tick + 0.0;  // keep zero positive
+        // Adding 0.0 keeps zero positive.
+        if (tick >= 1.0) return ::_pf_whole_steps(price, tick) * tick + 0.0;
+        // Recorded on TradingView 2026-12-22, to the last bit: the whole part stands
+        // apart, and the fraction is its count of ticks over the inverse of the tick.
+        const double size = std::abs(price), whole = std::floor(size);
+        return std::copysign(whole + ::_pf_whole_steps(size - whole, tick) / (1.0 / tick), price) + 0.0;
     }"""
 
 BAR_SERIES_PUSH = {
