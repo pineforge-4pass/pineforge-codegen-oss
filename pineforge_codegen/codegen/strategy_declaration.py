@@ -4,8 +4,7 @@ from collections import Counter
 from dataclasses import replace
 
 from ..ast_nodes import (
-    EnumDecl, FuncDef, Identifier, NumberLiteral, StrategyDecl, StringLiteral, TypeDecl,
-    UnaryOp, VarDecl,
+    EnumDecl, FuncDef, Identifier, NumberLiteral, StrategyDecl, TypeDecl, UnaryOp, VarDecl,
 )
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import iter_ast_nodes
@@ -44,9 +43,13 @@ _NAMED_CONSTANTS.update({
 })
 _NAMED_CONSTANTS.update({f"math.{name}": value for name, value in MATH_CONSTANTS.items()})
 _NAMED_CONSTANTS.update({f"dayofweek.{name}": int(value) for name, value in DAYOFWEEK_MAP.items()})
+# Settings that take a word, and the namespace whose constants hold the words.
+# The scale constants have a type of their own, so no text stands for them.
 _ENUM_PARAMETERS = {
     "default_qty_type": "strategy.",
     "commission_type": "strategy.commission.",
+    "currency": "currency.",
+    "format": "format.",
 }
 
 
@@ -249,7 +252,8 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
                         f'strategy() requires a nonnegative "{name}" value (TradingView CE10039).',
                         filename=filename, location=_range_location(argument),
                     )
-                if isinstance(value, str) and not isinstance(argument, StringLiteral):
+                if isinstance(value, str):
+                    # A constant is its text: the value counts, not the spelling.
                     prefix = _ENUM_PARAMETERS.get(name)
                     if prefix is not None:
                         value = _NAMED_CONSTANTS.get(prefix + value, value)

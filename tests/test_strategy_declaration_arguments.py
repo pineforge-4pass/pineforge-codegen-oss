@@ -594,3 +594,43 @@ def test_computed_enum_strings_reach_the_sizing_enum(value):
     )
     # Every expression selects cash sizing rather than contracts or equity percent.
     assert "cfg.default_qty_type = static_cast<int>(QtyType::CASH);" in _constructor(transpile(source))
+
+
+@pytest.mark.parametrize("name, word, constant", [
+    ("default_qty_type", "fixed", "strategy.fixed"),
+    ("default_qty_type", "percent_of_equity", "strategy.percent_of_equity"),
+    ("default_qty_type", "cash", "strategy.cash"),
+    ("commission_type", "percent", "strategy.commission.percent"),
+    ("commission_type", "cash_per_order", "strategy.commission.cash_per_order"),
+    ("commission_type", "cash_per_contract", "strategy.commission.cash_per_contract"),
+    ("currency", "EUR", "currency.EUR"),
+    ("currency", "NONE", "currency.NONE"),
+    ("format", "percent", "format.percent"),
+])
+def test_a_setting_word_written_in_place_is_its_constant(name, word, constant):
+    written, named = (
+        transpile_full(_source(f'strategy("Setting words", {name}={value})'))
+        for value in (f'"{word}"', constant)
+    )
+    # The constant holds the word, so the two declarations are one strategy.
+    assert written["strategyParams"] == named["strategyParams"]
+    assert written["cpp"] == named["cpp"]
+
+
+@pytest.mark.parametrize("value", ['"E" + "UR"', 'true ? "EUR" : "USD"', "WORD"])
+def test_computed_currency_words_reach_the_engine_as_their_constant(value):
+    prefix = 'const string WORD = "EUR"\n' if value == "WORD" else ""
+    source = _source(f'strategy("Account", currency={value})', body="", prefix=prefix)
+    # The engine compares this spelling with the currency of the chart's symbol.
+    assert emitted_receipt(source)["declarations"]["currency"] == "currency.EUR"
+
+
+def test_a_cash_size_written_as_a_text_is_an_amount_of_money():
+    source = _source(
+        'strategy("Cash size", initial_capital=1000000, default_qty_type="cash", '
+        "default_qty_value=500)",
+    )
+    # 500 of the account's money at the flat price 100 buys 500 / 100 = 5 units, not 500.
+    opened, trades = _run(transpile(source))
+    assert opened == (1.0, 5.0)
+    assert trades == [(5.0, 100.0, 100.0, 6.0, 16.0)]
