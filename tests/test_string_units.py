@@ -96,6 +96,45 @@ def test_length_counts_utf16_units(text, expected):
     assert _run(script, NUMBER) == f"{expected}\n"
 
 
+COUNT_DRIVER = r'''
+#include <iostream>
+#include <random>
+#include <string>
+
+static int byte_by_byte(const std::string& text) {
+    int units = 0;
+    for (const char letter : text) {
+        const auto byte = static_cast<unsigned char>(letter);
+        if ((byte & 0xC0u) != 0x80u) units += byte >= 0xF0u ? 2 : 1;
+    }
+    return units;
+}
+
+int main() {
+    // A letter, an accent, a character of three bytes, one of four, and half of such a one.
+    const std::string pieces[] = {"a", "\xc3\xa9", "\xe4\xb8\xad", "\xf0\x9f\x98\x80", "\xed\xa0\xbd"};
+    std::mt19937 random(7);
+    for (int round = 0; round < 20000; ++round) {
+        std::string text(random() % 9, 'x');
+        for (auto left = random() % 40; left != 0; --left) text += pieces[random() % 5];
+        // In every third text some bytes are anything at all.
+        if (round % 3 == 0)
+            for (char& letter : text) if (random() % 4 == 0) letter = static_cast<char>(random() % 256);
+        if (_pf_u16_length(text) != byte_by_byte(text)) {
+            std::cout << "another count in round " << round;
+            return 0;
+        }
+    }
+    std::cout << "the same";
+}
+'''
+
+
+def test_the_length_is_the_count_of_its_bytes_one_by_one():
+    cpp = transpile(HEADER + 'n = str.length("abc")\nplot(n)\n')
+    assert run_emitted_tu(cpp, COUNT_DRIVER, opt="-O2", label="units of a text") == "the same"
+
+
 @pytest.mark.parametrize("body", [
     # measured on TradingView with owned scripts (2026-12-05)
     pytest.param('n = na("")', id="authored-empty-is-na"),

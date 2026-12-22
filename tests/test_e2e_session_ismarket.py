@@ -440,6 +440,12 @@ def test_session_flags_are_tradingviews(case: Case, replays) -> None:
     assert not wrong, f"[{case.key}] bars where a flag is not TradingView's: {wrong}"
     # The probe entered on every bar TradingView held, at the same time.
     assert engine_entry_times(replay.trades[case.key]) == _replay_stamps(case.slug), case.key
+    # The replay's bars are made up, so its prices are not TradingView's and
+    # are not compared; the sizes are.
+    with tape_file(case.slug, "tv_trades.csv").open(encoding="utf-8-sig") as fh:
+        sizes = {float(row["Size (qty)"]) for row in csv.DictReader(fh)}
+    ours = csv.DictReader(replay.trades[case.key].decode().splitlines())
+    assert {float(row["Qty"]) for row in ours} == sizes, case.key
     assert "_pf_session_market_(" in replay.cpp
     assert ("session_isfirstbar_regular_" in replay.cpp
             and "session_islastbar_regular_" in replay.cpp), case.key

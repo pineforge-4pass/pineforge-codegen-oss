@@ -22,6 +22,7 @@ from .errors import (
 )
 from .limits import MAX_NESTING_DEPTH, TimeBudget, limit_error, syntax_children
 from .method_binding import method_receiver_is_used
+from .operator_chains import chain_tree
 from .ast_nodes import (
     HISTORY_MEMBER_ANNOTATION,
     ASTNode, ArgOrder,
@@ -188,6 +189,19 @@ class Parser:
                 self._loc(tok), Phase.PARSER,
             )
         self._depth += 1
+
+    def _chain(self, operands, tok: Token, annotations: dict | None = None) -> ASTNode:
+        """The tree of ``operands``, each with the operator before it.
+
+        However long the chain is, it counts as a few levels (``chain_tree``)."""
+        def join(left, op, right):
+            return self._set_loc(BinOp(
+                left=left, op=op, right=right,
+                annotations=dict(annotations) if annotations else None), tok)
+
+        if len(operands) == 1:
+            return operands[0][1]
+        return self._check_chain(chain_tree(operands, join), tok)
 
     def _check_chain(self, node: ASTNode, tok: Token) -> ASTNode:
         """Bound an operator or postfix chain, which grows without recursing."""
@@ -430,7 +444,7 @@ class Parser:
             return self._parse_expr_or_assign_stmt()
 
         # method declaration: method name(TypeName self, ...) =>
-        if cur.type == TokenType.METHOD:
+        if self._is_method_def():
             return self._parse_method_def()
 
         if cur.type == TokenType.IDENT:
@@ -541,6 +555,14 @@ class Parser:
             return False
         return True
 
+    def _is_method_def(self) -> bool:
+        """``method`` declares a method only before a name and an opening
+        bracket, at the start of a statement; anywhere else it is a name."""
+        cur = self._current()
+        return (cur.type == TokenType.IDENT and cur.value == "method"
+                and self._peek().type == TokenType.IDENT
+                and self._peek(2).type == TokenType.LPAREN)
+
     def _is_func_def(self) -> bool:
         """Look ahead to check if this is a function definition: name(args) =>"""
         if self._current().type != TokenType.IDENT or self._peek().type != TokenType.LPAREN:
@@ -587,7 +609,7 @@ class Parser:
         export_tok = self._advance()  # consume 'export'
         cur = self._current()
         node = None
-        if cur.type == TokenType.METHOD:
+        if self._is_method_def():
             node = self._parse_method_def()
         elif cur.type == TokenType.IDENT:
             if (cur.value in ("type", "enum")
@@ -1530,7 +1552,7 @@ class Parser:
 
     def _parse_logical(self, operator: TokenType, parse_operand):
         start_tok = self._current()
-        left = parse_operand()
+        operands = [(None, parse_operand())]
         in_continuation = False
         while True:
             self._skip_newlines_in_continuation(in_continuation)
@@ -1540,16 +1562,13 @@ class Parser:
                     break
                 in_continuation = True
                 op = self._advance()
-            # A library expression can be emitted in its caller (e.g. a default
-            # argument). Its control flow belongs to the source that wrote it.
-            evaluation = self._dialect.grammar.operations.logical
-            left = BinOp(left=left, op=op.value, right=parse_operand(),
-                         annotations={"logical_evaluation": evaluation})
-            self._set_loc(left, start_tok)
-            self._check_chain(left, start_tok)
+            operands.append((op.value, parse_operand()))
         if in_continuation:
             self._match(TokenType.DEDENT)
-        return left
+        # A library expression can be emitted in its caller (e.g. a default
+        # argument). Its control flow belongs to the source that wrote it.
+        evaluation = self._dialect.grammar.operations.logical
+        return self._chain(operands, start_tok, {"logical_evaluation": evaluation})
 
     def _skip_newlines_in_continuation(self, in_continuation: bool) -> None:
         """Inside a continuation block, skip NEWLINE tokens."""
@@ -1591,26 +1610,25 @@ class Parser:
 
     def _parse_addition(self):
         start_tok = self._current()
-        left = self._parse_multiplication()
+        operands = [(None, self._parse_multiplication())]
         while self._current().type in (TokenType.PLUS, TokenType.MINUS):
             op = "+" if self._advance().type == TokenType.PLUS else "-"
-            right = self._parse_multiplication()
-            left = BinOp(left=left, op=op, right=right)
-            self._set_loc(left, start_tok)
-            self._check_chain(left, start_tok)
-        return left
+            operands.append((op, self._parse_multiplication()))
+        return self._chain(operands, start_tok)
 
     def _parse_multiplication(self):
         start_tok = self._current()
-        left = self._parse_not()
+        operands = [(None, self._parse_not())]
         mul_ops = {TokenType.STAR: "*", TokenType.SLASH: "/", TokenType.PERCENT: "%"}
         while self._current().type in mul_ops:
             op = mul_ops[self._advance().type]
-            right = self._parse_not()
-            left = BinOp(left=left, op=op, right=right)
-            self._set_loc(left, start_tok)
-            self._check_chain(left, start_tok)
-        return left
+            operands.append((op, self._parse_not()))
+            if op != "*":
+                # Only factors can be grouped another way. A quotient or a
+                # remainder is one operand of what follows it.
+                left = self._chain(operands[:-1], start_tok)
+                operands = [(None, self._chain([(None, left), operands[-1]], start_tok))]
+        return self._chain(operands, start_tok)
 
     def _parse_unary(self):
         if self._check(TokenType.NOT):
@@ -1809,7 +1827,10 @@ class Parser:
                     out_of_range = not math.isfinite(val)
                 else:
                     val = int(cur.value)
-                    out_of_range = val > (1 << 64) - 1
+                    # Recorded on TradingView: a whole number that no 64 bits hold is a float.
+                    if val > (1 << 64) - 1:
+                        val = float(val)
+                    out_of_range = False
             except (ValueError, OverflowError):
                 out_of_range = True
             if out_of_range:

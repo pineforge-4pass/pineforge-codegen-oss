@@ -44,6 +44,7 @@ from tests._e2e import (
     build_strategy_library, closed_trades, skip_unless_e2e_env, transpile_json,
 )
 from tests._pine_libraries import Layout
+from tests._tape_trades import tape_trades
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "color_tv"
@@ -141,6 +142,10 @@ def test_every_exit_reads_like_the_tape(slug: str, replays) -> None:
     assert not missing and not extra, (
         f"[{slug}] {sum(missing.values())} of {len(tape)} tape trades differ; "
         f"tape {sorted(missing)[:3]}, engine {sorted(extra)[:3]}")
+    # The replay's bars are made up, so its prices are not TradingView's and
+    # are not compared; the sizes are.
+    assert ({t["qty"] for t in replays[slug]}
+            == {t["qty"] for t in tape_trades(FIXTURES / slug / "tv_trades.csv")})
     print(f"colors {slug}: {len(tape)} exit comments == TradingView's")
 
 

@@ -165,14 +165,15 @@ CATALOG_ENTRY_ADDITIONS = {
         "args": {},
         "user_message": "The engine needs a polyline handle and live drawing arena.",
     },
+    # The uses that docs/PUBLIC_CONTRACT.md names for the lists of live drawings.
     "PF-E5086": {
         "severity": "error",
         "area": "codegen",
         "message": "Drawing collection ''{kind}.all'' only supports direct size(), first(), last() and get() reads.",
         "hint": None,
-        "explanation": "Drawing collections are read-only views of live handles. Only direct reads are lowered; aliases, mutations and other uses are refused instead of exposing a stale mutable copy.",
+        "explanation": "Drawing collections are read-only views of live handles. size(), first(), last() and get() read them directly; a search, a loop, a non-var name and a function of the script take a copy of the list. Every other use, such as changing or storing the list, is refused.",
         "args": {"kind": {"kind": "identifier"}},
-        "user_message": "Use direct size(), first(), last() or get() reads on ''{kind}.all''.",
+        "user_message": "Read ''{kind}.all'' directly, search it, loop over it or pass it to a function of the script; it cannot be changed or stored.",
     },
     "PF-E5091": {
         "severity": "error",
@@ -252,8 +253,12 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E5107",  # A function call omits a required parameter.
                      "PF-E5108",  # The named function does not exist.
                      "PF-E5109",  # An array store needs 64 bits but its elements hold 32.
+                     "PF-E5110",  # A strategy() setting's text is none of its values (TradingView CE10036).
+                     "PF-E5111",  # A loop counter has no history values (TradingView CE10070).
+                     "PF-E5112",  # The argument types of a call fit several definitions of its name.
                      "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553",
                      "PF-W1554",  # strategy() calc_on_every_history_tick = true is not emulated.
+                     "PF-W1555",  # An exit's alert text sends no alert but is part of its order.
                      } | set(CATALOG_ENTRY_ADDITIONS)
 CATALOG_ADDITIONS.update(DELTA.get("added_codes", ()))
 CATALOG_ADDITIONS |= set(DELTA["catalog_additions"])
@@ -612,6 +617,14 @@ def _restore_ema_seed_text(text):
     return text
 
 
+def _without_risk_setup(cpp):
+    """Remove the risk limits set before the first bar; the frozen text has none."""
+    head, mark, rest = cpp.partition("    void prepare_script_run(")
+    body, close, tail = rest.partition("\n    }")
+    body = re.sub(r"^        set_pine_risk_\w+\([^\n]*\n", "", body, flags=re.M)
+    return head + mark + body + close + tail
+
+
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
 def test_real_interfaces_keep_notes_and_short_sentences(case):
     source = case["source"]
@@ -661,7 +674,8 @@ def test_real_interfaces_keep_notes_and_short_sentences(case):
         normalized["error"] = _restore_ema_seed_text(normalized["error"])
     expected_wire = json.loads(PRODUCT_BEFORE["wire"][case["name"]])
     if "cpp" in normalized and "cpp" in expected_wire:
-        normalized["cpp"] = without_trade_history_policy(legacy_tickerid_cpp(normalized["cpp"]))
+        normalized["cpp"] = _without_risk_setup(
+            without_trade_history_policy(legacy_tickerid_cpp(normalized["cpp"])))
         expected_wire["cpp"] = without_trade_history_policy(expected_wire["cpp"])
         # The frozen chart EMA fixture includes precalculation. Expect the
         # checked EMA type and guarded replay together on the frozen side.

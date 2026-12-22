@@ -142,6 +142,21 @@ class HostReadLines(list):
         self.reads = reads
         self.qualified_only = qualified_only
         self.in_comment = False
+        # A rewrite goes over every fragment again; each text is read once.
+        self._scans: dict[str, tuple[set[str], bool]] = {}
+
+    def _scan(self, fragment: str) -> tuple[set[str], bool]:
+        """The host reads of a text that starts outside a comment, and whether
+        a comment is open at its end."""
+        reads: set[str] = set()
+        in_comment = False
+        for match in CPP_TOKENS.finditer(fragment):
+            token = match.group()
+            if _is_host_read(fragment, match, self.qualified_only):
+                reads.add(token)
+            if token.startswith("/*") and not token.endswith("*/"):
+                in_comment = True
+        return reads, in_comment
 
     def _record(self, fragment: str) -> None:
         if self.in_comment:
@@ -149,13 +164,11 @@ class HostReadLines(list):
             if end < 0:
                 return
             fragment = fragment[end + 2:]
-            self.in_comment = False
-        for match in CPP_TOKENS.finditer(fragment):
-            token = match.group()
-            if _is_host_read(fragment, match, self.qualified_only):
-                self.reads.add(token)
-            if token.startswith("/*") and not token.endswith("*/"):
-                self.in_comment = True
+        scan = self._scans.get(fragment)
+        if scan is None:
+            scan = self._scans[fragment] = self._scan(fragment)
+        reads, self.in_comment = scan
+        self.reads.update(reads)
 
     def append(self, fragment: str) -> None:
         self._record(fragment)

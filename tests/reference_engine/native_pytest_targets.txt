@@ -12,3 +12,6 @@ tests/test_e2e_bar_magnifier_flag.py
 tests/test_e2e_function_global_history.py
 tests/test_array_rank_missing_value.py
 tests/test_e2e_strategy_defaults.py
+tests/test_coof_graph_journal.py::test_matrix_mutations_restore_shape_order_and_original_handles
+tests/test_e2e_generic_color_input.py
+tests/test_e2e_na_float_boundaries.py::test_numeric_depth_and_signed_controls

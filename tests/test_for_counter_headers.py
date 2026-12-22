@@ -246,8 +246,8 @@ def test_inferred_helper_local_float_start_uses_its_initializer(context, start):
     assert re.search(rf"\bdouble {counter} = ", cpp), cpp
 
 
-# A request.security helper loop cannot hold a user function call (an
-# existing limit of that route), so a start that calls a user function is
+# The header of a request.security helper loop cannot hold a user function call
+# (an existing limit of that route), so a start that calls a user function is
 # checked on the chart route only.
 @pytest.mark.parametrize("counter_bound", [False, True])
 def test_user_function_float_start_gives_a_float_counter(counter_bound):

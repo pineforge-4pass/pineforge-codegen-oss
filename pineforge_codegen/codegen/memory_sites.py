@@ -14,7 +14,7 @@ import re
 from ..analyzer.value_bindings import ValueBindings
 from ..ast_nodes import ASTNode, FuncCall, IfStmt, MemberAccess, SwitchStmt, Ternary, VarDecl
 from ..limits import iter_ast_nodes
-from .run_stops import ARRAY_ELEMENT_LIMIT, LIST_MEMORY_BEGIN, LIST_MEMORY_END
+from .run_stops import LIST_MEMORY_BEGIN, LIST_MEMORY_END
 
 
 # Bytes of one entry. A drawing is a handle; array.mode counts in a hash table,
@@ -25,6 +25,8 @@ _ENTRY_BYTES = {
     "mode": 56,
 }
 _LARGEST_ENTRY = 32
+# The largest length that a reader of the document can hold in 64 bits.
+_LONGEST = 2**63 - 1
 _LIST_TYPE = re.compile(r"std::vector<([^<>]+)>")
 _HISTORY_OF = re.compile(r"decltype\((\w+)\)")
 # The bars a history keeps when its declaration names no number.
@@ -304,9 +306,10 @@ class _Script:
                 if size is None:
                     return None
                 # Not larger: a missing size, whose list is empty, and a
-                # negative one, which ends the run.
+                # negative one, which ends the run. Where a list ends is a
+                # setting of the run, so the length stands here as it is.
                 if size > longest:
-                    longest = int(min(size, ARRAY_ELEMENT_LIMIT))
+                    longest = int(min(size, _LONGEST))
         return longest
 
     def noted_rows(self) -> list[dict]:
@@ -337,7 +340,7 @@ def memory_sites_document(emitter) -> str:
     return json.dumps({
         "version": 1,
         "recalculates": emitter.ctx.strategy_params.get("calc_on_order_fills") is True,
-        # An object lives until the run ends, and the run decides how many there are.
+        # The run decides how many objects there are.
         "lists_in_objects": bool(emitter._udt_field_type_specs),
         "longest_list": script.longest_list(),
         "longest_label": script.longest_text(labels + script.alerts),

@@ -15,11 +15,13 @@ struct _PFTvFormatValue {
     double number = 0.0;
     std::string text;
 
+    // A float goes in as it is: an infinity isn't a missing number here.
     template <class T, std::enable_if_t<std::is_arithmetic_v<T> &&
                                         !std::is_same_v<T, bool>, int> = 0>
     _PFTvFormatValue(T value)
         : kind(Kind::Number),
-          number(is_na(value) ? na<double>() : static_cast<double>(value)) {}
+          number(std::is_integral_v<T> && is_na(value)
+                     ? na<double>() : static_cast<double>(value)) {}
     _PFTvFormatValue(bool value)
         : kind(Kind::Text), text(value ? "true" : "false") {}
     _PFTvFormatValue(const std::string& value)
@@ -35,6 +37,14 @@ static std::string _pf_tv_trim(const std::string& value) {
     return value.substr(first, last - first + 1);
 }
 
+// The name of a type or a style: blanks around it and capitals don't count.
+static std::string _pf_tv_keyword(const std::string& value) {
+    std::string name = _pf_tv_trim(value);
+    for (char& c : name)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return name;
+}
+
 static void _pf_tv_increment_digits(std::string& digits) {
     for (size_t i = digits.size(); i > 0; --i) {
         if (digits[i - 1] != '9') {
@@ -46,9 +56,17 @@ static void _pf_tv_increment_digits(std::string& digits) {
     digits.insert(digits.begin(), '1');
 }
 
+// `message`: the number stands in a pattern of str.format. There a half goes
+// to the even digit, by the number's exact value, and an infinity prints as
+// U+221E.
 static std::string _pf_tv_decimal(double value, int min_fraction,
                                   int max_fraction, bool grouping,
-                                  int decimal_shift = 0) {
+                                  int decimal_shift = 0, bool message = false) {
+    if (message) {
+        value *= std::pow(10.0, decimal_shift);
+        decimal_shift = 0;
+        if (std::isinf(value)) return value < 0 ? "-\342\210\236" : "\342\210\236";
+    }
     if (!std::isfinite(value)) return "NaN";
     max_fraction = std::max(0, max_fraction);
     min_fraction = std::max(0, std::min(min_fraction, max_fraction));
@@ -123,7 +141,16 @@ static std::string _pf_tv_decimal(double value, int min_fraction,
             std::from_chars(power, rounded.ptr, rounded_exponent);
             keep = 1 + rounded_exponent + decimal_shift + max_fraction;
         }
-        if (keep < 0) {
+        if (message && keep < static_cast<int>(digits.size())) {
+            std::string fixed(static_cast<size_t>(max_fraction) + 32, '0');
+            const auto rounded = std::to_chars(
+                fixed.data(), fixed.data() + fixed.size(), std::fabs(value),
+                std::chars_format::fixed, max_fraction);
+            if (rounded.ec != std::errc{})
+                _PF_ENGINE_INVARIANT("fixed conversion failed", std::runtime_error);
+            fixed.resize(static_cast<size_t>(rounded.ptr - fixed.data()));
+            for (char ch : fixed) if (ch != '.') units += ch;
+        } else if (keep < 0) {
             units = "0";
         } else if (keep == 0) {
             units = digits[0] >= '5' ? "1" : "0";
@@ -157,8 +184,9 @@ static std::string _pf_tv_decimal(double value, int min_fraction,
         + (fraction.empty() ? "" : "." + fraction);
 }
 
-static std::string _pf_tv_pattern(double value, const std::string& pattern) {
-    if (!std::isfinite(value)) return _pf_tv_decimal(value, 0, 0, false);
+static std::string _pf_tv_pattern(double value, const std::string& pattern,
+                                  bool message = false) {
+    if (!message && !std::isfinite(value)) return _pf_tv_decimal(value, 0, 0, false);
     const std::string fmt = _pf_tv_trim(pattern);
     const size_t dot = fmt.find('.');
     const std::string integer = fmt.substr(0, dot);
@@ -169,7 +197,7 @@ static std::string _pf_tv_pattern(double value, const std::string& pattern) {
     const bool grouping = integer.find(',') != std::string::npos;
     const bool percent = fmt.find('%') != std::string::npos;
     return _pf_tv_decimal(value, min_fraction, max_fraction, grouping,
-                          percent ? 2 : 0)
+                          percent ? 2 : 0, message)
         + (percent ? "%" : "");
 }
 
@@ -206,28 +234,62 @@ static std::string pine_str_tostring_tv(T value,
 }
 
 static std::string _pf_tv_number_style(double value, const std::string& style) {
-    if (!std::isfinite(value)) return _pf_tv_decimal(value, 0, 0, false);
-    const std::string fmt = _pf_tv_trim(style);
-    if (fmt.empty()) return _pf_tv_pattern(value, "#,###.###");
-    if (fmt == "integer") return _pf_tv_pattern(value, "#,###");
-    if (fmt == "percent") return _pf_tv_decimal(value, 0, 0, true, 2) + "%";
-    if (fmt == "currency") {
-        const std::string digits = _pf_tv_decimal(value, 2, 2, true);
-        return digits[0] == '-' ? "-$" + digits.substr(1) : "$" + digits;
-    }
-    return _pf_tv_pattern(value, fmt);
+    if (std::isnan(value)) return "NaN";
+    const std::string fmt = _pf_tv_keyword(style);
+    if (fmt.empty()) return _pf_tv_pattern(value, "#,###.###", true);
+    if (fmt == "integer") return _pf_tv_pattern(value, "#,###", true);
+    if (fmt == "percent") return _pf_tv_decimal(value, 0, 0, true, 2, true) + "%";
+    // The dollar sign, and the blanks in front of a pattern, stand between the
+    // minus sign and the digits.
+    const bool currency = fmt == "currency";
+    const std::string front = currency ? "$" : style.substr(0, style.find_first_not_of(" \t"));
+    const std::string digits = currency ? _pf_tv_decimal(value, 2, 2, true, 0, true)
+                                        : _pf_tv_pattern(value, style, true);
+    return digits[0] == '-' ? "-" + front + digits.substr(1) : front + digits;
+}
+
+// A time in milliseconds, in UTC. The engine writes it: the named forms in
+// strftime's letters, a pattern of the script's own as it is.
+static std::string _pf_tv_time_style(double value, bool date, const std::string& style) {
+    // What can't be a time, a missing one first of all, prints as a number.
+    if (!(std::fabs(value) < 9.2e18)) return _pf_tv_number_style(value, "");
+    const std::string form = _pf_tv_keyword(style);
+    std::string pattern = style;
+    if (form.empty() || form == "medium") pattern = date ? "%b %-d, %Y" : "%-I:%M:%S %p";
+    else if (form == "short") pattern = date ? "%-m/%-d/%y" : "%-I:%M %p";
+    else if (date && form == "long") pattern = "%B %-d, %Y";
+    else if (date && form == "full") pattern = "%A, %B %-d, %Y";
+    return pine_str_format_time(static_cast<long long>(value), pattern, "UTC");
 }
 
 static std::string pine_str_format_tv(
     const std::string& format_string,
     const std::vector<_PFTvFormatValue>& args) {
-    std::string result;
+    // Why the run stops: the pattern can't be read, or an argument isn't of
+    // the type its placeholder asks for.
+    const auto pattern_stop = [](const std::string& words) {
+        _PF_STRING_STOP("format_index_overflow", words.c_str());
+    };
+    const auto argument_stop = [](const std::string& words) {
+        _PF_STRING_STOP("format_index_overflow", words.c_str());
+    };
+    // First the whole pattern is read. A fault in it stops the run, whatever
+    // the arguments are.
+    struct Placeholder {
+        std::string before;   // The text in front of it.
+        std::string written;  // The placeholder as the pattern has it.
+        size_t index;
+        std::string type;
+        std::string style;
+    };
+    std::vector<Placeholder> placeholders;
+    std::string text;
     bool quoted = false;
     for (size_t i = 0; i < format_string.size();) {
         const char c = format_string[i];
         if (c == '\'') {
             if (i + 1 < format_string.size() && format_string[i + 1] == '\'') {
-                result += '\'';
+                text += '\'';
                 i += 2;
             } else {
                 quoted = !quoted;
@@ -236,63 +298,87 @@ static std::string pine_str_format_tv(
             continue;
         }
         if (c != '{' || quoted) {
-            result += c;
+            text += c;
             ++i;
             continue;
         }
-        const size_t end = format_string.find('}', i + 1);
-        if (end == std::string::npos) {
-            result += format_string.substr(i);
-            break;
-        }
-        const std::string inside = format_string.substr(i + 1, end - i - 1);
-        const size_t first_comma = inside.find(',');
-        const std::string index_text = _pf_tv_trim(inside.substr(0, first_comma));
-        if (index_text.empty() || !std::all_of(index_text.begin(), index_text.end(),
-                                               [](char ch) { return ch >= '0' && ch <= '9'; })) {
-            result += format_string.substr(i, end - i + 1);
-            i = end + 1;
-            continue;
-        }
-        size_t index = 0;
-        for (char _pf_digit : index_text) {
-            index = index * 10 + static_cast<size_t>(_pf_digit - '0');
-            // An argument number is a 32-bit integer.
-            if (index > static_cast<size_t>(std::numeric_limits<int>::max())) {
-                _PF_STRING_STOP("format_index_overflow",
-                                ("can't parse argument number: " + index_text).c_str());
+        // Its number, its type and its style. Quotes stay in the part they
+        // stand in and hide its commas and braces; braces inside a part nest.
+        const size_t begin = i;
+        std::string parts[3];
+        size_t part = 0;
+        size_t depth = 1;
+        bool hidden = false;
+        for (++i; i < format_string.size() && depth > 0; ++i) {
+            const char ch = format_string[i];
+            if (ch == '\'') hidden = !hidden;
+            if (!hidden) {
+                if (ch == ',' && part < 2) { ++part; continue; }
+                // Blanks in front of the type don't count.
+                if (ch == ' ' && part == 1 && parts[1].empty()) continue;
+                if (ch == '{') ++depth;
+                if (ch == '}' && --depth == 0) continue;
             }
+            parts[part] += ch;
         }
+        if (depth == 1) pattern_stop("Unmatched braces in the pattern.");
+        // If a brace inside it has no end either, the rest isn't printed.
+        if (depth > 1) break;
+        // An argument number is a 32-bit integer, without any blanks.
+        const std::string& number = parts[0];
+        const char* const number_end = number.data() + number.size();
+        const bool plus = number.size() > 1 && number[0] == '+' && number[1] != '-';
+        int index = 0;
+        const auto parsed = std::from_chars(number.data() + (plus ? 1 : 0), number_end, index);
+        if (parsed.ec == std::errc::invalid_argument || parsed.ptr != number_end)
+            pattern_stop("can't parse argument number: " + number);
+        if (parsed.ec != std::errc{}) {
+            _PF_STRING_STOP("format_index_overflow",
+                            ("can't parse argument number: " + number).c_str());
+        }
+        if (index < 0) pattern_stop("negative argument number: " + std::to_string(index));
         // Below this limit a number without its argument stays as text.
         if (index >= 10000) {
             _PF_STRING_STOP("format_index_overflow",
                             (std::to_string(index)
                              + " exceeds the ArgumentIndex implementation limit").c_str());
         }
-        if (index >= args.size()) {
-            result += format_string.substr(i, end - i + 1);
-            i = end + 1;
+        const std::string type = _pf_tv_keyword(parts[1]);
+        if (type.empty()) {
+            parts[2].clear();  // Without a type the style counts for nothing.
+        } else if (type != "number" && type != "date" && type != "time" && type != "choice") {
+            pattern_stop("unknown format type: " + parts[1]);
+        }
+        placeholders.push_back({text, format_string.substr(begin, i - begin),
+                                static_cast<size_t>(index), type, parts[2]});
+        text.clear();
+    }
+    // Then the arguments take their places, from left to right.
+    std::string result;
+    for (const auto& placeholder : placeholders) {
+        result += placeholder.before;
+        if (placeholder.index >= args.size()) {
+            result += "{" + std::to_string(placeholder.index) + "}";
             continue;
         }
-        const auto& arg = args[index];
+        const auto& arg = args[placeholder.index];
+        const std::string& type = placeholder.type;
+        const std::string form = _pf_tv_keyword(placeholder.style);
         if (arg.kind == _PFTvFormatValue::Kind::Text) {
+            if (type == "number")
+                argument_stop("Cannot format given Object as a Number");
+            if (type == "date" || type == "time")
+                argument_stop("Cannot format given Object as a Date");
             result += arg.text;
-        } else if (first_comma == std::string::npos) {
-            result += _pf_tv_number_style(arg.number, "");
+        } else if (type.empty() || type == "number") {
+            result += _pf_tv_number_style(arg.number, placeholder.style);
+        } else if (type == "choice" || (type == "time" && (form == "long" || form == "full"))) {
+            // Not converted: a choice, and a time with the name of its zone.
+            result += placeholder.written;
         } else {
-            const size_t second_comma = inside.find(',', first_comma + 1);
-            const std::string type = _pf_tv_trim(inside.substr(
-                first_comma + 1, second_comma - first_comma - 1));
-            if (type == "number") {
-                const std::string style = second_comma == std::string::npos
-                    ? "" : inside.substr(second_comma + 1);
-                result += _pf_tv_number_style(arg.number, style);
-            } else {
-                result += format_string.substr(i, end - i + 1);
-            }
+            result += _pf_tv_time_style(arg.number, type == "date", placeholder.style);
         }
-        i = end + 1;
     }
-    return result;
+    return result + text;
 }
 """

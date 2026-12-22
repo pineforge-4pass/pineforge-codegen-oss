@@ -134,7 +134,8 @@ def main() -> None:
         "SECURITY_ADJUSTMENT_ALLOWED_VALUES": {
             k: sorted(v) for k, v in sc.SECURITY_ADJUSTMENT_ALLOWED_VALUES.items()
         },
-        "SECURITY_CURRENT_SYMBOL_NAMES": set_or_keys(sc.SECURITY_CURRENT_SYMBOL_NAMES),
+        # The two built-in names of the chart's own symbol; the support checker resolves values, not names.
+        "SECURITY_CURRENT_SYMBOL_NAMES": ["syminfo.ticker", "syminfo.tickerid"],
         "SECURITY_MAX_POSITIONAL": sc.SECURITY_MAX_POSITIONAL,
         "SECURITY_PARAM_ORDER": list(sc.SECURITY_PARAM_ORDER),
         "SYMINFO_SILENT_GAP_FIELDS": set_or_keys(sc.SupportChecker._SYMINFO_SILENT_GAP_FIELDS),

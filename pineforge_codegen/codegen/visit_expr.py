@@ -93,6 +93,7 @@ from ..dialects import PeriodFormat
 from ..drawing_all import drawing_all_kind
 from ..errors import CodegenInvariantError, Phase
 from ..limits import iter_ast_nodes
+from ..operator_chains import chain_operands, is_long_chain
 from ..parser import short_circuits
 from ..pine_spelling import expr_start, member_path, name_span
 from ..symbols import TypeSpec
@@ -862,6 +863,8 @@ class ExprVisitor:
         # Bare 'na' identifier → na<double>()
         if name == "na":
             return "na<double>()"
+        if name in self._length_constants:
+            return name
         pending_outer = getattr(self, "_pending_decl_outer_alias", {})
         if name in pending_outer:
             return pending_outer[name]
@@ -925,7 +928,9 @@ class ExprVisitor:
             # Only an ordering comparison reads infinity as a number.
             if id(node) in ordered:
                 return safe
-            return f"(std::isfinite({safe}) ? {safe} : na<double>())"
+            finite = self._finite_or_na_cpp(safe)
+            return (f"({na_preserving_int_cast(finite, 'int64_t')})"
+                    if self._reads_whole_int(node) else finite)
         # Safety net: by here the name resolved to none of the builtins,
         # constants, parameters, or declared variables handled above, so
         # ``return safe`` would emit a bare identifier that is an *undeclared
@@ -1232,20 +1237,13 @@ class ExprVisitor:
                                 # TradingView's read equals hlc3 on
                                 # a daily bar), never of the close.
                                 _hlc3 = "((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0)"
-                                return (
-                                    f"(history_advances_new_bar() ? {self._ta_member_name(site)}.compute("
+                                args = (
                                     f"{_hlc3}, current_bar_.volume, current_bar_.timestamp"
-                                    " PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)) "
-                                    f": {self._ta_member_name(site)}.recompute({_hlc3}, "
-                                    "current_bar_.volume, current_bar_.timestamp"
-                                    " PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)))"
+                                    " PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)"
                                 )
-                            return (
-                                f"(history_advances_new_bar() ? {self._ta_member_name(site)}.compute("
-                                f"{TA_IMPLICIT_COMPUTE_FULL[node.member]}) : "
-                                f"{self._ta_member_name(site)}.recompute("
-                                f"{TA_IMPLICIT_COMPUTE_FULL[node.member]}))"
-                            )
+                            else:
+                                args = TA_IMPLICIT_COMPUTE_FULL[node.member]
+                            return self._ta_step_cpp(self._ta_member_name(site), args)
                     # No registered call site for this TA property read —
                     # the old fallback emitted std::string("<name>"), a
                     # silent type mismatch. Reject loudly instead.
@@ -1431,13 +1429,10 @@ class ExprVisitor:
                 if outer_ns == "strategy":
                     sub = node.object.member
                     # strategy.commission.percent, strategy.oca.*, strategy.direction.*
-                    if sub == "oca":
-                        if node.member == "cancel":
-                            return "1"
-                        if node.member == "reduce":
-                            return "2"
-                        if node.member == "none":
-                            return "0"
+                    kind = self._order_group_kind(node)
+                    if kind is not None:
+                        # The order turns the text into the host's number.
+                        return f'std::string("{kind}")'
                     if sub == "direction":
                         value = STRATEGY_DIRECTION_VALUES.get(node.member)
                         if value is not None:
@@ -1452,7 +1447,9 @@ class ExprVisitor:
                     if sub == "opentrades" and node.member == "capital_held":
                         return "open_trades_capital_held()"
                     if sub == "closedtrades" and node.member == "first_index":
-                        # Closed trade indices start at zero and are not trimmed.
+                        # The oldest trade that the list still holds. The host
+                        # never cuts the list: it frees rows early only when no
+                        # emitted code reads one (_settle_trade_history_policy).
                         return "0"
                     if sub in ("opentrades", "closedtrades"):
                         self._refuse_unknown_field(node)
@@ -1814,6 +1811,10 @@ class ExprVisitor:
         folded = self._rewritten_int_literal(node)
         if folded is not None:
             return f"static_cast<int64_t>({folded}LL)"
+        if (is_long_chain(node) and self._infer_type(node) == "double"
+                and self._emitted_value_is_double(node)):
+            return self._long_chain_cpp(
+                node, self._visit_binop_operand, self._coerce_double_slot, self._binop_cpp)
         if node.op in ("%", "/"):
             # Both lower through doubles, which hold an int product's exact
             # value: compute a product operand in 64 bits (``_lower_binop``).
@@ -1822,6 +1823,30 @@ class ExprVisitor:
                     self._wide_int_products.add(id(operand))
         left = self._visit_binop_operand(node.left, node.op, node.right)
         right = self._visit_binop_operand(node.right, node.op, node.left)
+        return self._binop_cpp(node, left, right)
+
+    @staticmethod
+    def _long_chain_cpp(node: BinOp, render, to_double, join) -> str:
+        """A long chain of floats, one operand after the other.
+
+        The rounding of every step belongs to the value, so the operands may
+        not be grouped another way, and a bracket for each operator would pass
+        the compiler's limit. ``render(operand, operator, other)`` gives an
+        operand's C++, ``to_double(cpp, operand)`` its value as a double and
+        ``join(operation, left, right)`` the C++ of one operation. The chart
+        and the ``request.security`` expression builder share this."""
+        # Any float literal stands for the value so far: a double, never na.
+        total = NumberLiteral(value=0.5)
+        (_, first), *rest = chain_operands(node)
+        steps = [f"double _pf_chain = {to_double(render(first, node.op, total), first)};"]
+        for op, operand in rest:
+            step = BinOp(left=total, op=op, right=operand, loc=node.loc)
+            steps.append(
+                f"_pf_chain = {join(step, '_pf_chain', render(operand, op, total))};")
+        return f"([&]() -> double {{ {' '.join(steps)} return _pf_chain; }}())"
+
+    def _binop_cpp(self, node: BinOp, left: str, right: str) -> str:
+        """The C++ of one operation over its rendered operands."""
         if self._arithmetic_has_wide_int_operand(node):
             return self._left_operand_first(
                 node, left, right,
@@ -2282,6 +2307,8 @@ class ExprVisitor:
             lt = _concat_type(node.left)
             rt = _concat_type(node.right)
             if lt == "std::string" or rt == "std::string":
+                self._joins_texts = True
+
                 def _as_string(rendered, inferred):
                     if inferred == "std::string":
                         return rendered
@@ -2296,9 +2323,14 @@ class ExprVisitor:
                 and self._arithmetic_checks_integer_na(node)):
             return self._na_arithmetic_cpp(
                 node, left, right,
-                lambda a, b: self._lower_binop(
-                    node, a, b, widened=widened, na_checked=True),
+                lambda a, b: self._lower_checked_binop(node, op, a, b, widened),
             )
+        return self._lower_checked_binop(node, op, left, right, widened)
+
+    def _lower_checked_binop(self, node: BinOp, op: str, left: str, right: str,
+                             widened: bool) -> str:
+        """The rest of ``_lower_binop``, once text and missing whole numbers
+        are dealt with; ``op`` is the C++ operator."""
         # PineScript % works on floats — use std::fmod in C++
         if node.op == "%":
             return f"std::fmod((double)({left}), (double)({right}))"
@@ -2614,12 +2646,37 @@ class ExprVisitor:
             idx_int = f"({idx_int})"
         return idx_int
 
+    # What a history read does for each ``ValueBindings.history_kind``.
+    # TradingView refuses a "refused" one (CE10070). What it does with the
+    # others is not recorded: a "noted" one reads the current value and is
+    # reported, and a "kept" one has a lowering of its own.
+    _HISTORY_KINDS = {
+        "counter": "refused",  # i[1] in ``for i = 0 to 5``
+        "element": "noted",  # x[1] in ``for x in values``
+        "pair": "noted",  # i[1] and x[1] in ``for [i, x] in values``
+        "operation": "kept",  # (i * 2)[1]
+        "loop local": "kept",  # v[1], where a loop's body declares v
+        "parameter": "kept",  # p[1], where p is a parameter
+    }
+
+    def _refuse_missing_history(self, node: Subscript) -> None:
+        """A history read where TradingView holds no history values. ``i[0]``
+        is the value itself and stays."""
+        kind, name = ValueBindings.history_kind(node) or (None, None)
+        if (self._HISTORY_KINDS.get(kind) != "refused"
+                or constant_number(self, self.ctx.ast, node.index) == 0):
+            return
+        self._codegen_error(
+            expr_start(node), f"Variable {name} doesn't have history values")
+
     def _warn_untracked_reference_history(self, node: Subscript) -> None:
         """A history read of an object or drawing reference that lowers to
         the current reference, which keeps the lowering it compiled to: the
         analyzer registered no history for it here, while TradingView reads
         the reference the variable held k bars back (fixtures/
-        udt_history_tv)."""
+        udt_history_tv). The variable of a ``for ... in`` loop has no history
+        either, so it is noted whatever it holds; TradingView's value for it
+        is not recorded."""
         if constant_number(self, self.ctx.ast, node.index) == 0:
             return
         spec = self._type_spec_from_expr(node.object)
@@ -2632,7 +2689,12 @@ class ExprVisitor:
                 "PineForge because the parameter has no stored history.",
             )
             return
-        if (spec is None or spec.kind != "udt"
+        if spec is None:
+            return
+        if node.object.name in self._current_loop_vars:
+            if spec == TypeSpec.primitive("int64"):
+                spec = TypeSpec.primitive("int")  # Pine has one int type.
+        elif (spec.kind != "udt"
                 or not (spec.name in DRAWING_TYPE_TO_CPP
                         or spec.name in self._udt_defs)):
             return
@@ -2725,6 +2787,7 @@ class ExprVisitor:
         return name
 
     def _visit_subscript(self, node: Subscript) -> str:
+        self._refuse_missing_history(node)
         # An array's or a matrix's history (collection_history.py).
         collection_history = self._lower_collection_history(node)
         if collection_history is not None:
@@ -2926,6 +2989,9 @@ class ExprVisitor:
             cpp_t = reference_cpp or self._infer_type(node.object)
             if reference_cpp is not None or cpp_t in ("double", "int", "int64_t", "bool"):
                 inner = self._visit_expr(node.object)
+                if cpp_t == "double":
+                    # Arithmetic over whole numbers gives an integer na.
+                    inner = self._coerce_int_slot(inner, node.object, cpp_t)
                 idx_int = self._history_offset_cpp(idx, node.index)
                 return (
                     f"([&]() -> {cpp_t} {{ "

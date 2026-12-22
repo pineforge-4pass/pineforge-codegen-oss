@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from gate.glue import transpile_json
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.analyzer import Analyzer
+from pineforge_codegen.codegen.helpers import cpp_code_only
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
@@ -302,3 +304,43 @@ def test_measured_counter_header_visibility(header, error_column):
     else:
         # block_scope/open_counter_header_end and open_counter_header_step accept.
         assert "class GeneratedStrategy" in transpile(source)
+
+
+@pytest.mark.parametrize("body,line,column", [
+    pytest.param("total = 0.0\nfor i = 0 to 5\n    total += nz(i[1])\n", 5, 17, id="counter"),
+    pytest.param("total = 0.0\nfor i = 0 to 6 by 2\n    total += nz(i[1])\n", 5, 17, id="step"),
+    pytest.param("gather() =>\n    result = 0.0\n    for i = 0 to 5\n"
+                 "        result += nz(i[1])\n    result\ntotal = gather()\n",
+                 6, 22, id="function"),
+    pytest.param("method gather(float self) =>\n    result = self\n    for i = 0 to 5\n"
+                 "        result += nz(i[1])\n    result\ntotal = close.gather()\n",
+                 6, 22, id="method"),
+])
+def test_history_of_a_loop_counter_is_refused(body, line, column):
+    # TradingView refuses it with this sentence (CE10070).
+    with pytest.raises(CompileError) as caught:
+        transpile(HEADER + body + SCHEDULE)
+    [error] = caught.value.diagnostics
+    assert (error.code, error.args) == ("PF-E5111", {"name": "i"})
+    assert error.message == "Variable i doesn't have history values"
+    assert (error.location.line, error.location.col) == (line, column)
+
+
+@pytest.mark.parametrize("loop,noted", [
+    pytest.param("for v in array.from(close, open)\n    total += nz(v[1])\n",
+                 {("v", "float")}, id="element"),
+    pytest.param("for [i, v] in array.from(close, open)\n    total += nz(i[1]) + nz(v[1])\n",
+                 {("i", "int"), ("v", "float")}, id="index-and-element"),
+    pytest.param("pairs = map.new<int, float>()\npairs.put(1, close)\n"
+                 "for [i, v] in pairs\n    total += nz(i[1]) + nz(v[1])\n",
+                 {("i", "int"), ("v", "float")}, id="map-key-and-value"),
+    pytest.param("for i = 0 to 5\n    total += i[0]\n", set(), id="current-bar"),
+])
+def test_history_of_a_loop_variable_is_noted_as_its_current_value(loop, noted):
+    # What TradingView reads here is not recorded, so only the note is pinned
+    # and that the loop's own variable is still what the C++ reads.
+    result = transpile_full(HEADER + "float total = 0.0\n" + loop + SCHEDULE)
+    notes = [d for d in result["diagnostics"] if d.code == "PF-W5011"]
+    assert {(d.args["object_name"], d.args["name"]) for d in notes} == noted
+    assert all(d.level is Level.WARNING for d in notes)
+    assert not re.search(r"\b[iv]\[1\]", cpp_code_only(result["cpp"]))

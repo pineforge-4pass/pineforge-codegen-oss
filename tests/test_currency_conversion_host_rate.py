@@ -71,7 +71,10 @@ def _success(row):
 @pytest.mark.parametrize("install,quote,rates,warn", [
     pytest.param(_SCALAR, "USD", [0.5] * 4, False, id="scalar"),
     pytest.param(_SERIES, "USD", [0.25, 0.25, 4, 4], False, id="series-change-bar"),
-    pytest.param(_LATE_SERIES, "USD", [1, 1, 2, 2], True, id="no-rate-before-first-point"),
+    # Recorded on TradingView for convert_to_account: na on the bars before the pair's first
+    # rate. Derived for convert_to_symbol. expectation corrected: 1 -> na, engine #1707.
+    pytest.param(_LATE_SERIES, "USD", [math.nan, math.nan, 2, 2], True,
+                 id="no-rate-before-first-point"),
     pytest.param(_SCALAR, "EUR", [1] * 4, False, id="same-codes-with-rate"),
     pytest.param("", "EUR", [1] * 4, False, id="same-codes-without-rate"),
     pytest.param("", "USD", [1] * 4, True, id="no-rate"),
@@ -89,7 +92,8 @@ counted = strategy.convert_to_symbol(countCalls())"""
     rows = _run(body, "amount quantity accumulated counted", install=install, quote=quote)
     for n, (row, rate) in enumerate(zip(rows, rates), 1):
         values, warnings = _success(row)
-        assert values == [1000 * rate, 500 / rate, n * rate, n / rate]
+        assert values == pytest.approx(
+            [1000 * rate, 500 / rate, n * rate, n / rate], rel=0, abs=0, nan_ok=True)
         assert [w["code"] for w in warnings] == ([_CODE] * 4 if warn else [])
 
 

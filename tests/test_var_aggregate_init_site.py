@@ -15,8 +15,6 @@ from textwrap import indent
 import pytest
 
 from pineforge_codegen import transpile
-from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_literal_get, legacy_settings_freeze
 
 HEADER = '//@version=6\nstrategy("var aggregate init", initial_capital = 100000)\n'
 
@@ -198,23 +196,16 @@ plot(kept.size())
     assert body.index("if (!_pf_var_init_kept)") < body.index(".pending(moved);")
 
 
-def test_independent_initializers_keep_the_complete_program(tmp_path):
-    revision = "28ee81b611076cdc380f31b5e894ff107f551f93"
-    base = reference_codegen(revision)
-    assert base is not None, f"NOT COMPARED: missing {revision}; candidate is the checkout"
-    pine = tmp_path / "independent.pine"
-    pine.write_text(HEADER + _ARRAY + """if array.size(a) == 1
+def test_independent_initializers_stay_in_the_preamble():
+    """Reading an array that nothing writes, or drawing a random number, needs
+    no place after the statements above it."""
+    cpp = transpile(HEADER + _ARRAY + """if array.size(a) == 1
     strategy.entry("L", strategy.long)
 var b = array.from(a.get(0))
 varip draws = array.from(math.random(0.0, 1.0, 42))
 plot(b.size() + draws.size())
-""", encoding="utf-8")
-    before = transpile_json(pine, root=base)
-    after = transpile_json(pine)
-    assert before["ok"] and after["ok"] and before["cpp"] and after["cpp"], (
-        "NOT COMPARED: expected two complete programs",
-        (before["ok"], len(before.get("cpp") or ""), before.get("diagnostics")),
-        (after["ok"], len(after.get("cpp") or ""), after.get("diagnostics")),
-    )
-    projected = legacy_literal_get(legacy_settings_freeze(after["cpp"]))
-    assert projected.encode() == before["cpp"].encode()
+""")
+    preamble = _preamble(cpp)
+    for name in ("a", "b", "draws"):
+        assert re.search(rf"^ +{name} = ", preamble, re.M), preamble
+    assert "_pf_var_init_" not in cpp

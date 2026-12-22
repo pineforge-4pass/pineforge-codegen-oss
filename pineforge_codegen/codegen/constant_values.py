@@ -41,6 +41,9 @@ _PLAIN_STRING_CONSTANTS = {
     **{f"{namespace}.{member}": member
        for namespace, members in NAME_ECHO_STRING_MEMBERS.items()
        for member in members},
+    # The kind of an order group is its own name.
+    **{name: constant.value for name, constant in _NAMED_CONSTANTS.items()
+       if name.startswith("strategy.oca.")},
 }
 
 
@@ -175,9 +178,10 @@ class ConstantResolver:
                     # Strategy has runtime fields as well as named constants.
                     constant_namespaces = (_CONSTANT_NAMESPACES - {"strategy"}) | DRAWING_STYLE_NS
                     spelling = ".".join([root.name, *reversed(members)])
-                    if (isinstance(initializer.object, Identifier)
-                            and initializer.member in
-                            _STRING_INPUT_CONSTANT_MEMBERS.get(root.name, ())):
+                    if (isinstance(_PLAIN_STRING_CONSTANTS.get(spelling), str)
+                            or (isinstance(initializer.object, Identifier)
+                                and initializer.member in
+                                _STRING_INPUT_CONSTANT_MEMBERS.get(root.name, ()))):
                         result = initializer
                     elif (spelling in _NAMED_CONSTANTS
                             or (isinstance(initializer.object, Identifier)

@@ -551,10 +551,15 @@ class _ArgumentValueQuery(_NumericValueQuery):
         return _CounterQuery.array_result(name, spec)
 
 
+def argument_value_spec(node, sources, bindings):
+    """The type of the value a written argument passes; ``None`` if unproven."""
+    check = _CounterQuery(sources, bindings, {})
+    return _ArgumentValueQuery(check).infer(node)
+
+
 def has_float_argument_value(node, sources, bindings):
     """Whether source evidence proves a float value; unknown is not float."""
-    check = _CounterQuery(sources, bindings, {})
-    return _ArgumentValueQuery(check).infer(node) == _FLOAT
+    return argument_value_spec(node, sources, bindings) == _FLOAT
 
 
 def _loop_operation(

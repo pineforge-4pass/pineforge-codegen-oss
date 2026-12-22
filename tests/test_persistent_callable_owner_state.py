@@ -13,7 +13,7 @@ import re
 
 import pytest
 
-from pineforge_codegen import transpile
+from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
 from tests.test_runtime_var_initialization import _compile_and_run
@@ -688,7 +688,12 @@ b = right()
     assert "state__pfhist2[1]" in cpp
 
 
-def test_embedded_callable_history_local_collision_fails_closed() -> None:
+# The rows below that translate where they were refused stand on two sentences
+# of our pages. Every declaration whose history is read keeps a buffer of its
+# own (docs/PUBLIC_CONTRACT.md). A block's declaration belongs to its block,
+# and its history counts the block's runs (docs/reference/support-contracts.md,
+# "Block locals" and "Array and matrix history").
+def test_embedded_callable_history_local_has_private_storage() -> None:
     source = """//@version=6
 strategy("embedded callable history local")
 left() =>
@@ -705,11 +710,11 @@ a = left()
 b = right()
 """
 
-    with pytest.raises(
-        CompileError,
-        match="declaration-exact callable storage",
-    ):
-        transpile(source)
+    cpp = transpile(source)
+    assert "Series<double> state__pfhist1;" in cpp
+    assert "Series<double> state__pfhist2;" in cpp
+    # Each price was 1 one bar back.
+    assert _compile_and_run(cpp + _driver(["a", "b"])) == "1.0 1.0\n"
 
 
 def test_plain_global_and_udf_persistent_up_trend_have_distinct_state() -> None:
@@ -1153,14 +1158,6 @@ strategy("cross-type primitive block shadow")
 """,
             id="aggregate",
         ),
-        pytest.param(
-            """if true
-    state = 7.0
-    prior = state[1]
-    local_seen := state
-""",
-            id="exact-history",
-        ),
     ),
 )
 def test_stateful_block_shadow_of_direct_global_fails_closed(
@@ -1182,7 +1179,33 @@ local_seen = 0.0
         transpile(source)
 
 
-def test_block_history_local_and_qualified_owners_fail_closed() -> None:
+@pytest.mark.parametrize(
+    "global_first", [False, True], ids=["block-first", "global-first"]
+)
+def test_block_history_beside_a_direct_global_has_private_storage(
+    global_first: bool,
+) -> None:
+    prefix = """//@version=6
+strategy("block history beside a direct global")
+local_seen = 0.0
+"""
+    global_decl = "state = 100.0\n"
+    block = """if true
+    state = 7.0
+    prior = state[1]
+    local_seen := state
+"""
+    source = prefix + (global_decl + block if global_first else block + global_decl)
+    source += "read() => state\nvalue = read()\n"
+
+    cpp = transpile(source)
+    assert "    double state = 0.0;" in cpp
+    assert "Series<double> state__pfhist1;" in cpp
+    # The function reads the script's 100, the block its own 7.
+    assert _compile_and_run(cpp + _driver(["value", "local_seen"])) == "100.0 7.0\n"
+
+
+def test_block_history_beside_qualified_owners_has_private_storage() -> None:
     source = """//@version=6
 strategy("block history versus qualified owners")
 observed = 0.0
@@ -1203,14 +1226,13 @@ a = left()
 b = right()
 """
 
-    with pytest.raises(
-        CompileError,
-        match="declaration-exact block storage",
-    ):
-        transpile(source)
+    cpp = transpile(source)
+    assert "Series<double> state__pfhist1;" in cpp
+    # The block's 7 of one bar back, 1 + 1 + 1, and 100 + 10 + 10.
+    assert _compile_and_run(cpp + _driver(["observed", "a", "b"])) == "7.0 3.0 120.0\n"
 
 
-def test_embedded_block_history_and_qualified_owners_fail_closed() -> None:
+def test_embedded_block_history_beside_qualified_owners_has_private_storage() -> None:
     source = """//@version=6
 strategy("embedded block history versus qualified owners")
 observed = if true
@@ -1231,36 +1253,42 @@ a = left()
 b = right()
 """
 
-    with pytest.raises(
-        CompileError,
-        match="declaration-exact block storage",
-    ):
-        transpile(source)
+    cpp = transpile(source)
+    assert "Series<double> state__pfhist1;" in cpp
+    # The block's 7 of one bar back, 1 + 1 + 1, and 100 + 10 + 10.
+    assert _compile_and_run(cpp + _driver(["observed", "a", "b"])) == "7.0 3.0 120.0\n"
 
 
 @pytest.mark.parametrize(
-    ("true_branch", "accepted"),
+    ("true_branch", "local_storage", "bars", "values"),
     (
         pytest.param(
             """    state = "local"
     1.0
 """,
-            True,
+            r'^\s+std::string state = std::string\("local"\);$',
+            1,
+            "100.0 1.0\n",
             id="cross-type",
         ),
+        # 7, one bar back.
         pytest.param(
             """    state = 7.0
     prior = state[1]
     nz(prior)
 """,
-            False,
+            r"^    Series<double> state__pfhist1;$",
+            2,
+            "100.0 7.0\n",
             id="exact-history",
         ),
     ),
 )
 def test_embedded_if_shadow_of_direct_global_preserves_storage_boundary(
     true_branch: str,
-    accepted: bool,
+    local_storage: str,
+    bars: int,
+    values: str,
 ) -> None:
     source = (
         '//@version=6\nstrategy("embedded if block shadow")\n'
@@ -1271,17 +1299,10 @@ def test_embedded_if_shadow_of_direct_global_preserves_storage_boundary(
         "    0.0\n"
     )
 
-    if accepted:
-        cpp = transpile(source)
-        assert "    double state = 0.0;" in cpp
-        assert re.search(r'^\s+std::string state = std::string\("local"\);$', cpp, re.M)
-        assert _compile_and_run(cpp + _driver(["state", "result"], bars=1)) == "100.0 1.0\n"
-    else:
-        with pytest.raises(
-            CompileError,
-            match="declaration-exact block storage",
-        ):
-            transpile(source)
+    cpp = transpile(source)
+    assert "    double state = 0.0;" in cpp
+    assert re.search(local_storage, cpp, re.M)
+    assert _compile_and_run(cpp + _driver(["state", "result"], bars=bars)) == values
 
 
 def test_cross_type_for_shadow_keeps_lexical_local_and_direct_global() -> None:
@@ -1321,7 +1342,7 @@ global_seen = state
     )
 
 
-def test_callable_numeric_for_history_binder_global_collision_fails_closed() -> None:
+def test_callable_numeric_for_history_binder_is_refused_by_its_written_name() -> None:
     source = """//@version=6
 strategy("callable numeric for history binder")
 state = 5.0
@@ -1333,14 +1354,15 @@ hist() =>
 observed = hist()
 """
 
-    with pytest.raises(
-        CompileError,
-        match="declaration-exact callable storage",
-    ):
+    # TradingView refuses it with this sentence (CE10070).
+    with pytest.raises(CompileError) as caught:
         transpile(source)
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E5111"
+    assert diagnostic.message == "Variable state doesn't have history values"
 
 
-def test_callable_for_in_history_binder_global_collision_fails_closed() -> None:
+def test_callable_for_in_history_binder_leaves_the_direct_global_alone() -> None:
     source = """//@version=6
 strategy("callable for-in history binder")
 state = 5.0
@@ -1353,11 +1375,13 @@ hist() =>
 observed = hist()
 """
 
-    with pytest.raises(
-        CompileError,
-        match="declaration-exact callable storage",
-    ):
-        transpile(source)
+    # The loop's variable is read as its current value and noted as such
+    # (docs/PUBLIC_CONTRACT.md); what TradingView reads is not recorded, so
+    # only the note and the script's own 5 are pinned.
+    result = transpile_full(source)
+    notes = [d for d in result["diagnostics"] if d.code == "PF-W5011"]
+    assert {d.args["object_name"] for d in notes} == {"state"}
+    assert _compile_and_run(result["cpp"] + _driver(["state"], bars=1)) == "5.0\n"
 
 
 def test_block_local_scalar_before_history_udf_remains_lexical() -> None:

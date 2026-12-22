@@ -591,6 +591,33 @@ def test_invalid_symbol_reads_na_under_ignore_invalid_symbol(tmp_path_factory):
             assert not result.ok and "symbol 'PF:GONE' is invalid" in result.error
 
 
+@pytest.mark.parametrize("argument, goes_on", [
+    pytest.param(", ignore_invalid_symbol = true", True, id="true"),
+    pytest.param(", ignore_invalid_symbol = false", False, id="false"),
+    pytest.param("", False, id="omitted"),
+])
+def test_invalid_symbol_gives_empty_arrays_under_ignore_invalid_symbol(
+        tmp_path_factory, argument, goes_on):
+    """The engine's header, on the registration of an array: "Ignoring an
+    invalid symbol gives the same empty array as an interval without bars.\""""
+    engine = skip_unless_e2e_env()
+    base = tmp_path_factory.mktemp("xe_invalid_array")
+    feed_path, opens = _chart(engine, base)
+    work = base / "xe-invalid-array"
+    build(_traced("count", f'arr = request.security_lower_tf("PF:GONE", "5", close{argument})\n'
+                           'count = array.size(arr)\n'
+                           'c = count > 0 ? array.get(arr, 0) : 1.0\n' + TRADE), work)
+    result = run(engine, work, feed_path,
+                 write_root(base, work.name, "BINANCE:ETHUSDT", "15", symbols={"PF:GONE": None}),
+                 inputs={"input_tf": "15", "script_tf": "15"})
+    if goes_on:
+        assert result.ok, result.error
+        # A symbol without bars puts none into any chart bar: 0 elements on each.
+        assert result.trace == {at: {"pf_count": 0.0} for at in opens}
+    else:
+        assert not result.ok and "symbol 'PF:GONE' is invalid" in result.error
+
+
 # ---------------------------------------------------------------------------
 # No feed installed (item 4): never the chart's bars
 # ---------------------------------------------------------------------------

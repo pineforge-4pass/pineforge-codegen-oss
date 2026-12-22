@@ -103,6 +103,23 @@ def array_result_spec(method: str, receiver: TypeSpec | None) -> TypeSpec | None
     return None
 
 
+# How many elements there are, or where one stands.
+_ARRAY_COUNT_RESULTS = frozenset({
+    "size", "indexof", "lastindexof", "binary_search",
+    "binary_search_leftmost", "binary_search_rightmost",
+})
+
+
+def array_value_type(method: str) -> PineType:
+    """The type a method gives back, where it is the same for every array."""
+    if method in _ARRAY_COUNT_RESULTS:
+        return PineType.INT
+    record = sigs.ARRAY_FUNCTIONS.get(method)
+    if record is not None and record.primary.return_type in (PineType.BOOL, PineType.STRING):
+        return record.primary.return_type
+    return PineType.UNKNOWN
+
+
 def _error(node: ASTNode, message: str) -> NoReturn:
     location = expr_start(node).loc or SourceLocation("<input>", 1, 1, 1)
     raise CompileError([Diagnostic(

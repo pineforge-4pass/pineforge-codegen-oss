@@ -87,4 +87,5 @@ def test_dynamic_requests_off_keeps_one_setup_registration(monkeypatch):
     header = HEADER.replace("currency.NONE)", "currency.NONE, dynamic_requests = false)")
     actual = compare_with_setup(request("tf1 + tf2", parts(DRAW), header=header), monkeypatch)
     row, = registrations(actual["cpp"])
-    assert "pine_random(" in row
+    # A draw is a call of ``math::RandomStream::draw`` (the engine's ``math.hpp``).
+    assert re.search(r"_pf_random_streams\[\d+\]\.draw\(", row)

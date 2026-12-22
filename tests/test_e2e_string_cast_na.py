@@ -49,7 +49,7 @@ def test_string_casts_replay_tradingview_tapes(tmp_path_factory, name):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp(name)
     exits = replay(engine, base, {"probe": Build(source(name, FIXTURES))})
-    tape = {k: v for k, v in tape_exits(name, FIXTURES).items() if v}
+    tape = tape_exits(name, FIXTURES).only(lambda ms, signal: signal)
     assert len(tape) == 96
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])

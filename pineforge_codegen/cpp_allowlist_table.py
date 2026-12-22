@@ -59,6 +59,8 @@ INCLUDE_NAMES: tuple[str, ...] = (
 )
 
 DEFINE_LINES: tuple[str, ...] = (
+    '#define PF_EXIT_ALERT_TEXT_ARGS(...)',
+    '#define PF_EXIT_ALERT_TEXT_ARGS(...) , __VA_ARGS__',
     '#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess)',
     '#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess',
     '#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess)',
@@ -73,7 +75,9 @@ DEFINE_LINES: tuple[str, ...] = (
     '#define _PF_INVARIANT_AT(container, index) _pf_invariant_at(container, index)',
     '#define _PF_LIMIT_STOP(limit, max, english) ::pineforge::pine_limit_stop(limit, max, english)',
     '#define _PF_LIMIT_STOP(limit, max, english) throw std::length_error(english)',
-    '#define _PF_LIST_ROOM(...) ::_PFListRoom(__VA_ARGS__) =',
+    '#define _PF_LIST_MOST ::_PFListRoom::usual',
+    '#define _PF_LIST_MOST this->pineforge::source::PineStrategyHost::array_elements_limit()',
+    '#define _PF_LIST_ROOM(...) ::_PFListRoom(__VA_ARGS__, _PF_LIST_MOST) =',
     '#define _PF_NA_STOP(object, english) ::pineforge::pine_na_stop(object, english)',
     '#define _PF_NA_STOP(object, english) throw std::runtime_error(english)',
     '#define _PF_NO_DATA_STOP(function, call, line, english) ::pineforge::pine_no_data_stop(function, call, line, english)',

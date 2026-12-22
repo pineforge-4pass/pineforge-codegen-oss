@@ -60,7 +60,7 @@ from .intrinsic_binding import intrinsic_keyword_diagnostics
 from .limits import iter_ast_nodes
 from .builtin_constants import builtin_constant
 from .diagnostic_codes import render_diagnostic
-from .pine_spelling import expr_start
+from .pine_spelling import expr_start, is_input_call
 from .external_requests import (
     CHART_FALLBACK_ANNOTATION, FEED_LOWERING, FEED_WARNING_ANNOTATION,
     FOOTPRINT_COLUMN_ANNOTATION, LOWERING_ANNOTATION, NO_DATA_REQUEST_FUNCS,
@@ -72,6 +72,7 @@ from .security_contexts import (
     bind_ticker_new, chart_ticker_new, is_ticker_new,
     ScriptIndex, _request_payload, is_chart_symbol, resolve_barmerge_value, ticker_symbol_arg,
 )
+from .session_reads import exit_alert_texts
 from . import signatures as sigs
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
 from .written_types import WrittenTypes
@@ -281,7 +282,8 @@ BARSTATE_APPROX_VARS: dict[str, str] = {
 STRATEGY_UNSUPPORTED_PARAMS: dict[str, set[str]] = {
     "entry": {"alert_message", "disable_alert"},
     "order": {"alert_message", "disable_alert", "qty_type"},
-    "exit": {"alert_message", "alert_profit", "alert_loss", "alert_trailing", "disable_alert"},
+    # An exit's alert texts are part of its order: STRATEGY_EXIT_ALERT_TEXTS.
+    "exit": {"disable_alert"},
     "close": {"alert_message", "disable_alert"},
     "close_all": {"alert_message", "disable_alert"},
 }
@@ -1917,6 +1919,12 @@ class SupportChecker:
                         warn_node,
                         f"strategy.{name} parameter '{param_name}' is not supported by PineForge and is ignored.",
                     )
+        if ns == "strategy" and name == "exit":
+            for param_name, text in exit_alert_texts(node).items():
+                self._warn(
+                    text,
+                    f"strategy.exit parameter '{param_name}' sends no alert in PineForge, but its text is part of the order, as the comment is.",
+                )
 
         # Unknown ta.* / math.* / str.* / input.* - codegen emits silent stubs,
         # as for the unknown runtime.*, log.* and drawing functions below.
@@ -2867,8 +2875,17 @@ class SupportChecker:
         self, node: ASTNode, _seen: frozenset[object] = frozenset(),
         *, require_all_paths: bool = False,
     ) -> bool:
-        if is_chart_symbol(node) and id(node.object) not in self._security_symbol_refs:
+        if is_chart_symbol(node) and (
+                isinstance(node, StringLiteral)
+                or id(node.object) not in self._security_symbol_refs):
             return True
+        # An input that starts empty can be the chart's symbol: the run may set
+        # another one, so it is not the chart's on every path.
+        if is_input_call(node):
+            default = node.args[0] if node.args else node.kwargs.get("defval")
+            default = self._request_value_index().immutable_source(default)
+            return (not require_all_paths and isinstance(default, StringLiteral)
+                    and default.value == "")
         # ticker.inherit(from_tickerid, symbol) / ticker.standard(symbol) are
         # passthrough of their symbol (ticker_symbol_arg: inherit names it
         # second), and ticker.heikinashi(symbol) is the chart's OWN symbol with

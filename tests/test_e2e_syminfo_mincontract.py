@@ -29,9 +29,11 @@ import pytest
 
 from pineforge_codegen import transpile_full
 from tests._e2e import (
-    Build, chart_feed_head, closed_trades, derive_chart_feed, execute_all, ok,
-    skip_unless_e2e_env, summary, trade_count,
+    Build, chart_feed_head, closed_trades, execute_all, ok, skip_unless_e2e_env,
+    summary, trade_count,
 )
+from tests._security_tapes import tape_feed
+from tests._tape_trades import assert_same_trades, tape_trades
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "w2_trio_tv"
@@ -59,7 +61,8 @@ def _tape(name: str) -> list[dict]:
 def readout(tmp_path_factory):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("w2_mincontract_tape")
-    feed = derive_chart_feed(engine, base / "chart.csv")
+    # From TradingView's first bar, so that our run does not trade before it.
+    feed = tape_feed(engine, base)
     runs = execute_all(engine, feed, base, {
         "tape": Build((FIXTURES / "mincontract_exit.pine").read_text(),
                       _declared(ETH_MINCONTRACT))})
@@ -69,8 +72,9 @@ def readout(tmp_path_factory):
 
 def test_the_declared_mincontract_replays_the_tradingview_tape(readout):
     engine, workdir, feed, _ = readout
-    by_entry = {t["entry_time"]: t for t in closed_trades(
-        engine, workdir, feed, syminfo_metadata={"mincontract": ETH_MINCONTRACT})}
+    ours = closed_trades(
+        engine, workdir, feed, syminfo_metadata={"mincontract": ETH_MINCONTRACT})
+    by_entry = {t["entry_time"]: t for t in ours}
     tape = _tape("mincontract_exit")
     assert len(tape) == 8
     for trade in tape:
@@ -78,6 +82,7 @@ def test_the_declared_mincontract_replays_the_tradingview_tape(readout):
         assert twin is not None, trade
         got = (twin["exit_time"], twin["exit_comment"], round(twin["qty"], 10))
         assert got == trade["exit"], f"tape {trade['exit']}, engine {got}"
+    assert_same_trades(tape_trades(FIXTURES / "mincontract_exit_tv_trades.csv"), ours)
     print(f"mincontract: {len(tape)}/{len(tape)} TradingView exit comments and quantities")
 
 

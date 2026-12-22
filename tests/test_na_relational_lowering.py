@@ -208,7 +208,8 @@ def test_float_band_is_overflow_safe_and_preserves_infinities():
 def test_float_relational_evaluates_stateful_operand_once():
     cpp = _gen("x = math.random(0, 1, 7) >= 0.5 ? 1 : 0\nplot(x)")
     assert _float_cmp(cpp, ">="), cpp
-    assert cpp.count("pine_random(") == 1, cpp
+    # A draw is a call of ``math::RandomStream::draw`` (the engine's ``math.hpp``).
+    assert cpp.count("_pf_random_streams[0].draw(") == 1, cpp
 
 
 def test_numeric_literal_comparison_is_naive():
@@ -304,7 +305,8 @@ def test_float_keyed_switch_evaluates_discriminator_once():
         "plot(x)"
     )
     assert "_pfc_eq" not in cpp, cpp
-    assert cpp.count("pine_random(") == 1, cpp
+    # A draw is a call of ``math::RandomStream::draw`` (the engine's ``math.hpp``).
+    assert cpp.count("_pf_random_streams[0].draw(") == 1, cpp
 
 
 # ---------------------------------------------------------------------------

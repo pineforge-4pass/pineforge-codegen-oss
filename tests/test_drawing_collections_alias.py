@@ -56,10 +56,12 @@ def _set(kind, handle, value):
     ("array.pop(saved)", 4, 11),
     ("array.push(saved, saved.first())", 4, 12),
     ("saved := {kind}.all", 4, 1),
-    ("f(array<{kind}> xs) => xs.size()\nn = f(saved)", 5, 7),
+    ("f(array<int> xs) => xs.size()\nn = f(saved)", 5, 7),
     ("previous = saved[1]", 4, 12),
-    ("for [i, item] in saved\n    n = i", 4, 18),
     ("method size(array<{kind}> xs) => array.clear(xs)\nsaved.size()", 5, 1),
+    ("method indexof(array<{kind}> xs, {kind} item) => 0\n"
+     "n = saved.indexof(saved.first())", 5, 5),
+    ("method count(array<{kind}> xs) => xs.size()\nn = saved.count()", 5, 5),
     ("array.sort(saved)", 4, 12),
     ("array.insert(saved, 0, saved.first())", 4, 14),
     ("array.concat(saved, array.new<{kind}>())", 4, 14),
@@ -69,6 +71,12 @@ def _set(kind, handle, value):
     ("type Holder\n    array<{kind}> items\nholder = Holder.new()\n"
      "holder.items := saved", 7, 17),
     ('requested = request.security(syminfo.tickerid, "60", saved)', 4, 54),
+    ("f(array<{kind}> xs) => xs.size()\n"
+     'n = request.security(syminfo.tickerid, "60", f(saved))', 5, 48),
+    ("f(array<{kind}> xs) => xs.size()\nn = f(saved)\n"
+     'r = request.security(syminfo.tickerid, "60", n)', 5, 7),
+    ("n = 0\nif saved.includes(saved.first())\n    n := 1\n"
+     'r = request.security(syminfo.tickerid, "60", n)', 5, 4),
 ])
 def test_unmeasured_collection_uses_keep_located_refusal(kind, check_support, use, line, column):
     source = _source(f"saved = {kind}.all\n" + use.format(kind=kind) + "\n")
@@ -108,6 +116,7 @@ def test_declaration_tail_cannot_return_a_collection(kind, check_support, body, 
 @pytest.mark.parametrize("check_support", [True, False])
 @pytest.mark.parametrize("body", [
     "saved = {kind}.all\ncount = saved.size()\n",
+    "saved = {kind}.all\nif bar_index > 0\n    oldest = saved.get(0)\n",
     "if bar_index == 0\n    saved = {kind}.all\n",
     "switch\n    bar_index == 0 =>\n        saved = {kind}.all\n",
     "for i = 0 to 1\n    saved = {kind}.all\n",
@@ -115,6 +124,12 @@ def test_declaration_tail_cannot_return_a_collection(kind, check_support, body, 
     "count = if bar_index == 0\n    saved = {kind}.all\n    saved.size()\n"
     "else\n    0\n",
     "for item in {kind}.all\n    {kind}.delete(item)\n",
+    # Scripts recorded on TradingView hand the list to a function of their
+    # own, walk it with a counter and search it.
+    "saved = {kind}.all\nf(array<{kind}> xs) => xs.size()\nn = f(saved)\n",
+    "f(xs) => array.size(xs)\nn = f(xs = {kind}.all)\n",
+    "saved = {kind}.all\nfor [i, item] in saved\n    n = i\n",
+    "saved = {kind}.all\nn = saved.lastindexof(saved.first())\n",
 ])
 def test_nonpersistent_non_tail_aliases_and_iteration_remain_accepted(kind, check_support, body):
     # An unused block tail is not a return. Only the final declaration of a
@@ -145,6 +160,9 @@ def test_persistent_alias_declaration_kind_is_refused(kind, check_support, stora
 @pytest.mark.parametrize("body,line,column", [
     ("saved = polyline.all\n", 3, 18),
     ("for item in polyline.all\n    n = 1\n", 3, 22),
+    ("for [i, item] in polyline.all\n    n = 1\n", 3, 27),
+    ("f(xs) => 1\nn = f(polyline.all)\n", 4, 16),
+    ("n = polyline.all.indexof(na)\n", 3, 14),
 ])
 def test_polyline_alias_and_iteration_require_an_engine_handle(check_support, body, line, column):
     with pytest.raises(CompileError) as caught:

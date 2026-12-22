@@ -338,6 +338,8 @@ class TaSiteHelper:
             return all(self._expr_safe_for_ta_precalc(elem) for elem in expr.elements)
         if isinstance(expr, FuncCall) and isinstance(expr.callee, MemberAccess):
             namespace = ValueBindings.namespace_name(expr.callee.object)
+            if (namespace, expr.callee.member) == ("math", "random"):
+                return False  # a draw is taken when the script runs
             if namespace in self._PURE_CALL_NAMESPACES and self._get_ta_site(expr) is None:
                 # Safety depends on every supplied value, irrespective of slot order.
                 return all(self._expr_safe_for_ta_precalc(arg)
@@ -2521,21 +2523,19 @@ class TaSiteHelper:
     # Such a call runs once on every pass, so one object is called several
     # times on a bar, each time with that pass's length (a loop counter:
     # ``for i = 2 to 4`` with ``ta.wma(close, i)``; or ``f() => ta.wma(close,
-    # n)`` with ``f()`` called in the loop). An engine series class records
-    # one sample on every compute(), so its window then counts calls, not
-    # bars: the bar's source is in it once for every pass. No value of
-    # TradingView is recorded for such a call of any of these functions. The
-    # one recorded for a window function called from a loop,
-    # ta.percentile_nearest_rank (the engine's pine_ta_length.hpp), is not
-    # the sum of the same calls made outside the loop, so neither rule is
-    # claimed here: the call keeps its refusal, as before these classes were
-    # lowered. ta.sma is the one row lowered before them; its loop call
-    # already compiles, and stays so. A function joins this set only with
-    # its own recorded result.
+    # n)`` with ``f()`` called in the loop). TradingView's sample for each
+    # bar (``_ta_keeps_one_sample_per_bar``) is recorded for calls whose
+    # length stays the same. No value of TradingView is recorded for a length
+    # that changes from pass to pass, so the call keeps its refusal, as
+    # before these classes were lowered. ta.sma is the one row lowered before
+    # them; its loop call already compiles, and stays so. A function joins
+    # this set only with its own recorded result.
     _TA_SERIES_LENGTH_LOOP_CLASSES = frozenset({"ta::SMA"})
 
     def _ta_loop_members(self, instances=None, targets=None) -> set[str]:
-        """TA storage a loop can step repeatedly, including in its header.
+        """TA storage a loop can step repeatedly, including in its header: the
+        end of a ``for`` and the condition of a ``while`` are read on every
+        pass, the start, the step and the list of a ``for`` once, on entry.
 
         Follow the same resolved variants as ``_build_func_instances``. Two
         variants can share a call node but step different members. Visit each
@@ -2565,15 +2565,20 @@ class TaSiteHelper:
                 self._budget.check(node.loc, Phase.CODEGEN)
             if isinstance(node, (FuncDef, MethodDef, TypeDecl)):
                 continue
-            in_loop = in_loop or isinstance(node, (ForStmt, ForInStmt, WhileStmt))
-            pending.extend((child, parent, in_loop) for child in syntax_children(node))
-            if not isinstance(node, FuncCall):
-                continue
+            once = ((node.start, node.step) if isinstance(node, ForStmt)
+                    else (node.iterable,) if isinstance(node, ForInStmt) else ())
+            repeats = in_loop or isinstance(node, (ForStmt, ForInStmt, WhileStmt))
+            pending.extend(
+                (child, parent, in_loop if any(child is part for part in once) else repeats)
+                for child in syntax_children(node))
+            # A call, or a variable such as ``ta.obv``.
             site = self._get_ta_site(node)
             if site is not None:
                 if in_loop:
                     remap = parent["ta_remap"] if parent is not None else {}
                     members.add(remap.get(site.member_name, site.member_name))
+                continue
+            if not isinstance(node, FuncCall):
                 continue
 
             # Defaults live on declarations, outside the call's syntax children.
@@ -2611,32 +2616,39 @@ class TaSiteHelper:
             return False
         return site.member_name in self._loop_ta_members
 
-    # ta.sma keeps one sample per bar per call site. A loop can run one call
-    # several times on a bar (``_ta_loop_members``), and the execution's
-    # new-bar flag stays true on every pass, so every pass called compute()
-    # and the window held the last n CALL inputs, across bars. TradingView's
-    # window holds one sample for each bar the call ran on, the input of that
-    # bar's LAST call (issue #502: a loop of one, two or three calls of
-    # ``ta.sma(close + i, 3)`` per bar answered the mean of the last three
-    # bars' last inputs on every decisive bar, never that of the last three
-    # calls). Such a site owns a bar marker beside its member
-    # (``_ta_bar_marker``): the first call on a bar opens the bar's sample
-    # with compute(), and every later call on that bar replaces it with
-    # recompute(), as a recalculation of the bar already does. The window
-    # then spans bars. The constant-length form, the first-call form and the
-    # per-bar-length form of the call take the same arguments in both
-    # methods, so one rule serves the three. A call no loop reaches runs once
-    # on a bar and keeps its lowering, byte for byte. A function joins this
-    # set only with its own recorded result: every other class of a call a
-    # loop runs still records one sample per call.
-    _TA_ONE_SAMPLE_PER_BAR_CLASSES = frozenset({"ta::SMA"})
+    # TradingView brings an indicator forward once a bar, by the last call
+    # that ran: each pass of a loop starts again from what the bar before
+    # left. These functions are the exceptions. Each is RECORDED on
+    # TradingView, on a chart and in a request: every call moves its count or
+    # its window on, as a ``var`` does. ta.valuewhen notes one occurrence for
+    # each call, ta.rising and ta.falling count the calls in a row, and the
+    # two percentiles take each call's value into their window. ``fixnan`` is
+    # one more, without a class of its own (``_visit_fixnan``).
+    _TA_COUNTS_EVERY_CALL_CLASSES = frozenset({
+        "ta::ValueWhen", "ta::Rising", "ta::Falling",
+        "ta::PercentileLinearInterpolation", "ta::PercentileNearestRank",
+    })
 
+    # Every other call and variable keeps one sample per bar per call site. A
+    # loop can run it several times on a bar (``_ta_loop_members``), and the
+    # execution's new-bar flag stays true on every pass. TradingView's window
+    # holds one sample for each bar the call ran on, the input of that bar's
+    # LAST call: a loop of one, two or three calls of ``ta.sma(close + i, 3)``
+    # per bar answers the mean of the last three bars' last inputs, never
+    # that of the last three calls. Such a site owns a bar marker beside its
+    # member (``_ta_bar_marker``): the first call on a bar opens the bar's
+    # sample with compute(), and every later call on that bar replaces it
+    # with recompute(), as a recalculation of the bar already does. The
+    # constant-length form, the first-call form and the per-bar-length form
+    # of a call take the same arguments in both methods, so one rule serves
+    # the three. A call no loop reaches runs once on a bar and keeps its
+    # lowering, byte for byte.
     def _ta_keeps_one_sample_per_bar(self, site: "TACallSite") -> bool:
-        """Whether ``site`` is a chart call of a
-        ``_TA_ONE_SAMPLE_PER_BAR_CLASSES`` function that a loop can run more
-        than once on a bar (``_ta_loop_members``)."""
-        return (site.class_name in self._TA_ONE_SAMPLE_PER_BAR_CLASSES
-                and site.member_name in self._loop_ta_members)
+        """Whether a loop can run ``site``'s chart call more than once on a
+        bar (``_ta_loop_members``) and its function does not count every call
+        (``_TA_COUNTS_EVERY_CALL_CLASSES``)."""
+        return (site.member_name in self._loop_ta_members
+                and site.class_name not in self._TA_COUNTS_EVERY_CALL_CLASSES)
 
     def _ta_bar_marker(self, member: str) -> str:
         """The class member that holds the bar of ``member``'s open sample
@@ -2651,21 +2663,20 @@ class TaSiteHelper:
                 f"_pf_ta_bar{member}", used)
         return marker
 
-    def _ta_one_sample_per_bar_cpp(self, member: str, compute_args: str) -> str | None:
-        """The step of the site that owns ``member`` when it keeps one sample
-        per bar (``_ta_keeps_one_sample_per_bar``), or None for every other
-        member, which keeps the plain new-bar test. ``member`` is the member
-        the call steps (``_ta_member_name``), so a call site's copy has its
-        own marker, and the answer is the one its declaration was given."""
+    def _ta_step_cpp(self, member: str, compute_args: str) -> str:
+        """The one step of an indicator on the chart, a call's or a
+        variable's. ``member`` is the member it steps (``_ta_member_name``),
+        so a call site's copy has its own marker when it keeps one sample per
+        bar (``_ta_keeps_one_sample_per_bar``), the one its declaration was
+        given."""
+        opens = "history_advances_new_bar()"
+        compute = f"{member}.compute({compute_args})"
         owner = self._ta_site_by_member().get(member)
-        if owner is None or not self._ta_keeps_one_sample_per_bar(owner):
-            return None
-        marker = self._ta_bar_marker(member)
-        return (
-            f"(history_advances_new_bar() && {marker} != bar_index_ "
-            f"? ({marker} = bar_index_, {member}.compute({compute_args})) "
-            f": {member}.recompute({compute_args}))"
-        )
+        if owner is not None and self._ta_keeps_one_sample_per_bar(owner):
+            marker = self._ta_bar_marker(member)
+            opens = f"{opens} && {marker} != bar_index_"
+            compute = f"({marker} = bar_index_, {compute})"
+        return f"({opens} ? {compute} : {member}.recompute({compute_args}))"
 
     def _ta_series_length_rows(self) -> list[tuple]:
         """The rows of ``_TA_SERIES_LENGTH_CLASSES`` a live chart site is

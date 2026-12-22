@@ -47,9 +47,8 @@ TIMEZONE_STOP_SHIM_CPP = r"""#ifdef PINEFORGE_HAS_TIMEZONE_STOP_V1
 """
 
 
-# The most entries a list may have, and TradingView's words for one more.
+# The most entries a list may have on an engine that has no setting for it.
 ARRAY_ELEMENT_LIMIT = 100_000
-ARRAY_LIMIT_WORDS = "Array is too large. Maximum size is 100000."
 
 # The lines around everything the program says about the memory of its lists.
 LIST_MEMORY_BEGIN = "// list memory: begin"
@@ -58,19 +57,33 @@ LIST_MEMORY_END = "// list memory: end"
 # ``_PF_LIST_ROOM(size, more)`` stands in front of a value on its way into a
 # list. An assignment works out its right side first, so the size is read after
 # the value, and the check runs before the list takes memory for it.
+# ``_PF_LIST_MOST`` is the most entries a list may have, a number that the run
+# keeps in the strategy. A function outside the strategy takes it as an argument.
+# The words of the stop are TradingView's.
 LIST_ROOM_CPP = f"""{LIST_MEMORY_BEGIN}
 struct _PFListRoom {{
+    static constexpr std::size_t usual = {ARRAY_ELEMENT_LIMIT};
     std::size_t size;
     std::size_t more;
-    _PFListRoom(std::size_t size_, std::size_t more_) : size(size_), more(more_) {{}}
+    std::size_t most;
+    _PFListRoom(std::size_t size_, std::size_t more_, std::size_t most_)
+        : size(size_), more(more_), most(most_) {{}}
     template <typename T>
     T&& operator=(T&& value) const {{
-        if (size > {ARRAY_ELEMENT_LIMIT} || more > {ARRAY_ELEMENT_LIMIT} - size)
-            _PF_LIMIT_STOP("array_elements", {ARRAY_ELEMENT_LIMIT}LL, "{ARRAY_LIMIT_WORDS}");
+        if (size > most || more > most - size) stop(most);
         return static_cast<T&&>(value);
     }}
+    [[noreturn]] static void stop(std::size_t limit) {{
+        _PF_LIMIT_STOP("array_elements", static_cast<int64_t>(limit),
+                       ("Array is too large. Maximum size is " + std::to_string(limit) + ".").c_str());
+    }}
 }};
-#define _PF_LIST_ROOM(...) ::_PFListRoom(__VA_ARGS__) =
+#ifdef PINEFORGE_HAS_LIST_LIMITS_V1
+#define _PF_LIST_MOST this->pineforge::source::PineStrategyHost::array_elements_limit()
+#else
+#define _PF_LIST_MOST ::_PFListRoom::usual
+#endif
+#define _PF_LIST_ROOM(...) ::_PFListRoom(__VA_ARGS__, _PF_LIST_MOST) =
 {LIST_MEMORY_END}
 """
 
@@ -82,9 +95,149 @@ def list_room(size: str, more: str = "1") -> str:
 
 def define_list_room(cpp: str) -> str:
     """Define the check in a program that uses it; leave any other as it is."""
-    if "_PF_LIST_ROOM(" not in cpp:
+    if "_PF_LIST_ROOM(" not in cpp and "::_PFListRoom(" not in cpp:
         return cpp
     return cpp.replace(RUN_STOP_SHIMS_CPP, RUN_STOP_SHIMS_CPP + LIST_ROOM_CPP, 1)
+
+
+# The most UTF-16 units a text may have, counted as ``str.length`` counts them.
+TEXT_UNIT_LIMIT = 40_960
+
+# Whatever makes a text longer asks here before the longer text takes memory. No
+# text has more units than bytes, so up to that many bytes only sizes are
+# compared. C++ takes these plain additions before the library's templates: no
+# ``+`` of the program is written in another way. The words are TradingView's.
+TEXT_END_CPP = r"""// text memory: begin
+static constexpr std::size_t _pf_text_end = @END@;
+
+static inline std::size_t _pf_text_units(const std::string& text) {
+    std::size_t units = 0;
+    for (const char letter : text) {
+        const unsigned char byte = static_cast<unsigned char>(letter);
+        if ((byte & 0xC0u) != 0x80u) units += byte >= 0xF0u ? 2 : 1;
+    }
+    return units;
+}
+
+static inline void _pf_text_check(std::size_t units) {
+    if (units <= _pf_text_end) return;
+    std::string words = "String is too long ";
+    words += std::to_string(units);
+    words += ", max allowed length is @END@.";
+    _PF_LIMIT_STOP("string_length", @END@LL, words.c_str());
+}
+
+static inline void _pf_text_room(const std::string& left, const std::string& right) {
+    if (left.size() + right.size() > _pf_text_end)
+        _pf_text_check(_pf_text_units(left) + _pf_text_units(right));
+}
+
+static inline std::string operator+(const std::string& left, const std::string& right) {
+    _pf_text_room(left, right);
+    return std::operator+(left, right);
+}
+
+static inline std::string operator+(const std::string& left, std::string&& right) {
+    _pf_text_room(left, right);
+    return std::operator+(left, std::move(right));
+}
+
+// The right side may be the left one itself.
+static inline std::string operator+(std::string&& left, const std::string& right) {
+    _pf_text_room(left, right);
+    return std::move(left.append(right));
+}
+
+static inline std::string operator+(std::string&& left, std::string&& right) {
+    _pf_text_room(left, right);
+    return std::operator+(std::move(left), std::move(right));
+}
+
+// A text made of many pieces. Past the end its pieces are only counted: the
+// stop names the whole length, and no memory is taken for it.
+struct _PFText {
+    std::string text;
+    std::size_t units = 0;  // 0: not counted yet
+    _PFText& operator+=(const std::string& piece) {
+        if (units == 0 && text.size() + piece.size() <= _pf_text_end) {
+            text += piece;
+            return *this;
+        }
+        if (units == 0) units = _pf_text_units(text);
+        units += _pf_text_units(piece);
+        if (units <= _pf_text_end) text += piece;
+        return *this;
+    }
+    _PFText& operator+=(char letter) {
+        if (units > 0 || text.size() >= _pf_text_end) return *this += std::string(1, letter);
+        text += letter;
+        return *this;
+    }
+    std::string done() {
+        _pf_text_check(units);
+        return std::move(text);
+    }
+};
+
+static inline void _pf_text_repeat_room(const std::string& text, int times,
+                                        const std::string& between = std::string()) {
+    if (times <= 0) return;
+    const std::size_t count = static_cast<std::size_t>(times);
+    if (count * (text.size() + between.size()) <= _pf_text_end) return;
+    if (count * _pf_text_units(text) + (count - 1) * _pf_text_units(between) <= _pf_text_end)
+        return;
+    std::string words = "Cannot create a single string that repeats the `";
+    words += text;
+    words += "` string ";
+    words += std::to_string(times);
+    words += " times. The resulting string exceeds the maximum allowed length of @END@ characters.";
+    _PF_LIMIT_STOP("string_length", @END@LL, words.c_str());
+}
+
+// The differences may wrap below zero; the sums are right again.
+static inline void _pf_text_replace_room(const std::string& text, const std::string& part,
+                                         const std::string& other, std::size_t finds = 1) {
+    if (text.size() + finds * (other.size() - part.size()) > _pf_text_end)
+        _pf_text_check(_pf_text_units(text)
+                       + finds * (_pf_text_units(other) - _pf_text_units(part)));
+}
+
+static inline void _pf_text_replace_all_room(const std::string& text, const std::string& part,
+                                             const std::string& other) {
+    // The exchange finds an empty part again at every step and never ends.
+    if (part.empty()) return _pf_text_replace_room(text, part, other, _pf_text_end + 1);
+    const std::size_t longer = other.size() > part.size() ? other.size() - part.size() : 0;
+    if (text.size() * (1 + longer) <= _pf_text_end) return;
+    std::size_t finds = 0;
+    for (std::size_t at = 0; (at = text.find(part, at)) != std::string::npos; at += part.size())
+        ++finds;
+    _pf_text_replace_room(text, part, other, finds);
+}
+// text memory: end
+""".replace("@END@", str(TEXT_UNIT_LIMIT))
+
+# The text of ``str.format`` grows piece by piece too. The formatter also stands
+# in programs that only write numbers, so its text gets an end here, where the
+# program formats one.
+FORMAT_TEXT_END = (
+    ("from left to right.\n    std::string result;\n",
+     "from left to right.\n    _PFText result;\n"),
+    ("    return result + text;\n}\n",
+     "    result += text;\n    return result.done();\n}\n"),
+)
+
+
+def define_text_end(cpp: str, joins_texts: bool) -> str:
+    """Define the end of a text in a program that makes one longer; leave any
+    other as it is. An addition looks like one of numbers, so the emitter tells
+    whether it wrote one; every other way is found by its name."""
+    formats = cpp.count("pine_str_format_tv(") > 1  # what defines it, and a call
+    if not (joins_texts or formats or "::_pf_text_" in cpp or "::_PFText " in cpp):
+        return cpp
+    if formats:
+        for without_end, with_end in FORMAT_TEXT_END:
+            cpp = cpp.replace(without_end, with_end, 1)
+    return cpp.replace(RUN_STOP_SHIMS_CPP, RUN_STOP_SHIMS_CPP + TEXT_END_CPP, 1)
 
 
 def history_offset_guard(offset: str, line: int) -> str:

@@ -36,8 +36,8 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
-from tests._e2e import Build, closed_trades, execute_all, ok, skip_unless_e2e_env
-from tests._security_tapes import mismatches, source, tape_exits, tape_feed
+from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
+from tests._security_tapes import engine_exits, mismatches, source, tape_exits, tape_feed
 
 FIXTURES = Path(__file__).parent / "fixtures" / "silent_tv"
 NAME = "cgs_sec_var_len"
@@ -48,9 +48,7 @@ def _engine_exits(tmp_path, metadata: dict | None) -> dict[int, str]:
     engine = skip_unless_e2e_env()
     feed = tape_feed(engine, tmp_path)
     ok(execute_all(engine, feed, tmp_path, {NAME: Build(source(NAME, FIXTURES))}), NAME)
-    kwargs = {"syminfo_metadata": metadata} if metadata else {}
-    return {t["exit_time"]: t["exit_comment"]
-            for t in closed_trades(engine, tmp_path / NAME, feed, **kwargs)}
+    return engine_exits(engine, tmp_path / NAME, feed, syminfo_metadata=metadata)
 
 
 def test_the_helper_var_length_tape_replays(tmp_path):

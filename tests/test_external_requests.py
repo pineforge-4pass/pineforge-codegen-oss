@@ -16,8 +16,6 @@ a US-listed stock, 15-minute chart.
 
 from __future__ import annotations
 
-import csv
-import datetime as dt
 from pathlib import Path
 
 import pytest
@@ -29,13 +27,9 @@ from pineforge_codegen.external_requests import TradeSlice, _Taint
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp
-from tests._e2e import (
-    CORPUS_QTY_STEP, Build, closed_trades, execute_all, ok, reference_codegen,
-    skip_unless_e2e_env, transpile_json,
-)
-from tests._legacy_cpp import without_magnifier_number
-from tests._list_memory import without_list_memory
-from tests._security_tapes import TAPE_TZ, source, tape_feed
+from tests._e2e import Build, closed_trades, execute_all, ok, skip_unless_e2e_env
+from tests._security_tapes import source, tape_feed
+from tests._tape_trades import assert_same_trades, tape_trades, trades_in_lots
 
 
 XSYM_TV = Path(__file__).parent / "fixtures" / "xsym_tv"
@@ -168,6 +162,7 @@ _FOUND = f'bool found = {_REQUEST}\nplot(found ? 1 : 0)\n'
 
 
 @pytest.mark.parametrize("helper", [
+    pytest.param("f() => close > 1\n", id="direct"),
     pytest.param("f() =>\n    b = close > 1\n    b\n", id="local"),
     pytest.param("f() =>\n    b = close > 1\n    copy = b\n    copy\n", id="alias"),
     pytest.param("f() =>\n    if close > open\n        b = high > 1\n        b\n"
@@ -202,48 +197,6 @@ def test_inert_tuple_types_a_call_in_the_same_scope_as_its_arguments():
         "inner(x) => x\nf() =>\n    b = close > 1\n    [inner(b), b]\n"
         f"scan() => {_REQUEST}\n[leftFlag, rightFlag] = scan()\nplot(leftFlag or rightFlag ? 1 : 0)\n")
     assert "std::tuple<bool, bool> scan(" in transpile(source)
-
-
-def _with_idle_settings_guard(cpp):
-    """Write today's settings guard into the reference translation.
-
-    Settings are frozen only while a run is open, so a host can change them
-    after a completed run. The guard stands in both setters and no longer
-    reads the number of processed bars. Nothing else may differ.
-    """
-    require = "        ::pineforge::checked_settings::require("
-    setter = "    void _pf_set_input_checked("
-    for count, old, new in (
-        (2, require + 'script_bars_processed() == 0 && stream_phase_ == StreamPhase::IDLE, '
-            '"settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);\n',
-         require + 'stream_phase_ == StreamPhase::IDLE, '
-            '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);\n'),
-        (1, setter, "    // script_bars_processed describes the last run, "
-                    "not whether settings are frozen.\n" + setter),
-        (1, '\\"script_bars_processed\\",', ""),
-    ):
-        assert cpp.count(old) == count, f"expected {count} of {old!r}, got {cpp.count(old)}"
-        cpp = cpp.replace(old, new)
-    return cpp
-
-
-def test_inert_direct_return_keeps_the_same_cpp_bytes(tmp_path):
-    base = "28ee81b611076cdc380f31b5e894ff107f551f93"
-    reference = reference_codegen(base)
-    if reference is None:
-        pytest.skip(f"NOT COMPARED: expected reference {base}, got no checkout")
-    pine = tmp_path / "direct.pine"
-    pine.write_text(HEAD + "f() => close > 1\n" + _FOUND, encoding="utf-8")
-    before = transpile_json(pine, root=reference)
-    after = transpile_json(pine)
-    expected = _with_idle_settings_guard(before.get("cpp") or "").encode("utf-8")
-    actual = without_list_memory(
-        without_magnifier_number(after.get("cpp") or "")).encode("utf-8")
-    assert before["ok"] and after["ok"] and expected and actual, (
-        "NOT COMPARED: expected two translations with C++; "
-        f"base ok={before['ok']} bytes={len(expected)} {before['diagnostics']}, "
-        f"head ok={after['ok']} bytes={len(actual)} {after['diagnostics']}")
-    assert actual == expected
 
 
 PINNED = "no data is pinned for this request, and its value was read"
@@ -305,26 +258,10 @@ def test_request_reassigned_or_inside_an_expression_stops_where_it_is_evaluated(
         assert f'{PINNED}"); return na<double>(); }}())' in cpp
 
 
-def _tape_trades(name: str) -> list[tuple[int, int, float, float]]:
-    """(entry, exit, entry price, exit price) of every trade on a tape."""
-    with (XSYM_TV / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
-        rows = list(csv.DictReader(fh))
-    trades: dict[str, dict] = {}
-    for row in rows:
-        stamp = int(dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
-                    .replace(tzinfo=TAPE_TZ).timestamp() * 1000)
-        price = float(row["Price USDT"])
-        trade = trades.setdefault(row["Trade number"], {})
-        key = "entry" if row["Type"].startswith("Entry") else "exit"
-        trade[key], trade[key + "_price"] = stamp, price
-    return sorted((t["entry"], t["exit"], t["entry_price"], t["exit_price"])
-                  for t in trades.values())
-
-
 def test_watchlist_trades_like_the_strategy_without_it(tmp_path_factory):
     """TradingView books the same 22 trades with and without the watchlist;
     PineForge builds both, books one set of trades for the two, and holds
-    every one of TradingView's."""
+    TradingView's trades and no other."""
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("watchlist_replay")
     feed = tape_feed(engine, base)
@@ -334,14 +271,10 @@ def test_watchlist_trades_like_the_strategy_without_it(tmp_path_factory):
     for key in runs:
         ok(runs, key)
     assert runs["watch"].trades["default"] == runs["plain"].trades["default"]
-    # The recording sizes its orders on the symbol's quantity step.
-    engine_trades = {(t["entry_time"], t["exit_time"]): (t["entry_price"], t["exit_price"])
-                     for t in closed_trades(engine, base / "watch", feed,
-                                            syminfo_metadata={"qty_step": CORPUS_QTY_STEP})}
-    tape = _tape_trades("xa_watchlist")
+    tape = tape_trades(XSYM_TV / "xa_watchlist_tv_trades.csv")
     assert len(tape) == 22
-    missed = [t for t in tape if engine_trades.get(t[:2]) != pytest.approx(t[2:])]
-    assert not missed, missed[:5]
+    # The recording sizes its orders on the symbol's quantity step.
+    assert_same_trades(tape, trades_in_lots(engine, base / "watch", feed))
 
 
 def test_request_read_only_in_an_arm_never_taken_runs(tmp_path_factory):

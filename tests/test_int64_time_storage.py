@@ -8,7 +8,10 @@ sentinel narrows to ``0`` when stored in ``int`` — silently breaking
 
 from __future__ import annotations
 
+import pytest
+
 from pineforge_codegen import transpile
+from tests._compile import run_emitted_tu
 
 
 def test_time_int64_storage():
@@ -54,3 +57,194 @@ plot(na(firstSess) ? na : 1.0)
     cpp = transpile(src)
     assert "Series<int64_t> firstSess" in cpp or "int64_t firstSess" in cpp
     assert "Series<int> firstSess" not in cpp
+
+
+@pytest.mark.parametrize("name", ["last_bar_time", "time_tradingday"])
+def test_bare_time_int64_storage(name):
+    cpp = transpile(f"""//@version=6
+strategy("t")
+var int kept = na
+kept := {name}
+plot(kept)
+""")
+    assert "int64_t kept;" in cpp
+
+
+# An order fills at the next bar's open: the first trade is open from bar 1 to
+# bar 2, and the second one from bar 3.
+_TRADES = """//@version=6
+strategy("Time of a trade")
+if bar_index == 0 or bar_index == 2
+    strategy.entry("L", strategy.long)
+if bar_index == 1
+    strategy.close("L")
+"""
+
+_FOUR_BARS = r"""
+#include <iomanip>
+#include <iostream>
+int main() {
+    Bar bars[] = {
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 1700000000000LL},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 1700000060000LL},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 1700000120000LL},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 1700000180000LL},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 4);
+    if (!strategy.last_error().empty()) return 2;
+    std::cout << std::fixed << std::setprecision(0) << strategy.seen << '\n';
+    return 0;
+}
+"""
+
+
+@pytest.mark.parametrize("body, storage, seen", [
+    # On bar 2 the first trade is closed: it opened with bar 1.
+    pytest.param("""opened = strategy.closedtrades.entry_time(0)
+seen = opened[1]
+""", "Series<int64_t> opened;", "1700000060000", id="history"),
+    # It closed with bar 2.
+    pytest.param("""var int seen = na
+if strategy.closedtrades > 0
+    seen := strategy.closedtrades.exit_time(0)
+""", "int64_t seen;", "1700000120000", id="var"),
+    pytest.param("""var times = array.new<int>()
+if strategy.closedtrades > 0
+    times.push(strategy.closedtrades.entry_time(0))
+seen = times.size() > 0 ? times.first() : na
+""", "std::vector<int64_t> times;", "1700000060000", id="array"),
+    pytest.param("""type Stamp
+    int t = na
+stamp = Stamp.new(strategy.closedtrades.exit_time(0))
+closed = stamp.t
+seen = closed[1]
+""", "Series<int64_t> closed;", "1700000120000", id="field"),
+    # The trade that is open on bar 3 opened with it.
+    pytest.param("""opened() =>
+    int at = strategy.opentrades.entry_time(0)
+    at
+seen = opened()
+""", "int64_t at = ", "1700000180000", id="local"),
+    # The script has an at too, so the function's history has its own name.
+    pytest.param("""before() =>
+    at = strategy.closedtrades.entry_time(0)
+    at[1]
+at = close
+seen = before()
+""", "Series<int64_t> at__pfhist1;", "1700000060000", id="local-history"),
+    # There is no tenth trade, so its age stays missing.
+    pytest.param("""opened = strategy.closedtrades.entry_time(9)
+seen = na(time - opened[1]) ? 1 : 0
+""", "Series<int64_t> opened;", "1", id="no-such-trade"),
+    # The number of a bar is no time: the first trade opened on bar 1.
+    pytest.param("""opened = strategy.closedtrades.entry_bar_index(0)
+seen = opened[1]
+""", "Series<int> opened;", "1", id="bar-index"),
+])
+def test_time_of_a_trade_int64_storage(body, storage, seen):
+    cpp = transpile(_TRADES + body + "plot(seen)\n")
+    assert storage in cpp
+    assert run_emitted_tu(cpp, _FOUR_BARS, opt="-O0").strip() == seen
+
+
+# Every whole number a trade gives, what a script counts it from, and how long
+# ago it was on the last bar, bar 3, which opens at 1700000180000.
+_READINGS = [
+    ("closedtrades.entry_time", "time", "120000"),      # opened at 1700000060000
+    ("closedtrades.exit_time", "time", "60000"),        # closed at 1700000120000
+    ("opentrades.entry_time", "time", "0"),             # opens with bar 3
+    ("closedtrades.entry_bar_index", "bar_index", "2"),  # opened on bar 1
+    ("closedtrades.exit_bar_index", "bar_index", "1"),   # closed on bar 2
+    ("opentrades.entry_bar_index", "bar_index", "0"),    # opens on bar 3
+]
+
+
+@pytest.mark.parametrize("member, now, age", _READINGS, ids=[row[0] for row in _READINGS])
+def test_whole_number_of_a_missing_trade_is_na(member, now, age):
+    # There is no tenth trade, so its reading is na: a sum with it is na, every
+    # comparison with it or with the sum is false, and a function gets na.
+    reading = f"strategy.{member}"
+    cpp = transpile(_TRADES + f"""gone(float x) => na(x) ? 1 : 0
+age = na({now} - {reading}(9)) ? {now} - {reading}(0) : -1
+late = {now} - {reading}(9) > 0 or {now} - {reading}(9) <= 0 or {reading}(9) <= {now}
+early = {now} - {reading}(0) >= 0 and {reading}(0) <= {now}
+handed = gone({reading}(9)) - gone({reading}(0))
+plot(age + handed + (late or early ? 1 : 0))
+""")
+    printed = " << ' ' << ".join(f"strategy.{name}" for name in ("age", "late", "early", "handed"))
+    driver = _FOUR_BARS.replace("strategy.seen", printed)
+    assert run_emitted_tu(cpp, driver, opt="-O0").strip() == f"{age} 0 1 1"
+
+
+@pytest.mark.parametrize("body, seen", [
+    # The first trade closed on bar 2: 2 * 3 + 2 / 2 + 2 % 2 = 7.
+    pytest.param("""product = na(strategy.closedtrades.exit_bar_index(9) * 3)
+quotient = na(strategy.closedtrades.exit_bar_index(9) / 2)
+rest = na(strategy.closedtrades.exit_bar_index(9) % 2)
+minus = na(-strategy.closedtrades.exit_bar_index(9) + 0.5)
+seen = not (product and quotient and rest and minus) ? -1 : strategy.closedtrades.exit_bar_index(0) * 3 + strategy.closedtrades.exit_bar_index(0) / 2 + strategy.closedtrades.exit_bar_index(0) % 2
+""", "7", id="operators"),
+    # One trade is open on bar 3, so the second number is 1 - 2 = -1 as well.
+    pytest.param("""first = na(time - strategy.closedtrades.entry_time(-1))
+second = na(bar_index - strategy.opentrades.entry_bar_index(strategy.opentrades - 2))
+seen = first and second ? 1 : 0
+""", "1", id="number-below-zero"),
+    # On bar 0 no trade has closed, so no number has one.
+    pytest.param("""var seen = 0
+if bar_index == 0 and na(time - strategy.closedtrades.entry_time(int(na)))
+    seen := 1
+""", "1", id="number-missing"),
+    pytest.param("""seen = na(bar_index > 0 ? strategy.closedtrades.entry_time(9) : 0.5) ? 1 : 0
+""", "1", id="conditional"),
+    pytest.param("""int last = if bar_index > 0
+    strategy.closedtrades.entry_bar_index(9)
+else
+    na
+seen = na(last) ? 1 : 0
+""", "1", id="selected-by-if"),
+    # math.max gives na when one of its values is na; the first trade closed on bar 2.
+    pytest.param("""seen = na(math.max(strategy.closedtrades.entry_time(9), 0)) ? math.max(strategy.closedtrades.exit_bar_index(0), 0) : -1
+""", "2", id="math-max"),
+    pytest.param("""opened = strategy.closedtrades.entry_time(9)
+seen = na(opened) and na(time - opened) ? 1 : 0
+""", "1", id="variable"),
+    pytest.param("""seen = na((time - strategy.closedtrades.entry_time(9))[1]) ? 1 : 0
+""", "1", id="history-of-a-sum"),
+    # An offset that is na reads na.
+    pytest.param("""seen = na(close[bar_index - strategy.opentrades.entry_bar_index(9)]) ? 1 : 0
+""", "1", id="offset"),
+    # A loop with a bound that is na doesn't run. The last one runs for 1, 2 and 3.
+    pytest.param("""int seen = 0
+for i = 0 to bar_index - strategy.opentrades.entry_bar_index(9)
+    seen += 100
+for i = strategy.opentrades.entry_bar_index(9) to 2
+    seen += 10
+for i = strategy.closedtrades.entry_bar_index(0) to bar_index
+    seen += 1
+""", "3", id="loop-bounds"),
+    pytest.param("""method gone(float this) => na(this) ? 1 : 0
+seen = strategy.closedtrades.entry_time(9).gone() - strategy.closedtrades.entry_time(0).gone()
+""", "1", id="method"),
+    # nz gives 7. The three others are na, and tostring spells that NaN.
+    pytest.param("""int kept = nz(strategy.closedtrades.entry_time(9), na)
+mark = line.new(strategy.closedtrades.entry_bar_index(9), close, bar_index, close)
+spelled = str.tostring(strategy.closedtrades.entry_time(9))
+seen = nz(strategy.closedtrades.entry_bar_index(9), 7) + (na(kept) and na(line.get_x1(mark)) and spelled == "NaN" ? 10 : 0)
+""", "17", id="na-aware-functions"),
+    # The other arm holds a decimal, so the variable does: 2.5 * 2 = 5.
+    pytest.param("""half = if bar_index < 0
+    strategy.closedtrades.entry_bar_index(0)
+else
+    2.5
+seen = half * 2
+""", "5", id="decimal-arm"),
+    pytest.param("""type Stamp
+    int t = na
+stamp = Stamp.new(nz(strategy.closedtrades.entry_time(0)))
+seen = stamp.t
+""", "1700000060000", id="field"),
+])
+def test_missing_trade_where_its_number_is_used(body, seen):
+    cpp = transpile(_TRADES + body + "plot(seen)\n")
+    assert run_emitted_tu(cpp, _FOUR_BARS, opt="-O0").strip() == seen

@@ -29,6 +29,7 @@ from pineforge_codegen import transpile
 from tests._e2e import (
     Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env,
 )
+from tests._tape_trades import assert_same_trades, tape_trades
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "popfix_tv"
@@ -91,6 +92,7 @@ def test_varip_is_not_rolled_back_by_calc_on_order_fills(varip_runs):
     tape = _tape("varip_coof_on")
     agree, misses = _replay(tape, varip_runs["on"])
     assert agree == len(tape) == 174, misses
+    assert_same_trades(tape_trades(FIXTURES / "varip_coof_on_tv_trades.csv"), varip_runs["on"])
     assert tape[-1]["exit"][2] == "X346"
     print(f"varip calc_on_order_fills: {agree}/{len(tape)} TradingView trades "
           f"and exit comments, d up to {tape[-1]['exit'][2]}")
@@ -101,6 +103,7 @@ def test_varip_equals_var_without_calc_on_order_fills(varip_runs):
     assert {t["exit"][2] for t in tape} == {"X0"}
     agree, misses = _replay(tape, varip_runs["off"])
     assert agree == len(tape) == 174, misses
+    assert_same_trades(tape_trades(FIXTURES / "varip_coof_off_tv_trades.csv"), varip_runs["off"])
 
 
 def test_the_rolled_back_lowering_misses_the_tape(varip_runs):

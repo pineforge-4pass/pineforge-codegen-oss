@@ -228,10 +228,11 @@ VALID_ARGUMENTS = (
         ("alert_message", '"order alert"'), ("disable_alert", "true"),
         ("qty_type", "strategy.fixed"),
     )),
+    # TradingView's compiler names limit in the sixth place and loss in the seventh.
     ("exit", (
         ("id", '"X"'), ("from_entry", '"L"'), ("qty", "1.5"),
-        ("qty_percent", "50"), ("profit", "10"), ("loss", "5"),
-        ("limit", "high"), ("stop", "low"), ("trail_price", "high"),
+        ("qty_percent", "50"), ("profit", "10"), ("limit", "high"),
+        ("loss", "5"), ("stop", "low"), ("trail_price", "high"),
         ("trail_points", "10"), ("trail_offset", "2"), ("oca_name", '"exits"'),
         ("comment", '"exit comment"'), ("comment_profit", '"profit"'),
         ("comment_loss", '"loss"'), ("comment_trailing", '"trailing"'),

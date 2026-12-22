@@ -581,13 +581,15 @@ def test_visual_constants_with_runtime_reads_keep_their_existing_error(body):
         transpile(source)
 
 
+# TradingView's refusal of another text names the texts of the sizing constants:
+# "fixed", "cash_per_order" (strategy.cash) and "percent_of_equity".
 @pytest.mark.parametrize("value", [
     'strategy.cash + ""',
-    'true ? "cash" : "fixed"',
+    'true ? "cash_per_order" : "fixed"',
     "MODE",
 ])
 def test_computed_enum_strings_reach_the_sizing_enum(value):
-    prefix = 'const string MODE = "cash"\n' if value == "MODE" else ""
+    prefix = 'const string MODE = "cash_per_order"\n' if value == "MODE" else ""
     source = _source(
         f'strategy("Cash sizing", default_qty_type={value}, default_qty_value=500)',
         body="", prefix=prefix,
@@ -596,10 +598,10 @@ def test_computed_enum_strings_reach_the_sizing_enum(value):
     assert "cfg.default_qty_type = static_cast<int>(QtyType::CASH);" in _constructor(transpile(source))
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["in place", "in a variable"])
 @pytest.mark.parametrize("name, word, constant", [
     ("default_qty_type", "fixed", "strategy.fixed"),
     ("default_qty_type", "percent_of_equity", "strategy.percent_of_equity"),
-    ("default_qty_type", "cash", "strategy.cash"),
     # TradingView, for a word it doesn't know: 'Possible values: ["fixed",
     # "cash_per_order", "percent_of_equity"]' (CE10036).
     ("default_qty_type", "cash_per_order", "strategy.cash"),
@@ -610,10 +612,11 @@ def test_computed_enum_strings_reach_the_sizing_enum(value):
     ("currency", "NONE", "currency.NONE"),
     ("format", "percent", "format.percent"),
 ])
-def test_a_setting_word_written_in_place_is_its_constant(name, word, constant):
+def test_a_setting_word_is_its_constant(name, word, constant, held):
+    prefix = f'const string WORD = "{word}"\n' if held else ""
     written, named = (
-        transpile_full(_source(f'strategy("Setting words", {name}={value})'))
-        for value in (f'"{word}"', constant)
+        transpile_full(_source(f'strategy("Setting words", {name}={value})', prefix=prefix))
+        for value in ("WORD" if held else f'"{word}"', constant)
     )
     # The constant holds the word, so the two declarations are one strategy.
     assert written["strategyParams"] == named["strategyParams"]
@@ -628,10 +631,9 @@ def test_computed_currency_words_reach_the_engine_as_their_constant(value):
     assert emitted_receipt(source)["declarations"]["currency"] == "currency.EUR"
 
 
-@pytest.mark.parametrize("word", ["cash", "cash_per_order"])
-def test_a_cash_size_written_as_a_text_is_an_amount_of_money(word):
+def test_a_cash_size_written_as_a_text_is_an_amount_of_money():
     source = _source(
-        f'strategy("Cash size", initial_capital=1000000, default_qty_type="{word}", '
+        'strategy("Cash size", initial_capital=1000000, default_qty_type="cash_per_order", '
         "default_qty_value=500)",
     )
     # 500 of the account's money at the flat price 100 buys 500 / 100 = 5 units, not 500.

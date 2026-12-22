@@ -1,5 +1,7 @@
 """Pine operator overloads over semantic types, independent of C++ storage."""
 
+from functools import lru_cache
+
 from ..symbols import TypeSpec
 from ..builtin_constants import is_builtin_enum
 
@@ -177,6 +179,8 @@ def join_value_types(
     return TypeSpec(left.kind, name=left.name or right.name, **arguments)
 
 
+# The operators of one script ask for the same few pairs of types.
+@lru_cache(maxsize=1024)
 def resolve_operator(
     op: str, operands: tuple[TypeSpec | None, ...],
 ) -> tuple[TypeSpec | None, int | None]:

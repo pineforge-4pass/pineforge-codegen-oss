@@ -15,7 +15,7 @@ import tempfile
 import pytest
 
 from tests._legacy_cpp import legacy_cpp, with_country_derivation
-from pineforge_codegen import transpile
+from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 
@@ -544,6 +544,14 @@ observed = previous(close)
     compile_env.compile_cpp(cpp, label="pinemap-history-scalar-shadow")
 
 
+def _over_a_map(body: str) -> str:
+    return f'''//@version=6
+strategy("map history scalar binding shadow")
+var slot = map.new<string, int>()
+{body}observed = probe()
+'''
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -552,35 +560,46 @@ observed = previous(close)
     slot[1]
 ''',
         '''probe() =>
+    float previous = na
     if close > 0
         float slot = close
-        previous = slot[1]
-    0.0
-''',
-        '''probe() =>
-    for slot = 0 to 1
-        previous = slot[1]
-    0.0
-''',
-        '''probe() =>
-    for slot in array.from(0, 1)
-        previous = slot[1]
-    0.0
+        previous := slot[1]
+    previous
 ''',
     ],
-    ids=["local", "block-local", "range-loop-binder", "for-in-binder"],
+    ids=["local", "block-local"],
 )
-def test_scalar_bindings_shadowing_map_history_fail_closed(body: str) -> None:
-    source = f'''//@version=6
-strategy("map history scalar binding shadow")
-var slot = map.new<string, int>()
-{body}observed = probe()
-'''
-    with pytest.raises(
-        CompileError,
-        match="scalar local or loop bindings that shadow a map ID",
-    ):
-        transpile(source)
+def test_scalar_history_shadowing_a_map_has_storage_of_its_own(body: str) -> None:
+    # Every declaration whose history is read keeps a buffer of its own
+    # (docs/PUBLIC_CONTRACT.md).
+    cpp = transpile(_over_a_map(body))
+    assert "Series<double> slot__pfhist1;" in cpp
+    # The close of one bar back, 14.
+    assert compile_env.run_emitted_tu(cpp, r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bars[] = {Bar{13, 15, 11, 14, 1, 0}, Bar{14, 17, 12, 16, 1, 60000}};
+    strategy.run(bars, 2);
+    if (!strategy.last_error().empty()) return 1;
+    std::cout << strategy.observed;
+}
+''', opt="-O0", label="scalar history over a map") == "14"
+
+
+def test_loop_binders_shadowing_a_map_follow_the_rules_of_loops() -> None:
+    loop = "probe() =>\n    for slot {}\n        previous = slot[1]\n    0.0\n"
+    # TradingView refuses the counter's history with this sentence (CE10070).
+    with pytest.raises(CompileError) as caught:
+        transpile(_over_a_map(loop.format("= 0 to 1")))
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E5111"
+    assert diagnostic.message == "Variable slot doesn't have history values"
+    # The element is read as its current value and noted as such
+    # (docs/PUBLIC_CONTRACT.md).
+    result = transpile_full(_over_a_map(loop.format("in array.from(0, 1)")))
+    assert "PF-W5011" in {d.code for d in result["diagnostics"]}
+    compile_env.compile_cpp(result["cpp"], label="pinemap-loop-binder-shadow")
 
 
 def test_handle_alias_copy_rebind_and_order_runtime() -> None:

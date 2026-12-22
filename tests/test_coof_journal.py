@@ -901,8 +901,8 @@ int main() {
     ("a.shift()", "array.new_int()", [], "Cannot use shift() if array is empty."),
     # Index 2 lies just past [2,5], so both elements remain unchanged.
     ("a.set(2, 9)", "array.from(2, 5)", [2, 5], "Index 2 is out of bounds. Array size is 2"),
-    # A typed na index is rejected before saving or replacing an element.
-    ("a.set(int(na), 9)", "array.from(2, 5)", [2, 5], "Index na is out of bounds. Array size is 2"),
+    # Recorded on TradingView (2026-12-22): a write at a missing index does nothing, and the run goes on.
+    ("a.set(int(na), 9)", "array.from(2, 5)", [2, 5], ""),
     # Insertion may append at 2, but index 3 exceeds the size-2 insertion boundary.
     ("a.insert(3, 9)", "array.from(2, 5)", [2, 5], "Index 3 is out of bounds. Array size is 2"),
     # End-relative -3 normalizes to -1 for size 2 and fails before an insertion record.
@@ -932,8 +932,10 @@ int main() {
     const auto original = INITIAL;
     assert(strategy.a == original);
     strategy.snapshot_script_state();
-    try { strategy.mutate(); assert(false); }
-    catch (const std::exception& error) { assert(std::string(error.what()) == EXPECTED); }
+    std::string stopped;
+    try { strategy.mutate(); }
+    catch (const std::exception& error) { stopped = error.what(); }
+    assert(stopped == EXPECTED);
     assert(strategy._pf_array_journal.empty());
     assert(strategy.a == original);
     strategy.restore_script_state();
@@ -1236,15 +1238,7 @@ def _copying_every_time(cpp):
     return cpp.replace(latch, "return recording();")
 
 
-def test_a_list_has_at_most_one_full_copy_among_the_records():
-    cpp = transpile(_native_source("5.0", "float value", """for i = 1 to 50
-    a.sort()
-    a.reverse()
-    a.fill(value)
-    a.concat(b)
-a.size()""", "7.0", extra="var b = array.from(2.0)\n"))
-    _enrolled(cpp)
-    driver = r'''
+HELD_BYTES = r'''
 #include <cassert>
 #include <iostream>
 #include <new>
@@ -1265,6 +1259,18 @@ void operator delete(void* value) noexcept {
     std::free(block);
 }
 void operator delete(void* value, std::size_t) noexcept { operator delete(value); }
+'''
+
+
+def test_a_list_has_at_most_one_full_copy_among_the_records():
+    cpp = transpile(_native_source("5.0", "float value", """for i = 1 to 50
+    a.sort()
+    a.reverse()
+    a.fill(value)
+    a.concat(b)
+a.size()""", "7.0", extra="var b = array.from(2.0)\n"))
+    _enrolled(cpp)
+    driver = HELD_BYTES + r'''
 int main() {
     GeneratedStrategy strategy;
     Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
@@ -1288,6 +1294,44 @@ int main() {
     # Four changes in each of fifty rounds: 200 copies of ten thousand entries, or one.
     assert run_emitted_tu(_copying_every_time(cpp), driver, opt="-O2", label="copies every time") == "200\n"
     assert run_emitted_tu(cpp, driver, opt="-O2", label="one copy") == "1\n"
+
+
+@pytest.mark.parametrize("change, kept", [
+    # The list has one text: its first old text, then a copy of the one text it has.
+    ("a.set(0, value)", 2),
+    # It has two at each removal: two old texts, then a copy of the two.
+    ("a.push(value)\n    a.pop()", 4),
+], ids=["set", "pop"])
+def test_a_list_has_at_most_twice_its_entries_among_the_records(change, kept):
+    cpp = transpile(_native_source(
+        '"b"', "string value", "for i = 1 to 100\n    " + change + "\na.size()", '"w"'))
+    _enrolled(cpp)
+    driver = HELD_BYTES + r'''
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
+    strategy.run(&bar, 1);
+    assert(strategy.last_error().empty());
+    const std::string word(40000, 'w');
+    const std::vector<std::string> before(1, std::string(40000, 'b'));
+    const auto old_texts = [&] {
+        const size_t without_records = held_bytes;
+        assert(strategy.mutate(word) == 1);
+        return (held_bytes - without_records) / word.size();
+    };
+    strategy.a = before;
+    strategy.snapshot_script_state();
+    std::cout << old_texts() << " ";
+    strategy.restore_script_state();
+    assert(strategy.a == before);
+    std::cout << old_texts() << " ";
+    strategy.commit_script_state();
+    std::cout << old_texts() << "\n";
+}
+'''
+    # A hundred rounds, and no longer an old text for each. The second number is the
+    # calculation after going back, the third the next bar: both count anew.
+    assert run_emitted_tu(cpp, driver, opt="-O2", label="old texts") == f"{kept} {kept} {kept}\n"
 
 
 _START = ("5 3 8 1", "beta alpha gamma", "1 0 1")

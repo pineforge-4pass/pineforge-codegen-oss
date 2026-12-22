@@ -54,8 +54,9 @@ def test_payload_calls_read_the_requested_bar_like_the_tape(tmp_path_factory):
     assert len(tape) == 265
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
-    # The codegen before the lowering read the chart bar in a1, a3, a4 and a5.
-    assert len(mismatches(tape, exits["pre_fix"])) == len(tape)
+    # The codegen before the lowering read the chart bar in a1, a3, a4 and a5:
+    # not one of its exits spells TradingView's values.
+    assert all(exits["pre_fix"].get(ms) != signal for ms, signal in tape.items())
     print(f"payload calls: {len(tape)} of {len(tape)} exit Signals equal TradingView's "
           "(the codegen before the lowering: 0)")
 
@@ -410,9 +411,9 @@ plot(a + b + c)
 
 
 def test_a_refused_call_leaves_no_minted_site_behind():
-    # Rendering an attempt mints ids and names (``math.random`` call sites
-    # seed its generator); a refused attempt gives them back, so the ids stay
-    # consecutive, as every earlier build numbered them.
+    # Rendering an attempt mints ids and names (each place that calls
+    # ``math.random`` has a number, where its stream begins without a seed); a
+    # refused attempt gives them back, so the numbers have no gap.
     src = """//@version=6
 strategy("refused attempt ids")
 f() =>
@@ -424,8 +425,9 @@ w = request.security(syminfo.tickerid, "60", math.random(0, 1, 42))
 plot(v + w)
 """
     cpp = transpile(src)
-    ids = sorted(int(m) for m in re.findall(r"pine_random\([^,]+, (\d+)u,", cpp))
-    assert ids == list(range(len(ids))), ids
+    # The last argument of ``math::RandomStream::draw`` (the engine's ``math.hpp``).
+    places = {int(m) for m in re.findall(r"\.draw\(.*?, (\d+)u\)", cpp)}
+    assert len(places) > 1 and places == set(range(len(places))), places
     compile_env.compile_cpp(cpp, label="security-refused-attempt-ids")
 
 
@@ -449,7 +451,6 @@ plot(v)
     # Per run, yet a requested context reads its own timeframe.
     ("tfm = timeframe.multiplier * 1", "tfm"),
     ("", "(session.isfirstbar ? 1 : 0)"),
-    ("", "math.random(0, 1, 3)"),
 ])
 def test_other_chart_reads_keep_the_builtin_on_the_chart(declaration, read):
     # Whatever else a builtin reads on the chart's terms keeps the evaluator's
@@ -467,6 +468,22 @@ plot(v)
     assert any("function 'f' on the chart's bar" in d.message
                for d in result["diagnostics"]), read
     compile_env.compile_cpp(result["cpp"], label="security-chart-read-beside-call")
+
+
+def test_a_draw_leaves_the_call_beside_it_on_the_requested_bar():
+    # A request takes its random numbers on the requested bars (the engine's
+    # docs/coverage.md, "The numbers of `math.random`"), so f(close) stays there.
+    result = _transpiled("""//@version=6
+strategy("draw beside a call")
+f(x) => x * 2
+v = request.security(syminfo.tickerid, "60", nz(f(close) * math.random(0, 1, 3)))
+plot(v)
+""")
+    body = _eval_body(result["cpp"])
+    assert "(bar.close * 2) * " in body, body
+    assert "_sec0_random_streams[0].draw(" in body, body
+    assert not any("on the chart's bar" in d.message for d in result["diagnostics"])
+    compile_env.compile_cpp(result["cpp"], label="security-draw-beside-call")
 
 
 def test_a_method_and_global_history_use_requested_bars():

@@ -29,7 +29,7 @@ from ..analyzer import (
     TA_PERIOD_ARG,
     TA_LENGTH_ONLY_DEFAULT_SOURCE,
 )
-from ..analyzer.value_bindings import ValueBindings
+from ..analyzer.value_bindings import ValueBindings, _declared_names
 from ..diagnostic_codes import render_diagnostic
 from ..symbols import PineType, TypeSpec
 from .. import signatures as sigs
@@ -37,6 +37,7 @@ from ..dialects import DEFAULT_OPERATIONS
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..matrix_overloads import matrix_sum_has_rhs
+from ..operator_chains import chain_operands
 from ..reference_casts import na_reference_cast_kind
 from . import graph_journal
 from .capacities import CapacityPolicy, validate_codegen_options
@@ -160,6 +161,20 @@ class @JOURNAL@ {
     bool recording(const void* array) const {
         return recording() && std::find(copied_.begin(), copied_.end(), array) == copied_.end();
     }
+    // How many old entries of each list this calculation has written down.
+    struct Written { uint64_t generation = 0; size_t entries = 0; };
+    std::unordered_map<const void*, Written> written_;
+    // After as many old entries as the list has now, one full copy takes the
+    // place of all that would follow.
+    template <typename T>
+    bool saves_entry(std::vector<T>& array) {
+        if (!recording(&array)) return false;
+        auto& written = written_[&array];
+        if (written.generation != generation_) written = {generation_, 0};
+        if (written.entries++ < array.size()) return true;
+        save_full(array);
+        return false;
+    }
     template <typename T, typename F>
     size_t append(std::vector<T>& array, F&& undo, bool committed) {
         entries_.push_back(Entry{&array, generation_, committed,
@@ -210,10 +225,11 @@ public:
             if (entry.committed) entry.undo();
             entries_.pop_back();
         }
+        written_.clear();
     }
     template <typename T>
     void save_set(std::vector<T>& array, size_t index) {
-        if (!recording(&array)) return;
+        if (!saves_entry(array)) return;
         T old = array[index];
         append(array, [owner = &array, index, old = std::move(old)]() {
             (*owner)[index] = old;
@@ -221,7 +237,7 @@ public:
     }
     template <typename T>
     void save_remove(std::vector<T>& array, size_t index) {
-        if (!recording(&array)) return;
+        if (!saves_entry(array)) return;
         T old = array[index];
         append(array, [owner = &array, index, old = std::move(old)]() {
             owner->insert(owner->begin() + index, old);
@@ -330,6 +346,7 @@ from .helpers import (
     checked_int_length, cpp_code_only, pine_truth_cast,
 )
 from .constant_fold import FoldedBinding, fold_numeric_expression
+from .object_memory import object_lines, object_memory, without_object_memory
 from .session_market import SESSION_MARKET_CPP, SESSION_MARKET_MEMBER
 from .for_loops import TV_FLOAT_STEP_END_CPP
 
@@ -417,13 +434,21 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                  budget: TimeBudget | None = None, *,
                  history_capacity: int | None = None,
                  drawing_capacity: int | None = None,
-                 loop_timeout_ms: int | None = None) -> None:
+                 loop_timeout_ms: int | None = None,
+                 copied_types: frozenset[str] = frozenset()) -> None:
         validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, ctx.filename)
         self.ctx = ctx
+        # User types whose objects are copied with their arrays, and the types
+        # a copy was met for that are not among them (codegen/retained_alias.py).
+        self._copied_types = copied_types
+        self._refused_copies: dict[str, Diagnostic] = {}
         # During emission (declaration id, name) identifies a writer and
         # (None, name) the corresponding class member.
         self._plain_member_types: dict[tuple[int | None, str], str] = {}
         self._nonfinite_int_reads: dict[tuple[int, str], set[int]] = {}
+        # Plain whole numbers stored as a ``double`` because an infinity can
+        # be written to them (``_holds_infinity``).
+        self._infinite_ints: set[tuple[int, str]] = set()
         self._index_int_widths = {}
         self._index_int_values = set()
         self._index_int_stores = set()
@@ -449,10 +474,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._budget = budget
         self._budget_visit_count = 0
         self._initialise_safe_names(ctx.ast)
-        self._private_callable_history_names = {
-            node.name for node in self._walk_ast(ctx.ast)
-            if isinstance(node, VarDecl)
-            and (node.annotations or {}).get("authored_history_name")
+        from ..analyzer.callable_history_names import OWN_HISTORY_NAMES
+        self._private_history_names = {
+            _declared_names(node)[position] for node, _ in iter_ast_nodes(ctx.ast)
+            for position in (node.annotations or {}).get(OWN_HISTORY_NAMES, ())
         }
         # Lexical Pine names remain in ``ctx.func_var_members``.  This overlay
         # carries exact class-member identities only for collision-qualified
@@ -856,6 +881,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # authority for nested stateful-helper dispatch (see visit_call).
         self._current_instance_name: str | None = None
         self._instance_dispatch: dict[tuple[str | None, int], str] = {}
+        # Every copy of a function by its emitted name. ``reached_by`` in it
+        # holds the calls that run it, each with the copy that the call stands in.
+        self._func_instances: dict[str, dict] = {}
         self._live_func_instances: set[str] | None = None
         self._fresh_instances: list[dict] = []
         self._fresh_var_members: list[tuple[str, str, str]] = []
@@ -893,6 +921,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_sparse_arg_histories: dict[int, dict] = {}
         # Written call path -> ordinal of that call's own clock members.
         self._security_sparse_call_paths: dict[int, dict] = {}
+        # What the loops of requested helpers step on every pass: per request,
+        # the C++ of the state -> (evaluator-local flag, member with a copy).
+        self._security_loop_states: dict[int, dict[str, tuple[str, str]]] = {}
+        # That request's entry while the body of such a loop is written.
+        self._security_loop: dict[str, tuple[str, str]] | None = None
+        self._security_loop_keeps_state = False
+        # The history prepass is reading the body of a helper's loop.
+        self._security_reads_loop = False
         self._security_lazy_call_ids: set[int] = set()
         # The sparse call whose body is being lowered, and the call clocks
         # the evaluator being emitted has read.
@@ -907,14 +943,19 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_arg_call_values: dict[tuple, str] = {}
         self._security_arg_globals: dict[str, Any] = {}
         self._security_arg_global_values: dict[str, str] = {}
-        self._random_call_counter = 0
+        # The places that draw, of the chart (None) and of each request: how a
+        # written call is reached -> (index of its stream, number of the place,
+        # whether its number is held, the call). See ``_random_draw``.
+        self._random_streams: dict[int | None, dict[tuple, tuple]] = {}
         self._for_counter = 0
         self._uses_tv_float_step_end = False
         self._map_key_cpp_name: str | None = None
         self._map_record_values: set[str] = set()
         # Request timeframe expressions can be rendered and cached in __init__,
         # before _generate_cpp runs: these flags are initialized only here.
+        self._uses_enum_string_lookup = False
         self._uses_tv_string_units = False
+        self._joins_texts = False
         self._may_split_utf16 = any(
             isinstance(node, FuncCall)
             and isinstance(node.callee, MemberAccess)
@@ -970,6 +1011,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._enum_member_strings: dict[str, list[str]] = getattr(
             ctx, "enum_member_strings", None
         ) or {}
+        # The indicators a loop steps, as far as the script's own lines show
+        # them. What is written out below, such as a request's timeframe, asks
+        # before ``_build_func_instances`` has followed the script's functions.
+        self._loop_ta_members = self._ta_loop_members()
         # Contextual var name for input title fallback (set during _visit_var_decl)
         self._current_input_var_name: str | None = None
         self._init_scalar_reads()
@@ -2087,7 +2132,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     | set(ctx.func_fixnan_indices.keys())
                     | set(ctx.func_security_clone_only))
         if not stateful:
-            self._loop_ta_members = self._ta_loop_members()
             return
 
         func_bodies: dict[str, list] = {}
@@ -2187,6 +2231,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         worklist: list[dict] = []
         seen_walk: set[str] = set()
         instances: dict[str, dict] = {}
+        self._func_instances = instances
         fresh_counter = 0
 
         # Seed with the natural clones the flat emission loop produces.
@@ -2442,6 +2487,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             for call in self._iter_func_calls(body):
                 call_gated = (gated or id(call) in lazy_rhs) and id(call) not in separate_clock
                 for target in targets(call, parent):
+                    if target in instances:
+                        instances[target].setdefault("reached_by", {})[id(parent), id(call)] = (
+                            parent, call)
                     yield target, call_gated
 
         pending_reaches = list(reaches(roots, None, False))
@@ -3918,11 +3966,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if isinstance(node, MemberAccess) and isinstance(node.object, Identifier):
             return f"{node.object.name}.{node.member}"
         if isinstance(node, BinOp):
-            l = self._arith_operand_to_str(node.left, _udf_stack, _depth, _spell_read=_spell_read)
-            r = self._arith_operand_to_str(node.right, _udf_stack, _depth, _spell_read=_spell_read)
-            if l is None or r is None:
+            operands = chain_operands(node)
+            texts = [
+                self._arith_operand_to_str(operand, _udf_stack, _depth, _spell_read=_spell_read)
+                for _op, operand in operands]
+            if None in texts:
                 return None
-            return f"{l} {node.op} {r}"
+            return texts[0] + "".join(
+                f" {op} {text}" for (op, _), text in zip(operands[1:], texts[1:]))
         if isinstance(node, UnaryOp):
             o = self._arith_operand_to_str(node.operand, _udf_stack, _depth, _spell_read=_spell_read)
             if o is None:
@@ -5046,6 +5097,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             )
             self._udt_arena_member_names[type_name] = allocated
             self._all_member_names.add(allocated)
+        if self._udt_defs:
+            self._object_walk_cpp_name = self._allocate_generated_cpp_name(
+                "_PFReach", global_used
+            )
+            self._object_collect_cpp_name = self._allocate_generated_cpp_name(
+                "_pf_free_objects_", member_used
+            )
+            self._all_member_names.add(self._object_collect_cpp_name)
 
     def _writes_plain_member(self, key: int, name: str) -> bool:
         """Whether a chart declaration writes shared storage rather than a local."""
@@ -5090,6 +5149,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             families.setdefault(name, set()).add(ptype)
         needing = set(persistent_plain_block_keys(self.ctx.ast.body))
         shared_writers = set()
+        finite: set = set()
         for name, bindings in members.items():
             # Name-only analyzer metadata is usable only when unambiguous.
             kinds = families[name]
@@ -5100,6 +5160,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     self._budget.check(decl.loc, Phase.CODEGEN)
                 if self._writes_plain_member(key, name):
                     cpp = self._plain_binding_cpp_type(name, decl, ptype)
+                    if ((cpp == "int64_t" or (key, name) in self._index_int_widths)
+                            and isinstance(decl, VarDecl)
+                            and not self._decl_binding_is_series(key, name)
+                            and self._holds_infinity((key, name), finite)):
+                        cpp = "double"
+                        self._infinite_ints.add((key, name))
                     self._plain_member_types[key, name] = cpp
                 else:
                     # A lexical shadow is emitted as a local declaration.
@@ -5123,6 +5189,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     needing.add(movable[key])
                 elif len(bindings) > 1 and (key, name) in self._plain_member_types:
                     shared_writers.add(key)
+        self._plan_infinite_int_reads()
         if shared_writers:
             needing.update(overlapping_member_keys(self.ctx.ast.body, shared_writers))
         return frozenset(needing)
@@ -5505,7 +5572,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._closed_trade_folds[plan.for_node_id] = (node, plan)
 
     def _generate_cpp(self) -> str:
-        self._uses_enum_string_lookup = False
         # Titles already carry assigned declaration keys. Refuse an unproved
         # title first, then flag any remaining shared fallback/suffix keys.
         self._check_input_titles()
@@ -5575,11 +5641,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         #
         # Pine UDT values are object IDs: ordinary assignment aliases the same
         # object, while ``copy()`` allocates one detached outer object and keeps
-        # nested UDT/map/matrix IDs shallow-shared. Retained array fields (the
-        # vector copy of an unproved lifetime, and the creation-bar binding of
-        # a proven one) retain their copy refusal; bar-local fields use shared
-        # handles. Emit every authored type as a small nullable handle first,
-        # then its value record.
+        # nested UDT/map/matrix IDs shallow-shared. Its array fields are shared
+        # until the bar ends (codegen/retained_alias.py); bar-local fields use
+        # shared handles. Emit every authored type as a small nullable handle
+        # first, then its value record.
         # The two-phase order also permits self/nested UDT fields without
         # embedding a C++ type recursively by value.
         handle_ends: dict[str, str] = {}
@@ -5603,6 +5668,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    std::vector<std::function<void()>> _pf_undo_;",
                 "    uint64_t _pf_generation_ = 0;",
                 "    bool _pf_active_ = false;",
+                *object_lines(
+                    "    std::size_t _pf_due_ = 4096;    // objects in use at the next collection",
+                    "    std::size_t _pf_visited_ = 0;   // places that the running one has passed",
+                ),
                 "public:",
                 "    struct Snapshot { uint64_t generation; };",
                 f"    {self._udt_undo_coordinator_cpp_name}() = default;",
@@ -5618,6 +5687,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    void reset_for_run() {",
                 "        _pf_undo_.clear();",
                 "        _pf_active_ = false;",
+                *object_lines(
+                    "        _pf_due_ = 4096;",
+                    "        _pf_visited_ = 0;",
+                ),
                 "        // Keep generation monotonic: an old token cannot become valid again.",
                 "    }",
                 "",
@@ -5633,6 +5706,20 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    uint64_t generation() const { return _pf_generation_; }",
                 "    bool active() const { return _pf_active_; }",
                 "    bool empty() const { return _pf_undo_.empty(); }",
+                *object_lines(
+                    "    // A collection passes every place that can hold an object, however few",
+                    "    // objects are new. The next one waits for two new objects for each place,",
+                    "    // so that the walks stay a small share of the making. The objects in use",
+                    "    // are at most those that the last one kept plus twice the places it passed",
+                    "    // (at least 4,096), plus what one calculation makes.",
+                    "    bool collection_due(std::size_t used) const { return used >= _pf_due_; }",
+                    "    void visited(std::size_t places) { _pf_visited_ += places; }",
+                    "    void collected(std::size_t kept) {",
+                    "        // An object that stays is looked into, so it is a place as well.",
+                    "        _pf_due_ = kept + std::max<std::size_t>(4096, 2 * (_pf_visited_ + kept));",
+                    "        _pf_visited_ = 0;",
+                    "    }",
+                ),
                 "    void record(uint64_t generation, std::function<void()> undo) {",
                 "        if (!_pf_active_ || generation != _pf_generation_) {",
                 '            _PF_ENGINE_INVARIANT("invalid UDT undo generation", std::runtime_error);',
@@ -5656,12 +5743,40 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    struct _PFSlot {",
                 "        _PFRecord value;",
                 "        uint64_t logged_generation = 0;",
+                *object_lines(
+                    "        bool live = true;",
+                    "        bool reached = false;",
+                ),
                 "    };",
                 "    std::deque<_PFSlot> _pf_records_;",
                 f"    {self._udt_undo_coordinator_cpp_name}* _pf_coordinator_;",
                 "    std::size_t _pf_checkpoint_size_ = 0;",
                 "    uint64_t _pf_checkpoint_generation_ = 0;",
                 "    bool _pf_checkpoint_active_ = false;",
+                *object_lines(
+                    "    std::vector<int32_t> _pf_used_;     // in the order they were given out",
+                    "    std::size_t _pf_checkpoint_used_ = 0;",
+                    "    std::vector<int32_t> _pf_free_;     // the last one is given out next",
+                    "    std::vector<int32_t> _pf_pending_;  // reached, but not looked into yet",
+                    "",
+                    "    void empty_slot(int32_t id) {",
+                    "        auto& slot = _pf_records_[static_cast<std::size_t>(id)];",
+                    "        // An empty text assigned to a long one may keep its memory. A swap",
+                    "        // gives it back.",
+                    "        _PFRecord freed{};",
+                    "        std::swap(slot.value, freed);",
+                    "        slot.logged_generation = 0;",
+                    "        slot.live = false;",
+                    "    }",
+                    "    // Every read and every write of a field would ask this, so only a",
+                    "    // program that is built for a test does.",
+                    "#ifdef _PF_OBJECTS_CHECKED",
+                    "    void check_live(int32_t id) const {",
+                    "        if (_pf_records_[static_cast<std::size_t>(id)].live) return;",
+                    '        _PF_ENGINE_INVARIANT("a freed object was used", std::runtime_error);',
+                    "    }",
+                    "#endif",
+                ),
                 "",
                 "    void capture(std::size_t index) {",
                 "        if (!_pf_checkpoint_active_) return;",
@@ -5703,16 +5818,37 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        _pf_checkpoint_size_ = 0;",
                 "        _pf_checkpoint_generation_ = 0;",
                 "        _pf_checkpoint_active_ = false;",
+                *object_lines(
+                    "        _pf_used_.clear();",
+                    "        _pf_checkpoint_used_ = 0;",
+                    "        _pf_free_.clear();",
+                    "        _pf_pending_.clear();",
+                ),
                 "        // The arena remains attached to its original coordinator.",
                 "    }",
                 "",
                 "    _PFHandle create(_PFRecord value) {",
+                *object_lines(
+                    "        // With the check, a freed slot is never given out again.",
+                    "#ifndef _PF_OBJECTS_CHECKED",
+                    "        if (!_pf_free_.empty()) {",
+                    "            const int32_t id = _pf_free_.back();",
+                    "            _pf_free_.pop_back();",
+                    "            auto& slot = _pf_records_[static_cast<std::size_t>(id)];",
+                    "            slot.value = std::move(value);",
+                    "            slot.live = true;",
+                    "            _pf_used_.push_back(id);",
+                    "            return _PFHandle{id};",
+                    "        }",
+                    "#endif",
+                ),
                 "        if (_pf_records_.size() > static_cast<std::size_t>(",
                 "                std::numeric_limits<int32_t>::max())) {",
                 '            _PF_LIMIT_STOP("udt_objects", 2147483647LL, "UDT object-ID capacity exceeded");',
                 "        }",
                 "        const auto id = static_cast<int32_t>(_pf_records_.size());",
                 "        _pf_records_.push_back(_PFSlot{std::move(value), 0});",
+                *object_lines("        _pf_used_.push_back(id);"),
                 "        return _PFHandle{id};",
                 "    }",
                 "    _PFHandle copy(_PFHandle value) {",
@@ -5724,6 +5860,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "                || static_cast<std::size_t>(value.__pf_id) >= _pf_records_.size()) {",
                 '            _PF_NA_STOP("udt_object", "UDT access on na or invalid object ID");',
                 "        }",
+                *object_lines(
+                    "#ifdef _PF_OBJECTS_CHECKED",
+                    "        check_live(value.__pf_id);",
+                    "#endif",
+                ),
                 "        const auto index = static_cast<std::size_t>(value.__pf_id);",
                 "        capture(index);",
                 "        return _pf_records_[index].value;",
@@ -5733,12 +5874,52 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "                || static_cast<std::size_t>(value.__pf_id) >= _pf_records_.size()) {",
                 '            _PF_NA_STOP("udt_object", "UDT access on na or invalid object ID");',
                 "        }",
+                *object_lines(
+                    "#ifdef _PF_OBJECTS_CHECKED",
+                    "        check_live(value.__pf_id);",
+                    "#endif",
+                ),
                 "        return _pf_records_[static_cast<std::size_t>(value.__pf_id)].value;",
                 "    }",
                 "    const _PFRecord& read(_PFHandle value) const {",
                 "        return get(value);",
                 "    }",
                 "    std::size_t size() const { return _pf_records_.size(); }",
+                *object_lines(
+                    "    std::size_t used() const { return _pf_used_.size(); }",
+                    "    // A collection: reach() what the script holds, look into each object",
+                    "    // that next_reached() gives, then free the others.",
+                    "    void reach(_PFHandle value) {",
+                    "        if (value.__pf_id < 0",
+                    "                || static_cast<std::size_t>(value.__pf_id) >= _pf_records_.size()) return;",
+                    "        auto& slot = _pf_records_[static_cast<std::size_t>(value.__pf_id)];",
+                    "        if (!slot.live || slot.reached) return;",
+                    "        slot.reached = true;",
+                    "        _pf_pending_.push_back(value.__pf_id);",
+                    "    }",
+                    "    const _PFRecord* next_reached() {",
+                    "        if (_pf_pending_.empty()) return nullptr;",
+                    "        const int32_t id = _pf_pending_.back();",
+                    "        _pf_pending_.pop_back();",
+                    "        return &_pf_records_[static_cast<std::size_t>(id)].value;",
+                    "    }",
+                    "    std::size_t free_unreached() {",
+                    "        _pf_pending_.clear();",
+                    "        std::size_t kept = 0;",
+                    "        for (const int32_t id : _pf_used_) {",
+                    "            auto& slot = _pf_records_[static_cast<std::size_t>(id)];",
+                    "            if (slot.reached) {",
+                    "                slot.reached = false;",
+                    "                _pf_used_[kept++] = id;",
+                    "            } else {",
+                    "                empty_slot(id);",
+                    "                _pf_free_.push_back(id);",
+                    "            }",
+                    "        }",
+                    "        _pf_used_.resize(kept);",
+                    "        return kept;",
+                    "    }",
+                ),
                 "    _PFRecord& record_at(std::size_t index) {",
                 "        capture(index);",
                 "        return _PF_INVARIANT_AT(_pf_records_, index).value;",
@@ -5752,6 +5933,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        }",
                 "        _pf_checkpoint_generation_ = _pf_coordinator_->generation();",
                 "        _pf_checkpoint_size_ = _pf_records_.size();",
+                *object_lines("        _pf_checkpoint_used_ = _pf_used_.size();"),
                 "        _pf_checkpoint_active_ = true;",
                 "        return Snapshot{_pf_checkpoint_generation_,",
                 "                        _pf_checkpoint_size_};",
@@ -5765,6 +5947,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "                || !_pf_coordinator_->empty()) {",
                 '            _PF_ENGINE_INVARIANT("invalid UDT checkpoint token", std::runtime_error);',
                 "        }",
+                *object_lines(
+                    "        // A slot taken from the free ones goes back in the same order, so the",
+                    "        // next calculation is given the same numbers.",
+                    "        for (; _pf_used_.size() > _pf_checkpoint_used_; _pf_used_.pop_back()) {",
+                    "            const int32_t id = _pf_used_.back();",
+                    "            if (static_cast<std::size_t>(id) >= snapshot.size) continue;",
+                    "            empty_slot(id);",
+                    "            _pf_free_.push_back(id);",
+                    "        }",
+                ),
                 "        _pf_records_.resize(snapshot.size);",
                 "    }",
                 "};",
@@ -5779,14 +5971,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if self._udt_has_array_fields():
             lines.append(UDT_ARRAY_FIELD_CPP)
         if self._retained_alias_plan:
-            from .retained_alias import RUNTIME as retained_array_runtime
-            lines.append(retained_array_runtime.replace(
-                "@FIELD@", self._retained_alias_plan.cpp_name).replace(
-                "@MANAGER@", self._retained_alias_plan.manager_name))
+            lines.append(self._retained_alias_plan.runtime())
         from .array_field_width import timestamp_array_fields
         timestamp_fields = timestamp_array_fields(self)
+        # Each record's emitted fields with their C++ types (object_memory.py).
+        self._udt_record_fields: dict[str, list[tuple[str, str]]] = {}
         for type_name, fields in self._udt_defs.items():
             record_type = self._udt_record_cpp_type(type_name)
+            record_fields = self._udt_record_fields[type_name] = []
             lines.append(f"struct {record_type} {{")
             field_specs = self._udt_field_type_specs.get(type_name, {})
             omitted = self._udt_omitted_fields.get(type_name, set())
@@ -5799,12 +5991,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 array_field = self._udt_array_field_cpp(spec, type_name)
                 if array_field is not None:
                     lines.append(f"    {array_field} {self._safe_name(f.name)} = {array_field}();")
+                    record_fields.append((self._safe_name(f.name), array_field))
                     continue
                 cpp_type = self._type_spec_to_cpp(spec)
                 if cpp_type == "int":
                     cpp_type = "int64_t"
                 default = self._default_for_spec(spec)
                 lines.append(f"    {cpp_type} {self._safe_name(f.name)} = {default};")
+                record_fields.append((self._safe_name(f.name), cpp_type))
             lines.append("};")
             lines.append("")
 
@@ -5855,6 +6049,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 source, self._array_spec_for_name(source))
             manager_cpp = self._retained_alias_plan.manager_cpp(self, spec)
             lines.append(f"    {manager_cpp} {member};")
+        for field_cpp, member in self._retained_alias_plan.copies.items():
+            lines.append(
+                f"    {self._retained_alias_plan.copies_manager_cpp(field_cpp)} {member};")
         if self._array_journal_members:
             lines.append(f"    {self._array_journal_cpp_name} {self._array_journal_member_name};")
 
@@ -6269,8 +6466,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 pine_type = sigs.get_variable_type("strategy", access.member)
                 if pine_type == PineType.INT:
                     cpp_type = "int"
-                elif pine_type in (PineType.BOOL, PineType.STRING):
-                    # Known nonnumeric members keep their legacy slot value.
+                elif pine_type == PineType.STRING:
+                    cpp_type = "std::string"
+                elif pine_type == PineType.BOOL:
+                    # Only strategy.long and strategy.short, which never change.
                     value = "double{}"
             lines.append(f"    Series<{cpp_type}> {svar}{_mbb};")
             strategy_samples[svar] = value
@@ -6378,12 +6577,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         #     per-strategy member, reset by prepare_script_run. The arenas never
         #     evict: the generated collectors apply the strategy() header's
         #     max_*_count the way TradingView does (default 50; see
-        #     DRAWING_LIFETIME_CPP), and linefills are never collected.
+        #     DRAWING_LIFETIME_CPP), and linefills are never collected. They
+        #     keep nothing of a deleted drawing unless the script copies its
+        #     kind (_settle_drawing_arenas).
         if self._uses_drawing:
-            lines.append("    DrawingArena<LineRec> _pf_lines_{_PF_DRAWING_UNBOUNDED};")
-            lines.append("    DrawingArena<BoxRec> _pf_boxes_{_PF_DRAWING_UNBOUNDED};")
-            lines.append("    DrawingArena<LabelRec> _pf_labels_{_PF_DRAWING_UNBOUNDED};")
-            lines.append("    DrawingArena<LinefillRec> _pf_linefills_{_PF_DRAWING_UNBOUNDED};")
+            lines.append("    DrawingArena<LineRec> _pf_lines_{_PF_DRAWING_STANDING};")
+            lines.append("    DrawingArena<BoxRec> _pf_boxes_{_PF_DRAWING_STANDING};")
+            lines.append("    DrawingArena<LabelRec> _pf_labels_{_PF_DRAWING_STANDING};")
+            lines.append("    DrawingArena<LinefillRec> _pf_linefills_{_PF_DRAWING_STANDING};")
         if self._uses_polyline:
             lines.append("    uint64_t _pf_polyline_next_id_ = 0;")
 
@@ -6574,6 +6775,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         )
 
         _runtime_templates: list[str] = []
+        for sec_id, places in self._random_streams.items():
+            # Not among the script state: a repeated calculation of a bar goes
+            # on with the next number. The run-time requests copy their own.
+            streams = self._random_streams_member(sec_id)
+            array_type = f"std::array<math::RandomStream, {len(places)}>"
+            _runtime_templates.append(f"    {array_type} {streams}{{}};")
+            lines.insert(watchdog_reset_at, f"        this->{streams} = {{}};")
+            if sec_id is not None:
+                _runtime_templates.append(f"    std::optional<{array_type}> {streams}_saved;")
+                lines.insert(watchdog_reset_at, f"        this->{streams}_saved.reset();")
         self._emit_runtime_security_templates(_runtime_templates)
         _script_state_hooks: list[str] = []
         if self._loop_watchdog_count:
@@ -6585,6 +6796,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 f"    std::array<{state_type}, {self._loop_watchdog_count}> {sites}{{}};")
             _script_state_members.append(sites)
             lines.insert(watchdog_reset_at, f"        this->{sites} = {{}};")
+        for states in self._security_loop_states.values():
+            # Evaluator emission has also settled what a requested loop steps.
+            for state, (_ran, saved) in states.items():
+                _script_state_hooks.append(
+                    f"    std::optional<std::decay_t<decltype({state})>> {saved};")
+                _script_state_members.append(saved)
+                lines.insert(watchdog_reset_at, f"        this->{saved}.reset();")
         self._emit_script_state_hooks(_script_state_hooks, _script_state_members)
         _script_state_hooks = _runtime_templates + _script_state_hooks
         lines[_script_state_hooks_at:_script_state_hooks_at] = _script_state_hooks
@@ -6600,6 +6818,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # 11c. Add class helpers only for calls that survived emission of
         #      the script bodies and requested evaluators.
         class_code = cpp_code_only("\n".join(lines))
+        self._settle_drawing_arenas(lines, class_code)
         if re.search(r"\b_pf_time_tradingday_\(", class_code):
             lines.extend(("", TIME_TRADINGDAY_HELPER_CPP))
         if re.search(r"\b_pf_syminfo_session_\(", class_code):
@@ -6610,6 +6829,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # 12. Close class
         lines.append("};")
         lines.append("")
+
+        # 12a. What frees the objects of the script's own types. Without it
+        #      the marked lines above go too, once the text is whole.
+        object_memory_cpp = (object_memory(self, _script_state_declarations)
+                             if self._udt_defs else None)
+        if object_memory_cpp is not None:
+            lines.append(object_memory_cpp)
 
         # 13. extern "C" interface
         self._emit_extern_c(lines)
@@ -6647,6 +6873,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             support.extend([LOOP_WATCHDOG_CPP.replace("@TYPE@", self._loop_watchdog_type()), ""])
             lines[support_at:support_at] = support
             lines.insert(0, LOOP_CLOCK_INCLUDE)
+        elif self._random_streams:
+            lines.insert(0, "#include <array>")
         # Function bodies and security evaluators can select the enum lookup.
         if self._uses_enum_string_lookup:
             lines.insert(0, ENUM_STRING_INCLUDE)
@@ -6661,12 +6889,20 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._settle_round_steps(lines)
         self._settle_timeframe_from_seconds(lines)
         cpp = "\n".join(lines)
+        if self._udt_defs and object_memory_cpp is None:
+            cpp = without_object_memory(cpp)
         if self._uses_array_slice_views:
             from .array_slice import lower_storage
             cpp = lower_storage(cpp, self)
         self._settle_session_reads(cpp)
-        from .run_stops import define_list_room
-        return define_list_room(cpp)
+        if self._refused_copies:
+            # Raised once every copy was met: the pipeline runs again with
+            # these types on the storage that copies can share.
+            error = CompileError(list(self._refused_copies.values()))
+            error.copied_types = frozenset(self._refused_copies)
+            raise error
+        from .run_stops import define_list_room, define_text_end
+        return define_text_end(define_list_room(cpp), self._joins_texts)
 
     # ------------------------------------------------------------------
     # Top-level emitters (_emit_includes / _emit_constructor / _emit_on_bar
@@ -7213,32 +7449,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         """
         import re
 
-        # Expand class-scope derived vars (``wilderLen`` -> ``(rsiLen * 2 - 1)``,
-        # ``fastPeriod`` -> ``(isM5 ? ... : ...)``) to their raw RHS so input
-        # leaves become get_input_*() reads below. Recursive (bounded) to
-        # handle chains of derived vars; guards against cycles.
-        expanded_bindings: set[str] = set()
-
-        def _expand_derived(s: str, seen: frozenset = frozenset(), depth: int = 0) -> str:
-            if depth > 32:
-                return s
-            reads, _ = self._ctor_dependencies(self._parse_ctor_expr(s))
-            positions = {read.loc.col - 1 for read in reads}
-
-            def _rep(p: re.Match) -> str:
-                nm = p.group(0)
-                if (p.start() in positions and nm in self._derived_input_expr
-                        and nm not in seen
-                        and not self._known_var_is_lexically_shadowed(nm)):
-                    expanded_bindings.add(nm)
-                    inner = self._derived_input_expr[nm]
-                    return "(" + _expand_derived(inner, seen | {nm}, depth + 1) + ")"
-                return nm
-            return sub_identifiers(s, _rep)
-
-        expanded = _expand_derived(arg_str)
+        expanded, constants, expanded_bindings = self._expand_derived(arg_str)
+        parts = {name: self._parse_ctor_expr(text) for name, text in constants.items()}
         node = self._parse_ctor_expr(expanded)
-        reads, namespaces = self._ctor_dependencies(node)
+        nodes = (*parts.values(), node)
+        dependencies = [self._ctor_dependencies(part) for part in nodes]
+        reads = [read for found, _ in dependencies for read in found]
+        namespaces = set().union(*(found for _, found in dependencies))
         has_inline_input = "input" in namespaces
         # A persistent member may be initialized after reset. Evaluate
         # its stable initializer here if it needs more than a literal.
@@ -7251,25 +7468,98 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Check only value reads for shadowing. Calls and members are
         # classified by the same stability rules as the original expression.
         def spell_read(read):
-            return read.name if self._expr_is_stable(read) else None
+            return (read.name if read.name in constants or self._expr_is_stable(read)
+                    else None)
 
-        if not self._expr_is_stable(node, _spell_read=spell_read):
+        if not all(self._expr_is_stable(part, _spell_read=spell_read) for part in nodes):
             return None
 
-        lowered = (
-            self._lower_reset_expr_via_visitor(node)
-            if pine_type == PineType.INT
-            else self._lower_reset_expr_via_visitor(node, pine_type)
-        )
+        if parts:
+            lowered = self._lower_reset_expr_via_visitor(node, pine_type, parts)
+        elif pine_type == PineType.INT:
+            lowered = self._lower_reset_expr_via_visitor(node)
+        else:
+            lowered = self._lower_reset_expr_via_visitor(node, pine_type)
         if lowered is not None:
             return lowered
 
         # Keep the fallback renderer for failures in the expression visitor.
         if has_inline_input:
             expanded, _ = self._render_inline_input_calls(expanded)
+        rewritten = self._render_reset_tokens(expanded)
+        if constants:
+            lines = "".join(
+                f"const auto {name} = "
+                f"{self._render_reset_tokens(self._render_inline_input_calls(text)[0])}; "
+                for name, text in constants.items())
+            rewritten = f"([&]() {{ {lines}return {rewritten}; }}())"
 
-        expr = expanded
+        # Preserve the base renderer's decision to narrow.
+        # If any math.* function appears (returns double) OR a timeframe.*
+        # boolean is part of a ternary whose branches are doubles, wrap the
+        # whole expression in an explicit int cast so the TA ctor gets an
+        # integer length. A constant can hold either.
+        if constants or "std::" in rewritten or re.search(r"\btimeframe\b", expanded):
+            if pine_type == PineType.FLOAT:
+                return self._coerce_double_slot(rewritten, None)
+            return checked_int_length(rewritten)
+        return rewritten
 
+    def _expand_derived(self, arg_str: str) -> tuple[str, dict[str, str], set[str]]:
+        """Write a length out down to its inputs, which become get_input_*()
+        reads: its text, the constants the text needs, the names written out.
+
+        A class-scope derived name is replaced by its raw right side
+        (``wilderLen`` -> ``(rsiLen * 2 - 1)``, ``fastPeriod`` ->
+        ``(isM5 ? ... : ...)``). When a name is read again, each name becomes
+        a constant after those it reads, so that the C++ grows with the
+        script's lines and not with the ways through its names. Names that
+        nest too deep for one expression become constants too.
+        """
+        @cache
+        def reads_of(text: str) -> dict[int, str]:
+            reads, _ = self._ctor_dependencies(self._parse_ctor_expr(text))
+            return {read.loc.col - 1: read.name for read in reads
+                    if read.name in self._derived_input_expr
+                    and not self._known_var_is_lexically_shadowed(read.name)}
+
+        order: list[str] = []
+        seen: set[str] = set()
+        by_constants = False
+
+        def collect(text: str, depth: int) -> None:
+            nonlocal by_constants
+            for name in reads_of(text).values():
+                if name in seen or depth > 32:
+                    by_constants = True
+                if name not in seen:
+                    seen.add(name)
+                    collect(self._derived_input_expr[name], depth + 1)
+                    order.append(name)
+
+        collect(arg_str, 0)
+        spelled: dict[str, str] = {}
+        constants: dict[str, str] = {}
+
+        def spell(text: str) -> str:
+            at = reads_of(text)
+            return sub_identifiers(
+                text, lambda p: spelled.get(at.get(p.start()), p.group(0)))
+
+        for name in order:
+            text = spell(self._derived_input_expr[name])
+            if by_constants:
+                constant = f"_pf_len_{len(constants)}"
+                while constant in self._safe_name_bound:
+                    constant += "_"
+                constants[constant] = text
+                spelled[name] = constant
+            else:
+                spelled[name] = f"({text})"
+        return spell(arg_str), constants, seen
+
+    def _render_reset_tokens(self, expr: str) -> str:
+        """The C++ of a length's text, token by token."""
         # 1) timeframe.<member> -> C++ (before ident substitution so the
         # member names don't get caught by the identifier pass). Use a
         # targeted regex so e.g. ``isminutes`` is not confused with
@@ -7322,22 +7612,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         # Identifier tokens only: a string literal's text is not identifiers
         # (a literal that spells an input's or a constant's name stays as is).
-        rewritten = sub_identifiers(expr, _sub)
-
-        # 5) Preserve the base renderer's decision to narrow.
-        # If any math.* function appears (returns double) OR a timeframe.*
-        # boolean is part of a ternary whose branches are doubles, wrap the
-        # whole expression in an explicit int cast so the TA ctor gets an
-        # integer length.
-        had_math = "std::" in rewritten or bool(re.search(r"\btimeframe\b", expanded))
-        if had_math:
-            if pine_type == PineType.FLOAT:
-                return self._coerce_double_slot(rewritten, None)
-            return checked_int_length(rewritten)
-        return rewritten
+        return sub_identifiers(expr, _sub)
 
     def _lower_reset_expr_via_visitor(
         self, node: ASTNode, pine_type: PineType = PineType.INT,
+        constants: dict[str, ASTNode] | None = None,
     ) -> str | None:
         """Lower the expanded argument through the expression visitor the statement path uses,
         so operator grouping and Pine numeric typing are preserved identically
@@ -7351,10 +7630,21 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         ``math.*`` / ``timeframe.*`` members lower through the visitor's own
         handlers (same C++ the statement path would emit).
 
+        ``constants`` are the names the argument reads that are worked out
+        first, each once. A constant has the type its expression has where a
+        script stores it, so the value is the one the script's variable gets.
+
         Returns None if lowering fails, so the caller can use the fallback."""
         prev = self._reset_input_getter_mode
         self._reset_input_getter_mode = True
+        self._length_constants = {}
+        lines = ""
         try:
+            for name, value in (constants or {}).items():
+                cpp_type = self._infer_type(value)
+                text = self._coerce_int_slot(self._visit_expr(value), value, cpp_type)
+                lines += f"const {cpp_type} {name} = {text}; "
+                self._length_constants[name] = cpp_type
             rendered = self._visit_expr(node)
         except Exception:
             return None
@@ -7367,13 +7657,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # or a ``timeframe.*`` helper (which references script_tf_).
         # A bare int / identifier length carries none of these and is left
         # unwrapped, so simple sites stay byte-identical to the legacy output.
-        if ("std::" in rendered or "(double)" in rendered
+        # A constant can be a double.
+        if (lines or "std::" in rendered or "(double)" in rendered
                 or "script_tf_" in rendered):
             if pine_type == PineType.FLOAT:
                 # Check an integer's sentinel before promoting it to double.
-                return self._coerce_double_slot(rendered, node)
-            return checked_int_length(rendered)
-        return rendered
+                rendered = self._coerce_double_slot(rendered, node)
+            else:
+                rendered = checked_int_length(rendered)
+        return f"([&]() {{ {lines}return {rendered}; }}())" if lines else rendered
 
 
     def _ta_run_ctor_args(self, site: TACallSite) -> tuple[list[str], bool]:

@@ -11,9 +11,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from ..ast_nodes import (
-    ASTNode, Assignment, EnumDecl, ForInStmt, ForStmt, FuncCall, FuncDef,
+    ASTNode, Assignment, BinOp, EnumDecl, ForInStmt, ForStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, Program, StrategyDecl, Subscript, SwitchStmt,
-    TupleAssign, TypeDecl, VarDecl, WhileStmt,
+    Ternary, TupleAssign, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
 from ..errors import Phase
 from ..library_inline import is_source_form
@@ -27,7 +27,15 @@ from .tables import BUILTIN_VARS
 _VALUE_USE = "pf_authored_value_use"
 _WRITE_DECL = "pf_write_declaration"
 _RECEIVER_TYPE = "pf_receiver_type"
-_GLOBAL_ONLY_CALLS = frozenset({"strategy.risk.allow_entry_in"})
+# The risk rules of a strategy are written in global scope only.
+_GLOBAL_ONLY_CALLS = frozenset({
+    "strategy.risk.allow_entry_in",
+    "strategy.risk.max_cons_loss_days",
+    "strategy.risk.max_drawdown",
+    "strategy.risk.max_intraday_filled_orders",
+    "strategy.risk.max_intraday_loss",
+    "strategy.risk.max_position_size",
+})
 
 
 @dataclass(frozen=True)
@@ -45,6 +53,8 @@ class _Binding:
     position: int
     kind: str
     callable: str | None = None
+    # What a history read of the name reads (``ValueBindings.history_kind``).
+    history: str | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +127,27 @@ class ValueBindings(DiagnosticsHelper):
     def copied_history_parameters(func: FuncDef | MethodDef) -> tuple[str, ...]:
         return (func.annotations or {}).get("copied_history_parameters", ())
 
+    @staticmethod
+    def history_kind(read: Subscript) -> tuple[str, str] | None:
+        """What a history read reads, and its name, where TradingView may hold
+        no history values: a loop's own variable, an operation on one, a local
+        of a loop's body or a parameter."""
+        pending = [read.object]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (BinOp, UnaryOp, Ternary)):
+                pending.extend(syntax_children(node))
+                continue
+            use = (node.annotations or {}).get(_VALUE_USE)
+            binding = use.binding if isinstance(use, _ValueUse) else None
+            if binding is None or binding.history is None:
+                continue
+            if node is read.object:
+                return binding.history, node.name
+            if binding.kind == "loop":
+                return "operation", node.name
+        return None
+
     def __init__(self, program: Program, filename: str,
                  budget: TimeBudget | None = None) -> None:
         self.program = program
@@ -130,6 +161,7 @@ class ValueBindings(DiagnosticsHelper):
         self.callable_declarations: dict[str, int] = {}
         self.call_owners: dict[int, str] = {}
         self._callable_key: str | None = None
+        self._loop_depth = 0
         self.written_declarations: set[tuple[int, str]] = set()
         # Current-tree identities for numeric source queries. Authored-use
         # annotations can retain pre-lowering identities through a copy.
@@ -143,12 +175,13 @@ class ValueBindings(DiagnosticsHelper):
         self.scopes.append(scope)
         return scope
 
-    def _declare(self, scope: _Scope, name: str, node: ASTNode, kind: str) -> None:
+    def _declare(self, scope: _Scope, name: str, node: ASTNode, kind: str,
+                 history: str | None = None) -> None:
         if name == "_":
             return
         self.position += 1
         scope.declarations.setdefault(name, []).append(
-            _Binding(name, id(node), self.position, kind, scope.callable),
+            _Binding(name, id(node), self.position, kind, scope.callable, history),
         )
 
     def binding_of(self, node: Identifier) -> BindingInfo | None:
@@ -385,7 +418,8 @@ class ValueBindings(DiagnosticsHelper):
         such as ``dayofweek.monday`` keeps its spelling.
         """
         for node, _scope, _position, role in self.uses:
-            key = self.declaration_bindings.get(id(node))
+            # An argument copied into a helper keeps its caller's declaration.
+            key = self.ctor_binding(node)
             if key not in names:
                 continue
             if self.budget is not None:
@@ -518,6 +552,11 @@ class ValueBindings(DiagnosticsHelper):
     def _block(self, body: list, parent: _Scope) -> None:
         self._body(body, self._scope(parent, "block"))
 
+    def _loop_body(self, body: list, scope: _Scope) -> None:
+        self._loop_depth += 1
+        self._body(body, scope)
+        self._loop_depth -= 1
+
     def _default(self, value: ASTNode | None, parent: _Scope) -> None:
         # Defaults keep main's handling of preceding globals. Parameters and
         # fields do not introduce value bindings in the default's environment.
@@ -559,7 +598,7 @@ class ValueBindings(DiagnosticsHelper):
             key = f"{node.type_name}.{node.name}" if isinstance(node, MethodDef) else node.name
             self.callable_declarations[key] = id(node)
             for name in node.params:
-                self._declare(local, name, node, "parameter")
+                self._declare(local, name, node, "parameter", "parameter")
             self._callable_key = key
             self._body(node.body, local)
             self._callable_key = None
@@ -573,6 +612,7 @@ class ValueBindings(DiagnosticsHelper):
             for name in _declared_names(node):
                 self._declare(
                     scope, name, node, "global" if scope.kind == "global" else "local",
+                    "loop local" if self._loop_depth else None,
                 )
         elif isinstance(node, Assignment):
             # Locate the first offending authored use, including a write to a
@@ -591,19 +631,19 @@ class ValueBindings(DiagnosticsHelper):
             self._visit(node.start, scope)
             local = self._scope(scope, "block")
             for name in _declared_names(node):
-                self._declare(local, name, node, "loop")
+                self._declare(local, name, node, "loop", "counter")
             self._visit(node.end, local)
             self._visit(node.step, local)
-            self._body(node.body, local)
+            self._loop_body(node.body, local)
         elif isinstance(node, ForInStmt):
             self._visit(node.iterable, scope)
             local = self._scope(scope, "block")
             for name in _declared_names(node):
-                self._declare(local, name, node, "loop")
-            self._body(node.body, local)
+                self._declare(local, name, node, "loop", "pair" if node.vars else "element")
+            self._loop_body(node.body, local)
         elif isinstance(node, WhileStmt):
             self._visit(node.condition, scope)
-            self._block(node.body, scope)
+            self._loop_body(node.body, self._scope(scope, "block"))
         elif isinstance(node, SwitchStmt):
             self._visit(node.expr, scope)
             for expr, body in node.cases:

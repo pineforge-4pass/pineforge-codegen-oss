@@ -40,7 +40,7 @@ def test_function_last_bindings_replay_tradingview_tape(tmp_path_factory):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("function_last_binding")
     exits = replay(engine, base, {"probe": Build(source("xc_decl_return", FIXTURES))})
-    tape = {k: v for k, v in tape_exits("xc_decl_return", FIXTURES).items() if v}
+    tape = tape_exits("xc_decl_return", FIXTURES).only(lambda ms, signal: signal)
     assert len(tape) == 96
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])

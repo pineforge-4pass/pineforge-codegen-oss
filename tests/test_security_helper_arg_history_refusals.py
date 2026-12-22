@@ -27,7 +27,8 @@ from tests._compile import historical_security_lookahead_projection_setup
 from tests._legacy_cpp import without_id_sites_receipt, without_restore_script_state
 from tests.test_security_helper_arg_history import (
     _CHART_CLOSES, _HOURLY_OPENS, _HOUR_MS, _assert_completed, _assert_sampled_sites,
-    _assert_values, _difference, _run_requested, _sma, _source as _requested_source,
+    _assert_values, _body_samples, _difference, _run_requested, _sma,
+    _source as _requested_source,
 )
 from tests.test_security_helper_local_var import _compile_and_run, _eval_body
 
@@ -79,11 +80,6 @@ _ROWS = [
         "h(close - open)", "PF-E3096",
         method_sha256="f52586134258afe742164ba4e5dc025e2743dc569e8501c1b1582f2fef927d4a",
     ), id="branch-in-root-helper"),
-    pytest.param(_Refusal(
-        "f(x) => x[2] - x\n"
-        "h(d) =>\n    r = 0.0\n    for i = 0 to 1\n        r := f(d)\n    r\n",
-        "h(close - open)", "PF-E3096",
-    ), id="loop-in-root-helper"),
     pytest.param(_Refusal(
         "f(x) => x[2] - x\nh(d) =>\n    var float r = f(d)\n    r\n",
         "h(close - open)", "PF-E3096",
@@ -262,6 +258,18 @@ def test_mutable_source_history_uses_last_full_overwrite_before_request():
             assert math.isnan(observed.value), (observed, control)
         else:
             assert observed.value == control.value, (observed, control)
+
+
+def test_argument_history_in_a_helper_loop_keeps_one_slot_for_each_bar():
+    # The last call of a bar is its one slot
+    # (tests/fixtures/function_global_history/README.md), so both passes read
+    # the body of two requested bars before: na, na, 2 - 4, 3 - 5 and 4 - 6.
+    cpp = transpile(_source(_Refusal(
+        "f(x) => x[2] - x\n"
+        "h(d) =>\n    r = 0.0\n    for i = 0 to 1\n        r := f(d)\n    r\n",
+        "h(close - open)", "",
+    )))
+    _assert_completed(_run_requested(cpp)["chart15"], _difference(_body_samples()))
 
 
 def _assert_unchanged_method(row, monkeypatch):

@@ -101,6 +101,7 @@ from ..ast_nodes import (
     MemberAccess,
     MethodDef,
     NaLiteral,
+    NumberLiteral,
     StrategyDecl,
     Subscript,
     SwitchStmt,
@@ -113,6 +114,7 @@ from ..ast_nodes import (
 )
 from ..symbols import PineType, TypeSpec, method_receiver_type_name
 from ..external_requests import UNPINNED_ANNOTATION
+from ..operator_chains import MAX_LEFT_DEEP_OPERANDS
 from ..security_contexts import ScriptIndex
 from .for_loops import for_continuation
 from .helpers import NA_PRESERVING_INT_TYPES, cpp_code_only, na_preserving_int_cast
@@ -525,6 +527,9 @@ class StmtVisitor:
                             else node.expr.kwargs[first_param]
                         )
                         val = self._visit_expr(first_arg)
+                        if cast_type == "double":
+                            # A missing int reaches the setter as a missing double.
+                            val = self._coerce_int_slot(val, first_arg, cast_type)
                         # The percent flag travels with the matching setter so
                         # every risk update atomically replaces both fields.
                         if risk_func in ("max_drawdown", "max_intraday_loss"):
@@ -536,7 +541,8 @@ class StmtVisitor:
                             if is_pct is None:
                                 # Mutable aliases and computed enums must use
                                 # the value at this call, not an initializer.
-                                type_value = self._strategy_qty_type_arg(type_arg)
+                                type_value = self._strategy_qty_type_arg(
+                                    type_arg, "type", f"strategy.risk.{risk_func}")
                                 percent_flag = (
                                     f"(({type_value}) == "
                                     "static_cast<int>(QtyType::PERCENT_OF_EQUITY))"
@@ -548,7 +554,14 @@ class StmtVisitor:
                                 f"{percent_flag});"
                             )
                         else:
-                            lines.append(f"{pad}{setter}(({cast_type})({val}));")
+                            # A missing count stays missing: (int) of a missing
+                            # double is undefined, and 0 on arm64. A number the
+                            # script writes can't be missing and keeps its text.
+                            if cast_type == "int" and not isinstance(first_arg, NumberLiteral):
+                                value = self._coerce_int_slot_with_cast(val, first_arg, cast_type)
+                            else:
+                                value = f"({cast_type})({val})"
+                            lines.append(f"{pad}{setter}({value});")
                         return
             if self._is_skip_expr(node.expr):
                 return
@@ -1047,16 +1060,7 @@ class StmtVisitor:
             ta_name = self._ta_member_name(site)
 
             def step() -> str:
-                compute_args = self._ta_compute_args_for_site(site)
-                # A ta.sma call a loop can run several times on a bar keeps one
-                # sample per bar (``_ta_one_sample_per_bar_cpp``, codegen/ta.py).
-                once_per_bar = self._ta_one_sample_per_bar_cpp(ta_name, compute_args)
-                if once_per_bar is not None:
-                    return once_per_bar
-                return (
-                    f"(history_advances_new_bar() ? {ta_name}.compute({compute_args}) "
-                    f": {ta_name}.recompute({compute_args}))"
-                )
+                return self._ta_step_cpp(ta_name, self._ta_compute_args_for_site(site))
 
             ta_expr = self._staged_call_expr(node.value, step)
             ret_type = (
@@ -1212,15 +1216,18 @@ class StmtVisitor:
         match those semantics (C++ ``/=`` would do integer division on int
         operands; ``%=`` does not even compile for doubles). Returns None
         for operators where the native C++ compound form is correct
-        (+=, -=, *=).
+        (+=, -=, *= of numbers). A text is joined by an addition, which checks
+        its end; it hands its memory over and so still grows in place. A series
+        is read as a copy already.
         """
         # Requested helper state has its own physical type. A missing integer
         # must be tested before operating on either operand.
         target_type = series_type or self._infer_type(target_node)
         if (op == "+=" and target_type == "std::string"
-                and getattr(self, "_may_split_utf16", False)
-                and self._infer_type(value_node) == "std::string"):
-            return self._rejoin_string_units(f"({target_read} + {val_cpp})")
+                and not self._is_na_expr(value_node)):
+            self._joins_texts = True
+            text = target_read if target_read.endswith("[0]") else f"std::move({target_read})"
+            return self._rejoin_string_units(f"({text} + {val_cpp})")
         if (target_type != "std::string" and series_type != "double"
                 and (series_type == "int64_t" or self._integer_na_operand(target_node)
                      or self._integer_na_operand(value_node))):
@@ -1254,11 +1261,20 @@ class StmtVisitor:
             lines.append(f"{pad}{start}auto {value}{index} = ({cpp});")
         lines.append(f"{pad}    auto&& {slot} = ({target_cpp});")
         joined, total = node.target, slot
+        long = len(parts) >= MAX_LEFT_DEEP_OPERANDS
+        if long:
+            total = "_pf_chain"
+            lines.append(f"{pad}    double {total} = {slot};")
         for index, (op, part) in enumerate(parts):
             name = f"{value}{index}"
-            total = (self._compound_assign_rhs(total, f"{op}=", name, joined, part)
-                     or f"({total} {op} {name})")
-            joined = BinOp(left=joined, op=op, right=part, loc=node.loc)
+            step = (self._compound_assign_rhs(total, f"{op}=", name, joined, part)
+                    or f"({total} {op} {name})")
+            if long:
+                # A bracket for each part would pass the compiler's limit.
+                lines.append(f"{pad}    {total} = {step};")
+            else:
+                total = step
+                joined = BinOp(left=joined, op=op, right=part, loc=node.loc)
         lines.append(f"{pad}    {slot} = {total}; }}")
 
     def _matrix_rhs_specs(self, value: ASTNode | None) -> list[TypeSpec]:
@@ -1529,6 +1545,7 @@ class StmtVisitor:
                     lines.append(f"{pad}{safe}.update({rhs});")
                 else:
                     # Compound assignment: x += y → x.update(x[0] + y)
+                    self._joins_texts |= self._series_type_for(target_name) == "std::string"
                     op_char = node.op[0]  # e.g., "+" from "+="
                     combined = self._coerce_int_slot(
                         f"{safe}[0] {op_char} {val_cpp}", node.value, elem_int,
@@ -1764,10 +1781,7 @@ class StmtVisitor:
             result_var = f"_result_{ta_mem}"
 
             def step() -> str:
-                compute_args = self._ta_compute_args_for_site(site)
-                return (f"(history_advances_new_bar() ? "
-                        f"{ta_mem}.compute({compute_args}) : "
-                        f"{ta_mem}.recompute({compute_args}))")
+                return self._ta_step_cpp(ta_mem, self._ta_compute_args_for_site(site))
 
             lines.append(
                 f"{pad}auto {result_var} = {self._staged_call_expr(node.value, step)};")
@@ -2273,9 +2287,10 @@ class StmtVisitor:
         """Whether a counted-loop bound can hold the integer na sentinel at run time.
 
         The header guard is needed only for a bound that reads a history value, spells na,
-        or reads a name the integer-missing analysis cannot prove present. Calls over present
-        arguments (``int(n / 2)``, a helper called with literals) cannot become missing and
-        keep the established C++ of integer loops; a callee's own name is not a value read.
+        reads a trade, which need not exist, or reads a name the integer-missing analysis
+        cannot prove present. Other calls over present arguments (``int(n / 2)``, a helper
+        called with literals) cannot become missing and keep the established C++ of integer
+        loops; a callee's own name is not a value read.
         """
         if operand is None:
             return False
@@ -2283,6 +2298,7 @@ class StmtVisitor:
         callees = {id(part.callee) for part in parts if isinstance(part, FuncCall)}
         return any(
             isinstance(part, (NaLiteral, Subscript))
+            or self._reads_trade_whole_number(part)
             or (isinstance(part, Identifier) and id(part) not in callees
                 and self._integer_na_operand(part))
             for part in parts)
@@ -2402,6 +2418,9 @@ class StmtVisitor:
             na_capable = (
                 guard_na or start_cpp != f"({start})"
                 or end_cpp != f"({end})" or step_cpp != f"({step})"
+                or any(self._reads_trade_whole_number(part)
+                       for bound in (node.start, node.end, node.step)
+                       for part in self._walk_ast(bound))
             )
         lines.append(f"{inner}{counter_cpp_type} {e_var} = {end_cpp};")
         lines.append(f"{inner}{counter_cpp_type} {step_var} = {step_cpp};")

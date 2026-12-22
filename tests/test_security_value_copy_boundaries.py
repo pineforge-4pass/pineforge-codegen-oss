@@ -114,14 +114,14 @@ def test_copy_capture_adds_only_its_sources_to_requests_that_read_it():
 
 
 def test_copy_retention_follows_a_global_missing_from_the_expression_map():
-    # The method's local history occupies the series spelling before the
-    # global is declared. The global still depends on the pre-store copy.
+    # A loop's variable keeps its written name, so the read of its history
+    # occupies the series spelling before the global is declared. The global
+    # still depends on the pre-store copy.
     source = """//@version=6
 strategy("Copy dependencies")
-method prior(float value) =>
-    derived = value
-    derived[1]
-previous = close.prior()
+float seen = 0.0
+for derived in array.from(close, open)
+    seen += nz(derived[1])
 var float total = 0.0
 saved = total
 total += close

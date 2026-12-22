@@ -361,12 +361,14 @@ _order("order", _sig([
 # The support checker and analyzer count only these arguments as exit levels.
 STRATEGY_EXIT_FIXED_PARAMS = frozenset({"profit", "loss", "limit", "stop"})
 STRATEGY_EXIT_TRAILING_PARAMS = frozenset({"trail_price", "trail_points", "trail_offset"})
+# In the order in which the engine's exit call takes them.
+STRATEGY_EXIT_ALERT_TEXTS = ("alert_message", "alert_profit", "alert_loss", "alert_trailing")
 
 _order("exit", _sig([
     ("id", S), ("from_entry", S, ""),
     ("qty", F, None), ("qty_percent", F, None),
-    ("profit", F, None), ("loss", F, None),
-    ("limit", F, None), ("stop", F, None),
+    ("profit", F, None), ("limit", F, None),
+    ("loss", F, None), ("stop", F, None),
     ("trail_price", F, None), ("trail_points", F, None),
     ("trail_offset", F, None),
     ("oca_name", S, None),
@@ -800,11 +802,13 @@ class SizingConstant:
 
 
 # The complete strategy sizing constant class. Its numeric codes belong only
-# to the host API; an ordinary expression reads the string value.
+# to the host API; an ordinary expression reads the string value. TradingView
+# names the three texts when it refuses another one (CE10036): the text of
+# strategy.cash is not the constant's name.
 STRATEGY_SIZING_CONSTANTS = {
     "strategy.fixed": SizingConstant("fixed", 0, "FIXED"),
     "strategy.percent_of_equity": SizingConstant("percent_of_equity", 1, "PERCENT_OF_EQUITY"),
-    "strategy.cash": SizingConstant("cash", 2, "CASH"),
+    "strategy.cash": SizingConstant("cash_per_order", 2, "CASH"),
 }
 
 
@@ -902,9 +906,9 @@ _STRATEGY_VARIABLE_DECLARATIONS: dict[str, PineType | _StorageOnlyType | SizingC
     "strategy.commission.cash_per_contract": _StorageOnlyType(I),
     "strategy.commission.cash_per_order": _StorageOnlyType(I),
     # OCA constants
-    "strategy.oca.cancel": _StorageOnlyType(I),
-    "strategy.oca.reduce": _StorageOnlyType(I),
-    "strategy.oca.none": _StorageOnlyType(I),
+    "strategy.oca.cancel": _StorageOnlyType(S),
+    "strategy.oca.reduce": _StorageOnlyType(S),
+    "strategy.oca.none": _StorageOnlyType(S),
     # Direction constants
     "strategy.direction.all": S,
     "strategy.direction.long": S,

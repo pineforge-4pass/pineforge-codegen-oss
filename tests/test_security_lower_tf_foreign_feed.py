@@ -145,6 +145,21 @@ def test_foreign_array_registers_its_symbol_and_timeframe():
     assert 'register_security_lower_tf_eval(0, _pf_symbol, "1", input_tf_);' in cpp
 
 
+@pytest.mark.parametrize("argument, last", [
+    pytest.param("ignore_invalid_symbol = true", ", true", id="named"),
+    pytest.param("true", ", true", id="fourth"),
+    pytest.param("ignore_invalid_symbol = useChart",
+                 ', static_cast<bool>(get_input_bool("Use chart", true))', id="input"),
+    pytest.param("ignore_invalid_symbol = false", "", id="false"),
+])
+def test_foreign_array_registers_the_invalid_symbol_flag(argument, last):
+    # The last parameter of the engine's registration; its header has it false
+    # by default.
+    cpp = transpile(HEAD + CHOICE + _price("security_lower_tf", f'{OTHER}, "1", close, {argument}')
+                    + TRADE)
+    assert f'register_security_lower_tf_eval(0, _pf_symbol, "1", input_tf_{last});' in cpp
+
+
 def test_foreign_array_commits_history_on_every_delivered_bar():
     cpp = transpile(HEAD + _price("security_lower_tf", f'{OTHER}, "1", close[1]') + TRADE)
     assert ("if (pineforge::source::PineStrategyHost::current_request_delivery(0).actual_complete) {\n"

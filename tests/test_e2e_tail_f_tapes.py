@@ -11,7 +11,9 @@ XGBoostMini/1`` passes ``matrix.row(X, i)`` to a method's array parameter.
 Each rule is pinned by a synthetic probe's tape (``fixtures/tail_f_tv``,
 TradingView export), replayed here on the corpus ETH 15m feed from
 TradingView's first bar, 2025-04-01 00:00 UTC: every TradingView trade's
-entry, exit and exit comment. Two replays read the synthetic libraries
+entry, exit and exit comment, and no other trade, price or size
+(``tests/_tape_trades.py``). The probes order the whole equity, so every
+replay runs with the symbol's lot size. Two replays read the synthetic libraries
 ``pftest/ArmLine/1`` and ``pftest/Overloads/1`` through the verifier's path
 (``transpile_json`` with the library environment of the script's own
 requests manifest).
@@ -28,9 +30,10 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
-from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
+from tests._e2e import Build, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
 from tests._pine_libraries import Layout
 from tests._private_fixtures import private_fixture
+from tests._tape_trades import assert_same_trades, tape_trades, trades_in_lots
 
 FIXTURES = Path(__file__).parent / "fixtures" / "tail_f_tv"
 # Trade lists of an index kept in a private repository (overlaid onto the paired engine tree); their test skips without them.
@@ -110,7 +113,8 @@ def tape_runs(tmp_path_factory):
 def test_the_build_replays_the_tradingview_tape(tape_runs, name):
     engine, base, feed, runs = tape_runs
     ok(runs, name)
-    by_entry = {t["entry_time"]: t for t in closed_trades(engine, base / name, feed)}
+    ours = trades_in_lots(engine, base / name, feed)
+    by_entry = {t["entry_time"]: t for t in ours}
     tape = _tape(REPLAYS[name])
     assert len(tape) == 41
     misses = []
@@ -120,6 +124,7 @@ def test_the_build_replays_the_tradingview_tape(tape_runs, name):
         if got != trade["exit"]:
             misses.append(f"tape {trade['exit']}, engine {got}")
     assert not misses, misses[:3]
+    assert_same_trades(tape_trades(_tape_file(REPLAYS[name])), ours)
 
 
 def test_a_returned_array_passed_on_is_refused():

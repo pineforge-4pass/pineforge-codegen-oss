@@ -41,8 +41,17 @@ from .history_sharing import (
     CACHED_COLLECTION_HISTORY_CPP, HISTORY_VERSION_CLOCK_CPP, HistorySharingPlan,
 )
 from .memory_sites import note_list
+from .object_memory import OBJECT_MEMORY_BEGIN, OBJECT_MEMORY_END
 from .tables import ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS
 
+
+# In a script with a type of its own the copies hold objects too.
+_KEPT_COPIES_CPP = f"""
+    {OBJECT_MEMORY_BEGIN}
+    const Series<std::shared_ptr<const T>>& kept() const {{ return slots_; }}
+    {OBJECT_MEMORY_END}
+private:
+"""
 
 _CONCAT_HISTORY_MEMBERS = r"""
 private:
@@ -547,7 +556,10 @@ class CollectionHistoryEmitter:
             lines.append(COLLECTION_HISTORY_MATRIX_CPP.strip("\n"))
         if any(spec.element != float_spec for spec in matrices):
             lines.append(COLLECTION_HISTORY_GENERIC_MATRIX_CPP.strip("\n"))
-        lines.append(COLLECTION_HISTORY_CLASS_CPP.strip("\n"))
+        history_class = COLLECTION_HISTORY_CLASS_CPP.strip("\n")
+        if self._udt_defs:
+            history_class = history_class.replace("\nprivate:\n", _KEPT_COPIES_CPP)
+        lines.append(history_class)
         if self._callable_histories:
             lines.append(_LOCAL_ARRAY_HISTORY_CPP.strip("\n"))
         plan = self._history_sharing_plan()
@@ -696,14 +708,14 @@ class CollectionHistoryEmitter:
         return f"{member}.is_na({index})"
 
     def _matrix_history_method_expr(self, receiver, method: str, spec, node) -> str:
-        """A matrix method called on a matrix's history, lowered as the
-        variable's own method call is (visit_call: a matrix variable's
-        method)."""
+        """A matrix method called on a matrix's history or on a record's
+        matrix, lowered as the variable's own method call is (visit_call:
+        a matrix variable's method)."""
         recv = self._visit_expr(receiver)
         self._check_matrix_method_allowed(method, spec, node)
         raw_args = self._matrix_method_arg_nodes(method, node)
         args = self._matrix_bool_value_args(
-            method, [self._visit_expr(a) if a is not None else None for a in raw_args], raw_args, spec)
+            method, self._matrix_method_args(method, raw_args), raw_args, spec)
         try:
             return self._matrix_method_expr(recv, method, args, raw_args, node)
         except IndexError:

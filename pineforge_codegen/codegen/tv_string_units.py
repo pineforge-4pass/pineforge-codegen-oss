@@ -26,11 +26,29 @@ TV_STRING_UNITS_CPP = r"""
 #include <stdexcept>
 #include <type_traits>
 
+// One unit for each character, two for one of four bytes. Eight bytes at a time: a script may ask
+// for the length of a long text in every turn of a loop.
 inline int _pf_u16_length(const std::string& text) {
-    std::size_t units = 0;
-    for (const char c : text) {
-        const unsigned char byte = static_cast<unsigned char>(c);
-        if ((byte & 0xC0u) != 0x80u) units += byte >= 0xF0u ? 2 : 1;
+    constexpr std::uint64_t ones = 0x0101010101010101u;
+    const char* at = text.data();
+    const char* const end = at + text.size();
+    std::size_t units = text.size();
+    for (; end - at >= 8; at += 8) {
+        // Spelled byte by byte; a compiler makes one read of the eight.
+        const auto byte = [at](int i) {
+            return static_cast<std::uint64_t>(static_cast<unsigned char>(at[i])) << (8 * i);
+        };
+        const std::uint64_t word = byte(0) | byte(1) | byte(2) | byte(3)
+                                 | byte(4) | byte(5) | byte(6) | byte(7);
+        if ((word & (ones << 7)) == 0) continue;
+        const std::uint64_t inside = (word >> 7) & ~(word >> 6) & ones;
+        const std::uint64_t four = (word >> 7) & (word >> 6) & (word >> 5) & (word >> 4) & ones;
+        units += static_cast<std::size_t>((four * ones >> 56) - (inside * ones >> 56));
+    }
+    for (; at != end; ++at) {
+        const unsigned char byte = static_cast<unsigned char>(*at);
+        if ((byte & 0xC0u) == 0x80u) --units;
+        if (byte >= 0xF0u) ++units;
     }
     return static_cast<int>(units);
 }

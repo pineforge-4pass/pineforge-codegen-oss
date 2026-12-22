@@ -262,6 +262,10 @@ fallback = untyped(close - open)
         # Equal base signatures with different qualifiers keep the qualifier-only path.
         "probe(simple int value) => value + 100\n"
         "probe(series int value) => value + 900\nresult = probe(7)\n",
+        # Methods of two types are told apart by their receiver alone.
+        "type Near\n    float level\ntype Far\n    float level\n"
+        "method read(Near this) => this.level\nmethod read(Far this) => this.level * 2\n"
+        "near = Near.new(close)\nfar = Far.new(open)\nresult = near.read() + far.read()\n",
     ],
 )
 def test_unresolved_definition_groups_keep_byte_identical_output(
@@ -457,3 +461,145 @@ integer = probe(2, "1")
     assert 'register_security_eval(0, "1", input_tf_, false, false);' in cpp
     assert 'register_security_eval(1, "2", input_tf_, false, false);' in cpp
     compile_cpp(cpp, label="overload security contexts")
+
+
+SHOW = """show(float v) => v
+show(array<float> v) => v.sum()
+"""
+
+
+# "Overloaded definitions must have different parameter types" (PF-E2055), so the
+# types of a call's arguments tell which definition it means.
+@pytest.mark.parametrize(
+    "body, fields, expected",
+    [
+        # The close is 12.5; the close and the open together are 12.5+10=22.5.
+        pytest.param(
+            SHOW + "a = show(close)\nb = show(array.from(close, open))\nplot(a + b)\n",
+            ("a", "b"), "12.5 22.5\n", id="float-and-array"),
+        # Whole numbers give 1+2+1000=1003; a float among them makes a float array, 12.5+2=14.5.
+        pytest.param(
+            "total(array<int> v) => v.sum() + 1000\ntotal(array<float> v) => v.sum()\n"
+            "whole = total(array.from(1, 2))\npart = total(array.from(close, 2))\n",
+            ("whole", "part"), "1003 14.5\n", id="array-elements"),
+        # The matrix holds the close 12.5, the map the open 10.
+        pytest.param(
+            "peek(matrix<float> held) => held.get(0, 0)\n"
+            "peek(map<string, float> held) => held.get(\"x\")\n"
+            "grid = matrix.new<float>(1, 1, close)\nbook = map.new<string, float>()\n"
+            "book.put(\"x\", open)\nfirst = peek(grid)\nsecond = peek(book)\n",
+            ("first", "second"), "12.5 10\n", id="matrix-and-map"),
+        # The line starts at the low 9; the label stands at the close, 12.5+100=112.5.
+        pytest.param(
+            "top(line mark) => line.get_y1(mark)\ntop(label mark) => label.get_y(mark) + 100\n"
+            "trend = line.new(bar_index, low, bar_index, high)\n"
+            "note = label.new(bar_index, close)\nfirst = top(trend)\nsecond = top(note)\n",
+            ("first", "second"), "9 112.5\n", id="line-and-label"),
+        # The point holds the close 12.5; the float is the open, 10+1=11.
+        pytest.param(
+            "level(chart.point at) => at.price\nlevel(float at) => at + 1\n"
+            "corner = chart.point.new(time, bar_index, close)\n"
+            "first = level(corner)\nsecond = level(open)\n",
+            ("first", "second"), "12.5 11\n", id="point-and-float"),
+        # The table's definition gives 1, the other one the close 12.5.
+        pytest.param(
+            "cells(table shown) => 1\ncells(float shown) => shown\n"
+            "var table panel = table.new(position.top_right, 1, 1)\n"
+            "first = cells(panel)\nsecond = cells(close)\n",
+            ("first", "second"), "1 12.5\n", id="table-and-float"),
+        # The one field is the close 12.5; the two fields are 15 and 9, 15-9=6.
+        pytest.param(
+            "type Level\n    float price\ntype Span\n    float upper\n    float lower\n"
+            "width(Level of) => of.price\nwidth(Span of) => of.upper - of.lower\n"
+            "level = Level.new(close)\nspan = Span.new(high, low)\n"
+            "first = width(level)\nsecond = width(span)\n",
+            ("first", "second"), "12.5 6\n", id="script-types"),
+        # The named factor gives 12.5*4=50; the array's own default gives 22.5*3=67.5.
+        pytest.param(
+            "grow(float v, float times = 2) => v * times\n"
+            "grow(array<float> v, float times = 3) => v.sum() * times\n"
+            "named = grow(times = 4, v = close)\ndefaulted = grow(array.from(close, open))\n",
+            ("named", "defaulted"), "50 67.5\n", id="named-and-default"),
+        # (12.5+1)+(12.5+2)+(12.5+3)=43.5.
+        pytest.param(
+            SHOW + "added = 0.0\nfor i = 1 to 3\n    added += show(close + i)\n",
+            ("added",), "43.5\n", id="in-a-loop"),
+        # 12.5, then 12.5+10=22.5, then the four characters of the text.
+        pytest.param(
+            SHOW + "show(string v) => str.length(v)\n"
+            "first = show(close)\nsecond = show(array.from(close, open))\nthird = show(\"abcd\")\n",
+            ("first", "second", "third"), "12.5 22.5 4\n", id="three-definitions"),
+        # 2 is an int, 2+100=102; the close goes to the float, 12.5/4=3.125.
+        pytest.param(
+            "pick(int v) => v + 100\npick(float v) => v / 4\npick(array<float> v) => v.sum()\n"
+            "exact = pick(2)\nother = pick(close)\n",
+            ("exact", "other"), "102 3.125\n", id="exact-before-widened"),
+        # A literal binds to the simple parameter and a series to the other one, as in
+        # ``library_inline``: 4+100=104, and on bar 0 (0+3)/2=1.5.
+        pytest.param(
+            "slot(simple int v) => v + 100\nslot(float v) => v / 2\n"
+            "fixed = slot(4)\nmoving = slot(bar_index + 3)\n",
+            ("fixed", "moving"), "104 1.5\n", id="series-beside-a-simple-parameter"),
+        # No definition takes an int, so 3 goes to the float, 3/2=1.5; na fits it beside the text.
+        pytest.param(
+            "half(float v) => v / 2\nhalf(array<float> v) => v.sum() / 2\n"
+            "half(float v, string s) => na(v) ? str.length(s) : v\n"
+            "widened = half(3)\nmissing = half(na, \"abc\")\n",
+            ("widened", "missing"), "1.5 3\n", id="widened-and-na"),
+        # The last definition calls the first with its sum, 22.5*2=45.
+        pytest.param(
+            "twice(float v) => v * 2\ntwice(array<float> v) => twice(v.sum())\n"
+            "both = twice(array.from(close, open))\n",
+            ("both",), "45\n", id="from-the-other-definition"),
+        # The parameter without a type holds the float its only call passes.
+        pytest.param(
+            SHOW + "pass(v) => show(v)\nb = show(array.from(close, open))\na = pass(close)\n",
+            ("a", "b"), "12.5 22.5\n", id="through-an-untyped-parameter"),
+        # 12.5+10+1=23.5 with the default; 12.5+22.5=35 with the array.
+        pytest.param(
+            "type Account\n    float base\n"
+            "method add(Account this, float x, float extra = 1) => this.base + x + extra\n"
+            "method add(Account this, array<float> xs) => this.base + xs.sum()\n"
+            "account = Account.new(close)\npair = array.from(close, open)\n"
+            "first = add(account, open)\nsecond = account.add(pair)\n",
+            ("first", "second"), "23.5 35\n", id="methods-of-one-type"),
+        # The type of a split text is not told, and the last definition takes it: two parts.
+        pytest.param(
+            "count(string v) => str.length(v)\ncount(array<string> v) => v.size()\n"
+            "parts = str.split(\"ab,c\", \",\")\nfound = count(parts)\n",
+            ("found",), "2\n", id="unknown-type-that-converts"),
+    ],
+)
+def test_a_call_means_the_definition_its_types_fit(body, fields, expected) -> None:
+    assert run_emitted_tu(
+        transpile(HEADER + body), _driver(fields), opt="-O0", label="overloads of any type",
+    ) == expected
+
+
+def test_a_request_evaluates_the_definition_its_types_fit() -> None:
+    source = HEADER + SHOW + """span = request.security(syminfo.tickerid, "1", show(high - low) + 1)
+"""
+    # Both bars span 15-9=6 and 25-19=6, so either of them gives 6+1=7.
+    assert run_emitted_tu(
+        transpile(source), _driver(("span",), counts=(2,), timeframe="1"),
+        opt="-O0", label="overload in a request",
+    ) == "7\n"
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        # One untyped parameter is given a float and an array.
+        "pass(v) => show(v)\na = pass(close)\nb = pass(array.from(close, open))\n",
+        # na fits a float as well as an array.
+        "a = show(na)\nb = show(close)\n",
+    ],
+    ids=("untyped-parameter", "na"),
+)
+def test_a_call_whose_type_is_not_told_names_the_definitions(calls: str) -> None:
+    with pytest.raises(CompileError) as caught:
+        transpile(HEADER + SHOW + calls)
+    [refusal] = caught.value.diagnostics
+    # Two header lines and two definitions stand above the call.
+    assert (refusal.code, refusal.location.line) == ("PF-E5112", 5)
+    assert "show(float) or show(array<float>)" in refusal.message

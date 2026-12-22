@@ -105,7 +105,10 @@ def _eval_body(cpp: str, sec_id: int, next_sec_id: int | None) -> str:
 
 
 def _series_key(body: str) -> str:
-    match = re.search(r'_security_helper_series_\["([^"@]+_state)"\]\.size\(\)', body)
+    # Where another function has a history of the same name, the key ends in the
+    # number of this one.
+    match = re.search(
+        r'_security_helper_series_\["([^"@]+_state(?:__pfhist\d+)?)"\]\.size\(\)', body)
     assert match is not None, body
     return match.group(1)
 

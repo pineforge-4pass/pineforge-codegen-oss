@@ -324,7 +324,7 @@ CPP_STANDARD_MACROS = frozenset("""
     PINEFORGE_HAS_EXPLICIT_PINE_CAP_V1
     PINEFORGE_HAS_RUN_FAILURE_CODES_V1 PINEFORGE_HAS_TIMEZONE_STOP_V1
     PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1
-    PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1
+    PINEFORGE_HAS_MAX_UNFILLED_ORDERS_V1 PINEFORGE_HAS_LIST_LIMITS_V1
     PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1
     PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1
     PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1
@@ -332,9 +332,11 @@ CPP_STANDARD_MACROS = frozenset("""
     PINEFORGE_HAS_RUNTIME_CONTEXT_SERVICE_V1
     PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1
     PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1 PINEFORGE_HAS_SESSION_KIND_V1
+    PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1 PF_EXIT_ALERT_TEXT_ARGS
+    PINEFORGE_HAS_STANDING_DRAWINGS_V1
     _PF_NO_DATA_STOP _PF_OTHER_SYMBOL_STOP _PF_ARRAY_STOP _PF_COLLECTION_STOP
     _PF_NA_STOP _PF_LIMIT_STOP _PF_UNSUPPORTED_STOP _PF_STRING_STOP _PF_TIMEZONE_STOP
-    _PF_ENGINE_INVARIANT _PF_INVARIANT_AT _PF_SETTING_FAILURE _PF_LIST_ROOM
+    _PF_ENGINE_INVARIANT _PF_INVARIANT_AT _PF_SETTING_FAILURE _PF_LIST_ROOM _PF_LIST_MOST
     PINEFORGE_HAS_EXPLICIT_PINE_EXECUTION_ADAPTER_V1
     PINEFORGE_NO_STRATEGY_DECLS PF_PINE_TIME_HAS_SESSION_DAY
     PF_PINE_TIME_SESSION_DAY_ARGS PF_VWAP_HAS_SESSION_ANCHOR
@@ -455,7 +457,7 @@ CPP_STANDARD_MACROS |= frozenset(
 CPP_EMITTER_NAMES = frozenset("""
     GeneratedStrategy BacktestEngine Bar Series PineArray PineMap PineMatrix map_reference_value
     PineGenericMatrix PineStrategyConfig PineStrategyHost PineSecurityChartPublisher StrategyOverrides
-    SymInfo ReportC MagnifierDistribution ChartPoint Line Box Label Linefill
+    SymInfo ReportC MagnifierDistribution ChartPoint Line Box Label Linefill StandingDrawings
     std pineforge ta math report report_sink report_sequence
     source native_calendar RunFailureCode
     pine_color QtyType CommissionType XLoc YLoc RunFailureInfo
@@ -483,7 +485,7 @@ CPP_EMITTER_NAMES = frozenset("""
     pine_bar_index pine_last_bar_index prev_chart_close is_first_tick is_last_tick
     history_advances_new_bar security_series_slot_is_new last_bar_dual_entry_path
     live_position_size pending_order_count market_admission_journal
-    pine_time pine_time_close pine_time_tradingday pine_time_tradingday_calendar pine_random
+    pine_time pine_time_close pine_time_tradingday pine_time_tradingday_calendar
     pine_time_offset pine_hour pine_minute pine_second pine_dayofmonth
     pine_dayofweek pine_month pine_year pine_weekofyear
     pine_log_info pine_log_warning pine_log_error
@@ -513,7 +515,8 @@ CPP_EMITTER_NAMES = frozenset("""
     pf_box_set_lefttop pf_box_set_right pf_box_set_rightbottom pf_box_set_top
     pf_box_set_top_left_point pf_box_set_xloc
     pf_linefill_new pf_linefill_delete pf_linefill_get_line1 pf_linefill_get_line2
-    _PF_DRAWING_UNBOUNDED _PFDrawingArg _pf_drawing_get _pf_drawing_set
+    _PF_DRAWING_UNBOUNDED _PF_DRAWING_STANDING
+    _PFDrawingArg _pf_drawing_get _pf_drawing_set
     _pf_drawing_na _pf_collect_drawings _pf_collect_lines_ _pf_collect_boxes_
     _pf_collect_labels_ _pf_new _pf_held
     get_input_int get_input_float get_input_bool get_input_string
@@ -529,14 +532,14 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_insert_concat_range
     _pf_derive_prefix _pf_derive_main_tickerid
     _pf_tv_trim _pf_tv_increment_digits _pf_tv_decimal _pf_tv_pattern
-    _pf_tv_number_style
+    _pf_tv_number_style _pf_tv_keyword _pf_tv_time_style
     _pf_u16_length _pf_u16_pos _pf_u16_decode _pf_u16_encode _pf_u16_substr
     _pf_u16_substr_position _pf_u16_substr_checked
     _pf_u16_affix _pf_u16_contains _pf_u16_half_at _pf_u16_has_half _pf_u16_rejoin
     _pf_case_range_contains _pf_case_full_map _pf_case_simple_map
     _pf_case_decode _pf_case_encode _pf_case_before_cased _pf_case_after_cased
     _pf_case_map _pf_case_upper _pf_case_lower _pf_case_char
-    _pf_whole_steps _pf_round_digits _pf_round_to_mintick_
+    _pf_whole_steps _pf_on_step _pf_round_digits _pf_round_to_mintick_
     _pf_u8_decode_points _pf_u8_match _pf_u8_trim
     _security_helper_series_ _security_helper_series_str_ _security_helper_series_int_
     _use_precalc _var_initialized _ta_initialized_ _inputs_initialized_
@@ -549,6 +552,8 @@ CPP_EMITTER_NAMES = frozenset("""
     _PFPivotPointLevels _PFArrayField _PFTvFormatValue
     _PFCollectionTraits _PFArrayHistoryValue _PFCollectionHistory _PFLocalArrayHistory
     _PFListRoom
+    _PFText _pf_text_end _pf_text_units _pf_text_check _pf_text_room
+    _pf_text_repeat_room _pf_text_replace_room _pf_text_replace_all_room
     _pf_collection_history_changed kLoopTimeLimitMs kTvFloatStepEnd
     checked_settings trace is_na na nz fixnan
 """.split())
@@ -597,7 +602,8 @@ CPP_RESERVED = set(
 # that never calls the engine member then keeps its original C++ spelling.
 SECURITY_SERIES_MARK = "mark_security_series_selected"
 _ROUNDING_NAMES = frozenset({
-    "_pf_whole_steps", "_pf_round_digits", "_pf_round_to_mintick_", "price_tick_at",
+    "_pf_whole_steps", "_pf_on_step", "_pf_round_digits", "_pf_round_to_mintick_",
+    "price_tick_at",
 })
 
 # Temporaries the emitter declares in the C++ it generates around a user's
@@ -639,7 +645,7 @@ CPP_TEMPORARY_NAMES = frozenset("""
     _pf_history_array _pf_history_offset _pf_matrix_target
     _pf_array_index_type
     _pf_i _pf_n _pf_sum _pf_value _pf_peer _pf_low _pf_high _pf_ranked
-    _pf_missing _pf_needle _pf_size _pf_pos _pf_item _pf_first
+    _pf_missing _pf_needle _pf_size _pf_pos _pf_item _pf_first _pf_chain
     _pf_sort_descending _pf_sort_element _pf_sort_indices _pf_sort_i _pf_sort_j
     _pf_sort_left _pf_sort_right _pf_sort_left_na _pf_sort_right_na
 """.split())
@@ -652,7 +658,7 @@ _CPP_TEMPORARY_PATTERN = re.compile(
     r"|__selection_value_\d+"
     r"|_for_(?:start|end|end_eval|step|down)_\d+"
     r"|_pf_(?:str|array|round)_a\d+|_pf_slot_open_\d+"
-    r"|_pf_every_bar_ta_\d+|_pf_shared_\d+_\d+|__pf_array\w*|__pf_raw_\w+"
+    r"|_pf_every_bar_ta_\d+|_pf_shared_\d+_\d+|_pf_len_\d+_*|__pf_array\w*|__pf_raw_\w+"
     r"|_pf_collection_hist_\w+"
     r"|_pf_substring_arg\d+|_pf_case_arg\d+|_pf_held_arg\d+"
     r"|_pf_w_+"

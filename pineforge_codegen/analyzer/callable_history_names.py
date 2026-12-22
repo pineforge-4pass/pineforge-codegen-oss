@@ -1,6 +1,6 @@
 """Private spellings for callable bindings and colliding history storage."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import re
 
 from ..ast_nodes import (
@@ -16,6 +16,10 @@ from .tables import BUILTIN_VARS
 # The annotation key of the map from a private declaration spelling to the
 # spelling the script authored; the code generator and the analyzer read it.
 AUTHORED_LOCAL_NAMES = "authored_local_names"
+# Set on a declaration whose history has a private name: the position of each
+# such name among those it declares. A request's copy of a function spells
+# them in another way.
+OWN_HISTORY_NAMES = "own_history_names"
 # Set on a program whose script-scope declarations were named apart from the
 # built-ins, so a later pass over the same tree leaves them as they are.
 _SCRIPT_NAMES_SEPARATED = "pf_script_builtin_names_separated"
@@ -211,6 +215,21 @@ def _method_receiver(call: FuncCall, method_names: set[str]) -> Identifier | Non
     return None
 
 
+def _rename_declared(node, name: str, storage: str) -> None:
+    """Spell ``name`` as ``storage`` where ``node`` declares it."""
+    if isinstance(node, VarDecl):
+        node.name = storage
+    elif isinstance(node, TupleAssign):
+        node.names = [storage if bound == name else bound for bound in node.names]
+    elif isinstance(node, ForStmt):
+        node.var = storage
+    elif isinstance(node, ForInStmt):
+        if node.var == name:
+            node.var = storage
+        if node.vars:
+            node.vars = [storage if bound == name else bound for bound in node.vars]
+
+
 def _rename_value_reads(root, names, method_names, budget=None) -> None:
     """Rename reads in a trace or setting just as in the script body.
 
@@ -398,17 +417,7 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     renamed_at = {}
     for (node_id, name), storage in names.items():
         node = declared[node_id]
-        if isinstance(node, VarDecl):
-            node.name = storage
-        elif isinstance(node, TupleAssign):
-            node.names = [storage if bound == name else bound for bound in node.names]
-        elif isinstance(node, ForStmt):
-            node.var = storage
-        elif isinstance(node, ForInStmt):
-            if node.var == name:
-                node.var = storage
-            if node.vars:
-                node.vars = [storage if bound == name else bound for bound in node.vars]
+        _rename_declared(node, name, storage)
         node.annotations = {
             **(node.annotations or {}),
             AUTHORED_SCRIPT_NAMES: {
@@ -522,84 +531,117 @@ def restore_callable_diagnostics(program, diagnostics) -> bool:
     return changed
 
 
-def separate_callable_histories(program, bindings, primitive_histories) -> bool:
-    """Name apart declaration-owned scalar Series before rebuilding inventories.
+def separate_shared_histories(
+    program, bindings, histories, over_maps, requested,
+) -> bool:
+    """Give each history that shares its name a name, and a buffer, of its own.
 
-    Existing call-site and nested-call cloning then operate on disjoint names.
-    Only direct nonpersistent FuncDef declarations are migrated. If a history
-    group also contains a callable block/tuple/loop declaration, leave the
-    whole group to the existing declaration-exact storage diagnostic.
+    A history is kept in a class member spelled like its declaration.
+    ``histories`` holds every declaration whose history is read, as
+    ``(id(declaration), name)``. Wherever such a declaration stands, it takes
+    a private name if another declaration of its name
+
+    * stands in the same body, a callable's or the script's own;
+    * has a member of its own: a variable of the script or a ``var``; or
+    * has its history read as well.
+
+    The script's variables, each ``var`` and the parameters keep the written
+    name. Where a parameter or a ``var`` keeps a history in a callable, the
+    other declarations of its name in that callable take a private name
+    instead: the emitter knows a callable's names, not their declarations.
+    ``over_maps`` lists the histories whose name the script gives a map too.
+
+    Two kinds of histories are no reason for a private name outside their
+    own kind. Beside a method's, a function's or a block's keeps the written
+    name, and the method's gives way. One in a function that only requests
+    reach (``requested``) is no member: the request's evaluator keeps it,
+    under the function and the declaration.
     """
-    if not primitive_histories:
-        return False
-    nodes = [node for node, _ in iter_ast_nodes(program)]
-    declarations = defaultdict(list)
-    taken = set()
-    for node in nodes:
-        if bindings.budget is not None:
-            bindings.budget.check(node.loc, Phase.ANALYZER)
-        for attr in ("name", "var", "member"):
-            value = getattr(node, attr, None)
-            if isinstance(value, str):
-                taken.add(value)
-        for attr in ("params", "names", "vars", "members"):
-            taken.update(v for v in (getattr(node, attr, None) or [])
-                         if isinstance(v, str))
-        if isinstance(node, VarDecl):
-            declarations[node.name].append(node)
-        elif isinstance(node, TupleAssign):
-            for name in node.names:
-                declarations[name].append(node)
-        elif isinstance(node, ForStmt):
-            declarations[node.var].append(node)
-        elif isinstance(node, ForInStmt):
-            for name in (node.vars or [node.var]):
-                declarations[name].append(node)
+    from ..codegen.tables import ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS
+    from .base import _BUILTIN_NAMESPACE_NAMES
+    from .value_bindings import _declared_names
 
-    direct = {}
-    other_safe_declarations = {
-        id(node) for node in program.body if isinstance(node, VarDecl)
+    budget = bindings.budget
+    method_names = {stmt.name for stmt in program.body if isinstance(stmt, MethodDef)}
+    method_names.update(ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS)
+    # Each declared name, in source order, with the body it stands in. A
+    # callable declares its own parameters.
+    declared = {}
+    taken = set()
+    value_receivers = set()
+    var_names = set()
+    own_member = {
+        id(stmt) for stmt in program.body if isinstance(stmt, (VarDecl, TupleAssign))
     }
-    for func in program.body:
-        if not isinstance(func, (FuncDef, MethodDef)):
-            continue
-        if isinstance(func, FuncDef):
-            for node in func.body:
-                if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
-                    other_safe_declarations.add(id(node))
-                if (isinstance(node, VarDecl)
-                        and not node.is_var and not node.is_varip
-                        and (id(node), node.name) in primitive_histories
-                        # Untitled input keys still use the authored binding.
-                        # Keep this shape behind the existing storage gate.
-                        and not any(
-                            isinstance(child, FuncCall)
-                            and (
-                                isinstance(child.callee, Identifier)
-                                and child.callee.name == "input"
-                                or isinstance(child.callee, MemberAccess)
-                                and isinstance(child.callee.object, Identifier)
-                                and child.callee.object.name == "input"
-                            )
-                            for child, _ in iter_ast_nodes(node)
-                        )):
-                    direct[id(node)] = node
+    for statement in program.body:
+        body = statement if isinstance(statement, (FuncDef, MethodDef)) else program
+        for node, _ in iter_ast_nodes(statement):
+            if budget is not None:
+                budget.check(node.loc, Phase.ANALYZER)
+            for attr in ("name", "var", "member"):
+                value = getattr(node, attr, None)
+                if isinstance(value, str):
+                    taken.add(value)
+            for attr in ("params", "names", "vars", "members"):
+                taken.update(v for v in (getattr(node, attr, None) or [])
+                             if isinstance(v, str))
+            if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
+                own_member.add(id(node))
+                var_names.add(node.name)
+            elif isinstance(node, FuncCall):
+                receiver = _method_receiver(node, method_names)
+                if receiver is not None:
+                    value_receivers.add(id(receiver))
+            elif (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+                    and node.object.name not in _BUILTIN_NAMESPACE_NAMES):
+                value_receivers.add(id(node.object))
+            for name in _declared_names(node):
+                declared.setdefault((id(node), name), (node, body))
+
+    # A loop's own variable keeps no history. In the script's body it is a C++
+    # local and gives way only to a map or a ``var`` of its name; in a callable
+    # the emitter would count its name among the callable's histories.
+    histories = {
+        key for key in histories & declared.keys()
+        if key in over_maps or key[1] in var_names or declared[key][1] is not program
+        or not isinstance(declared[key][0], (ForStmt, ForInStmt))
+    }
+    in_body = Counter((name, id(body)) for (_, name), (_, body) in declared.items())
+    member_names = {name for node_id, name in declared if node_id in own_member}
+    every_history = Counter()
+    member_histories = Counter()
+    kept_in = set()
+    for key in histories:
+        node, body = declared[key]
+        name = key[1]
+        every_history[name] += 1
+        if node is body or not (
+                isinstance(body, MethodDef)
+                or isinstance(body, FuncDef) and body.name in requested):
+            member_histories[name] += 1
+        if node is body or (body is not program and key[0] in own_member):
+            kept_in.add((name, id(body)))
 
     names = {}
     sequence = 0
-    # Function and declaration source order determines allocation, never id().
-    for node in direct.values():
-        group = declarations[node.name]
-        # Builtin history and a callable's local history are separate bindings
-        # even when there is only one authored declaration of that spelling.
-        if len(group) < 2 and node.name not in BUILTIN_VARS:
+    # Source order determines allocation, never id().
+    for key, (node, body) in declared.items():
+        node_id, name = key
+        if node is body or node_id in own_member:
             continue
-        if any(id(other) not in other_safe_declarations and id(other) not in direct
-               for other in group):
+        if key in histories:
+            rivals = every_history if isinstance(body, MethodDef) else member_histories
+            shared = (name in member_names or in_body[name, id(body)] > 1
+                      or rivals[name] > 1 or key in over_maps)
+        else:
+            shared = (name, id(body)) in kept_in
+        if not shared:
             continue
         while True:
+            if budget is not None:
+                budget.check(node.loc, Phase.ANALYZER)
             sequence += 1
-            storage = f"{node.name}__pfhist{sequence}"
+            storage = f"{name}__pfhist{sequence}"
             # Cloning appends _csN / __niN. Protect the derived namespace too.
             if not any(
                 storage == used
@@ -609,16 +651,30 @@ def separate_callable_histories(program, bindings, primitive_histories) -> bool:
             ):
                 break
         taken.add(storage)
-        names[(id(node), node.name)] = storage
+        names[key] = storage
 
     if not names:
         return False
-    bindings.rename_declarations(names)
-    for node in direct.values():
-        key = (id(node), node.name)
-        if key in names:
+    # A namespace constant (``size.small``) below a variable ``size`` keeps
+    # its spelling.
+    bindings.rename_declarations(names, value_receivers=value_receivers)
+    authored = dict((program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {}))
+    for key, storage in names.items():
+        node, _ = declared[key]
+        name = key[1]
+        if key in histories:
+            notes = node.annotations or {}
             node.annotations = {
-                **(node.annotations or {}), "authored_history_name": node.name,
+                **notes, OWN_HISTORY_NAMES: (
+                    *notes.get(OWN_HISTORY_NAMES, ()), _declared_names(node).index(name),
+                ),
             }
-            node.name = names[key]
+        _rename_declared(node, name, storage)
+        authored[storage] = authored.get(name, name)
+    program.annotations = {
+        **(program.annotations or {}),
+        # Diagnostics restore the authored spelling from here, also when a
+        # request copied an already renamed body.
+        AUTHORED_LOCAL_NAMES: authored,
+    }
     return True

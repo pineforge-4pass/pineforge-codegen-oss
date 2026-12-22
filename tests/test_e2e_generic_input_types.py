@@ -55,7 +55,7 @@ def test_the_generic_input_tape_replays(tmp_path):
     chart = feed(engine, tmp_path, START_MS + DAY_MS + BAR_MS)
     rows, trades = engine_rows(engine, build(tmp_path, NAME, source(NAME)), chart)
     # Entries carry their id ("L"); closes spell the inputs.
-    closes = {key: value for key, value in tape.items() if key[0] == "X"}
+    closes = tape.only(lambda key, signal: key[0] == "X")
     missed = mismatches(closes, rows)
     assert not missed, f"{len(missed)} of {len(closes)} closes differ:\n" + "\n".join(missed[:5])
     assert {t["qty"] for t in trades} == {1.5}

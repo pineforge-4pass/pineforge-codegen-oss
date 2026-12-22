@@ -52,6 +52,7 @@ from tests._e2e import Build, skip_unless_e2e_env
 from tests._private_fixtures import fixture_path
 from tests._security_tapes import TAPE_TZ, replay, source, tape_exits
 from tests._tail_e_tapes import BAR_MS, DAY_MS, START_MS, build, engine_rows, feed, mismatches
+from tests._tape_trades import Rows, assert_same_trades, tape_trades
 
 FIXTURES = Path(__file__).parent / "fixtures" / "cgint7_tv"
 PRODUCTS = "cgint7_int_products"
@@ -62,18 +63,19 @@ LOOP_FIELDS = ("s", "w", "q", "v")
 HEAD = '//@version=6\nstrategy("composition probe")\n'
 
 
-def _rows(name: str) -> dict[tuple[str, int], str]:
+def _rows(name: str) -> Rows:
     """``(kind, fill instant UTC ms) -> Signal`` of every row of a tape,
     ``kind`` "E" for an entry and "X" for a close."""
     rows = {}
-    with fixture_path(FIXTURES / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
+    path = fixture_path(FIXTURES / f"{name}_tv_trades.csv")
+    with path.open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             if not row["Signal"]:
                 continue  # the range-end close of a position left open
             ms = int(dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
                      .replace(tzinfo=TAPE_TZ).timestamp() * 1000)
             rows[("E" if row["Type"].startswith("Entry") else "X", ms)] = row["Signal"]
-    return rows
+    return Rows(rows, tape_trades(path))
 
 
 @pytest.fixture(scope="module")
@@ -84,18 +86,16 @@ def replays(tmp_path_factory) -> dict[str, dict[int, str]]:
                                  LOOPS: Build(source(LOOPS, FIXTURES))})
 
 
-def _field_differences(name: str, fields: tuple, exits: dict[int, str]) -> dict[str, set]:
+def _field_differences(name: str, fields: tuple, exits: Rows) -> dict[str, set]:
     """Per field, the (TradingView, engine) pairs that differ; up to the
-    tape's last exit the engine exits at exactly the tape's instants."""
+    tape's last exit the engine holds exactly the tape's trades."""
     tape = tape_exits(name, FIXTURES)
     assert len(tape) == 312
-    last = max(tape)
-    inside = {ms: signal for ms, signal in exits.items() if ms <= last}
-    assert set(inside) == set(tape)
+    assert_same_trades(tape.trades, exits.trades)
     differ: dict[str, set] = {}
     for ms, signal in tape.items():
-        tv_fields, pf_fields = signal.split("|"), inside[ms].split("|")
-        assert len(tv_fields) == len(pf_fields) == len(fields), (signal, inside[ms])
+        tv_fields, pf_fields = signal.split("|"), exits[ms].split("|")
+        assert len(tv_fields) == len(pf_fields) == len(fields), (signal, exits[ms])
         for field, tv, pf in zip(fields, tv_fields, pf_fields):
             if tv != pf:
                 differ.setdefault(field, set()).add((tv, pf))

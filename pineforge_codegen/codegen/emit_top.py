@@ -91,11 +91,12 @@ from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP
 
 from ..ast_nodes import (
     BoolLiteral, ExprStmt, ForInStmt, ForStmt, FuncCall, Identifier, IfStmt,
-    MemberAccess, NumberLiteral, StringLiteral, SwitchStmt, TupleAssign,
+    MemberAccess, NumberLiteral, StringLiteral, SwitchStmt, Ternary, TupleAssign,
     TupleLiteral, VarDecl, WhileStmt,
 )
+from ..pine_spelling import is_input_call
 from ..analyzer import FuncInfo, TACallSite
-from ..analyzer.qualifiers import entry_direction_setup
+from ..analyzer.qualifiers import risk_rule_setup
 from ..analyzer.value_bindings import ValueBindings
 from ..cpp_names import cpp_identifier_fragment
 from ..symbols import PineType, method_receiver_cpp_token
@@ -113,9 +114,11 @@ from .tables import (
 )
 from ..library_inline import definition_dialect
 from ..limits import iter_ast_nodes
+from ..session_reads import exit_alert_texts
 from .drawing import DRAWING_LIFETIME_CPP, POLYLINE_HANDLE_CPP
 from .helpers import SECURITY_SERIES_MARK, cpp_code_only
 from .memory_sites import note_list
+from .object_memory import object_lines
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_MARKER, timeframe_from_seconds_cpp
 from .tv_number_format import TV_NUMBER_FORMAT_CPP
 from .tv_string_trim import TV_STRING_TRIM_CPP, TV_STRING_TRIM_MARKER, TV_STRING_TRIM_NAME
@@ -631,6 +634,13 @@ class TopLevelEmitter:
             lines.append("#else")
             lines.append("#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess)")
             lines.append("#endif")
+        # Variadic, because the C++ of a text can hold commas.
+        if any(exit_alert_texts(call) for call in self._strategy_calls(("exit",))):
+            lines.append("#ifdef PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1")
+            lines.append("#define PF_EXIT_ALERT_TEXT_ARGS(...) , __VA_ARGS__")
+            lines.append("#else")
+            lines.append("#define PF_EXIT_ALERT_TEXT_ARGS(...)")
+            lines.append("#endif")
         if self._uses_matrix:
             # Unconditional include when matrix API is used — do not gate on
             # __has_include(<Eigen/Dense>) (can differ between runtime build and this TU).
@@ -1132,6 +1142,7 @@ private:
         if any(item.get("runtime_context") for item in self._security_calls):
             lines.append("        runtime_contexts().enable_history();")
         seen: set[str] = set()
+        resets: dict[str, str] = {}
         for declaration in declarations:
             name = self._script_state_member_name(declaration)
             if name is None:
@@ -1167,10 +1178,11 @@ private:
                     value = f"decltype(this->{name}){suffix}"
                 else:
                     raise AssertionError(f"unknown generated reset initializer: {declaration!r}")
-            lines.append(f"        this->{name} = {value};")
+            resets[name] = f"        this->{name} = {value};"
+            lines.append(resets[name])
         if not set(constructor_values).issubset(seen) or not udt_state.issubset(seen):
             raise AssertionError("generated lifecycle reset does not cover all constructor/UDT state")
-        self._emit_entry_direction_setup(lines)
+        self._emit_risk_rule_setup(lines, resets)
         if self._has_precalculated_ta():
             lines.append("        if (allow_precalculation) precalculate(bars, n);")
         else:
@@ -1178,35 +1190,77 @@ private:
         lines.append("    }")
         return watchdog_reset_at
 
-    def _emit_entry_direction_setup(self, lines: list[str]) -> None:
+    def _emit_risk_rule_setup(self, lines: list[str], resets: dict[str, str]) -> None:
         # Input overrides are available now, but the chart declarations have
-        # not run. Evaluate only the rule's dependencies in setup locals.
-        setup = entry_direction_setup(
-            self.ctx.ast.body, self.ctx.identifier_binding_nodes,
-            self._writes_by_decl, self._is_stable_inline_input,
+        # not run. Evaluate only the rules' dependencies in setup locals. A
+        # function or a block reads the script's own variable, which holds the
+        # value too until the rules are set.
+        setup, shared = risk_rule_setup(
+            self.ctx.ast.body, self.ctx.identifier_decl_bindings,
+            self._writes_by_decl, self._is_stable_inline_input, self._budget,
         )
         if not setup:
             return
+
+        def storage(stmt, name: str) -> tuple[str, bool, str | None]:
+            """The member of a script name, whether it keeps history, its type."""
+            metadata = self.ctx.var_member_metadata_by_node.get(id(stmt))
+            stored = metadata[1] if metadata is not None else name
+            member = self._safe_name(stored)
+            series = self._binding_is_series(stored, member)
+            return member, series, (self._series_type_for(stored) if series
+                                    else self._scalar_store_cpp_type(stored))
+
         used = set(self._safe_name_occupied)
         saved = self._pending_decl_outer_alias
-        self._pending_decl_outer_alias = dict(saved)
+        aliases = dict(saved)
+        held: list[str] = []
         try:
             for index, stmt in enumerate(setup):
-                if isinstance(stmt, VarDecl):
-                    name = self._allocate_generated_cpp_name(
-                        f"_pf_direction_arg_{index}", used
-                    )
+                self._pending_decl_outer_alias = aliases
+                if isinstance(stmt, ExprStmt):
+                    self._visit_stmt(stmt, lines, indent=2)
+                    continue
+                local = self._allocate_generated_cpp_name(f"_pf_risk_arg_{index}", used)
+                if isinstance(stmt, TupleAssign):
+                    elements = [
+                        storage(stmt, name)[2] or cpp if name != "_" else cpp
+                        for name, cpp in zip(stmt.names, self._tuple_binding_cpp_types(stmt))
+                    ]
+                    cpp_type = f"std::tuple<{', '.join(elements)}>"
+                    parts = {name: f"std::get<{position}>({local})"
+                             for position, name in enumerate(stmt.names) if name != "_"}
+                else:
                     cpp_type = self._type_for_decl(stmt)
+                    if (id(stmt), stmt.name) in shared:
+                        cpp_type = storage(stmt, stmt.name)[2] or cpp_type
+                    parts = {stmt.name: local}
+                if isinstance(stmt.value, (IfStmt, SwitchStmt)):
+                    # A block can declare a name of its own over an alias.
+                    self._pending_decl_outer_alias = saved
+                    value = self._selection_value_expr(
+                        stmt.value, None if isinstance(stmt, TupleAssign) else cpp_type,
+                    ).replace("\n", "\n        ")
+                elif isinstance(stmt, TupleAssign):
+                    value = self._visit_rhs_value(stmt.value, None, cpp_type)
+                else:
                     value = self._visit_rhs_value(stmt.value, stmt.name, cpp_type)
                     value = self._coerce_int_slot(
                         value, stmt.value, self._int_slot_cpp_type(stmt.name, cpp_type)
                     )
-                    lines.append(f"        const {cpp_type} {name} = {value};")
-                    self._pending_decl_outer_alias[stmt.name] = name
-                else:
-                    self._visit_stmt(stmt, lines, indent=2)
+                lines.append(f"        const {cpp_type} {local} = {value};")
+                aliases.update(parts)
+                for name, part in parts.items():
+                    if (id(stmt), name) not in shared:
+                        continue
+                    member, series, _ = storage(stmt, name)
+                    if member in resets:
+                        lines.append(f"        this->{member}.push({part});" if series
+                                     else f"        this->{member} = {part};")
+                        held.append(resets[member])
         finally:
             self._pending_decl_outer_alias = saved
+        lines.extend(held)
 
     def _emit_handle_checkpoint_traits(self, lines: list[str]) -> None:
         """Emit recursive rollback adapters for shared-ID collection state.
@@ -1491,11 +1545,13 @@ private:
             # series in those maps is committed: they restore together.
             for info in self._security_eval_info:
                 names.update(self._security_sparse_clock_members(info["sec_id"]))
+                names.update(self._security_loop_copies(info["sec_id"], cells=True))
         for info in self._security_eval_info:
             if info.get("chart_fallback", True):
                 continue
             sec_id = info["sec_id"]
             names.update(self._security_owned_ta_clock_members(sec_id))
+            names.update(self._security_loop_copies(sec_id, cells=False))
             names.update(
                 self._security_ohlc_hist_series_cpp(sec_id, field)
                 for field in self._security_ohlc_hist_fields_by_sec.get(sec_id, ())
@@ -1572,7 +1628,12 @@ private:
         )
         lines.append("    std::optional<_PFScriptState> _pf_script_state_checkpoint_;")
         lines.append("")
+        if getattr(self, "_udt_defs", {}):
+            lines.extend(object_lines(f"    void {self._object_collect_cpp_name}();"))
         lines.append("    void snapshot_script_state() override {")
+        if getattr(self, "_udt_defs", {}):
+            # The checkpoint this one replaces is never gone back to again.
+            lines.extend(object_lines(f"        this->{self._object_collect_cpp_name}();"))
         if journal:
             generation = self._array_journal_generation_name
             lines.append(f"        const auto {generation} = {journal}.next_generation();")
@@ -2019,10 +2080,12 @@ private:
         lines.append('        } else if (key == "close_entries_rule") {')
         lines.append('            overrides.close_entries_rule = (value == "ANY" || value == "any" || value == "1");')
         lines.append('        } else if (key == "default_qty_type") {')
+        # The words of an override are PineForge's own. They are the names of the
+        # constants, not the constants' texts.
         for index, (name, item) in enumerate(STRATEGY_SIZING_CONSTANTS.items()):
             branch = "if" if index == 0 else "else if"
             lines.append(
-                f'            {branch} (value == "{item.value}" || value == "{name}" '
+                f'            {branch} (value == "{name.removeprefix("strategy.")}" || value == "{name}" '
                 f'|| value == "{item.host_value}") overrides.default_qty_type = '
                 f'static_cast<int>(QtyType::{item.host_name});'
             )
@@ -2243,6 +2306,28 @@ private:
             ])
         lines.append("#endif")
 
+    def _security_symbol_may_be_empty(self, node) -> bool:
+        """Whether the symbol string the run computes for ``node`` can be empty:
+        the literal ``""`` or an input that starts empty, read through names,
+        ``?:`` arms and the ``ticker.*`` passthroughs."""
+        from ..security_contexts import ticker_symbol_arg
+
+        node = self._security_tf_inventory().index.immutable_source(node)
+        if isinstance(node, StringLiteral):
+            return node.value == ""
+        if isinstance(node, Ternary):
+            parts = (node.true_val, node.false_val)
+        elif is_input_call(node):
+            parts = (node.args[0] if node.args else node.kwargs.get("defval"),)
+        elif (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+              and ValueBindings.namespace_name(node.callee.object) == "ticker"
+              and node.callee.member in ("inherit", "standard", "heikinashi")):
+            parts = (ticker_symbol_arg(node),)
+        else:
+            return False
+        return any(part is not None and self._security_symbol_may_be_empty(part)
+                   for part in parts)
+
     def _emit_foreign_security_registration(
             self, info: dict, tf_expr: str, la: str, go: str, lines: list[str],
             ticker: str | None = None) -> None:
@@ -2257,17 +2342,20 @@ private:
         column = f', "{self._cpp_string_escape(column)}"' if column else ""
         chart_args = f"{sec_id}, {tf_expr}, input_tf_"
         feed_args = f"{sec_id}, _pf_symbol, {tf_expr}, input_tf_"
+        ignore_node = info.get("ignore_invalid_node")
+        if ignore_node is None:
+            ignore = "false"
+        elif isinstance(ignore_node, BoolLiteral):
+            ignore = "true" if ignore_node.value else "false"
+        else:
+            ignore = f"static_cast<bool>({self._security_tf_runtime_expr(ignore_node)})"
         if info.get("is_lower_tf_array"):
             register = RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN
+            # The engine's own default is false.
+            if ignore != "false":
+                feed_args += f", {ignore}"
         else:
             register = RUNTIME_REGISTER_SECURITY_EVAL_FN
-            ignore_node = info.get("ignore_invalid_node")
-            if ignore_node is None:
-                ignore = "false"
-            elif isinstance(ignore_node, BoolLiteral):
-                ignore = "true" if ignore_node.value else "false"
-            else:
-                ignore = f"static_cast<bool>({self._security_tf_runtime_expr(ignore_node)})"
             # A symbol resolved to the chart at setup uses the same candle
             # transform as a statically known chart symbol.
             chart_args += f", {la}, {go}" + (", true" if info.get("heikinashi") else "")
@@ -2280,10 +2368,17 @@ private:
             f"                _pf_sec_missing_{sec_id} = false;",
         ]
         feed = f"if (_pf_symbol_data_installed(_pf_symbol, {tf_expr}{column})) {{"
+        named = [f"            const std::string _pf_symbol = {symbol};"]
+        if self._security_symbol_may_be_empty(info["symbol_node"]):
+            named = [
+                f"            std::string _pf_symbol = {symbol};",
+                "            // An empty symbol is the chart's own.",
+                "            if (_pf_symbol.empty()) _pf_symbol = syminfo_.tickerid;",
+            ]
         lines.extend([
             "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
             "        {",
-            f"            const std::string _pf_symbol = {symbol};",
+            *named,
             *chart,
             ("            } else " if chart else "            ") + feed,
             f"                {register}({feed_args});",
@@ -2342,6 +2437,12 @@ private:
         self._lexical_series_bindings = {}
         self._lexical_known_var_tombstones = set()
         lines.append("    void on_source_bar(const Bar& bar) override {")
+        if self._udt_defs:
+            # No local of the script is alive here. With a checkpoint the
+            # objects are freed where the next one replaces it.
+            lines.extend(object_lines(
+                "        if (!_pf_script_state_checkpoint_) "
+                f"this->{self._object_collect_cpp_name}();"))
 
         # A GeneratedStrategy handle may execute multiple batch runs or
         # streaming lifecycles. BacktestEngine resets broker/base state, but
@@ -2733,6 +2834,8 @@ private:
         # d2. Close pending retained bindings after all authored statements.
         #     Collection history then keeps its established end-of-bar value.
         for member in self._retained_alias_plan.sources.values():
+            lines.append(f"        {member}.close();")
+        for member in self._retained_alias_plan.copies.values():
             lines.append(f"        {member}.close();")
         self._emit_collection_history_closes(lines, "        ")
 

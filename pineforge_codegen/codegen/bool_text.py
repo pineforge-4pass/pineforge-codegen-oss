@@ -11,6 +11,7 @@ from ..ast_nodes import (
     IfStmt, MemberAccess, MethodDef, NumberLiteral, StringLiteral, Subscript,
     SwitchStmt, Ternary, UnaryOp, VarDecl,
 )
+from ..drawing_all import drawing_all_result_spec
 from ..errors import Phase
 from ..limits import iter_ast_nodes, syntax_children
 from ..symbols import PineType, TypeSpec
@@ -274,6 +275,8 @@ class BoolTextTypes:
                 bodies.append(value.default_body)
                 return join(spec(self._terminal(body), env) for body in bodies)
             if isinstance(value, MemberAccess):
+                if (live_spec := drawing_all_result_spec(value)) is not None:
+                    return live_spec
                 receiver_spec = spec(value.object, env)
                 if receiver_spec is not None and receiver_spec.kind == "udt":
                     return self.ctx.udt_field_type_specs.get(receiver_spec.name, {}).get(value.member)

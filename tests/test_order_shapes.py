@@ -46,7 +46,9 @@ def _receipt_from_cpp(cpp):
      'strategy.entry("L", strategy.long)\nstrategy.exit("X", from_entry=na, limit=close)'),
     ('strategy.exit("X", limit=close)\nstrategy.entry("L", strategy.short)',
      'strategy.exit("X", from_entry=na, limit=close)\nstrategy.entry("L", strategy.short)'),
-    ('strategy.exit("X", limit=close)', 'strategy.exit("X", limit=close, alert_message="a", disable_alert=true)'),
+    # A given alert text is no default. The engine's docs/order-machine.md: an
+    # exit's order is made with its price, units, comment and alert text.
+    ('strategy.exit("X", limit=close)', 'strategy.exit("X", limit=close, alert_message=na, disable_alert=true)'),
     ('strategy.order("L", strategy.long)', 'strategy.order(id="L", direction=strategy.long, qty=na)'),
     ('strategy.close("L")', 'strategy.close(id="L", alert_message="a", disable_alert=true)'),
     ('strategy.cancel("L")', 'strategy.cancel(id="L")'),
@@ -368,12 +370,14 @@ def test_host_reads_for_daily_chart_publication_and_timeframe_change(body, call,
     cpp = transpile('//@version=6\nstrategy("host reads")\n' + body)
     assert call in cpp, f"NOT COMPARED: expected {call} in the emitted C++, got no such call"
     # Include the standard strategy scaffold in the exact receipt comparison.
+    # The settings check calls the host's settings_in_use() (pine_strategy_host.hpp),
+    # so the program itself reads no stream phase.
     assert _receipt_from_cpp(cpp)["host_reads"] == sorted([
-        "StreamPhase", "commit_script_state", "config_", "configure_pine_strategy",
+        "commit_script_state", "config_", "configure_pine_strategy",
         "fill_report", "inputs_", "last_error", "last_error_", "on_source_bar", "override_",
         "prepare_script_run", "restore_script_state", "run",
         "set_input", "set_magnifier_volume_weighted", "set_strategy_override",
-        "set_trade_history_streamable", "snapshot_script_state", "stream_phase_",
+        "set_trade_history_streamable", "snapshot_script_state",
         *extra_reads,
     ])
 

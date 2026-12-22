@@ -18,7 +18,6 @@ import sys
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._checked_ta_cpp import without_nonfinite_float_forms
 from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen
@@ -269,24 +268,20 @@ observedSource = items.size()
 '''
 
 
-@pytest.mark.parametrize("source", [
-    pytest.param(COPY_IN_CREATION_BAR.format(copy_call="bag.copy()"),
+@pytest.mark.parametrize("source, expected", [
+    pytest.param(COPY_IN_CREATION_BAR.format(copy_call="bag.copy()"), "1 1\n1 1\n",
                  id="method-in-creation-bar"),
-    pytest.param(COPY_IN_CREATION_BAR.format(copy_call="Bag.copy(bag)"),
+    pytest.param(COPY_IN_CREATION_BAR.format(copy_call="Bag.copy(bag)"), "1 1\n1 1\n",
                  id="namespace-in-creation-bar"),
-    pytest.param(COPY_IN_LATER_BAR, id="method-in-later-bar"),
+    pytest.param(COPY_IN_LATER_BAR, "1 8\n1 11\n", id="method-in-later-bar"),
 ])
-def test_copy_of_a_record_with_a_retained_array_field_is_refused(source):
-    # TradingView does not share the array of a record with the array of its
-    # copy (pushes made through the copy never reached the original, whether
-    # the copy is made in the creation bar or in a later one), and no
-    # observation pins what the copy itself holds. The compile error of the
-    # base build stays.
-    with pytest.raises(
-        CompileError,
-        match=r"Bag\.copy\(\) is unsupported because direct array field\(s\) values",
-    ):
-        transpile(source)
+def test_pushes_on_later_bars_through_a_copy_do_not_reach_the_record(source, expected):
+    # Read on TradingView: in the bar of the copy the record and its copy hold
+    # one array, and from the next bar on each keeps its own. Pushes made
+    # through the copy on later bars never reached the record, whether the copy
+    # is made in the creation bar or in a later one. The record keeps the one
+    # element it had at the end of its creation bar.
+    assert _observe(source) == expected
 
 
 def test_pending_and_frozen_checkpoint_restore_binding_identity_and_contents():

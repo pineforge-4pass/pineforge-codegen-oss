@@ -8,12 +8,15 @@ them. An operation of two constants is worked out first and stays one value:
 leaves no trace.
 
 The parser groups from the left, so a sum on the right side of a sum can only
-come from parentheses. This pass changes the tree before the analysis reads
-it; the parts keep their written order. Whole numbers and text have the same
-value in either grouping and stay as written.
+come from parentheses. The groups inside a long chain are not written ones:
+its operands follow each other (``operator_chains``). This pass changes the
+tree before the analysis reads it; the parts keep their written order. Whole
+numbers and text have the same value in either grouping and stay as written.
 """
 
 from __future__ import annotations
+
+from itertools import takewhile
 
 from . import signatures as sigs
 from .analyzer.qualifiers import ParameterQualifiers
@@ -23,8 +26,11 @@ from .ast_nodes import (
     StrategyDecl, Ternary, VarDecl,
 )
 from .errors import Phase
-from .limits import MAX_NESTING_DEPTH, iter_ast_nodes
+from .limits import iter_ast_nodes
 from .loop_types import _FLOAT, _INT, LoopTypeSources, _CounterQuery
+from .operator_chains import (
+    chain_operands, chain_tree, is_chain_part, is_long_chain, turn_into,
+)
 from .symbols import PineType
 
 
@@ -77,11 +83,22 @@ def _right_side(node):
 
 
 def _has_parentheses(node):
-    """Whether the right side of ``node`` is written as a group of its own."""
-    op, value = _right_side(node)
-    while (inner := _float_argument(value)) is not None:
-        value = inner
-    return isinstance(value, BinOp) and value.op in _JOINED.get(op, ())
+    """Whether a value after an operator of ``node`` is a group of its own."""
+    if is_chain_part(node):
+        return False
+    sides = chain_operands(node)[1:] if is_long_chain(node) else [_right_side(node)]
+    for op, value in sides:
+        while (inner := _float_argument(value)) is not None:
+            value = inner
+        if isinstance(value, BinOp) and value.op in _JOINED.get(op, ()):
+            return True
+    return False
+
+
+def _chain_at(source, operands):
+    """The chain of ``operands`` at the place of ``source``."""
+    return chain_tree(operands, lambda left, op, right: _at(
+        source, BinOp(left=left, op=op, right=right)))
 
 
 def _parts(op, value):
@@ -95,8 +112,8 @@ def _parts(op, value):
             inner = _float_argument(inner)
         if (isinstance(inner, BinOp) and inner.op in _JOINED.get(op, ())
                 and _mark(inner) != _ONE_VALUE):
-            pending.append((inner.op, inner.right))
-            pending.append((op, inner.left))
+            (_, first), *rest = chain_operands(inner)
+            pending.extend(reversed([(op, first), *rest]))
         else:
             parts.append((op, value))
     return parts
@@ -132,11 +149,13 @@ class LeftGrouping:
             if inside_float is not None:
                 if self.types.infer(inside_float) == _FLOAT:
                     _set_mark(node, _NO_TRACE)
-            elif isinstance(node, BinOp):
+            elif isinstance(node, BinOp) and not is_chain_part(node):
                 if (node.op in ("+", "-", "*") and self.constants.never_changes(node.left)
                         and self.constants.never_changes(node.right)):
                     _set_mark(node, _ONE_VALUE)
                 else:
+                    if is_long_chain(node) and node.op in ("+", "-", "*"):
+                        self._join_first_constants(node)
                     self._turn(node)
             elif isinstance(node, Assignment):
                 self._turn_update(node)
@@ -169,14 +188,23 @@ class LeftGrouping:
                 self.types.value_spec(node)
                 self.constants.never_changes(node.value)
 
+    def _join_first_constants(self, node):
+        """The constants that a long chain begins with are one value."""
+        operands = chain_operands(node)
+        constants = list(takewhile(
+            lambda operand: self.constants.never_changes(operand[1]), operands))
+        if len(constants) > 1:
+            value = _chain_at(node, constants)
+            _set_mark(value, _ONE_VALUE)
+            turn_into(node, _chain_at(node, [(None, value), *operands[len(constants):]]))
+
     def _turn(self, node):
         """Hang the parts of the right side onto the left one by one."""
-        parts = _parts(node.op, node.right)
-        if not 1 < len(parts) <= MAX_NESTING_DEPTH or self._same_either_way(node):
+        first, *rest = chain_operands(node)
+        parts = [part for op, value in rest for part in _parts(op, value)]
+        if len(parts) == len(rest) or self._same_either_way(node):
             return False
-        for op, part in parts[:-1]:
-            node.left = _at(node, BinOp(left=node.left, op=op, right=part))
-        node.op, node.right = parts[-1]
+        turn_into(node, _chain_at(node, [first, *parts]))
         return True
 
     def _turn_update(self, node):

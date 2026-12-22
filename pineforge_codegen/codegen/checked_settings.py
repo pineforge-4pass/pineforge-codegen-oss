@@ -32,8 +32,10 @@ def _string_setting_arg(expr, lowered: str) -> str | None:
                 isinstance(expr.object, MemberAccess)
                 and isinstance(expr.object.object, Identifier)
                 and expr.object.object.name == "strategy"
-                and expr.object.member == "direction"
-                and expr.member in STRATEGY_DIRECTION_VALUES
+                and expr.member in {
+                    "direction": STRATEGY_DIRECTION_VALUES,
+                    "oca": ("none", "cancel", "reduce"),
+                }.get(expr.object.member, ())
             )
         if not known:
             return None
@@ -384,7 +386,8 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
             lines.append(f'        if (_pf_value == {index}) return "{option}";')
         lines.extend(['        return "invalid";', '    }'])
     require_idle = (
-        '        ::pineforge::checked_settings::require(stream_phase_ == StreamPhase::IDLE, '
+        '        ::pineforge::checked_settings::require('
+        '!pineforge::source::PineStrategyHost::settings_in_use(), '
         '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);'
     )
     lines.extend([
@@ -449,6 +452,11 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
             guard, *separator,
             f"        _pf_document += ::pineforge::checked_settings::describe(_pf_overrides[{index}], {effective});",
         )
+    # The ends of the script's lists stand first, if one of them isn't the default.
+    emit_override_row(
+        "PINEFORGE_HAS_LIST_LIMITS_V1",
+        "        _pf_document.insert(1, pineforge::source::PineStrategyHost::list_limits_receipt());",
+    )
     lines.extend(['        return _pf_document + "]}";', "    }", "#endif"])
 
 

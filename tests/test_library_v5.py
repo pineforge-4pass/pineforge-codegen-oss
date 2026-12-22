@@ -309,7 +309,8 @@ def test_imported_sizing_string_is_not_the_callers_record_field():
         'plot(cashAmount, title = "Amount")\n'
     )
     cpp = transpile(source, libraries=_lib('export mode() => strategy.cash\n'))
-    assert re.search(r'std::string \w+\(\) \{\s*return std::string\("cash"\);', cpp)
+    # TradingView's list of the size kinds gives the constant's own text, "cash_per_order".
+    assert re.search(r'std::string \w+\(\) \{\s*return std::string\("cash_per_order"\);', cpp)
     assert re.search(r"\bamount\s*=.*\.cash\b", cpp)
 
 

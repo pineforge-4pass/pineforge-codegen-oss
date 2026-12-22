@@ -30,6 +30,8 @@ HELPERS = (
     "note_run_failure", "note_run_failure_unknown",
     "_pf_invariant_at", "_pf_setting_failure_info_",
     "_pf_setting_error_base", "_pf_latched_setting_error",
+    "_PFText", "_pf_text_end", "_pf_text_units", "_pf_text_check", "_pf_text_room",
+    "_pf_text_repeat_room", "_pf_text_replace_room", "_pf_text_replace_all_room",
 )
 SHIMS = (
     "_PF_NO_DATA_STOP", "_PF_OTHER_SYMBOL_STOP", "_PF_ARRAY_STOP",
@@ -37,7 +39,7 @@ SHIMS = (
     "_PF_UNSUPPORTED_STOP", "_PF_STRING_STOP", "_PF_ENGINE_INVARIANT",
     "_PF_INVARIANT_AT", "_PF_SETTING_FAILURE",
     "_PF_TIMEZONE_STOP", "PINEFORGE_HAS_TIMEZONE_STOP_V1",
-    "_PF_LIST_ROOM", "_PFListRoom",
+    "_PF_LIST_ROOM", "_PFListRoom", "_PF_LIST_MOST", "PINEFORGE_HAS_LIST_LIMITS_V1",
 )
 TEMPORARIES = (
     "_pf_number_text", "_pf_substring_text", "_pf_substring_begin",
@@ -403,6 +405,69 @@ int main() {
 }
 '''
     assert run_emitted_tu(cpp, driver, opt="-O2", label="checked string operations") == "valid operations unchanged; overflow stopped"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_faulty_format_pattern_or_argument_stops_the_run(legacy):
+    rows = [
+        # Recorded on TradingView, word for word.
+        ('text := str.format("a {0", 7)', "stop: Unmatched braces in the pattern."),
+        ('text := str.format("{0,number,currency} {", 1234.5, "text")',
+         "stop: Unmatched braces in the pattern."),
+        ('text := str.format("{a} x", 7)', "stop: can't parse argument number: a"),
+        ('text := str.format("{9} {x} {0,unknown,style}", 1234.5, "text")',
+         "stop: can't parse argument number: x"),
+        ('text := str.format("{18446744073709551616}:{0}", 7)',
+         "stop: can't parse argument number: 18446744073709551616"),
+        ('text := str.format("{}", 7)', "stop: can't parse argument number: "),
+        ('text := str.format("{0,number,#.####} and x", "1.2345")',
+         "stop: Cannot format given Object as a Number"),
+        ('''text := str.format("'{0}' '' {1,number,percent}", 1234.5, "text")''',
+         "stop: Cannot format given Object as a Number"),
+        ('text := str.format("{0,date,short}", "text")',
+         "stop: Cannot format given Object as a Date"),
+        ('text := str.format("{9999}", 7)', "text: {9999}"),
+        ('text := str.format("{10000}", 7)',
+         "stop: 10000 exceeds the ArgumentIndex implementation limit"),
+        ('text := str.format("{00000000001}:{00000000000}", 7, 8)', "text: 8:7"),
+        ('''text := str.format("'{0}'", 7)''', "text: {0}"),
+        # Of two faults the pattern's comes first.
+        ('text := str.format("{0,number} {", "text")',
+         "stop: Unmatched braces in the pattern."),
+        ('text := str.format("{ 0}", 7)', "stop: can't parse argument number:  0"),
+        ('text := str.format("{0 }", 7)', "stop: can't parse argument number: 0 "),
+        ('text := str.format("{0,unknown}", 7)', "stop: unknown format type: unknown"),
+        # Derived from Java's MessageFormat, not recorded.
+        ('text := str.format("{-1}", 7)', "stop: negative argument number: -1"),
+        ('text := str.format("{0,number}", true)',
+         "stop: Cannot format given Object as a Number"),
+        ('text := str.format("{0,time}", "text")',
+         "stop: Cannot format given Object as a Date"),
+        # TradingView's manual: with arguments, log.*() formats as str.format()
+        # does. A message alone is no pattern.
+        ('log.error("{0} {", 7)', "stop: Unmatched braces in the pattern."),
+        ('log.error("{0} {")', "text: "),
+    ]
+    cpp = transpile(PRELUDE + 'string text = ""\n' + "".join(
+        f"if close == {row}\n    {statement}\n"
+        for row, (statement, _) in enumerate(rows, start=1)))
+    if legacy:
+        cpp = _legacy_branch(cpp)
+    driver = r'''
+#include <iostream>
+int main() {
+    for (int row = 1; row <= ROWS; ++row) {
+        GeneratedStrategy strategy;
+        const double price = row;
+        Bar bar{price, price, price, price, 1.0, row};
+        strategy.run(&bar, 1);
+        if (strategy.last_error().empty()) std::cout << "text: " << strategy.text << "\n";
+        else std::cout << "stop: " << strategy.last_error() << "\n";
+    }
+}
+'''.replace("ROWS", str(len(rows)))
+    output = run_emitted_tu(cpp, driver, opt="-O2", label="format patterns")
+    assert output.splitlines() == [expected for _, expected in rows]
 
 
 @pytest.mark.parametrize("body, english", [

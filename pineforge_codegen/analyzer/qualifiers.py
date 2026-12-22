@@ -8,6 +8,8 @@ An unknown expression supplies no evidence for a new refusal.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from ..ast_nodes import (
     Assignment, BinOp, BoolLiteral, ColorLiteral, EnumDecl, ExprStmt,
     ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, IfStmt, MemberAccess,
@@ -22,6 +24,7 @@ from ..library_inline import (
 from ..limits import iter_ast_nodes, syntax_children
 from ..method_binding import MethodBindError, bind_method_call, inventory_method_signatures
 from ..pine_spelling import expr_start
+from ..security_contexts import ScriptIndex, _request_args, _request_payload, is_chart_symbol
 from .diagnostics import DiagnosticsHelper
 from .tables import BUILTIN_VARS
 from .value_bindings import ValueBindings
@@ -38,60 +41,162 @@ _BUILTIN_PARAMETERS = {
     "strategy.risk.allow_entry_in": (("value", "simple"),),
 }
 
+# What each strategy.risk rule is set from: its value and, for the two loss
+# limits, the unit of that value. The engine's setters take no alert_message.
+_RISK_RULE_ARGUMENTS = {
+    "allow_entry_in": ("value",),
+    "max_cons_loss_days": ("count",),
+    "max_drawdown": ("value", "type"),
+    "max_intraday_filled_orders": ("count",),
+    "max_intraday_loss": ("value", "type"),
+    "max_position_size": ("contracts",),
+}
+# Namespaces whose members no bar changes: constants, and what the run fixes
+# before its first bar. Of session's and strategy's members only a few are such.
+_FIXED_NAMESPACES = (
+    _CONST_MEMBER_NAMESPACES | _SIMPLE_MEMBER_NAMESPACES | {"chart", "math", "dayofweek"}
+)
+_FIXED_MEMBERS = {
+    "session": {"regular", "extended"},
+    "strategy": {"account_currency", "cash", "fixed", "initial_capital", "long",
+                 "percent_of_equity", "short"},
+}
+
 
 def _join(values):
     known = [value for value in values if value is not None]
     return max(known) if known else None
 
 
-def entry_direction_setup(body, bindings, writes, is_scalar_input):
-    """Global direction calls and their immutable dependencies, in source order.
+def _is_fixed_member(node, enums):
+    """``node`` reads a member that holds its value from before the first bar."""
+    if isinstance(node.object, MemberAccess):
+        return (node.object.member in {"commission", "direction", "oca"}
+                and ValueBindings.namespace_name(node.object.object) == "strategy")
+    namespace = ValueBindings.namespace_name(node.object)
+    if namespace in _FIXED_MEMBERS:
+        return node.member in _FIXED_MEMBERS[namespace]
+    return namespace in _FIXED_NAMESPACES or namespace in enums
 
-    Unlike qualifier diagnostics, setup needs positive evidence for every
-    operand. Follow bound declarations, never a name or its default value.
+
+def _is_pure_call(callee):
+    """The result of a built-in call is as fixed as its arguments."""
+    if isinstance(callee, Identifier):
+        return callee.name in _PURE_CALLS or callee.name == "timestamp"
+    if not isinstance(callee, MemberAccess):
+        return False
+    namespace = ValueBindings.namespace_name(callee.object)
+    if namespace == "math":
+        return callee.member not in {"random", "sum"}
+    if namespace == "timeframe":
+        return callee.member in _PURE_TIMEFRAME_CALLS
+    return namespace in _PURE_CALL_NAMESPACES or namespace in {"color", "syminfo"}
+
+
+def _is_series_declaration(node):
+    return (node.annotations or {}).get("qualifier") == "series"
+
+
+def risk_rule_setup(body, bindings, writes, is_scalar_input, budget=None):
+    """The risk rules to set before the first bar, with the declarations
+    their values are made of, in source order, and which of the declared
+    names a script function or a block reads.
+
+    A rule whose value takes a bar begins at its line; every other rule holds
+    from the first bar on. Unlike qualifier diagnostics, setup needs positive
+    evidence for every operand. Follow bound declarations, never a name or
+    its default value.
     """
-    selected = set()
+    enums = {stmt.name for stmt in body if isinstance(stmt, EnumDecl)}
+    declarations = {
+        id(stmt): stmt for stmt in body if isinstance(stmt, (VarDecl, TupleAssign))
+    }
+    callables = {}
+    for stmt in body:
+        if isinstance(stmt, (FuncDef, MethodDef)):
+            callables.setdefault(stmt.name, []).append(stmt)
+    selected, shared = set(), set()
     for stmt in body:
         if not isinstance(stmt, ExprStmt) or not isinstance(stmt.expr, FuncCall):
             continue
         call = stmt.expr
         callee = call.callee
-        if not (isinstance(callee, MemberAccess) and callee.member == "allow_entry_in"
+        if not (isinstance(callee, MemberAccess)
                 and isinstance(callee.object, MemberAccess) and callee.object.member == "risk"
                 and ValueBindings.namespace_name(callee.object.object) == "strategy"):
             continue
-        pending = [call.args[0] if call.args else call.kwargs.get("value")]
-        dependencies = set()
+        names = _RISK_RULE_ARGUMENTS.get(callee.member)
+        if names is None:
+            continue
+        if budget is not None:
+            budget.check(stmt.loc, Phase.CODEGEN)
+        # Without its value a rule proves nothing; the unit may be left out.
+        pending = [call.args[0] if call.args else call.kwargs.get(names[0])]
+        for index, name in enumerate(names[1:], 1):
+            if index < len(call.args):
+                pending.append(call.args[index])
+            elif name in call.kwargs:
+                pending.append(call.kwargs[name])
+        # Ask each part of the value whether it takes a bar. ``inner`` marks
+        # the parts of a function's body or a block.
+        pending = [(node, False) for node in pending]
+        dependencies, read_inside, walked = set(), set(), set()
         while pending:
-            node = pending.pop()
-            if isinstance(node, _LITERALS):
-                continue
+            node, inner = pending.pop()
+            if node is None or isinstance(node, (Subscript, ForInStmt)):
+                break  # No value, an earlier bar's, or a collection's.
             if isinstance(node, Identifier):
-                decl = bindings.get(id(node))
-                if (not isinstance(decl, VarDecl) or (id(decl), decl.name) in writes
-                        or (decl.annotations or {}).get("qualifier") == "series"):
+                binding = bindings.get(id(node))
+                if binding is None:
+                    if node.name == "na" or ValueBindings.is_ctor_parameter(node):
+                        continue  # The call's argument is a part of its own.
                     break
-                if id(decl) not in dependencies and id(decl) not in selected:
-                    dependencies.add(id(decl))
-                    pending.append(decl.value)
-            elif isinstance(node, UnaryOp):
-                pending.append(node.operand)
-            elif isinstance(node, BinOp):
-                pending.extend((node.left, node.right))
-            elif isinstance(node, Ternary):
-                pending.extend((node.condition, node.true_val, node.false_val))
-            elif (isinstance(node, MemberAccess) and node.member in {"long", "short", "all"}
-                  and isinstance(node.object, MemberAccess) and node.object.member == "direction"
-                  and ValueBindings.namespace_name(node.object.object) == "strategy"):
-                continue
-            elif isinstance(node, FuncCall) and is_scalar_input(node):
-                continue
+                decl = declarations.get(binding[0])
+                if decl is None:
+                    continue  # A local: its declaration is a part of its own.
+                if binding in writes or _is_series_declaration(decl):
+                    break
+                if inner:
+                    read_inside.add(binding)
+                if binding[0] not in dependencies:
+                    dependencies.add(binding[0])
+                    pending.append((decl.value, isinstance(decl.value, (IfStmt, SwitchStmt))))
+            elif isinstance(node, MemberAccess):
+                if not _is_fixed_member(node, enums):
+                    break
+            elif isinstance(node, FuncCall):
+                if is_scalar_input(node):
+                    continue
+                callee, parts = node.callee, [*node.args, *node.kwargs.values()]
+                name = callee.name if isinstance(callee, Identifier) else None
+                if (isinstance(callee, MemberAccess)
+                        and ValueBindings.namespace_name(callee.object) is None):
+                    name = callee.member  # A method reads its receiver too.
+                    parts.append(callee.object)
+                if name not in callables and not _is_pure_call(callee):
+                    break
+                pending.extend((part, inner) for part in parts)
+                for definition in callables.get(name, ()):
+                    if id(definition) not in walked:
+                        walked.add(id(definition))
+                        defaults = (definition.annotations or {}).get("param_defaults", ())
+                        pending.extend((part, True) for part in (*defaults, *definition.body)
+                                       if part is not None)
+            elif isinstance(node, VarDecl) and (
+                    node.is_var or node.is_varip or _is_series_declaration(node)):
+                break  # A local kept from bar to bar.
+            elif isinstance(node, Assignment):
+                target = ValueBindings.write_declaration(node.target)
+                if target is None or target[0] in declarations:
+                    break
+                pending.append((node.value, inner))
             else:
-                break
+                pending.extend((part, inner) for part in syntax_children(node))
         else:
             selected.update(dependencies)
             selected.add(id(stmt))
-    return [stmt for stmt in body if id(stmt) in selected]
+            shared.update(read_inside)
+    return [stmt for stmt in body if id(stmt) in selected], shared
 
 
 def _declared_qualifiers(definition):
@@ -148,6 +253,8 @@ class ParameterQualifiers(DiagnosticsHelper):
         ))
         if not self.active and not infer_only:
             return
+        self.program = program
+        self.index = None
         self.nodes = {id(node): node for node, _ in iter_ast_nodes(program)}
         self.functions = {}
         self.methods = inventory_method_signatures(program)
@@ -325,26 +432,16 @@ class ParameterQualifiers(DiagnosticsHelper):
             and self._is_chart_member(node.object, "strategy", "direction")
         )
 
-    def _chart_context_const_request(self, node, environment):
-        """Whether ``node`` is a ``request.security`` through the chart's own
-        symbol and timeframe of a direction constant.
-
-        TradingView accepts the value of such a request where a simple
-        parameter is declared (a probe that passes one to
-        ``strategy.risk.allow_entry_in`` runs on TradingView), so it is not
-        proven series. Every other request stays series: another symbol or
-        timeframe, or an expression that is not a direction constant, was not
-        measured and keeps the refusal the other forms are measured to get."""
-        bound = dict(zip(("symbol", "timeframe", "expression"), node.args))
-        for name, value in node.kwargs.items():
-            if name in ("symbol", "timeframe", "expression"):
-                bound.setdefault(name, value)
-        if len(bound) < 3:
-            return False
-        return (
-            self._is_chart_member(bound["symbol"], "syminfo", "tickerid")
-            and self._is_chart_member(bound["timeframe"], "timeframe", "period")
-            and self._is_direction_constant(bound["expression"])
+    def _is_own_request(self, node):
+        """Whether a request asks for the chart's own symbol and timeframe,
+        written on the spot, under a name or through a helper's parameter."""
+        if self.index is None:
+            self.index = ScriptIndex(self.program)
+        symbol, timeframe = map(self.index.immutable_source, _request_args(node))
+        # An empty text names the chart's own, too.
+        return is_chart_symbol(symbol) and (
+            (isinstance(timeframe, StringLiteral) and timeframe.value == "")
+            or self._is_chart_member(timeframe, "timeframe", "period")
         )
 
     def _receiver_hint(self, node, seen=frozenset()):
@@ -432,6 +529,8 @@ class ParameterQualifiers(DiagnosticsHelper):
         if isinstance(node, (ExprStmt, Assignment)):
             return rank(node.expr if isinstance(node, ExprStmt) else node.value)
         if isinstance(node, MemberAccess):
+            if self._is_direction_constant(node):
+                return _CONST
             obj = node.object
             if isinstance(obj, Identifier) and self.bindings.get(id(obj)) is None:
                 if (
@@ -515,8 +614,11 @@ class ParameterQualifiers(DiagnosticsHelper):
                 if namespace == "input":
                     return _SERIES if member == "source" else _INPUT
                 if (namespace == "request" and member == "security"
-                        and self._chart_context_const_request(node, environment)):
-                    return _SIMPLE
+                        and self._is_own_request(node)
+                        and self.never_changes(_request_payload(node))):
+                    # A constant stays one; TradingView takes everything else
+                    # that comes out of a request as a series.
+                    return _CONST
                 if namespace in {"array", "matrix", "map", "ta", "request"}:
                     return _SERIES
                 if namespace == "math" and member in {"random", "sum"}:
@@ -536,3 +638,45 @@ class ParameterQualifiers(DiagnosticsHelper):
                     # Builtin collection/drawing receiver calls return series.
                     return _SERIES
         return None
+
+
+class FixedValues(ParameterQualifiers):
+    """Which values stand before the first bar: a constant, an input, what the
+    symbol gives, and what is made of these alone.
+
+    A name that is written again and the counter of a loop do not, nor does
+    anything that can't be told.
+    """
+
+    def __init__(self, program, bindings, filename, budget=None):
+        super().__init__(program, bindings, filename, budget, infer_only=True)
+
+    def is_fixed(self, value, parameters):
+        """``parameters`` is what ``parameters()`` gives for the function that
+        ``value`` stands in, and empty outside of one."""
+        return self.infer(value, parameters) < _SERIES
+
+    def parameters(self, name, call, caller):
+        """The qualifiers that one call gives the parameters of the script
+        function ``name``. ``caller`` holds those of the function around it."""
+        method = self.methods.get(name)
+        definition = method.declaration if method is not None else self.functions[name][0]
+        if isinstance(call.callee, MemberAccess):
+            call = replace(call, args=[call.callee.object, *call.args])
+        declared = dict(zip(definition.params, _declared_qualifiers(definition)))
+        return {
+            (id(definition), parameter): _RANKS.get(
+                declared.get(parameter),
+                _SERIES if value is None else self.infer(value, caller),
+            )
+            for parameter, value in zip(definition.params, self._bound(definition, call))
+        }
+
+    def _infer(self, node, environment):
+        if isinstance(node, Identifier):
+            binding = self.bindings.get(id(node))
+            if binding is not None and (
+                    binding in self.writes or isinstance(self.nodes.get(binding[0]), ForStmt)):
+                return _SERIES
+        rank = super()._infer(node, environment)
+        return _SERIES if rank is None else rank

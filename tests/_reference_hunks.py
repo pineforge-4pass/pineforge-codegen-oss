@@ -53,29 +53,6 @@ COVARIANCE_AA = (
     "__pf_c+=(_pf_value-__pf_ma)*(_pf_peer-__pf_mb); } ",
 )
 
-# str.format: an argument number of 10000 or more stops the run.
-FORMAT_INDEX = (
-    "            const size_t _pf_value = static_cast<size_t>(_pf_digit - '0');\n"
-    "            if (index > (std::numeric_limits<size_t>::max() - _pf_value) / 10) {\n"
-    "                _PF_STRING_STOP(\"format_index_overflow\", \"stoul\");\n"
-    "            }\n"
-    "            index = index * 10 + _pf_value;\n"
-    "        }\n",
-    "            index = index * 10 + static_cast<size_t>(_pf_digit - '0');\n"
-    "            // An argument number is a 32-bit integer.\n"
-    "            if (index > static_cast<size_t>(std::numeric_limits<int>::max())) {\n"
-    "                _PF_STRING_STOP(\"format_index_overflow\",\n"
-    "                                (\"can't parse argument number: \" + index_text).c_str());\n"
-    "            }\n"
-    "        }\n"
-    "        // Below this limit a number without its argument stays as text.\n"
-    "        if (index >= 10000) {\n"
-    "            _PF_STRING_STOP(\"format_index_overflow\",\n"
-    "                            (std::to_string(index)\n"
-    "                             + \" exceeds the ArgumentIndex implementation limit\").c_str());\n"
-    "        }\n",
-)
-
 
 def with_hunk(reference: str, hunk: tuple[str, str], count: int) -> str:
     """Replace one exact old text, which must occur exactly ``count`` times."""

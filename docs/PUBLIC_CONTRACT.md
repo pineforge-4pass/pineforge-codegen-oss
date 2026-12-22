@@ -86,8 +86,9 @@ Translation also preserves these value contracts:
   See [Array constructor sizes](reference/support-contracts.md#array-constructor-sizes).
 - `strategy.default_entry_qty(fill_price)` lowers to the engine strategy host's query `default_entry_qty(price)`, the order size the default quantity settings give at that price; it needs a paired engine whose strategy host provides the query. The calls TradingView refuses are refused: no price, a second price, a price given both by position and by name, an unknown argument name (`PF-E1088`), and a string, bool, color or collection price (`PF-E2083` to `PF-E2086`, only for a type the syntax proves). `PF-E5084`, which refused every call until the host had the query, is retired: the code stays in the catalog and is no longer emitted. An entry with omitted `qty` keeps engine default sizing.
 - An `if` or `switch` value reassigned to a Series updates the current slot in each selected branch.
-- Colliding direct nonpersistent scalar history declarations in ordinary functions have separate Series storage, including call-site clones, locals of different scalar families and a computed local initializer reading a same-named global with its own history. Embedded block, tuple and loop declaration collisions retain their existing storage gates.
-- Direct `size`, `first`, `last` and `get` reads of `line.all`, `box.all`, `label.all` and `linefill.all` borrow live handles in oldest-first order, with the normal array bounds checks. Non-var declaration aliases and `for h in …` iteration take snapshots of those handles at the collection read; element setters and deletion still affect the live drawings. Whether a later creation in the same bar is visible through the alias is not yet measured against TradingView. `var`/`varip` aliases retain `PF-E5086` until a TradingView capture establishes their lifetime semantics. Declarations that yield a collection as a callable or selection-arm value, structural array mutations, collection reassignment, collection arguments/returns, history, pair iteration, user array-method overrides and other collection uses retain `PF-E5086`; `polyline.all` raises `PF-E5085` pending an engine handle and arena.
+- Every declaration of a scalar, an object or a drawing whose history is read keeps a buffer of its own, whatever its name and wherever it stands: in the script's body, a function, a method, an `if`, a loop's body or a `switch` arm, from a tuple, set by an `input` call or as a parameter, and also where its initializer reads the script's variable of its name. Each written call of a function or a method has its own buffers. A buffer's type follows its declaration, not another one of its name. The history of a block's declaration counts the runs of that block, not the bars; in a loop's body it keeps one value for each bar, the last one. Where declarations share a name, the generated C++ gives a history a private name; messages and input keys show the name the script wrote. `PF-E2007` and `PF-E2008`, which refused such scripts, are retired: the codes stay in the catalog and are no longer emitted. Still refused: a parameter read as a history beside a `var` map of its name in another function (`PF-E2009`), the history of a block's `var` over a script variable of its name (`PF-E2010`), and the history of a `var` where a map has its name (`PF-E2031`).
+- The counter of a counting loop has no history values: `i[1]` in `for i = 0 to 5` is refused with `PF-E5111`, as TradingView refuses it (CE10070); `i[0]` is the counter itself. The variable of a `for ... in` loop has no history in PineForge either: `x[1]` reads the current value, and the converter reports it as `PF-W5011`. What TradingView does there is not recorded yet.
+- Direct `size`, `first`, `last` and `get` reads of `line.all`, `box.all`, `label.all` and `linefill.all` borrow live handles in oldest-first order, with the normal array bounds checks. Non-var declaration aliases, the loops `for h in …` and `for [i, h] in …`, the searches `includes`, `indexof` and `lastindexof`, and arguments of script functions (to a parameter without a type or of type `array<kind>`) take snapshots of those handles at the collection read; element setters and deletion still affect the live drawings, and a function that changes its array changes only the snapshot. These searches, and those in a script's own arrays of these drawings, compare the drawing itself, never its points. Whether a later creation in the same bar is visible through the alias is not yet measured against TradingView. `var`/`varip` aliases retain `PF-E5086` until a TradingView capture establishes their lifetime semantics. Declarations that yield a collection as a callable or selection-arm value, structural array mutations, collection reassignment, collection returns, collection arguments of methods, constructors and requests, a search or call with the collection in a request's expression or in a function or global variable it uses, history, user array-method overrides and other collection uses retain `PF-E5086`; `polyline.all` raises `PF-E5085` pending an engine handle and arena.
 - Authored identifiers that collide with macros defined by the audited math, limits, C++ wrapper and paired engine headers use the existing C++ name allocator; authored input keys remain unchanged.
 
 ## Optional compiled execution capabilities
@@ -168,7 +169,11 @@ they distinguish direction, shared IDs, repeated sites and exit ordering.
 Loops and user functions or methods are marked `repeatable`.
 
 Defaults are compared per lowered parameter, including the expanded optional
-entry parameters. Dropped alert arguments do not affect the shape; an omitted
+entry parameters. Dropped alert arguments do not affect the shape. An exit's
+order is made with its alert texts, as with the comments of its legs, so they are
+not dropped (but for one that PineForge cannot work out). `calls` lists neither;
+an exit that hands one over names `strategy_exit_with_leg_comments` in
+`host_reads`. An omitted
 `from_entry` and `from_entry=""` both target entries globally. An exit lowered as
 bracket cancellation records only its cancellation parameters; the receipt does
 not relax existing Pine support checks. `host_reads`
@@ -222,8 +227,8 @@ has no whitespace, and its keys stand in this order, not sorted:
 | --- | --- |
 | `version` | 1 |
 | `recalculates` | whether the declaration sets `calc_on_order_fills = true`; the program then also writes down the changes of its lists that it may have to take back |
-| `lists_in_objects` | whether the script declares a type of its own. The run decides how many objects there are, and each stays in memory until the run ends, so they and the lists in them have no rows |
-| `longest_list` | the most elements a call gives a list when every length is a constant and no call makes a list longer; otherwise `null`, and the limit of 100000 holds |
+| `lists_in_objects` | whether the script declares a type of its own. The run decides how many objects there are, so they and the lists in them have no rows |
+| `longest_list` | the most elements a call gives a list when every length is a constant and no call makes a list longer, also when a run ends its arrays before that; otherwise `null`, and [the end of the run's arrays](#optional-coded-run-failures) holds |
 | `longest_label` | bytes, in UTF-8, of the longest order id, `from_entry`, `oca_name`, comment or alert text; `null` when the run or an input decides one of them |
 | `longest_pattern` | the same for the pattern of `str.match` |
 | `session_texts_made` | whether the session handed to `time()` or `time_close()` can be a text the run makes: not a constant, not an input and not `syminfo.session` |
@@ -284,14 +289,41 @@ catches so a run stop propagates; only numeric parsing failures become `na`.
 The generated run wrappers retain inner codes. A legacy setter's first failure
 latches its English and `setting_rejected` identity for subsequent begins.
 
-An array holds at most 100000 elements, as on TradingView. The call that would
-make it longer (`array.push`, `array.unshift`, `array.insert`, `array.concat`,
-`array.new` and its typed forms, or a longer `request.security_lower_tf` result)
-stops the run with `pine_runtime_limit`, the typed arguments
-`{"limit":"array_elements","max":100000}` and TradingView's words, `Array is too
-large. Maximum size is 100000.`, also when the script would shorten the array
-right after the call. A script whose arrays stay at or under 100000 elements
-computes what it computed before.
+The arrays, matrices and maps of a script end where TradingView's end. The caller
+of a run can set another end, or none:
+
+| Kind | End | C function of the engine | Option of `pineforge-run` and `run_json.py` |
+| --- | --- | --- | --- |
+| array | 100000 elements | `pf_array_elements_limit_set_checked` | `--limit-array-elements N` |
+| matrix | 100000 cells | `pf_matrix_elements_limit_set_checked` | `--limit-matrix-elements N` |
+| map | 50000 pairs | `pf_map_pairs_limit_set_checked` | `--limit-map-pairs N` |
+
+0 takes the end away. A C host calls the function before it makes the strategy, and
+the strategy keeps the end that it was made with. The engine ends matrices and maps.
+Arrays end in the generated C++, which asks the run for the number. Compiled against
+headers without `PINEFORGE_HAS_LIST_LIMITS_V1`, it ends them at 100000 elements.
+When an end is not the one in the table, `strategy_get_effective_settings` names it
+in `list_limits`, with 0 for none.
+
+The call that would make an array longer than its end (`array.push`,
+`array.unshift`, `array.insert`, `array.concat`, `array.new` and its typed forms, or
+a longer `request.security_lower_tf` result) stops the run with
+`pine_runtime_limit`, the typed arguments `{"limit":"array_elements","max":100000}`
+and TradingView's words, `Array is too large. Maximum size is 100000.`, both with
+the end that this run has. That is also so when the script would shorten the array
+right after the call. A script whose arrays don't go beyond their end computes what
+it computes without one.
+
+A string holds at most 40960 UTF-16 units, as on TradingView, counted as
+`str.length` counts them: a character outside the basic plane, such as an emoji,
+is two. Whatever would make a longer one (`+`, `+=`, `str.repeat`, `str.replace`,
+`str.replace_all`, `str.format` or `array.join`) stops the run with
+`pine_runtime_limit`, the typed arguments `{"limit":"string_length","max":40960}`
+and TradingView's words, such as `String is too long 40961, max allowed length is
+40960.`; `str.repeat` has words of its own. A string that comes from outside the
+script, such as an input or the name of a symbol, is taken as it is, and only the
+first longer one made from it stops the run. A script whose strings stay at or
+under 40960 units computes what it computed before.
 
 The paired engine provides `strategy_get_last_error_code` and
 `strategy_get_last_error_args` beside `strategy_get_last_error`; its run harness
@@ -472,10 +504,10 @@ From 1.1.0 on, `transpile_full()`'s result and `gate/glue.py`'s
 fields are unchanged). Request discovery does not change the emitted C++.
 
 `requests` lists, in source order, every request site that reads another
-symbol's feed: a `request.security` of another symbol whose value can reach a
-trade. A run supplies such bars as one feed per (symbol string, timeframe) and
-the engine matches both byte for byte, so each entry states them as the
-generated code computes them before the first bar:
+symbol's feed: a `request.security` or `request.security_lower_tf` of another
+symbol whose value can reach a trade. A run supplies such bars as one feed per
+(symbol string, timeframe) and the engine matches both byte for byte, so each
+entry states them as the generated code computes them before the first bar:
 
 ```json
 {"line": 7, "fn": "request.security",
@@ -487,8 +519,8 @@ generated code computes them before the first bar:
 | Field | Value |
 | --- | --- |
 | `line` | The 1-based line of the `request.security` call. A helper's request is listed once per symbol and timeframe its call paths pass, each at the request's line. |
-| `fn` | The Pine function, `"request.security"`. |
-| `symbol` | `{"kind": "literal", "value"}`: the exact key, exchange prefix and suffix kept (`"BINANCE:ETHUSDT.P"`). `{"kind": "input", "title", "default"}`: an `input.symbol`, `input.string` or string `input()` (`ticker.standard` / `ticker.inherit` of one too); the key is the run's value of the input, overridden under `title` (the manifest's override key), else `default`. `{"kind": "computed", "expr"[, "value"][, "inputs"]}`: `expr` spells the expression as written, `value` is its key at the inputs' defaults when literals and inputs compute it (string `+`, `==`, `!=`, `and`, `or`, `not`, `?:`; never the chart's own `syminfo.*` strings), and `inputs` names the override keys of the inputs it reads. `{"kind": "unresolvable", "expr"}`: a request whose symbol, timeframe or expression PineForge cannot key before the first bar; no feed serves it, and the run stops where its value is read. |
+| `fn` | The Pine function, `"request.security"` or `"request.security_lower_tf"`. |
+| `symbol` | `{"kind": "literal", "value"}`: the exact key, exchange prefix and suffix kept (`"BINANCE:ETHUSDT.P"`). `{"kind": "input", "title", "default"}`: an `input.symbol`, `input.string` or string `input()` (`ticker.standard` / `ticker.inherit` of one too); the key is the run's value of the input, overridden under `title` (the manifest's override key), else `default`. `{"kind": "computed", "expr"[, "value"][, "inputs"]}`: `expr` spells the expression as written, `value` is its key at the inputs' defaults when literals and inputs compute it (string `+`, `==`, `!=`, `and`, `or`, `not`, `?:`; never the chart's own `syminfo.*` strings), and `inputs` names the override keys of the inputs it reads. `{"kind": "unresolvable", "expr"}`: a request whose symbol, timeframe or expression PineForge cannot key before the first bar; no feed serves it, and the run stops where its value is read. An empty `default` or `value` is the chart's own symbol. |
 | `timeframe` | `{"kind": "literal", "value"}` in the engine's spelling: whole minutes (`"240"`), `<n>D`, `<n>W`, `<n>M` or `<n>S` (`"1D"`), Pine's bare `"D"` / `"W"` / `"M"` / `"S"` as `"1D"` / `"1W"` / `"1M"` / `"1S"`; other text is kept as written and no feed matches it. `{"kind": "chart"}`: `timeframe.period`, `timeframe.main_period` or `""`, the chart's timeframe (a run that reads another symbol's feed takes the chart's bars unaggregated). `{"kind": "input", "title", "default"}`: an input's raw value, spelled by the same rule, `""` the chart's. `{"kind": "computed", "expr"[, "value"][, "inputs"]}` as for the symbol, a `switch` of one-expression arms included (no matching arm and no default is the chart's); an empty `value` is the chart's timeframe. |
 | `lookahead`, `gaps` | Booleans: `barmerge.lookahead_on`, `barmerge.gaps_on`. |
 | `ignore_invalid_symbol` | `false` when omitted, else its value (at the inputs' defaults), `null` when not computable. |
@@ -497,11 +529,15 @@ generated code computes them before the first bar:
 A request whose value reaches only plots, alerts, tables or logs is lowered to
 `na` and reads no feed; a request in a helper nothing calls never runs. Neither
 is listed. Nor are requests that read no other symbol's bars: the chart's own
-symbol (`syminfo.tickerid`, `syminfo.ticker` and `ticker.*` of them), a
-`request.security_lower_tf` of another symbol (the run stops where it is
-evaluated), and `request.earnings` / `dividends` / `splits` / `financial`
-(recorded series, not bars). A symbol string equal to the chart's at run time
-reads the chart.
+symbol (`syminfo.tickerid`, `syminfo.ticker`, the empty string `""` and
+`ticker.*` of them), and `request.earnings` / `dividends` / `splits` /
+`financial` (recorded series, not bars). A `request.security_lower_tf` follows
+its symbol as `request.security` does: it reads another symbol's feed, and only
+without a feed does the run stop, where the value is read. A symbol string equal
+to the chart's at run time reads the chart, and so does an empty one where the
+script can compute it (the literal `""`, or an input that starts empty). A
+request with an input that starts empty follows the input: left empty, it reads
+the chart and does not stop the run.
 
 ## Released contract
 

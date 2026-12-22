@@ -30,11 +30,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.codegen.tv_number_format import TV_NUMBER_FORMAT_CPP
 from tests._compile import compile_cpp
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, reference_codegen,
     skip_unless_e2e_env, transpile_json,
 )
+from tests._list_memory import without_text_end
 
 HEADER = '//@version=6\nstrategy("keyword hole")\n'
 TRACE = "// @pf-trace t=time\n// @pf-trace day=day\n"
@@ -150,6 +152,9 @@ def test_format_time_preserves_explicit_calls_and_unrelated_cpp(body, tmp_path):
     pine.write_text(HEADER + body, encoding="utf-8")
     now, before = transpile_json(pine), transpile_json(pine, reference)
     assert now["ok"] and before["ok"], (now["diagnostics"], before["diagnostics"])
+    # Recorded on TradingView: str.format() prints a time under {0,date}. So the
+    # number formatter calls the engine's function, too; here the rest counts.
+    now["cpp"] = without_text_end(now["cpp"]).replace(TV_NUMBER_FORMAT_CPP, "")
     # Supplying both optional slots, or never using them, leaves format_time lines unchanged.
     changed = [
         line for line in difflib.unified_diff(

@@ -64,7 +64,7 @@ def _window(src: Path, out: Path) -> Path:
 
 
 def trades(path: Path, offset_hours: int) -> list[tuple]:
-    """(entry time, entry price, exit time, exit price) per trade, in entry
+    """(time, price, size) of the entry, then of the exit, per trade, in entry
     order, from TradingView's tape (UTC+8) or engine_trades.csv (UTC)."""
     with path.open(encoding="utf-8-sig") as fh:
         rows = list(csv.DictReader(fh))
@@ -72,10 +72,11 @@ def trades(path: Path, offset_hours: int) -> list[tuple]:
     for row in rows:
         number = row.get("Trade number") or row["Trade #"]
         price = next(value for key, value in row.items() if key.startswith("Price"))
+        size = row.get("Size (qty)") or row["Qty"]
         local = dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
         stamp = (local - dt.timedelta(hours=offset_hours)).strftime("%Y-%m-%d %H:%M")
         leg = "exit" if row["Type"].startswith("Exit") else "entry"
-        by_number.setdefault(number, {})[leg] = (stamp, float(price))
+        by_number.setdefault(number, {})[leg] = (stamp, float(price), float(size))
     return sorted((*legs["entry"], *legs["exit"]) for legs in by_number.values())
 
 

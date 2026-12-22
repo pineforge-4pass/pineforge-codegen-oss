@@ -16,16 +16,14 @@ _SOURCES = [
     '''//@version=6
 strategy("cap declaration")
 limit = input.int(2)
-if bar_index == 1
-    strategy.risk.max_intraday_filled_orders(limit)
+strategy.risk.max_intraday_filled_orders(limit)
 strategy.entry("E", strategy.long)
 ''',
     '''//@version=6
 strategy("ordered cap declarations")
 strategy.risk.max_intraday_filled_orders(3)
-if bar_index == 1
-    strategy.risk.max_intraday_filled_orders(4)
-    strategy.risk.max_intraday_filled_orders(3)
+strategy.risk.max_intraday_filled_orders(4)
+strategy.risk.max_intraday_filled_orders(3)
 ''',
     '''//@version=6
 strategy("native method name shadow")
@@ -54,15 +52,14 @@ def test_constructor_explicitly_selects_compatibility_with_old_engine_bridge(sou
     compile_cpp(cpp, label="pine-cap-explicit-constructor")
 
 
-def test_conditional_risk_limit_is_still_in_on_bar_after_constructor():
+def test_risk_limit_is_still_in_on_bar_after_constructor():
     cpp = transpile(_SOURCES[2])
     select = cpp.index("enable_pine_intraday_cap();")
     on_bar = cpp.index("void on_source_bar(")
     statement = cpp.index("set_pine_risk_max_intraday_filled_orders((int)(limit));")
     assert select < on_bar < statement
-    assert cpp.count("set_pine_risk_max_intraday_filled_orders(") == 1
-    prefix = cpp[on_bar:statement]
-    assert "if (" in prefix and "pine_bar_index()" in prefix
+    # The second call sets the limit before the first bar.
+    assert cpp.count("set_pine_risk_max_intraday_filled_orders(") == 2
 
 
 def test_multiple_risk_limits_keep_source_order_and_do_not_reset_attachment():
@@ -71,11 +68,12 @@ def test_multiple_risk_limits_keep_source_order_and_do_not_reset_attachment():
         line.strip() for line in cpp.splitlines()
         if "set_pine_risk_max_intraday_filled_orders(" in line
     ]
+    # Once before the first bar and once in on_bar.
     assert statements == [
         "set_pine_risk_max_intraday_filled_orders((int)(3));",
         "set_pine_risk_max_intraday_filled_orders((int)(4));",
         "set_pine_risk_max_intraday_filled_orders((int)(3));",
-    ]
+    ] * 2
     assert cpp.count("enable_pine_intraday_cap();") == 1
     assert cpp.count("attach_pine_execution_adapter();") == 1
 

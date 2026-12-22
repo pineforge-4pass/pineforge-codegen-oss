@@ -3,7 +3,6 @@
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
 
 
@@ -197,13 +196,14 @@ observed = b.value == 10 and other.value == 99 ? 1 : 0
 
 
 @pytest.mark.parametrize("copy", ["b.copy()", "Book.copy(b)"])
-def test_retained_object_array_copy_still_refused(copy):
-    with pytest.raises(
-        CompileError,
-        match=r"Book\.copy\(\) is unsupported because direct array field\(s\) stamps",
-    ):
-        transpile(HEADER + f'''type Book
+def test_copy_of_a_kept_object_shares_its_array_in_the_bar_of_the_copy(copy):
+    # Read on TradingView: in the bar of the copy both objects hold one array.
+    # Each bar makes a copy and pushes through it, so the kept object grows from
+    # 1 to 3 elements in two bars, and the second bar's copy reads 3 as well.
+    assert _observe(f'''type Book
     array<int> stamps
 var b = Book.new(array.from(10))
 other = {copy}
-''')
+other.stamps.push(bar_index)
+observed = b.stamps.size() * 10 + other.stamps.size()
+''') == "33"

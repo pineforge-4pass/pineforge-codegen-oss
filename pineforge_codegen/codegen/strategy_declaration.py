@@ -1,5 +1,6 @@
 """Bind strategy declaration settings and prove their constant values once."""
 
+import json
 from collections import Counter
 from dataclasses import replace
 
@@ -43,16 +44,26 @@ _NAMED_CONSTANTS.update({
 })
 _NAMED_CONSTANTS.update({f"math.{name}": value for name, value in MATH_CONSTANTS.items()})
 _NAMED_CONSTANTS.update({f"dayofweek.{name}": int(value) for name, value in DAYOFWEEK_MAP.items()})
-# Settings that take a word, and the namespace whose constants hold the words.
-# The scale constants have a type of their own, so no text stands for them.
-_ENUM_PARAMETERS = {
-    "default_qty_type": "strategy.",
-    "commission_type": "strategy.commission.",
-    "currency": "currency.",
-    "format": "format.",
+# Settings that take a word, and for each word the constant that holds it as its
+# own text. The text need not be the constant's name: strategy.cash is
+# "cash_per_order". The scale constants have a type of their own, so no text
+# stands for them.
+_SETTING_WORDS = {
+    setting: {constant.value: constant for name, constant in _NAMED_CONSTANTS.items()
+              if name.rpartition(".")[0] == namespace}
+    for setting, namespace in (
+        ("default_qty_type", "strategy"), ("commission_type", "strategy.commission"),
+        ("currency", "currency"), ("format", "format"),
+    )
 }
-# TradingView's own text of a constant, where it isn't the constant's name.
-_ENUM_TEXTS = {("default_qty_type", "cash_per_order"): "strategy.cash"}
+# The values of a setting as TradingView lists them when it refuses another text
+# (CE10036). A setting without a row here ignores a text it does not know.
+POSSIBLE_VALUES = {
+    "default_qty_type": ("fixed", "cash_per_order", "percent_of_equity"),
+    "commission_type": ("percent", "cash_per_contract", "cash_per_order"),
+    "close_entries_rule": ("FIFO", "ANY"),
+    "format": ("inherit", "price", "volume", "percent"),
+}
 
 
 def _error(node, message, *, filename, location=None):
@@ -254,12 +265,18 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
                         f'strategy() requires a nonnegative "{name}" value (TradingView CE10039).',
                         filename=filename, location=_range_location(argument),
                     )
-                if isinstance(value, str):
-                    # A constant is its text: the value counts, not the spelling.
-                    prefix = _ENUM_PARAMETERS.get(name)
-                    if prefix is not None:
-                        constant = _ENUM_TEXTS.get((name, value), prefix + value)
-                        value = _NAMED_CONSTANTS.get(constant, value)
+                # A constant is its text: the value counts, not the spelling.
+                word = value.value if isinstance(value, NamedConstant) else value
+                if isinstance(word, str):
+                    if name in POSSIBLE_VALUES and word not in POSSIBLE_VALUES[name]:
+                        possible = json.dumps(POSSIBLE_VALUES[name])
+                        _error(
+                            argument,
+                            f'Invalid value "{word}" for "{name}" parameter of the "strategy()" '
+                            f"function. Possible values: {possible}",
+                            filename=filename, location=_range_location(argument),
+                        )
+                    value = _SETTING_WORDS.get(name, {}).get(word, value)
                 constants[name] = value
                 values[name] = value.spelling if isinstance(value, NamedConstant) else value
             statement.annotations = {

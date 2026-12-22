@@ -30,9 +30,12 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile
-from tests._e2e import Build, closed_trades, execute_all, ok, skip_unless_e2e_env
+from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
 from tests._private_fixtures import private_fixture
-from tests._security_tapes import TAPE_TZ, mismatches, source, tape_exits, tape_feed
+from tests._security_tapes import (
+    TAPE_TZ, engine_exits, mismatches, source, tape_exits, tape_feed,
+)
+from tests._tape_trades import assert_same_trades
 from tests.test_host_member_names import PRIVATE_STRATEGIES
 
 FIXTURES = Path(__file__).parent / "fixtures" / "security_epoch_tv"
@@ -73,7 +76,7 @@ def test_security_epochs_read_like_the_tape(runs):
     engine, feed, base, outcomes = runs
     name = "w9sec_epoch_security"
     ok(outcomes, name)
-    exits = {t["exit_time"]: t["exit_comment"] for t in closed_trades(engine, base / name, feed)}
+    exits = engine_exits(engine, base / name, feed)
     tape = tape_exits(name, FIXTURES)
     assert len(tape) == 265
     missed = mismatches(tape, exits)
@@ -86,14 +89,17 @@ def test_witness_trades_equal_the_tape(runs, name):
     engine, feed, base, outcomes = runs
     ok(outcomes, name)
     tape = _tape_trades(name)
-    engine_trades = sorted((t["entry_time"], t["exit_time"])
-                           for t in closed_trades(engine, base / name, feed))
+    ours = engine_exits(engine, base / name, feed).trades
+    engine_trades = sorted((t["entry_time"], t["exit_time"]) for t in ours)
     # The run's feed ends after the tape's range: compare the tape's trades,
     # all but an exit TradingView made at its range's end.
     assert [
         (entry, exit_ if tape_exit is not None else None)
         for (entry, exit_), (_, tape_exit) in zip(engine_trades, tape)
     ] == tape
+    # The comparison above stops at the tape's last trade and reads times
+    # only: no trade of ours beside TradingView's, and its prices and size.
+    assert_same_trades(tape_exits(name, FIXTURES).trades, ours)
     print(f"{name}: {len(tape)} of {len(tape)} trades equal TradingView's")
 
 

@@ -2,7 +2,9 @@
 
 This is deliberately separate from the bar-local field representation. The
 selection proves the lifetime and input identity before changing any storage;
-unproved escapes keep their previous lowering, including copy refusals.
+unproved escapes keep their previous lowering. A type whose objects the script
+copies takes the same storage: an object and its copy read one array until the
+bar ends, and then each keeps its own.
 """
 
 from ..ast_nodes import (
@@ -18,6 +20,8 @@ class RetainedAliasPlan:
         self.types = set()
         self.aliases = {}
         self.sources = {}
+        # The field type of a copied object -> the member that shares its arrays.
+        self.copies = {}
         self.cpp_name = "_PFRetainedArrayField"
         self.manager_name = "_PFRetainedArrayManager"
 
@@ -30,12 +34,23 @@ class RetainedAliasPlan:
     def manager_cpp(self, cg, spec):
         return f"{self.manager_name}<{cg._type_spec_to_cpp(spec.element)}>"
 
+    def copies_manager_cpp(self, field_cpp):
+        return self.manager_name + field_cpp.removeprefix(self.cpp_name)
+
     def binding(self, cg, source):
         return f"{self.sources[source]}.pending({cg._safe_name(source)})"
 
+    def runtime(self):
+        text = RUNTIME.replace("@SHARE@", SHARE if self.copies else "")
+        text = text.replace("@VALUE@", VALUE if self.copies else "")
+        # An array that concat gave back copies its identity too. The array of a
+        # copied object parts by its elements.
+        text = text.replace("@OWN@", "binding->pending->begin(), binding->pending->end()"
+                            if self.copies else "*binding->pending")
+        return text.replace("@FIELD@", self.cpp_name).replace("@MANAGER@", self.manager_name)
 
-def prepare(cg):
-    plan = cg._retained_alias_plan = RetainedAliasPlan()
+
+def _select(cg, plan):
     # Requested clocks, collection history and intrabar rollback are outside
     # the covered shapes. Do not change their representation or generated text.
     if (cg._security_calls or cg.ctx.collection_history
@@ -211,6 +226,13 @@ def prepare(cg):
         plan.types.clear()
         plan.aliases.clear()
         return
+    return used_sources
+
+
+def prepare(cg):
+    plan = cg._retained_alias_plan = RetainedAliasPlan()
+    used_sources = _select(cg, plan) or ()
+    plan.types |= cg._copied_types
     if not plan:
         return
     used = set(cg._all_member_names)
@@ -227,6 +249,12 @@ def prepare(cg):
             f"_pf_retained_{cg._safe_name(source)}", used)
         plan.sources[source] = name
         cg._all_member_names.add(name)
+    for type_name in sorted(cg._copied_types):
+        for _field, field_cpp in cg._udt_array_fields(type_name):
+            if field_cpp not in plan.copies:
+                name = cg._allocate_generated_cpp_name("_pf_retained_copies", used)
+                plan.copies[field_cpp] = name
+                cg._all_member_names.add(name)
 
 
 RUNTIME = r"""
@@ -238,7 +266,7 @@ public:
         std::shared_ptr<std::vector<T>> owned;
     };
     @FIELD@() = default;
-    bool is_na() const { return !binding_; }
+@VALUE@    bool is_na() const { return !binding_; }
     std::vector<T>& operator*() const {
         if (is_na())
             _PF_NA_STOP("array", "Cannot call array methods when ID of array is 'na'.");
@@ -263,11 +291,11 @@ public:
         handle.rebind(std::move(binding));
         return handle;
     }
-    void close() {
+@SHARE@    void close() {
         for (const auto& weak : open_) {
             if (auto binding = weak.lock()) {
                 if (binding->pending) {
-                    binding->owned = std::make_shared<std::vector<T>>(*binding->pending);
+                    binding->owned = std::make_shared<std::vector<T>>(@OWN@);
                     binding->pending = nullptr;
                 }
             }
@@ -277,6 +305,22 @@ public:
 private:
     std::vector<std::weak_ptr<typename @FIELD@<T>::Binding>> open_;
 };
+"""
+
+# An object that is copied can hold any array, not only one of the script's.
+VALUE = """    @FIELD@(std::vector<T> value) : binding_(std::make_shared<Binding>()) {
+        binding_->owned = std::make_shared<std::vector<T>>(std::move(value));
+    }
+"""
+
+SHARE = """    // The field of a copied object reads the array of its original until the bar
+    // ends. It holds that array too: the original may take another one before.
+    void share(@FIELD@<T>& field) {
+        if (field.is_na()) return;
+        auto owned = field.binding()->owned;
+        field = pending(*field);
+        field.binding()->owned = std::move(owned);
+    }
 """
 
 

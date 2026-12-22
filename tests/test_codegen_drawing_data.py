@@ -135,11 +135,37 @@ def test_arena_caps_from_header():
     )
     for arena, rec in (("_pf_lines_", "LineRec"), ("_pf_boxes_", "BoxRec"),
                        ("_pf_labels_", "LabelRec"), ("_pf_linefills_", "LinefillRec")):
-        assert f"DrawingArena<{rec}> {arena}{{_PF_DRAWING_UNBOUNDED}};" in cpp
+        assert f"DrawingArena<{rec}> {arena}{{_PF_DRAWING_STANDING}};" in cpp
     for arena, keep in (("_pf_lines_", 300), ("_pf_boxes_", 100), ("_pf_labels_", 200)):
         assert f"if ((int)this->{arena}.order().size() >= {keep + 6}) {{" in cpp
         assert f"_pf_collect_drawings(this->{arena}, {keep}, _pf_held," in cpp
     assert "_pf_collect_drawings(this->_pf_linefills_" not in cpp
+
+
+@pytest.mark.parametrize("copied", ("line.copy(ln)", "bx.copy()", "label.copy(lb)", None))
+def test_only_a_copied_kind_keeps_its_deleted_drawings(copied):
+    """``copy()`` of a deleted drawing copies what it was. Every other call
+    asks first if the drawing is alive, so nothing else needs its record."""
+    cpp = _cpp(
+        "ln = line.new(bar_index, close, bar_index, close)\n"
+        "bx = box.new(bar_index, high, bar_index, low)\n"
+        'lb = label.new(bar_index, close, "pf_line_copy( pf_box_copy( pf_label_copy(")\n'
+        "lf = linefill.new(ln, line.new(bar_index, open, bar_index, open), color.red)\n"
+        "l1 = linefill.get_line1(lf)\n"
+        "line.delete(ln)\n"
+        + (f"twin = {copied}\n" if copied else "")
+    )
+    for call, arena, rec in (("line.copy(ln)", "_pf_lines_", "LineRec"),
+                             ("bx.copy()", "_pf_boxes_", "BoxRec"),
+                             ("label.copy(lb)", "_pf_labels_", "LabelRec"),
+                             ("a linefill has no copy", "_pf_linefills_", "LinefillRec")):
+        form = "_PF_DRAWING_UNBOUNDED" if call == copied else "_PF_DRAWING_STANDING"
+        assert f"DrawingArena<{rec}> {arena}{{{form}}};" in cpp
+        # The reset at the start of a run makes the same arena.
+        assert f"this->{arena} = decltype(this->{arena}){{{form}}};" in cpp
+    # An engine without such arenas builds the same file.
+    assert "constexpr int _PF_DRAWING_STANDING = _PF_DRAWING_UNBOUNDED;" in cpp
+    compile_cpp(cpp, label=f"arenas with {copied}")
 
 
 def test_var_handle_na_default_no_ctor_init():

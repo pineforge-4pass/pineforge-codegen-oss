@@ -45,8 +45,27 @@ object of a type this cannot tell keeps every type, while the result of
 `var` array no statement rebinds, else the value moved or copied in;
 reads dereference it, an assignment rebinds it. Every other type keeps
 the `std::vector<T>` copy it always stored. A record built each bar
-copied its growing arrays and the arena keeps every record: memory grew
+copied its growing arrays and the arena kept every record: memory grew
 with the square of the bars (`tests/test_e2e_udt_array_fields.py`).
+A copy of an object (`a.copy()`, `T.copy(a)`) holds the arrays of its
+original until the bar of the copy ends; from the next bar on each object
+keeps its own. A copied type that is not bar-local therefore stores its
+array fields as `_PFRetainedArrayField<T>` (`codegen/retained_alias.py`):
+`share` gives the field of the copy a binding to the original's array, and
+`close`, after the bar's last statement, gives it an array of its own.
+`_reject_unsupported_udt_copy` notes a copy of a type without that storage,
+and `_generate_tree` generates the script again with these types
+(`copied_types`). The copy of an `na` object of a type with array fields is
+`na` (`tests/test_object_copy_array_fields.py`).
+- **Objects are freed.** Before a calculation starts, an object that no
+member of the class reaches any more gives its slot back
+(`codegen/object_memory.py`). A new kind of member or field that can hold
+an object needs a form there; without one, a script that uses it frees
+nothing. The next look waits for two new objects for each place that the
+last one passed, so a form that passes many places also counts them
+(`visited`). With `_PF_OBJECTS_CHECKED` defined, a use of a freed object
+ends the run; an ordinary program does not ask, because every read of a
+field would (`tests/test_object_memory.py`).
 - **TA tuple request helpers.** A helper whose value is a
 `request.security` of a TA tuple (`htf() => request.security(t, "D",
 ta.macd(...))`) returns the request's stored result struct
@@ -136,9 +155,11 @@ of nesting (brackets, blocks, prefix operators, `?:`/`else if` chains and
 syntax-tree depth; TradingView documents none) and a cooperative 120-second
 guard (its two-minute compile limit). There is no statement-count or
 statement-size budget: none guarded a crash, and TradingView counts compiled
-tokens. The parser bounds the tree it builds, operator chains included,
-because freeing a tree about 4,000 levels deep overflows Pyodide's stack
-(fatal); `ensure_recursion_headroom` raises Python's recursion limit to 40
+tokens. The parser bounds the tree it builds, because freeing a tree about
+4,000 levels deep overflows Pyodide's stack (fatal). A long chain of `+` and
+`-`, of `*`, of `and` or of `or` is no nesting: `operator_chains.py` stores it
+as a shallow tree. Code that works out floats must take its `chain_operands`
+one by one. `ensure_recursion_headroom` raises Python's recursion limit to 40
 frames per level and never lowers it. A per-item loop whose body scans the
 whole script needs its own `self._budget.check` (the `var`-member scans in
 `codegen/base.py`), and `FuncCall.annotations["call_arg_order"]` is an

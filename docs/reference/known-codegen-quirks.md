@@ -51,9 +51,19 @@ you delete or weaken the special case, the test will tell you.
    round the exact binary value to nearest at 16 significant digits, ties to
    even, when the integer part has fewer than 16 digits; larger integer parts
    print in full. Both paths use C++17 `std::to_chars` and pad required
-   fraction places with zeros. `tests/test_tv_number_format_rounding.py` pins
-   63 edge cases on
+   fraction places with zeros. That is `str.tostring`; in `str.format` a half
+   goes to the even digit, by the number's exact value (`1.25` under `#.#`
+   prints `1.2`), and an infinity prints `∞` where `str.tostring` prints `NaN`.
+   `tests/test_tv_number_format_rounding.py` pins the edge cases on
    AppleClang arm64 and GCC 13 Linux amd64.
+   `str.format` reads its pattern as Java's `MessageFormat` does: once, from
+   left to right, before it looks at an argument. A fault in the pattern stops
+   the run first, then an argument that isn't of its placeholder's type
+   (`tests/test_coded_run_stops.py`). `{0,date,...}` and `{0,time,...}` print a
+   time in milliseconds, in UTC, through the engine's `pine_str_format_time`
+   (`tests/test_str_format_patterns.py`); letters that function doesn't know
+   stay as they are. `{0,choice,...}` and the `long` and `full` forms of a time
+   aren't converted and print as they are written.
    The lowering is `visit_call._str_format_expr`, shared with
    `log.info` / `log.warning` / `log.error(fmt, arg0, ...)` (TradingView:
    the second overloads of `log.*()` have "the same parameter signature and
@@ -106,9 +116,11 @@ you delete or weaken the special case, the test will tell you.
    the chart and another's its pinned feed, or stops the run where read
    (never the chart's bars in its place); one reaching display sinks only
    warns and keeps its chart-symbol lowering. Safe
-   forms include `syminfo.tickerid`, `syminfo.ticker`, and
-   `ticker.inherit/standard/heikinashi(<chart sym>)` (`ticker.inherit`'s
-   symbol is its second argument). `gaps` and
+   forms include `syminfo.tickerid`, `syminfo.ticker`, the empty string
+   `""` and `ticker.inherit/standard/heikinashi(<chart sym>)`
+   (`ticker.inherit`'s symbol is its second argument). An input that starts
+   empty can select the chart's or another symbol, as a ternary does.
+   `gaps` and
    `lookahead` must be the literal `barmerge.gaps_*` /
    `barmerge.lookahead_*` member access (codegen does not parse other
    shapes). `barmerge.lookahead_on` is ACCEPTED with a repaint WARNING —
@@ -162,18 +174,27 @@ you delete or weaken the special case, the test will tell you.
    compile-time literals and already-boolean values are proven non-`na` and
    stay native. `tests/test_na_truthiness.py` pins the generated form and
    runtime rows. The integer narrowing and truthiness batteries together are
-   the closed conversion-site check. A plain global int every binding of
-   which is a one-argument `math.floor` / `ceil` / `round`, read by an
-   ordering comparison and otherwise only by a comparison, `na`, `nz`,
-   `str.tostring` or a `strategy.entry` / `strategy.order` quantity, is
-   stored as the double its value is (`_nonfinite_int_names`):
-   TradingView keeps the +Infinity of a division by zero there,
-   which `>` / `>=` order above every number while `==` / `!=` are false
-   and every other read reads na (`_nonfinite_int_read`), and an entry
-   quantity of it trades the default quantity (the engine's rule). The
-   narrowing made it `na<int>()`, which ordered as na, so `if shares > 0`
-   never held (`tests/test_e2e_nonfinite_int.py`,
-   `fixtures/nonfinite_int_tv`). Any other int keeps its C++ `int`.
+   the closed conversion-site check. An int of TradingView can be infinite:
+   it keeps the +Infinity of a division by zero. A plain global int is stored
+   as the double its value is when a value written to it can be infinite
+   (`types._holds_infinity`): when that value contains a division by anything
+   but a fixed number other than zero, or `math.exp` / `log` / `log10` / `pow`
+   of something not fixed, followed through names, signs, sums, products,
+   selected values, parameters and script functions. Who reads the number
+   does not matter. `<` / `>` / `<=` / `>=` read it as it is: +Infinity is
+   above every number. The index of `array.get` reads it as it is too, and
+   stops the script. `==` / `!=` with it are false. Every other read reads na,
+   and an entry quantity of it trades the default quantity (the engine's rule;
+   `tests/test_e2e_nonfinite_int.py`, `fixtures/nonfinite_int_tv`).
+   `int(...)`, a script function's result and a `?:` without `na` are whole
+   numbers before they are written, and a local, a `var`, a field and a number
+   whose history is read have storage of their own: none of these keeps an
+   infinity, except for the index of `array.get`
+   (`types._plan_index_int_reads`). A global written only by one-argument
+   `math.floor` / `ceil` / `round`, and read by an ordering comparison and
+   otherwise only by a comparison, `na`, `nz`, `str.tostring` or a
+   `strategy.entry` / `strategy.order` quantity, is a double whether it can be
+   infinite or not (`types._ordered_int_reads`).
    The other direction: a non-constant integer reaching a user-defined
    record's `float` field (`Cell.new(v = bar_index)`, an epoch) is
    converted where the designated initializer would narrow it, an
