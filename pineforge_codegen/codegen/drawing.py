@@ -83,7 +83,10 @@ _VOID_BUILTIN_CALLS = frozenset({
 # lifetime tapes, tests/fixtures/drawing_lifetime). The generated arenas are
 # therefore unbounded (``_PF_DRAWING_UNBOUNDED``), every getter and setter goes
 # through the liveness check below, and ``_pf_collect_<kind>s_`` (a member of
-# the strategy, which knows its variables) runs the collection.
+# the strategy, which knows its variables) runs the collection. With that check
+# only ``copy()`` ever reads a deleted record. A kind that the script does not
+# copy gets an arena without them (``_PF_DRAWING_STANDING``), so a script that
+# draws anew on every bar needs room for what stands, not for all it drew.
 DRAWING_LIFETIME_CPP = """\
 // TradingView's drawing lifetime. A deleted or collected drawing reads like a
 // na handle: every getter returns na, every setter does nothing and na() is
@@ -93,6 +96,12 @@ DRAWING_LIFETIME_CPP = """\
 // held only by an array, a map, an object field, a local or a plain non-var
 // variable is collectable. Linefills are never collected.
 constexpr int _PF_DRAWING_UNBOUNDED = 2147483647;
+// Unbounded as well, and nothing is kept of a deleted drawing.
+#if defined(PINEFORGE_HAS_STANDING_DRAWINGS_V1)
+constexpr StandingDrawings _PF_DRAWING_STANDING{};
+#else
+constexpr int _PF_DRAWING_STANDING = _PF_DRAWING_UNBOUNDED;
+#endif
 template <class T> struct _PFDrawingArg { using type = T; };
 template <class R, class Rec, class H, class... A>
 inline R _pf_drawing_get(R (*get)(DrawingArena<Rec>&, H, A...),
@@ -947,8 +956,33 @@ class DrawingVisitor:
             ])
 
     # ------------------------------------------------------------------
-    # _uses_drawing detection + arena caps
+    # _uses_drawing detection + arena caps and forms
     # ------------------------------------------------------------------
+    def _settle_drawing_arenas(self, lines: list[str], class_code: str) -> None:
+        """Keep deleted drawings where the emitted code copies their kind.
+
+        ``line.copy``, ``box.copy`` and ``label.copy`` of a deleted drawing
+        copy what it was. The arenas are declared, and made anew for each run,
+        before the bodies that may hold such a call are emitted.
+        """
+        if not self._uses_drawing:
+            return
+        for kind in DRAWING_COLLECTED:
+            if not re.search(rf"\bpf_{kind}_copy\(", class_code):
+                continue
+            arena = DRAWING_ARENA[kind]
+            places = [
+                index for index, line in enumerate(lines)
+                if line.endswith(f" {arena}{{_PF_DRAWING_STANDING}};")
+                or line.endswith(f"decltype(this->{arena}){{_PF_DRAWING_STANDING}};")
+            ]
+            if len(places) != 2:  # pragma: no cover - generation invariant
+                raise AssertionError(
+                    f"generated class lost the member or the reset of its {kind} arena")
+            for index in places:
+                lines[index] = lines[index].replace(
+                    "_PF_DRAWING_STANDING", "_PF_DRAWING_UNBOUNDED")
+
     def _spec_mentions_drawing(self, spec, kinds=None) -> bool:
         kinds = DRAWING_TYPE_TO_CPP if kinds is None else kinds
         if spec is None:

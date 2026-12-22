@@ -37,7 +37,7 @@ direct literal returns and bare `ValueError` raises in both visitors.
 | `visit_expr.py:972,1415,1425` | Unknown field of `dayofweek`, `strategy.opentrades` or `strategy.closedtrades` | PF-E5106, `Object has no field` with just the field name. |
 | `visit_call.py:2962,4564,4729` | An empty array keyword binding or a trade getter missing `trade_num` | PF-E5107 names the first missing parameter and the function. The getter and direct text comparison share the same check. |
 | `visit_call.py:3029,3184,3780,4719` | Unknown function on a visual namespace without remaining methods, `request` or `timeframe` | PF-E5108, `Could not find function or function reference` with the dotted name. Table methods remain open. |
-| `visit_call.py:4903,4934`, `drawing.py:535,596,608` | A `str`, drawing or `chart.point.copy` call without a required argument | PF-E5107 names the first missing parameter and the function. |
+| `visit_call.py:4903,4934`, `drawing.py:544,605,617` | A `str`, drawing or `chart.point.copy` call without a required argument | PF-E5107 names the first missing parameter and the function. |
 | `visit_call.py:4727`, `security.py:6033` | A `math` constant or a `syminfo` variable called as a function | PF-E5108, in a requested expression too. |
 
 ### Values and earlier guards

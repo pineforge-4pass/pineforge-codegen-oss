@@ -6423,12 +6423,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         #     per-strategy member, reset by prepare_script_run. The arenas never
         #     evict: the generated collectors apply the strategy() header's
         #     max_*_count the way TradingView does (default 50; see
-        #     DRAWING_LIFETIME_CPP), and linefills are never collected.
+        #     DRAWING_LIFETIME_CPP), and linefills are never collected. They
+        #     keep nothing of a deleted drawing unless the script copies its
+        #     kind (_settle_drawing_arenas).
         if self._uses_drawing:
-            lines.append("    DrawingArena<LineRec> _pf_lines_{_PF_DRAWING_UNBOUNDED};")
-            lines.append("    DrawingArena<BoxRec> _pf_boxes_{_PF_DRAWING_UNBOUNDED};")
-            lines.append("    DrawingArena<LabelRec> _pf_labels_{_PF_DRAWING_UNBOUNDED};")
-            lines.append("    DrawingArena<LinefillRec> _pf_linefills_{_PF_DRAWING_UNBOUNDED};")
+            lines.append("    DrawingArena<LineRec> _pf_lines_{_PF_DRAWING_STANDING};")
+            lines.append("    DrawingArena<BoxRec> _pf_boxes_{_PF_DRAWING_STANDING};")
+            lines.append("    DrawingArena<LabelRec> _pf_labels_{_PF_DRAWING_STANDING};")
+            lines.append("    DrawingArena<LinefillRec> _pf_linefills_{_PF_DRAWING_STANDING};")
         if self._uses_polyline:
             lines.append("    uint64_t _pf_polyline_next_id_ = 0;")
 
@@ -6652,6 +6654,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # 11c. Add class helpers only for calls that survived emission of
         #      the script bodies and requested evaluators.
         class_code = cpp_code_only("\n".join(lines))
+        self._settle_drawing_arenas(lines, class_code)
         if re.search(r"\b_pf_time_tradingday_\(", class_code):
             lines.extend(("", TIME_TRADINGDAY_HELPER_CPP))
         if re.search(r"\b_pf_syminfo_session_\(", class_code):

@@ -17,6 +17,15 @@ _RECEIPT = (
     "        _pf_document.insert(1, pineforge::source::PineStrategyHost::list_limits_receipt());\n"
     "    #endif\n"
 )
+# The name of the drawing arenas that keep nothing of a deleted drawing.
+_STANDING_DRAWINGS = """\
+// Unbounded as well, and nothing is kept of a deleted drawing.
+#if defined(PINEFORGE_HAS_STANDING_DRAWINGS_V1)
+constexpr StandingDrawings _PF_DRAWING_STANDING{};
+#else
+constexpr int _PF_DRAWING_STANDING = _PF_DRAWING_UNBOUNDED;
+#endif
+"""
 _CHECK = "_PF_LIST_ROOM("
 # A quoted text, whose brackets do not count, or one bracket.
 _PART = re.compile(r'"(?:\\.|[^"\\])*"|' + r"'(?:\\.|[^'\\])*'|[()]")
@@ -39,6 +48,12 @@ def list_checks(cpp: str) -> list[tuple[int, int]]:
     return found
 
 
+def without_standing_drawings(cpp: str) -> str:
+    """``cpp`` with the older drawing arenas, which keep deleted drawings too."""
+    return cpp.replace(_STANDING_DRAWINGS, "", 1).replace(
+        "{_PF_DRAWING_STANDING};", "{_PF_DRAWING_UNBOUNDED};")
+
+
 def without_text_end(cpp: str) -> str:
     """The same for the end of a text. Only ``str.format`` gets its older lines
     back: no older text that is compared makes one longer in another way."""
@@ -54,4 +69,4 @@ def without_list_memory(cpp: str) -> str:
     for start, end in list_checks(cpp):
         pieces.append(cpp[last:start])
         last = end
-    return without_text_end("".join(pieces) + cpp[last:])
+    return without_standing_drawings(without_text_end("".join(pieces) + cpp[last:]))

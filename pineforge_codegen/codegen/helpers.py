@@ -333,6 +333,7 @@ CPP_STANDARD_MACROS = frozenset("""
     PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1
     PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1 PINEFORGE_HAS_SESSION_KIND_V1
     PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1 PF_EXIT_ALERT_TEXT_ARGS
+    PINEFORGE_HAS_STANDING_DRAWINGS_V1
     _PF_NO_DATA_STOP _PF_OTHER_SYMBOL_STOP _PF_ARRAY_STOP _PF_COLLECTION_STOP
     _PF_NA_STOP _PF_LIMIT_STOP _PF_UNSUPPORTED_STOP _PF_STRING_STOP _PF_TIMEZONE_STOP
     _PF_ENGINE_INVARIANT _PF_INVARIANT_AT _PF_SETTING_FAILURE _PF_LIST_ROOM _PF_LIST_MOST
@@ -456,7 +457,7 @@ CPP_STANDARD_MACROS |= frozenset(
 CPP_EMITTER_NAMES = frozenset("""
     GeneratedStrategy BacktestEngine Bar Series PineArray PineMap PineMatrix map_reference_value
     PineGenericMatrix PineStrategyConfig PineStrategyHost PineSecurityChartPublisher StrategyOverrides
-    SymInfo ReportC MagnifierDistribution ChartPoint Line Box Label Linefill
+    SymInfo ReportC MagnifierDistribution ChartPoint Line Box Label Linefill StandingDrawings
     std pineforge ta math report report_sink report_sequence
     source native_calendar RunFailureCode
     pine_color QtyType CommissionType XLoc YLoc RunFailureInfo
@@ -514,7 +515,8 @@ CPP_EMITTER_NAMES = frozenset("""
     pf_box_set_lefttop pf_box_set_right pf_box_set_rightbottom pf_box_set_top
     pf_box_set_top_left_point pf_box_set_xloc
     pf_linefill_new pf_linefill_delete pf_linefill_get_line1 pf_linefill_get_line2
-    _PF_DRAWING_UNBOUNDED _PFDrawingArg _pf_drawing_get _pf_drawing_set
+    _PF_DRAWING_UNBOUNDED _PF_DRAWING_STANDING
+    _PFDrawingArg _pf_drawing_get _pf_drawing_set
     _pf_drawing_na _pf_collect_drawings _pf_collect_lines_ _pf_collect_boxes_
     _pf_collect_labels_ _pf_new _pf_held
     get_input_int get_input_float get_input_bool get_input_string
