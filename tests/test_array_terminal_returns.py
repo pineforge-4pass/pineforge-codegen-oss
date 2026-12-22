@@ -233,13 +233,22 @@ observed = pick()
     compile_cpp(cpp)
 
 
-def test_scalar_local_named_array_does_not_change_the_namespace_call_type():
-    source = r'''//@version=6
+# Recorded on TradingView: beside a variable named array the function of the
+# namespace is still meant.
+@pytest.mark.parametrize("read", [
+    pytest.param("    array.get(global_values, 0)\n", id="kept-list"),
+    pytest.param(
+        "    local_value = array.get(array.from(produce()), 0)\n    local_value\n",
+        id="list-built-in-place"),
+])
+def test_scalar_local_named_array_does_not_change_the_namespace_call_type(read):
+    source = f'''//@version=6
 strategy("Array namespace call beside a scalar local")
 global_values = array.from("x")
 blocked() =>
     int array = 1
-    array.get(global_values, 0)
+{read}produce() =>
+    "x"
 observed = blocked()
 '''
     cpp = transpile(source)
@@ -1510,13 +1519,9 @@ blocked() =>
         '''blocked() =>
     local_value = array.from(array.from("x")).copy().get(0)
 ''',
-        '''blocked() =>
-    int array = 1
-    local_value = array.get(array.from(produce()), 0)
-''',
     ),
 )
-def test_forward_local_identity_reference_or_shadowed_boundaries_stay_closed(
+def test_forward_local_identity_reference_boundaries_stay_closed(
     preamble_and_initializer: str,
 ):
     source = (
@@ -1529,9 +1534,5 @@ def test_forward_local_identity_reference_or_shadowed_boundaries_stay_closed(
         "observed = blocked()\n"
     )
 
-    if "int array = 1" in preamble_and_initializer:
-        with pytest.raises(CompileError, match="Unknown function 'produce"):
-            transpile(source)
-        return
     cpp = transpile(source)
     assert "std::string blocked(" not in cpp

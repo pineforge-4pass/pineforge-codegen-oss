@@ -76,6 +76,7 @@ from .security_contexts import (
 )
 from .session_reads import exit_alert_texts
 from . import signatures as sigs
+from .namespace_calls import NamespaceCalls
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
 from .written_types import WrittenTypes
 from .analyzer import SKIP_FUNCS, TA_CLASS_MAP
@@ -697,8 +698,7 @@ class SupportChecker:
         self._security_symbol_refs: dict[int, object] = {}
         self._security_symbol_defs: dict[object, ASTNode] = {}
         self._security_symbol_rebinds: dict[object, list[ASTNode]] = {}
-        # Namespace arity checks count all bindings of the receiver spelling.
-        self._binding_counts: dict[str, int] = {}
+        self._namespace_calls = NamespaceCalls(ast)
         # User functions by node id, and every call of each by name, so a
         # request.security symbol that is a helper parameter resolves through
         # the arguments of the helper's calls.
@@ -735,7 +735,6 @@ class SupportChecker:
         self._collect_user_definitions(self._ast)
         self._collect_user_calls()
         self._collect_scalar_rebinds(self._ast)
-        self._count_bindings(self._ast)
         from .codegen.strategy_declaration import declaration_only_constants
         self._strategy_constant_decls = declaration_only_constants(self._ast)
         for stmt in self._statements_with_visible_functions(self._ast):
@@ -911,39 +910,6 @@ class SupportChecker:
                 walk_value(value, scopes)
 
         block(self._ast.body, ())
-
-    def _count_bindings(self, node) -> None:
-        """Pre-pass: count every binding of every name (``_binding_counts``)."""
-        if isinstance(node, list):
-            for item in node:
-                self._count_bindings(item)
-            return
-        if not isinstance(node, ASTNode):
-            return
-        names: list = []
-        if isinstance(node, VarDecl):
-            names = [node.name]
-        elif isinstance(node, (FuncDef, MethodDef)):
-            names = list(node.params)
-        elif isinstance(node, ForStmt):
-            names = [node.var]
-        elif isinstance(node, ForInStmt):
-            names = [node.var] if node.var else list(node.vars or ())
-        elif isinstance(node, TupleAssign):
-            names = list(node.names)
-        for name in names:
-            name = name if isinstance(name, str) else getattr(name, "name", None)
-            if name:
-                self._binding_counts[name] = self._binding_counts.get(name, 0) + 1
-        for key, value in vars(node).items():
-            if key in ("loc", "annotations"):
-                continue
-            if key == "cases":
-                value = [item for case in value for item in case]
-            elif isinstance(value, dict):
-                value = list(value.values())
-            if isinstance(value, (ASTNode, list)):
-                self._count_bindings(value)
 
     def _statements_with_visible_functions(self, ast: Program) -> Iterator[ASTNode]:
         # Analyzer._visit_Program visits in source order, and _visit_FuncDef
@@ -1682,6 +1648,16 @@ class SupportChecker:
         # own value (or type) of the namespace's name.
         own_name = self._starts_at_script_name(node.callee)
 
+        # ``math.twice()`` beside ``float math`` is a method of that value.
+        if (isinstance(node.callee, MemberAccess)
+                and id(node.callee.object) in self._security_symbol_refs
+                and not self._namespace_calls.names_function(node)):
+            if self._calls_visual_container(node.callee):
+                self._visit_children_const_ok(node)
+            else:
+                self._visit_children(node)
+            return
+
         # Hard rejects by full name.
         if full in HARD_REJECT_FUNC:
             self._reject_unavailable_call(
@@ -1746,15 +1722,8 @@ class SupportChecker:
         positional_func = positional_builtin(full)
         # Bare builtins and registered unary namespace calls share signature
         # validation. Other math records retain their existing arity policy.
-        # A name the script binds anywhere (a variable, a parameter, a loop
-        # variable, a tuple element) spelled like a namespace, as in
-        # ``float math = ...`` with ``math.abs()``, can make the call a method
-        # call on that value; only a namespace no binding shares is checked
-        # as the namespace's function.
         if (positional_func is not None
-                and (ns is None
-                     or (len(positional_func.primary.params) == 1
-                         and not self._binding_counts.get(ns)))
+                and (ns is None or len(positional_func.primary.params) == 1)
                 and not self._check_builtin_arguments(node, full, func=positional_func)):
             self._visit_children(node)
             return

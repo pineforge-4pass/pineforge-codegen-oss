@@ -764,6 +764,10 @@ def test_fixed_primitive_input_lookahead_registers_typed_getter(
     pytest.param('const string seed = "Enabled\\nMiXeD"\n',
                  'input.text_area(seed, "Selection")', 'selection == "Enabled\\nMiXeD"',
                  'get_input_string("Selection", std::string("Enabled\\nMiXeD"))', id="text-default"),
+    # Recorded on TradingView: beside a variable named like a namespace the
+    # function of the namespace is still meant.
+    pytest.param("input = 1\n", 'input.price(1.25, "Selection")', "selection < 2.0",
+                 'get_input_double("Selection", 1.25)', id="variable-named-input"),
 ])
 def test_fixed_primitive_lookahead_defaults_keep_prebar_expression(
         declarations, call, predicate, getter_read):
@@ -1014,10 +1018,6 @@ def test_lookahead_warning_follows_immutable_value(
                  'mode = input.time(timestamp("2025-01-01"), "Selection") > 0 '
                  '? barmerge.lookahead_on : barmerge.lookahead_off\n',
                  id="shadowed-timestamp"),
-    pytest.param('input = 1\n'
-                 'mode = input.price(1.25, "Selection") < 2.0 '
-                 '? barmerge.lookahead_on : barmerge.lookahead_off\n',
-                 id="shadowed-input-namespace"),
     pytest.param('mode = input.text_area("Enabled", "Selection") == "Enabled" '
                  '? barmerge.lookahead_on : barmerge.gaps_off\n',
                  id="wrong-enum-family"),

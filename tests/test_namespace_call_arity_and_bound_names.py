@@ -1,11 +1,10 @@
-"""A namespace function is checked as the namespace's function only when no
-binding of the script shares the namespace's name.
+"""A call of a namespace's function without the argument it needs is refused.
 
 ``math.abs()`` with no argument is refused: ``math.abs(number)`` takes one.
 When the script binds a value named ``math`` (a variable, a function
-parameter or a local) the same spelling can be a method call on that value, as
-in ``test_method_call_receiver.py``, and is not checked as the namespace's
-function.
+parameter or a local) and has a method ``abs``, the same spelling is a method
+call on that value, as in ``test_method_call_receiver.py``, and is not checked
+as the namespace's function.
 """
 
 import pytest
@@ -18,10 +17,13 @@ ENTRY = 'if observed > 0\n    strategy.entry("L", strategy.long)\n'
 METHOD = "method abs(float this) => this * 100.0\n"
 
 
+# Recorded on TradingView: a variable named math does not take the call over.
+@pytest.mark.parametrize("beside", ["", "float math = open - close\n"],
+                         ids=["namespace-alone", "beside-a-variable"])
 @pytest.mark.parametrize("call", ["math.abs()", "math.sign()", "math.floor()"])
-def test_a_namespace_call_without_its_argument_is_still_refused(call):
+def test_a_namespace_call_without_its_argument_is_still_refused(call, beside):
     with pytest.raises(CompileError) as caught:
-        transpile(HEADER + f"float observed = {call}\n" + ENTRY)
+        transpile(HEADER + beside + f"float observed = {call}\n" + ENTRY)
     messages = [diagnostic.message for diagnostic in caught.value.diagnostics]
     assert any(
         message.startswith(f"{call[:-2]} is missing its argument 'number'")

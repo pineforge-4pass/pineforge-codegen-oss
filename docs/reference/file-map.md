@@ -37,6 +37,9 @@ pineforge_codegen/
 ├── block_locals.py                 A top-level block declaration whose
 │                                   type the member of its name cannot
 │                                   hold, named apart (a second run).
+├── namespace_calls.py              Whose function X.f(...) is beside a
+│                                   value named X: the namespace's, the
+│                                   type's, or a method of the value.
 ├── library_v5.py                   v5 rules inside an inlined v5
 │                                   library's bodies: V5_RULES gives
 │                                   every v5->v6 change a disposition

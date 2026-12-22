@@ -18,6 +18,7 @@ from ..ast_nodes import (
 from ..errors import Phase
 from ..library_inline import is_source_form
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
+from ..namespace_calls import NamespaceCalls, needs_own_name
 from ..security_contexts import GLOBAL_ANNOTATION
 from ..written_types import WrittenTypes
 from .diagnostics import DiagnosticsHelper
@@ -27,6 +28,7 @@ from .tables import BUILTIN_VARS
 _VALUE_USE = "pf_authored_value_use"
 _WRITE_DECL = "pf_write_declaration"
 _RECEIVER_TYPE = "pf_receiver_type"
+_NAMESPACE_CALL = "pf_namespace_call"
 # The risk rules of a strategy are written in global scope only.
 _GLOBAL_ONLY_CALLS = frozenset({
     "strategy.risk.allow_entry_in",
@@ -157,6 +159,11 @@ class ValueBindings(DiagnosticsHelper):
         self.scopes: list[_Scope] = []
         self.uses: list[tuple[Identifier, _Scope, int, str]] = []
         self.receivers: list[ASTNode] = []
+        # The calls by the qualifier they start with: ``math`` of ``math.abs(x)``.
+        self._qualified_calls: dict[int, FuncCall] = {}
+        # The values whose method would be read as a namespace's function:
+        # ``math`` of ``math.twice()``.
+        self.namespace_like_receivers: dict[int, str] = {}
         self._local_global_only_calls: dict[int, str] = {}
         self.callable_declarations: dict[str, int] = {}
         self.call_owners: dict[int, str] = {}
@@ -208,6 +215,13 @@ class ValueBindings(DiagnosticsHelper):
             if isinstance(use, _ValueUse) and use.binding is None:
                 return callee.object.name
         return None
+
+    @staticmethod
+    def names_namespace(node) -> bool:
+        """Whether a call's qualifier is a namespace or a type although the
+        script declares a value of its name. What an inventory holds under
+        that name is then not what the call starts with."""
+        return bool((getattr(node, "annotations", None) or {}).get(_NAMESPACE_CALL))
 
     @staticmethod
     def bind_fieldless_receiver(receiver: Identifier, spec) -> None:
@@ -500,10 +514,22 @@ class ValueBindings(DiagnosticsHelper):
         for stmt in self.program.body:
             scope = linked if (stmt.annotations or {}).get("library") else self.global_scope
             self._visit(stmt, scope)
+        calls = NamespaceCalls(self.program)
+        values = {name for scope in self.scopes if scope.kind not in ("builtin", "fields")
+                  for name in scope.declarations}
         for node, scope, position, role in self.uses:
             if self.budget is not None:
                 self.budget.check(node.loc, Phase.ANALYZER)
             binding = scope.resolve(node.name, position)
+            if (role == "qualifier" and node.name in values
+                    and (call := self._qualified_calls.get(id(node))) is not None):
+                binding = self._qualifier_binding(node, binding, calls, call)
+                if (binding is None and needs_own_name(call)
+                        and not calls.names_function(call)):
+                    # Neither the namespace nor a type of this name has such a
+                    # function: ``math.twice()`` above the declaration of
+                    # ``math``.
+                    role = "read"
             self.declaration_bindings[id(node)] = (
                 (binding.declaration, binding.name)
                 if binding is not None and binding.kind != "builtin" else None
@@ -533,6 +559,23 @@ class ValueBindings(DiagnosticsHelper):
                 receiver.annotations = {
                     **(receiver.annotations or {}), _RECEIVER_TYPE: types.type_of(receiver),
                 }
+
+    def _qualifier_binding(self, node: Identifier, binding: _Binding | None,
+                           calls: NamespaceCalls, call: FuncCall) -> _Binding | None:
+        """The value a call's qualifier names, None for the namespace or type.
+        A copied call keeps what it meant where it was written."""
+        written = (node.annotations or {}).get(_VALUE_USE)
+        if isinstance(written, _ValueUse):
+            if written.binding is None:
+                binding = None
+        else:
+            if calls.names_function(call):
+                binding = None
+            if binding is None:
+                node.annotations = {**(node.annotations or {}), _NAMESPACE_CALL: True}
+        if binding is not None and needs_own_name(call):
+            self.namespace_like_receivers[id(node)] = node.name
+        return binding
 
     def _record_local_namespace_call(self, callee: ASTNode) -> None:
         members = []
@@ -657,6 +700,8 @@ class ValueBindings(DiagnosticsHelper):
             if not isinstance(node.callee, Identifier):
                 if scope.kind != "global":
                     self._record_local_namespace_call(node.callee)
+                if isinstance(node.callee, MemberAccess):
+                    self._qualified_calls[id(node.callee.object)] = node
                 self._visit(node.callee, scope)
                 # Like a read, a receiver copied into another scope keeps
                 # the type it had where it was written.

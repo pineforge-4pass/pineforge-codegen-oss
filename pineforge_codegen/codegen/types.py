@@ -3334,6 +3334,8 @@ class TypeInferer:
         if isinstance(node, StringLiteral):
             return TypeSpec.primitive("string")
         if isinstance(node, Identifier):
+            if ValueBindings.names_namespace(node):
+                return None
             # A bare emitter without an analysis context has no block shadows.
             shadow_ctx = getattr(self, "ctx", None)
             binding = (

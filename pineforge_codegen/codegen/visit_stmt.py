@@ -113,6 +113,7 @@ from ..ast_nodes import (
     WhileStmt,
 )
 from ..symbols import PineType, TypeSpec, method_receiver_type_name
+from ..analyzer.value_bindings import ValueBindings
 from ..external_requests import UNPINNED_ANNOTATION
 from ..operator_chains import MAX_LEFT_DEEP_OPERANDS
 from ..security_contexts import ScriptIndex
@@ -633,7 +634,8 @@ class StmtVisitor:
         if callee.member != "concat":
             return None
         # m.concat(other, ...) — receiver is callee.object
-        if isinstance(callee.object, Identifier):
+        if (isinstance(callee.object, Identifier)
+                and not ValueBindings.names_namespace(callee.object)):
             recv = callee.object.name
             recv_spec = self._collection_spec_for_name(recv)
             if recv_spec is not None and recv_spec.kind == "matrix":

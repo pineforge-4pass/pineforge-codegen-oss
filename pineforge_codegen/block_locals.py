@@ -22,6 +22,8 @@ from .ast_nodes import (
     ASTNode, ArgOrder, Assignment, ExprStmt, ForInStmt, ForStmt, FuncCall,
     Identifier, IfStmt, Program, SwitchStmt, TupleAssign, VarDecl, WhileStmt,
 )
+from .limits import iter_ast_nodes
+from .namespace_calls import NamespaceCalls
 
 _BLOCKS = (IfStmt, ForStmt, ForInStmt, WhileStmt, SwitchStmt)
 
@@ -219,6 +221,12 @@ class _Renamer(_BlockWalk):
         self._keys = keys
         self._taken = _names(program)
         self._next = 0
+        # ``math`` in ``math.abs(x)`` is the namespace beside a variable math.
+        calls = NamespaceCalls(program)
+        self._namespaces = {
+            id(node.callee.object) for node, _depth in iter_ast_nodes(program)
+            if isinstance(node, FuncCall) and calls.names_function(node)
+        }
 
     def _alloc(self, name: str) -> str:
         while True:
@@ -240,7 +248,8 @@ class _Renamer(_BlockWalk):
         names.pop(name, None)
 
     def read(self, node, names):
-        node.name = names.get(node.name, node.name)
+        if id(node) not in self._namespaces:
+            node.name = names.get(node.name, node.name)
 
 
 def _names(root) -> set[str]:

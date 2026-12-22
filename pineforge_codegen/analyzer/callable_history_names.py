@@ -63,11 +63,13 @@ def separate_builtin_callable_locals(program, bindings) -> bool:
 
     Lexical bindings distinguish parameters, body declarations, globals and
     uses preceding a declaration. Reuse that inventory at every block depth,
-    before any type or storage inventory consumes the raw spelling.
+    before any type or storage inventory consumes the raw spelling. A value
+    whose method reads as a namespace's (``math.twice()``) takes one too.
     """
     from .value_bindings import _declared_names
 
-    builtin_names = _builtin_callable_local_names() | NAME_KEYWORDS
+    builtin_names = (_builtin_callable_local_names() | NAME_KEYWORDS
+                     | set(bindings.namespace_like_receivers.values()))
     colliding = set()
     parameter_owners = set()
     for scope in bindings.scopes:
@@ -288,7 +290,8 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     declaration its C++. A declaration under a namespace root that is not a
     built-in variable (``math``, ``size``, ``text``) is not one of these: no
     built-in value answers for its reads, which the emitter and the lexical
-    binder already resolve to the declaration.
+    binder already resolve to the declaration. It is named apart only where
+    a method of its value reads as a namespace's, ``math.twice()``.
 
     This runs once per program, on the authored tree, before a lowering copies
     a read into another scope. Two readers are outside the lexical inventory:
@@ -307,7 +310,8 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     if notes.get(_SCRIPT_NAMES_SEPARATED):
         return False
     budget = bindings.budget
-    builtin_names = _builtin_callable_local_names() | NAME_KEYWORDS
+    namespace_like = set(bindings.namespace_like_receivers.values())
+    builtin_names = _builtin_callable_local_names() | NAME_KEYWORDS | namespace_like
     candidates = {}
     for scope in bindings.scopes:
         if budget is not None:
@@ -329,7 +333,7 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     history = set()
     method_names = {stmt.name for stmt in program.body if isinstance(stmt, MethodDef)}
     method_names.update(ARRAY_METHODS, MAP_METHODS, MATRIX_METHODS)
-    value_receivers = set()
+    value_receivers = set(bindings.namespace_like_receivers)
     for node in _syntax_with_defaults(program):
         if budget is not None:
             budget.check(node.loc, Phase.ANALYZER)
@@ -357,7 +361,8 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
             key = bindings.declaration_bindings[id(node.object)]
             if key is None or key in candidates:
                 history.add(node.object.name)
-    spelled = (set(BAR_FIELDS) | _NAMESPACE_PREFIX_IDENTIFIERS | NAME_KEYWORDS) & builtin_names
+    spelled = ((set(BAR_FIELDS) | _NAMESPACE_PREFIX_IDENTIFIERS | NAME_KEYWORDS)
+               & builtin_names | namespace_like)
     # A trace expression is no node of the program tree. It is evaluated at
     # the top level after the script body, so its ``name[k]`` reads the last
     # top-level declaration of ``name``, or the built-in when the top level

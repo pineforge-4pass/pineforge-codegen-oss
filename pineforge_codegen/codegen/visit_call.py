@@ -469,6 +469,8 @@ class CallVisitor:
 
     def _typed_user_method_info(self, receiver, member: str):
         """Resolve an exact typed user method before any builtin method."""
+        if ValueBindings.names_namespace(receiver):
+            return None, None
         receiver_spec = self._type_spec_from_expr(receiver)
         if receiver_spec is None and isinstance(receiver, Identifier):
             receiver_spec = self._scalar_receiver_spec(receiver, member)
@@ -2310,7 +2312,11 @@ class CallVisitor:
         # Type and storage inventories include later declarations. A namespace
         # at this position cannot borrow a receiver from one of them.
         qualifier = ValueBindings.unbound_qualifier(callee)
-        if isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES:
+        # Nor does a script type that a value of the same name hides.
+        has_receiver = (isinstance(callee, MemberAccess)
+                        and qualifier not in BUILTIN_NAMESPACES
+                        and not ValueBindings.names_namespace(callee.object))
+        if has_receiver:
             recv_spec, method_info = self._typed_user_method_info(
                 callee.object,
                 callee.member,
@@ -2405,8 +2411,7 @@ class CallVisitor:
         # ``d.fld.set_y2(v)``, and arbitrary-expr ``d.upln.get(0).delete()``), so
         # it precedes the obj.field.method / identifier branches below AND the
         # generic ``delete`` -> ``_delete_`` rewrites + _resolve_callee.
-        if (isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES
-                and callee.member in ALL_DRAWING_METHODS):
+        if has_receiver and callee.member in ALL_DRAWING_METHODS:
             recv_spec = self._type_spec_from_expr(callee.object)
             if (recv_spec is not None and recv_spec.kind == "udt"
                     and recv_spec.name in DRAWING_TYPE_TO_CPP):
@@ -2470,7 +2475,7 @@ class CallVisitor:
             return self._emit_chart_point(cp_func, node)
 
         # obj.field.method(args) — must not lower to namespace::method (loses receiver chain).
-        if isinstance(callee, MemberAccess) and qualifier not in BUILTIN_NAMESPACES:
+        if has_receiver:
             obj = callee.object
             if isinstance(obj, MemberAccess):
                 root = obj.object
@@ -2825,7 +2830,7 @@ class CallVisitor:
         # Map method syntax: m.put(key, val) where namespace is the map variable name
         namespace_spec = (
             self._collection_spec_for_name(namespace)
-            if namespace is not None and qualifier not in BUILTIN_NAMESPACES
+            if namespace is not None and has_receiver
             else None
         )
         if (

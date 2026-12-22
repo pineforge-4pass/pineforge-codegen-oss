@@ -54,9 +54,10 @@ retains written argument order and source locations.
   callable keeps PF-E2053. Wholly unknown reads and strategy declaration
   constants retain their existing diagnostic handlers.
   `ValueBindings.binding_of(node)` returns the binding the walk annotated on an identifier (kind and declaring callable); it performs no resolution.
-  TradingView accepts a namespace call after an expired block local with the
-  same name; PineForge's analysis no longer refuses it, but code generation
-  still rejects some such calls (a known gap).
+  Beside a value named like a namespace or like one of the script's types, a
+  call of a function which that namespace or type has is still that function,
+  as on TradingView: `math.abs(x)` beside `float math`
+  (`namespace_calls.NamespaceCalls`). Any other name is a method of the value.
   With those bindings, `analyzer.qualifiers.settle_requested_direction` puts a
   constant in the place of the request that hands it to
   `strategy.risk.allow_entry_in`. Then, before any request lowering,
@@ -66,7 +67,8 @@ retains written argument order and source locations.
   (`hour__pfvar1`) where the built-in would otherwise answer for it: the
   script body reads the history of that spelling, or the name is a price
   series or a built-in variable that is a namespace root as well
-  (`dayofweek`). A user method (`dayofweek.double()`) or a collection
+  (`dayofweek`), or a method of the value would read as a call of a namespace
+  (`math.bump()`). A user method (`dayofweek.double()`) or a collection
   method (`dayofweek.push(close)`) follows its bound receiver. Reads
   bound to the built-in, namespace constants
   (`dayofweek.monday`) and every other declaration keep their spelling;

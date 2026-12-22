@@ -110,6 +110,7 @@ from .errors import (
 )
 from .diagnostic_codes import render_diagnostic
 from .limits import iter_ast_nodes, syntax_children
+from .namespace_calls import NamespaceCalls
 from .pine_spelling import input_binding_names
 from .signatures import BUILTIN_VARIABLES, INPUT_FUNCTIONS
 from .symbols import PineType
@@ -716,6 +717,9 @@ class ScriptIndex:
                                   if isinstance(stmt, TupleAssign) for name in stmt.names)
 
     def _index(self) -> None:
+        calls = NamespaceCalls(self.program)
+        namespaces: set[int] = set()  # ``input`` of ``input.price(...)``
+
         def resolve(name: str, scopes) -> tuple | None:
             for scope in reversed(scopes):
                 if name in scope:
@@ -755,10 +759,12 @@ class ScriptIndex:
             node = value
             if isinstance(node, Identifier):
                 binding = resolve(node.name, scopes)
-                if binding is not None:
+                if binding is not None and id(node) not in namespaces:
                     self.refs[id(node)] = binding
                 return
             if isinstance(node, FuncCall):
+                if calls.names_function(node):
+                    namespaces.add(id(node.callee.object))
                 self.owner[id(node)] = owner
                 target = self.call_target(node)
                 if (target in self.funcs and (id(node) in self.method_targets

@@ -1,0 +1,243 @@
+"""A variable or a parameter may bear the name of a built-in namespace or of one
+of the script's own types. The functions of that namespace or type are still
+meant, ``math.abs(-3.0)`` beside ``float math``; any other function name is a
+method of the value, ``math.bump()``."""
+
+import pytest
+
+from pineforge_codegen import transpile
+from pineforge_codegen.errors import CompileError
+from tests import _series_sma_oracle as oracle
+from tests._compile import run_emitted_tu
+
+
+def rows(source, *members):
+    output = run_emitted_tu(
+        transpile(source), oracle.per_bar_driver(members),
+        opt="-O0", label="variables named like namespaces",
+    )
+    return oracle.per_bar_rows(output, len(members))
+
+
+def test_the_functions_of_the_namespace_are_still_meant():
+    """Recorded on TradingView: numbers and a text named like a namespace, each
+    read beside a function of that namespace."""
+    source = """//@version=6
+strategy("values named like namespaces")
+float held = strategy.position_size
+float math = close - open
+float str = close * 2
+float array = close * 3
+float color = close * 4
+float request = close * 5
+string strategy = str.repeat("x", 4)
+items = array.from(3.0, 8.0)
+float distance = math.abs(-3.0)
+int letters = str.length("abc")
+float listed = array.get(items, 1)
+float red = color.r(color.rgb(3, 4, 5))
+float asked = request.security(syminfo.tickerid, timeframe.period, 3.0)
+float total = math + str + array + color + request
+if bar_index == 10
+    strategy.entry("r", strategy.long, qty = str.length(strategy))
+"""
+
+    assert rows(source, "distance", "letters", "listed", "red", "asked", "total", "held") == [
+        (3, 3, 8, 3, 3, close - open_ + close * 14, 4 if bar > 10 else 0)
+        for bar, (open_, close) in enumerate(zip(oracle.OPENS, oracle.CLOSES))
+    ]
+
+
+def test_a_collection_is_handed_to_the_functions_of_its_namespace():
+    """Recorded on TradingView: a list named array, a map named map and a
+    matrix named matrix. By its reference page matrix.concat adds the second
+    matrix to the first, here the one named matrix to the other."""
+    source = """//@version=6
+strategy("collections named like namespaces")
+array = array.new<float>()
+array.push(array, close)
+array.push(array, 2.5)
+map = map.new<string, float>()
+map.put(map, "a", close)
+matrix = matrix.new<float>(1, 1, 2.5)
+other = matrix.new<float>(1, 1, 1.0)
+matrix.concat(other, matrix)
+int amount = array.size(array)
+float second = array.get(array, 1)
+float named = map.get(map, "a")
+float corner = matrix.get(matrix, 0, 0)
+int joined = matrix.elements_count(other)
+int kept = matrix.elements_count(matrix)
+"""
+
+    assert rows(source, "amount", "second", "named", "corner", "joined", "kept") == [
+        (2, 2.5, close, 2.5, 2, 1) for close in oracle.CLOSES
+    ]
+
+
+def test_a_list_named_array_keeps_the_methods_of_a_list():
+    """A call that does not hand the list over is a method of the list."""
+    source = """//@version=6
+strategy("a list named array sorts itself")
+array = array.from(1.0, 3.0, 2.0)
+array.sort(order.descending)
+float greatest = array.get(array, 0)
+float second = array.max(1)
+"""
+
+    assert rows(source, "greatest", "second") == [(3, 2)] * oracle.BARS
+
+
+def test_a_drawing_is_handed_to_the_functions_of_its_namespace():
+    """Recorded on TradingView: a line named line, a box named box, a table
+    named table and a text named label."""
+    source = """//@version=6
+strategy("drawings named like namespaces")
+var line line = na
+line := line.new(bar_index, low, bar_index + 1, high)
+line.set_y1(line, close)
+box box = box.new(bar_index, high, bar_index + 1, low)
+string label = "here"
+mark = label.new(bar_index, high + 1, label)
+var table table = table.new(position.top_right, 1, 1)
+table.cell(table, 0, 0, label)
+float start = line.get_y1(line)
+float finish = line.get_y2(line)
+float roof = box.get_top(box)
+float note = label.get_y(mark)
+"""
+
+    assert rows(source, "start", "finish", "roof", "note") == [
+        (close, max(open_, close), max(open_, close), max(open_, close) + 1)
+        for open_, close in zip(oracle.OPENS, oracle.CLOSES)
+    ]
+
+
+def test_a_block_may_name_its_own_value_like_a_namespace():
+    """Recorded on TradingView: the namespace is meant inside the block and
+    after it."""
+    source = """//@version=6
+strategy("a block's values named like namespaces")
+float inside = 0.0
+upper = line.new(bar_index, 5.0, bar_index + 1, 6.0)
+lower = line.new(bar_index, 2.0, bar_index + 1, 3.0)
+filled = linefill.new(upper, lower, color.blue)
+mark = label.new(bar_index, 3.0, "note")
+if bar_index >= 0
+    float math = 7.0
+    own_read = math
+    inside := math.abs(-3.0) + own_read / 10.0
+    label label = na
+    linefill linefill = na
+float after = label.get_y(mark)
+float behind = line.get_y1(linefill.get_line1(filled))
+"""
+
+    assert rows(source, "inside", "after", "behind") == [(3.7, 3, 5)] * oracle.BARS
+
+
+def test_a_parameter_may_be_named_like_a_namespace():
+    """Recorded on TradingView: a number, a text, a list, a line and an object
+    of the script's own type as parameters."""
+    source = """//@version=6
+strategy("parameters named like namespaces")
+type cell
+    float price
+plus(float math) => math.abs(-3) + math
+first(array<float> array) => array.get(array, 0)
+top(line line) => line.get_y2(line)
+count(string str) => str.length(str)
+field(cell math) => math.abs(-1.0) * math.price
+kept = array.from(2.5, 4.0)
+drawn = line.new(bar_index, low, bar_index + 1, high)
+float added = plus(7.0)
+float opening = first(kept)
+float peak = top(drawn)
+int letters = count("abc")
+float given = field(cell.new(close))
+"""
+
+    assert rows(source, "added", "opening", "peak", "letters", "given") == [
+        (10, 2.5, max(open_, close), 3, close)
+        for open_, close in zip(oracle.OPENS, oracle.CLOSES)
+    ]
+
+
+def test_a_method_the_namespace_does_not_have_is_the_values_own():
+    """Recorded on TradingView: a variable named math calls the script's method
+    bump, and its method abs does not take math.abs over. A list, a parameter
+    and a function's own variable follow the same rule."""
+    source = """//@version=6
+strategy("own methods of values named like namespaces")
+method bump(float self) => self + 3.0
+method abs(float self) => self * 100.0
+float math = -close
+log = array.new<float>()
+log.push(close)
+log.push(open)
+grow(float math) => math.bump() + math.abs(-1.0)
+measure(float value) =>
+    float str = value
+    str.bump() + str.length("ab")
+float lifted = math.bump()
+float distance = math.abs(-2.0)
+float bigger = math.max(math, 1.0)
+float summed = log.sum()
+float grown = grow(close)
+float measured = measure(close)
+"""
+
+    assert rows(source, "lifted", "distance", "bigger", "summed", "grown", "measured") == [
+        (3 - close, 2, 1, close + open_, close + 4, close + 5)
+        for open_, close in zip(oracle.OPENS, oracle.CLOSES)
+    ]
+
+
+def test_a_type_keeps_its_functions_beside_a_value_of_its_name():
+    """Recorded on TradingView: a number beside the type, a number of a block
+    that has ended, and an object named like its own type."""
+    source = """//@version=6
+strategy("types and values of one name")
+type cell
+    float price
+type part
+    float price
+type coin
+    float price
+method twice(coin self) => self.price * 2
+float cell = 7.0
+made = cell.new(3.0)
+if bar_index >= 0
+    float part = 7.0
+ended = part.new(4.0)
+coin coin = coin.new(close)
+other = coin.new(2.5)
+twin = coin.copy(coin)
+float live = made.price * 10.0 + cell
+float later = ended.price
+float own = coin.price
+float second = other.price
+float doubled = coin.twice()
+float copied = twin.price
+"""
+
+    assert rows(source, "live", "later", "own", "second", "doubled", "copied") == [
+        (37, 4, close, 2.5, close * 2, close) for close in oracle.CLOSES
+    ]
+
+
+def test_a_method_above_the_value_it_is_called_on_is_refused():
+    source = """//@version=6
+strategy("a value named math, declared too late")
+method bump(float self) => self + 3.0
+float lifted = math.bump()
+float math = close
+"""
+    with pytest.raises(CompileError) as refused:
+        transpile(source)
+
+    diagnostic = refused.value.diagnostics[0]
+    assert diagnostic.message == (
+        "Variable 'math' is not declared in the current lexical scope before this use."
+    )
+    assert diagnostic.location.line == 4

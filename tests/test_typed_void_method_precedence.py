@@ -61,15 +61,17 @@ method delegate(int array, array<int> other) => array.push(other)
         "_udt_int_delegate",
         "return _udt_int_push(array, other);",
     ),
+    # Recorded on TradingView: beside a value named map, ``map.clear(other)``
+    # is the function of the namespace. ``map.put_all`` needs two maps.
     (
         "map-shadow",
         '''//@version=6
 strategy("map namespace shadow precedence")
-method clear(int self, map<string, int> other) => self, 23
-method delegate(int map, map<string, int> other) => map.clear(other)
+method put_all(int self, map<string, int> other) => self, 23
+method delegate(int map, map<string, int> other) => map.put_all(other)
 ''',
         "_udt_int_delegate",
-        "return _udt_int_clear(map, other);",
+        "return _udt_int_put_all(map, other);",
     ),
 )
 
@@ -147,15 +149,15 @@ method choose(array<int> self, bool enabled) =>
 def test_typed_user_method_precedence_inside_terminal_switch() -> None:
     source = '''//@version=6
 strategy("typed precedence terminal switch")
-method clear(int self, map<string, int> other) => self, 43
+method put_all(int self, map<string, int> other) => self, 43
 method choose(int map, map<string, int> other, int mode) =>
     switch mode
-        1 => map.clear(other)
+        1 => map.put_all(other)
         => 8
 '''
 
     cpp = transpile(source)
     body = _body(cpp, "_udt_int_choose")
 
-    assert "_func_ret = _udt_int_clear(map, other);" in body
+    assert "_func_ret = _udt_int_put_all(map, other);" in body
     compile_cpp(cpp, label="typed-void-precedence-terminal-switch")

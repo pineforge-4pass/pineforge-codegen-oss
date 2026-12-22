@@ -127,6 +127,7 @@ from .callable_history_names import AUTHORED_LOCAL_NAMES
 from .value_bindings import ValueBindings
 from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 from ..unread_results import mark_unread_results
+from ..written_types import DRAWN_TYPES
 
 
 _BUILTIN_NAMESPACE_NAMES = frozenset({
@@ -6938,13 +6939,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         authored_name = (node.annotations or {}).get(
             AUTHORED_SCRIPT_NAMES, {}
         ).get(node.name, authored_name)
+        object_type = udt_ctor or (
+            type_spec.name if type_spec is not None and type_spec.kind == "udt" else None
+        )
         if (
             authored_name in _BUILTIN_NAMESPACE_NAMES
             and self._is_source_form(node)
-            and (
-                udt_ctor is not None
-                or (type_spec is not None and type_spec.kind == "udt")
-            )
+            and object_type is not None
+            # A drawing may be named like its type: ``box box = na``.
+            and object_type not in DRAWN_TYPES
         ):
             self._error(
                 f"Invalid object name: {node.name}. "
@@ -8882,6 +8885,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         constant = self._builtin_constant_info(node)
         if constant is not None:
             return constant.type_spec
+        if ValueBindings.names_namespace(node):
+            return None
         if isinstance(node, Identifier) and parameter_types is not None:
             if node.name in parameter_types:
                 ptype = parameter_types[node.name]
@@ -8913,11 +8918,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier):
                 ns = callee.object.name
                 if ns in {"input", "str", "math", "ta", "table"}:
-                    binding = self._symbols.resolve(ns)
-                    if binding is not None and (
-                        hasattr(binding, "_pf_decl_node_id")
-                        or getattr(binding, "_pf_parameter_owner", None)
-                    ):
+                    if ValueBindings.namespace_name(
+                            callee.object, symbol=self._symbols.resolve(ns)) is None:
                         return None
                     fixed = fixed_builtin_result(
                         ns, callee.member, len(node.args) + len(node.kwargs),
@@ -9548,7 +9550,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             receiver_spec = self._type_spec_from_expr(obj)
             receiver_type_name = self._method_type_name(obj, receiver_spec, member)
             primitive_type = PineType.UNKNOWN
-            if receiver_spec is None and self._method_signatures:
+            # ``color.rgb(1, 2, 3)`` beside ``float color`` has no receiver.
+            has_receiver = not ValueBindings.names_namespace(obj)
+            if has_receiver and receiver_spec is None and self._method_signatures:
                 # Record exact scalar expression bindings for request payload
                 # substitution without changing ordinary method return/state
                 # inference. The coarse visitor types casts such as int(x) as
@@ -9573,7 +9577,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     method_key = f"{type_name}.{member}"
                     if method_key in self._method_signatures:
                         self._bind_typed_method_call(method_key, node)
-            if (receiver_type_name is None and primitive_type == PineType.UNKNOWN
+            if (has_receiver and receiver_type_name is None
+                    and primitive_type == PineType.UNKNOWN
                     and not (isinstance(obj, Identifier)
                              and obj.name in _BUILTIN_NAMESPACE_NAMES
                              and self._symbols.resolve(obj.name) is None)):
@@ -9807,7 +9812,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # legacy PineType-slot consumers (Symbol.pine_type, scalar
             # arithmetic inference) honest. See call_handlers.py
             # ``_handle_matrix_method``.
-            if isinstance(obj, Identifier):
+            if has_receiver and isinstance(obj, Identifier):
                 recv_sym = self._symbols.resolve(obj.name)
                 recv_spec = (
                     getattr(recv_sym, "type_spec", None)
@@ -10980,7 +10985,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
     def _visit_Identifier(self, node: Identifier) -> PineType:
         sym = self._identifier_symbol(node)
-        if (node.name in _NAMESPACE_PREFIX_IDENTIFIERS
+        if (ValueBindings.names_namespace(node)
+                or node.name in _NAMESPACE_PREFIX_IDENTIFIERS
                 and ValueBindings.namespace_name(node, symbol=sym) is not None):
             return PineType.VOID
         local_builtin = (

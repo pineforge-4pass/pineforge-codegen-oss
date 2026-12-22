@@ -843,7 +843,7 @@ class TypeHelper:
                 udt_return = self._func_udt_return_types[fname]
                 if udt_return in _DRAWING_TYPE_NAMES or udt_return in self._udt_fields:
                     return TypeSpec.udt(udt_return)
-        if isinstance(value, Identifier):
+        if isinstance(value, Identifier) and not ValueBindings.names_namespace(value):
             sym = self._identifier_symbol(value)
             if sym is not None:
                 if sym.type_spec is not None:
@@ -1125,12 +1125,7 @@ class TypeHelper:
         if callee.member != "get":
             return None
 
-        functional = (
-            isinstance(callee.object, Identifier)
-            and callee.object.name == "array"
-            and self._symbols.resolve("array") is None
-        )
-        if functional:
+        if ValueBindings.namespace_name(callee.object) == "array":
             if len(value.args) == 2 and not value.kwargs:
                 return value.args[0]
             if len(value.args) == 1 and set(value.kwargs) == {"index"}:
@@ -1185,9 +1180,7 @@ class TypeHelper:
             return False
         callee = value.callee
         namespace_producer = (
-            isinstance(callee.object, Identifier)
-            and callee.object.name == "array"
-            and self._symbols.resolve("array") is None
+            ValueBindings.namespace_name(callee.object) == "array"
             and callee.member in _DIRECT_ARRAY_VALUE_PRODUCERS
         )
         if namespace_producer:
@@ -1225,9 +1218,7 @@ class TypeHelper:
         callee = value.callee
         source: ASTNode | None = None
         if (
-            isinstance(callee.object, Identifier)
-            and callee.object.name == "array"
-            and self._symbols.resolve("array") is None
+            ValueBindings.namespace_name(callee.object) == "array"
             and callee.member == "copy"
         ):
             candidate = self._direct_namespace_array_copy_source(value)
