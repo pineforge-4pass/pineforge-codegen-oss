@@ -696,14 +696,14 @@ class CollectionHistoryEmitter:
         return f"{member}.is_na({index})"
 
     def _matrix_history_method_expr(self, receiver, method: str, spec, node) -> str:
-        """A matrix method called on a matrix's history, lowered as the
-        variable's own method call is (visit_call: a matrix variable's
-        method)."""
+        """A matrix method called on a matrix's history or on a record's
+        matrix, lowered as the variable's own method call is (visit_call:
+        a matrix variable's method)."""
         recv = self._visit_expr(receiver)
         self._check_matrix_method_allowed(method, spec, node)
         raw_args = self._matrix_method_arg_nodes(method, node)
         args = self._matrix_bool_value_args(
-            method, [self._visit_expr(a) if a is not None else None for a in raw_args], raw_args, spec)
+            method, self._matrix_method_args(method, raw_args), raw_args, spec)
         try:
             return self._matrix_method_expr(recv, method, args, raw_args, node)
         except IndexError:

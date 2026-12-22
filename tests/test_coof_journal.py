@@ -901,8 +901,8 @@ int main() {
     ("a.shift()", "array.new_int()", [], "Cannot use shift() if array is empty."),
     # Index 2 lies just past [2,5], so both elements remain unchanged.
     ("a.set(2, 9)", "array.from(2, 5)", [2, 5], "Index 2 is out of bounds. Array size is 2"),
-    # A typed na index is rejected before saving or replacing an element.
-    ("a.set(int(na), 9)", "array.from(2, 5)", [2, 5], "Index na is out of bounds. Array size is 2"),
+    # Recorded on TradingView (2026-12-22): a write at a missing index does nothing, and the run goes on.
+    ("a.set(int(na), 9)", "array.from(2, 5)", [2, 5], ""),
     # Insertion may append at 2, but index 3 exceeds the size-2 insertion boundary.
     ("a.insert(3, 9)", "array.from(2, 5)", [2, 5], "Index 3 is out of bounds. Array size is 2"),
     # End-relative -3 normalizes to -1 for size 2 and fails before an insertion record.
@@ -932,8 +932,10 @@ int main() {
     const auto original = INITIAL;
     assert(strategy.a == original);
     strategy.snapshot_script_state();
-    try { strategy.mutate(); assert(false); }
-    catch (const std::exception& error) { assert(std::string(error.what()) == EXPECTED); }
+    std::string stopped;
+    try { strategy.mutate(); }
+    catch (const std::exception& error) { stopped = error.what(); }
+    assert(stopped == EXPECTED);
     assert(strategy._pf_array_journal.empty());
     assert(strategy.a == original);
     strategy.restore_script_state();

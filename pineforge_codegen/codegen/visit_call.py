@@ -230,6 +230,9 @@ from .tables import (
     SYMINFO_MEMBER_MAP,
     TABLE_PARAMS,
     TIME_FIELD_EXPRS,
+    index_with_infinity,
+    infinite_line_stop,
+    is_place,
     TIMESTAMP_CALENDAR_BODY,
     _math_minmax_na_expr,
     _math_round_digits_expr,
@@ -957,23 +960,52 @@ class CallVisitor:
             return self._coerce_int_slot(rendered, value_node, "int64_t")
         return rendered
 
-    def _stored_get_index(self, node: ASTNode, value: str) -> str:
+    def _stored_get_index(self, node: ASTNode, value: str, stop: str | None = None) -> str:
         """Read the selected double slot only after the receiver is evaluated."""
         if self._index_int_read_type(node) == "double" or id(node) in self._index_int_stores:
-            return _integer_get_index(value)
+            return _integer_get_index(value, stop)
         return value
 
-    def _array_get_index_expr(self, node: ASTNode, render, emits_double) -> str:
+    def _array_get_index_expr(self, node: ASTNode, render, emits_double, stop: str | None = None) -> str:
         """Keep infinity distinct from a missing index on the bar doing the read."""
         if not isinstance(node, FuncCall) or len(node.args) != 1 or node.kwargs:
             return render(node)
         name, namespace = self._resolve_callee(node.callee)
         source = node.args[0]
         if namespace is None and name == "int" and emits_double(source):
-            return _integer_get_index(render(source))
+            return _integer_get_index(render(source), stop)
         if namespace == "math" and name in ("floor", "ceil", "round") and emits_double(source):
-            return _integer_get_index(render(node))
+            return _integer_get_index(render(node), stop)
         return render(node)
+
+    def _checked_index_expr(self, node: ASTNode) -> str:
+        """The index of an array's call other than ``get``, which stops on an infinite one itself.
+
+        ``math.floor`` and ``math.ceil`` hand their infinity on as they are; ``int`` and a stored
+        value would lose it.
+        """
+        cast = (isinstance(node, FuncCall) and len(node.args) == 1 and not node.kwargs
+                and self._resolve_callee(node.callee) == ("int", None)
+                and self._emitted_value_is_double(node.args[0]))
+        value = self._visit_expr(node.args[0] if cast else node)
+        if cast or self._index_int_read_type(node) == "double" or id(node) in self._index_int_stores:
+            return index_with_infinity(value)
+        return value
+
+    def _matrix_method_args(self, method: str, arg_nodes: list) -> list[str | None]:
+        """The arguments of a matrix's call: a row and a column stop on an infinity, None is an omitted one."""
+        parameters = MATRIX_METHOD_KWARGS.get(method, ())
+        args = []
+        for index, node in enumerate(arg_nodes):
+            if node is None:
+                args.append(None)
+            elif index < len(parameters) and is_place("matrix", method, parameters[index]):
+                stop = infinite_line_stop(method, parameters[index])
+                value = self._array_get_index_expr(node, self._visit_expr, self._emitted_value_is_double, stop)
+                args.append(self._stored_get_index(node, value, stop))
+            else:
+                args.append(self._visit_expr(node))
+        return args
 
     def _array_method_args(
         self, method: str, arg_nodes: list, spec: TypeSpec | None,
@@ -1006,9 +1038,12 @@ class CallVisitor:
                 if idx < len(arg_nodes):
                     self._warn_narrow_int_element(arg_nodes[idx], spec,
                                                   arg_nodes[idx])
+        parameters = CHECKED_ARRAY_METHOD_KWARGS.get(method, ())
         return [
             self._array_init_value_expr(elem_spec, arg, stores)
             if idx in value_arg_indexes
+            else self._checked_index_expr(arg)
+            if idx < len(parameters) and is_place("array", method, parameters[idx])
             else self._visit_expr(arg)
             for idx, arg in enumerate(arg_nodes)
         ]
@@ -2365,7 +2400,7 @@ class CallVisitor:
                 self._check_matrix_method_allowed(callee.member, receiver_spec, node)
                 raw_args = self._matrix_method_arg_nodes(callee.member, node)
                 arguments = self._matrix_bool_value_args(
-                    callee.member, [self._visit_expr(arg) if arg is not None else None for arg in raw_args], raw_args, receiver_spec)
+                    callee.member, self._matrix_method_args(callee.member, raw_args), raw_args, receiver_spec)
                 matrix_expr = self._visit_expr(callee.object)
                 meth_raw = callee.member
                 try:
@@ -2406,6 +2441,10 @@ class CallVisitor:
                     root_is_builtin_namespace = False
                 if not root_is_builtin_namespace:
                     recv_spec = self._type_spec_from_expr(obj)
+                    if (recv_spec is not None and recv_spec.kind == "matrix"
+                            and callee.member in MATRIX_METHODS):
+                        # A record's matrix takes its places as a variable's does.
+                        return self._matrix_history_method_expr(obj, callee.member, recv_spec, node)
                     recv = self._visit_expr(obj)
                     meth = callee.member
                     if (
@@ -2548,7 +2587,7 @@ class CallVisitor:
                         raw_args = self._matrix_method_arg_nodes(meth_raw, node)
                         margs = self._matrix_bool_value_args(
                             meth_raw,
-                            [self._visit_expr(a) if a is not None else None for a in raw_args],
+                            self._matrix_method_args(meth_raw, raw_args),
                             raw_args,
                             recv_spec,
                         )
@@ -2810,7 +2849,7 @@ class CallVisitor:
             raw_args = self._matrix_method_arg_nodes(func_name, node)
             args = self._matrix_bool_value_args(
                 func_name,
-                [self._visit_expr(a) if a is not None else None for a in raw_args],
+                self._matrix_method_args(func_name, raw_args),
                 raw_args,
                 namespace_spec,
             )
@@ -3681,7 +3720,7 @@ class CallVisitor:
                 raw_rest = self._matrix_method_arg_nodes(func_name, node, True)
                 rest = self._matrix_bool_value_args(
                     func_name,
-                    [self._visit_expr(a) if a is not None else None for a in raw_rest],
+                    self._matrix_method_args(func_name, raw_rest),
                     raw_rest,
                     self._type_spec_from_expr(matrix_receiver),
                 )

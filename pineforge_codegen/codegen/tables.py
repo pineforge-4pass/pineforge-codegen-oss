@@ -26,7 +26,9 @@ from ..array_binding import ARRAY_SCALAR_CTORS
 from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, IntrinsicFunc
 from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
-from .helpers import _int_cast_body, checked_int_length, pine_index_int_cast, pine_truth_cast
+from .helpers import (
+    _int_cast_body, checked_int_length, evaluate_args_once, pine_index_int_cast, pine_truth_cast,
+)
 from .helpers_syminfo import ChartSymbol
 from .run_stops import list_room
 from .tv_string_trim import TV_STRING_TRIM_NAME
@@ -764,18 +766,62 @@ def _end_relative_index(raw: str, size: str) -> str:
     return f"{raw}<0?{raw}+{size}:{raw}"
 
 
+# Recorded on TradingView: these take an infinite index as the greatest whole number, and their
+# bounds speak. get and set name the parameter instead.
+_INFINITE_INDEX_BY_BOUNDS = frozenset({"insert", "remove", "fill", "slice"})
+
+
 def _infinite_index_stop(method: str, name: str) -> str:
+    stop = f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", '
+    if method in _INFINITE_INDEX_BY_BOUNDS:
+        return (
+            f"{stop}std::string(\"In 'array.{method}()' function. Index \")+"
+            f'(__pf_raw_{name}_value>0?"2147483647":"-2147483648")+'
+            '" is out of bounds, array size is "+std::to_string((int64_t)__pf_array.size())+"."); '
+        )
     return (
-        f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", '
-        f"\"Division by zero encountered in the '{name}' parameter of the 'array.{method}' function.\"); "
+        f"{stop}\"Division by zero encountered in the '{name}' parameter of the 'array.{method}' function.\"); "
     )
 
 
-def _integer_get_index(value: str) -> str:
+def infinite_line_stop(method: str, parameter: str) -> str:
+    """Stop a matrix's call on an infinite row or column.
+
+    Only the row of ``matrix.get`` is recorded; the other rows and columns are derived from it.
+    """
+    name = "rows" if "row" in parameter else "columns"
+    return (
+        f"pine_runtime_error(std::string(\"Division by zero encountered in the '{name}' "
+        f"parameter of the 'matrix.{method}' function.\")); "
+    )
+
+
+def is_place(kind: str | None, method: str, parameter: str) -> bool:
+    """Whether a parameter of an array's or a matrix's call is an index, a row or a column.
+
+    ``array.percentrank`` answers a short array before it reads its index and keeps its own check.
+    """
+    if kind == "array":
+        return parameter.startswith("index") and method != "percentrank"
+    return kind == "matrix" and ("row" in parameter or "column" in parameter)
+
+
+def _integer_get_index(value: str, stop: str | None = None) -> str:
     """At the read, report infinity before capping finite integer overflow."""
     return (
         "([](double _pf_v) { "
-        f"if (std::isinf(_pf_v)) {_infinite_index_stop('get', 'index')}"
+        f"if (std::isinf(_pf_v)) {stop or _infinite_index_stop('get', 'index')}"
+        f"{_int_cast_body('_pf_v', 'int64_t')}}})({value})"
+    )
+
+
+def index_with_infinity(value: str) -> str:
+    """The whole number that a call with its own check takes: an infinity and na reach that check.
+
+    A long double holds every other index exactly, up to the greatest one.
+    """
+    return (
+        "([](double _pf_v) -> long double { if (!std::isfinite(_pf_v)) return _pf_v; "
         f"{_int_cast_body('_pf_v', 'int64_t')}}})({value})"
     )
 
@@ -1032,15 +1078,14 @@ def _checked_array_set(a: str, args: list[str], *, index: _IndexOperation,
     capture = f"{journal}.save_set(__pf_array, (size_t)__pf_array_index); " if journal else ""
     missing = ""
     if not _array_index_is_proven_finite(args[0]):
-        # The value has already run, including a nested get. A missing
-        # integral index into a floating array has no address to journal/write.
+        # Recorded on TradingView: a missing index writes nothing, and the run goes on.
+        # The value has already run, including a nested get; there is no address to
+        # journal/write. An infinite index is not a missing one and stops below.
         missing = (
-            "using __pf_array_value_type=typename "
-            "std::decay_t<decltype(__pf_array)>::value_type; "
             "using _pf_array_index_type=std::decay_t<decltype(__pf_raw_index_value)>; "
-            "if constexpr(std::is_floating_point_v<__pf_array_value_type> && "
-            "std::is_integral_v<_pf_array_index_type> && "
-            "!std::is_same_v<_pf_array_index_type,bool>) { "
+            "if constexpr(std::is_floating_point_v<_pf_array_index_type>) { "
+            "if(std::isnan(__pf_raw_index_value)) return; } "
+            "else if constexpr(!std::is_same_v<_pf_array_index_type,bool>) { "
             "if(is_na(__pf_raw_index_value)) return; } "
         )
     return (
@@ -1734,6 +1779,17 @@ MATRIX_NUMERIC_ONLY: frozenset[str] = frozenset({
 # can be sorted on PineGenericMatrix. Float matrix sort routes through
 # PineMatrix (numeric path).
 MATRIX_SORT_ALLOWED_GENERIC_ELEMS: frozenset[str] = frozenset({"int", "bool", "string"})
+
+
+def matrix_get_or_na(receiver: str, arguments: list[str]) -> str:
+    """Recorded on TradingView: ``matrix.get`` at a missing row gives na, and the run goes on."""
+    return evaluate_args_once(
+        [receiver, _matrix_int_arg(arguments[0]), _matrix_int_arg(arguments[1])], (0, 1, 2),
+        lambda a: (f"(is_na({a[1]}) || is_na({a[2]}) ? na<decltype({a[0]}.get(0, 0))>() "
+                   f": {a[0]}.get({a[1]}, {a[2]}))"),
+        "_pf_array_a",
+    )
+
 
 MATRIX_METHODS = {
     "get":       lambda m, args: f"{m}.get({_matrix_int_arg(args[0])}, {_matrix_int_arg(args[1])})",

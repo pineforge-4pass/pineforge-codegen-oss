@@ -79,7 +79,7 @@ from .helpers import (
 )
 from .. import signatures as sigs
 from ..array_binding import (
-    ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_arguments, array_from_element_type,
+    ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_from_element_type,
     array_result_spec,
 )
 from .memory_sites import note_list, note_list_method
@@ -89,6 +89,8 @@ from .tables import (
     ARRAY_DRAWING_NEW_CTORS,
     ARRAY_INDEX_METHODS,
     ARRAY_METHODS,
+    CHECKED_ARRAY_METHOD_KWARGS,
+    MATRIX_METHOD_KWARGS,
     MATRIX_METHODS,
     BAR_BUILTINS,
     BAR_FIELDS,
@@ -108,7 +110,9 @@ from .tables import (
     checked_array_slice,
     ARRAY_JOURNAL_DELTA_METHODS,
     ARRAY_JOURNAL_FULL_METHODS,
+    is_place,
     journal_array_method,
+    matrix_get_or_na,
 )
 
 
@@ -2040,10 +2044,10 @@ class TypeInferer:
             return call.args[0], callee.member, list(call.args[1:])
         return callee.object, callee.member, list(call.args)
 
-    def _is_array_namespace(self, node) -> bool:
-        """Whether this ``array`` names the built-in namespace, not a value."""
+    def _is_array_namespace(self, node, name: str = "array") -> bool:
+        """Whether this ``array`` (or ``name``) names the built-in namespace, not a value."""
         bindings = self.ctx.identifier_decl_bindings
-        return (node.name == "array" and bindings.get(id(node)) is None
+        return (node.name == name and bindings.get(id(node)) is None
                 and ValueBindings.declaration_of(node) is None)
 
     @staticmethod
@@ -3872,6 +3876,10 @@ class TypeInferer:
                     "return _pf_matrix_result; "
                     f"}}({receiver}, {arguments[0]}))"
                 )
+        if method == "get" and any(
+                self._emitted_value_is_double(place) or self._integer_na_operand(place)
+                for place in argument_nodes):
+            return matrix_get_or_na(receiver, arguments)
         return MATRIX_METHODS[method](receiver, arguments)
 
     def _reads_same_list_twice(self, node: ASTNode | None) -> bool:
@@ -5952,8 +5960,25 @@ class TypeInferer:
         self._plan_index_int_reads(ordered)
         return ordered
 
+    def _collection_places(self, call, method) -> list:
+        """The arguments of an array's or a matrix's call that are an index, a row or a column."""
+        if (not isinstance(call.callee, MemberAccess)
+                or (method not in CHECKED_ARRAY_METHOD_KWARGS and method not in MATRIX_METHOD_KWARGS)
+                or id(call) in self._wide_method_call_bindings()):
+            return []
+        receiver = call.callee.object
+        kind = ValueBindings.call_namespace(call)
+        if kind not in ("array", "matrix"):
+            spec = self._type_spec_from_expr(receiver)
+            kind = spec.kind if spec is not None else None
+        parameters = (CHECKED_ARRAY_METHOD_KWARGS if kind == "array" else MATRIX_METHOD_KWARGS).get(method, ())
+        args = (call.args[1:] if isinstance(receiver, Identifier) and self._is_array_namespace(receiver, kind)
+                else call.args)
+        return [value for parameter, value in (*zip(parameters, args), *call.kwargs.items())
+                if is_place(kind, method, parameter)]
+
     def _plan_index_int_reads(self, ordered):
-        """Intersect flow from an infinity producer with flow into a getter.
+        """Intersect flow from an infinity producer with flow into a place in a collection.
 
         A binding is a storage boundary. Only copies, selected arms and
         scalar call boundaries forward its value; in particular neither
@@ -6003,17 +6028,9 @@ class TypeInferer:
                     link(id(node), node.false_val)
                 elif isinstance(node, FuncCall):
                     name, namespace = self._resolve_callee(node.callee)
-                    if name == "get" and isinstance(node.callee, MemberAccess):
-                        receiver = node.callee.object
-                        if ValueBindings.call_namespace(node) != "array":
-                            spec = self._type_spec_from_expr(receiver)
-                            if spec is None or spec.kind != "array":
-                                continue
-                        args = (node.args if isinstance(receiver, Identifier) and self._is_array_namespace(receiver)
-                                else [receiver, *node.args])
-                        bound = array_arguments("get", args, node.kwargs)
-                        if bound and len(bound) == 2:
-                            getters.add(id(bound[1]))
+                    places = self._collection_places(node, name)
+                    if places:
+                        getters.update(map(id, places))
                     elif ((name, namespace) in {("int", None), ("floor", "math"), ("ceil", "math")}
                           and len(node.args) == 1 and not node.kwargs
                           and (namespace is not None or name not in self._func_names)

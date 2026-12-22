@@ -319,13 +319,14 @@ int main() {
         }
         // Derived, not measured: a floating NaN reads na like a missing rounded value.
         assert(std::isnan(strategy.float_fetch(na<double>())));
-        // Derived, not measured: a floating NaN still stops a write.
-        const std::string missing = "Index na is out of bounds. Array size is 2";
-        expect_error([&] { strategy.float_store(na<double>(), price + 3.0); }, missing);
+        // Recorded on TradingView (2026-12-22): a write at a missing index does nothing.
+        strategy.float_store(na<double>(), price + 3.0);
+        assert(strategy.values == original);
+        assert(strategy._pf_array_journal.empty());
         // Recorded on TradingView (2026-12-13): an infinite get index reports division by zero.
         const std::string get_error =
             "Division by zero encountered in the 'index' parameter of the 'array.get' function.";
-        // Derived, not measured: the write names array.set and both signs give the same error.
+        // Recorded on TradingView (2026-12-22): the write names array.set. Derived: both signs do.
         const std::string set_error =
             "Division by zero encountered in the 'index' parameter of the 'array.set' function.";
         for (double index : {std::numeric_limits<double>::infinity(),

@@ -293,3 +293,155 @@ plot(observed)
 """)
     assert "int i = 0;" in cpp
     assert "}((i)); }((values));" in cpp
+
+
+DIVISION_WORDS = "Division by zero encountered in the '{}' parameter of the '{}' function."
+BOUNDS_WORDS = "In 'array.{}()' function. Index {} is out of bounds, array size is 3."
+MISSING_WORDS = "Index na is out of bounds. Array size is 3"
+
+PLACE_DRIVER = r"""
+#include <iostream>
+int main() {
+    for (int selector = 1; selector <= ROWS; ++selector) {
+        GeneratedStrategy strategy;
+        const double price = selector;
+        Bar bar{price, price, price, price, 1.0, selector};
+        strategy.run(&bar, 1);
+        std::cout << strategy.finished << ' ' << strategy.last_error() << '\n';
+    }
+}
+"""
+
+
+def _assert_each_call_stops(rows, element="float"):
+    """The close of a run's only bar picks the one call that the run makes."""
+    calls = "".join(
+        f"{'else ' if number > 1 else ''}if close == {number}\n    {call}\n"
+        for number, (call, _words) in enumerate(rows, start=1))
+    source = f"""//@version=6
+strategy("Infinite place")
+values = array.new<{element}>(3, 1)
+grid = matrix.new<{element}>(3, 2, 4)
+cellAt(int n) =>
+    grid.get(n, 0)
+x = 1 / (close - close)
+held = int(x)
+floored = math.floor(x)
+{calls}finished = true
+plot(close)
+"""
+    output = run_emitted_tu(
+        transpile(source), PLACE_DRIVER.replace("ROWS", str(len(rows))),
+        opt="-O2", label=f"places in {element} collections",
+    )
+    observed = dict(zip((call for call, _words in rows), output.splitlines(), strict=True))
+    assert observed == {call: f"0 {words}" for call, words in rows}
+
+
+# Recorded on TradingView (2026-12-22): array.set and matrix.get name the infinite parameter. The other
+# four take it as the greatest whole number, and their bounds speak.
+@pytest.mark.parametrize("element", ["float", "int"])
+def test_infinite_place_stops_the_call(element):
+    _assert_each_call_stops([
+        (call.format(place), words)
+        for call, words in (
+            ("array.set(values, {}, 7)", DIVISION_WORDS.format("index", "array.set")),
+            ("read = matrix.get(grid, {}, 0)", DIVISION_WORDS.format("rows", "matrix.get")),
+            ("array.insert(values, {}, 7)", BOUNDS_WORDS.format("insert", 2147483647)),
+            ("array.remove(values, {})", BOUNDS_WORDS.format("remove", 2147483647)),
+            ("array.fill(values, 7, {}, 3)", BOUNDS_WORDS.format("fill", 2147483647)),
+            ("part = array.slice(values, 0, {})", BOUNDS_WORDS.format("slice", 2147483647)),
+        )
+        for place in ("int(x)", "math.floor(x)", "held", "floored")
+    ], element)
+
+
+def test_infinite_place_of_the_neighbouring_calls():
+    _assert_each_call_stops([
+        # Derived from the recorded calls: the sign, the column, a write and a whole line go the same way.
+        ("array.set(values, int(-x), 7)", DIVISION_WORDS.format("index", "array.set")),
+        ("values.insert(index = int(-x), value = 7)", BOUNDS_WORDS.format("insert", -2147483648)),
+        ("array.fill(values, 7, 0, held)", BOUNDS_WORDS.format("fill", 2147483647)),
+        ("part = values.slice(index_from = held, index_to = 3)", BOUNDS_WORDS.format("slice", 2147483647)),
+        ("read = cellAt(held)", DIVISION_WORDS.format("rows", "matrix.get")),
+        ("read = grid.get(row = 0, column = held)", DIVISION_WORDS.format("columns", "matrix.get")),
+        ("matrix.set(grid, held, 0, 7)", DIVISION_WORDS.format("rows", "matrix.set")),
+        ("grid.set(0, int(x), 7)", DIVISION_WORDS.format("columns", "matrix.set")),
+        ("cells = matrix.row(grid, held)", DIVISION_WORDS.format("rows", "matrix.row")),
+        ("cells = grid.col(math.floor(x))", DIVISION_WORDS.format("columns", "matrix.col")),
+        ("matrix.remove_row(grid, held)", DIVISION_WORDS.format("rows", "matrix.remove_row")),
+        # A missing place in these two still stops the run in the earlier words.
+        ("array.fill(values, 7, int(na), 3)", MISSING_WORDS),
+        ("part = array.slice(values, 0, int(na))", MISSING_WORDS),
+    ])
+
+
+MISSING_PLACE_DRIVER = r"""
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
+    strategy.run(&bar, 1);
+    std::cout << strategy.last_error() << '\n' << strategy.finished << '\n' << strategy.observed;
+}
+"""
+
+
+# Recorded on TradingView (2026-12-22): array.set at a missing index writes nothing, matrix.get at a
+# missing row gives na, and the run goes on. Derived: the column and the matrix of a record.
+@pytest.mark.parametrize("body, expected", [
+    # The sums stay 10 + 20 + 30 = 60 and 1 + 2 + 3 = 6.
+    pytest.param("""array.set(numbers, int(na), 5.0)
+array.set(counts, int(na), 5)
+words.set(i, "new")
+observed = str.tostring(array.sum(numbers)) + " " + str.tostring(array.sum(counts)) + " " + array.join(words, "/")
+""", "60 6 a/b/c", id="write"),
+    pytest.param("""first = matrix.get(grid, int(na), 0)
+second = steps.get(i, 1)
+third = grid.get(0, i)
+fourth = board.cells.get(i, 0)
+observed = (na(first) ? "a" : "-") + (na(second) ? "b" : "-") + (na(third) ? "c" : "-") + (na(fourth) ? "d" : "-")
+""", "abcd", id="read"),
+    # A finite place still loses its fraction: row int(1.9) = 1 holds the 9, row 0 the first 4.
+    pytest.param("""grid.set(int(close + 0.9), math.floor(close / 2), 9.0)
+observed = str.tostring(matrix.get(grid, int(close + 0.9), 0)) + " " + str.tostring(board.cells.get(0, 0))
+""", "9 4", id="finite"),
+])
+def test_missing_place_goes_on(body, expected):
+    source = f"""//@version=6
+strategy("Missing place")
+type Board
+    matrix<float> cells
+numbers = array.from(10.0, 20.0, 30.0)
+counts = array.from(1, 2, 3)
+words = array.from("a", "b", "c")
+grid = matrix.new<float>(2, 2, 4.0)
+steps = matrix.new<int>(2, 2, 4)
+board = Board.new(grid)
+int i = na
+{body}finished = true
+plot(close)
+"""
+    error, finished, observed = run_emitted_tu(
+        transpile(source), MISSING_PLACE_DRIVER, opt="-O2", label=body,
+    ).splitlines()
+    assert error == ""
+    assert finished == "1"
+    assert observed == expected
+
+
+def test_ordinary_places_of_a_matrix_keep_their_text():
+    cpp = transpile("""//@version=6
+strategy("Ordinary places")
+grid = matrix.new<float>(2, 2, 4.0)
+total = 0.0
+for i = 0 to 1
+    total += grid.get(i, 1)
+grid.set(0, 1, total)
+observed = grid.get(0, 1)
+plot(observed)
+""")
+    assert "grid.get(([&](){ auto _pf_idx_v = (i); " in cpp
+    assert "grid.set((int)(0), (int)(1), total)" in cpp
+    assert "grid.get((int)(0), (int)(1))" in cpp
+    assert "parameter of the 'matrix." not in cpp
