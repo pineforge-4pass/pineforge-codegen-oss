@@ -984,13 +984,13 @@ class StmtVisitor:
                         v = (
                             self._array_init_value_expr(elem_spec, node.value.args[2])
                             if len(node.value.args) > 2
-                            else self._default_for_spec(elem_spec)
+                            else self._omitted_value_expr(elem_spec)
                         )
                         return f"{cpp_type}::new_({r}, {c}, {v})"
 
                     init = self._staged_call_expr(node.value, construct)
                 else:
-                    init = f"{cpp_type}::new_(0, 0, {self._default_for_spec(elem_spec)})"
+                    init = f"{cpp_type}::new_(0, 0, {self._omitted_value_expr(elem_spec)})"
                 self._matrix_specs[node.name] = spec
                 self._collection_types[node.name] = spec
                 if is_global_member:

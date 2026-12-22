@@ -982,6 +982,16 @@ class CallVisitor:
             return self._coerce_int_slot(rendered, value_node, "int64_t")
         return rendered
 
+    def _omitted_value_expr(self, elem_spec: TypeSpec) -> str:
+        """What ``array.new`` and ``matrix.new`` store without an ``initial_value``."""
+        # Pine's omitted numeric fill is typed na, like an explicit na:
+        # float and int elements alike (the elements of array.new<int>(size)
+        # and array.new_int(size) are na, not 0), and a color's.
+        if (elem_spec.kind == "primitive"
+                and elem_spec.name in ("float", "int", "int64", "color")):
+            return self._array_init_value_expr(elem_spec, NaLiteral())
+        return self._default_for_spec(elem_spec)
+
     def _stored_get_index(self, node: ASTNode, value: str, stop: str | None = None) -> str:
         """Read the selected double slot only after the receiver is evaluated."""
         if self._index_int_read_type(node) == "double":
@@ -2918,15 +2928,6 @@ class CallVisitor:
                 cpp_type = self._type_spec_to_cpp(spec)
                 elem_spec = spec.element if spec.element is not None else TypeSpec.primitive("float")
                 self._reject_unknown_element_type(node, elem_spec)
-                # Pine's omitted numeric fill is typed na, like an explicit na:
-                # float and int arrays alike (the elements of array.new<int>(size)
-                # and array.new_int(size) are na, not 0), and a color array's.
-                init_default = (
-                    self._array_init_value_expr(elem_spec, NaLiteral())
-                    if elem_spec.kind == "primitive"
-                    and elem_spec.name in ("float", "int", "int64", "color")
-                    else self._default_for_spec(elem_spec)
-                )
                 size_node, value_node = bind_array_constructor_arguments(node, func_name)
                 note_list(self, node, cpp_type, 0 if size_node is None else size_node)
                 if size_node is not None or value_node is not None:
@@ -2941,7 +2942,7 @@ class CallVisitor:
                             render=self._array_constructor_arg_expr,
                         )
                     else:
-                        init_val = init_default
+                        init_val = self._omitted_value_expr(elem_spec)
                     bindings = ""
                     if any(
                         not cpp_is_plain_read(value) for value in (size_arg, init_val)
@@ -3692,7 +3693,7 @@ class CallVisitor:
                 rows = args_e[0] if args_e else "0"
                 cols = args_e[1] if len(args_e) > 1 else "0"
                 if elem_spec.kind == "primitive" and elem_spec.name == "float":
-                    init = args_e[2] if len(args_e) > 2 else "0.0"
+                    init = args_e[2] if len(args_e) > 2 else self._omitted_value_expr(elem_spec)
                     return f"PineMatrix::new_({rows}, {cols}, {init})"
                 cpp_t = self._type_spec_to_cpp(elem_spec)
                 if len(node.args) > 2:
@@ -3700,7 +3701,7 @@ class CallVisitor:
                         node, TypeSpec.matrix(elem_spec), node.args[2])
                 init = (
                     self._array_init_value_expr(elem_spec, node.args[2])
-                    if len(args_e) > 2 else self._default_for_spec(elem_spec)
+                    if len(args_e) > 2 else self._omitted_value_expr(elem_spec)
                 )
                 return f"PineGenericMatrix<{cpp_t}>::new_({rows}, {cols}, {init})"
             matrix_receiver = _matrix_functional_receiver(func_name, node)
