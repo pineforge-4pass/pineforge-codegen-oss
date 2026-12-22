@@ -106,7 +106,6 @@ def test_visitor_literal_returns_and_value_errors():
                "'right_visible_bar_time')", "0"),  # No theme or viewport in batch.
         (expr, "node.member == 'isticks'", "false"),  # No tick charts in batch.
         (expr, "node.member == 'isrealtime'", "false"),  # Historical bars.
-        (expr, "node.member == 'none'", "0"),  # No order group action.
         (expr, "node.member == 'percent'", "0"),  # Percentage commission.
         (expr, "sub == 'closedtrades' and node.member == 'first_index'", "0"),  # No trimming.
         (expr, "ns == 'table' and node.member == 'all'", "0"),  # Table snapshots remain open.

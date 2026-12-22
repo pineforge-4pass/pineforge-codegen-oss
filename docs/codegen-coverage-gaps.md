@@ -52,7 +52,7 @@ direct literal returns and bare `ValueError` raises in both visitors.
 | `visit_expr.py:1226,1241` | `chart` | Batch bars are standard. Theme and viewport reads keep their documented defaults. Unknown names reach PF-E5105. |
 | `visit_expr.py:1267,1268,1375` | `timeframe`, `syminfo` | `isticks` is false on batch data. Unknown reads retain PF-E5036 and PF-E1081 respectively. |
 | `visit_expr.py:1282,1286` | `barstate`, `session` | Historical bars are not realtime. Unknown predicates reach PF-E5105. |
-| `visit_expr.py:1391-1416` | Nested `strategy` members | `oca.none` and `commission.percent` have value zero. `direction` uses its declared strings. `opentrades.capital_held` reads the host; `closedtrades.first_index` is zero without trimming. |
+| `visit_expr.py:1391-1416` | Nested `strategy` members | `commission.percent` has value zero. `oca` and `direction` use their declared strings; an order turns the text of `oca` into the host's number. `opentrades.capital_held` reads the host; `closedtrades.first_index` is zero without trimming. |
 | `visit_call.py:579,2699` | Omitted time offset and `max_bars_back` | The offset defaults to zero. History sizing already applied the directive. |
 | `visit_call.py:2441,2635,2639` | Map and array functions | Unknown functions keep PF-E1057 and PF-E1056. An array method without arguments keeps PF-E2025 or its `array.copy` receiver diagnostic. |
 | `visit_call.py:2677-2694` | Visual calls | Chart points, polyline handles and bound script functions have separate paths. Table and plot values remain open. |

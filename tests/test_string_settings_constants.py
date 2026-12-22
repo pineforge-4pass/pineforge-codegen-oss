@@ -52,7 +52,8 @@ CONSTANT_FAMILIES = {
     "adjustment": ("none", "none"),
     "backadjustment": ("on", None),
     "settlement_as_close": ("off", None),
-    "strategy": ("oca.none", None),
+    # The order group kinds are texts, as docs/codegen-coverage-gaps.md says.
+    "strategy": ("oca.none", "none"),
     "color": ("red", None),
     "earnings": ("actual", None),
     "dividends": ("gross", None),

@@ -800,11 +800,13 @@ class SizingConstant:
 
 
 # The complete strategy sizing constant class. Its numeric codes belong only
-# to the host API; an ordinary expression reads the string value.
+# to the host API; an ordinary expression reads the string value. TradingView
+# names the three texts when it refuses another one (CE10036): the text of
+# strategy.cash is not the constant's name.
 STRATEGY_SIZING_CONSTANTS = {
     "strategy.fixed": SizingConstant("fixed", 0, "FIXED"),
     "strategy.percent_of_equity": SizingConstant("percent_of_equity", 1, "PERCENT_OF_EQUITY"),
-    "strategy.cash": SizingConstant("cash", 2, "CASH"),
+    "strategy.cash": SizingConstant("cash_per_order", 2, "CASH"),
 }
 
 
@@ -902,9 +904,9 @@ _STRATEGY_VARIABLE_DECLARATIONS: dict[str, PineType | _StorageOnlyType | SizingC
     "strategy.commission.cash_per_contract": _StorageOnlyType(I),
     "strategy.commission.cash_per_order": _StorageOnlyType(I),
     # OCA constants
-    "strategy.oca.cancel": _StorageOnlyType(I),
-    "strategy.oca.reduce": _StorageOnlyType(I),
-    "strategy.oca.none": _StorageOnlyType(I),
+    "strategy.oca.cancel": _StorageOnlyType(S),
+    "strategy.oca.reduce": _StorageOnlyType(S),
+    "strategy.oca.none": _StorageOnlyType(S),
     # Direction constants
     "strategy.direction.all": S,
     "strategy.direction.long": S,

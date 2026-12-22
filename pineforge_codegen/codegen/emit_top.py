@@ -2019,10 +2019,12 @@ private:
         lines.append('        } else if (key == "close_entries_rule") {')
         lines.append('            overrides.close_entries_rule = (value == "ANY" || value == "any" || value == "1");')
         lines.append('        } else if (key == "default_qty_type") {')
+        # The words of an override are PineForge's own. They are the names of the
+        # constants, not the constants' texts.
         for index, (name, item) in enumerate(STRATEGY_SIZING_CONSTANTS.items()):
             branch = "if" if index == 0 else "else if"
             lines.append(
-                f'            {branch} (value == "{item.value}" || value == "{name}" '
+                f'            {branch} (value == "{name.removeprefix("strategy.")}" || value == "{name}" '
                 f'|| value == "{item.host_value}") overrides.default_qty_type = '
                 f'static_cast<int>(QtyType::{item.host_name});'
             )

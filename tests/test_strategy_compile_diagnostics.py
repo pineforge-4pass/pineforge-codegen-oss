@@ -1,4 +1,5 @@
-"""TradingView CE10039 (margins), CE10041 (slippage bounds) and CE10042 (exit levels)."""
+"""TradingView CE10036 (words of a setting), CE10039 (margins), CE10041 (slippage
+bounds) and CE10042 (exit levels)."""
 
 import pytest
 
@@ -72,6 +73,26 @@ def test_positional_margin_checks_the_folded_constant_at_its_use():
 def test_nonnegative_strategy_margin_is_accepted(margin):
     source = f'//@version=6\nstrategy("m", margin_long = {margin})\n'
     assert transpile_full(source)["strategyParams"]["margin_long"] == margin
+
+
+# Recorded on TradingView: default_qty_type = "cash" is CE10036, with this sentence.
+# The values of commission_type are TradingView's own list of that setting.
+@pytest.mark.parametrize("held", [False, True], ids=["in place", "in a variable"])
+@pytest.mark.parametrize("name, possible", [
+    ("default_qty_type", '["fixed", "cash_per_order", "percent_of_equity"]'),
+    ("commission_type", '["percent", "cash_per_contract", "cash_per_order"]'),
+])
+def test_a_text_that_no_constant_of_the_setting_holds_is_refused(name, possible, held):
+    prefix, value = ('const string WORD = "cash"\n', "WORD") if held else ("", '"cash"')
+    source = f'//@version=6\n{prefix}strategy("Word", {name} = {value})\n'
+    diagnostic = _assert_refusal(
+        source, value, "PF-E5110", None,
+        {"word": "cash", "name": name, "possible": possible},
+    )
+    assert diagnostic.message == (
+        f'Invalid value "cash" for "{name}" parameter of the "strategy()" function. '
+        f"Possible values: {possible}"
+    )
 
 
 def _exit_source(arguments):

@@ -32,8 +32,10 @@ def _string_setting_arg(expr, lowered: str) -> str | None:
                 isinstance(expr.object, MemberAccess)
                 and isinstance(expr.object.object, Identifier)
                 and expr.object.object.name == "strategy"
-                and expr.object.member == "direction"
-                and expr.member in STRATEGY_DIRECTION_VALUES
+                and expr.member in {
+                    "direction": STRATEGY_DIRECTION_VALUES,
+                    "oca": ("none", "cancel", "reduce"),
+                }.get(expr.object.member, ())
             )
         if not known:
             return None

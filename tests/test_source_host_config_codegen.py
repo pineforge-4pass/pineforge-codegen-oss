@@ -346,11 +346,13 @@ def test_risk_omitted_type_preserves_the_cash_flag(risk_func):
 @pytest.mark.parametrize("risk_func", ("max_drawdown", "max_intraday_loss"))
 @pytest.mark.parametrize("type_argument", ("t", "type = t"))
 @pytest.mark.parametrize(
-    ("initial", "assigned", "assigned_value"),
-    (("cash", "percent_of_equity", 1), ("percent_of_equity", "cash", 2)),
+    ("initial", "assigned", "assigned_text", "assigned_value"),
+    # TradingView's list of the size kinds gives strategy.cash the text "cash_per_order".
+    (("cash", "percent_of_equity", "percent_of_equity", 1),
+     ("percent_of_equity", "cash", "cash_per_order", 2)),
 )
 def test_risk_reassigned_type_reads_the_current_value(
-    risk_func, type_argument, initial, assigned, assigned_value,
+    risk_func, type_argument, initial, assigned, assigned_text, assigned_value,
 ):
     cpp = transpile(
         '//@version=6\nstrategy("reassigned risk type")\n'
@@ -369,8 +371,13 @@ def test_risk_reassigned_type_reads_the_current_value(
         r"\(t(?:\[0\])?\); "
         r'if \(_pf_qty_type == std::string\("fixed"\)\) return 0; '
         r'if \(_pf_qty_type == std::string\("percent_of_equity"\)\) return 1; '
-        r'if \(_pf_qty_type == std::string\("cash"\)\) return 2; '
-        r'throw std::invalid_argument\("Unknown strategy sizing value"\); \}\(\)\)'
+        r'if \(_pf_qty_type == std::string\("cash_per_order"\)\) return 2; '
+        # An unknown text stops the run with TradingView's sentence.
+        + re.escape(
+            r'throw std::invalid_argument("Invalid value \"" + _pf_qty_type + '
+            rf'"\" for \"type\" parameter of the \"strategy.risk.{risk_func}()\" function. '
+            r'Possible values: [\"fixed\", \"cash_per_order\", \"percent_of_equity\"]"); }())'
+        )
     )
     assert re.fullmatch(
         rf"set_pine_risk_{risk_func}\(\(double\)\(14\), "
@@ -378,12 +385,12 @@ def test_risk_reassigned_type_reads_the_current_value(
         calls[0],
     )
     assert (
-        f'if (_pf_qty_type == std::string("{assigned}")) return {assigned_value};'
+        f'if (_pf_qty_type == std::string("{assigned_text}")) return {assigned_value};'
         in calls[0]
     )
     write = re.search(
-        rf'\bt(?:\.update\(std::string\("{assigned}"\)\)'
-        rf'| = std::string\("{assigned}"\));', cpp,
+        rf'\bt(?:\.update\(std::string\("{assigned_text}"\)\)'
+        rf'| = std::string\("{assigned_text}"\));', cpp,
     )
     assert write is not None
     assert write.start() < cpp.index(calls[0])

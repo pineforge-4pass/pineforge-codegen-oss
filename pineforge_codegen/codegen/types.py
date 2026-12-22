@@ -3425,6 +3425,8 @@ class TypeInferer:
                 constant = constant_value(ns, node.member)
                 if constant is not None:
                     return constant.type_spec
+            if self._order_group_kind(node) is not None:
+                return TypeSpec.primitive("string")
             return None
         if isinstance(node, FuncCall):
             func_name, namespace = self._resolve_callee(node.callee)
@@ -6737,6 +6739,17 @@ class TypeInferer:
             return None
         return constant
 
+    def _order_group_kind(self, node) -> str | None:
+        """The text of a written ``strategy.oca`` constant, which is its own name."""
+        if (isinstance(node, MemberAccess)
+                and isinstance(node.object, MemberAccess)
+                and node.object.member == "oca"
+                and ValueBindings.namespace_name(node.object.object) == "strategy"
+                and sigs.get_variable_type("strategy.oca", node.member) == PineType.STRING
+                and self._type_spec_from_expr(node.object) is None):
+            return node.member
+        return None
+
     def _text_type(self, node) -> str:
         """Pine bool provenance is consumed only by explicit text conversion."""
         if self._body_ops.boolean == "two_state":
@@ -6869,6 +6882,11 @@ class TypeInferer:
             # A callable-result history read keeps the callable's scalar
             # family. Collection subscripts follow separate element-type paths.
             return self._infer_type(node.object)
+        if (isinstance(node, Subscript) and isinstance(node.object, MemberAccess)
+                and ValueBindings.namespace_name(node.object.object) == "strategy"
+                and sigs.get_variable_type("strategy", node.object.member) == PineType.STRING):
+            # The history of a text is a text.
+            return "std::string"
         literal = scalar_literal_cpp_type(node)
         if literal is not None:
             return literal
@@ -7096,6 +7114,8 @@ class TypeInferer:
                     and node.object.member == "direction"
                     and node.member in STRATEGY_DIRECTION_VALUES
                     and (owner is None or owner.kind != "udt")):
+                return "std::string"
+            if self._order_group_kind(node) is not None:
                 return "std::string"
             if ename is not None:
                 constant = constant_value(ename, node.member)

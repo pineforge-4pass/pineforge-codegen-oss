@@ -1431,13 +1431,10 @@ class ExprVisitor:
                 if outer_ns == "strategy":
                     sub = node.object.member
                     # strategy.commission.percent, strategy.oca.*, strategy.direction.*
-                    if sub == "oca":
-                        if node.member == "cancel":
-                            return "1"
-                        if node.member == "reduce":
-                            return "2"
-                        if node.member == "none":
-                            return "0"
+                    kind = self._order_group_kind(node)
+                    if kind is not None:
+                        # The order turns the text into the host's number.
+                        return f'std::string("{kind}")'
                     if sub == "direction":
                         value = STRATEGY_DIRECTION_VALUES.get(node.member)
                         if value is not None:
@@ -1452,7 +1449,9 @@ class ExprVisitor:
                     if sub == "opentrades" and node.member == "capital_held":
                         return "open_trades_capital_held()"
                     if sub == "closedtrades" and node.member == "first_index":
-                        # Closed trade indices start at zero and are not trimmed.
+                        # The oldest trade that the list still holds. The host
+                        # never cuts the list: it frees rows early only when no
+                        # emitted code reads one (_settle_trade_history_policy).
                         return "0"
                     if sub in ("opentrades", "closedtrades"):
                         self._refuse_unknown_field(node)

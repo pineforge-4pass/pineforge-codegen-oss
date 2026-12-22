@@ -232,6 +232,11 @@ when exactly one of `trail_points`, `trail_price` or `trail_offset` is
 supplied without `profit`, `loss`, `limit` or `stop`, as TradingView refuses
 it with CE10042.
 
+A text for `default_qty_type` or `commission_type` in `strategy()` counts when
+it is the own text of one of the setting's constants, such as
+`"cash_per_order"` for `strategy.cash`. Another constant text reports PF-E5110,
+as TradingView refuses it with CE10036.
+
 An aggregate `var` initializer that reads a statement-computed value (directly,
 through a user helper, or through another declaration-site `var`) runs at its
 declaration under the existing once flag. An earlier reassignment or collection

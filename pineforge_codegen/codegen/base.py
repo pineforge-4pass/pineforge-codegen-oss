@@ -6269,8 +6269,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 pine_type = sigs.get_variable_type("strategy", access.member)
                 if pine_type == PineType.INT:
                     cpp_type = "int"
-                elif pine_type in (PineType.BOOL, PineType.STRING):
-                    # Known nonnumeric members keep their legacy slot value.
+                elif pine_type == PineType.STRING:
+                    cpp_type = "std::string"
+                elif pine_type == PineType.BOOL:
+                    # Only strategy.long and strategy.short, which never change.
                     value = "double{}"
             lines.append(f"    Series<{cpp_type}> {svar}{_mbb};")
             strategy_samples[svar] = value

@@ -11405,10 +11405,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     return sigs.trade_accessor_type(node.member)
                 if sub == "commission":
                     return PineType.INT  # strategy.commission.percent, etc.
-                if sub == "direction":
-                    direction_type = sigs.get_variable_type("strategy.direction", node.member)
-                    if direction_type != PineType.UNKNOWN:
-                        return direction_type
+                if sub in ("oca", "direction"):
+                    constant_type = sigs.get_variable_type(f"strategy.{sub}", node.member)
+                    if constant_type != PineType.UNKNOWN:
+                        return constant_type
                 if sub in ("oca", "direction", "risk"):
                     return PineType.INT
             return PineType.INT

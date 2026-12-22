@@ -49,8 +49,6 @@ KNOWN_CONSTANTS = {
         "visit_expr.py", "_visit_member_access", "node.member == 'isticks'"),
     "barstate.isrealtime": (
         "visit_expr.py", "_visit_member_access", "node.member == 'isrealtime'"),
-    "strategy.oca.none": (
-        "visit_expr.py", "_visit_member_access", "node.member == 'none'"),
     "strategy.commission.percent": (
         "visit_expr.py", "_visit_member_access", "node.member == 'percent'"),
     "strategy.closedtrades.first_index is zero because trades are not trimmed": (

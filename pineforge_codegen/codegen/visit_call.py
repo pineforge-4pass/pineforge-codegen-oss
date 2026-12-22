@@ -132,8 +132,9 @@ all tables it needs come from ``codegen/tables.py``, AST classes from
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
-from functools import cached_property
+from functools import cached_property, partial
 
 from . import graph_journal
 from .map_keys import KEY_ARGUMENT, encoded_key_type
@@ -196,6 +197,7 @@ from .helpers import (
 from .id_sites import BUILTIN_NAMESPACES
 from .memory_sites import note_list
 from .run_stops import list_room, request_stop
+from .strategy_declaration import POSSIBLE_VALUES
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_NAME, timeframe_from_seconds
 from .tv_string_trim import TV_STRING_TRIM_NAME
 from .tables import (
@@ -4183,20 +4185,25 @@ class CallVisitor:
         """A missing Pine string uses the host's empty-string sentinel."""
         return '""' if node is None or isinstance(node, NaLiteral) else self._visit_expr(node)
 
-    def _strategy_qty_type_arg(self, node) -> str:
-        """Convert a Pine sizing string only where the host expects its code."""
+    def _strategy_qty_type_arg(self, node, parameter: str = "qty_type",
+                               function: str = "strategy.entry") -> str:
+        """Convert a Pine sizing string only where the host expects its code.
+
+        Another text stops the run with the sentence TradingView has for it,
+        which names the ``parameter`` and the ``function`` that take the text."""
         if node is None:
             return "-1"
+        convert = partial(self._strategy_qty_type_arg, parameter=parameter, function=function)
         if self._holds_part(node):
-            return self._held_part(node, self._strategy_qty_type_arg)
+            return self._held_part(node, convert)
         constant = self._builtin_sizing_constant(node)
         if constant is not None:
             return str(constant.host_value)
         if isinstance(node, Ternary):
             return (
                 f"(({self._visit_expr(node.condition)}) ? "
-                f"({self._strategy_qty_type_arg(node.true_val)}) : "
-                f"({self._strategy_qty_type_arg(node.false_val)}))"
+                f"({convert(node.true_val)}) : "
+                f"({convert(node.false_val)}))"
             )
         value = self._visit_expr(node)
         if self._infer_type(node) != "std::string":
@@ -4207,10 +4214,46 @@ class CallVisitor:
             f"return {item.host_value};"
             for item in sigs.STRATEGY_SIZING_CONSTANTS.values()
         )
+        sentence = self._cpp_string_escape(
+            f'" for "{parameter}" parameter of the "{function}()" function. '
+            f'Possible values: {json.dumps(POSSIBLE_VALUES["default_qty_type"])}'
+        )
         return (
             "([&]() -> int { const std::string _pf_qty_type = "
             f"({value}); {cases} "
-            'throw std::invalid_argument("Unknown strategy sizing value"); }())'
+            r'throw std::invalid_argument("Invalid value \"" + _pf_qty_type + '
+            f'"{sentence}"); }}())'
+        )
+
+    def _strategy_oca_type_arg(self, node) -> str:
+        """Convert a text that names an order group's kind to the host's number.
+
+        A missing text names no group, as strategy.oca.none does."""
+        from .order_shapes import ENUM_VALUES
+        if self._holds_part(node):
+            return self._held_part(node, self._strategy_oca_type_arg)
+        prefix = "strategy.oca."
+        constant = self._order_group_kind(node)
+        if constant is not None:
+            return str(ENUM_VALUES[prefix + constant])
+        if self._infer_type(node) != "std::string":
+            return self._visit_expr(node)
+        if isinstance(node, Ternary):
+            condition = self._coerce_bool_expr(self._visit_expr(node.condition), node.condition)
+            return (
+                f"(({condition}) ? "
+                f"({self._strategy_oca_type_arg(node.true_val)}) : "
+                f"({self._strategy_oca_type_arg(node.false_val)}))"
+            )
+        name = self._allocate_generated_cpp_name("_pf_oca_type", set(self._safe_name_occupied))
+        cases = " ".join((
+            f"if ({name}.empty()) return {ENUM_VALUES[prefix + 'none']};",
+            *(f'if ({name} == std::string("{spelling.removeprefix(prefix)}")) return {number};'
+              for spelling, number in ENUM_VALUES.items() if spelling.startswith(prefix)),
+        ))
+        return (
+            f"([&]() -> int {{ const std::string {name} = ({self._visit_expr(node)}); {cases} "
+            'throw std::invalid_argument("Unknown order group kind"); }())'
         )
 
     def _strategy_calls(self, members: tuple[str, ...]):
@@ -4310,7 +4353,7 @@ class CallVisitor:
             qty_type = p.get("qty_type")
             comment_val = self._strategy_string_arg(comment)
             oca_name_val = self._strategy_string_arg(oca_name)
-            oca_type_val = self._visit_expr(oca_type) if oca_type else "0"
+            oca_type_val = self._strategy_oca_type_arg(oca_type) if oca_type else "0"
             qty_type_val = self._strategy_qty_type_arg(qty_type)
             qty_val = self._visit_float_arg(qty)
             if stop is not None or limit is not None or qty is not None or oca_name is not None or oca_type is not None or qty_type is not None:
@@ -4476,7 +4519,7 @@ class CallVisitor:
             limit_arg = self._visit_float_arg(p.get("limit"))
             stop_arg = self._visit_float_arg(p.get("stop"))
             oca_name = self._strategy_string_arg(p.get("oca_name"))
-            oca_type = self._visit_expr(p.get("oca_type")) if "oca_type" in p else "0"
+            oca_type = self._strategy_oca_type_arg(p.get("oca_type")) if "oca_type" in p else "0"
             comment = p.get("comment")
             comment_val = self._strategy_string_arg(comment)
             record_order_call(self, node, "order", {
