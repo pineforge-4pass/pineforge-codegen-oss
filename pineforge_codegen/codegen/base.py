@@ -1488,6 +1488,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._uses_drawing = self._detect_drawing_usage(
             set(DRAWING_TYPE_TO_CPP) - {"polyline"},
         )
+        # Only such a script asks for its linefills when a line goes.
+        self._makes_linefills = any(
+            isinstance(node, FuncCall) and self._resolve_callee(node.callee) == ("new", "linefill")
+            for node in self._walk_ast(self.ctx.ast))
         self._drawing_caps = self._compute_drawing_caps() if self._uses_drawing else {}
 
         # Pine history directives retain their existing global-maximum rule.
@@ -6583,7 +6587,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         #     per-strategy member, reset by prepare_script_run. The arenas never
         #     evict: the generated collectors apply the strategy() header's
         #     max_*_count the way TradingView does (default 50; see
-        #     DRAWING_LIFETIME_CPP), and linefills are never collected. They
+        #     DRAWING_LIFETIME_CPP), and linefills go only with a line. They
         #     keep nothing of a deleted drawing unless the script copies its
         #     kind (_settle_drawing_arenas).
         if self._uses_drawing:

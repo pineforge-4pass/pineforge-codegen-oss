@@ -662,7 +662,10 @@ class DrawingVisitor:
         if m == "copy":
             return self._collected("line", f"pf_line_copy({a}, {r})")
         if m == "delete":
-            return f"pf_line_delete({a}, {r})"
+            delete = f"pf_line_delete({a}, {r})"
+            if self._makes_linefills:
+                return f"({delete}, pf_linefills_follow({DRAWING_ARENA['linefill']}, {a}))"
+            return delete
         return "0"
 
     def _emit_box_method(self, m, a, r, av, raw) -> str:
@@ -924,7 +927,7 @@ class DrawingVisitor:
         """One collector per collected kind: a new drawing passes through it,
         and the one that makes the kind's live count reach its
         max_<kind>_count + 6 deletes the oldest drawings no pinning variable
-        (``_drawing_pin_members``) holds."""
+        (``_drawing_pin_members``) holds. Linefills go with their lines."""
         pins = getattr(self, "_drawing_pins", None) or {}
         caps = self._drawing_caps or {}
         capacity = self._drawing_capacity
@@ -939,8 +942,11 @@ class DrawingVisitor:
                 f"            const int32_t _pf_held[] = {{{held}}};",
                 f"            _pf_collect_drawings(this->{arena}, {keep}, _pf_held,",
                 "                                 sizeof(_pf_held) / sizeof(_pf_held[0]));",
-                "        }",
             ])
+            if dtype == "line" and self._makes_linefills:
+                fills = DRAWING_ARENA["linefill"]
+                lines.append(f"            pf_linefills_follow(this->{fills}, this->{arena});")
+            lines.append("        }")
             if capacity is not None:
                 english = self._cpp_string_escape(
                     f"The script keeps more than {capacity} live drawings of one type; "
