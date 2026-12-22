@@ -113,3 +113,31 @@ def test_every_float_matrix_function_takes_a_call():
     body = "observed = " + ' + "," + '.join(
         f"str.tostring(math.round({expr}))" for expr, _ in EVERY_FUNCTION) + "\n"
     assert _observed(body) == ",".join(str(value) for _, value in EVERY_FUNCTION)
+
+
+# Each method reads the matrix that the one before it returns. The inverse is
+# [[3, -1], [-1, 4]] / 11 and the square [[17, 7], [7, 10]].
+CHAINS = [
+    ("make().inv().get(1, 1) * 1100", 400),
+    ("make().transpose().copy().get(0, 1)", 1),
+    ("make().mult(make()).row(0).sum()", 24),
+    ("make().pow(2).col(1).get(1)", 10),
+    ("make().inv().inv().eigenvalues().sum()", 7),
+    ("(bar_index > 0 ? make() : make().inv()).inv().get(0, 1) * 1100", -100),
+    ("make().inv().inv().corner()", 4),
+    # A name keeps what the last method returns.
+    ("kept.get(1, 1) * 1100", 400),
+    ("first.get(0, 0)", 4),
+    # The element keeps the type of the matrix: a missing int, and a text.
+    ("na(matrix.new<int>(1, 2, na).transpose().get(1, 0)) ? 1 : 0", 1),
+    ('str.length(matrix.new<string>(1, 2, "abc").transpose().get(1, 0))', 3),
+]
+
+
+def test_a_method_reads_the_matrix_another_method_returns():
+    body = ("method corner(matrix<float> m) => m.get(0, 0)\n"
+            "kept = make().inv()\n"
+            "var first = make().inv().inv()\n"
+            "observed = " + ' + "," + '.join(
+                f"str.tostring(math.round({expr}))" for expr, _ in CHAINS) + "\n")
+    assert _observed(body) == ",".join(str(value) for _, value in CHAINS)

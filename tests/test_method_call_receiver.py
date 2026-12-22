@@ -61,6 +61,31 @@ _RECEIVER_CASES = [
         "float leaf = close.f1_step()",
         "103.5",
     ),  # close 103.0 + 0.5 = 103.5.
+    ReceiverCase(
+        "copied_line",
+        "float leaf = line.new(0, 5.0, 1, 7.0).copy().get_y2()",
+        "7.0",
+    ),  # The copy ends at 7.0, as the line does.
+    ReceiverCase(
+        "line_of_a_fill",
+        "float leaf = linefill.new(line.new(0, 5.0, 1, 7.0), "
+        "line.new(0, 1.0, 1, 3.0), color.red).get_line2().get_y1()",
+        "1.0",
+    ),  # The second line starts at 1.0.
+    ReceiverCase(
+        "matrix_element",
+        "type Cell\n"
+        "    float amount\n"
+        "method twice(Cell this) => this.amount * 2.0\n"
+        "cells = matrix.new<Cell>(1, 1, Cell.new(close - open))\n"
+        "float leaf = matrix.get(cells, 0, 0).twice()",
+        "6.0",
+    ),  # The element holds 103.0 - 100.0 = 3.0; 3.0 * 2.0 = 6.0.
+    ReceiverCase(
+        "pivot_levels",
+        'float leaf = ta.pivot_point_levels("Traditional", true, true).get(0)',
+        "102.0",
+    ),  # P of the bar itself: (104.0 + 99.0 + 103.0) / 3 = 102.0.
 ]
 
 

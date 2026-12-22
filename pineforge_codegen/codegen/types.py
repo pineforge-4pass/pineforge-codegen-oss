@@ -3604,6 +3604,8 @@ class TypeInferer:
                 return TypeSpec.udt("chart.point")
             if namespace == "str" and func_name == "split":
                 return TypeSpec.array(TypeSpec.primitive("string"))
+            if namespace == "ta" and func_name == "pivot_point_levels":
+                return TypeSpec.array(TypeSpec.primitive("float"))
             if namespace == "matrix" and func_name == "new":
                 elem = (
                     self._type_spec_from_hint_name(targs[0])
@@ -3639,11 +3641,14 @@ class TypeInferer:
                     return receiver_spec
             # ``matrix.row(m, i)`` / ``matrix.col`` / ``matrix.eigenvalues``
             # return arrays, as their method forms below do; an untyped
-            # ``r = matrix.row(m, 0)`` was declared a double.
-            if namespace == "matrix" and func_name in ("row", "col", "eigenvalues"):
+            # ``r = matrix.row(m, 0)`` was declared a double. ``matrix.get``
+            # returns an element.
+            if namespace == "matrix" and func_name in ("row", "col", "get", "eigenvalues"):
                 receiver_node = node.args[0] if node.args else node.kwargs.get("id")
                 receiver_spec = self._type_spec_from_expr(receiver_node)
                 if receiver_spec is not None and receiver_spec.kind == "matrix":
+                    if func_name == "get":
+                        return receiver_spec.element
                     if func_name == "eigenvalues":
                         return TypeSpec.array(TypeSpec.primitive("float"))
                     return TypeSpec.array(receiver_spec.element)
@@ -3707,27 +3712,25 @@ class TypeInferer:
                     if return_spec is not None:
                         return return_spec
                 if recv_spec is not None and recv_spec.kind == "matrix":
-                    # A method on a matrix's history names its method only
-                    # in the member (``_resolve_callee`` reports none).
-                    method = (member_name
-                              if history_annotation(node.callee.object) is not None
-                              else func_name)
-                    if method in MATRIX_RETURNING_METHODS or (
-                            method == "sum" and matrix_sum_has_rhs(node)):
+                    # The member names the method. ``_resolve_callee`` reports
+                    # none when the receiver is itself a call, a selection or
+                    # a history read.
+                    if member_name in MATRIX_RETURNING_METHODS or (
+                            member_name == "sum" and matrix_sum_has_rhs(node)):
                         return recv_spec
-                    if method in ("row", "col"):
+                    if member_name in ("row", "col"):
                         return TypeSpec.array(recv_spec.element)
-                    if method == "get":
+                    if member_name == "get":
                         return recv_spec.element
-                    if method == "eigenvalues":
+                    if member_name == "eigenvalues":
                         return TypeSpec.array(TypeSpec.primitive("float"))
                 # Drawing method-form: ``a.copy()`` -> same handle type;
                 # ``lf.get_line1()`` -> line. (L-N6 alias-vs-copy typing.)
                 if (recv_spec is not None and recv_spec.kind == "udt"
                         and recv_spec.name in DRAWING_TYPE_TO_CPP):
-                    if func_name == "copy":
+                    if member_name == "copy":
                         return recv_spec
-                    if recv_spec.name == "linefill" and func_name in ("get_line1", "get_line2"):
+                    if recv_spec.name == "linefill" and member_name in ("get_line1", "get_line2"):
                         return TypeSpec.udt("line")
         return None
 
