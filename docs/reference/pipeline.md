@@ -59,8 +59,9 @@ retains written argument order and source locations.
   as on TradingView: `math.abs(x)` beside `float math`
   (`namespace_calls.NamespaceCalls`). Any other name is a method of the value.
   With those bindings, `analyzer.qualifiers.settle_requested_direction` puts a
-  constant in the place of the request that hands it to
-  `strategy.risk.allow_entry_in`. Then, before any request lowering,
+  constant in the place of the request, or of the read of a requested tuple's
+  part, that hands it to `strategy.risk.allow_entry_in`. Then, before any
+  request lowering,
   `analyzer.callable_history_names.separate_builtin_script_declarations` gives
   a declaration of the script's top level, blocks or loops that is named like a
   built-in variable, and exactly the uses bound to it, a private spelling

@@ -3,9 +3,10 @@
 TradingView runs ``chosen = request.security(syminfo.tickerid, timeframe.period,
 strategy.direction.long)`` followed by ``strategy.risk.allow_entry_in(chosen)``,
 and makes the long entries only. It does the same when the request names
-another symbol or another timeframe. All three are recorded there. The script
-was refused with "Cannot call 'strategy.risk.allow_entry_in' with a series
-argument for simple parameter 'value'.".
+another symbol or another timeframe, and when the constant is one part of a
+tuple of constants that the request asks for. All of these are recorded there.
+The script was refused with "Cannot call 'strategy.risk.allow_entry_in' with a
+series argument for simple parameter 'value'.".
 
 With an input in the value it asks for, TradingView refuses the same request:
 'An argument of "series string" type was used but a "simple string" is
@@ -22,6 +23,7 @@ from pineforge_codegen.analyzer.value_bindings import ValueBindings
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
+from tests._compile import compile_cpp
 from tests.test_runtime_var_initialization import _compile_and_run
 
 HEADER = '//@version=6\nstrategy("request const direction", initial_capital = 100000)\n'
@@ -73,6 +75,10 @@ def test_a_request_of_a_constant_counts_as_one(declarations, request_call):
         f'chosen = request.security("BINANCE:ETHUSDT", timeframe.period, {LONG})\n'
         f"{CALL}(chosen)\n",
         id="other-symbol"),
+    pytest.param(
+        f'[chosen, part] = request.security(syminfo.tickerid, "1D", [{LONG}, 3])\n'
+        f"{CALL}(chosen)\n",
+        id="part-of-a-tuple"),
     # Derived, not recorded.
     pytest.param(
         f'{CALL}(request.security(syminfo.tickerid, "1D", {LONG}))\n',
@@ -106,12 +112,22 @@ int main() {
         Bar{100.0, 100.0, 100.0, 100.0, 1.0, 240000},
     };
     GeneratedStrategy strategy;
-    strategy.run(bars, 4);
+    strategy.run(bars, 4, "1", "1");
     std::cout << strategy.last_error() << strategy.trade_count() << " closed, "
               << strategy.live_position_size() << " open\n";
 }
 '''
     assert _compile_and_run(cpp + driver) == "0 closed, 1 open\n"
+
+
+def test_a_part_of_another_symbols_tuple_is_a_direction_too():
+    # Recorded on TradingView: every long entry was made and no short one, and
+    # the other part was 3 in all of them.
+    compile_cpp(transpile(
+        HEADER
+        + f'[part, chosen] = request.security("BINANCE:ETHUSDT", timeframe.period, [3, {LONG}])\n'
+        f"rule = chosen\n{CALL}(rule)\nplot(part)\n" + ENTRY
+    ))
 
 
 # TradingView refuses both forms.

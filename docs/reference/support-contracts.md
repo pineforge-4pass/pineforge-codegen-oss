@@ -87,7 +87,7 @@ run setup applies it too. A price or another series, a request, a variable the
 script reassigns, and a function that keeps a value from call to call or acts
 (an order, a drawing, a message) take a bar. For `allow_entry_in`, a
 `request.security` for a constant is that constant, whichever symbol and
-timeframe it names.
+timeframe it names, and so is a part of a requested tuple of constants.
 
 In `//@version=6` scripts and libraries, user-defined type field defaults
 containing a call or an authored variable reference raise PF-E2087 at the

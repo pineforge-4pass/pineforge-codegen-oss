@@ -31,7 +31,7 @@ from ..security_contexts import (
 from ..signatures import STRATEGY_FUNCTIONS
 from .diagnostics import DiagnosticsHelper
 from .tables import BUILTIN_VARS
-from .value_bindings import ValueBindings
+from .value_bindings import ValueBindings, _declared_names
 
 
 _CONST, _INPUT, _SIMPLE, _SERIES = range(4)
@@ -724,24 +724,52 @@ class ParameterQualifiers(DiagnosticsHelper):
 
 class _RequestedConstants(ParameterQualifiers):
     """Takes a request for a constant as that constant, whichever symbol and
-    timeframe it names, and holds the requests it met in ``requests``."""
+    timeframe it names, and a name of a requested tuple of constants as its
+    part. ``constants`` holds each by the node in whose place it goes."""
 
     def __init__(self, program, bindings, filename, budget=None):
         super().__init__(program, bindings, filename, budget, infer_only=True)
-        self.requests = {}
+        self.constants = {}
 
     def _infer(self, node, environment):
+        constant = (self._tuple_part(node) if isinstance(node, Identifier)
+                    else self._requested(node))
+        if constant is None or isinstance(constant, TupleLiteral):
+            return super()._infer(node, environment)
+        self.constants[id(node)] = constant
+        return _CONST
+
+    def _requested(self, node):
+        """What a request asks for, if it is a constant or a tuple of them."""
         if isinstance(node, FuncCall) and self.builtin_name(node) == "request.security":
             value = _request_payload(node)
-            if not isinstance(value, TupleLiteral) and self.never_changes(value):
-                self.requests[id(node)] = node
-                return _CONST
-        return super()._infer(node, environment)
+            if self.never_changes(value):
+                return value
+        return None
+
+    def _tuple_part(self, read):
+        """The constant that a name of a requested tuple stands for."""
+        binding = self.bindings.get(id(read))
+        declaration = self.nodes.get(binding[0]) if binding is not None else None
+        if not isinstance(declaration, TupleAssign) or binding in self.writes:
+            return None
+        value, index = self._requested(declaration.value), declaration.names.index(binding[1])
+        if not isinstance(value, TupleLiteral) or index >= len(value.elements):
+            return None
+        part = value.elements[index]
+        # The part goes where its name is read. A name in it means the same
+        # there if the script declares that name only once.
+        names = {node.name for node, _ in iter_ast_nodes(part)
+                 if self.bindings.get(id(node)) is not None}
+        declared = [name for node in self.nodes.values()
+                    for name in _declared_names(node) if name in names]
+        return part if len(declared) == len(names) else None
 
 
 def settle_requested_direction(program, bindings, filename, budget=None):
     """Where the value of ``strategy.risk.allow_entry_in`` comes from a request
-    for a constant, put the constant in the place of the request.
+    for a constant, put the constant in the place of the request, or of the
+    name that the script gave a part of a requested tuple.
 
     TradingView takes such a value, and the rule holds from the first bar on.
     In a run a request has no value until a bar of its timeframe closes, and
@@ -756,8 +784,8 @@ def settle_requested_direction(program, bindings, filename, budget=None):
     qualifiers = _RequestedConstants(program, bindings, filename, budget)
     for rule in rules:
         qualifiers.infer(rule.args[0] if rule.args else rule.kwargs.get("value"), {})
-    for request in qualifiers.requests.values():
-        replace_nodes(program, {id(request): _request_payload(request)})
+    for place, constant in qualifiers.constants.items():
+        replace_nodes(program, {place: constant})
 
 
 class FixedValues(ParameterQualifiers):
