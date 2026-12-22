@@ -249,6 +249,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: `float`, `int`, `bool` and `string` may name a variable, a function, a method, a parameter, a loop's variable, a field or a member of an enum, as on TradingView: `add(float) => float + 1`. `strategy` and `indicator` may name a function. PineForge refused such a script ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: A type of the script may have the name of a built-in namespace, as on TradingView: `type line`, then `item = line.new(close)`. The namespace keeps its own functions beside it. PineForge refused such a script ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: The conversions `int`, `float` and `bool` take their argument by its name, as in `int(x = close)`, and a missing table can be written as `table(na)`. PineForge refused both. `na()` of a table variable is true until the script has made the table; it was always false ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
+- Fixed: A part of a tuple may be named `range`, as on TradingView: `[low, range] = f()`. PineForge refused it ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 
 ## 1.16.0 — 2026-12-10
 

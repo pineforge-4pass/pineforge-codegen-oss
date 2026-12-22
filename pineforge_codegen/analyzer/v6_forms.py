@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..ast_nodes import (
     ASTNode, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef,
-    NumberLiteral, Program, StringLiteral, TupleAssign, UnaryOp, VarDecl,
+    NumberLiteral, Program, StringLiteral, UnaryOp, VarDecl,
 )
 from ..diagnostic_codes import render_diagnostic
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
@@ -102,7 +102,7 @@ def validate_v6_forms(program: Program, filename: str,
         if not is_source_form(node):
             continue
         notes = node.annotations or {}
-        if isinstance(node, (VarDecl, TupleAssign, FuncDef, MethodDef)):
+        if isinstance(node, (VarDecl, FuncDef, MethodDef)):
             for name, location in notes.get("declaration_names", ()):
                 if name == "range":
                     _refuse("PF-E2092", node, filename, location)

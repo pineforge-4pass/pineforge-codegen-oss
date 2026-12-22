@@ -7,6 +7,8 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Level, Phase
+from tests._compile import run_emitted_tu
+from tests._series_sma_oracle import per_bar_driver
 
 
 COLOR_SCRIPT = """//@version=6
@@ -548,27 +550,27 @@ def test_name_method_declaration():
     _assert_refused(_source("method range(float x) => x + 2"), "PF-E2092", 3, 8)
 
 
+def _assert_tuple_value(body, expected):
+    cpp = transpile(_source("pair() => [3, 5]\n" + body))
+    driver = per_bar_driver(("answer",), closes=(10,))
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="tuple binding").strip() == str(expected)
+
+
 def test_name_first_tuple_binding():
-    """The first tuple binding is checked as a variable declaration."""
-    _assert_refused(
-        _source("pair() => [high, low]\n[range, other] = pair()"),
-        "PF-E2092", 4, 2,
-    )
+    """TradingView runs it: range gets 3 and other gets 5."""
+    _assert_tuple_value("[range, other] = pair()\nanswer = range * 10 + other", 35)
 
 
 def test_name_second_tuple_binding():
-    """A later tuple binding points to that identifier rather than the bracket."""
-    _assert_refused(
-        _source("pair() => [open, close]\n[other, range] = pair()"),
-        "PF-E2092", 4, 9,
-    )
+    """TradingView runs it: discarding the first value leaves 5 in range."""
+    _assert_tuple_value("[_, range] = pair()\nanswer = range", 5)
 
 
 def test_name_tuple_in_function_body():
-    """A tuple name inside an uncalled function retains its token position."""
-    _assert_refused(
-        _source("pair() => [high, low]\nspan() =>\n    [other, range] = pair()\n    other"),
-        "PF-E2092", 5, 13,
+    """TradingView runs it at top level; the same tuple rule gives 3 * 10 + 5 here."""
+    _assert_tuple_value(
+        "span() =>\n    [other, range] = pair()\n    other * 10 + range\nanswer = span()",
+        35,
     )
 
 
