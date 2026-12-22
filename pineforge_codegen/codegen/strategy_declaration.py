@@ -51,6 +51,8 @@ _ENUM_PARAMETERS = {
     "currency": "currency.",
     "format": "format.",
 }
+# TradingView's own text of a constant, where it isn't the constant's name.
+_ENUM_TEXTS = {("default_qty_type", "cash_per_order"): "strategy.cash"}
 
 
 def _error(node, message, *, filename, location=None):
@@ -256,7 +258,8 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
                     # A constant is its text: the value counts, not the spelling.
                     prefix = _ENUM_PARAMETERS.get(name)
                     if prefix is not None:
-                        value = _NAMED_CONSTANTS.get(prefix + value, value)
+                        constant = _ENUM_TEXTS.get((name, value), prefix + value)
+                        value = _NAMED_CONSTANTS.get(constant, value)
                 constants[name] = value
                 values[name] = value.spelling if isinstance(value, NamedConstant) else value
             statement.annotations = {

@@ -600,6 +600,9 @@ def test_computed_enum_strings_reach_the_sizing_enum(value):
     ("default_qty_type", "fixed", "strategy.fixed"),
     ("default_qty_type", "percent_of_equity", "strategy.percent_of_equity"),
     ("default_qty_type", "cash", "strategy.cash"),
+    # TradingView, for a word it doesn't know: 'Possible values: ["fixed",
+    # "cash_per_order", "percent_of_equity"]' (CE10036).
+    ("default_qty_type", "cash_per_order", "strategy.cash"),
     ("commission_type", "percent", "strategy.commission.percent"),
     ("commission_type", "cash_per_order", "strategy.commission.cash_per_order"),
     ("commission_type", "cash_per_contract", "strategy.commission.cash_per_contract"),
@@ -625,9 +628,10 @@ def test_computed_currency_words_reach_the_engine_as_their_constant(value):
     assert emitted_receipt(source)["declarations"]["currency"] == "currency.EUR"
 
 
-def test_a_cash_size_written_as_a_text_is_an_amount_of_money():
+@pytest.mark.parametrize("word", ["cash", "cash_per_order"])
+def test_a_cash_size_written_as_a_text_is_an_amount_of_money(word):
     source = _source(
-        'strategy("Cash size", initial_capital=1000000, default_qty_type="cash", '
+        f'strategy("Cash size", initial_capital=1000000, default_qty_type="{word}", '
         "default_qty_value=500)",
     )
     # 500 of the account's money at the flat price 100 buys 500 / 100 = 5 units, not 500.
