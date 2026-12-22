@@ -55,9 +55,12 @@ def _observed(body):
                  "    matrix.is_symmetric(make()) ? "
                  "math.round(array.sum(matrix.eigenvalues(make()))) : 0\n"
                  "observed = check()\n", "7", id="in a function"),
-    pytest.param('observed = request.security(syminfo.tickerid, "15", '
-                 "matrix.is_symmetric(make()) ? "
-                 "math.round(array.sum(matrix.eigenvalues(make()))) : 0)\n", "7",
+    # A requested function of several statements can't call matrix.set, so this
+    # one has a single line: four ones, with the eigenvalues 0 and 2.
+    pytest.param("ones() => matrix.new<float>(2, 2, 1.0)\n"
+                 'observed = request.security(syminfo.tickerid, "15", '
+                 "matrix.is_symmetric(ones()) ? "
+                 "math.round(array.sum(matrix.eigenvalues(ones()))) : 0)\n", "2",
                  id="in a request"),
     # One push for each of the three bars: the call runs once.
     pytest.param("var calls = array.new<int>()\n"

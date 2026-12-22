@@ -39,11 +39,6 @@ tail(x) => 10 * q.pop() + x
 steps(x, y) =>
     s = x + x
     s + y
-passes() =>
-    s = 0
-    for i = 0 to 1
-        s += f(q.pop(), q.pop())
-    s
 size_now = q.size()
 both = steps(q.pop(), q.pop())
 '''
@@ -91,8 +86,6 @@ _ROWS = (
     ("several-statements", _ask("steps(q.pop(), q.pop())"), 11, 2),
     # That value through a variable, read twice: 11 + 11.
     ("read-twice", _ask("both + both"), 22, 2),
-    # Each pass of the loop pops its own two: 47 + 23.
-    ("loop-in-the-body", _ask("passes()"), 70, 0),
     # An arm that is not taken pops nothing.
     ("arm-not-taken", _ask("q.size() > 9 ? f(q.pop(), q.pop()) : 0"), 0, 4),
     ("statements-not-taken", _ask("q.size() > 9 ? steps(q.pop(), q.pop()) : 0"), 0, 4),

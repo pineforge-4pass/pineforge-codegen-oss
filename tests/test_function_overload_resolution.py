@@ -516,9 +516,9 @@ show(array<float> v) => v.sum()
             ("first", "second"), "12.5 6\n", id="script-types"),
         # The named factor gives 12.5*4=50; the array's own default gives 22.5*3=67.5.
         pytest.param(
-            "grow(float v, float by = 2) => v * by\n"
-            "grow(array<float> v, float by = 3) => v.sum() * by\n"
-            "named = grow(by = 4, v = close)\ndefaulted = grow(array.from(close, open))\n",
+            "grow(float v, float times = 2) => v * times\n"
+            "grow(array<float> v, float times = 3) => v.sum() * times\n"
+            "named = grow(times = 4, v = close)\ndefaulted = grow(array.from(close, open))\n",
             ("named", "defaulted"), "50 67.5\n", id="named-and-default"),
         # (12.5+1)+(12.5+2)+(12.5+3)=43.5.
         pytest.param(

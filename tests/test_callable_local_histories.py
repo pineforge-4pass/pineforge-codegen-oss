@@ -242,9 +242,11 @@ def test_shared_method_history_gets_a_name_of_its_own(source, histories, outputs
 def test_shared_method_history_of_whole_numbers_stays_64_bits_wide():
     # A trade's time is in milliseconds since 1970, too large for 32 bits.
     cpp = cpp_code_only(transpile(_CELL + """method opened(Cell this) =>
+    held = this.value
     mark = strategy.closedtrades.entry_time(0)
     mark[1]
 method count(Cell this) =>
+    held = this.value
     mark = bar_index
     mark[1]
 cell = Cell.new(close)

@@ -655,7 +655,7 @@ _FUNCTION_CONSUMER_ROWS = [
         "if c\n"
         "    n := 1\n"
         "selected = holder.take(n + 1)\n",
-        ("int n = na<int>();",
+        ("int n;",
          "_udt_Holder_take(holder, [&](){ auto _pf_v = (([&]() { auto _pna_l = (n); "),
         "int",
         "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
@@ -670,7 +670,7 @@ _FUNCTION_CONSUMER_ROWS = [
         "else\n"
         "    n := 7\n"
         "selected = holder.take(n + 1)\n",
-        ("int n = na<int>();", "_udt_Holder_take(holder, "),
+        ("int n;", "_udt_Holder_take(holder, "),
         "int",
         "8 9 1 8 8 8 8 0\n"
         "2 3 1 2 2 2 2 0\n",  # 7 + 1 is 8; 1 + 1 is 2.
