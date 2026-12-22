@@ -21,7 +21,8 @@ from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._compile import compile_cpp
 from tests._legacy_cpp import (
-    legacy_close_sites, with_country_derivation, without_loop_watchdog, without_udt_namespace,
+    legacy_close_sites, with_country_derivation, with_update_sums_in_parentheses,
+    without_loop_watchdog, without_udt_namespace,
 )
 from tests._numeric_expected import prior_array_index_checks
 
@@ -230,6 +231,8 @@ def _projected_cpp_sha256(probe, source):
     # derived from the rule; the old value had no TradingView reading
     projected = legacy_close_sites(projected, source)
     projected = with_country_derivation(projected)
+    # TradingView adds the parts of ``total += item + index`` one by one.
+    projected = with_update_sums_in_parentheses(projected, source)
     return hashlib.sha256(projected.encode()).hexdigest()
 
 

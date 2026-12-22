@@ -14,6 +14,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.codegen import tables
 from tests import _compile as compile_env
 from tests._legacy_cpp import without_source_rename
+from tests._list_memory import without_list_memory
 
 
 def _generate(body: str) -> str:
@@ -1149,8 +1150,8 @@ def test_array_typed_udf_parameter_methods_route_by_typespec():
         "shadow_matrix.percentrank(",
     ):
         assert raw_call not in cpp
-    assert "source.push_back(10);" in cpp
-    assert "source.push_back(true);" in cpp
+    assert "source.push_back(10);" in without_list_memory(cpp)
+    assert "source.push_back(true);" in without_list_memory(cpp)
     assert re.search(r"::pfudt::pf_safe_Pivot p = .*_PF_ARRAY_STOP", cpp)
     assert "::pfudt::pf_safe_Pivot& p =" not in cpp
 

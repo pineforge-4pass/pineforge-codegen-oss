@@ -2935,7 +2935,7 @@ class TaSiteHelper:
     #   of the kernel class, so a site changes its type and nothing else.
     # * header: the engine header that declares the type, named by its key in
     #   ``_TA_PINE_LAYER_INCLUDES`` (codegen/emit_top.py, which owns the
-    #   include lines: the generated-C++ allowlist reads them from there).
+    #   include lines the generated-C++ allowlist's table lists).
     # * feature macro: the macro that header defines beside the type, or
     #   None. Every one is reserved in ``CPP_STANDARD_MACROS``
     #   (codegen/helpers.py): a script name with that spelling would be

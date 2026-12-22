@@ -39,8 +39,8 @@ reaches `a`, while an object kept from an earlier bar reads the array as
 it was then. A type none of whose objects outlives its bar
 (`_udt_bar_local_types`: no `var` declaration, collection, other type's
 field or history read holds one; a `var` holding a value that can be an
-object of a type this cannot tell, a user function's result such as
-`pick(o) => o`'s among them, keeps every type) stores its array fields as
+object of a type this cannot tell keeps every type, while the result of
+`pick(o) => o` has the type its call gives) stores its array fields as
 `_PFArrayField<T>` (`base.UDT_ARRAY_FIELD_CPP`): an alias of a top-level
 `var` array no statement rebinds, else the value moved or copied in;
 reads dereference it, an assignment rebinds it. Every other type keeps

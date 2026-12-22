@@ -161,6 +161,20 @@ if account != 'USDT'
 ''')
 
 
+@pytest.mark.parametrize("field, text", [
+    ("position_entry_name", "a"),
+    ("account_currency", "USDT"),
+])
+def test_a_text_field_of_strategy_is_text_in_a_variable_and_beside_a_plus(field, text) -> None:
+    _run_on_usdt(f'''//@version=6
+strategy('Text fields')
+strategy.entry('a', strategy.long)
+kept = strategy.{field}
+if barstate.islast and kept + strategy.{field} != '{text}{text}'
+    runtime.error('the field gives ' + kept)
+''')
+
+
 def test_later_account_currency_name_is_a_located_error() -> None:
     source = '''//@version=6
 strategy('Unresolved account currency', currency=ACCOUNT)

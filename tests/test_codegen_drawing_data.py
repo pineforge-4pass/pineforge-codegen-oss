@@ -8,6 +8,8 @@ prove the generated C++ type-checks against ``pineforge/drawing.hpp``.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from pineforge_codegen import transpile
@@ -256,7 +258,12 @@ if not na(h) and not na(a) and not na(b)
     cpp = transpile(src)
     assert "Line makeLine(" in cpp
     assert "std::tuple<Line, Line> makePair(" in cpp
-    assert "std::make_tuple(((cond) ? (makeLine()) : (Line{})), makeLine())" in cpp
+    # A tuple's values are worked out from left to right (recorded on
+    # TradingView, 2026-12-22), so the first line is made before the second.
+    assert re.search(
+        r"\[&\]\(auto (\w+)\)\{ return \[&\]\(auto&& (\w+)\)\{ "
+        r"return std::make_tuple\(\1, \2\); \}\(\(makeLine\(\)\)\); \}"
+        + re.escape("((((cond) ? (makeLine()) : (Line{}))))"), cpp), cpp
     assert "Line h = Line{};" in cpp
     assert "h = ((cond) ? (makeLine()) : (Line{}));" in cpp
     skip_if_no_compile_env()

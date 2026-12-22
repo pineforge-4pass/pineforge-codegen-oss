@@ -15,9 +15,9 @@ Replayed under those sessions, on each tape's own bars and, for TSE:7203 and
 CBOT:ZC1!, on the 15-minute tape's bars the engine aggregates to 60 and 240
 minutes, every flag must match TradingView's except for the pinned TSE:7203
 15-minute close. TradingView keeps the 15:30 bar in session; the published
-15:30 end leaves it out of market and post-market, with 15:15 the regular
-day's last bar. The chart's day still ends on the 15:30 bar. A session ending
-at 15:45 gives TradingView's flags on every bar.
+15:30 end leaves it out of market and post-market. The regular day and the
+chart's day both end on the 15:30 bar. A session ending at 15:45 gives
+TradingView's flags on every bar.
 
 The pre- and post-market windows are the engine's (``session_in_premarket``
 and ``session_in_postmarket`` in src/session_time.cpp, which the emitted
@@ -88,10 +88,10 @@ class Case:
 
 
 CASES = (
-    # The 15:30 bar TradingView keeps in the session; the regular day closes
-    # on the 15:15 bar before it.
-    Case("cgs2-flags-tse7203-15", TSE[0], {"M": {"15:30": 10}, "Q": {"15:30": 10},
-                                           "l": {"15:15": 10, "15:30": 10}}),
+    # The 15:30 bar TradingView keeps in the session.
+    # expectation corrected: "l" at 15:15 and 15:30, ten times each -> {},
+    # because the recording has the last flag of the regular day on 15:30.
+    Case("cgs2-flags-tse7203-15", TSE[0], {"M": {"15:30": 10}, "Q": {"15:30": 10}}),
     Case("cgs2-flags-tse7203-15", TSE[1]),
     Case("cgs2-flags-hkex700-15", HKEX),
     Case("cgs2-flags-zc1-15", ZC),

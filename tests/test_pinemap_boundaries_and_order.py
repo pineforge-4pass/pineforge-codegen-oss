@@ -128,13 +128,13 @@ observed = holder.read(map.new<string, bool>())
 
 _ORDERED_CALL_SOURCE = '''//@version=6
 strategy("PineMap generic call order")
-observe(int first, int second) => 0
+observe(int first, int second) => first + second
 mutate(map<string, int> target, string key, int value) => target.put(key, value)
 inferred_mutate(target, string key, int value) => target.put(key, value)
 relay(target, string key, int value) => mutate(target, key, value)
 type Holder
     int marker
-method observe_method(Holder self, int first, int second) => self, 0
+method observe_method(Holder self, int first, int second) => self, first + second
 var direct_target = map.new<string, int>()
 var named_target = map.new<string, int>()
 var helper_target = map.new<string, int>()
@@ -201,17 +201,20 @@ int main() {
     strategy.run(&bar, 1);
     if (!strategy.last_error().empty()) return 2;
     const std::vector<std::string> forward{"first", "second"};
-    const std::vector<std::string> named{"second", "first"};
     if (strategy.direct_target.keys() != forward) return 3;
-    if (strategy.named_target.keys() != named) return 4;
+    if (strategy.named_target.keys() != forward) return 4;
     if (strategy.helper_target.keys() != forward) return 5;
     if (strategy.inferred_target.keys() != forward) return 6;
     if (strategy.transitive_target.keys() != forward) return 7;
     if (strategy.method_target.keys() != forward) return 8;
-    if (strategy.method_named_target.keys() != named) return 9;
+    if (strategy.method_named_target.keys() != forward) return 9;
     std::cout << "ok\n";
 }
 '''
+    # Arguments run in the order of the parameter list, also when the call
+    # names them in another one, and only for a parameter the body mentions.
+    # Both are recorded on TradingView for functions (2026-12-22); a method
+    # called with names is not recorded and follows the same rule.
     assert _compile_and_run(cpp + driver, label="pinemap-call-order") == "ok\n"
 
 

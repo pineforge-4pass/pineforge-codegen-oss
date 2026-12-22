@@ -40,6 +40,7 @@ from ..symbols import TypeSpec
 from .history_sharing import (
     CACHED_COLLECTION_HISTORY_CPP, HISTORY_VERSION_CLOCK_CPP, HistorySharingPlan,
 )
+from .memory_sites import note_list
 from .tables import ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS
 
 
@@ -648,6 +649,8 @@ class CollectionHistoryEmitter:
         current = self._visit_expr(node.object)
         use = annotation["use"]
         offset = literal_offset(node)
+        if use == "reference" or (use == "copy" and offset != 0):
+            note_list(self, node, self._history_reference_cpp_type(node, annotation), 0)
         if use == "reference" and offset == 0:
             return f"{self._history_reference_cpp_type(node, annotation)}({current})"
         if use == "loop" or offset == 0:

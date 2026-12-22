@@ -28,6 +28,7 @@ from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
 from .helpers import _int_cast_body, checked_int_length, pine_index_int_cast, pine_truth_cast
 from .helpers_syminfo import ChartSymbol
+from .run_stops import list_room
 from .tv_string_trim import TV_STRING_TRIM_NAME
 
 
@@ -310,7 +311,12 @@ ROUND_TO_MINTICK_HELPER_CPP = """    double _pf_round_to_mintick_(double price) 
         if (!std::isfinite(price)) return price;
         const double tick = price_tick_at(price);
         if (tick <= 0.0) return price;
-        return ::_pf_whole_steps(price, tick) * tick + 0.0;  // keep zero positive
+        // Adding 0.0 keeps zero positive.
+        if (tick >= 1.0) return ::_pf_whole_steps(price, tick) * tick + 0.0;
+        // Recorded on TradingView 2026-12-22, to the last bit: the whole part stands
+        // apart, and the fraction is its count of ticks over the inverse of the tick.
+        const double size = std::abs(price), whole = std::floor(size);
+        return std::copysign(whole + ::_pf_whole_steps(size - whole, tick) / (1.0 / tick), price) + 0.0;
     }"""
 
 BAR_SERIES_PUSH = {
@@ -575,11 +581,14 @@ DRAWING_ARENA = {
 
 # Pine typed array constructors for drawing handles — ``array.new_line(...)``
 # is the typed alias of ``array.new<line>(...)`` (and likewise for box/label/
-# linefill). Maps the constructor name to the drawing element type name, so the
-# element TypeSpec resolves to the C++ handle struct (Line/Box/Label/Linefill).
+# linefill/table). Maps the constructor name to the drawing element type name,
+# so the element TypeSpec resolves to the C++ handle struct (Line/Box/Label/
+# Linefill). A table has no C++ value: its element is a number, and the array
+# keeps only its size and order.
 ARRAY_DRAWING_NEW_CTORS = {
     "new_line": "line", "new_box": "box",
     "new_label": "label", "new_linefill": "linefill",
+    "new_table": "table",
 }
 # Pine array methods whose C++ lowering is void (or a non-scalar iterator) and
 # whose Pine semantics is mutate-in-place: a function whose body ends in one of
@@ -606,6 +615,17 @@ SKIP_NAMESPACES = {
     "display", "size", "position",
 }
 SKIP_VAR_TYPES = {"table"}
+# The parameters of the ``table.*`` functions (Pine v6), in one order that
+# holds for each of them: ``table.new`` takes ``bgcolor`` after ``rows``,
+# ``table.cell`` after ``text_size``.
+TABLE_PARAMS = (
+    "table_id", "position", "columns", "rows", "column", "row",
+    "start_column", "start_row", "end_column", "end_row",
+    "text", "width", "height", "text_color", "text_halign", "text_valign",
+    "text_size", "bgcolor", "tooltip", "text_font_family", "text_formatting",
+    "frame_color", "frame_width", "border_color", "border_width",
+    "force_overlay",
+)
 
 # ``syminfo.*`` -> runtime member access on the ``syminfo_`` struct.
 SYMINFO_MEMBER_MAP = {
@@ -631,13 +651,13 @@ SYMINFO_MEMBER_MAP = {
     "description": "syminfo_.description",
     # The run supplies the symbol's country. Empty text means no country.
     "country": "(syminfo_.country.empty() ? na<std::string>() : syminfo_.country)",
-    # --- Critical fix: these 4 are NOT in the SymInfo struct; emit na<T>() ---
+    # Not in the SymInfo struct: prefix comes from the ticker id, root is na.
     "prefix": "_pf_derive_prefix(syminfo_.tickerid)",
     "root": 'na<std::string>()',
-    "pricescale": 'na<double>()',
-    "minmove": 'na<double>()',
-    # Read the value from runtime_overrides.syminfo_metadata; return na
-    # if the run does not declare it.
+    # Read each value from runtime_overrides.syminfo_metadata; a value the
+    # run does not declare is na.
+    "pricescale": 'get_syminfo_metadata("pricescale")',
+    "minmove": 'get_syminfo_metadata("minmove")',
     "mincontract": 'get_syminfo_metadata("mincontract")',
     # --- External-data fields: na-accept so scripts compile ---
     "current_contract": 'na<std::string>()',
@@ -836,12 +856,13 @@ def _checked_array_insert(a: str, args: list[str], *, index: _IndexOperation,
     ``index == size`` appends, so the bound is ``index <= size``.
     """
     check = _checked_array_index_prelude(method="insert", allow_size=True, index=index)
+    value = f"{list_room('__pf_array.size()')}__pf_array_value"
     write = (
         f"{journal}.insert(__pf_array, __pf_array.begin()+(size_t)__pf_array_index, "
-        "__pf_array_value); "
+        f"{value}); "
         if journal else
         "__pf_array.insert(__pf_array.begin()+(size_t)__pf_array_index, "
-        "__pf_array_value); "
+        f"{value}); "
     )
     return (
         "[&](auto&& __pf_array){ "
@@ -1377,8 +1398,8 @@ ARRAY_METHODS = {
     # Standalone table consumers use the Pine v6 two-argument API.
     **{name: partial(emit, index=_end_relative_index)
        for name, emit in ARRAY_INDEX_METHODS.items()},
-    "push":      lambda a, args: f"{a}.push_back({args[0]})",
-    "unshift":   lambda a, args: f"{a}.insert({a}.begin(), {args[0]})",
+    "push":      lambda a, args: f"{a}.push_back({list_room(f'{a}.size()')}{args[0]})",
+    "unshift":   lambda a, args: f"{a}.insert({a}.begin(), {list_room(f'{a}.size()')}{args[0]})",
     "pop":       lambda a, args: _checked_array_end_remove(a, "pop"),
     "shift":     lambda a, args: _checked_array_end_remove(a, "shift"),
     "first":     lambda a, args: _checked_array_end_get(a, "first"),
@@ -1396,7 +1417,7 @@ ARRAY_METHODS = {
     "slice":     lambda a, args: checked_array_slice(a, args, result_type="std::vector<double>"),
     # The two names may refer to one vector. Copy its source range before insertion.
     "concat":    lambda a, args: (
-        f"([&]() {{ const std::vector __pf_c({args[0]}.begin(), {args[0]}.end()); "
+        f"([&]() {{ const std::vector __pf_c({list_room(f'{a}.size()', f'{args[0]}.size()')}{args[0]}.begin(), {args[0]}.end()); "
         f"{a}.insert({a}.end(), __pf_c.begin(), __pf_c.end()); }}(), {a})"),
     "sum":       lambda a, args: f"[&](){{ {_array_total(a)}if(!_pf_n) return na<double>(); return _pf_sum; }}()",
     "avg":       lambda a, args: f"[&](){{ {_array_total(a)}if(!_pf_n) return na<double>(); return _pf_sum/_pf_n; }}()",
@@ -1446,9 +1467,9 @@ def journal_array_method(a: str, method: str, args: list[str], journal: str) -> 
     if method in {"pop", "shift"}:
         return _checked_array_end_remove(a, method, journal)
     if method == "push":
-        return f"{journal}.push({a}, {args[0]})"
+        return f"{journal}.push({a}, {list_room(f'{a}.size()')}{args[0]})"
     if method == "unshift":
-        return f"{journal}.insert({a}, {a}.begin(), {args[0]})"
+        return f"{journal}.insert({a}, {a}.begin(), {list_room(f'{a}.size()')}{args[0]})"
     if method == "clear":
         return f"{journal}.clear({a})"
     if method == "fill":
@@ -1461,7 +1482,8 @@ def journal_array_method(a: str, method: str, args: list[str], journal: str) -> 
     if method == "reverse":
         return f"{journal}.reverse({a}, {a}.begin(), {a}.end())"
     if method == "concat":
-        return f"({journal}.concat({a}, {a}.end(), {args[0]}.begin(), {args[0]}.end()), {a})"
+        room = list_room(f"{a}.size()", f"{args[0]}.size()")
+        return f"({journal}.concat({a}, {a}.end(), {room}{args[0]}.begin(), {args[0]}.end()), {a})"
     raise AssertionError(f"unclassified array mutation: {method}")
 
 # The ARRAY_METHODS arguments (receiver excluded) a template reads more than
@@ -1545,6 +1567,22 @@ def _matrix_sum(receiver: str, arguments: list[str]) -> str:
         "_pf_sum_result.data() += _pf_sum_right.data(); "
         "} return _pf_sum_result; "
         f"}}({receiver}, {arguments[0]}))"
+    )
+
+
+def _matrix_median(receiver: str, arguments: list[str]) -> str:
+    """The median of the matrix's elements, read row by row: ``array.median``'s
+    rule (``_array_median``) on a copy of them."""
+    if arguments:
+        raise IndexError("matrix.median")
+    return (
+        "([](const auto& _pf_matrix) { "
+        "std::vector<std::decay_t<decltype(_pf_matrix.get(0, 0))>> _pf_median_elements; "
+        "for (int _pf_row = 0; _pf_row < _pf_matrix.rows(); ++_pf_row) "
+        "for (int _pf_col = 0; _pf_col < _pf_matrix.columns(); ++_pf_col) "
+        "_pf_median_elements.push_back(_pf_matrix.get(_pf_row, _pf_col)); "
+        f"return {_array_median('_pf_median_elements', [])}; "
+        f"}}({receiver}))"
     )
 
 
@@ -1701,6 +1739,7 @@ MATRIX_METHODS = {
     "min":       lambda m, args: f"{m}.min()",
     "max":       lambda m, args: f"{m}.max()",
     "mode":      lambda m, args: f"{m}.mode()",
+    "median":    _matrix_median,
     "sum":       _matrix_sum,
     "diff":      lambda m, args: f"{m}.diff({args[0]})",
     "mult":      lambda m, args: f"{m}.mult({args[0]})",

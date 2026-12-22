@@ -66,6 +66,7 @@ from ..symbols import (
     method_receiver_type_name,
     unify_type_specs,
 )
+from ..unread_results import result_is_unread
 from .helpers import (
     NA_PRESERVING_INT_TYPES,
     evaluate_args_once,
@@ -80,6 +81,7 @@ from ..array_binding import (
     ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_arguments, array_from_element_type,
     array_result_spec,
 )
+from .memory_sites import note_list, note_list_method
 from .tables import (
     ALERT_FREQ_VALUES,
     ARRAY_ARGS_READ_REPEATEDLY,
@@ -646,7 +648,8 @@ class TypeInferer:
             return "false"
         if cpp_type in ("int", "int64_t"):
             return "0"
-        if cpp_type in DRAWING_TYPE_TO_CPP.values():
+        if (cpp_type in DRAWING_TYPE_TO_CPP.values()
+                or cpp_type in getattr(self, "_udt_names_by_cpp_type", ())):
             return f"{cpp_type}{{}}"
         if cpp_type.startswith("std::vector") or cpp_type.startswith("PineMap"):
             return f"{cpp_type}()"
@@ -3067,6 +3070,36 @@ class TypeInferer:
                 return None
         return result
 
+    def _handle_spec(self, spec: TypeSpec | None) -> TypeSpec | None:
+        """``spec`` when it is a collection, a drawing or an object of the
+        script's own type; None for a scalar, a string, an enum and a type
+        without a C++ value."""
+        if spec is None:
+            return None
+        if spec.kind in {"array", "map", "matrix"}:
+            return spec
+        if spec.kind == "udt" and (spec.name in DRAWING_TYPE_TO_CPP
+                                   or spec.name in self._udt_defs):
+            return spec
+        return None
+
+    def _left_value_spec(self, stmt: VarDecl | Assignment) -> TypeSpec | None:
+        """The collection, drawing or object a body's last statement leaves:
+        the analyzer's rule (``TypeHelper._left_value_spec``) with the types
+        the emitter gives the same names."""
+        spec = None
+        if isinstance(stmt, VarDecl):
+            spec = (self._type_spec_from_hint_name(stmt.type_hint) if stmt.type_hint
+                    else self._type_spec_from_expr(stmt.value))
+        elif isinstance(stmt.target, (Identifier, MemberAccess)):
+            spec = (self._type_spec_from_expr(stmt.target)
+                    or self._type_spec_from_expr(stmt.value))
+        handle = self._handle_spec(spec)
+        if (handle is not None and handle.name not in DRAWING_TYPE_TO_CPP
+                and result_is_unread(stmt)):
+            return None
+        return handle
+
     def _array_selection_spec(self, node) -> TypeSpec | None:
         """The one array type every value arm of a selection returns, else None.
 
@@ -3375,6 +3408,8 @@ class TypeInferer:
                 self._type_spec_from_expr(default_terminal),
             ))
             return self._selection_type_spec(branches)
+        if isinstance(node, (VarDecl, Assignment)):
+            return self._left_value_spec(node)
         if isinstance(node, MemberAccess):
             owner = self._type_spec_from_expr(node.object)
             ns = ValueBindings.namespace_name(node.object, owner_spec=owner)
@@ -3736,6 +3771,7 @@ class TypeInferer:
                 element_cpp = self._type_spec_to_cpp(element_spec)
                 count = "columns" if method == "add_row" else "rows"
                 append = "rows" if method == "add_row" else "columns"
+                note_list(self, node, f"std::vector<{element_cpp}>", None)
                 values = (f"std::vector<{element_cpp}>((size_t)_pf_matrix_target.{count}(), "
                           f"{self._array_init_value_expr(element_spec, NaLiteral())})")
                 if untyped_number:
@@ -3770,8 +3806,27 @@ class TypeInferer:
                 )
         return MATRIX_METHODS[method](receiver, arguments)
 
+    def _reads_same_list_twice(self, node: ASTNode | None) -> bool:
+        """Whether reading the list of this call again finds the same list and
+        changes nothing: a name, a field, or an entry of another collection."""
+        callee = getattr(node, "callee", None)
+        if not isinstance(callee, MemberAccess):
+            return False
+        receiver = callee.object
+        if isinstance(receiver, Identifier) and receiver.name == "array":
+            receiver = node.args[0] if node.args else node.kwargs.get("id")
+        user_methods = self._wide_method_call_bindings()
+        return not any(
+            isinstance(part, FuncCall) and (
+                id(part) in user_methods
+                or not isinstance(part.callee, MemberAccess)
+                or part.callee.member not in ("get", "first", "last", "size"))
+            for part in self._walk_ast(receiver)
+        )
+
     def _array_receiver_once_expr(
         self, array_expr: str, args: list[str], lower_receiver,
+        reread: bool = False,
     ) -> str:
         """Lower an array method without duplicating its receiver evaluation.
 
@@ -3789,6 +3844,7 @@ class TypeInferer:
         plain-identifier lowerings remain byte-for-byte unchanged. Slice
         storage always establishes the receiver before staged call arguments
         and materializes bool reads before temporary receiver destruction.
+        ``reread`` marks a receiver that may stand in the text twice.
         """
         counter = getattr(self, "_array_receiver_counter", 0)
         occupied = "\n".join((array_expr, *args))
@@ -3801,7 +3857,7 @@ class TypeInferer:
 
         lowered = lower_receiver(receiver)
         if (not getattr(self, "_uses_array_slice_views", False)
-                and (lowered.count(receiver) <= 1 or array_expr.isidentifier())):
+                and (reread or lowered.count(receiver) <= 1 or array_expr.isidentifier())):
             return lower_receiver(array_expr)
         return (
             f"[&]() {{ auto&& {receiver} = ({array_expr}); "
@@ -3836,6 +3892,8 @@ class TypeInferer:
         spec: TypeSpec | None = None, node: ASTNode | None = None,
     ) -> str:
         """Lower ``arr.method(...)`` to its C++ form, validating numeric requirements."""
+        note_list_method(self, node, method, args, self._type_spec_to_cpp(
+            spec or TypeSpec.array(TypeSpec.primitive("float"))))
         checked_concat = method == "concat" and has_history_concat(node)
         if self._uses_nullable_array_ids() or checked_concat:
             array_expr = (f"({array_expr})._pf_concat_target(this->bar_index_)" if checked_concat
@@ -3937,6 +3995,14 @@ class TypeInferer:
                 # can resize/rebind its source. The outer receiver binding
                 # above precedes these source-ordered argument bindings.
                 eager_indices = range(len(args))
+            elif (len(args) == 1 and method in ("unshift", "fill")
+                    and isinstance(node, FuncCall)):
+                # These two write the array's iterators beside the value. A
+                # script function that makes the value can change the array.
+                value = node.kwargs.get("value", node.args[-1] if node.args else None)
+                if (value is not None and self._expr_has_ordered_effect(value)
+                        and self._expr_contains_user_call(value)):
+                    eager_indices = (0,)
             bound_args = list(args)
             arg_bindings: list[tuple[str, str, str]] = []
             occupied = "\n".join((array_expr, *args))
@@ -3993,7 +4059,10 @@ class TypeInferer:
             read_receiver = lower_receiver
             lower_receiver = lambda recv: f"bool({read_receiver(recv)})"
         try:
-            return self._array_receiver_once_expr(array_expr, args, lower_receiver)
+            # The size check of a push reads its list once more.
+            return self._array_receiver_once_expr(
+                array_expr, args, lower_receiver,
+                reread=method == "push" and self._reads_same_list_twice(node))
         except IndexError:
             self._codegen_error(node, f"array.{method}: wrong number of arguments")
 
@@ -7032,7 +7101,7 @@ class TypeInferer:
             # These settings and display masks have integer storage.
             if ename in ("backadjustment", "settlement_as_close", "display"):
                 return "int"
-            if ename == "strategy" and node.member == "account_currency":
+            if ename == "strategy" and node.member in ("account_currency", "position_entry_name"):
                 return "std::string"
             if ename == "order":
                 return "std::string"
@@ -7104,13 +7173,7 @@ class TypeInferer:
                 ):
                     return "int64_t"
                 return cpp_type
-            if node.body:
-                last = node.body[-1]
-                if isinstance(last, ExprStmt):
-                    return self._infer_type(last.expr)
-                if isinstance(last, (IfStmt, SwitchStmt)):
-                    return self._infer_type(last)
-            return "double"
+            return self._first_arm_cpp_type(node.body)
         if isinstance(node, SwitchStmt):
             if self._selection_contains_na(node):
                 block_spec = self._type_spec_from_expr(node)
@@ -7123,15 +7186,20 @@ class TypeInferer:
                     ):
                         return "int64_t"
                     return cpp_type
-            if node.cases:
-                _, case_body = node.cases[0]
-                if case_body:
-                    last = case_body[-1]
-                    if isinstance(last, ExprStmt):
-                        return self._infer_type(last.expr)
-                    if isinstance(last, (IfStmt, SwitchStmt)):
-                        return self._infer_type(last)
-            return "double"
+            return self._first_arm_cpp_type(node.cases[0][1] if node.cases else None)
+        return "double"
+
+    def _first_arm_cpp_type(self, body: list[ASTNode] | None) -> str:
+        """The type of the value the first arm of an if/switch leaves."""
+        last = body[-1] if body else None
+        if isinstance(last, ExprStmt):
+            return self._infer_type(last.expr)
+        if isinstance(last, (IfStmt, SwitchStmt)):
+            return self._infer_type(last)
+        if isinstance(last, (VarDecl, Assignment)):
+            spec = self._type_spec_from_expr(last)
+            if spec is not None:
+                return self._type_spec_to_cpp(spec)
         return "double"
 
     def _tuple_element_has_float_arithmetic(self, expr) -> bool:

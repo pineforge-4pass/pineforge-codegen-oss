@@ -28,6 +28,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
+from tests._list_memory import without_list_memory
 
 
 def _cpp(body: str) -> str:
@@ -360,7 +361,7 @@ def test_drawing_array_constructors_emit_typed_vectors():
     assert "lns = std::vector<Line>()" in cpp
     assert "std::vector<Label> lbs" in cpp
     # Checked constructors still retain their typed default and size.
-    assert "return std::vector<Label>((size_t)(_pf_array_new_size), _pf_array_new_value);" in cpp
+    assert "return std::vector<Label>((size_t)(_pf_array_new_size), _pf_array_new_value);" in without_list_memory(cpp)
     assert "}((3), (Label{}))" in cpp
     assert "std::vector<Box> bxs" in cpp
     assert "std::vector<Linefill> lfs" in cpp
@@ -372,7 +373,7 @@ def test_drawing_array_constructor_default_value_arg():
         "plot(array.size(bxs))"
     )
     # The checked constructor evaluates the drawing initializer once.
-    assert "return std::vector<Box>((size_t)(_pf_array_new_size), _pf_array_new_value);" in cpp
+    assert "return std::vector<Box>((size_t)(_pf_array_new_size), _pf_array_new_value);" in without_list_memory(cpp)
     assert "}((2), (" in cpp
 
 
@@ -411,7 +412,8 @@ def test_comma_separated_statements_and_array_fill_emit_all_side_effects():
         ("lbs", "Label", 2, "Label{}"),
     ):
         assert f"{name} = [&]" in cpp
-        assert f"return std::vector<{value_type}>((size_t)(_pf_array_new_size), _pf_array_new_value);" in cpp
+        assert (f"return std::vector<{value_type}>((size_t)(_pf_array_new_size), _pf_array_new_value);"
+                in without_list_memory(cpp))
         assert f"}}(({size}), ({initial}));" in cpp
     assert "std::fill(xs.begin(), xs.end(), na<double>());" in cpp
     assert "}((7)); }((1)); }((xs));" in cpp
@@ -625,10 +627,10 @@ def test_counted_loop_binder_shadows_global_series_and_uses_history_bridge():
         "    total += i + lag(i)\n"
         "plot(globalPrior + total)"
     )
-    assert "total += (i + lag_cs1(" in cpp
+    assert "total = ((total + i) + lag_cs1(" in cpp
     assert "auto _pf_series_raw = (i)" in cpp
     assert "is_na(_pf_series_raw) ? na<double>()" in cpp
-    assert "total += (i[0]" not in cpp
+    assert "(total + i[0]" not in cpp
     compile_cpp(cpp, label="counted-loop-binder-shadows-global-series")
 
 

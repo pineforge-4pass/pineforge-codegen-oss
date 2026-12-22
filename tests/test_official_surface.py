@@ -161,13 +161,9 @@ OFFICIAL_STRATEGY_RISK = frozenset({
 # HARD_REJECT_* / NOT_YET_* / SKIP_* table or this file fails.
 # ---------------------------------------------------------------------------
 
-KNOWN_ARRAY_VISUAL_OMISSIONS = frozenset({
-    "new_table",  # The array needs engine table handles.
-})
+KNOWN_ARRAY_VISUAL_OMISSIONS = frozenset()
 
-# matrix.median has no PineMatrix backing in the runtime today
-# (see pineforge-engine docs/coverage.md "Typed (UDT) matrices" gap).
-KNOWN_MATRIX_OMISSIONS = frozenset({"median"})
+KNOWN_MATRIX_OMISSIONS = frozenset()
 
 # The other request.* read external aux data feeds, out of scope for offline
 # backtests per coverage.md: intentionally rejected.
@@ -383,8 +379,6 @@ INTENTIONALLY_REJECTED = [
     'x = request.seed("seed_crypto_santiment", "BTC_SENTIMENT_POSITIVE_TOTAL", close)',
     # Each constructor slot binds once.
     't = ticker.new("X", "ABC", ticker="DEF")',
-    # matrix.median has no runtime backing.
-    'm = matrix.new<float>(2, 2, 0.0)\nx = matrix.median(m)',
     # math.foo doesn't exist.
     'x = math.foo(1.0)',
     # ta.foo doesn't exist.

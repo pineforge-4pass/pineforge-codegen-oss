@@ -37,6 +37,7 @@ SHIMS = (
     "_PF_UNSUPPORTED_STOP", "_PF_STRING_STOP", "_PF_ENGINE_INVARIANT",
     "_PF_INVARIANT_AT", "_PF_SETTING_FAILURE",
     "_PF_TIMEZONE_STOP", "PINEFORGE_HAS_TIMEZONE_STOP_V1",
+    "_PF_LIST_ROOM", "_PFListRoom",
 )
 TEMPORARIES = (
     "_pf_number_text", "_pf_substring_text", "_pf_substring_begin",

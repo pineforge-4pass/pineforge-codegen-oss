@@ -3,10 +3,11 @@
 ``session.ismarket[1]`` and the other ``session.<flag>[k]`` reads need state:
 a Series per flag at the top level, one per call site inside a function
 (codegen). A read the codegen never emits needs none: it sits in a call the
-codegen skips with all its arguments (the ``table.*`` namespace, ...:
-codegen/tables.py ``SKIP_NAMESPACES``,
-and ``max_bars_back``) or in a ``strategy.*`` parameter it drops
-(support_checker.py ``STRATEGY_UNSUPPORTED_PARAMS``, e.g. ``alert_message``).
+codegen skips with all its arguments (codegen/tables.py ``SKIP_NAMESPACES``
+and ``max_bars_back``), or it is an argument without an effect of a table's
+method, of a ``table.*`` function or of a ``strategy.*`` parameter the
+lowering has no slot for (support_checker.py ``STRATEGY_UNSUPPORTED_PARAMS``,
+e.g. ``alert_message``).
 The analyzer (which functions may be emitted once per call site) and the
 codegen (which reads get a Series) ask this module the same question. The
 C++ decides which of those functions get clones: ``pineforge_codegen._generate``
@@ -35,13 +36,51 @@ def is_session_history(node) -> bool:
             and node.object.member in SESSION_FLAG_MEMBERS)
 
 
+def ignored_order_arguments(call: FuncCall) -> list:
+    """The arguments a ``strategy.*`` call gives to parameters its lowering
+    has no slot for (``STRATEGY_UNSUPPORTED_PARAMS``)."""
+    from .analyzer.value_bindings import ValueBindings
+    from .support_checker import STRATEGY_UNSUPPORTED_PARAMS
+
+    callee = call.callee
+    if (not isinstance(callee, MemberAccess)
+            or callee.member not in STRATEGY_UNSUPPORTED_PARAMS
+            or ValueBindings.namespace_name(callee.object) != "strategy"):
+        return []
+    ignored = STRATEGY_UNSUPPORTED_PARAMS[callee.member]
+    params = get_param_names("strategy", callee.member) or []
+    return ([value for key, value in call.kwargs.items() if key in ignored]
+            + [arg for index, arg in enumerate(call.args)
+               if index < len(params) and params[index] in ignored])
+
+
+def _may_have_an_effect(node) -> bool:
+    """Whether ``node`` holds a call that could change something. The history
+    planning asks this before the emitter knows what a script's own function
+    does, so a call of one counts."""
+    from .analyzer.value_bindings import ValueBindings
+    from .codegen.visit_expr import _ORDER_FREE_CALL_NAMESPACES, _ORDER_FREE_CALLS
+
+    for part, _depth in iter_ast_nodes(node):
+        if not isinstance(part, FuncCall):
+            continue
+        callee = part.callee
+        if (isinstance(callee, Identifier) and callee.name in _ORDER_FREE_CALLS
+                and "bound_user_function" not in (part.annotations or {})):
+            continue
+        if ValueBindings.call_namespace(part) not in _ORDER_FREE_CALL_NAMESPACES:
+            return True
+    return False
+
+
 def _dropped_arguments(call: FuncCall) -> list:
-    """The arguments of ``call`` the codegen never visits: all of a skipped
-    call's, a ``strategy.*`` call's unsupported parameters."""
+    """The arguments of ``call`` the codegen never visits: those of a skipped
+    call or of a ``strategy.*`` call's unsupported parameters that hold
+    nothing with an effect."""
     # Imported here: the codegen package imports the analyzer, which imports
     # this module.
-    from .codegen.tables import SKIP_FUNC_NAMES, SKIP_NAMESPACES, SKIP_VAR_TYPES
-    from .support_checker import STRATEGY_UNSUPPORTED_PARAMS
+    from .analyzer.value_bindings import ValueBindings
+    from .codegen.tables import SKIP_FUNC_NAMES, SKIP_NAMESPACES
 
     callee = call.callee
     everything = [*call.args, *call.kwargs.values()]
@@ -54,18 +93,15 @@ def _dropped_arguments(call: FuncCall) -> list:
             return [arg for arg in everything
                     if not any(isinstance(part, FuncCall) for part, _ in iter_ast_nodes(arg))]
         return []
-    if not (isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier)):
+    if not isinstance(callee, MemberAccess):
         return []
-    namespace, name = callee.object.name, callee.member
-    if namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES:
+    if ValueBindings.is_table_receiver(callee.object):
+        unread = everything
+    elif ValueBindings.namespace_name(callee.object) in SKIP_NAMESPACES:
         return everything
-    if namespace == "strategy" and name in STRATEGY_UNSUPPORTED_PARAMS:
-        dropped = STRATEGY_UNSUPPORTED_PARAMS[name]
-        params = get_param_names("strategy", name) or []
-        return ([value for key, value in call.kwargs.items() if key in dropped]
-                + [arg for index, arg in enumerate(call.args)
-                   if index < len(params) and params[index] in dropped])
-    return []
+    else:
+        unread = ignored_order_arguments(call)
+    return [arg for arg in unread if not _may_have_an_effect(arg)]
 
 
 def emitted_session_reads(root, skip: frozenset[int] | set[int] = frozenset()) -> list[Subscript]:

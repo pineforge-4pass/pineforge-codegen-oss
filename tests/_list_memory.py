@@ -1,0 +1,42 @@
+"""A program's text without its list checks and without its list document.
+
+Both are additions: taken out, the text is what the converter wrote before it
+knew an end of a list. Tests that pin older text compare after taking them out.
+"""
+
+import re
+
+from pineforge_codegen.codegen.run_stops import LIST_MEMORY_BEGIN, LIST_MEMORY_END
+
+_BLOCK = re.compile(
+    rf"^{re.escape(LIST_MEMORY_BEGIN)}\n.*?^{re.escape(LIST_MEMORY_END)}\n", re.M | re.S)
+_CHECK = "_PF_LIST_ROOM("
+# A quoted text, whose brackets do not count, or one bracket.
+_PART = re.compile(r'"(?:\\.|[^"\\])*"|' + r"'(?:\\.|[^'\\])*'|[()]")
+
+
+def list_checks(cpp: str) -> list[tuple[int, int]]:
+    """Where each check stands in ``cpp``, from its name to its own bracket."""
+    found = []
+    end = 0
+    while (start := cpp.find(_CHECK, end)) >= 0:
+        depth = 0
+        for part in _PART.finditer(cpp, start):
+            depth += {"(": 1, ")": -1}.get(part[0], 0)
+            if part[0] == ")" and depth == 0:
+                break
+        else:
+            raise AssertionError(f"a check without an end: {cpp[start:start + 80]!r}")
+        end = part.end()
+        found.append((start, end))
+    return found
+
+
+def without_list_memory(cpp: str) -> str:
+    cpp = _BLOCK.sub("", cpp)
+    pieces = []
+    last = 0
+    for start, end in list_checks(cpp):
+        pieces.append(cpp[last:start])
+        last = end
+    return "".join(pieces) + cpp[last:]

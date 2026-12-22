@@ -33,6 +33,8 @@ from tests._e2e import (
     CORPUS_QTY_STEP, Build, closed_trades, execute_all, ok, reference_codegen,
     skip_unless_e2e_env, transpile_json,
 )
+from tests._legacy_cpp import without_magnifier_number
+from tests._list_memory import without_list_memory
 from tests._security_tapes import TAPE_TZ, source, tape_feed
 
 
@@ -235,7 +237,8 @@ def test_inert_direct_return_keeps_the_same_cpp_bytes(tmp_path):
     before = transpile_json(pine, root=reference)
     after = transpile_json(pine)
     expected = _with_idle_settings_guard(before.get("cpp") or "").encode("utf-8")
-    actual = (after.get("cpp") or "").encode("utf-8")
+    actual = without_list_memory(
+        without_magnifier_number(after.get("cpp") or "")).encode("utf-8")
     assert before["ok"] and after["ok"] and expected and actual, (
         "NOT COMPARED: expected two translations with C++; "
         f"base ok={before['ok']} bytes={len(expected)} {before['diagnostics']}, "

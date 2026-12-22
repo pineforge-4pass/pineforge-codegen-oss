@@ -19,7 +19,7 @@ from ..library_inline import (
     _CONST_MEMBER_NAMESPACES, _PURE_CALL_NAMESPACES, _PURE_CALLS,
     _PURE_TIMEFRAME_CALLS, _SIMPLE_MEMBER_NAMESPACES,
 )
-from ..limits import iter_ast_nodes
+from ..limits import iter_ast_nodes, syntax_children
 from ..method_binding import MethodBindError, bind_method_call, inventory_method_signatures
 from ..pine_spelling import expr_start
 from .diagnostics import DiagnosticsHelper
@@ -157,6 +157,7 @@ class ParameterQualifiers(DiagnosticsHelper):
         self.controls = assignment_controls(program.body)
         self.calls = {}
         self.expressions = {}
+        self.fixed = {}
         self.returns = {}
         for node in self.nodes.values():
             if isinstance(node, FuncDef):
@@ -281,6 +282,31 @@ class ParameterQualifiers(DiagnosticsHelper):
 
     def is_constant(self, expression):
         return self.infer(expression, {}) == _CONST
+
+    def never_changes(self, expression):
+        """Whether ``expression`` is const for certain: every value it is made
+        of is known to be const, and no name in it is written again."""
+        pending = [expression]
+        seen = set()
+        while pending:
+            node = pending.pop()
+            if id(node) in seen or self.fixed.get(id(node)):
+                continue
+            seen.add(id(node))
+            binding = self.bindings.get(id(node)) if isinstance(node, Identifier) else None
+            declaration = self.nodes.get(binding[0]) if binding is not None else None
+            if (self.fixed.get(id(node)) is False or self.infer(node, {}) != _CONST
+                    or binding in self.writes or isinstance(declaration, ForStmt)):
+                self.fixed[id(expression)] = False
+                return False
+            if isinstance(declaration, (VarDecl, TupleAssign)):
+                pending.append(declaration.value)
+            elif isinstance(node, FuncCall):
+                pending.extend((*node.args, *node.kwargs.values()))
+            elif not isinstance(node, (Identifier, MemberAccess)):
+                pending.extend(syntax_children(node))
+        self.fixed.update(dict.fromkeys(seen, True))
+        return True
 
     def _is_chart_member(self, node, namespace, member):
         """``namespace.member`` with the namespace no script binding shadows."""

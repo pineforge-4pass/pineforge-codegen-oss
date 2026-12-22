@@ -23,7 +23,7 @@ MATRIX_MIXED = frozenset({
 MATRIX_EAGER = frozenset({"concat"})
 MATRIX_READ = frozenset({
     "get", "row", "col", "rows", "columns", "copy", "submatrix", "transpose",
-    "avg", "min", "max", "mode", "sum", "diff", "mult", "pow", "det", "inv",
+    "avg", "min", "max", "median", "mode", "sum", "diff", "mult", "pow", "det", "inv",
     "pinv", "rank", "trace", "eigenvalues", "eigenvectors", "kron",
     "elements_count", "is_square", "is_identity", "is_diagonal",
     "is_antidiagonal", "is_symmetric", "is_antisymmetric", "is_triangular",

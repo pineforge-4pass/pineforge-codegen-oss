@@ -22,6 +22,7 @@ and compile while implementing their semantics, as the invariant requires.
 Visitor and table locations are in `pineforge_codegen/codegen/`. They describe what
 happens **if the expression reaches emission**. The support checker can
 refuse a construct earlier, warn in a switch arm, or omit a visual statement.
+A name that is no Pine function is refused in a switch arm too.
 For example, the checker refuses an unknown color with PF-E5036, while the
 emitter reports PF-E5105 if the support pass is bypassed.
 
@@ -36,6 +37,8 @@ direct literal returns and bare `ValueError` raises in both visitors.
 | `visit_expr.py:972,1415,1425` | Unknown field of `dayofweek`, `strategy.opentrades` or `strategy.closedtrades` | PF-E5106, `Object has no field` with just the field name. |
 | `visit_call.py:2616,4296,4390` | An empty array keyword binding or a trade getter missing `trade_num` | PF-E5107 names the first missing parameter and the function. The getter and direct text comparison share the same check. |
 | `visit_call.py:2683,2831,3418,4386` | Unknown function on a visual namespace without remaining methods, `request` or `timeframe` | PF-E5108, `Could not find function or function reference` with the dotted name. Table methods remain open. |
+| `visit_call.py:4885,4916`, `drawing.py:532,593,605` | A `str`, drawing or `chart.point.copy` call without a required argument | PF-E5107 names the first missing parameter and the function. |
+| `visit_call.py:4709`, `security.py:5849` | A `math` constant or a `syminfo` variable called as a function | PF-E5108, in a requested expression too. |
 
 ### Values and earlier guards
 
@@ -79,12 +82,12 @@ is missing `id1`, while `array.covariance(id1 = a)` is missing `id2`.
 | A record named `xloc`, `yloc` or `extend` in a drawing call | The coordinate and extension helpers select literal modes from the spelling. A TradingView example must establish which declarations are legal and the mode chosen from the record's field. |
 | A declared function named `barssince` | The checker and emitter refuse the bare call. The declaration of `ta.barssince` does not establish whether a script can declare and call its own `barssince`. A corpus example or capture of that call is needed. |
 | Visual calls used in an expression (`visit_call.py:2684,2694`) | Table calls need signatures and storable handles. Plot references need identity even without rendering. |
-| `table.all` (`visit_expr.py:1380`); `array.new_table` | The former needs a live table collection; the latter needs storable table handles. |
+| `table.all` (`visit_expr.py:1380`) | It needs a live table collection. |
 | A table field in a user-defined record (`visit_expr.py:1001`) | The backing record omits the field and a read emits zero. It needs a storable table handle. |
 | Malformed color literal | The color literal helper returns zero when it cannot decode the digits. A TradingView compile result, and the value if accepted, are needed. |
 | One-argument `color.new(c)` in an imported v5 library (`visit_call.py:4490`) | The older overload needs a confirmed transparency rule. |
-| `ta.*` function with no lowering | The fallback emits `na` with a comment. Bind the declared function to its calculation or diagnose a call the reference excludes. |
-| `syminfo.*` function with no lowering | The fallback emits `na` with a comment. A declaration and metadata source, or evidence for a located refusal, are needed. |
+| `ta.*` function with no lowering | The support checker refuses the name in every position. Without that check the fallback emits `na` with a comment. |
+| `syminfo.*` function with no lowering | The support checker refuses the name in every position. Without that check the fallback emits `na` with a comment, except for a variable called as a function, which PF-E5108 refuses. |
 | Declared requests without feed data (`visit_call.py:2830`) | Each needs its own data source and result contract. |
 
 ## Fall-through sites after real lowering (2026-12-11)
@@ -121,7 +124,6 @@ reaching one produces a diagnostic, not a placeholder.
 | E `_visit_member_access`: nested `strategy.commission` miss | Members other than `percent`, `cash_per_order`, `cash_per_contract` | G | A declared commission constant and value. |
 | E `_visit_member_access`: remaining nested `strategy` read | Other `strategy.<group>.<member>` reads, including bare trade accessors; `closedtrades.first_index` and `opentrades.capital_held` already return earlier | G | A declared property and value. The accessor signatures describe calls with an index. |
 | C `_visit_func_call`: array method binds no nodes | All-keyword calls to `ARRAY_METHODS` for which both binders leave the receiver empty. A checked-method binding error, zero arguments or a failed `copy` binding takes another path. | G | Reference parameter names and optional slots for the method. Positional templates alone do not specify keywords. |
-| C `_visit_func_call`: `_UNLOWERED_ARRAY_FUNCTIONS` | `array.new_table` in a warned arm | G | A typed table reference that an array can store and initialize. |
 | C `_visit_func_call`: skipped namespace or variable type | Expression calls on `table`, `polyline`, `chart`, `display`, `size`, `position` after typed dispatch; point constructors and polyline `new`/`delete` return earlier | G | A declared operation and its result or effects. In particular, `table.new` needs a table reference. |
 | C `_visit_func_call`: bare `SKIP_FUNC_NAMES` | Bound script calls named `plotbar` or `plotarrow`; remaining built-in calls to `plot`, `plotshape`, `plotchar`, `plotcandle`, `plotbar`, `plotarrow`, `fill`, `hline`, `barcolor`, `bgcolor`, `alert`, `alertcondition` in expressions | L (bound script calls); G (remaining) | The emitter follows the analyzer's binding: it emits an ordinary script call when bound and keeps the visual path otherwise. Built-in `plot` and `hline` need reference values; void visuals and alerts need their expression-use and effect contract. |
 | C `_visit_func_call`: `request.security` without a matched payload | Missing `expression`, or a payload with no matching registered expression in this context | G | The expression, symbol, timeframe and matching registration. A missing expression has no defined requested value. |

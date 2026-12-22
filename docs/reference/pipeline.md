@@ -29,6 +29,11 @@ existing parser grammar.
   previous run asked for.
 3. `support_checker.check_support_or_raise` — rejects any Pine surface
   PineForge cannot faithfully execute (see "Support contracts" below).
+  After it, `left_grouping.LeftGrouping` groups sums and products in
+  parentheses on the right side from the left, as TradingView works them out
+  (`x + (y - z)` is `(x + y) - z`); two constants stay one value. If a later
+  pass refuses the changed tree, the pipeline runs once more on the tree as
+  written, so a refusal quotes the script.
 4. `analyzer.value_bindings.ValueBindings` resolves authored value uses through
   scopes with declaration positions before request lowering, retaining their
   exact bindings through copies. Every block and callable owns its declarations;
@@ -63,6 +68,14 @@ existing parser grammar.
   private spelling is the analysis's: the C++ member keeps the name the
   script wrote unless the class needs that name for something else, such as
   the built-in's own history (`NamingHelper._initialise_safe_names`).
+  `ValueBindings` also records the written type of each method call's receiver
+  (`written_types.WrittenTypes`), which tells a table's methods from those of
+  another value that shares its name. `function_overloads.bind_table_methods`
+  then makes a script's own method on a table a function whose first parameter
+  is the table: a table has no C++ value to dispatch on.
+  Last, `unread_results.mark_unread_results` marks the last lines of the
+  functions whose result no call reads: an object or a collection set there is
+  not given out.
 5. `Analyzer.analyze()` → `AnalyzerContext` (type inference, scope
   resolution, per-call-site TA bookkeeping, security registration). Four
   AST passes run before it: `external_requests.lower_no_data_requests`

@@ -167,6 +167,7 @@ from ..intrinsic_binding import bind_intrinsic_arguments, validate_intrinsic_key
 from ..limits import iter_ast_nodes
 from ..reference_casts import na_reference_cast_kind
 from ..security_contexts import resolve_ticker, security_arguments
+from ..session_reads import ignored_order_arguments
 from ..symbols import (
     PineType,
     TypeSpec,
@@ -185,13 +186,16 @@ from ..method_binding import (
 from .. import signatures as sigs
 from .color_constants import COLOR_PARAMETERS, color_arguments, literal_color_value
 from .constant_values import ConstantResolver, constant_number
-from .drawing import ALL_DRAWING_METHODS
+from .drawing import (
+    ALL_DRAWING_METHODS, DRAWING_METHODS_BY_TYPE, _DRAWING_METHOD_PARAMS,
+)
 from .helpers import (
     color_alpha_cast, cpp_is_plain_read, evaluate_args_once,
     na_preserving_int_cast, pine_truth_cast,
 )
 from .id_sites import BUILTIN_NAMESPACES
-from .run_stops import request_stop
+from .memory_sites import note_list
+from .run_stops import list_room, request_stop
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_NAME, timeframe_from_seconds
 from .tv_string_trim import TV_STRING_TRIM_NAME
 from .tables import (
@@ -214,11 +218,14 @@ from .tables import (
     MATRIX_NUMERIC_ONLY,
     MATRIX_OPTIONAL_PARAMS,
     MATRIX_RECEIVER_KEYWORD,
+    PINE_TYPE_TO_CPP,
     SKIP_FUNC_NAMES,
     SKIP_NAMESPACES,
     SKIP_VAR_TYPES,
     STR_ARGS_READ_REPEATEDLY,
     STR_FUNC_MAP,
+    SYMINFO_MEMBER_MAP,
+    TABLE_PARAMS,
     TIME_FIELD_EXPRS,
     TIMESTAMP_CALENDAR_BODY,
     _math_minmax_na_expr,
@@ -597,6 +604,7 @@ class CallVisitor:
         argument passes the symbol's hours, not the kind the member reads."""
         if arg is None:
             return default
+        self._session_texts[id(arg)] = arg
         if (isinstance(arg, MemberAccess) and arg.member == "session"
                 and ValueBindings.namespace_name(arg.object) == "syminfo"):
             return "syminfo_.session"
@@ -676,6 +684,82 @@ class CallVisitor:
         arena = self._udt_arena_member_name(type_name)
         return f"{arena}.create({record_type}{{{', '.join(field_initializers)}}})"
 
+    def _emit_udt_constructor(self, type_name: str, node: FuncCall) -> str:
+        """``TypeName.new(...)``. The record has no member for a table field,
+        so the argument of one is evaluated for its effect only."""
+        fields = self._udt_defs[type_name]
+        field_names = [f.name for f in fields]
+        init_nodes = {}
+        for i, a in enumerate(node.args):
+            if i < len(field_names):
+                init_nodes[field_names[i]] = a
+        for k, v in node.kwargs.items():
+            init_nodes[k] = v
+        omitted = self._udt_omitted_fields.get(type_name, ())
+        return self._call_keeping_effects(
+            node, field_names,
+            [arg for name, arg in init_nodes.items() if name in omitted],
+            lambda: self._emit_udt_new_expr(type_name, self._udt_field_initializers(
+                type_name, [f for f in fields if f.name not in omitted], init_nodes)))
+
+    def _udt_field_initializers(self, type_name: str, fields: list, init_nodes: dict) -> list[str]:
+        """``.field = value`` for every field with an argument or a default."""
+        field_inits = []
+        field_specs = self._udt_field_type_specs.get(type_name, {})
+        for f in fields:
+            value_node = None
+            if f.name in init_nodes:
+                value_node = init_nodes[f.name]
+            elif f.default:
+                value_node = f.default
+            if value_node is not None:
+                # Fix narrowing: brace-init (``T{.field = v}``) disallows
+                # narrowing. Pine ``int`` UDT fields are emitted as
+                # ``int64_t`` (see base.py) but are initialised from
+                # ``na<double>()`` / doubles in places, so cast to the
+                # field's type while retaining the missing sentinel.
+                field_spec = (field_specs.get(f.name)
+                              or self._type_spec_from_hint_name(f.type_name))
+                field_spec = self._array_widths.widen(
+                    field_spec, {("field", type_name, f.name)})
+                f_cpp_type = self._type_spec_to_cpp(field_spec)
+                if f_cpp_type == "int":
+                    f_cpp_type = "int64_t"
+                previous_expected = getattr(self, "_array_ctor_expected", None)
+                if (field_spec is not None and field_spec.kind == "array"
+                        and field_spec.element == TypeSpec.primitive("int64")):
+                    # Request lowering can copy the constructor AST. Its
+                    # resolved field target remains authoritative even
+                    # when the copied call has no entry in the width plan.
+                    # Only this actual constructor receives the context.
+                    self._array_ctor_expected = (value_node, field_spec)
+                try:
+                    val = self._visit_rhs_value(
+                        value_node,
+                        target_cpp_type=f_cpp_type,
+                    )
+                finally:
+                    self._array_ctor_expected = previous_expected
+                if f_cpp_type == "int64_t":
+                    val = self._coerce_int_slot(val, value_node, "int64_t")
+                    if val == "na<double>()":
+                        val = "na<int64_t>()"
+                elif f_cpp_type == "bool":
+                    val = self._coerce_bool_expr(val, value_node)
+                elif f_cpp_type == "double":
+                    val = self._coerce_double_slot(val, value_node)
+                elif (self._is_nullable_collection_cpp_type(f_cpp_type)
+                      and val == "na<double>()"):
+                    val = f"{f_cpp_type}{{}}"
+                array_field = self._udt_array_field_cpp(
+                    field_spec, type_name)
+                if array_field is not None:
+                    val = (f"{array_field}()" if val == "na<double>()"
+                           else self._udt_array_field_value(
+                               array_field, value_node, val))
+                field_inits.append(f".{self._safe_name(f.name)} = {val}")
+        return field_inits
+
     def _emit_udt_copy_expr(self, type_name: str, source_cpp: str) -> str:
         """Allocate a detached outer record while shallow-copying nested IDs."""
         return f"{self._udt_arena_member_name(type_name)}.copy({source_cpp})"
@@ -735,10 +819,8 @@ class CallVisitor:
             fn_cpp,
             [receiver_node, *rest_nodes],
             [receiver_cpp, *rest_cpp],
-            source_order_nodes=[
-                receiver_node,
-                *binding.evaluation_order,
-            ],
+            func_info=method_info,
+            call=node,
             force_stage=(receiver_is_temporary and (
                 receiver_passes_by_reference
                 or any(
@@ -1293,9 +1375,12 @@ class CallVisitor:
         lowered = self._map_method_expr(
             receiver_token, method, [token for token, _arg in bindings], spec
         )
-        for token, arg in reversed(bindings):
+        needs_order = self._parts_need_order(arg_nodes)
+        for (token, arg), arg_node in zip(reversed(bindings), reversed(arg_nodes)):
+            # A value read before the next argument changes its element is a copy.
+            held = self._ordered_part_decl(arg_node) if needs_order else "auto&&"
             lowered = (
-                f"[&](auto&& {token})->decltype(auto){{ "
+                f"[&]({held} {token})->decltype(auto){{ "
                 f"return {lowered}; }}(({arg}))"
             )
         return (
@@ -1688,55 +1773,202 @@ class CallVisitor:
             for part in self._walk_ast(node)
         )
 
+    def _call_arg_tokens(self, count: int, *texts: str) -> list[str]:
+        """``count`` new names for arguments bound ahead of their call. None of
+        them stands in ``texts`` or is a name of the script."""
+        occupied = "\n".join(texts)
+        authored = getattr(self, "_safe_name_occupied", ())
+        counter = getattr(self, "_ordered_call_arg_counter", 0)
+        tokens: list[str] = []
+        while len(tokens) < count:
+            token = f"__pf_call_arg_{counter}"
+            counter += 1
+            if token not in occupied and token not in authored:
+                tokens.append(token)
+        self._ordered_call_arg_counter = counter
+        return tokens
+
+    # The built-in functions whose C++ puts the arguments into a call, an
+    # operator or a template, which leaves their order open.
+    _OPEN_ORDER_NAMESPACES = frozenset({
+        "array", "matrix", "math", "str", "color", "ta", "log", "strategy",
+        *DRAWING_NS,
+    })
+    # Of these, the ones that copy one argument after the other already.
+    _CALLS_IN_ORDER = frozenset({
+        ("array", "new"), ("array", "from"), ("math", "min"), ("math", "max"),
+        ("str", "pos"), ("str", "split"), ("color", "new"), ("color", "from_gradient"),
+        *(("array", name) for name in ARRAY_NEW_CTORS),
+        # ``concat`` gives its first array back and ``get`` an element of its
+        # array, as a value when the call has just made that array: a name
+        # would hide that.
+        ("array", "concat"), ("array", "get"),
+    })
+
+    def _call_parts(self, node: FuncCall) -> list:
+        """The receiver and the arguments of a built-in call in the order of
+        the function's parameter list, which is the order Pine works them out
+        in, also when they are named in another order. Empty when there is
+        nothing to order here: no part sees another one's effect, the lowering
+        takes them one after the other already, or the call is one of a script
+        function or of a map (``_ordered_user_call_expr``,
+        ``_map_param_method_expr``)."""
+        callee = node.callee
+        method = (isinstance(callee, MemberAccess)
+                  and not self._names_a_namespace(callee.object))
+        parts = [*([callee.object] if method else ()), *node.args]
+        if not self._parts_need_order([*parts, *node.kwargs.values()]):
+            return []
+        name = getattr(callee, "member" if isinstance(callee, MemberAccess) else "name", None)
+        if method:
+            spec = self._type_spec_from_expr(callee.object)
+            if spec is None or id(node) in self._wide_method_call_bindings():
+                return []
+            namespace = spec.name if spec.kind == "udt" else spec.kind
+        else:
+            namespace = (member_path(callee.object)
+                         if isinstance(callee, MemberAccess) else None)
+        if namespace in DRAWING_NS and name in DRAWING_METHODS_BY_TYPE[namespace][1]:
+            return []
+        if ((namespace, name) in self._CALLS_IN_ORDER
+                or not (namespace in self._OPEN_ORDER_NAMESPACES
+                        or (namespace, name) == ("chart.point", "new")
+                        or (namespace is None and name in ("time", "time_close")
+                            and name not in self._func_names))):
+            return []
+        places = {parameter: place for place, parameter in enumerate(
+            self._builtin_parameters(namespace, name, node))}
+        parts.extend(value for _, value in sorted(
+            node.kwargs.items(), key=lambda item: places.get(item[0], len(places))))
+        return parts
+
+    def _builtin_parameters(self, namespace: str | None, name: str, node: FuncCall):
+        """The parameter list of a built-in function, as Pine documents it."""
+        if namespace == "array":
+            return sigs.ARRAY_METHOD_PARAMETERS.get(name, ())
+        if namespace == "matrix":
+            return (MATRIX_RECEIVER_KEYWORD.get(name, "id"),
+                    *MATRIX_METHOD_KWARGS.get(name, ()))
+        if namespace == "color":
+            return COLOR_PARAMETERS.get(name, ())
+        if namespace == "chart.point":
+            return ("time", "index", "price")
+        if namespace in DRAWING_NS:
+            return (self._drawing_ctor_parameters(namespace, node) if name == "new"
+                    else ("id", *_DRAWING_METHOD_PARAMS.get((namespace, name), ())))
+        return sigs.get_param_names(namespace, name) or ()
+
+    def _reference_parameters(self, func_info) -> set[int]:
+        """The parameters that take their argument's own storage: one whose
+        past the body reads, an array, a map or a matrix."""
+        params = list(getattr(func_info.node, "params", None) or ())
+        series = self.ctx.func_series_vars.get(func_info.name, set())
+        specs = list(getattr(func_info, "param_type_specs", ()) or ())
+        return {
+            index for index, name in enumerate(params)
+            if name in series
+            or (index < len(specs) and specs[index] is not None
+                and specs[index].kind in ("array", "map", "matrix"))
+        }
+
+    def _unread_parameters(self, func_info) -> set[int]:
+        """The parameters the text of the body never mentions. Pine does not
+        work their arguments out. A method's receiver is not one of them."""
+        cache = self.__dict__.setdefault("_unread_parameters_cache", {})
+        unread = cache.get(func_info.name)
+        if unread is None:
+            mentioned = {
+                part.name for stmt in func_info.node.body
+                for part, _depth in iter_ast_nodes(stmt) if isinstance(part, Identifier)
+            }
+            first = 1 if getattr(func_info, "is_udt_method", False) else 0
+            unread = cache[func_info.name] = {
+                index for index, name in enumerate(func_info.node.params)
+                if index >= first and name not in mentioned
+            }
+        return unread
+
+    def _missing_argument_expr(self, func_info, index: int, call: FuncCall) -> str | None:
+        """The missing value of parameter ``index``'s type, or ``None`` for a
+        type that has none here."""
+        specs = getattr(func_info, "param_type_specs", ()) or ()
+        spec = specs[index] if index < len(specs) else None
+        types = getattr(func_info, "param_types", ()) or ()
+        declared = self.ctx.func_declared_param_type_specs.get(func_info.name, ())
+        site = self._callable_target_callsite_idx(func_info, call)
+        if site is not None and (index >= len(declared) or declared[index] is None):
+            # An untyped parameter has the type this call gives it.
+            own = self.ctx.func_callsite_param_types.get((func_info.name, site), ())
+            given = self.ctx.func_callsite_param_specs.get((func_info.name, site), ())
+            if index < len(own) and own[index] in (
+                    PineType.INT, PineType.FLOAT, PineType.BOOL,
+                    PineType.STRING, PineType.COLOR):
+                spec, types = None, own
+            elif index < len(given) and given[index] is not None:
+                spec = given[index]
+        if spec is None:
+            cpp_type = PINE_TYPE_TO_CPP.get(types[index]) if index < len(types) else "double"
+        elif (spec.kind == "udt" and spec.name not in self._udt_defs
+                and spec.name not in DRAWING_TYPE_TO_CPP):
+            return None
+        else:
+            cpp_type = self._type_spec_to_cpp(self._array_param_spec(func_info, index, spec))
+        return (self._visit_rhs_value(NaLiteral(), target_cpp_type=cpp_type)
+                if cpp_type is not None else None)
+
     def _ordered_user_call_expr(
         self,
         call_head: str,
         arg_nodes: list,
         arg_exprs: list[str],
         *,
-        source_order_nodes: list | None = None,
+        func_info=None,
+        call: FuncCall | None = None,
         force_stage: bool = False,
     ) -> str:
         """Emit a user call with deterministic argument evaluation when needed.
 
-        ``arg_nodes``/``arg_exprs`` are in destination parameter order.
-        ``source_order_nodes`` records the caller's written order, allowing
-        named arguments to be evaluated as written while still occupying their
-        declared parameter slots.
+        ``arg_nodes``/``arg_exprs`` are in the order of the parameter list of
+        ``func_info``. That is the order Pine works them out in, before the
+        body and once each, also when ``call`` names them in another order.
+        An argument with an effect is left out when the body never mentions
+        its parameter: the missing value of its type stands in its place.
+        ``force_stage`` binds every argument, for a callee that takes a
+        reference to one no variable holds.
         """
-        raw = f"{call_head}({', '.join(arg_exprs)})"
-        has_map_effect = any(
-            self._expr_contains_map_operation(node) for node in arg_nodes
-        )
-        if not force_stage and (len(arg_exprs) < 2 or not has_map_effect):
-            return raw
+        if call is not None and getattr(func_info, "node", None) is not None:
+            for index in sorted(self._unread_parameters(func_info)):
+                if (index >= len(arg_nodes)
+                        or not self._expr_has_ordered_effect(arg_nodes[index])):
+                    continue
+                missing = self._missing_argument_expr(func_info, index, call)
+                if missing is None:
+                    continue
+                arg_nodes = [*arg_nodes[:index], NaLiteral(), *arg_nodes[index + 1:]]
+                arg_exprs = [*arg_exprs[:index], missing, *arg_exprs[index + 1:]]
+                # An array parameter takes a reference, also to an empty one.
+                force_stage = force_stage or missing.startswith("std::vector<")
+        needs_order = self._parts_need_order(arg_nodes)
+        bind_all = force_stage or (
+            len(arg_exprs) > 1
+            and any(self._expr_contains_map_operation(node) for node in arg_nodes))
+        if not (bind_all or needs_order):
+            return f"{call_head}({', '.join(arg_exprs)})"
 
-        occupied = "\n".join((call_head, *arg_exprs))
-        counter = getattr(self, "_ordered_call_arg_counter", 0)
-        tokens: list[str] = []
-        for _ in arg_exprs:
-            while True:
-                token = f"__pf_call_arg_{counter}"
-                counter += 1
-                if token not in occupied:
-                    break
-            tokens.append(token)
-        self._ordered_call_arg_counter = counter
-
-        remaining = list(range(len(arg_nodes)))
-        evaluation_order: list[int] = []
-        for source_node in source_order_nodes or arg_nodes:
-            for index in remaining:
-                if arg_nodes[index] is source_node:
-                    evaluation_order.append(index)
-                    remaining.remove(index)
-                    break
-        evaluation_order.extend(remaining)
-
-        lowered = f"{call_head}({', '.join(tokens)})"
-        for index in reversed(evaluation_order):
+        bound = [index for index, node in enumerate(arg_nodes)
+                 if bind_all or not self._part_is_order_free(node)]
+        tokens = self._call_arg_tokens(len(bound), call_head, *arg_exprs)
+        references = (self._reference_parameters(func_info)
+                      if needs_order and func_info is not None else ())
+        passed = list(arg_exprs)
+        for index, token in zip(bound, tokens):
+            passed[index] = token
+        lowered = f"{call_head}({', '.join(passed)})"
+        for index, token in reversed(list(zip(bound, tokens))):
+            held = ("auto&&" if not needs_order or index in references
+                    else self._ordered_part_decl(arg_nodes[index]))
             lowered = (
-                f"[&](auto&& {tokens[index]})->decltype(auto){{ "
+                f"[&]({held} {token})->decltype(auto){{ "
                 f"return {lowered}; }}(({arg_exprs[index]}))"
             )
         return lowered
@@ -1961,9 +2193,17 @@ class CallVisitor:
         return " ".join([*body, "}())"])
 
     def _visit_func_call(self, node: FuncCall) -> str:
+        staged = self._staged_parts_expr(
+            node, self._call_parts(node), lambda: self._visit_func_call(node))
+        if staged is not None:
+            return staged
         live_read = self._emit_drawing_all_read(node)
         if live_read is not None:
             return live_read
+        if self._is_table_call(node):
+            effects = self._visual_effect_args(node)
+            if effects:
+                return self._evaluated_and_dropped(effects)
         callee = node.callee
         # Type and storage inventories include later declarations. A namespace
         # at this position cannot borrow a receiver from one of them.
@@ -2044,10 +2284,8 @@ class CallVisitor:
                         fn_cpp,
                         [callee.object, *rest_nodes],
                         [recv_e, *rest],
-                        source_order_nodes=[
-                            callee.object,
-                            *binding.evaluation_order,
-                        ],
+                        func_info=fi_u,
+                        call=node,
                         # Generated UDT methods accept ``T&``. A constructor or
                         # function-return receiver is a C++ rvalue; bind it to a
                         # named forwarding-reference lambda parameter first so
@@ -2109,8 +2347,17 @@ class CallVisitor:
                 raw_args = self._matrix_method_arg_nodes(callee.member, node)
                 arguments = self._matrix_bool_value_args(
                     callee.member, [self._visit_expr(arg) if arg is not None else None for arg in raw_args], raw_args, receiver_spec)
-                return self._matrix_method_expr(
-                    self._visit_expr(callee.object), callee.member, arguments, raw_args, node)
+                matrix_expr = self._visit_expr(callee.object)
+                meth_raw = callee.member
+                try:
+                    return self._matrix_method_expr(
+                        matrix_expr, meth_raw, arguments, raw_args, node)
+                except IndexError:
+                    self._codegen_error(
+                        node,
+                        f"matrix.{meth_raw}: wrong number of arguments",
+                        hint="Check Pine v6 matrix method signature (positional vs keyword).",
+                    )
 
         # chart.point.now/new/from_index/from_time/copy — REAL data (a ChartPoint
         # aggregate). Routed here BEFORE the obj.field.method receiver logic,
@@ -2319,10 +2566,8 @@ class CallVisitor:
                                 fn_cpp,
                                 [obj, *rest_nodes],
                                 [recv_e, *rest],
-                                source_order_nodes=[
-                                    obj,
-                                    *binding.evaluation_order,
-                                ],
+                                func_info=fi_u,
+                                call=node,
                                 force_stage=self._binds_fresh_array_to_reference(
                                     fi_u, rest_nodes, first_param=1),
                             )
@@ -2417,7 +2662,10 @@ class CallVisitor:
 
         # strategy.* calls
         if namespace == "strategy":
-            return self._visit_strategy_call(func_name, node)
+            return self._call_keeping_effects(
+                node, sigs.get_param_names(namespace, func_name) or (),
+                ignored_order_arguments(node),
+                lambda: self._visit_strategy_call(func_name, node))
 
         # ta.tr(handle_na) is dispatched through the standard TA-class path
         # below: the analyzer assigns it a ``ta::TR`` call site (with
@@ -2594,6 +2842,7 @@ class CallVisitor:
                     else self._default_for_spec(elem_spec)
                 )
                 size_node, value_node = bind_array_constructor_arguments(node, func_name)
+                note_list(self, node, cpp_type, 0 if size_node is None else size_node)
                 if size_node is not None or value_node is not None:
                     size_arg = (
                         self._array_constructor_arg_expr(size_node)
@@ -2614,14 +2863,16 @@ class CallVisitor:
                         node.kwargs
                         or self._expr_contains_user_call(size_node)
                         or self._expr_contains_user_call(value_node)
+                        or self._parts_need_order((size_node, value_node))
                     ):
                         # C++ function operands have no left-to-right guarantee
                         # (g++ runs the right one first), and Pine evaluates the
                         # arguments of a call in its parameter order even when the
-                        # keywords are written reversed. A keyword call, or one
-                        # that calls a user function, stages the supplied slots
-                        # once, in registered formal order, so a call that may
-                        # have effects runs when Pine runs it.
+                        # keywords are written reversed. A keyword call, one that
+                        # calls a user function, or one whose parts see each
+                        # other's effects stages the supplied slots once, in
+                        # registered formal order, so a call that may have
+                        # effects runs when Pine runs it.
                         # Allocate against authored names without renaming them.
                         occupied = set(getattr(self, "_safe_name_occupied", ()))
                         values = [size_arg, init_val]
@@ -2653,7 +2904,8 @@ class CallVisitor:
                         "_pf_array_new_size<0||"
                         "(long double)_pf_array_new_size>(long double)std::numeric_limits<size_t>::max()) "
                         '_PF_ARRAY_STOP("size_invalid", "new", "cannot create std::vector larger than max_size()"); '
-                        f"try {{ return {cpp_type}((size_t)(_pf_array_new_size), _pf_array_new_value); "
+                        f"try {{ return {cpp_type}({list_room('0', '(size_t)(_pf_array_new_size)')}"
+                        "(size_t)(_pf_array_new_size), _pf_array_new_value); "
                         "} catch (const std::length_error& _pf_array_new_error) { "
                         '_PF_ARRAY_STOP("size_invalid", "new", _pf_array_new_error.what()); '
                         f"return {cpp_type}(); }} "
@@ -2699,7 +2951,9 @@ class CallVisitor:
                     self._array_init_value_expr(elem_spec, a)
                     for a in node.args
                 )
-                return f"{self._type_spec_to_cpp(spec)}{{{elems}}}"
+                cpp_type = self._type_spec_to_cpp(spec)
+                note_list(self, node, cpp_type, len(node.args))
+                return f"{cpp_type}{{{elems}}}"
             # Method calls: array.method(arr, args...)
             if func_name in ARRAY_METHODS and (
                 node.args or node.kwargs or func_name == "copy"
@@ -2779,10 +3033,7 @@ class CallVisitor:
                 return self._emit_function_call(node, func_name, namespace)
             effects = self._visual_effect_args(node)
             if effects:
-                # Sequence the evaluations even when the inert plot handle
-                # is assigned or passed to another visual call.
-                evaluations = [f"static_cast<void>({self._visit_expr(arg)})" for arg in effects]
-                return f"({', '.join(evaluations)}, 0)"
+                return self._evaluated_and_dropped(effects)
             return "0"
         # max_bars_back(var, num): a history-depth DIRECTIVE, not a value.
         # Its effect is captured in CodeGen._compute_max_bars_back_cap (which
@@ -3337,6 +3588,7 @@ class CallVisitor:
                     "} else { return std::string(); } "
                     f"}})({symbol_expr})"
                 )
+            self._refuse_called_variable(node, "syminfo", SYMINFO_MEMBER_MAP)
             comment_name = self._cpp_comment_escape(self._cpp_string_escape(func_name))
             return f"na<double>() /* unsupported: syminfo.{comment_name} */"
 
@@ -3376,12 +3628,12 @@ class CallVisitor:
                     hint="Check Pine v6 matrix method signature (positional vs keyword).")
             if func_name in MATRIX_METHODS and matrix_receiver is not None:
                 from ..ast_nodes import Identifier as _Ident
-                if func_name in MATRIX_NUMERIC_ONLY:
+                if func_name in MATRIX_NUMERIC_ONLY or func_name == "median":
                     recv_node = matrix_receiver
                     if history_annotation(recv_node) is not None:
                         # A matrix's history is a matrix of its type.
                         recv_node = recv_node.object
-                    if func_name == "sum":
+                    if func_name in ("sum", "median"):
                         recv_spec = self._type_spec_from_expr(recv_node)
                         if recv_spec is None or recv_spec.kind != "matrix":
                             name = func_name
@@ -3524,69 +3776,7 @@ class CallVisitor:
 
         # UDT constructor: TypeName.new(field=val, ...)
         if namespace in self._udt_defs and func_name == "new":
-            fields = self._udt_defs[namespace]
-            field_names = [f.name for f in fields]
-            init_nodes = {}
-            for i, a in enumerate(node.args):
-                if i < len(field_names):
-                    init_nodes[field_names[i]] = a
-            for k, v in node.kwargs.items():
-                init_nodes[k] = v
-            field_inits = []
-            field_specs = self._udt_field_type_specs.get(namespace, {})
-            for f in fields:
-                value_node = None
-                if f.name in init_nodes:
-                    value_node = init_nodes[f.name]
-                elif f.default:
-                    value_node = f.default
-                if value_node is not None:
-                    # Fix narrowing: brace-init (``T{.field = v}``) disallows
-                    # narrowing. Pine ``int`` UDT fields are emitted as
-                    # ``int64_t`` (see base.py) but are initialised from
-                    # ``na<double>()`` / doubles in places, so cast to the
-                    # field's type while retaining the missing sentinel.
-                    field_spec = (field_specs.get(f.name)
-                                  or self._type_spec_from_hint_name(f.type_name))
-                    field_spec = self._array_widths.widen(
-                        field_spec, {("field", namespace, f.name)})
-                    f_cpp_type = self._type_spec_to_cpp(field_spec)
-                    if f_cpp_type == "int":
-                        f_cpp_type = "int64_t"
-                    previous_expected = getattr(self, "_array_ctor_expected", None)
-                    if (field_spec is not None and field_spec.kind == "array"
-                            and field_spec.element == TypeSpec.primitive("int64")):
-                        # Request lowering can copy the constructor AST. Its
-                        # resolved field target remains authoritative even
-                        # when the copied call has no entry in the width plan.
-                        # Only this actual constructor receives the context.
-                        self._array_ctor_expected = (value_node, field_spec)
-                    try:
-                        val = self._visit_rhs_value(
-                            value_node,
-                            target_cpp_type=f_cpp_type,
-                        )
-                    finally:
-                        self._array_ctor_expected = previous_expected
-                    if f_cpp_type == "int64_t":
-                        val = self._coerce_int_slot(val, value_node, "int64_t")
-                        if val == "na<double>()":
-                            val = "na<int64_t>()"
-                    elif f_cpp_type == "bool":
-                        val = self._coerce_bool_expr(val, value_node)
-                    elif f_cpp_type == "double":
-                        val = self._coerce_double_slot(val, value_node)
-                    elif (self._is_nullable_collection_cpp_type(f_cpp_type)
-                          and val == "na<double>()"):
-                        val = f"{f_cpp_type}{{}}"
-                    array_field = self._udt_array_field_cpp(
-                        field_spec, namespace)
-                    if array_field is not None:
-                        val = (f"{array_field}()" if val == "na<double>()"
-                               else self._udt_array_field_value(
-                                   array_field, value_node, val))
-                    field_inits.append(f".{self._safe_name(f.name)} = {val}")
-            return self._emit_udt_new_expr(namespace, field_inits)
+            return self._emit_udt_constructor(namespace, node)
 
         # UDT copy: TypeName.copy(obj)
         if namespace in self._udt_defs and func_name == "copy":
@@ -3886,7 +4076,8 @@ class CallVisitor:
                 call_head,
                 ordered_arg_nodes,
                 all_args,
-                source_order_nodes=[*node.args, *node.kwargs.values()],
+                func_info=self._func_info_map.get(func_name),
+                call=node,
                 force_stage=self._binds_fresh_array_to_reference(
                     self._func_info_map.get(func_name), ordered_arg_nodes)
                 or self._binds_temporary_drawing_to_reference(
@@ -3996,6 +4187,8 @@ class CallVisitor:
         """Convert a Pine sizing string only where the host expects its code."""
         if node is None:
             return "-1"
+        if self._holds_part(node):
+            return self._held_part(node, self._strategy_qty_type_arg)
         constant = self._builtin_sizing_constant(node)
         if constant is not None:
             return str(constant.host_value)
@@ -4299,9 +4492,6 @@ class CallVisitor:
                 return f"strategy_order({order_id}, {direction}, {qty}, {limit_arg}, {stop_arg}, {oca_name}, {oca_type}, {comment_val})"
             return f"strategy_order({order_id}, {direction}, {qty}, {limit_arg}, {stop_arg}, {oca_name}, {oca_type})"
 
-        if func_name == "risk":
-            return "/* skip */"
-
         # strategy.closedtrades.*(idx) / strategy.opentrades.*(idx)
         # These come through as func_name="profit" etc. with nested callee
         if isinstance(node.callee, MemberAccess):
@@ -4396,8 +4586,73 @@ class CallVisitor:
         return cpp, False
 
     def _visual_effect_args(self, node: FuncCall) -> list:
-        """A renderer consumes no slots, but its observable arguments still run."""
+        """A renderer consumes no slots, but its observable arguments still run.
+        So does the receiver of a table's method."""
+        if self._is_table_call(node):
+            arguments = self._arguments_by_parameter(node, TABLE_PARAMS)
+            return [arg for arg in (node.callee.object, *arguments)
+                    if self._expr_has_ordered_effect(arg, tables=False)]
         return [arg for arg in _written_actuals(node) if self._expr_has_ordered_effect(arg)]
+
+    @staticmethod
+    def _arguments_by_parameter(node: FuncCall, params) -> list:
+        """The arguments of ``node`` in the order of ``params``, the parameters
+        of the function it calls. TradingView evaluates them in that order, in
+        whatever order the script gives the named ones."""
+        named = [name for name in params if name in node.kwargs]
+        named += [name for name in node.kwargs if name not in named]
+        return [*node.args, *(node.kwargs[name] for name in named)]
+
+    def _evaluated_and_dropped(self, args: list) -> str:
+        """Sequence the evaluations even when the inert handle is assigned or
+        passed to another visual call."""
+        evaluations = [f"static_cast<void>({self._visit_expr(arg)})" for arg in args]
+        return f"({', '.join(evaluations)}, 0)"
+
+    def _call_keeping_effects(self, node: FuncCall, params, unread: list, render) -> str:
+        """``render()``, the C++ of the call ``node``, which has no slot for
+        the arguments ``unread``. One of them that has an effect still runs,
+        in the order of ``params``, the parameters of the called function.
+
+        An argument that comes before such an effect is evaluated before it:
+        the call reads it through a local, unless no effect can change it."""
+        effects = {id(arg) for arg in unread
+                   if self._expr_has_ordered_effect(arg, tables=False)}
+        if not effects:
+            return render()
+        arguments = self._arguments_by_parameter(node, params)
+        while id(arguments[-1]) not in effects:
+            arguments.pop()
+        dropped = {id(arg) for arg in unread}
+        held = {
+            id(arg): [f"_pf_held_arg{index}", None]
+            for index, arg in enumerate(arguments)
+            if id(arg) not in dropped and not self._no_effect_changes(arg)
+        }
+        outer, self._held_arguments = self._held_arguments, held
+        try:
+            call = render()
+        finally:
+            self._held_arguments = outer
+        statements = []
+        for arg in arguments:
+            local, value = held.get(id(arg), (None, None))
+            if id(arg) in effects:
+                statements.append(f"static_cast<void>({self._visit_expr(arg)});")
+            elif value is not None:
+                statements.append(f"auto {local} = ({value});")
+        return f"([&]() {{ {' '.join(statements)} return {call}; }}())"
+
+    def _no_effect_changes(self, node) -> bool:
+        """Whether ``node`` has the same value before and after any effect: an
+        order-free operand, a name of a builtin (``strategy.long``), or an
+        array, which a call takes by reference."""
+        if (self._binop_operand_is_order_free(node)
+                or (isinstance(node, MemberAccess)
+                    and ValueBindings.namespace_name(node.object) is not None)):
+            return True
+        spec = self._type_spec_from_expr(node)
+        return spec is not None and spec.kind == "array"
 
     @cached_property
     def _unread_local_initializers(self) -> set[int]:
@@ -4461,6 +4716,12 @@ class CallVisitor:
     def _refuse_unknown_function(self, node: FuncCall) -> None:
         self._codegen_error(name_span(node), *render_diagnostic(
             "PF-E5108", {"name": member_path(node.callee)}))
+
+    def _refuse_called_variable(self, node: FuncCall, namespace: str, variables) -> None:
+        """A built-in variable or constant is no function (``math.pi()``). A
+        method of the script's own value of the namespace's name may be."""
+        if ValueBindings.call_namespace(node) == namespace and node.callee.member in variables:
+            self._refuse_unknown_function(node)
 
     def _require_arguments(self, key: str, node: FuncCall, parameters, arguments,
                            *, code: str = "PF-E5107") -> None:
@@ -4635,6 +4896,8 @@ class CallVisitor:
             node.args, node.kwargs, sigs.get_param_names("str", "format_time"),
             intrinsic=sigs.get_intrinsic("str", "format_time"),
         )
+        if ValueBindings.call_namespace(node) == "str":
+            self._require_arguments("str.format_time", node, ("time",), bound)
 
         def slot(index: int):
             return bound[index] if index < len(bound) else None
@@ -4656,6 +4919,18 @@ class CallVisitor:
             return self._visit_format_time_call(node)
         param_names = sigs.get_param_names("str", func_name)
         intrinsic = sigs.get_intrinsic("str", func_name)
+        # TradingView refuses a call that leaves a parameter without a default
+        # empty. A longer overload only adds parameters to the shortest one.
+        if intrinsic is not None and ValueBindings.call_namespace(node) == "str":
+            shortest = min(intrinsic.signatures, key=lambda sig: len(sig.params))
+            required = [param.name for param in shortest.params if param.default is None]
+            if func_name == "repeat" and not node.kwargs.keys() <= set(param_names):
+                # A name the function does not have may hold the count: the
+                # warning below reports that call.
+                required.remove("repeat")
+            self._require_arguments(
+                intrinsic.name, node, required,
+                _bind_kwargs_aligned(node.args, node.kwargs, param_names, intrinsic=intrinsic))
         # A bare ``na`` str.split separator is the string na (the empty text,
         # an empty separator), not the numeric one: ``na<double>()`` has no
         # conversion to std::string (issue #382).
@@ -4873,6 +5148,7 @@ class CallVisitor:
         return str(value) if type(value) is float else None
 
     def _visit_math_call(self, func_name: str, node: FuncCall) -> str:
+        self._refuse_called_variable(node, "math", sigs.MATH_CONSTANTS)
         intrinsic = sigs.get_intrinsic("math", func_name)
         if intrinsic is not None and (intrinsic.keyword_names_verified or intrinsic.variadic):
             bind_intrinsic_arguments(node, intrinsic, filename=self.ctx.filename)

@@ -43,9 +43,10 @@ from .capacities import CapacityPolicy, validate_codegen_options
 from ..session_reads import emitted_session_reads
 from ..block_locals import block_declarations, decl_key
 from ..pine_spelling import (
-    input_call_spans, pine_string_literal,
+    expr_start, input_call_spans, pine_string_literal,
     spell_input_call, sub_identifiers, sub_outside_literals,
 )
+from ..written_types import compact_type
 
 
 @dataclass(frozen=True)
@@ -79,7 +80,6 @@ from .tables import (
     PINE_TYPE_TO_CPP,
     SKIP_FUNC_NAMES,
     SKIP_NAMESPACES,
-    SKIP_VAR_TYPES,
     SYMINFO_MEMBER_MAP,
     COLOR_CONST_MAP,
     ARRAY_NEW_CTORS,
@@ -153,7 +153,13 @@ class @JOURNAL@ {
     uint64_t generation_ = 0;
     bool active_ = false;
     bool replaying_ = false;
+    // Lists with a full copy among the entries. Going back ends at that copy,
+    // so nothing more is written down for them.
+    std::vector<const void*> copied_;
     bool recording() const { return active_ && !replaying_; }
+    bool recording(const void* array) const {
+        return recording() && std::find(copied_.begin(), copied_.end(), array) == copied_.end();
+    }
     template <typename T, typename F>
     size_t append(std::vector<T>& array, F&& undo, bool committed) {
         entries_.push_back(Entry{&array, generation_, committed,
@@ -175,11 +181,13 @@ public:
     }
     void begin(uint64_t generation) noexcept {
         entries_.clear();
+        copied_.clear();
         generation_ = generation;
         active_ = true;
     }
     void reset_for_run() noexcept {
         entries_.clear();
+        copied_.clear();
         active_ = false;
         replaying_ = false;
     }
@@ -205,7 +213,7 @@ public:
     }
     template <typename T>
     void save_set(std::vector<T>& array, size_t index) {
-        if (!recording()) return;
+        if (!recording(&array)) return;
         T old = array[index];
         append(array, [owner = &array, index, old = std::move(old)]() {
             (*owner)[index] = old;
@@ -213,7 +221,7 @@ public:
     }
     template <typename T>
     void save_remove(std::vector<T>& array, size_t index) {
-        if (!recording()) return;
+        if (!recording(&array)) return;
         T old = array[index];
         append(array, [owner = &array, index, old = std::move(old)]() {
             owner->insert(owner->begin() + index, old);
@@ -221,14 +229,16 @@ public:
     }
     template <typename T>
     void save_full(std::vector<T>& array) {
-        if (!recording()) return;
-        append(array, [owner = &array, old = array]() mutable {
+        if (!recording(&array)) return;
+        append(array, [this, owner = &array, old = array]() mutable {
             owner->swap(old);
+            copied_.erase(std::remove(copied_.begin(), copied_.end(), owner), copied_.end());
         }, true);
+        copied_.push_back(&array);
     }
     template <typename T, typename V>
     void push(std::vector<T>& array, V&& value) {
-        if (!recording()) {
+        if (!recording(&array)) {
             array.push_back(std::forward<V>(value));
             return;
         }
@@ -241,7 +251,7 @@ public:
     }
     template <typename T, typename I, typename V>
     typename std::vector<T>::iterator insert(std::vector<T>& array, I position, V&& value) {
-        if (!recording()) {
+        if (!recording(&array)) {
             return array.insert(position, std::forward<V>(value));
         }
         if constexpr (std::is_same_v<T, std::string>) {
@@ -428,6 +438,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._loop_watchdog_count = 0
         self._max_bars_back_cap = None
         self._inferred_history_capacity = None
+        # What the program keeps in lists (codegen/memory_sites.py).
+        self._list_notes = {}
+        self._list_declarations: list[str] = []
+        self._lists_grow = False
+        self._session_texts = {}
         self._order_shape_calls = {}
         self._order_shape_host_reads: set[str] = set()
         self._order_shape_constructor: list[str] = []
@@ -1234,29 +1249,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._map_vars.add(_name)
             elif _spec.kind == "udt" and _spec.name:
                 self._udt_var_types.setdefault(_name, _spec.name)
-        # Table variables and params have NO C++ representation
-        # (SKIP_VAR_TYPES). A *method* call on such a receiver
-        # (``panel.cell(...)``, ``dash.merge_cells(...)``) is a visual no-op
-        # that must be dropped — but unlike the namespace form
-        # (``table.cell(...)``) the receiver is a bare var/param the
-        # namespace-based skip cannot see. Collect those names so
-        # ``_is_skip_expr`` can drop their method calls.
-        _SKIP_DECL_TYPES = set(SKIP_VAR_TYPES)
-        self._visual_drop_vars: set[str] = set()
-        for _node in self._walk_ast(self.ctx.ast):
-            if isinstance(_node, VarDecl):
-                if _node.type_hint in _SKIP_DECL_TYPES:
-                    self._visual_drop_vars.add(_node.name)
-                elif isinstance(_node.value, FuncCall):
-                    _fn, _ns = self._resolve_callee(_node.value.callee)
-                    if _fn == "new" and _ns in _SKIP_DECL_TYPES:
-                        self._visual_drop_vars.add(_node.name)
-            elif isinstance(_node, (FuncDef, MethodDef)):
-                _hints = (getattr(_node, "annotations", None) or {}).get("param_type_hints") or []
-                for _i, _p in enumerate(getattr(_node, "params", []) or []):
-                    _h = _hints[_i] if _i < len(_hints) else None
-                    if _h and str(_h).replace(" ", "") in _SKIP_DECL_TYPES:
-                        self._visual_drop_vars.add(_p)
         # Build the authored/analyzer data-member inventory for callable name
         # collisions. It precedes the security metadata below: a timeframe
         # computed by a user function (``tf = tfFromLabel(choice)``) renders
@@ -1540,6 +1532,17 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             or na_reference_cast_kind(node) is not None
         )
 
+    def _declares_inert_table(self, stmt: VarDecl) -> bool:
+        """``table t = ...`` or ``t = table.new(...)``: a table has no C++
+        value to initialize, so only an effect of the right side needs code."""
+        if stmt.type_hint:
+            declares = compact_type(stmt.type_hint) == "table"
+        else:
+            declares = self._is_table_call(stmt.value) and stmt.value.callee.member == "new"
+        return declares and (
+            stmt.value is None
+            or not self._expr_has_ordered_effect(stmt.value, tables=False))
+
     def _is_runtime_scalar_var_initializer(
             self, name: str, ptype, init_str: str, init_ast,
             drawing_cpp: str | None = None,
@@ -1553,8 +1556,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         on-bar-scope members that need declaration-site once guards.
         """
         if init_ast is None:
-            return False
-        if name in self._visual_drop_vars:
             return False
         if name in self._array_vars or name in self._map_vars \
                 or name in self._matrix_specs:
@@ -1915,9 +1916,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 and (
                     statement_ordered_aggregate
                     or nullable_collection_selection_decl_site
-                    or self._is_runtime_scalar_var_initializer(
-                        member_name, ptype, init_str, stmt.value, drawing_cpp,
-                        is_series, node_id in top_level_node_ids
+                    or (
+                        not self._declares_inert_table(stmt)
+                        and self._is_runtime_scalar_var_initializer(
+                            member_name, ptype, init_str, stmt.value, drawing_cpp,
+                            is_series, node_id in top_level_node_ids
+                        )
                     )
                 )
             )
@@ -3043,11 +3047,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     def _check_matrix_method_allowed(self, meth_name, recv_spec, node) -> None:
         """Validate matrix method against the receiver's element TypeSpec.
 
-        Centralises two gates that previously lived inline at three call sites
+        Centralises the gates that previously lived inline at three call sites
         in ``visit_call.py``:
 
         * Numeric-only methods (``det``, ``inv``, ``sum``, …) require
           ``matrix<float>``.
+        * ``median`` requires ``matrix<int>`` or ``matrix<float>``.
         * ``sort`` requires a primitive element (``int``/``bool``/``string``/
           ``float``); UDT element types are rejected.
 
@@ -3065,6 +3070,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     f"matrix.{meth_name} requires matrix<float>; got matrix<{elem_str}>",
                     hint="Numeric-only methods are not available for matrix<int>, matrix<bool>, matrix<string>, or matrix<UDT>.",
                 )
+        if meth_name == "median" and not (elem.kind == "primitive" and elem.name in ("int", "float")):
+            self._codegen_error(expr_start(node), *render_diagnostic("PF-E1063", {"name": meth_name}))
         if meth_name == "sort":
             if elem.kind == "primitive":
                 if elem.name not in MATRIX_SORT_ALLOWED_GENERIC_ELEMS and elem.name != "float":
@@ -6318,13 +6325,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # data/validation/udt-method-probe-20-udt-return-from-func.
                 udt_t = self._member_udt_type(name)
                 # Drawing handle global (L-N6 / U): map line/box/label/linefill
-                # to the C++ handle struct (the default is na, id=-1).
-                _draw_cpp = DRAWING_TYPE_TO_CPP.get(udt_t)
-                if _draw_cpp is not None:
-                    lines.append(f"    {_draw_cpp} {safe} = {_draw_cpp}{{}};")
-                else:
-                    udt_cpp = self._udt_handle_cpp_type(udt_t)
-                    lines.append(f"    {udt_cpp} {safe} = {udt_cpp}{{}};")
+                # to the C++ handle struct (the default is na, id=-1). A table
+                # has no value in the C++: it is a number, as in an array.
+                udt_cpp = self._type_spec_to_cpp(TypeSpec.udt(udt_t))
+                lines.append(f"    {udt_cpp} {safe} = {udt_cpp}{{}};")
             else:
                 cpp_type = self._plain_member_types[None, name]
                 default = self._default_for_type(cpp_type)
@@ -6467,6 +6471,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # if it introduces an unfamiliar declaration form).
         _script_state_declarations = lines[_script_state_decl_start:-1]
         self._runtime_security_declarations = _script_state_declarations
+        # The caches of precalculated indicators hold bars, not a script's list.
+        self._list_declarations = [
+            line for line in _script_state_declarations
+            if self._script_state_member_name(line) not in precalc_members]
         _script_state_members = self._collect_script_state_members(
             _script_state_declarations, precalc_members
         )
@@ -6657,7 +6665,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             from .array_slice import lower_storage
             cpp = lower_storage(cpp, self)
         self._settle_session_reads(cpp)
-        return cpp
+        from .run_stops import define_list_room
+        return define_list_room(cpp)
 
     # ------------------------------------------------------------------
     # Top-level emitters (_emit_includes / _emit_constructor / _emit_on_bar
@@ -7014,15 +7023,19 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if namespace is None and func_name in SKIP_FUNC_NAMES:
                 return ("bound_user_function" not in (node.annotations or {})
                         and not self._visual_effect_args(node))
-            if namespace in SKIP_NAMESPACES:
-                return True
-            if namespace in SKIP_VAR_TYPES:
-                return True
-            # Method call on a table-typed receiver var/param
-            # (``panel.cell(...)``). These types have no C++ representation, so
-            # the call is a visual no-op — drop it (mirrors the namespace form).
-            if namespace in self._visual_drop_vars:
-                return True
+            if isinstance(node.callee, MemberAccess):
+                # A table has no C++ representation, so its methods
+                # (``panel.cell(...)``) are visual no-ops like the functions
+                # of the visual namespaces. The receiver's own type decides,
+                # not its name: a script can give an array the name of a
+                # table, or of a namespace. A receiver or an argument that
+                # changes something (``make().cell(...)``) still runs.
+                if self._is_table_call(node):
+                    return not self._visual_effect_args(node)
+                root = node.callee.object
+                while isinstance(root, MemberAccess):
+                    root = root.object
+                return ValueBindings.namespace_name(root) in SKIP_NAMESPACES
             # strategy.risk.* — handled in _visit_stmt, not skipped
         if isinstance(node, MemberAccess):
             if ValueBindings.namespace_name(node.object) in SKIP_NAMESPACES:

@@ -210,6 +210,38 @@ the demand as unbounded when `calc_on_order_fills` is on. The receipt describes 
 and adds metadata only: generated trading code is unchanged, and a host that does
 not look for the export is unaffected.
 
+Every generated library also defines `strategy_memory_sites_api_version()`, which
+returns 1, and
+`strategy_memory_sites_receipt(handle, json, capacity, required, error, error_capacity)`,
+with the same checked-settings buffer protocol. Its immutable JSON states the
+lists (Pine arrays) the program can hold at one time, so that a host can work out
+from the script and its bars, before the run, the most memory they take. The JSON
+has no whitespace, and its keys stand in this order, not sorted:
+
+| Key | Meaning |
+| --- | --- |
+| `version` | 1 |
+| `recalculates` | whether the declaration sets `calc_on_order_fills = true`; the program then also writes down the changes of its lists that it may have to take back |
+| `lists_in_objects` | whether the script declares a type of its own. The run decides how many objects there are, and each stays in memory until the run ends, so they and the lists in them have no rows |
+| `longest_list` | the most elements a call gives a list when every length is a constant and no call makes a list longer; otherwise `null`, and the limit of 100000 holds |
+| `longest_label` | bytes, in UTF-8, of the longest order id, `from_entry`, `oca_name`, comment or alert text; `null` when the run or an input decides one of them |
+| `longest_pattern` | the same for the pattern of `str.match` |
+| `session_texts_made` | whether the session handed to `time()` or `time_close()` can be a text the run makes: not a constant, not an input and not `syminfo.session` |
+| `lists` | one row such as `{"bytes":8,"text":false,"var":true,"history":0}` for each list |
+
+A row's `bytes` is the size of one element; `text` says that the elements are
+strings, whose letters can take memory of their own; `var` says that the list
+lives from bar to bar, with or without the word `var`; `history` is the number of
+past copies the program keeps for `[]`: 0 when nothing reads a past list, the
+largest constant offset plus one but at least 2, and 500 or `max_bars_back` for an
+offset only the run knows. A list in a function has one row for each place that
+calls the function, and a call that makes a list of its own (`array.copy(a)`,
+`str.split(...)`, `matrix.row(m, 0)`) has a row too. A 0 in `longest_list`,
+`longest_label` or `longest_pattern` says that the script has none. Where the
+script leaves something open, the receipt states the larger demand: both arms of
+a conditional count, for example. Generated trading code is unchanged, and a host
+that does not look for the export is unaffected.
+
 Version 1 has `version`, `declarations`, `requests`, `requirements` and `unresolved`
 keys. Declarations include calculation cadence, close execution, magnifier,
 standard-OHLC fill mode, limit verification, currency and clock settings. Requests
@@ -251,6 +283,15 @@ code. Named `message` arguments are passed, and an omitted message stays empty.
 catches so a run stop propagates; only numeric parsing failures become `na`.
 The generated run wrappers retain inner codes. A legacy setter's first failure
 latches its English and `setting_rejected` identity for subsequent begins.
+
+An array holds at most 100000 elements, as on TradingView. The call that would
+make it longer (`array.push`, `array.unshift`, `array.insert`, `array.concat`,
+`array.new` and its typed forms, or a longer `request.security_lower_tf` result)
+stops the run with `pine_runtime_limit`, the typed arguments
+`{"limit":"array_elements","max":100000}` and TradingView's words, `Array is too
+large. Maximum size is 100000.`, also when the script would shorten the array
+right after the call. A script whose arrays stay at or under 100000 elements
+computes what it computed before.
 
 The paired engine provides `strategy_get_last_error_code` and
 `strategy_get_last_error_args` beside `strategy_get_last_error`; its run harness
@@ -878,7 +919,8 @@ Every `Diagnostic` (in `transpile_full(...)["diagnostics"]`, in a
   analysis, `3` `request.security`, `4` libraries and imports, `5` code
   generation, `6` array and matrix history, `7` `ta.*`. The support checker
   reports what it refuses inside a `switch` arm as a warning: `PF-W1nnn` with
-  `nnn` below 500 is `PF-E1nnn` there.
+  `nnn` below 500 is `PF-E1nnn` there. A call of a function that Pine does not
+  have is an error in every arm.
 - Severity (`Diagnostic.level`, the `severity` of a glue diagnostic and of a
   catalog entry): `"error"`, `"warning"` or, since 1.5.0, `"note"`. An error is
   fatal and raises `CompileError`. A warning and a note are nonfatal: a script

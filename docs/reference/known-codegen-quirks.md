@@ -482,13 +482,22 @@ you delete or weaken the special case, the test will tell you.
     default ending the body is `na` after an iteration that ran no arm).
     `emit_top`'s function emitter and `visit_stmt._emit_body_with_assign`
     handle each through `_statement_value_node` / `_emit_loop_with_assign`,
-    and return only a scalar or string value that fits the slot
-    (`_tail_value_fits`, judged from the statement, not its emitted local):
-    a drawing, UDT or collection handle keeps the statement-then-default
-    lowering it always compiled to. Any other last statement falls through
-    to the default return. An if without else (an else-if chain without a
-    final else, a switch without default) that runs no arm is `na` -- a
-    numeric or string na, false for a bool, `na<int64_t>()` for an `int` an
+    and return a value that fits the slot (`_tail_value_fits`, judged from
+    the statement, not its emitted local): a scalar in a scalar slot, a
+    string, and the handle of a drawing, an object or a collection in a slot
+    of its own type (`_left_value_spec` types the function and the arm with
+    it, `tests/test_declared_function_values.py`). A function whose
+    last statement declares or assigns an object or a collection gives it only
+    when some call reads the result, so nobody pays for a copy without a
+    reader: a call that stands alone as a statement reads nothing, nor does
+    one in the last line of a function whose own result nobody reads
+    (`unread_results.py`). A loop as a function's
+    last statement has no such type yet: a handle it leaves is dropped. So
+    is a handle in one arm of a function whose other arms return a scalar:
+    the arm runs, the result keeps its default. Any other last statement
+    falls through to the default return. An if without else (an else-if chain
+    without a final else, a switch without default) that runs no arm is `na` --
+    a numeric or string na, false for a bool, `na<int64_t>()` for an `int` an
     epoch reaches (see "Epoch ints") -- as a function's last statement,
     nested in a taken arm, and as the value a global, reassigned or local
     variable takes, which does not keep its previous bar's value
@@ -543,10 +552,34 @@ you delete or weaken the special case, the test will tell you.
     keeps its C++ (the 325 corpus, 277 gate and 1,430 population sources are
     byte-identical). TradingView's negative-index tape spells the left-first order
     (`tests/test_e2e_krunerr_array_negative_index.py`);
-    `tests/test_binop_operand_order.py` pins the form and the values. A
-    call's arguments are ordered only where a lowering binds them:
-    `_ordered_user_call_expr` stages a user call with a map effect or a
-    temporary receiver, `helpers.evaluate_args_once` (quirk 16) binds the
-    arguments a template reads more than once, and the checked `array.*`
-    lowerings bind receiver, index and value in turn.
+    `tests/test_binop_operand_order.py` pins the form and the values.
+    The parts of a call or a tuple have one question of their own on top of
+    this one, `visit_expr._parts_need_order`: does one part have an effect
+    that another part can see? Then `_ordered_user_call_expr` (script
+    functions and methods) or `_staged_parts_expr` (built-in calls, tuples,
+    requested expressions) makes each such part the parameter
+    `__pf_call_arg_N` of a lambda, the first part outermost, in the order of
+    the function's parameter list, also when the call names its arguments in
+    another order. A value is copied, because a later part can change the
+    element or the field it was read from; an array, a map or a matrix stays
+    the thing itself. A script function that never mentions a parameter does
+    not get that argument worked out: the missing value of its type stands
+    there instead when the argument has an effect. Both the order and the
+    argument that is left out are recorded on TradingView for functions; a
+    method called with names is not recorded and follows the same rule.
+    `tests/test_argument_order.py` pins the form and the values. A call with
+    at most one such part keeps its C++. Not covered: a script function
+    written out inside a requested expression, whose arguments stand where
+    its body reads them
+    ([#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
+    Nor, in the constructor of an object with a `table` field, an earlier
+    `int` argument written as a conditional `na` (`c ? f() : na`): it runs
+    after an effect in the table's argument
+    ([#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
+    There an earlier array that a call with an effect makes runs after it too
+    ([#779](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/779)).
+    Some lowerings bind their arguments anyway:
+    `helpers.evaluate_args_once` (quirk 16) those a template reads more than
+    once, and the checked `array.*` lowerings receiver, index and value in
+    turn.
 

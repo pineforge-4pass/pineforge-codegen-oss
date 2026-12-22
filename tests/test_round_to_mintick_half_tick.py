@@ -211,6 +211,73 @@ plot(pf_tick + pf_neg_tick)
         assert row == pytest.approx((wanted, -wanted), abs=1e-9), price
 
 
+# The rule is recorded on TradingView 2026-12-22: the whole part of the number, plus
+# the fraction's count of ticks over 1.0 / tick. The numbers are our own: three tenths
+# of a tick beside a multiple. Many results aren't the double nearest to the multiple.
+@pytest.mark.parametrize("tick, samples", [
+    (0.00001, (
+        (101127.3, 1.0112700000000001),
+        (102076.3, 1.0207600000000001),
+        (103103.3, 1.0310300000000001),
+        (12344.7, 0.12345000000000002),
+    )),
+    (0.00000001, (
+        (160493801.3, 1.6049380100000001),
+        (123456788.7, 1.2345678900000001),
+    )),
+    (0.000000001, (
+        (1925925612.3, 1.9259256120000001),
+        (2086419413.3, 2.0864194130000002),
+        (123456788.7, 0.12345678900000001),
+    )),
+    (0.0001, (
+        (10413.3, 1.0413000000000001),
+        (10595.3, 1.0594999999999999),
+        (12344.7, 1.2345),
+    )),
+    (0.0025, (
+        (481.3, 1.2025000000000001),
+        (494.3, 1.2349999999999999),
+        (12344.7, 30.8625),
+    )),
+    (0.01, (
+        (182.3, 1.8199999999999998),
+        (481.3, 4.8100000000000005),
+        (12344.7, 123.45),
+    )),
+    (5.0, (
+        (481.3, 2405.0),
+        (12344.7, 61725.0),
+    )),
+])
+def test_the_last_bit_of_a_rounded_number(tick, samples):
+    source = _HEADER + """pf_tick = math.round_to_mintick(close)
+pf_requested = request.security(syminfo.tickerid, "1", math.round_to_mintick(close))
+plot(pf_tick + pf_requested)
+"""
+    prices = [ticks * tick for ticks, _ in samples]
+    rows = _native_values(source, [(x, x, x) for x in prices], ("pf_tick", "pf_requested"), tick=tick)
+    for row, (_, wanted) in zip(rows, samples, strict=True):
+        assert row == (wanted, wanted)
+
+
+def test_an_order_at_a_rounded_price_stays_on_its_tick():
+    """With seven digits and a tick this small, a wrong last bit moves the order
+    one tick. The high of the second bar is the stop's own price."""
+    source = _HEADER + """if bar_index == 0
+    strategy.entry("buy", strategy.long, 1, stop = math.round_to_mintick(0.01000015))
+pf_held = strategy.position_size
+plot(pf_held)
+"""
+    assert 1_000_015 * 1e-8 > 0.01000015, "NOT COMPARED: the same last bit either way"
+    rows = _native_values(source, (
+        (0.01, 0.01, 0.01),
+        (0.01000005, 0.01, 0.01000015),
+        (0.01, 0.01, 0.01),
+    ), ("pf_held",), tick=1e-8)
+    assert [row[0] for row in rows] == [0, 1, 1]
+
+
 # Derived, not measured
 def test_decimal_tick_above_one_and_negative_precision():
     source = _HEADER + """pf_tick = math.round_to_mintick(close)

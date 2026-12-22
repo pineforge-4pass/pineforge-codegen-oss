@@ -12,15 +12,20 @@ from bisect import bisect_left
 
 from .analyzer import Analyzer
 from .analyzer.tables import BUILTIN_VARS
+from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
-    ASTNode, Assignment, ColorLiteral, ForInStmt, ForStmt, FuncCall,
+    ArgOrder, ASTNode, Assignment, ColorLiteral, ForInStmt, ForStmt, FuncCall,
     FuncDef, Identifier, IfStmt, MemberAccess, MethodDef, Program, SwitchStmt,
     TupleAssign, VarDecl, WhileStmt,
 )
 from .errors import Phase, SourceLocation
 from .limits import TimeBudget, syntax_children
+from .method_binding import (
+    MethodBindError, bind_method_call, method_receiver_is_used, signature_from_method_def,
+)
 from .signatures import BUILTIN_FUNCTIONS
 from .symbols import PineType, Symbol, SymbolTable
+from .written_types import compact_type
 
 
 _SCALAR_TYPES = {
@@ -307,6 +312,63 @@ def separate_builtin_functions(program: Program, budget: TimeBudget | None = Non
         AUTHORED_LOCAL_NAMES: {
             **(program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {}),
             **{private: name for name, private in visible.items()},
+        },
+    }
+
+
+def bind_table_methods(program: Program, budget: TimeBudget | None = None) -> None:
+    """Make a method on a table the function it is.
+
+    A table has no C++ value on which a method could be dispatched, so
+    ``panel.row(0)`` calls a function whose first parameter is the table. A
+    call the script's method cannot take is the table's own method of that
+    name. A repeated definition, or one that never reads its receiver, keeps
+    the checks of a method.
+    """
+    from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
+
+    definitions: dict[str, list[MethodDef]] = {}
+    for statement in program.body:
+        if isinstance(statement, MethodDef) and compact_type(statement.type_name) == "table":
+            definitions.setdefault(statement.name, []).append(statement)
+    signatures = {
+        name: signature_from_method_def(methods[0]) for name, methods in definitions.items()
+        if len(methods) == 1 and method_receiver_is_used(methods[0])
+    }
+    if not signatures:
+        return
+    allocate = _identity_allocator(program)
+    names = {name: allocate(f"pf_table_{name}") for name in signatures}
+    for node in _nodes(program):
+        if budget is not None:
+            budget.check(node.loc, phase=Phase.ANALYZER)
+        callee = node.callee if isinstance(node, FuncCall) else None
+        if (not isinstance(callee, MemberAccess) or callee.member not in names
+                or not ValueBindings.is_table(callee.object)):
+            continue
+        try:
+            bind_method_call(signatures[callee.member], node)
+        except MethodBindError:
+            continue
+        receiver = callee.object
+        node.callee = Identifier(name=names[callee.member], loc=callee.loc)
+        node.args = [receiver, *node.args]
+        order = (node.annotations or {}).get("call_arg_order")
+        if isinstance(order, ArgOrder):
+            node.annotations["call_arg_order"] = ArgOrder([receiver, *order])
+    for index, statement in enumerate(program.body):
+        if (isinstance(statement, MethodDef) and statement.name in names
+                and compact_type(statement.type_name) == "table"):
+            program.body[index] = FuncDef(
+                name=names[statement.name], params=statement.params, body=statement.body,
+                is_single_expr=statement.is_single_expr, loc=statement.loc,
+                annotations=statement.annotations,
+            )
+    program.annotations = {
+        **(program.annotations or {}),
+        AUTHORED_LOCAL_NAMES: {
+            **(program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {}),
+            **{private: f"table.{name}" for name, private in names.items()},
         },
     }
 

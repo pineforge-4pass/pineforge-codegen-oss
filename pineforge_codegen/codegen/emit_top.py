@@ -115,6 +115,7 @@ from ..library_inline import definition_dialect
 from ..limits import iter_ast_nodes
 from .drawing import DRAWING_LIFETIME_CPP, POLYLINE_HANDLE_CPP
 from .helpers import SECURITY_SERIES_MARK, cpp_code_only
+from .memory_sites import note_list
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_MARKER, timeframe_from_seconds_cpp
 from .tv_number_format import TV_NUMBER_FORMAT_CPP
 from .tv_string_trim import TV_STRING_TRIM_CPP, TV_STRING_TRIM_MARKER, TV_STRING_TRIM_NAME
@@ -122,7 +123,7 @@ from .tv_string_units import TV_STRING_UNITS_CPP, TV_STRING_UNITS_MARKER
 from .unicode_case import CASE_MAPPING_CPP, CASE_MAPPING_MARKER
 
 
-# Keep the late-selected include beside the headers the C++ allowlist reads.
+# Keep the late-selected include beside the headers the C++ allowlist lists.
 ENUM_STRING_INCLUDE = '#include <pineforge/source/pine_policy_support.hpp>'
 LOOP_CLOCK_INCLUDE = '#include <array>\n#include <chrono>'
 LOOP_WATCHDOG_CPP = """struct @TYPE@ {
@@ -266,9 +267,9 @@ class TopLevelEmitter:
     # The text behind the header and feature-macro columns of
     # ``_TA_PINE_LAYER_CLASSES`` and ``_TA_SERIES_LENGTH_CLASSES``
     # (codegen/ta.py). Each line is one whole literal of this module: the
-    # generated-C++ allowlist reads its allowed ``#include`` set and its fixed
-    # ``#error`` texts from this file (cpp_allowlist.py), and a message is C++
-    # text only inside its quotes (scripts/gen_host_members.py).
+    # generated-C++ allowlist's table (cpp_allowlist_table.py) lists its
+    # ``#include`` names and ``#error`` lines as they are spelled here, and a
+    # message is C++ text only inside its quotes (scripts/gen_host_members.py).
     #
     # The include line of every engine header a Pine-layer type is declared
     # in, by the key the class tables name it with, in the order the lines
@@ -2927,7 +2928,12 @@ private:
         if self._security_calls:
             # If there are security calls, use the full run path. Pass empty strings
             # so the C++ runtime auto-detects input_tf from bar timestamps.
+            # This entry has no magnifier argument: -1 says that none was given.
+            lines.append("#ifdef PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1")
+            lines.append('        strat->run(bars, n, "", "", -1, 4, MagnifierDistribution::ENDPOINTS);')
+            lines.append("#else")
             lines.append('        strat->run(bars, n, "", "", false, 4, MagnifierDistribution::ENDPOINTS);')
+            lines.append("#endif")
         else:
             lines.append("        strat->run(bars, n);")
         lines.append("        if (!strat->_pf_refuse_failed_setting(out)) strat->fill_report(out);")
@@ -2950,6 +2956,24 @@ private:
         lines.append("#endif")
         lines.append('        std::string itf = input_tf ? input_tf : "";')
         lines.append('        std::string stf = script_tf ? script_tf : "";')
+        # An engine with this mark takes the number as it is: 0 is off, a
+        # positive number is on, a negative number means that none was given,
+        # and only then does the script's own declaration count. There
+        # run(bars, n) means "none was given" too, so for a script that
+        # declares the magnifier the short call has to say 0 itself. Either
+        # way an off run without timeframes ignores the sample arguments.
+        # An older engine takes a bool, and a negative number is 0 for it.
+        lines.append("#ifdef PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1")
+        if not self._security_calls:
+            if self._declares_bar_magnifier():
+                lines.append('        if (bar_magnifier == 0 && itf.empty() && stf.empty()) '
+                             'strat->run(bars, n, "", "", 0, 4, MagnifierDistribution::ENDPOINTS); else')
+            else:
+                lines.append("        if (bar_magnifier <= 0 && itf.empty() && stf.empty()) strat->run(bars, n); else")
+        lines.append("        strat->run(bars, n, itf, stf, bar_magnifier, magnifier_samples,")
+        lines.append("                   static_cast<MagnifierDistribution>(magnifier_dist));")
+        lines.append("#else")
+        lines.append("        if (bar_magnifier < 0) bar_magnifier = 0;")
         if self._security_calls:
             # Pass empty strings through — the C++ runtime auto-detects input_tf from bar timestamps.
             # script_tf defaults to input_tf in the runtime if empty.
@@ -2984,6 +3008,7 @@ private:
             lines.append("            strat->run(bars, n, itf, stf, bar_magnifier != 0, magnifier_samples,")
             lines.append("                       static_cast<MagnifierDistribution>(magnifier_dist));")
             lines.append("        }")
+        lines.append("#endif")
         lines.append("        if (!strat->_pf_refuse_failed_setting(out)) strat->fill_report(out);")
         lines.append("    }")
         lines.extend([
@@ -3369,6 +3394,8 @@ private:
                 cpp_t = (f"_PFArrayHistoryValue<{cpp_t}>"
                          if (fi.name, i) in self.ctx.nullable_array_parameters
                          else f"{cpp_t}&")
+                if not cpp_t.endswith("&"):  # handed over as a list of its own
+                    note_list(self, node, cpp_t, 0, ("parameter", i))
             cpp_t = self._index_int_type(cpp_t, (id(node), p))
             param_strs.append(f"{cpp_t} {self._safe_name(p)}")
             self._current_func_param_types[p] = cpp_t
@@ -3393,14 +3420,12 @@ private:
             # Infer actual tuple element types from function body's last expression
             tuple_types_list = self._infer_tuple_types(node, fi.tuple_element_count)
             ret_type = f"std::tuple<{', '.join(tuple_types_list)}>"
-        elif return_udt_name:
+        elif return_udt or return_udt_name in DRAWING_TYPE_TO_CPP:
             # A function returning a drawing handle must emit the C++ handle
             # struct (Line/Box/Label/Linefill), not the unknown lowercase name.
+            # A table is no value in the C++, so its function returns a number.
             ret_type = DRAWING_TYPE_TO_CPP.get(
-                return_udt_name,
-                self._udt_handle_cpp_type(return_udt_name)
-                if return_udt
-                else return_udt_name,
+                return_udt_name, self._udt_handle_cpp_type(return_udt_name),
             )
         elif self._func_int_return_uses_wide_history(
             fi, call_site_idx=call_site_idx
@@ -3577,9 +3602,12 @@ private:
         if node.is_single_expr and node.body:
             hoisted = self._emit_lazy_call_history_hoists(node.body[0], lines, indent=2)
             expr = node.body[0].expr if isinstance(node.body[0], ExprStmt) else None
-            if expr and self._call_is_void(expr):
-                # void setter as the sole body expr — emit as statement, fall
-                # through to the default return.
+            if expr and (self._call_is_void(expr)
+                         or (self._is_table_call(expr)
+                             and ValueBindings.is_table(expr.callee.object))):
+                # void setter, or a method of a table, as the sole body expr —
+                # emit as statement, fall through to the default return. A
+                # function of the ``table`` namespace returns its own 0 below.
                 self._visit_stmt(node.body[0], lines, indent=2)
             elif expr:
                 ret_cpp = self._coerce_int_slot(
@@ -3596,13 +3624,15 @@ private:
                 self._clear_lazy_call_history_hoists(hoisted)
                 hoisted = self._emit_lazy_call_history_hoists(s, lines, indent=2)
                 if i == len(node.body) - 1 and isinstance(s, ExprStmt):
-                    # A void drawing setter / delete / visual-noop, or a dropped
+                    # A void drawing setter / delete / visual-noop, or a
                     # table/polyline method call (``panel.cell(...)``), used as
                     # the last statement cannot be the return value (it lowers to
                     # a void / no-op C++ call). Emit it as a plain statement
-                    # (which ``_is_skip_expr`` drops) and let the default-return
-                    # path below supply the function's result.
-                    if self._call_is_void(s.expr) or self._is_skip_expr(s.expr):
+                    # (which ``_is_skip_expr`` drops unless an argument has an
+                    # effect) and let the default-return path below supply the
+                    # function's result.
+                    if (self._call_is_void(s.expr) or self._is_skip_expr(s.expr)
+                            or self._is_table_call(s.expr)):
                         self._visit_stmt(s, lines, indent=2)
                     else:
                         ret_cpp = self._coerce_int_slot(
@@ -3640,6 +3670,7 @@ private:
                             else self._int_slot_cpp_type(None, ret_type)
                         ),
                         slot_cpp_type=None if fi.returns_tuple else ret_type,
+                        function_result=True,
                     )
                     lines.append("        return _func_ret;")
                     emitted_return = True

@@ -9,6 +9,7 @@ from pineforge_codegen.codegen.run_stops import (
 )
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
 from tests._cpp_tokens import code_only, regions
+from tests._list_memory import without_list_memory
 from tests._numeric_expected import integer_store, prior_integer_casts, require_numeric_hunk
 
 
@@ -43,8 +44,34 @@ _UNFILLED_ORDER_BLOCKS = (
 )
 
 
+# The wrapper lines that hand the bar-magnifier number on as it is. They only
+# surround the earlier lines, so without them the earlier text is left.
+_MAGNIFIER_NUMBER_BLOCKS = (
+    '        if (bar_magnifier <= 0 && itf.empty() && stf.empty()) strat->run(bars, n); else\n',
+    '        if (bar_magnifier == 0 && itf.empty() && stf.empty()) '
+    'strat->run(bars, n, "", "", 0, 4, MagnifierDistribution::ENDPOINTS); else\n',
+    '#ifdef PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1\n'
+    '        strat->run(bars, n, itf, stf, bar_magnifier, magnifier_samples,\n'
+    '                   static_cast<MagnifierDistribution>(magnifier_dist));\n'
+    '#else\n'
+    '        if (bar_magnifier < 0) bar_magnifier = 0;\n',
+    '#ifdef PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1\n'
+    '        strat->run(bars, n, "", "", -1, 4, MagnifierDistribution::ENDPOINTS);\n'
+    '#else\n',
+)
+_FILL_REPORT = '        if (!strat->_pf_refuse_failed_setting(out)) strat->fill_report(out);\n'
+
+
+def without_magnifier_number(cpp: str) -> str:
+    """Restore the wrappers that fold the bar-magnifier number to a bool."""
+    for block in _MAGNIFIER_NUMBER_BLOCKS:
+        cpp = cpp.replace(block, "", 1)
+    return cpp.replace('#endif\n' + _FILL_REPORT, _FILL_REPORT)
+
+
 def legacy_settings_freeze(cpp: str) -> str:
-    """Restore the two historical guards and their sorted host read."""
+    """Restore the wrappers, the two historical guards and their sorted host read."""
+    cpp = without_list_memory(without_magnifier_number(cpp))
     guard = (
         '        ::pineforge::checked_settings::require(stream_phase_ == StreamPhase::IDLE, '
         '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);\n'
@@ -146,6 +173,18 @@ def legacy_symbol_key_cpp(cpp: str) -> str:
     cpp = cpp.replace(_PRO_NAME_BLOCK, _TICKER_LINE)
     cpp = cpp.replace("symbol_facts_.find(_pf_symbol_key)", "symbol_facts_.find(symbol)")
     return cpp.replace("feed.instrument != _pf_symbol_key", "feed.instrument != symbol")
+
+
+def with_update_sums_in_parentheses(cpp: str, source: str) -> str:
+    """Restore ``x += (a + b);`` where ``x`` now takes the parts one by one.
+
+    Only for a name the script updates so: ``x := x + a + b`` has always been
+    ``x = ((x + a) + b);``.
+    """
+    for name in set(re.findall(r"\b(\w+) \+= \w+ \+ \w+", source)):
+        cpp = re.sub(rf"\b{name} = \(\({name} \+ (\w+)\) \+ (\w+)\);",
+                     rf"{name} += (\1 + \2);", cpp)
+    return cpp
 
 
 def with_country_derivation(cpp: str) -> str:
@@ -459,7 +498,7 @@ def without_source_rename(cpp: str) -> str:
 
 
 def _without_run_failure_scaffold(cpp: str) -> str:
-    cpp = cpp.replace(RUN_STOP_SHIMS_CPP + '\n', '')
+    cpp = without_list_memory(cpp).replace(RUN_STOP_SHIMS_CPP + '\n', '')
     output = []
     stack = []
     active = True
@@ -527,7 +566,7 @@ def without_trade_history_policy(cpp: str) -> str:
     exports are removed as well (``without_id_sites_receipt``), and so is the
     conditional timezone stop macro block (``without_timezone_stop_macros``).
     """
-    cpp = without_timezone_stop_macros(cpp)
+    cpp = without_timezone_stop_macros(without_list_memory(cpp))
     cpp = without_id_sites_receipt(cpp)
     cpp = cpp.replace(
         '        this->configure_pine_strategy(cfg);\n',
@@ -564,6 +603,7 @@ def without_restore_script_state(cpp: str) -> str:
 
 
 def legacy_cpp(cpp: str) -> str:
+    cpp = without_magnifier_number(cpp)
     # Coded-stop ABIs are additive; retain their actual call-site changes.
     cpp = _without_run_failure_scaffold(cpp)
     # The trade-history policy and per-strategy reader export are also

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import itertools
 import re
+import subprocess
 
 import pytest
 
-from tests._legacy_cpp import legacy_cpp
+from tests import _compile as compile_env
+from tests._legacy_cpp import legacy_cpp, without_magnifier_number
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError, Phase
 
@@ -540,6 +543,176 @@ def test_an_earlier_constant_enables_the_bar_magnifier_export():
     assert extern_c.endswith(_MAGNIFIER_EXPORT)
     messages = [d.message for d in result["diagnostics"]]
     assert not any("not a literal bool" in m and "without one" in m for m in messages), messages
+
+
+# A host that records which run(...) the exported functions call. Number is the
+# type of its magnifier switch: int in an engine with the mark, otherwise bool.
+_MAGNIFIER_MARK = "PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1"
+_RECORDING_HOST = '''#include <exception>
+#include <iostream>
+#include <string>
+struct Bar {};
+struct ReportC {};
+enum class MagnifierDistribution { UNIFORM, COSINE, TRIANGLE, ENDPOINTS };
+template <class Number>
+struct RecordingHost {
+    std::string call;
+    void run(const Bar*, int) { call = "run(bars, n)"; }
+    void run(const Bar*, int, const std::string& input_tf, const std::string& script_tf,
+             Number bar_magnifier, int samples, MagnifierDistribution distribution) {
+        call = input_tf + "|" + script_tf + "|" + std::to_string(bar_magnifier) + "|"
+             + std::to_string(samples) + "|" + std::to_string(static_cast<int>(distribution));
+    }
+    bool _pf_refuse_failed_setting(ReportC*) { return false; }
+    void fill_report(ReportC*) {}
+    void _pf_record_failure(const char*, const std::exception&) {}
+    void _pf_record_failure(const char*, const char*) {}
+};
+'''
+_SHORT_CALL = "run(bars, n)"
+_TIMEFRAMES = (("", ""), ("15", ""), ("", "240"))
+_each_timeframe = pytest.mark.parametrize(
+    "timeframes", _TIMEFRAMES, ids=("no-timeframe", "input-timeframe", "script-timeframe"))
+_each_request = pytest.mark.parametrize(
+    "has_request", (False, True), ids=("no-request", "request"))
+_each_declaration = pytest.mark.parametrize(
+    "declared", (False, True), ids=("undeclared", "declared"))
+
+
+def _full_call(timeframes, number, samples=7, distribution=1):
+    return "|".join(map(str, (*timeframes, number, samples, distribution)))
+
+
+def _run_exports(declared: bool, has_request: bool) -> str:
+    """run_backtest and run_backtest_full of one script, as emitted."""
+    pine = _MAGNIFIER_SOURCE.format(declaration=", use_bar_magnifier=true" if declared else "")
+    if has_request:
+        pine = pine.replace(
+            "if close > open",
+            'daily = request.security(syminfo.tickerid, "D", close)\nif close > daily')
+    cpp = transpile(pine)
+    return cpp[cpp.index("    void run_backtest(void* s,"):
+               cpp.index("    void strategy_free(void* s)")]
+
+
+@pytest.fixture(scope="module")
+def recorded_calls(tmp_path_factory):
+    """The run(...) that each export makes, for every script, engine and number."""
+    if compile_env._COMPILER is None:
+        pytest.skip("C++ compiler unavailable")
+    program = [_RECORDING_HOST]
+    main = []
+    keys = []
+    for declared, has_request in itertools.product((False, True), repeat=2):
+        emitted = _run_exports(declared, has_request)
+        for engine, directive, number_type, exports in (
+            ("with mark", "define", "int", emitted),
+            ("without mark", "undef", "bool", emitted),
+            ("with mark, earlier text", "define", "int", without_magnifier_number(emitted)),
+        ):
+            scope = f"exports_{len(program)}"
+            program.append(
+                f"#{directive} {_MAGNIFIER_MARK}\n"
+                f"namespace {scope} {{\n"
+                f"struct GeneratedStrategy : RecordingHost<{number_type}> {{}};\n"
+                f"{exports}}}\n")
+            calls = {"run_backtest": "run_backtest(&host, nullptr, 0, nullptr)"}
+            for timeframes, number in itertools.product(_TIMEFRAMES, (0, 1, -1)):
+                input_tf, script_tf = timeframes
+                calls[timeframes, number] = (
+                    f'run_backtest_full(&host, nullptr, 0, "{input_tf}", "{script_tf}", '
+                    f"{number}, 7, 1, nullptr)")
+            for key, call in calls.items():
+                keys.append((engine, declared, has_request, key))
+                main.append(f"    {{ {scope}::GeneratedStrategy host; {scope}::{call}; "
+                            "std::cout << host.call << '\\n'; }\n")
+    directory = tmp_path_factory.mktemp("magnifier_number")
+    source = directory / "exports.cpp"
+    binary = directory / "exports"
+    source.write_text("".join([*program, "int main() {\n", *main, "}\n"]), encoding="utf-8")
+    build = subprocess.run(
+        [compile_env._COMPILER, "-std=c++17", "-O0", str(source), "-o", str(binary)],
+        capture_output=True, text=True)
+    assert build.returncode == 0, build.stderr[:4000]
+    run = subprocess.run([str(binary)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    return dict(zip(keys, run.stdout.splitlines(), strict=True))
+
+
+@_each_timeframe
+@_each_request
+@_each_declaration
+def test_an_engine_with_the_mark_gets_the_magnifier_number_itself(
+    recorded_calls, declared, has_request, timeframes,
+):
+    # pineforge.h: "0: off. Positive: on. Negative: as the script declares, else off."
+    expected = {number: _full_call(timeframes, number) for number in (0, 1, -1)}
+    if timeframes == ("", "") and not has_request:
+        if declared:
+            # run(bars, n) gives no number, so there the declaration would count.
+            expected[0] = _full_call(timeframes, 0, samples=4, distribution=3)
+        else:
+            expected[0] = expected[-1] = _SHORT_CALL
+    assert {number: recorded_calls["with mark", declared, has_request, (timeframes, number)]
+            for number in expected} == expected
+
+
+@_each_timeframe
+@_each_request
+@_each_declaration
+def test_an_engine_without_the_mark_never_gets_a_negative_magnifier_number(
+    recorded_calls, declared, has_request, timeframes,
+):
+    # Its switch is a bool, which would take a negative number as on.
+    expected = {0: _full_call(timeframes, 0), 1: _full_call(timeframes, 1),
+                -1: _full_call(timeframes, 0)}
+    if timeframes == ("", "") and not has_request:
+        expected[0] = expected[-1] = _SHORT_CALL
+    assert {number: recorded_calls["without mark", declared, has_request, (timeframes, number)]
+            for number in expected} == expected
+
+
+@_each_timeframe
+@_each_request
+@_each_declaration
+def test_earlier_exports_hand_their_switch_to_an_engine_with_the_mark(
+    recorded_calls, declared, has_request, timeframes,
+):
+    # Such text still compiles there, and its false and true arrive as 0 and 1.
+    expected = {number: _full_call(timeframes, number) for number in (0, 1)}
+    if timeframes == ("", "") and not has_request:
+        # No number is given here. That is off, unless the script declares the
+        # magnifier; such a script has to be generated again for this engine.
+        expected[0] = _SHORT_CALL
+    assert {number: recorded_calls[
+                "with mark, earlier text", declared, has_request, (timeframes, number)]
+            for number in expected} == expected
+
+
+@_each_declaration
+@pytest.mark.parametrize(("engine", "number"), (("with mark", -1), ("without mark", 0)))
+def test_run_backtest_gives_no_magnifier_number(recorded_calls, engine, number, declared):
+    # It has no such argument. A full run says so with -1, or with an older engine's default.
+    assert recorded_calls[engine, declared, False, "run_backtest"] == _SHORT_CALL
+    assert recorded_calls[engine, declared, True, "run_backtest"] == _full_call(
+        ("", ""), number, samples=4, distribution=3)
+
+
+@_each_request
+def test_the_declaration_changes_only_the_added_magnifier_lines(has_request):
+    # Comparisons with earlier text take these lines out (tests/_legacy_cpp.py).
+    undeclared, declared = (without_magnifier_number(_run_exports(flag, has_request))
+                            for flag in (False, True))
+    assert declared == undeclared
+    assert _MAGNIFIER_MARK not in undeclared
+
+
+def test_the_checked_run_hands_the_same_magnifier_number_on():
+    cpp = transpile(_MAGNIFIER_SOURCE.format(declaration=""))
+    checked = cpp[cpp.index("    int run_backtest_full_checked("):]
+    call = checked[checked.index("_pf_run_backtest_full_impl("):].partition(";")[0]
+    assert call == ("_pf_run_backtest_full_impl(s, bars, n, input_tf, script_tf, "
+                    "bar_magnifier, magnifier_samples, magnifier_dist, out)")
 
 
 # TradingView's Pine v6 defaults for an omitted initial_capital,

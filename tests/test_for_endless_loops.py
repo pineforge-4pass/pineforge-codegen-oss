@@ -13,7 +13,10 @@ from pineforge_codegen.codegen.endless_for import plan_endless_for_loops
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
-from tests._legacy_cpp import with_country_derivation, without_loop_watchdog, without_max_unfilled_orders
+from tests._legacy_cpp import (
+    with_country_derivation, with_update_sums_in_parentheses, without_loop_watchdog,
+    without_max_unfilled_orders,
+)
 from tests._endless_for_cases import (
     BASELINE, BASELINE_SOURCES, CONTROLS, FIXTURES, FUNCTION_RUNS,
     LATER_FINITE_LOOP, LATER_LOOP_SOURCES, LATER_LOOP_TARGETS,
@@ -95,6 +98,8 @@ def _assert_prior_cpp(name, prior_cpp_hashes):
     cpp = without_ordered_na_predicate(cpp)
     cpp = without_nonfinite_float_forms(cpp)
     cpp = with_country_derivation(cpp)
+    # TradingView adds the parts of ``acc += walkIndex + 1`` one by one.
+    cpp = with_update_sums_in_parentheses(cpp, BASELINE_SOURCES[name])
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == (
         prior_cpp_hashes[name]["cpp_sha256"]
     ), f"C++ differs from the prior counted-loop lowering: {name}"

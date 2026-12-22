@@ -61,6 +61,7 @@ from ..symbols import (
     method_receiver_type_name,
     unify_type_specs,
 )
+from ..unread_results import result_is_unread
 from .operators import join_value_types, reference_value_type
 from .value_bindings import ValueBindings
 
@@ -358,6 +359,40 @@ class TypeHelper:
                 return None
         return result
 
+    def _left_value_spec(self, stmt: VarDecl | Assignment) -> TypeSpec | None:
+        """The collection, drawing or object a body's last statement leaves.
+
+        A body that ends in ``T x = e`` or ``x := e`` has the value of ``x``,
+        and one that ends in ``obj.f := e`` the value of the field, as if the
+        bare name stood below it. A scalar, a string and an enum are typed by
+        the statement's own visit and are not answered here. Where no call
+        reads the result only a drawing is: a copy would be for nobody.
+        """
+        spec = None
+        declaration = (
+            (id(stmt), stmt.name) if isinstance(stmt, VarDecl)
+            else ValueBindings.write_declaration(stmt.target)
+            if isinstance(stmt.target, Identifier) else None
+        )
+        if declaration is not None and declaration[0] in self._var_decl_types_by_node:
+            # The declaration's own type: its name can have left the scope.
+            spec = self._var_decl_types_by_node[declaration[0]][1]
+        elif isinstance(stmt, VarDecl):
+            spec = (self._type_spec_from_hint(stmt.type_hint) if stmt.type_hint
+                    else self._type_spec_from_expr(stmt.value))
+        elif isinstance(stmt.target, (Identifier, MemberAccess)):
+            spec = (self._type_spec_from_expr(stmt.target)
+                    or self._type_spec_from_expr(stmt.value))
+        if spec is None or spec.kind not in {"array", "map", "matrix", "udt"}:
+            return None
+        if spec.kind == "udt" and spec.name in _DRAWING_TYPE_NAMES:
+            return spec
+        # A table, for one, is no value in the C++.
+        if (result_is_unread(stmt)
+                or (spec.kind == "udt" and spec.name not in self._udt_fields)):
+            return None
+        return spec
+
     def _ternary_type_specs(
         self, value: Ternary,
     ) -> dict[int, tuple[TypeSpec | None, bool]]:
@@ -563,6 +598,8 @@ class TypeHelper:
                 self._type_spec_from_expr(default_terminal),
             ))
             return self._selection_type_spec(branches)
+        if isinstance(value, (VarDecl, Assignment)):
+            return self._left_value_spec(value)
         if isinstance(value, FuncCall):
             exact = getattr(
                 self, "_callable_bound_return_specs_by_node", {}
@@ -801,8 +838,10 @@ class TypeHelper:
             if fname and fname in getattr(self, "_func_return_type_specs", {}):
                 return self._func_return_type_specs[fname]
             if fname and fname in getattr(self, "_func_udt_return_types", {}):
+                # A drawing or an object of the script's own type, so that a
+                # function that ends in this call returns it too.
                 udt_return = self._func_udt_return_types[fname]
-                if udt_return in _DRAWING_TYPE_NAMES:
+                if udt_return in _DRAWING_TYPE_NAMES or udt_return in self._udt_fields:
                     return TypeSpec.udt(udt_return)
         if isinstance(value, Identifier):
             sym = self._identifier_symbol(value)

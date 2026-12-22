@@ -97,6 +97,8 @@ from .helpers import (
     cpp_code_only, na_preserving_int_cast, pine_index_int_cast,
     requested_string_global, unary_sign_cpp,
 )
+from .memory_sites import note_list
+from .run_stops import list_room
 from ..security_contexts import (
     GLOBAL_ANNOTATION, TIMEFRAME_SOURCES_ANNOTATION, UNREACHED_ANNOTATION,
     _FIXED_INPUT_KINDS, _request_name, _request_payload, is_chart_symbol,
@@ -4682,14 +4684,18 @@ class SecurityEmitter:
         # Argument preludes can themselves read state. Keep them in the
         # cache miss, in the binding scope of this reach.
         body = []
-        scope = self._security_open_scope()
-        try:
+
+        def step() -> str:
             args = self._security_ta_compute_args_for_site(
                 sec_id, site, ta_results, security_mutable_names, stack, emitted_lines=body)
+            return (f"{slot_is_new} ? {member}.compute({args}) "
+                    f": {member}.recompute({args})")
+
+        scope = self._security_open_scope()
+        try:
+            value = self._staged_call_expr(site.node, step)
         finally:
             self._security_scope_path = scope
-        value = (f"{slot_is_new} ? {member}.compute({args}) "
-                 f": {member}.recompute({args})")
         if idx in self._security_ta_hist_idx_by_sec.get(sec_id, ()) and not site.returns_tuple:
             value = self._security_stage_ta_history(member, value)
         body.append(f"            {cached} = {value};")
@@ -5842,6 +5848,14 @@ class SecurityEmitter:
         helper_binding_stack: tuple[dict[str, ASTNode], ...],
         emitted_lines: list[str] | None,
     ) -> str:
+        self._refuse_called_variable(node, "math", sigs.MATH_CONSTANTS)
+        staged = self._staged_parts_expr(
+            node, self._call_parts(node),
+            lambda: self._build_security_math_call(
+                sec_id, func_name, node, ta_range, ta_results, resolving,
+                security_mutable_names, helper_binding_stack, emitted_lines))
+        if staged is not None:
+            return staged
         visit = lambda arg: self._build_security_expr(
             sec_id,
             arg,
@@ -9936,19 +9950,25 @@ class SecurityEmitter:
         # Its arguments are built in the evaluator's own lines: a bound
         # global first read by this variant is declared after the lines the
         # arguments have emitted, and ahead of any block still open.
-        compute_args = self._security_ta_compute_args_for_site(
-            sec_id,
-            self.ctx.ta_call_sites[idx],
-            ta_results,
-            security_mutable_names,
-            variant.get("binding_stack", ()),
-            emitted_lines=lines,
-        )
+        site = self.ctx.ta_call_sites[idx]
         var_name = variant["result_name"]
         sec_name = variant["member_name"]
-        lines.append(f"        auto {var_name} = security_series_slot_is_new({sec_id}) "
-                     f"? {sec_name}.compute({compute_args}) "
-                     f": {sec_name}.recompute({compute_args});")
+
+        def step() -> str:
+            compute_args = self._security_ta_compute_args_for_site(
+                sec_id,
+                site,
+                ta_results,
+                security_mutable_names,
+                variant.get("binding_stack", ()),
+                emitted_lines=lines,
+            )
+            return (f"security_series_slot_is_new({sec_id}) "
+                    f"? {sec_name}.compute({compute_args}) "
+                    f": {sec_name}.recompute({compute_args})")
+
+        value = self._staged_call_expr(site.node, step)
+        lines.append(f"        auto {var_name} = {value};")
         ta_results[(idx, variant["signature"])] = var_name
 
     def _security_note_ta_read(self, key: tuple) -> None:
@@ -10337,6 +10357,7 @@ class SecurityEmitter:
                 inferred = self._infer_cpp_type_for_security_elem(site.node)
                 if inferred == "bool" or inferred.startswith("std::vector<"):
                     cpp_t = inferred
+            note_list(self, site.node, cpp_t, 11, ("sample", idx))  # pivot levels
             self._security_shared_definitions.append(
                 f"        std::optional<{cpp_t}> {variant['member_name']}_sample;")
 
@@ -10500,9 +10521,9 @@ class SecurityEmitter:
                             "[](auto _pf_v) { return is_na(_pf_v) ? na<double>() "
                             f": static_cast<double>(_pf_v); }}({value})"
                         )
+                    target = f"std::get<{index}>(_req_sec_lower_tf_{sec_id})"
                     publish.append(
-                        f"        std::get<{index}>(_req_sec_lower_tf_{sec_id})"
-                        f".push_back({value});"
+                        f"        {target}.push_back({list_room(f'{target}.size()')}{value});"
                     )
             else:
                 # Match the accumulator's element type before adapting its value.
@@ -10522,7 +10543,8 @@ class SecurityEmitter:
                     f"        if (security_lower_tf_sub_bar_index({sec_id}) == 0)"
                     f" _req_sec_lower_tf_{sec_id}.clear();"
                 )
-                publish.append(f"        _req_sec_lower_tf_{sec_id}.push_back({expr_cpp});")
+                room = list_room(f"_req_sec_lower_tf_{sec_id}.size()")
+                publish.append(f"        _req_sec_lower_tf_{sec_id}.push_back({room}{expr_cpp});")
             if foreign:
                 lines.append("        if (is_complete) {")
                 lines.extend("    " + statement for statement in publish)
@@ -10969,6 +10991,8 @@ class SecurityEmitter:
                 name = f"_pf_shared_{sec_id}_{len(definitions)}"
                 definitions.append(f"        const auto {name} = {value};")
                 values[receiver.name] = name
+                note_list(self, decl.value, self._type_spec_to_cpp(spec), len(decl.value.args),
+                          ("request", sec_id))
             index_cpp = self._build_security_expr(
                 sec_id, index, ta_range, ta_results, resolving, mutable_names, bindings, lines,
                 lower_call=index_call)
@@ -10991,7 +11015,9 @@ class SecurityEmitter:
         value, index = self._security_array_operands((node.object, node.index, *plan), args)
         # Only replayable inputs reach this point. A skipped read can use
         # the same requested initializer without evaluating its index.
-        inner = f"std::make_shared<const {self._type_spec_to_cpp(plan[1])}>({value})"
+        cpp_type = self._type_spec_to_cpp(plan[1])
+        note_list(self, node, cpp_type, 0, ("request", args[0]), 2)
+        inner = f"std::make_shared<const {cpp_type}>({value})"
         snapshot = self._security_expression_history_read(
             args[0], node, meta, inner, index, args[5],
             fallback=inner if meta["may_skip"] else None)
@@ -11047,6 +11073,10 @@ class SecurityEmitter:
                              helper_binding_stack=None, emitted_lines=None, **options):
         args = (ta_range, ta_results, resolving, security_mutable_names,
                 helper_binding_stack, emitted_lines)
+        if self._holds_part(expr_node):
+            return self._held_part(
+                expr_node,
+                lambda part: self._build_security_expr(sec_id, part, *args, **options))
         if id(expr_node) in getattr(self, "_index_int_stores", ()):
             # The selected write already handles the producer. Do not
             # re-enter the getter's inline conversion on the same call.
@@ -12011,6 +12041,13 @@ class SecurityEmitter:
             # ``f(src) => [src, src + 1]``) and can emit an undeclared ``src``.
             # Recursive lowering also composes helper locals, HTF history, and
             # TA results for arbitrary supported tuple arity.
+            staged = self._staged_parts_expr(
+                expr_node, expr_node.elements,
+                lambda: self._ordinary_security_expr(
+                    sec_id, expr_node, ta_range, ta_results, resolving,
+                    security_mutable_names, helper_binding_stack, emitted_lines))
+            if staged is not None:
+                return staged
             elements = [
                 self._build_security_expr(
                     sec_id,
@@ -12345,16 +12382,20 @@ class SecurityEmitter:
                 (sec_id, idx, sig),
                 f"_sec{sec_id}_{site.member_name}",
             )
-            compute_args = self._security_ta_compute_args_for_site(
-                sec_id,
-                site,
-                ta_results,
-                security_mutable_names,
-                helper_binding_stack,
-                emitted_lines,
-            )
-            is_new = self._security_slot_is_new_cpp(sec_id)
-            return f"({is_new} ? {sec_name}.compute({compute_args}) : {sec_name}.recompute({compute_args}))"
+
+            def step() -> str:
+                compute_args = self._security_ta_compute_args_for_site(
+                    sec_id,
+                    site,
+                    ta_results,
+                    security_mutable_names,
+                    helper_binding_stack,
+                    emitted_lines,
+                )
+                is_new = self._security_slot_is_new_cpp(sec_id)
+                return f"({is_new} ? {sec_name}.compute({compute_args}) : {sec_name}.recompute({compute_args}))"
+
+            return self._staged_call_expr(expr_node, step)
 
         # The expression visitor renders this node on the chart's terms. Every
         # node below it that this builder lowers itself -- a user function or
@@ -12879,6 +12920,7 @@ class SecurityEmitter:
                         return functions[key]
                 name, namespace = self._resolve_callee(value.callee)
                 return (self._call_is_void(value) or self._is_skip_expr(value)
+                        or self._is_table_call(value)
                         or sigs.get_return_type(namespace, name, len(value.args)) == PineType.VOID)
             return False
 

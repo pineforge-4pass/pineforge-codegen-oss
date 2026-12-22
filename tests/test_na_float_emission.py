@@ -8,6 +8,7 @@ from pineforge_codegen import transpile
 from tests._checked_ta_cpp import with_pine_source_ta
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
+from tests._list_memory import without_list_memory
 from tests._numeric_expected import (
     integer_arithmetic, integer_store, integer_to_double, require_numeric_hunk,
 )
@@ -167,7 +168,7 @@ def test_lower_timeframe_elements_convert_to_their_declared_type(payload, elemen
         "plot(array.size(values))\n",
     )
     assert f"std::vector<{element_type}> _req_sec_lower_tf_0{{}};" in cpp
-    assert f"_req_sec_lower_tf_0.push_back({value});" in cpp
+    assert f"_req_sec_lower_tf_0.push_back({value});" in without_list_memory(cpp)
 
 
 @pytest.mark.parametrize("coordinate,converted", [

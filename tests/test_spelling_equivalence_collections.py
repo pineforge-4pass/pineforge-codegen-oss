@@ -187,10 +187,12 @@ def test_new_prefixed_method_on_a_value_receiver():
 
 
 def test_table_array_switch_arm():
-    ordinary = _refusal("items = array.new_table()\n")
-    selected = _refusal("items = switch 0\n    0 => array.new_table()\n")
-    assert ordinary == selected
-    assert "array.new_table" in ordinary[1]
+    # TradingView builds an array of tables; a size is optional, as for the
+    # other ``array.new_*``.
+    ordinary = _cpp("items = array.new_table()\nobserved = items.size()\n")
+    selected = _cpp("items = switch 0\n    0 => array.new_table()\nobserved = items.size()\n")
+    assert "std::vector<double> items;" in ordinary
+    assert "std::vector<double> items;" in selected
 
 
 def test_bound_array_constructor_name_is_not_fresh():
