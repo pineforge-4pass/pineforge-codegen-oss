@@ -4,7 +4,6 @@
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
 
 
@@ -48,6 +47,24 @@ _EXPECTED = (
     (1_704_073_500_000, None),
 )
 
+_ON_SOME_BARS = """        if bar_index % 2 == 0
+            r := f(time / 900000.0 * 10.0 + i)
+            if i == k
+                out := r
+"""
+_ON_EVERY_BAR = """        r := f(time / 900000.0 * 10.0 + i)
+        if i == k
+            out := r
+"""
+# Without the condition the call runs on every bar. Its history holds one slot
+# for each bar and the last call of a bar wins, "also for a function called on
+# every bar" (tests/fixtures/function_global_history/README.md). Bar b reads
+# the final argument of bar b - 1: 18,934,080 + 10 * (b - 1) + 2.
+_EXPECTED_ON_EVERY_BAR = tuple(
+    (timestamp, 18_934_082 + 10 * (bar - 1) if bar else None)
+    for bar, (timestamp, _) in enumerate(_EXPECTED)
+)
+
 _DRIVER = r"""
 #include <cmath>
 #include <iomanip>
@@ -84,12 +101,16 @@ int main() {
 """
 
 
-@pytest.mark.parametrize("source", [
-    pytest.param(_REQUESTED, id="requested-payload"),
-    pytest.param(_CHART, id="chart-twin"),
+@pytest.mark.parametrize("source, expected_rows", [
+    pytest.param(_REQUESTED, _EXPECTED, id="requested-payload"),
+    pytest.param(_CHART, _EXPECTED, id="chart-twin"),
+    pytest.param(_REQUESTED.replace(_ON_SOME_BARS, _ON_EVERY_BAR), _EXPECTED_ON_EVERY_BAR,
+                 id="requested-payload-on-every-bar"),
+    pytest.param(_CHART.replace(_ON_SOME_BARS, _ON_EVERY_BAR), _EXPECTED_ON_EVERY_BAR,
+                 id="chart-twin-on-every-bar"),
 ])
-def test_loop_helper_argument_history(source):
-    times = [timestamp for timestamp, _ in _EXPECTED]
+def test_loop_helper_argument_history(source, expected_rows):
+    times = [timestamp for timestamp, _ in expected_rows]
     bars = ",\n".join(f"pineforge::Bar{{10, 11, 9, 10, 1, {t}LL}}" for t in times)
     output = run_emitted_tu(
         transpile(source), _DRIVER.replace("@BARS@", bars),
@@ -104,29 +125,6 @@ def test_loop_helper_argument_history(source):
     assert received_times == [str(t) for t in times], (
         f"NOT COMPARED: expected opening times {times}, received {received_times}"
     )
-    for (_, *cells), (timestamp, expected) in zip(rows, _EXPECTED):
+    for (_, *cells), (timestamp, expected) in zip(rows, expected_rows):
         actual = tuple(None if cell == "na" else float(cell) for cell in cells)
         assert actual == (expected,) * 3, (timestamp, actual, expected)
-
-
-def test_unconditional_loop_call_keeps_the_refusal():
-    source = """//@version=6
-strategy("Loop helper argument history")
-f(x) => x[1]
-g(int k) =>
-    float r = na
-    float out = na
-    for i = 0 to 2
-        r := f(time / 900000.0 * 10.0 + i)
-        if i == k
-            out := r
-    out
-p0 = request.security(syminfo.tickerid, timeframe.period, g(0))
-plot(p0)
-"""
-    with pytest.raises(
-        CompileError,
-        match=r"request\.security helper-parameter history currently requires "
-        r"a direct OHLC/time bar-series binding",
-    ):
-        transpile(source)

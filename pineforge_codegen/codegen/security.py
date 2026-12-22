@@ -4429,7 +4429,13 @@ class SecurityEmitter:
             return False
         copied = ValueBindings.copy_history_parameter(read)
         parameter = copied or read.object.name
-        if copied is None:
+        in_loop = getattr(self, "_security_reads_loop", False)
+        if copied is None and in_loop:
+            # The caller may pass a name of its own that is spelled like the
+            # parameter. ``bound`` is then what that name holds, and the
+            # nearest frame is still the call's.
+            owner = next((frame for frame in reversed(bindings) if parameter in frame), None)
+        elif copied is None:
             owner = next((frame for frame in reversed(bindings)
                           if frame.get(parameter) is bound), None)
         else:
@@ -4447,9 +4453,12 @@ class SecurityEmitter:
             return False
         counted_loop = (
             copied is None and not owner.method
-            and id(owner.call) in getattr(self, "_security_counted_loop_call_ids", ())
-            and self._security_body_is_expression(owner.func_info.node)
+            and (in_loop
+                 or (id(owner.call) in getattr(self, "_security_counted_loop_call_ids", ())
+                     and self._security_body_is_expression(owner.func_info.node)))
         )
+        if copied is None and in_loop:
+            bound = owner[parameter]
         derived = False
         if copied is not None:
             # The local already evaluates the argument whenever this call
@@ -4461,12 +4470,17 @@ class SecurityEmitter:
             derived = True
         elif counted_loop:
             # This invocation can supply an expression of the counter.
-            # Sample the caller's value, with its numeric type.
+            # Sample the caller's value, with its numeric type. A whole number
+            # can be the start of a float local (``float v = 0``): there the
+            # parameter's type decides.
             cpp_type = self._security_argument_value_type(bound, owner.caller_stack)
             if cpp_type not in ("double", "int", "int64_t"):
                 return False
-            if cpp_type == "int":
-                cpp_type = "int64_t"
+            if cpp_type != "double":
+                info = owner.func_info
+                cpp_type = self._series_param_element_cpp_type(
+                    info, info.node.params.index(parameter),
+                    self._callable_target_callsite_idx(info, owner.call))
         else:
             source = bound.object if isinstance(bound, Subscript) else bound
             if not isinstance(source, Identifier):
@@ -4520,18 +4534,29 @@ class SecurityEmitter:
         paths.setdefault(path, len(paths))
 
     def _security_sparse_value_arguments(self, call, bindings):
-        """Arguments containing a stateful call on this caller's path."""
-        children = getattr(self, "_security_sparse_children", None)
-        if not children:
+        """Arguments containing a stateful call on this caller's path. In a
+        helper's loop every call and every indicator counts: a pass runs it
+        once, however often the called function reads the argument."""
+        children = getattr(self, "_security_sparse_children", None) or {}
+        sites = children.get(self._security_argument_call_path(bindings), ())
+        in_loop = getattr(self, "_security_loop", None) is not None
+        if not sites and not in_loop:
             return ()
-        sites = children.get(self._security_argument_call_path(bindings))
-        if not sites:
-            return ()
+
+        def holds_state(node) -> bool:
+            if id(node) in sites or not in_loop:
+                return id(node) in sites
+            site = self._get_ta_site(node)
+            return self._security_user_call_key(node) is not None or site is not None and (
+                self._security_arg_history_sec, self._ta_index_by_site_id.get(id(site)),
+                self._security_binding_stack_signature(bindings),
+            ) in self._security_ta_variant_names
+
         args = [*call.args, *call.kwargs.values()]
         if isinstance(call.callee, MemberAccess):
             args.insert(0, call.callee.object)
         return [arg for arg in args if isinstance(arg, ASTNode)
-                and any(id(node) in sites for node, _ in iter_ast_nodes(arg))]
+                and any(holds_state(node) for node, _ in iter_ast_nodes(arg))]
 
     def _security_arguments_ahead(self, call, bindings) -> list[tuple[str | None, ASTNode]]:
         """The arguments of a script function's call that are worked out before
@@ -4914,6 +4939,46 @@ class SecurityEmitter:
         self._security_global_hist_pushes[hist, "double"] = None
         return f"({hist}_set = true, {hist}_next = ({value}))"
 
+    def _security_loop_state(self, sec_id, state) -> tuple[str, str]:
+        """The flag that says a helper's loop has reached ``state`` in this
+        evaluation, and the statements of its first pass there.
+
+        A requested bar that is evaluated again must start where the last bar
+        ended, so the first pass on an unfinished bar keeps a copy of the
+        state, and the next evaluation puts it back. The evaluator drops the
+        copy when the bar ends (``_emit_security_evaluator``).
+        """
+        number = len(self._security_loop)
+        ran, saved = self._security_loop.setdefault(
+            state, (f"_sec{sec_id}_loop_ran_{number}", f"_sec{sec_id}_loop_saved_{number}"))
+        return ran, (
+            f"{ran} = true; if ({saved}) {state} = *{saved}; "
+            f"else if (!{self._security_history_complete(sec_id)}) {saved} = {state};")
+
+    def _security_loop_ta(self, sec_id, site, member, args) -> str:
+        """One pass's step of an indicator: a requested bar has one sample, the
+        last pass's, so a later pass replaces it. The few functions that count
+        every call take each pass's (``_TA_COUNTS_EVERY_CALL_CLASSES``)."""
+        ran, first = self._security_loop_state(sec_id, member)
+        again = ("" if site.class_name in self._TA_COUNTS_EVERY_CALL_CLASSES
+                 else f"else return {member}.recompute(_pf_a...); ")
+        return (f"([&](auto&&... _pf_a) {{ if (!{ran}) {{ {first} }} {again}"
+                f"return {member}.compute(_pf_a...); }}({args}))")
+
+    def _security_loop_slot(self, sec_id, ref, seed=None) -> str:
+        """Open a helper series' slot for the bar at a loop's first pass. A
+        ``var`` takes ``seed`` at its first pass of all."""
+        ran, first = self._security_loop_state(sec_id, ref)
+        push = f"{ref}.push({ref}[0]);"
+        if seed is not None:
+            push = f"if ({ref}.size() == 0) {ref}.push({seed}); else {push}"
+        return f"if (!{ran}) {{ {first} {push} }}"
+
+    def _security_loop_copies(self, sec_id, *, cells: bool) -> list[str]:
+        """The members that hold copies of helper series, or of indicators."""
+        return [saved for state, (_ran, saved) in self._security_loop_states.get(sec_id, {}).items()
+                if ("_security_helper_series_" in state) == cells]
+
     def _security_local_series_name(self, sec_id, func, decl, name, stack) -> str:
         """A sparse helper's state belongs to a declaration at a written path.
 
@@ -5052,8 +5117,11 @@ class SecurityEmitter:
                             walk(bound, bound_stack)
                         else:
                             walk(composed, bound_stack)
-                    elif self._security_series_binding_target(bound) is not None:
-                        if ValueBindings.copy_history_parameter(n) is not None:
+                    elif ((in_loop := getattr(self, "_security_reads_loop", False))
+                            or self._security_series_binding_target(bound) is not None):
+                        # In a loop also a counter, or another local of the
+                        # caller, that is spelled like the parameter.
+                        if in_loop or ValueBindings.copy_history_parameter(n) is not None:
                             self._security_register_sparse_argument(n, bound, bindings)
                         walk(n.index, bindings)
                     return
@@ -5168,11 +5236,17 @@ class SecurityEmitter:
                                     if counter and self._for_header_reads_new_counter(stmt)
                                     else local_stack
                                 )
-                                for index, part in enumerate(header):
-                                    if part is not None:
-                                        walk(part, local_stack if index == 0 else header_stack)
-                                for child in stmt.body:
-                                    walk_stmt(child, body_bindings)
+                                outer_loop = getattr(self, "_security_reads_loop", False)
+                                try:
+                                    self._security_reads_loop = False
+                                    for index, part in enumerate(header):
+                                        if part is not None:
+                                            walk(part, local_stack if index == 0 else header_stack)
+                                    self._security_reads_loop = True
+                                    for child in stmt.body:
+                                        walk_stmt(child, body_bindings)
+                                finally:
+                                    self._security_reads_loop = outer_loop
                                 return
                             if isinstance(stmt, ExprStmt):
                                 walk(stmt.expr, local_stack)
@@ -6520,7 +6594,12 @@ class SecurityEmitter:
 
         Preserve the shipped spelling for existing locals. A new argument
         uses one push branch so its once-only sample is explicit in the TU.
+        In a loop every pass writes the bar's one slot, so the last one stays.
         """
+        if getattr(self, "_security_loop", None) is not None:
+            lines.append(pad + self._security_loop_slot(sec_id, ref))
+            lines.append(f"{pad}{ref}.update({expr_cpp});")
+            return
         is_new = self._security_slot_is_new_cpp(sec_id)
         if single_push:
             lines.append(
@@ -6581,7 +6660,8 @@ class SecurityEmitter:
                 is_persistent_var = stmt.is_var or stmt.is_varip
                 if stmt.name in local_series_names or is_persistent_var:
                     binding = active_bindings.get(stmt.name)
-                    if binding is None:
+                    if binding is None or self._security_loop is not None:
+                        # In a loop, a name declared outside it is another variable.
                         binding = self._security_series_binding(
                             self._security_local_series_name(
                                 sec_id, plan["func_info"].name, stmt, stmt.name,
@@ -6631,6 +6711,10 @@ class SecurityEmitter:
                         # holds the seed for this first-bar evaluation.
                         seed_name = f"{series_name}@var_seed"
                         ref = self._security_helper_series_ref(series_name)
+                        if self._security_loop is not None:
+                            lines.append(pad + self._security_loop_slot(sec_id, ref, expr_cpp))
+                            activate_decl()
+                            return
                         seed_ref = self._security_helper_series_ref(seed_name)
                         is_new = self._security_slot_is_new_cpp(sec_id)
                         lines.append(f'{pad}if ({ref}.size() == 0) {{')
@@ -6946,20 +7030,26 @@ class SecurityEmitter:
             """A ``for`` / ``while`` loop of the helper, run on the requested
             bar as TradingView runs it there."""
             self._security_check_loop_body(stmt, plan, set(active_bindings))
-            self._emit_security_loop_stmt(
-                sec_id,
-                stmt,
-                plan["func_info"].name,
-                active_bindings,
-                lambda bindings: plan["binding_stack"] + (bindings,),
-                lines,
-                indent,
-                ta_results,
-                resolving,
-                security_mutable_names,
-                loop_depth,
-                emit_stmt,
-            )
+            outer_loop = self._security_loop
+            if not self._security_calls[sec_id].get("runtime_context"):
+                self._security_loop = self._security_loop_states.setdefault(sec_id, {})
+            try:
+                self._emit_security_loop_stmt(
+                    sec_id,
+                    stmt,
+                    plan["func_info"].name,
+                    active_bindings,
+                    lambda bindings: plan["binding_stack"] + (bindings,),
+                    lines,
+                    indent,
+                    ta_results,
+                    resolving,
+                    security_mutable_names,
+                    loop_depth,
+                    emit_stmt,
+                )
+            finally:
+                self._security_loop = outer_loop
 
         for stmt in plan["body"]:
             emit_stmt(stmt, local_cpp_bindings, indent=2)
@@ -7646,6 +7736,10 @@ class SecurityEmitter:
         # that the final evaluator actually leaves on the chart.
         if reason is None and self._security_call_inlinable(node):
             return
+        if (getattr(self, "_security_loop", None) is not None
+                and self._security_loop_keeps_state and isinstance(node.callee, Identifier)):
+            # The chart's function would step the chart's state on each pass.
+            self._security_refuse_in_loop(node, "a user function call")
         warned = getattr(self, "_security_warned_calls", None)
         if warned is None:
             warned = self._security_warned_calls = set()
@@ -7993,7 +8087,8 @@ class SecurityEmitter:
         mutates it. That is safe only when the declaration executes on every
         requested-bar evaluation. Until rollback is hoisted to evaluator entry,
         reject declarations reached through ``if``/``?:``/short-circuit paths,
-        including state owned by a nested helper called from such a path.
+        including state owned by a nested helper called from such a path. A
+        helper's loop puts its state back by itself (``_security_loop_state``).
         """
         call_stack: set[str] = set()
 
@@ -8036,6 +8131,8 @@ class SecurityEmitter:
                             visit_expr(child, conditional)
 
         def visit_stmt(stmt, conditional: bool) -> None:
+            if isinstance(stmt, (ForStmt, WhileStmt)):
+                return
             if isinstance(stmt, VarDecl):
                 persistent = stmt.is_var or (
                     stmt.is_varip and id(stmt) in self._security_series_tf_local_decls)
@@ -8497,16 +8594,26 @@ class SecurityEmitter:
         so ``o[i]`` reads the requested history at a run-time offset."""
         return self._security_series_binding(f"{plan['func_info'].name}:{name}@loop")
 
+    def _security_refuse_in_loop(self, node, what: str, via=None) -> None:
+        # Through a name, the error points at the loop's read of it.
+        self._codegen_error(
+            via[1] if via else node,
+            f"request.security helper loops cannot hold {what}"
+            + (f" (through {via[0]})" if via else ""),
+            hint="Compute it before the loop, on the requested bar.",
+        )
+
     def _security_check_loop_body(self, loop, plan: dict,
                                   bound_locals: set[str] | None = None) -> None:
-        """Refuse what a request.security helper loop cannot repeat per
-        iteration. The evaluator computes a TA call once per requested bar
-        at its place in the helper, pushes a local read with history once
-        per requested bar and keeps a ``var`` local's state across requested
-        bars, so none of them can sit in a loop's header or body. A counted
-        loop can call an expression helper with its own argument history.
-        The helper's other dependencies must meet the same restrictions as
-        the loop. None of the prohibited state can reach it
+        """Refuse what a request.security helper loop cannot run on the
+        requested bar. A pass of its body can run a TA call or a TA variable
+        (``ta.accdist``), a ``var`` local, a local read with history and a
+        function that keeps such state (``_security_loop_state``). A called
+        function needs a clock of its own (``_security_sparse_request``) and
+        a cell for each parameter it reads with history.
+
+        The rest is worked out once per requested bar, so it cannot sit in a
+        loop: state in a loop's header, and state that reaches the loop
         through a name the lowering expands where it is read: a helper
         parameter reads its argument (``h(ta.sma(close, 3), n)``, and a TA
         variable such as ``ta.accdist`` too), a global its declaration, whose
@@ -8514,50 +8621,72 @@ class SecurityEmitter:
         sites are computed once, before the payload. A name in
         ``bound_locals`` is a C++ local computed before the loop; a name a
         loop statement declares is the loop's own in its block, after its
-        declaration (its initializer reads the enclosing name)."""
+        declaration (its initializer reads the enclosing name). An evaluator
+        that keeps its calls on the chart steps nothing in a loop, except the
+        argument history of an expression helper."""
         local_series = set(plan.get("local_series_names", ()))
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
         expanded: set[int] = set()
-        cells = self._security_sparse_cells(self._security_arg_history_sec)
+        sec_id = self._security_arg_history_sec
+        cells = self._security_sparse_cells(sec_id)
+        in_body = self._security_requested_calls and not (
+            self._security_calls[sec_id].get("runtime_context"))
 
-        def refuse(node, what: str, via) -> None:
-            # Through a name, the error points at the loop's read of it.
-            self._codegen_error(
-                via[1] if via else node,
-                f"request.security helper loops cannot hold {what}"
-                + (f" (through {via[0]})" if via else ""),
-                hint="Compute it before the loop, on the requested bar.",
-            )
+        def runs_each_pass(node, info, call) -> bool:
+            return (self._security_sparse_request(sec_id)
+                    and isinstance(node.callee, Identifier) and info.node is not None
+                    and all((call, read.object.name) in cells
+                            for read, _ in iter_ast_nodes(info.node)
+                            if isinstance(read, Subscript) and isinstance(read.object, Identifier)
+                            and read.object.name in info.node.params))
 
-        def walk_expr(root, scopes) -> None:
+        def stepped() -> None:
+            # The loop needs the requested bar: no chart read goes beside it.
+            self._security_loop_keeps_state = self._security_requested_used = True
+
+        def walk_expr(root, scopes, steps=False) -> None:
             # (node, the name it was reached through, the lexical stack its
-            # names resolve in, whether it is part of a global's declaration)
-            stack: list = [(root, None, plan["binding_stack"], False)]
+            # names resolve in, the written calls around it, whether it is
+            # part of a global's declaration, whether a pass can step it)
+            lexical = plan["binding_stack"]
+            stack: list = [(root, None, lexical, self._security_argument_call_path(lexical),
+                            False, steps)]
             while stack:
-                n, via, lexical, in_global = stack.pop()
+                n, via, lexical, path, in_global, steps = stack.pop()
                 if isinstance(n, (list, tuple)):
-                    stack.extend((x, via, lexical, in_global) for x in n)
+                    stack.extend((x, via, lexical, path, in_global, steps) for x in n)
                     continue
                 if not isinstance(n, ASTNode) or isinstance(n, (FuncDef, MethodDef)):
                     continue
-                if isinstance(n, (FuncCall, MemberAccess)) and self._get_ta_site(n) is not None:
+                site = self._get_ta_site(n) if isinstance(n, (FuncCall, MemberAccess)) else None
+                if site is not None:
                     if in_global:
                         continue  # computed once, before the payload
-                    refuse(n, "a TA call", via)
+                    if not steps:
+                        self._security_refuse_in_loop(n, "a TA call", via)
+                    stepped()
                 if isinstance(n, VarDecl):
-                    if n.is_var or n.is_varip:
-                        refuse(n, "a var declaration", via)
-                    if via is None and n.name in local_series:
-                        refuse(n, f"the local '{n.name}', which is read with history", None)
+                    own_series = via is None and n.name in local_series
+                    if n.is_varip or (n.is_var and not steps):
+                        self._security_refuse_in_loop(n, "a var declaration", via)
+                    if own_series and not steps:
+                        self._security_refuse_in_loop(
+                            n, f"the local '{n.name}', which is read with history")
+                    if n.is_var or own_series:
+                        stepped()
                 if isinstance(n, Identifier) and not (
                         via is None and any(n.name in scope for scope in scopes)):
                     bound = self._security_lookup_helper_binding_context(n.name, lexical)
                     if bound is not None:
                         value, value_lexical = bound
-                        if id(value) not in expanded:
+                        # A sampled argument is a C++ local of the call.
+                        if (id(value) not in expanded
+                                and self._security_sampled_argument(n.name, lexical) is None):
                             expanded.add(id(value))
                             stack.append((value, via or (f"the parameter '{n.name}'", n),
-                                          value_lexical, in_global))
+                                          value_lexical,
+                                          self._security_argument_call_path(value_lexical),
+                                          in_global, False))
                     elif (n.name in global_expr_map
                             and n.name not in self._direct_program_tuple_bindings
                             and (via is None or self._security_identifier_is_global_binding(n))
@@ -8570,7 +8699,7 @@ class SecurityEmitter:
                         # iteration.
                         expanded.add(id(global_expr_map[n.name]))
                         stack.append((global_expr_map[n.name],
-                                      via or (f"the global '{n.name}'", n), (), True))
+                                      via or (f"the global '{n.name}'", n), (), (), True, False))
                 if isinstance(n, FuncCall):
                     callee = n.callee
                     namespace = (
@@ -8578,26 +8707,30 @@ class SecurityEmitter:
                         if isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier)
                         else None
                     )
-                    if namespace == "ta" and not in_global:
-                        refuse(n, "a TA call", via)
+                    if namespace == "ta" and site is None and not in_global:
+                        self._security_refuse_in_loop(n, "a TA call", via)
                     if namespace in ("request", "strategy"):
-                        refuse(n, f"a {namespace}.* call", via)
+                        self._security_refuse_in_loop(n, f"a {namespace}.* call", via)
                     key = self._security_user_call_key(n)
                     if key is not None:
-                        path = (*self._security_argument_call_path(lexical), id(n))
+                        call = (*path, id(n))
                         info = self._func_info_map[key]
-                        if (not isinstance(loop, ForStmt) or via is not None
-                                or info.node is None
-                                or not any(
-                                    (cell := cells.get((path, param))) is not None
-                                    and cell.counted_loop for param in info.node.params)):
-                            refuse(n, "a user function call", via)
+                        if not (via is None and info.node is not None
+                                and self._security_body_is_expression(info.node)
+                                and any((cell := cells.get((call, param))) is not None
+                                        and cell.counted_loop for param in info.node.params)):
+                            if not steps or not runs_each_pass(n, info, call):
+                                self._security_refuse_in_loop(n, "a user function call", via)
+                            stepped()
+                        if self._budget is not None:
+                            self._budget.check(n.loc, Phase.CODEGEN)
                         # The arguments are checked below in the caller's
                         # scope. Here only follow dependencies of the body.
-                        stack.append((info.node.body[0].expr, (f"the helper '{key}'", n),
-                                      (), False))
-                stack.extend((v, via, lexical, in_global) for k, v in vars(n).items()
-                             if k not in ("loc", "annotations"))
+                        if not self._security_pure_body(info.node):
+                            stack.append((info.node.body, via or (f"the helper '{key}'", n),
+                                          (), call, False, steps))
+                stack.extend((v, via, lexical, path, in_global, steps)
+                             for k, v in vars(n).items() if k not in ("loc", "annotations"))
 
         def walk_block(stmts, scopes) -> None:
             # A block's declarations are its own, from each declaration on.
@@ -8605,14 +8738,14 @@ class SecurityEmitter:
             scopes = scopes + (scope,)
             for stmt in stmts or ():
                 if isinstance(stmt, VarDecl):
-                    walk_expr(stmt, scopes)
+                    walk_expr(stmt, scopes, in_body)
                     scope.add(stmt.name)
                 elif isinstance(stmt, TupleAssign):
-                    walk_expr(stmt, scopes)
+                    walk_expr(stmt, scopes, in_body)
                     scope.update(name for name in getattr(stmt, "names", ()) or ()
                                  if isinstance(name, str))
                 elif isinstance(stmt, IfStmt):
-                    walk_expr(stmt.condition, scopes)
+                    walk_expr(stmt.condition, scopes, in_body)
                     walk_block(stmt.body, scopes)
                     walk_block(stmt.else_body, scopes)
                 elif isinstance(stmt, (ForStmt, WhileStmt)):
@@ -8622,7 +8755,7 @@ class SecurityEmitter:
                         walk_expr(part, scopes if index == 0 else counter_scope)
                     walk_block(stmt.body, counter_scope)
                 else:
-                    walk_expr(stmt, scopes)
+                    walk_expr(stmt, scopes, in_body)
 
         outer = (set(bound_locals or ()),)
         header, counter = self._security_loop_parts(loop)
@@ -9073,6 +9206,15 @@ class SecurityEmitter:
                             return
 
                         if isinstance(stmt, (ForStmt, WhileStmt)):
+                            # A local the loop reassigns holds the value its
+                            # last iteration left on each requested bar, as an
+                            # if arm's does: never one expression, in the loop
+                            # or after it.
+                            reassigned = self._security_arm_reassigned_names(stmt.body)
+                            for name in sorted(reassigned & set(active_bindings)):
+                                active_bindings[name] = self._security_series_binding(
+                                    f"{plan['func_info'].name}:{name}"
+                                )
                             header, counter = self._security_loop_parts(stmt)
                             body_bindings = dict(active_bindings)
                             if counter:
@@ -9095,14 +9237,6 @@ class SecurityEmitter:
                                     )
                             for child in stmt.body:
                                 collect_stmt(child, body_bindings)
-                            # A local the loop reassigns holds the value its
-                            # last iteration left on each requested bar, as an
-                            # if arm's does: never one expression.
-                            reassigned = self._security_arm_reassigned_names(stmt.body)
-                            for name in sorted(reassigned & set(active_bindings)):
-                                active_bindings[name] = self._security_series_binding(
-                                    f"{plan['func_info'].name}:{name}"
-                                )
                             return
 
                         if isinstance(stmt, TupleAssign):
@@ -9992,6 +10126,8 @@ class SecurityEmitter:
                  | set(item.get("series_tf_outside_decls", ())))
         self._security_series_tf_emitted_state.difference_update(
             (item["sec_id"], decl) for decl in state)
+        self._security_loop_keeps_state = False
+        loop_error = None
         snapshot = self._security_state_snapshot()
         body: list[str] = []
         self._security_requested_calls = True
@@ -10007,6 +10143,8 @@ class SecurityEmitter:
         except Exception as exc:  # noqa: BLE001 -- retried below as every earlier build
             if getattr(exc, "limit", False):
                 raise
+            if self._security_loop_keeps_state and isinstance(exc, CompileError):
+                loop_error = exc
             diagnostic = (
                 exc.diagnostics[0]
                 if isinstance(exc, CompileError) and exc.diagnostics else None
@@ -10045,6 +10183,12 @@ class SecurityEmitter:
         self._security_requested_calls = False
         try:
             self._emit_security_evaluator(item, body)
+        except CompileError as error:
+            if loop_error is None or getattr(error, "limit", False):
+                raise
+            # A loop that keeps state only runs on the requested bar: report
+            # what stopped it there.
+            raise loop_error from None
         finally:
             self._security_requested_calls = True
         location, message = reason
@@ -10340,6 +10484,7 @@ class SecurityEmitter:
                 f"    void _eval_security_{item['sec_id']}(const Bar&, bool) {{}}")
             return
         start = len(lines)
+        self._security_loop_states[item["sec_id"]] = loops = {}
         outer = (getattr(self, "_security_shared_calls", None),
                  getattr(self, "_security_shared_definitions", None),
                  getattr(self, "_security_shared_globals", None),
@@ -10419,17 +10564,27 @@ class SecurityEmitter:
             (self._security_call_clocks, self._security_call_clock,
              self._security_call_ta, self._security_lazy_ta_indices, self._security_repeated_ta,
              self._security_call_series, self._security_sparse_children) = outer_clocks
-        if clocks:
+        if clocks or loops:
             # Each call prelude marks its place exactly once. Count the
             # finished statements, including copies of a shared expression
             # and excluding quoted Pine text. A single place in a loop is
             # still one place, however many times the loop executes it.
             body = cpp_code_only("\n".join(definitions + lines[start:]))
-            reaches = Counter(re.findall(r"\b(_sec\d+_call_ran_\d+)\s*=\s*true\s*;", body))
+            reaches = Counter(re.findall(
+                r"\b(_sec\d+_(?:call|loop)_ran_\d+)\s*=\s*true\s*;", body))
+            for state, (ran, _saved) in loops.items():
+                if reaches[ran] > 1:
+                    # Each of the places would step the one state.
+                    via = ("a helper call that each bar evaluates twice", item["expr_node"])
+                    if "_security_helper_series_" in state:
+                        self._security_refuse_in_loop(
+                            item["expr_node"], "a user function call", via)
+                    self._security_refuse_in_loop(item["expr_node"], "a TA call", via)
             definitions = [
                 f"        bool {ran} = false; constexpr bool {dup} = "
                 f"{'true' if reaches[ran] > 1 else 'false'};"
-                for ran, dup in clocks.values()] + definitions
+                for ran, dup in clocks.values()] + [
+                f"        bool {ran} = false;" for ran, _saved in loops.values()] + definitions
         # A nested TA can be skipped even when the enclosing call ran.
         # Close only the slots actually reached in the final evaluation.
         complete = self._security_history_complete(item["sec_id"])
@@ -10438,6 +10593,8 @@ class SecurityEmitter:
         for variant in owned_ta.values():
             member = variant["member_name"]
             commits.append(f"        if ({member}_sample) {member}_open = !{complete};")
+        commits.extend(f"        if ({ran} && {complete}) {saved}.reset();"
+                       for ran, saved in loops.values())
         if pushes:
             # Commit after all reads have seen the previous requested bar.
             commits.extend(
@@ -12110,7 +12267,9 @@ class SecurityEmitter:
                 if current is None:
                     # A linear helper's TA can read a C++ local declared in
                     # its body. Compute it here, where the local is in scope.
-                    if (self._security_call_clock is None or not ta_binding_stack
+                    in_loop = self._security_loop is not None
+                    if ((self._security_call_clock is None and not in_loop)
+                            or not ta_binding_stack
                             or getattr(ta_site, "returns_tuple", False)
                             or (sec_id, idx, sig) not in self._security_ta_variant_names):
                         self._codegen_error(
@@ -12121,8 +12280,9 @@ class SecurityEmitter:
                     stage = self._build_security_expr(
                         sec_id, expr_node.object, ta_range, ta_results, resolving,
                         security_mutable_names, ta_binding_stack, emitted_lines)
-                    # An owned TA stages its result inside the sample guard.
-                    if result_key not in self._security_call_ta:
+                    # An owned TA stages its result inside the sample guard,
+                    # except in a loop, where each pass stages its own.
+                    if in_loop or result_key not in self._security_call_ta:
                         stage = self._security_stage_ta_history(member_name, stage)
                     current = f"{hist}_next"
                 if idx_lit is None:
@@ -12591,7 +12751,7 @@ class SecurityEmitter:
                         ta_results, security_mutable_names, None,
                         slot_is_new=self._security_slot_is_new_cpp(sec_id))
                 owned = getattr(self, "_security_call_ta", None)
-                if owned and result_key in owned:
+                if owned and result_key in owned and self._security_loop is None:
                     return self._security_read_owned_ta(
                         sec_id, idx, owned[result_key], helper_binding_stack,
                         ta_results, security_mutable_names, None)
@@ -12609,6 +12769,9 @@ class SecurityEmitter:
                     helper_binding_stack,
                     emitted_lines,
                 )
+                if getattr(self, "_security_loop", None) is not None and helper_binding_stack:
+                    # A global's own TA call, read in the loop, has no stack.
+                    return self._security_loop_ta(sec_id, site, sec_name, compute_args)
                 is_new = self._security_slot_is_new_cpp(sec_id)
                 return f"({is_new} ? {sec_name}.compute({compute_args}) : {sec_name}.recompute({compute_args}))"
 
@@ -13169,6 +13332,9 @@ class SecurityEmitter:
             if node.is_var or node.is_varip:
                 self._security_series_tf_emitted_state.add((args[0], id(node)))
                 ref = self._security_helper_series_ref(name)
+                if self._security_loop is not None:
+                    lines.append(pad + self._security_loop_slot(args[0], ref, value))
+                    return True
                 seed = self._security_helper_series_ref(f"{name}@var_seed")
                 is_new = self._security_slot_is_new_cpp(args[0])
                 lines.extend((

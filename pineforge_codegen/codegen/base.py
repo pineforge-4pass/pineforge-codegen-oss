@@ -917,6 +917,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_sparse_arg_histories: dict[int, dict] = {}
         # Written call path -> ordinal of that call's own clock members.
         self._security_sparse_call_paths: dict[int, dict] = {}
+        # What the loops of requested helpers step on every pass: per request,
+        # the C++ of the state -> (evaluator-local flag, member with a copy).
+        self._security_loop_states: dict[int, dict[str, tuple[str, str]]] = {}
+        # That request's entry while the body of such a loop is written.
+        self._security_loop: dict[str, tuple[str, str]] | None = None
+        self._security_loop_keeps_state = False
+        # The history prepass is reading the body of a helper's loop.
+        self._security_reads_loop = False
         self._security_lazy_call_ids: set[int] = set()
         # The sparse call whose body is being lowered, and the call clocks
         # the evaluator being emitted has read.
@@ -6622,6 +6630,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 f"    std::array<{state_type}, {self._loop_watchdog_count}> {sites}{{}};")
             _script_state_members.append(sites)
             lines.insert(watchdog_reset_at, f"        this->{sites} = {{}};")
+        for states in self._security_loop_states.values():
+            # Evaluator emission has also settled what a requested loop steps.
+            for state, (_ran, saved) in states.items():
+                _script_state_hooks.append(
+                    f"    std::optional<std::decay_t<decltype({state})>> {saved};")
+                _script_state_members.append(saved)
+                lines.insert(watchdog_reset_at, f"        this->{saved}.reset();")
         self._emit_script_state_hooks(_script_state_hooks, _script_state_members)
         _script_state_hooks = _runtime_templates + _script_state_hooks
         lines[_script_state_hooks_at:_script_state_hooks_at] = _script_state_hooks

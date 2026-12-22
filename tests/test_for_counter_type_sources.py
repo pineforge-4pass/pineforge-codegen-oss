@@ -259,8 +259,8 @@ def test_valuewhen_keeps_its_existing_source_typed_check():
 
 
 def test_requested_expression_helper_division_start_uses_a_double_counter():
-    # The expression-only helper runs before the loop; requested helper loops
-    # cannot contain a user-function call in their header or body.
+    # The expression-only helper runs before the loop; the header of a requested
+    # helper loop cannot contain a user-function call.
     pine = """//@version=6
 strategy("Requested fractional start", currency=currency.NONE)
 n = input.int(5)

@@ -1544,11 +1544,13 @@ private:
             # series in those maps is committed: they restore together.
             for info in self._security_eval_info:
                 names.update(self._security_sparse_clock_members(info["sec_id"]))
+                names.update(self._security_loop_copies(info["sec_id"], cells=True))
         for info in self._security_eval_info:
             if info.get("chart_fallback", True):
                 continue
             sec_id = info["sec_id"]
             names.update(self._security_owned_ta_clock_members(sec_id))
+            names.update(self._security_loop_copies(sec_id, cells=False))
             names.update(
                 self._security_ohlc_hist_series_cpp(sec_id, field)
                 for field in self._security_ohlc_hist_fields_by_sec.get(sec_id, ())

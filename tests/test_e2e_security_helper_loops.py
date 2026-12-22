@@ -8,11 +8,10 @@ score through a helper whose if/else chain picks the TA call -- never
 transpiled. The linear helper lowering now runs the loop on the requested
 bar: the counter is a local, ``o[i]`` reads the requested bar's open ``i``
 requested bars back, ``for`` keeps Pine's direction, step and ``to`` refresh,
-and ``while`` / ``break`` / ``continue`` lower as themselves. A loop body holds
-plain locals only: the evaluator computes each TA call once per requested bar
-at its place in the helper, pushes each history-read local once, and keeps a
-``var`` local across requested bars, so a TA call, a ``var``, a local read
-with history or a user function call in a loop is refused by name.
+and ``while`` / ``break`` / ``continue`` lower as themselves. A loop's body can
+hold a TA call, a TA variable, a ``var``, a local read with history and a call of
+a function with such state (``tests/test_requested_loop_state.py``). State in a
+loop's header and a ``varip`` are refused by name.
 
 TradingView's tapes of ``te_sec_loop_helper`` (the hour with lookahead off
 and on, the chart's own 15 minutes, a ``while`` loop that breaks) and
@@ -103,14 +102,18 @@ if x > 0
 '''
 
 
-@pytest.mark.parametrize("body, what", [
-    ("        s := s + ta.sma(c, 3)", "a TA call"),
-    ("        var float k = 0.0\n        s := s + k", "a var declaration"),
-    ("        s := s + g(c)", "a user function call"),
+# A body can hold ``ta.sma(c, 3)``, ``ta.accdist``, a ``var`` and ``g(c)``: the
+# function runs on the requested bars as it does on the chart's, and TradingView's
+# values of such loops are recorded (``tests/test_requested_loop_state.py``). A
+# header cannot hold them.
+@pytest.mark.parametrize("end, body, what", [
+    ("n + int(ta.sma(c, 3))", "        s := s + c", "a TA call"),
+    ("n + int(g(c))", "        s := s + c", "a user function call"),
+    ("n", "        varip float k = 0.0\n        s := s + k", "a var declaration"),
 ])
-def test_what_a_loop_body_cannot_repeat_is_refused(body, what):
-    src = HELPER.replace("{body}", body)
-    if "g(c)" in body:
+def test_what_a_loop_cannot_repeat_is_refused(end, body, what):
+    src = HELPER.replace("to n", f"to {end}").replace("{body}", body)
+    if "g(c)" in end:
         src = src.replace("f(float c, int n) =>", "g(float v) => v * 2\nf(float c, int n) =>")
     with pytest.raises(CompileError) as err:
         transpile(src)

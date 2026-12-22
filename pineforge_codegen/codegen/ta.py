@@ -2611,6 +2611,19 @@ class TaSiteHelper:
             return False
         return site.member_name in self._loop_ta_members
 
+    # TradingView brings an indicator forward once a bar, by the last call
+    # that ran: each pass of a loop starts again from what the bar before
+    # left. These functions are the exceptions. Each is RECORDED on
+    # TradingView, on a chart and in a request: every call moves its count or
+    # its window on, as a ``var`` does. ta.valuewhen notes one occurrence for
+    # each call, ta.rising and ta.falling count the calls in a row, and the
+    # two percentiles take each call's value into their window. ``fixnan`` is
+    # one more, without a class of its own (``_visit_fixnan``).
+    _TA_COUNTS_EVERY_CALL_CLASSES = frozenset({
+        "ta::ValueWhen", "ta::Rising", "ta::Falling",
+        "ta::PercentileLinearInterpolation", "ta::PercentileNearestRank",
+    })
+
     # ta.sma keeps one sample per bar per call site. A loop can run one call
     # several times on a bar (``_ta_loop_members``), and the execution's
     # new-bar flag stays true on every pass, so every pass called compute()
