@@ -114,7 +114,6 @@ from ..ast_nodes import (
 )
 from ..symbols import PineType, TypeSpec, method_receiver_type_name
 from ..external_requests import UNPINNED_ANNOTATION
-from ..operator_chains import MAX_LEFT_DEEP_OPERANDS
 from ..security_contexts import ScriptIndex
 from .for_loops import for_continuation
 from .helpers import NA_PRESERVING_INT_TYPES, cpp_code_only, na_preserving_int_cast
@@ -1267,20 +1266,11 @@ class StmtVisitor:
             lines.append(f"{pad}{start}auto {value}{index} = ({cpp});")
         lines.append(f"{pad}    auto&& {slot} = ({target_cpp});")
         joined, total = node.target, slot
-        long = len(parts) >= MAX_LEFT_DEEP_OPERANDS
-        if long:
-            total = "_pf_chain"
-            lines.append(f"{pad}    double {total} = {slot};")
         for index, (op, part) in enumerate(parts):
             name = f"{value}{index}"
-            step = (self._compound_assign_rhs(total, f"{op}=", name, joined, part)
-                    or f"({total} {op} {name})")
-            if long:
-                # A bracket for each part would pass the compiler's limit.
-                lines.append(f"{pad}    {total} = {step};")
-            else:
-                total = step
-                joined = BinOp(left=joined, op=op, right=part, loc=node.loc)
+            total = (self._compound_assign_rhs(total, f"{op}=", name, joined, part)
+                     or f"({total} {op} {name})")
+            joined = BinOp(left=joined, op=op, right=part, loc=node.loc)
         lines.append(f"{pad}    {slot} = {total}; }}")
 
     def _matrix_rhs_specs(self, value: ASTNode | None) -> list[TypeSpec]:

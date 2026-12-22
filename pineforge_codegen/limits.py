@@ -27,8 +27,6 @@ MAX_SOURCE_CHARS = 5 * 1024 * 1024
 
 # Nesting of every kind: brackets, blocks, prefix operators, ``?:`` and
 # ``else if`` chains, and the syntax tree that the recursive passes walk.
-# A chain of ``+`` and ``-``, of ``*``, of ``and`` or of ``or`` is not nested,
-# however long it is: its tree is kept shallow (``operator_chains``).
 # TradingView documents no nesting limit.  The public corpus and the gate
 # fixtures nest at most 10 levels.  Before this budget, Python's default
 # recursion limit stopped the transpiler at about 500 levels of ``?:``,
@@ -118,8 +116,7 @@ def iter_ast_nodes(root: ASTNode):
 
 
 def check_ast_depth(root: ASTNode, filename: str) -> None:
-    """Catch a deep tree, such as that of ``a / b / c / ...``, before
-    recursive analysis/codegen."""
+    """Catch long left-associative chains before recursive analysis/codegen."""
     for node, depth in iter_ast_nodes(root):
         if depth > MAX_NESTING_DEPTH:
             raise limit_error(

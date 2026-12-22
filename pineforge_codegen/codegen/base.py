@@ -37,7 +37,6 @@ from ..dialects import DEFAULT_OPERATIONS
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..matrix_overloads import matrix_sum_has_rhs
-from ..operator_chains import chain_operands
 from ..reference_casts import na_reference_cast_kind
 from . import graph_journal
 from .capacities import CapacityPolicy, validate_codegen_options
@@ -3919,14 +3918,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if isinstance(node, MemberAccess) and isinstance(node.object, Identifier):
             return f"{node.object.name}.{node.member}"
         if isinstance(node, BinOp):
-            operands = chain_operands(node)
-            texts = [
-                self._arith_operand_to_str(operand, _udf_stack, _depth, _spell_read=_spell_read)
-                for _op, operand in operands]
-            if None in texts:
+            l = self._arith_operand_to_str(node.left, _udf_stack, _depth, _spell_read=_spell_read)
+            r = self._arith_operand_to_str(node.right, _udf_stack, _depth, _spell_read=_spell_read)
+            if l is None or r is None:
                 return None
-            return texts[0] + "".join(
-                f" {op} {text}" for (op, _), text in zip(operands[1:], texts[1:]))
+            return f"{l} {node.op} {r}"
         if isinstance(node, UnaryOp):
             o = self._arith_operand_to_str(node.operand, _udf_stack, _depth, _spell_read=_spell_read)
             if o is None:

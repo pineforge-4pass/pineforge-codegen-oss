@@ -521,12 +521,11 @@ an Apple M4 Max, 1.3.0 transpiled each of those sources in under 0.1 seconds.
 
 Nesting counts brackets, indented blocks, prefix operators, `?:` and
 `else if` chains, and the depth of the parsed syntax tree, in which an
-operator chain such as `a / b / c` takes one level per operator. A chain of
-`+` and `-`, of `*`, of `and` or of `or` is not nested, however long it is.
-The limit stops well before Pyodide's stack does, at about 2,000 levels.
-There is no statement-count or statement-size limit: TradingView measures a
-script in compiled tokens, not source lines. `transpile()` raises Python's
-recursion limit to 20,480 frames when it is lower, and never lowers it. The
+operator chain such as `a + b + c` takes one level per operator. It stops
+well before Pyodide's stack does, at about 2,000 levels. There is no
+statement-count or statement-size limit: TradingView measures a script in
+compiled tokens, not source lines. `transpile()` raises Python's recursion
+limit to 20,480 frames when it is lower, and never lowers it. The
 elapsed-time guard checks the lexer, parser, analyzer and code generator
 cooperatively. Numeric literals outside the generated C++ range also raise a
 located error.

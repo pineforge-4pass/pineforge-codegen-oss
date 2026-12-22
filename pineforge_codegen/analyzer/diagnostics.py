@@ -31,7 +31,6 @@ from ..ast_nodes import (
     UnaryOp,
 )
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
-from ..operator_chains import chain_operands
 from ..pine_spelling import input_binding_names, is_input_call, pine_string_literal
 from .. import tv_input_choices as tv_in
 from .tables import BAR_FIELDS
@@ -133,9 +132,7 @@ class DiagnosticsHelper:
         if isinstance(node, MemberAccess):
             return f"{self._expr_to_str(node.object)}.{node.member}"
         if isinstance(node, BinOp):
-            (_, first), *rest = chain_operands(node)
-            return self._operand_to_str(first) + "".join(
-                f" {op} {self._operand_to_str(operand)}" for op, operand in rest)
+            return f"{self._operand_to_str(node.left)} {node.op} {self._operand_to_str(node.right)}"
         if isinstance(node, UnaryOp):
             operand = self._operand_to_str(node.operand)
             return f"{node.op} {operand}" if node.op == "not" else f"{node.op}{operand}"

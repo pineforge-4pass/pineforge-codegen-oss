@@ -22,7 +22,6 @@ from .errors import (
 )
 from .limits import MAX_NESTING_DEPTH, TimeBudget, limit_error, syntax_children
 from .method_binding import method_receiver_is_used
-from .operator_chains import chain_tree
 from .ast_nodes import (
     HISTORY_MEMBER_ANNOTATION,
     ASTNode, ArgOrder,
@@ -189,19 +188,6 @@ class Parser:
                 self._loc(tok), Phase.PARSER,
             )
         self._depth += 1
-
-    def _chain(self, operands, tok: Token, annotations: dict | None = None) -> ASTNode:
-        """The tree of ``operands``, each with the operator before it.
-
-        However long the chain is, it counts as a few levels (``chain_tree``)."""
-        def join(left, op, right):
-            return self._set_loc(BinOp(
-                left=left, op=op, right=right,
-                annotations=dict(annotations) if annotations else None), tok)
-
-        if len(operands) == 1:
-            return operands[0][1]
-        return self._check_chain(chain_tree(operands, join), tok)
 
     def _check_chain(self, node: ASTNode, tok: Token) -> ASTNode:
         """Bound an operator or postfix chain, which grows without recursing."""
@@ -1552,7 +1538,7 @@ class Parser:
 
     def _parse_logical(self, operator: TokenType, parse_operand):
         start_tok = self._current()
-        operands = [(None, parse_operand())]
+        left = parse_operand()
         in_continuation = False
         while True:
             self._skip_newlines_in_continuation(in_continuation)
@@ -1562,13 +1548,16 @@ class Parser:
                     break
                 in_continuation = True
                 op = self._advance()
-            operands.append((op.value, parse_operand()))
+            # A library expression can be emitted in its caller (e.g. a default
+            # argument). Its control flow belongs to the source that wrote it.
+            evaluation = self._dialect.grammar.operations.logical
+            left = BinOp(left=left, op=op.value, right=parse_operand(),
+                         annotations={"logical_evaluation": evaluation})
+            self._set_loc(left, start_tok)
+            self._check_chain(left, start_tok)
         if in_continuation:
             self._match(TokenType.DEDENT)
-        # A library expression can be emitted in its caller (e.g. a default
-        # argument). Its control flow belongs to the source that wrote it.
-        evaluation = self._dialect.grammar.operations.logical
-        return self._chain(operands, start_tok, {"logical_evaluation": evaluation})
+        return left
 
     def _skip_newlines_in_continuation(self, in_continuation: bool) -> None:
         """Inside a continuation block, skip NEWLINE tokens."""
@@ -1610,25 +1599,26 @@ class Parser:
 
     def _parse_addition(self):
         start_tok = self._current()
-        operands = [(None, self._parse_multiplication())]
+        left = self._parse_multiplication()
         while self._current().type in (TokenType.PLUS, TokenType.MINUS):
             op = "+" if self._advance().type == TokenType.PLUS else "-"
-            operands.append((op, self._parse_multiplication()))
-        return self._chain(operands, start_tok)
+            right = self._parse_multiplication()
+            left = BinOp(left=left, op=op, right=right)
+            self._set_loc(left, start_tok)
+            self._check_chain(left, start_tok)
+        return left
 
     def _parse_multiplication(self):
         start_tok = self._current()
-        operands = [(None, self._parse_not())]
+        left = self._parse_not()
         mul_ops = {TokenType.STAR: "*", TokenType.SLASH: "/", TokenType.PERCENT: "%"}
         while self._current().type in mul_ops:
             op = mul_ops[self._advance().type]
-            operands.append((op, self._parse_not()))
-            if op != "*":
-                # Only factors can be grouped another way. A quotient or a
-                # remainder is one operand of what follows it.
-                left = self._chain(operands[:-1], start_tok)
-                operands = [(None, self._chain([(None, left), operands[-1]], start_tok))]
-        return self._chain(operands, start_tok)
+            right = self._parse_not()
+            left = BinOp(left=left, op=op, right=right)
+            self._set_loc(left, start_tok)
+            self._check_chain(left, start_tok)
+        return left
 
     def _parse_unary(self):
         if self._check(TokenType.NOT):

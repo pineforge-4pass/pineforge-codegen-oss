@@ -20,8 +20,6 @@ pineforge_codegen/
 │                                   right side, grouped from the left as
 │                                   TradingView works them out, before the
 │                                   analysis.
-├── operator_chains.py              The shallow tree of a long chain of one
-│                                   operator, and its operands in order.
 ├── pragmas.py                      // @pf-trace extraction
 ├── library_modules.py              A Pine library source parsed as a
 │                                   module: its library() declaration,
