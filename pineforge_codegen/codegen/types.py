@@ -56,9 +56,10 @@ from ..external_requests import UNPINNED_ANNOTATION
 from ..limits import iter_ast_nodes
 from ..builtin_constants import BUILTIN_ENUM_STORAGE, constant_value, is_builtin_enum
 from ..loop_types import (
-    FLOAT_REASSIGNMENT, LoopTypeSources, argument_value_query, for_counter_type,
+    FLOAT_REASSIGNMENT, LoopTypeSources, argument_value_query, argument_value_spec,
+    for_counter_type,
 )
-from ..matrix_overloads import matrix_sum_has_rhs
+from ..matrix_overloads import is_number_type, matrix_result_spec
 from ..pine_spelling import member_path
 from ..reference_casts import na_reference_cast_kind
 from ..symbols import (
@@ -99,7 +100,7 @@ from .tables import (
     DRAWING_ARRAY_SEARCHES,
     DRAWING_NS,
     DRAWING_TYPE_TO_CPP,
-    MATRIX_RETURNING_METHODS,
+    MATRIX_NUMERIC_ONLY,
     PINE_TYPE_TO_CPP,
     STRATEGY_DIRECTION_VALUES,
     TA_RETURNS_BOOL,
@@ -111,6 +112,8 @@ from .tables import (
     ARRAY_JOURNAL_FULL_METHODS,
     journal_array_method,
     matrix_get_or_na,
+    matrix_of,
+    matrix_times_array,
 )
 
 
@@ -3677,26 +3680,13 @@ class TypeInferer:
                 result = array_result_spec(func_name, self._type_spec_from_expr(receiver_node))
                 if result is not None:
                     return result
-            if namespace == "matrix" and (func_name in MATRIX_RETURNING_METHODS or (
-                    func_name == "sum" and matrix_sum_has_rhs(node, namespace=True))):
-                receiver_node = (node.args[0] if node.args else
-                                 node.kwargs.get("id1", node.kwargs.get("id")))
-                receiver_spec = self._type_spec_from_expr(receiver_node)
-                if receiver_spec is not None and receiver_spec.kind == "matrix":
-                    return receiver_spec
-            # ``matrix.row(m, i)`` / ``matrix.col`` / ``matrix.eigenvalues``
-            # return arrays, as their method forms below do; an untyped
-            # ``r = matrix.row(m, 0)`` was declared a double. ``matrix.get``
-            # returns an element.
-            if namespace == "matrix" and func_name in ("row", "col", "get", "eigenvalues"):
-                receiver_node = node.args[0] if node.args else node.kwargs.get("id")
-                receiver_spec = self._type_spec_from_expr(receiver_node)
-                if receiver_spec is not None and receiver_spec.kind == "matrix":
-                    if func_name == "get":
-                        return receiver_spec.element
-                    if func_name == "eigenvalues":
-                        return TypeSpec.array(TypeSpec.primitive("float"))
-                    return TypeSpec.array(receiver_spec.element)
+            if namespace == "matrix":
+                result = matrix_result_spec(
+                    func_name, node,
+                    self._type_spec_from_expr(_matrix_functional_receiver(func_name, node)),
+                    self._matrix_operand_spec, namespace=True)
+                if result is not None:
+                    return result
             if namespace == "map" and func_name == "new":
                 key = self._type_spec_from_hint_name(targs[0]) if len(targs) > 0 else TypeSpec.primitive("string")
                 val = self._type_spec_from_hint_name(targs[1]) if len(targs) > 1 else TypeSpec.primitive("float")
@@ -3756,19 +3746,13 @@ class TypeInferer:
                     )
                     if return_spec is not None:
                         return return_spec
-                if recv_spec is not None and recv_spec.kind == "matrix":
-                    # The member names the method. ``_resolve_callee`` reports
-                    # none when the receiver is itself a call, a selection or
-                    # a history read.
-                    if member_name in MATRIX_RETURNING_METHODS or (
-                            member_name == "sum" and matrix_sum_has_rhs(node)):
-                        return recv_spec
-                    if member_name in ("row", "col"):
-                        return TypeSpec.array(recv_spec.element)
-                    if member_name == "get":
-                        return recv_spec.element
-                    if member_name == "eigenvalues":
-                        return TypeSpec.array(TypeSpec.primitive("float"))
+                # The member names the method. ``_resolve_callee`` reports none
+                # when the receiver is itself a call, a selection or a history
+                # read.
+                result = matrix_result_spec(
+                    member_name, node, recv_spec, self._matrix_operand_spec)
+                if result is not None:
+                    return result
                 # Drawing method-form: ``a.copy()`` -> same handle type;
                 # ``lf.get_line1()`` -> line. (L-N6 alias-vs-copy typing.)
                 if (recv_spec is not None and recv_spec.kind == "udt"
@@ -3897,31 +3881,64 @@ class TypeInferer:
                 index = arguments[0] if arguments else f"_pf_matrix_target.{append}()"
                 mutation = MATRIX_METHODS[method]("_pf_matrix_target", [index, values])
                 return f"[&](auto&& _pf_matrix_target) {{ {mutation}; }}({receiver})"
-        if method in ("sum", "diff", "mult") and argument_nodes:
+        if method in MATRIX_NUMERIC_ONLY:
+            receiver = self._matrix_as_floats(receiver, receiver_node)
+        if method in ("sum", "diff", "mult", "kron") and argument_nodes:
+            arguments = [self._matrix_as_floats(arguments[0], argument_nodes[0]), *arguments[1:]]
             other_spec = self._type_spec_from_expr(argument_nodes[0])
             if (method == "mult" and other_spec is not None
                     and other_spec.kind == "array"):
                 name = method
-                self._codegen_error(
-                    node, f"matrix.{name}(...) is not implemented in PineForge runtime.")
-            numeric_scalar = ((other_spec is not None and other_spec.kind == "primitive"
-                               and other_spec.name in ("int", "float"))
+                products = self._type_spec_from_expr(node)
+                if products is None or not is_number_type(other_spec.element):
+                    self._codegen_error(
+                        node, f"matrix.{name}(...) is not implemented in PineForge runtime.")
+                if len(arguments) != 1:
+                    raise IndexError("matrix.mult")
+                return matrix_times_array(
+                    receiver, arguments[0], self._type_spec_to_cpp(products.element))
+            numeric_scalar = (is_number_type(other_spec)
                               or (other_spec is None and self._infer_type(argument_nodes[0])
                                   in ("double", "int", "int64_t")))
             if method in ("diff", "mult") and len(arguments) == 1 and numeric_scalar:
                 operation = "-=" if method == "diff" else "*="
-                return (
+                return self._matrix_as_result(
                     "([](const auto& _pf_matrix_left, const auto _pf_matrix_right) { "
                     "auto _pf_matrix_result = _pf_matrix_left.copy(); "
                     f"_pf_matrix_result.data().array() {operation} _pf_matrix_right; "
                     "return _pf_matrix_result; "
-                    f"}}({receiver}, {arguments[0]}))"
-                )
+                    f"}}({receiver}, {arguments[0]}))", node)
         if method == "get" and any(
                 self._emitted_value_is_double(place) or self._integer_na_operand(place)
                 for place in argument_nodes):
             return matrix_get_or_na(receiver, arguments)
-        return MATRIX_METHODS[method](receiver, arguments)
+        value = MATRIX_METHODS[method](receiver, arguments)
+        return self._matrix_as_result(value, node) if method in MATRIX_NUMERIC_ONLY else value
+
+    def _matrix_operand_spec(self, node) -> TypeSpec | None:
+        """The type of the second operand of a matrix sum or product, as the
+        analyzer reads it."""
+        return self._type_spec_from_expr(node) or argument_value_spec(
+            node, self._numeric_sources(), self.ctx.identifier_decl_bindings)
+
+    def _matrix_as_floats(self, value: str, node) -> str:
+        """``value``, with a matrix of whole numbers copied into the matrix of
+        floats that the engine's number functions read."""
+        spec = self._type_spec_from_expr(node)
+        if (spec is None or spec.kind != "matrix" or not is_number_type(spec.element)
+                or spec.element.name == "float"):
+            return value
+        return matrix_of("PineMatrix", "double", value)
+
+    def _matrix_as_result(self, value: str, node) -> str:
+        """``value``, the engine's matrix of floats, as the matrix that the call
+        ``node`` gives: a sum or a product of whole numbers is whole."""
+        spec = self._type_spec_from_expr(node)
+        if (spec is None or spec.kind != "matrix" or not is_number_type(spec.element)
+                or spec.element.name == "float"):
+            return value
+        return matrix_of(
+            self._type_spec_to_cpp(spec), self._type_spec_to_cpp(spec.element), value)
 
     def _reads_same_list_twice(self, node: ASTNode | None) -> bool:
         """Whether reading the list of this call again finds the same list and

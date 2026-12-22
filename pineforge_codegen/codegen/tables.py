@@ -27,7 +27,8 @@ from ..signatures import ARRAY_OPTIONAL_PARAMS, CHECKED_ARRAY_METHOD_KWARGS, Int
 from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
 from .helpers import (
-    _int_cast_body, checked_int_length, evaluate_args_once, pine_index_int_cast, pine_truth_cast,
+    _int_cast_body, checked_int_length, evaluate_args_once, na_preserving_int_cast,
+    pine_index_int_cast, pine_truth_cast,
 )
 from .helpers_syminfo import ChartSymbol
 from .run_stops import list_room
@@ -1654,6 +1655,42 @@ def _matrix_median(receiver: str, arguments: list[str]) -> str:
     )
 
 
+def matrix_of(cpp_type: str, element: str, matrix: str) -> str:
+    """The numbers of ``matrix`` in a new matrix of ``cpp_type``, whose elements
+    are ``element`` in C++. A missing number stays missing."""
+    value = ("is_na(_pf_value) ? na<double>() : (double)_pf_value" if element == "double"
+             else na_preserving_int_cast("_pf_value", element))
+    return (
+        "([](const auto& _pf_matrix) { "
+        f"auto _pf_numbers = {cpp_type}::new_(_pf_matrix.rows(), _pf_matrix.columns()); "
+        "for (int _pf_row = 0; _pf_row < _pf_matrix.rows(); ++_pf_row) "
+        "for (int _pf_col = 0; _pf_col < _pf_matrix.columns(); ++_pf_col) { "
+        "const auto _pf_value = _pf_matrix.get(_pf_row, _pf_col); "
+        f"_pf_numbers.set(_pf_row, _pf_col, {value}); }} "
+        "return _pf_numbers; "
+        f"}}({matrix}))"
+    )
+
+
+def matrix_times_array(matrix: str, array: str, element: str) -> str:
+    """``matrix.mult(m, a)``: the array stands for a matrix of one column, and
+    the one column of the product comes back as an array."""
+    value = ("_pf_value" if element == "double"
+             else na_preserving_int_cast("_pf_value", element))
+    return (
+        "([](const auto& _pf_matrix, const auto& _pf_array) { "
+        "auto _pf_column = PineMatrix::new_((int)_pf_array.size(), 1); "
+        "int _pf_row = 0; "
+        "for (const auto& _pf_value : _pf_array) "
+        "_pf_column.set(_pf_row++, 0, is_na(_pf_value) ? na<double>() : (double)_pf_value); "
+        f"std::vector<{element}> _pf_products; "
+        "for (const double _pf_value : _pf_matrix.mult(_pf_column).col(0)) "
+        f"_pf_products.push_back({value}); "
+        "return _pf_products; "
+        f"}}({matrix}, {array}))"
+    )
+
+
 def _matrix_submatrix(receiver: str, arguments: list[str]) -> str:
     if len(arguments) > 4:
         raise IndexError("matrix.submatrix")
@@ -1747,9 +1784,9 @@ MATRIX_VOID_METHODS: frozenset[str] = frozenset({
     "reshape", "reverse", "sort",
 })
 
-# matrix.* method names whose RUNTIME return type is ``PineMatrix``. Used by
+# matrix.* method names whose RUNTIME return type is a matrix. Used by
 # the codegen aggregate-type registration to declare the LHS variable as
-# ``PineMatrix`` instead of the analyzer's default ``double``. Without this
+# one instead of the analyzer's default ``double``. Without this
 # the codegen emits ``double inv = m.inv();`` which clang rejects with
 # ``assigning to 'double' from incompatible type 'PineMatrix'``.
 #
@@ -1757,14 +1794,16 @@ MATRIX_VOID_METHODS: frozenset[str] = frozenset({
 # ``trace``, ``sum``, ``avg``, ``min``, ``max``, ``mode``, ``elements_count``,
 # ``rows``, ``columns``, ``is_*``) or an array (``row``, ``col``,
 # ``eigenvalues``); their LHS variables stay scalar / vector and the analyzer
-# default is correct.
+# default is correct. ``mult`` by an array gives an array too
+# (``matrix_overloads.matrix_result_spec``).
 MATRIX_RETURNING_METHODS: frozenset[str] = frozenset({
     "copy", "submatrix", "transpose", "concat", "diff", "mult", "pow",
     "inv", "pinv", "eigenvectors", "kron",
 })
 
-# Methods only valid on matrix<float>. Codegen rejects these on non-float
-# matrix receivers; the runtime template doesn't carry them at all.
+# Methods only valid on a matrix of numbers. The runtime has them for a matrix
+# of floats alone: a matrix of whole numbers is copied into one first
+# (``TypeInferer._matrix_as_floats``).
 MATRIX_NUMERIC_ONLY: frozenset[str] = frozenset({
     "det", "inv", "pinv", "rank", "trace",
     "eigenvalues", "eigenvectors",

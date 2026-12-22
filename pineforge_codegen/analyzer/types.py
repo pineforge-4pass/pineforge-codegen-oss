@@ -52,7 +52,8 @@ from ..errors import Phase
 from ..limits import iter_ast_nodes
 from ..builtin_constants import constant_value, is_builtin_enum
 from ..input_defaults import plain_input_default, plain_input_type
-from ..matrix_overloads import matrix_sum_has_rhs
+from ..loop_types import argument_value_spec
+from ..matrix_overloads import matrix_result_spec
 from ..reference_casts import na_reference_cast_kind
 from ..symbols import (
     SCALAR_TYPE_NAMES,
@@ -73,15 +74,6 @@ _DRAWING_TYPE_NAMES = frozenset({
 })
 _DRAWING_NS = frozenset({"line", "box", "label", "linefill"})
 _DIRECT_ARRAY_VALUE_PRODUCERS = frozenset(ARRAY_SCALAR_CTORS) | {"from", "new", "copy"}
-
-# Keep this analyzer-owned mirror in sync with
-# codegen.tables.MATRIX_RETURNING_METHODS.  The analyzer cannot import from
-# codegen (codegen already imports analyzer), but nullable selections need the
-# exact matrix result type before codegen registers global aggregate members.
-_MATRIX_RETURNING_METHODS = frozenset({
-    "copy", "submatrix", "transpose", "concat", "diff", "mult", "pow",
-    "inv", "pinv", "eigenvectors", "kron",
-})
 
 
 class TypeHelper:
@@ -433,6 +425,16 @@ class TypeHelper:
             specs[id(node)] = (spec, nullable)
         return specs
 
+    def _matrix_operand_spec(self, node: ASTNode) -> TypeSpec | None:
+        """The type of the second operand of a matrix sum or product."""
+        spec = self._type_spec_from_expr(node)
+        # A partial analyzer that only reads types has no sources to ask.
+        sources = getattr(self, "_loop_type_sources", None)
+        if spec is None and sources is not None:
+            spec = argument_value_spec(
+                node, sources, self._value_bindings.declaration_bindings)
+        return spec
+
     def _type_spec_from_expr(
         self,
         value: ASTNode | None,
@@ -746,22 +748,14 @@ class TypeHelper:
                 else:
                     elem = TypeSpec.primitive("float")
                 return TypeSpec.matrix(elem)
-            if ns == "matrix" and (func in _MATRIX_RETURNING_METHODS or (
-                    func == "sum" and matrix_sum_has_rhs(value, namespace=True))):
+            if ns == "matrix" and not ValueBindings.has_value_binding(cal.object):
                 receiver = (value.args[0] if value.args else
                             value.kwargs.get("id1", value.kwargs.get("id")))
-                receiver_spec = self._type_spec_from_expr(receiver)
-                if receiver_spec is not None and receiver_spec.kind == "matrix":
-                    return receiver_spec
-            if (ns == "matrix" and func in {"row", "col", "get", "eigenvalues"}
-                    and not ValueBindings.has_value_binding(cal.object)):
-                receiver = value.args[0] if value.args else value.kwargs.get("id")
-                recv_spec = self._type_spec_from_expr(receiver)
-                if recv_spec is not None and recv_spec.kind == "matrix":
-                    if func == "get":
-                        return recv_spec.element
-                    element = TypeSpec.primitive("float") if func == "eigenvalues" else recv_spec.element
-                    return TypeSpec.array(element)
+                result = matrix_result_spec(
+                    func, value, self._type_spec_from_expr(receiver),
+                    self._matrix_operand_spec, namespace=True)
+                if result is not None:
+                    return result
             if ns == "map" and func == "new":
                 key = self._type_spec_from_hint(targs[0]) if len(targs) > 0 else TypeSpec.primitive("string")
                 val = self._type_spec_from_hint(targs[1]) if len(targs) > 1 else TypeSpec.primitive("float")
@@ -824,16 +818,10 @@ class TypeHelper:
                         return TypeSpec.primitive("bool")
                     if func == "size":
                         return TypeSpec.primitive("int")
-                if recv_spec is not None and recv_spec.kind == "matrix":
-                    if func in _MATRIX_RETURNING_METHODS or (
-                            func == "sum" and matrix_sum_has_rhs(value)):
-                        return recv_spec
-                    if func in ("row", "col"):
-                        return TypeSpec.array(recv_spec.element)
-                    if func == "get":
-                        return recv_spec.element
-                    if func == "eigenvalues":
-                        return TypeSpec.array(TypeSpec.primitive("float"))
+                result = matrix_result_spec(
+                    func, value, recv_spec, self._matrix_operand_spec)
+                if result is not None:
+                    return result
                 # Drawing method-form: a.copy() -> same handle; lf.get_line*() -> line.
                 if (recv_spec is not None and recv_spec.kind == "udt"
                         and recv_spec.name in _DRAWING_TYPE_NAMES):

@@ -937,6 +937,10 @@ A Pine v6 `for` loop whose counter start has positive int evidence reports
 step expression, with the hint "Use an int step or a float counter."
 Unknown starts are not refused by this diagnostic.
 
+The matrix functions that work with numbers take a matrix of ints as they take
+one of floats, whatever gives the matrix. `PF-E2095` refuses a matrix of another
+type. `PF-E5002` and `PF-E5031` stay in the catalog and are no longer reported.
+
 Translator changes must follow the
 [emission invariant](../AGENTS.md#emission-invariant). Missing lowerings require
 a `PF-E` refusal at the construct's source location where that rule permits

@@ -31,12 +31,12 @@ from ..analyzer import (
 )
 from ..analyzer.value_bindings import ValueBindings, _declared_names
 from ..diagnostic_codes import render_diagnostic
-from ..symbols import PineType, TypeSpec
+from ..symbols import PineType, TypeSpec, public_type_name
 from .. import signatures as sigs
 from ..dialects import DEFAULT_OPERATIONS
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
-from ..matrix_overloads import matrix_sum_has_rhs
+from ..matrix_overloads import is_number_type, matrix_right_side
 from ..operator_chains import chain_operands
 from ..reference_casts import na_reference_cast_kind
 from . import graph_journal
@@ -92,6 +92,7 @@ from .tables import (
     MATRIX_METHODS,
     MATRIX_METHOD_KWARGS,
     MATRIX_NUMERIC_ONLY,
+    MATRIX_RECEIVER_KEYWORD,
     MATRIX_RETURNING_METHODS,
     MATRIX_SORT_ALLOWED_GENERIC_ELEMS,
     MATH_FUNC_MAP,
@@ -3006,20 +3007,23 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 fn == "new"
                 # Methods like ``inv`` / ``pinv`` / ``transpose`` / ``copy`` /
                 # ``submatrix`` / ``concat`` / ``diff`` / ``mult`` / ``pow`` /
-                # ``eigenvectors`` / ``kron`` return a ``PineMatrix`` from the
+                # ``eigenvectors`` / ``kron`` return a matrix from the
                 # runtime. Without this branch the LHS variable falls through
                 # to the analyzer's default ``double`` and the emitted C++
                 # fails to compile (``double = PineMatrix``).
                 or fn in MATRIX_RETURNING_METHODS
-                or (fn == "sum" and matrix_sum_has_rhs(expr, namespace=True))
+                or (fn == "sum" and matrix_right_side(expr, namespace=True) is not None)
             ):
                 if fn == "new":
                     targs = self._template_args_from_call(expr) if hasattr(expr, "annotations") else []
                     elem_spec = self._type_spec_from_hint_name(targs[0]) if targs else TypeSpec.primitive("float")
                     spec = TypeSpec.matrix(elem_spec)
                 else:
-                    recv_name = self._extract_receiver_name(expr)
-                    spec = self._matrix_specs.get(recv_name) or TypeSpec.matrix(TypeSpec.primitive("float"))
+                    spec = (self._type_spec_from_expr(expr)
+                            or TypeSpec.matrix(TypeSpec.primitive("float")))
+                    if spec.kind != "matrix":
+                        # A matrix times an array is an array, typed as such.
+                        continue
                 self._matrix_specs[name] = spec
                 self._collection_types[name] = spec
             elif ns == "array" and fn in ({"new", "from"} | set(ARRAY_NEW_CTORS)):
@@ -3063,22 +3067,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 spec2 = TypeSpec.matrix(elem_spec2)
                 self._matrix_specs[name] = spec2
                 self._collection_types[name] = spec2
-            else:
-                # Chained matrix-returning calls (e.g. ``var m2 = m.transpose().copy()``).
-                # The outer callee is a MemberAccess whose member is in
-                # MATRIX_RETURNING_METHODS; walk back to the source receiver so m2
-                # inherits the source's element type.
-                outer_callee = expr.callee
-                if (
-                    isinstance(outer_callee, MemberAccess)
-                    and (outer_callee.member in MATRIX_RETURNING_METHODS or (
-                        outer_callee.member == "sum" and matrix_sum_has_rhs(expr)))
-                ):
-                    recv_name2 = self._extract_receiver_name(expr)
-                    if recv_name2 is not None and recv_name2 in self._matrix_specs:
-                        spec2 = self._matrix_specs[recv_name2]
-                        self._matrix_specs[name] = spec2
-                        self._collection_types[name] = spec2
 
     def _walk_global_scope_with_loopflag(self, stmts, in_loop):
         """Yield ``(stmt, in_loop)`` for every statement in global scope,
@@ -3101,53 +3089,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     if isinstance(case_stmts, list):
                         yield from self._walk_global_scope_with_loopflag(case_stmts, child_in_loop)
 
-    def _extract_receiver_name(self, call_node) -> str | None:
-        """Extract receiver Identifier name from m.method(...) or matrix.method(m, ...).
-
-        Walks chained ``FuncCall`` receivers (e.g. ``m.transpose().copy()``)
-        until it finds an ``Identifier`` so the source matrix's TypeSpec can
-        be propagated through fluent call chains. A history read (``m[1]``)
-        is the variable's: its copy has the variable's type.
-        """
-        if not isinstance(call_node, FuncCall):
-            return None
-
-        def unwrap(node):
-            if isinstance(node, Subscript) and isinstance(node.object, Identifier):
-                return node.object
-            return node
-
-        callee = call_node.callee
-        # Method form: m.method(...) — possibly chained: m.foo().bar()
-        if isinstance(callee, MemberAccess):
-            obj = callee.object
-            # Walk through nested FuncCall.callee.object chains.
-            while isinstance(obj, FuncCall):
-                inner_callee = obj.callee
-                if isinstance(inner_callee, MemberAccess):
-                    obj = inner_callee.object
-                else:
-                    break
-            obj = unwrap(obj)
-            if isinstance(obj, Identifier):
-                if obj.name != "matrix":
-                    return obj.name
-                # matrix.method(m, ...) functional form
-                if call_node.args:
-                    first = unwrap(call_node.args[0])
-                    if isinstance(first, Identifier):
-                        return first.name
-        return None
-
     def _check_matrix_method_allowed(self, meth_name, recv_spec, node) -> None:
         """Validate matrix method against the receiver's element TypeSpec.
 
         Centralises the gates that previously lived inline at three call sites
         in ``visit_call.py``:
 
-        * Numeric-only methods (``det``, ``inv``, ``sum``, …) require
-          ``matrix<float>``.
-        * ``median`` requires ``matrix<int>`` or ``matrix<float>``.
+        * Numeric-only methods (``det``, ``inv``, ``sum``, …) and ``median``
+          require a matrix of numbers, whole or not.
         * ``sort`` requires a primitive element (``int``/``bool``/``string``/
           ``float``); UDT element types are rejected.
 
@@ -3157,15 +3106,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if recv_spec is None or recv_spec.kind != "matrix":
             return
         elem = recv_spec.element
-        if meth_name in MATRIX_NUMERIC_ONLY:
-            if not (elem.kind == "primitive" and elem.name == "float"):
-                elem_str = self._type_spec_to_cpp(elem)
-                self._codegen_error(
-                    node,
-                    f"matrix.{meth_name} requires matrix<float>; got matrix<{elem_str}>",
-                    hint="Numeric-only methods are not available for matrix<int>, matrix<bool>, matrix<string>, or matrix<UDT>.",
-                )
-        if meth_name == "median" and not (elem.kind == "primitive" and elem.name in ("int", "float")):
+        if meth_name in MATRIX_NUMERIC_ONLY and not is_number_type(elem):
+            self._codegen_error(node, *render_diagnostic("PF-E2095", {
+                "function_name": f"matrix.{meth_name}",
+                "argument_type": public_type_name(recv_spec),
+                "parameter_type": "matrix<float>",
+                "name": MATRIX_RECEIVER_KEYWORD.get(meth_name, "id"),
+            }))
+        if meth_name == "median" and not is_number_type(elem):
             self._codegen_error(expr_start(node), *render_diagnostic("PF-E1063", {"name": meth_name}))
         if meth_name == "sort":
             if elem.kind == "primitive":

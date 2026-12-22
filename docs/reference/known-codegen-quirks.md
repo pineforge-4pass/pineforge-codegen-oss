@@ -29,8 +29,9 @@ you delete or weaken the special case, the test will tell you.
    `kron`) live in `MATRIX_RETURNING_METHODS` (`codegen/tables.py`).
    Both `_register_global_aggregate_member_types` (codegen/base.py) and
    `_visit_var_decl` (codegen/visit_stmt.py) consult this set to declare
-   the LHS as `PineMatrix` instead of the analyzer's default `double`.
-   Methods returning primitives (`det`, `rank`, `trace`, …) or arrays
+   the LHS as the matrix the call gives (`matrix_overloads.matrix_result_spec`)
+   instead of the analyzer's default `double`; `mult` by an array gives an
+   array. Methods returning primitives (`det`, `rank`, `trace`, …) or arrays only
    (`row`, `col`, `eigenvalues`) must NOT be in the set: `_type_spec_from_expr`
    types those as arrays in both the method and the namespace form
    (`matrix.row(m, 0)`), as it does the array methods that build a new array

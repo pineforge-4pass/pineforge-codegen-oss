@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from pineforge_codegen.support_checker import SUPPORTED_MATRIX
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import (
@@ -87,7 +86,10 @@ OPTIONAL["submatrix_default"] = witness(MATRICES + "result = matrix.submatrix(m1
 OPTIONAL["submatrix_partial"] = witness(MATRICES + "result = matrix.submatrix(m1, 0, 1)\n", "result.rows() == 1 and result.columns() == 2 and result.get(0, 0) == 1.0")
 OPTIONAL["sort_default"] = witness("m1 = matrix.new<float>(2, 1, 2.0)\nm1.set(1, 0, 1.0)\nmatrix.sort(m1)\n", "m1.get(0, 0) == 1.0 and m1.get(1, 0) == 2.0")
 OPTIONAL["array_fill_start"] = witness("values = array.from(1.0, 2.0, 3.0)\narray.fill(values, 7.0, 1)\n", "values.get(0) == 1.0 and values.get(1) == 7.0 and values.get(2) == 7.0")
-OPTIONAL["array_concat_statement_control"] = witness("values = array.from(1.0, 2.0)\nother = array.from(3.0)\narray.concat(values, other)\n", "values.size() == 3 and values.get(2) == 3.0")
+# Each element is one row of ones times [1, 2]: 1 * 1 + 1 * 2.
+for form, expression in (("namespace", "matrix.mult(m1, values)"), ("method", "m1.mult(values)")):
+    OPTIONAL[f"mult_array_{form}"] = witness(MATRICES + f"values = array.from(1.0, 2.0)\nresult = {expression}\n", "result.size() == 2 and result.get(0) == 3.0 and result.get(1) == 3.0")
+OPTIONAL["array_concat_statement_control"] =witness("values = array.from(1.0, 2.0)\nother = array.from(3.0)\narray.concat(values, other)\n", "values.size() == 3 and values.get(2) == 3.0")
 
 ERRORS = {
     "dimension_mismatch": (HEADER + "m1 = matrix.new<float>(1, 1, 1.0)\nm2 = matrix.new<float>(2, 1, 2.0)\nresult = matrix.sum(m1, m2)\n", "Cannot sum matrices with different dimensions."),
@@ -153,14 +155,6 @@ def test_matrix_sum_invalid_inputs_raise_without_signals(tmp_path):
 
 def test_every_error_case_names_its_failure_code():
     assert set(FAILURE_CODES) == set(ERRORS)
-
-
-@pytest.mark.parametrize("expression", ["matrix.mult(m1, values)", "m1.mult(values)"])
-def test_matrix_vector_overload_uses_existing_unsupported_diagnostic(expression):
-    source = HEADER + MATRICES + f"values = array.from(1.0, 2.0)\nresult = {expression}\n"
-    with pytest.raises(CompileError, match=r"matrix\.mult\(\.\.\.\) is not implemented in PineForge runtime\.") as error:
-        transpile(source)
-    assert any(diagnostic.code for diagnostic in error.value.diagnostics)
 
 
 @pytest.mark.parametrize("name", sorted(OPTIONAL))

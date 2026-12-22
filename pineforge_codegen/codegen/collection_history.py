@@ -709,11 +709,13 @@ class CollectionHistoryEmitter:
 
     def _matrix_history_method_expr(self, receiver, method: str, spec, node) -> str:
         """A matrix method called on a matrix's history or on a record's
-        matrix, lowered as the variable's own method call is (visit_call:
-        a matrix variable's method)."""
-        recv = self._visit_expr(receiver)
+        matrix, or ``matrix.<method>(receiver, ...)`` on any matrix, lowered as
+        the variable's own method call is (visit_call: a matrix variable's
+        method)."""
         self._check_matrix_method_allowed(method, spec, node)
-        raw_args = self._matrix_method_arg_nodes(method, node)
+        recv = self._visit_expr(receiver)
+        raw_args = self._matrix_method_arg_nodes(
+            method, node, receiver is not node.callee.object)
         args = self._matrix_bool_value_args(
             method, self._matrix_method_args(method, raw_args), raw_args, spec)
         try:

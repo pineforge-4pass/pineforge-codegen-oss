@@ -1670,9 +1670,8 @@ class CallHandlers:
             # downstream defaults to FLOAT for UNKNOWN).
             return PineType.VOID
 
-        # Scalar-return methods of a numeric matrix. Codegen rejects them on
-        # other element types; ``median`` alone also takes an int matrix, and
-        # its value can still fall between two ints.
+        # Scalar-return methods of a matrix of numbers, whole or not: a double
+        # holds each of them. Codegen rejects them on other element types.
         if member in ("det", "trace", "rank", "sum", "avg", "min", "max", "mode", "median"):
             return PineType.FLOAT
         if member == "elements_count":

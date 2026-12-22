@@ -172,25 +172,25 @@ observed = holder.nested.get(0, 0)
 # Task 2.9: numeric-only gate
 # ---------------------------------------------------------------------------
 
-def test_method_form_det_on_int_rejected():
+def test_method_form_det_on_bool_rejected():
     src = '''//@version=6
 strategy("t")
-var m = matrix.new<int>(2, 2, 0)
+var m = matrix.new<bool>(2, 2, false)
 x = m.det()
 '''
     import pytest
-    with pytest.raises(Exception, match="requires matrix<float>"):
+    with pytest.raises(Exception, match="type matrix<bool> for matrix<float> parameter 'id'"):
         _emit(src)
 
 
-def test_c_style_det_on_int_rejected():
+def test_c_style_det_on_bool_rejected():
     src = '''//@version=6
 strategy("t")
-var m = matrix.new<int>(2, 2, 0)
+var m = matrix.new<bool>(2, 2, false)
 x = matrix.det(m)
 '''
     import pytest
-    with pytest.raises(Exception, match="requires matrix<float>"):
+    with pytest.raises(Exception, match="type matrix<bool> for matrix<float> parameter 'id'"):
         _emit(src)
 
 

@@ -1667,28 +1667,15 @@ class CallVisitor:
         result.update(self._func_collection_types.get(func_info.name, {}))
         return result
 
-    # Builtins that return an array no variable holds: ``matrix.row(m, i)``
-    # is a copy of the row, ``array.copy(a)`` of the array.
-    _FRESH_ARRAY_CALLS = frozenset({
-        ("array", "from"), ("array", "copy"), ("array", "sort_indices"),
-        ("array", "abs"), ("array", "standardize"), ("matrix", "row"),
-        ("matrix", "col"), ("matrix", "eigenvalues"), ("str", "split"),
-        ("map", "keys"), ("map", "values"),
-    })
-    _FRESH_ARRAY_METHODS = {
-        "array": frozenset({"copy", "sort_indices", "abs", "standardize"}),
-        "matrix": frozenset({"row", "col", "eigenvalues"}),
-        "map": frozenset({"keys", "values"}),
-    }
-
     def _array_arg_kind(self, node, depth: int = 0) -> str:
-        """``"fresh"`` for an argument that is an array no variable holds (a
-        new or copied array, a matrix row, a user function's new array), or
+        """What the array ``node`` is: ``"fresh"`` for one no variable holds (a
+        new array of a built-in or of a user function), or
         a lifetime-owning slice window that can safely be staged by value,
         ``"alias"`` for a user function's array that a variable may hold (it
         returns its argument or a global) or a selection of a held and a
         fresh array, and ``"keep"`` for every other argument, which keeps the
-        lowering it had: a variable, a field, ``na``, any other built-in."""
+        lowering it had: a variable, a field, ``na``, the array ``concat`` was
+        given, one a request holds."""
         annotation = history_annotation(node)
         if annotation is not None:
             # A copy of an array's history for the callee (collection_history.py);
@@ -1718,17 +1705,16 @@ class CallVisitor:
             if info is not None:
                 return self._returned_array_kind(info, depth + 1)
             namespace = ValueBindings.namespace_name(callee.object)
-            if ((namespace, callee.member) in self._FRESH_ARRAY_CALLS
-                    or (namespace == "array" and callee.member in ARRAY_NEW_CTORS | {"new"})):
-                return "fresh"
             if (callee.member == "slice"
                     and (namespace == "array" or (spec is not None and spec.kind == "array"))
                     and getattr(self, "_uses_array_slice_views", False)):
                 # A returned view owns its backing lifetime while retaining sharing.
                 return "fresh"
-            fresh = self._FRESH_ARRAY_METHODS.get(spec.kind if spec is not None else "")
-            if fresh is not None:
-                return "fresh" if callee.member in fresh else "keep"
+            built_in = (namespace in BUILTIN_NAMESPACES - {"request"}
+                        or (spec is not None and spec.kind in ("array", "map", "matrix")))
+            if built_in and callee.member not in ("concat", "slice"):
+                # Every other built-in that gives an array makes it.
+                return "fresh"
         if info is None:
             return "keep"
         return self._returned_array_kind(info, depth + 1)
@@ -3730,54 +3716,24 @@ class CallVisitor:
                 self._codegen_error(
                     node, f"matrix.{func_name}: wrong number of arguments",
                     hint="Check Pine v6 matrix method signature (positional vs keyword).")
-            if func_name in MATRIX_METHODS and matrix_receiver is not None:
-                from ..ast_nodes import Identifier as _Ident
-                if func_name in MATRIX_NUMERIC_ONLY or func_name == "median":
-                    recv_node = matrix_receiver
-                    if history_annotation(recv_node) is not None:
-                        # A matrix's history is a matrix of its type.
-                        recv_node = recv_node.object
-                    if func_name in ("sum", "median"):
-                        recv_spec = self._type_spec_from_expr(recv_node)
-                        if recv_spec is None or recv_spec.kind != "matrix":
-                            name = func_name
-                            self._codegen_error(node, f"matrix.{name}(...) is not implemented in PineForge runtime.")
-                    else:
-                        # A call's result lasts to the end of the expression, so
-                        # the function reads it there and the call runs once.
-                        recv_spec = (self._type_spec_from_expr(matrix_receiver)
-                                     if isinstance(matrix_receiver, FuncCall) else None)
-                        if recv_spec is None or recv_spec.kind != "matrix":
-                            if not isinstance(recv_node, _Ident):
-                                self._codegen_error(node, f"matrix.{func_name} receiver must be a variable reference")
-                            recv_name = recv_node.name
-                            recv_spec = self._collection_spec_for_name(recv_name)
-                            if recv_spec is None or recv_spec.kind != "matrix":
-                                self._codegen_error(node, f"matrix.{func_name}: receiver '{recv_name}' is not a known matrix variable")
-                    self._check_matrix_method_allowed(func_name, recv_spec, node)
-                if func_name == "sort":
-                    if isinstance(matrix_receiver, _Ident):
+            if func_name in MATRIX_METHODS:
+                # A call's result lasts to the end of the expression, so the
+                # function reads it there and the call runs once.
+                recv_spec = self._type_spec_from_expr(matrix_receiver)
+                if ((func_name in MATRIX_NUMERIC_ONLY or func_name == "median")
+                        and (recv_spec is None or recv_spec.kind != "matrix")):
+                    if isinstance(matrix_receiver, Identifier):
                         recv_name = matrix_receiver.name
-                        recv_spec = self._collection_spec_for_name(recv_name)
-                        if recv_spec is not None and recv_spec.kind == "matrix":
-                            self._check_matrix_method_allowed(func_name, recv_spec, node)
-                obj = self._visit_expr(matrix_receiver)
-                raw_rest = self._matrix_method_arg_nodes(func_name, node, True)
-                rest = self._matrix_bool_value_args(
-                    func_name,
-                    self._matrix_method_args(func_name, raw_rest),
-                    raw_rest,
-                    self._type_spec_from_expr(matrix_receiver),
-                )
-                fn = MATRIX_METHODS[func_name]
-                try:
-                    return self._matrix_method_expr(obj, func_name, rest, raw_rest, node)
-                except IndexError:
-                    self._codegen_error(
-                        node,
-                        f"matrix.{func_name}: wrong number of arguments",
-                        hint="Check Pine v6 matrix method signature (positional vs keyword).",
-                    )
+                        self._codegen_error(node, f"matrix.{func_name}: receiver '{recv_name}' is not a known matrix variable")
+                    self._codegen_error(node, *render_diagnostic("PF-E2095", {
+                        "function_name": f"matrix.{func_name}",
+                        "argument_type": (public_type_name(recv_spec)
+                                          or public_cpp_type_name(self._infer_type(matrix_receiver))),
+                        "parameter_type": "matrix<float>",
+                        "name": MATRIX_RECEIVER_KEYWORD.get(func_name, "id"),
+                    }))
+                return self._matrix_history_method_expr(
+                    matrix_receiver, func_name, recv_spec, node)
             self._codegen_error(expr_start(node), *render_diagnostic(
                 "PF-E1063", {"name": func_name}))
 

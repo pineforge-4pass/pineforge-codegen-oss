@@ -1005,23 +1005,18 @@ class StmtVisitor:
             # mult / pow / eigenvectors / kron). Without this branch the LHS
             # falls through to the analyzer's default ``double`` and clang
             # rejects ``double = PineMatrix``. The RHS expression itself is
-            # already lowered to the right ``m.inv()`` form by visit_call.
+            # already lowered to the right ``m.inv()`` form by visit_call. A
+            # matrix times an array is an array, declared as any other below.
+            matrix_spec = None
             if namespace == "matrix" and func_name in MATRIX_RETURNING_METHODS:
-                recv_name = self._extract_receiver_name(node.value)
-                recv_spec = (
-                    self._collection_spec_for_name(recv_name)
-                    if recv_name is not None
-                    else None
-                )
-                if recv_spec is None or recv_spec.kind != "matrix":
-                    recv_spec = TypeSpec.matrix(TypeSpec.primitive("float"))
-                captured = self._callable_collection_bindings.get(id(node))
-                if captured is not None and captured.kind == "matrix":
-                    recv_spec = captured
+                matrix_spec = (self._callable_collection_bindings.get(id(node))
+                               or self._type_spec_from_expr(node.value)
+                               or TypeSpec.matrix(TypeSpec.primitive("float")))
+            if matrix_spec is not None and matrix_spec.kind == "matrix":
                 init = self._visit_expr(node.value)
-                self._matrix_specs[node.name] = recv_spec
-                self._collection_types[node.name] = recv_spec
-                cpp_type = self._type_spec_to_cpp(recv_spec)
+                self._matrix_specs[node.name] = matrix_spec
+                self._collection_types[node.name] = matrix_spec
+                cpp_type = self._type_spec_to_cpp(matrix_spec)
                 if is_global_member:
                     lines.append(f"{pad}{safe} = {init};")
                 else:

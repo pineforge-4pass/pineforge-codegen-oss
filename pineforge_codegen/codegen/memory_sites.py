@@ -48,7 +48,7 @@ _COPYING = frozenset({
 # Other calls that return a list, and its length: None when the run decides it.
 _CALL_RESULTS = {
     "split": None, "keys": None, "values": None, "row": None, "col": None,
-    "eigenvalues": None, "security_lower_tf": None, "pivot_point_levels": 11,
+    "eigenvalues": None, "mult": None, "security_lower_tf": None, "pivot_point_levels": 11,
 }
 _LABELS = frozenset({
     "id", "from_entry", "oca_name",
