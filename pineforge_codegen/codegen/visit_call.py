@@ -160,16 +160,16 @@ from ..collection_history import history_annotation, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..diagnostic_codes import render_diagnostic
 from ..drawing_all import drawing_all_kind
-from ..errors import CodegenInvariantError
+from ..errors import CodegenInvariantError, CompileError
 from ..pine_spelling import expr_start, member_path, name_span
 from ..external_requests import (
-    NO_DATA_REQUEST_FUNCS, RECORDED_KEY_ANNOTATION, request_stop_marker,
+    NO_DATA_REQUEST_FUNCS, RECORDED_KEY_ANNOTATION, UNPINNED_ANNOTATION, request_stop_marker,
 )
 from ..intrinsic_binding import bind_intrinsic_arguments, validate_intrinsic_keywords
 from ..limits import iter_ast_nodes
 from ..reference_casts import na_reference_cast_kind
 from ..security_contexts import resolve_ticker, security_arguments
-from ..session_reads import ignored_order_arguments
+from ..session_reads import exit_alert_texts, ignored_order_arguments
 from ..symbols import (
     PineType,
     TypeSpec,
@@ -2684,7 +2684,8 @@ class CallVisitor:
             return self._call_keeping_effects(
                 node, sigs.get_param_names(namespace, func_name) or (),
                 ignored_order_arguments(node),
-                lambda: self._visit_strategy_call(func_name, node))
+                lambda: self._visit_strategy_call(func_name, node),
+                exit_alert_texts(node).values() if func_name == "exit" else ())
 
         # ta.tr(handle_na) is dispatched through the standard TA-class path
         # below: the analyzer assigns it a ``ta::TR`` call site (with
@@ -4164,6 +4165,37 @@ class CallVisitor:
         """A missing Pine string uses the host's empty-string sentinel."""
         return '""' if node is None or isinstance(node, NaLiteral) else self._visit_expr(node)
 
+    def _alert_text_arg(self, node) -> str:
+        """The C++ of an exit's alert text. It is ``""``, as without a text,
+        for a value that is no text, and for a text that needs data a run can
+        lack or that the emitter refuses: no script fails for an alert."""
+        try:
+            if (node is not None and self._infer_type(node) == "std::string"
+                    and not self._needs_outside_data(node)):
+                return self._visit_expr(node)
+        except CompileError:
+            pass
+        return '""'
+
+    def _needs_outside_data(self, node) -> bool:
+        """Whether ``node``, or a script function it calls, reads a request
+        that stops the run where its data is missing."""
+        pending = [node]
+        followed = set()
+        while pending:
+            for part, _depth in iter_ast_nodes(pending.pop()):
+                if UNPINNED_ANNOTATION in (part.annotations or {}):
+                    return True
+                if not isinstance(part, FuncCall):
+                    continue
+                if self._resolve_callee(part.callee) == ("currency_rate", "request"):
+                    return True
+                for info, _bound in self._wide_callable_args(part):
+                    if info.name not in followed:
+                        followed.add(info.name)
+                        pending.append(info.node)
+        return False
+
     def _strategy_qty_type_arg(self, node, parameter: str = "qty_type",
                                function: str = "strategy.entry") -> str:
         """Convert a Pine sizing string only where the host expects its code.
@@ -4465,11 +4497,16 @@ class CallVisitor:
                     p.get("comment_trailing"),
                 )
             )
-            if any(arg is not None for arg in leg_comments):
+            alert_texts = [self._alert_text_arg(p.get(name))
+                           for name in sigs.STRATEGY_EXIT_ALERT_TEXTS]
+            has_alert_text = any(text != '""' for text in alert_texts)
+            if has_alert_text or any(arg is not None for arg in leg_comments):
                 leg_args = ", ".join(
                     "std::nullopt" if arg is None else self._strategy_string_arg(arg)
                     for arg in leg_comments
                 )
+                if has_alert_text:
+                    leg_args += f" PF_EXIT_ALERT_TEXT_ARGS({', '.join(alert_texts)})"
                 return f"strategy_exit_with_leg_comments({exit_args}, {leg_args})"
             return f"strategy_exit({exit_args})"
 
@@ -4631,14 +4668,16 @@ class CallVisitor:
         evaluations = [f"static_cast<void>({self._visit_expr(arg)})" for arg in args]
         return f"({', '.join(evaluations)}, 0)"
 
-    def _call_keeping_effects(self, node: FuncCall, params, unread: list, render) -> str:
+    def _call_keeping_effects(self, node: FuncCall, params, unread: list, render,
+                              optional=()) -> str:
         """``render()``, the C++ of the call ``node``, which has no slot for
-        the arguments ``unread``. One of them that has an effect still runs,
-        in the order of ``params``, the parameters of the called function.
+        the arguments ``unread`` and may leave out those in ``optional``. One
+        of them that has an effect still runs, in the order of ``params``, the
+        parameters of the called function.
 
         An argument that comes before such an effect is evaluated before it:
         the call reads it through a local, unless no effect can change it."""
-        effects = {id(arg) for arg in unread
+        effects = {id(arg) for arg in (*unread, *optional)
                    if self._expr_has_ordered_effect(arg, tables=False)}
         if not effects:
             return render()
@@ -4659,10 +4698,10 @@ class CallVisitor:
         statements = []
         for arg in arguments:
             local, value = held.get(id(arg), (None, None))
-            if id(arg) in effects:
-                statements.append(f"static_cast<void>({self._visit_expr(arg)});")
-            elif value is not None:
+            if value is not None:
                 statements.append(f"auto {local} = ({value});")
+            elif id(arg) in effects:
+                statements.append(f"static_cast<void>({self._visit_expr(arg)});")
         return f"([&]() {{ {' '.join(statements)} return {call}; }}())"
 
     def _no_effect_changes(self, node) -> bool:

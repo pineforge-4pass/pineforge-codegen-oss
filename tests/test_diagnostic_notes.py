@@ -258,6 +258,7 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E5112",  # The argument types of a call fit several definitions of its name.
                      "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553",
                      "PF-W1554",  # strategy() calc_on_every_history_tick = true is not emulated.
+                     "PF-W1555",  # An exit's alert text sends no alert but is part of its order.
                      } | set(CATALOG_ENTRY_ADDITIONS)
 CATALOG_ADDITIONS.update(DELTA.get("added_codes", ()))
 CATALOG_ADDITIONS |= set(DELTA["catalog_additions"])

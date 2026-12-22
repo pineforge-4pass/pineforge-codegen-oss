@@ -361,6 +361,8 @@ _order("order", _sig([
 # The support checker and analyzer count only these arguments as exit levels.
 STRATEGY_EXIT_FIXED_PARAMS = frozenset({"profit", "loss", "limit", "stop"})
 STRATEGY_EXIT_TRAILING_PARAMS = frozenset({"trail_price", "trail_points", "trail_offset"})
+# In the order in which the engine's exit call takes them.
+STRATEGY_EXIT_ALERT_TEXTS = ("alert_message", "alert_profit", "alert_loss", "alert_trailing")
 
 _order("exit", _sig([
     ("id", S), ("from_entry", S, ""),

@@ -114,6 +114,7 @@ from .tables import (
 )
 from ..library_inline import definition_dialect
 from ..limits import iter_ast_nodes
+from ..session_reads import exit_alert_texts
 from .drawing import DRAWING_LIFETIME_CPP, POLYLINE_HANDLE_CPP
 from .helpers import SECURITY_SERIES_MARK, cpp_code_only
 from .memory_sites import note_list
@@ -631,6 +632,13 @@ class TopLevelEmitter:
             lines.append("#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess) , tz, sess")
             lines.append("#else")
             lines.append("#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess)")
+            lines.append("#endif")
+        # Variadic, because the C++ of a text can hold commas.
+        if any(exit_alert_texts(call) for call in self._strategy_calls(("exit",))):
+            lines.append("#ifdef PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1")
+            lines.append("#define PF_EXIT_ALERT_TEXT_ARGS(...) , __VA_ARGS__")
+            lines.append("#else")
+            lines.append("#define PF_EXIT_ALERT_TEXT_ARGS(...)")
             lines.append("#endif")
         if self._uses_matrix:
             # Unconditional include when matrix API is used — do not gate on

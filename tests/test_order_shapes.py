@@ -46,7 +46,9 @@ def _receipt_from_cpp(cpp):
      'strategy.entry("L", strategy.long)\nstrategy.exit("X", from_entry=na, limit=close)'),
     ('strategy.exit("X", limit=close)\nstrategy.entry("L", strategy.short)',
      'strategy.exit("X", from_entry=na, limit=close)\nstrategy.entry("L", strategy.short)'),
-    ('strategy.exit("X", limit=close)', 'strategy.exit("X", limit=close, alert_message="a", disable_alert=true)'),
+    # A given alert text is no default. The engine's docs/order-machine.md: an
+    # exit's order is made with its price, units, comment and alert text.
+    ('strategy.exit("X", limit=close)', 'strategy.exit("X", limit=close, alert_message=na, disable_alert=true)'),
     ('strategy.order("L", strategy.long)', 'strategy.order(id="L", direction=strategy.long, qty=na)'),
     ('strategy.close("L")', 'strategy.close(id="L", alert_message="a", disable_alert=true)'),
     ('strategy.cancel("L")', 'strategy.cancel(id="L")'),

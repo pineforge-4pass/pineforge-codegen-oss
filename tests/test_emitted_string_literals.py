@@ -152,6 +152,8 @@ ENTRY_POINTS = {
         'alert_message={s})\nstrategy.exit("x", {s}, profit=10, comment={s})\n'
         'strategy.close({s}, comment={s})\nstrategy.cancel({s})\n'
         'strategy.order({s}, strategy.short, 1)\n', "id"),
+    "exit_alert_texts": (PRELUDE + 'strategy.exit("x", "id", profit=10, alert_message={s}, '
+                         'alert_profit={s}, alert_loss={s}, alert_trailing={s})\n' + TRADE, "gone"),
     "alerts_and_logs": (PRELUDE + 'if close > open\n    alert({s})\n    log.info({s})\n'
                         '    log.warning({s} + str.tostring(close))\n'
                         '    log.error({s}, close)\n    strategy.entry("L", strategy.long)\n'

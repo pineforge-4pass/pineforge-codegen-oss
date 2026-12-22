@@ -72,6 +72,7 @@ from .security_contexts import (
     bind_ticker_new, chart_ticker_new, is_ticker_new,
     ScriptIndex, _request_payload, is_chart_symbol, resolve_barmerge_value, ticker_symbol_arg,
 )
+from .session_reads import exit_alert_texts
 from . import signatures as sigs
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
 from .written_types import WrittenTypes
@@ -281,7 +282,8 @@ BARSTATE_APPROX_VARS: dict[str, str] = {
 STRATEGY_UNSUPPORTED_PARAMS: dict[str, set[str]] = {
     "entry": {"alert_message", "disable_alert"},
     "order": {"alert_message", "disable_alert", "qty_type"},
-    "exit": {"alert_message", "alert_profit", "alert_loss", "alert_trailing", "disable_alert"},
+    # An exit's alert texts are part of its order: STRATEGY_EXIT_ALERT_TEXTS.
+    "exit": {"disable_alert"},
     "close": {"alert_message", "disable_alert"},
     "close_all": {"alert_message", "disable_alert"},
 }
@@ -1917,6 +1919,12 @@ class SupportChecker:
                         warn_node,
                         f"strategy.{name} parameter '{param_name}' is not supported by PineForge and is ignored.",
                     )
+        if ns == "strategy" and name == "exit":
+            for param_name, text in exit_alert_texts(node).items():
+                self._warn(
+                    text,
+                    f"strategy.exit parameter '{param_name}' sends no alert in PineForge, but its text is part of the order, as the comment is.",
+                )
 
         # Unknown ta.* / math.* / str.* / input.* - codegen emits silent stubs,
         # as for the unknown runtime.*, log.* and drawing functions below.

@@ -852,7 +852,9 @@ class TestStrategyKwargs:
         cpp = _generate(_pine(
             'strategy.exit(id="X", from_entry="L", limit=110.0, disable_alert=true, alert_profit="ap")'
         ))
-        assert "strategy_exit(" in cpp
+        # The engine's docs/order-machine.md: an exit's order is made with its
+        # price, units, comment and alert text. So the call hands the text over.
+        assert "strategy_exit_with_leg_comments(" in cpp
 
     def test_strategy_order_kwargs(self):
         cpp = _generate(_pine('strategy.order(id="O", direction=strategy.long, qty=10)'))

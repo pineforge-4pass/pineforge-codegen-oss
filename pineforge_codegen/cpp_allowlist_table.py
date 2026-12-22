@@ -59,6 +59,8 @@ INCLUDE_NAMES: tuple[str, ...] = (
 )
 
 DEFINE_LINES: tuple[str, ...] = (
+    '#define PF_EXIT_ALERT_TEXT_ARGS(...)',
+    '#define PF_EXIT_ALERT_TEXT_ARGS(...) , __VA_ARGS__',
     '#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess)',
     '#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess',
     '#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess)',

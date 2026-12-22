@@ -7,7 +7,7 @@ codegen skips with all its arguments (codegen/tables.py ``SKIP_NAMESPACES``
 and ``max_bars_back``), or it is an argument without an effect of a table's
 method, of a ``table.*`` function or of a ``strategy.*`` parameter the
 lowering has no slot for (support_checker.py ``STRATEGY_UNSUPPORTED_PARAMS``,
-e.g. ``alert_message``).
+e.g. an entry's ``alert_message``).
 The analyzer (which functions may be emitted once per call site) and the
 codegen (which reads get a Series) ask this module the same question. The
 C++ decides which of those functions get clones: ``pineforge_codegen._generate``
@@ -21,9 +21,9 @@ state.
 
 from __future__ import annotations
 
-from .ast_nodes import FuncCall, Identifier, MemberAccess, Subscript
+from .ast_nodes import FuncCall, Identifier, MemberAccess, NaLiteral, Subscript
 from .limits import iter_ast_nodes, syntax_children
-from .signatures import SESSION_FLAG_MEMBERS, get_param_names
+from .signatures import SESSION_FLAG_MEMBERS, STRATEGY_EXIT_ALERT_TEXTS, get_param_names
 
 
 def is_session_history(node) -> bool:
@@ -52,6 +52,15 @@ def ignored_order_arguments(call: FuncCall) -> list:
     return ([value for key, value in call.kwargs.items() if key in ignored]
             + [arg for index, arg in enumerate(call.args)
                if index < len(params) and params[index] in ignored])
+
+
+def exit_alert_texts(call: FuncCall) -> dict:
+    """The alert texts a ``strategy.exit`` call gives, by parameter in the
+    order of ``STRATEGY_EXIT_ALERT_TEXTS``. A written ``na`` gives none."""
+    given = {**dict(zip(get_param_names("strategy", "exit") or [], call.args)),
+             **call.kwargs}
+    return {name: given[name] for name in STRATEGY_EXIT_ALERT_TEXTS
+            if name in given and not isinstance(given[name], NaLiteral)}
 
 
 def _may_have_an_effect(node) -> bool:
