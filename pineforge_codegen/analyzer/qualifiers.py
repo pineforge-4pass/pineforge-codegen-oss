@@ -22,6 +22,7 @@ from ..library_inline import (
 from ..limits import iter_ast_nodes, syntax_children
 from ..method_binding import MethodBindError, bind_method_call, inventory_method_signatures
 from ..pine_spelling import expr_start
+from ..security_contexts import ScriptIndex, _request_args, _request_payload, is_chart_symbol
 from .diagnostics import DiagnosticsHelper
 from .tables import BUILTIN_VARS
 from .value_bindings import ValueBindings
@@ -205,6 +206,8 @@ class ParameterQualifiers(DiagnosticsHelper):
         ))
         if not self.active and not infer_only:
             return
+        self.program = program
+        self.index = None
         self.nodes = {id(node): node for node, _ in iter_ast_nodes(program)}
         self.functions = {}
         self.methods = inventory_method_signatures(program)
@@ -382,26 +385,16 @@ class ParameterQualifiers(DiagnosticsHelper):
             and self._is_chart_member(node.object, "strategy", "direction")
         )
 
-    def _chart_context_const_request(self, node, environment):
-        """Whether ``node`` is a ``request.security`` through the chart's own
-        symbol and timeframe of a direction constant.
-
-        TradingView accepts the value of such a request where a simple
-        parameter is declared (a probe that passes one to
-        ``strategy.risk.allow_entry_in`` runs on TradingView), so it is not
-        proven series. Every other request stays series: another symbol or
-        timeframe, or an expression that is not a direction constant, was not
-        measured and keeps the refusal the other forms are measured to get."""
-        bound = dict(zip(("symbol", "timeframe", "expression"), node.args))
-        for name, value in node.kwargs.items():
-            if name in ("symbol", "timeframe", "expression"):
-                bound.setdefault(name, value)
-        if len(bound) < 3:
-            return False
-        return (
-            self._is_chart_member(bound["symbol"], "syminfo", "tickerid")
-            and self._is_chart_member(bound["timeframe"], "timeframe", "period")
-            and self._is_direction_constant(bound["expression"])
+    def _is_own_request(self, node):
+        """Whether a request asks for the chart's own symbol and timeframe,
+        written on the spot, under a name or through a helper's parameter."""
+        if self.index is None:
+            self.index = ScriptIndex(self.program)
+        symbol, timeframe = map(self.index.immutable_source, _request_args(node))
+        # An empty text names the chart's own, too.
+        return is_chart_symbol(symbol) and (
+            (isinstance(timeframe, StringLiteral) and timeframe.value == "")
+            or self._is_chart_member(timeframe, "timeframe", "period")
         )
 
     def _receiver_hint(self, node, seen=frozenset()):
@@ -489,6 +482,8 @@ class ParameterQualifiers(DiagnosticsHelper):
         if isinstance(node, (ExprStmt, Assignment)):
             return rank(node.expr if isinstance(node, ExprStmt) else node.value)
         if isinstance(node, MemberAccess):
+            if self._is_direction_constant(node):
+                return _CONST
             obj = node.object
             if isinstance(obj, Identifier) and self.bindings.get(id(obj)) is None:
                 if (
@@ -572,8 +567,11 @@ class ParameterQualifiers(DiagnosticsHelper):
                 if namespace == "input":
                     return _SERIES if member == "source" else _INPUT
                 if (namespace == "request" and member == "security"
-                        and self._chart_context_const_request(node, environment)):
-                    return _SIMPLE
+                        and self._is_own_request(node)
+                        and self.never_changes(_request_payload(node))):
+                    # A constant stays one; TradingView takes everything else
+                    # that comes out of a request as a series.
+                    return _CONST
                 if namespace in {"array", "matrix", "map", "ta", "request"}:
                     return _SERIES
                 if namespace == "math" and member in {"random", "sum"}:
