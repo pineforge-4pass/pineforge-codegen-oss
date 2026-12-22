@@ -90,6 +90,7 @@ from ..external_requests import (
 from ..external_requests import _nodes as walk_request_nodes
 from ..limits import iter_ast_nodes, syntax_children
 from ..loop_types import FLOAT_REASSIGNMENT, counted_loop
+from ..operator_chains import is_long_chain
 from ..parser import short_circuits
 from .constant_fold import fold_constant_expression
 from .helpers import (
@@ -11258,6 +11259,81 @@ class SecurityEmitter:
             f"'{node.object.name}' with history, which the requested clock does not keep",
         )
 
+    def _security_binop_cpp(self, expr_node: BinOp, left: str, right: str,
+                            helper_binding_stack) -> str:
+        """The C++ of one operation over its rendered operands."""
+        wide_na = False
+        if (self._int_arith_leaves_int32(expr_node)
+                # Operands spelled as int literals keep their fold
+                # (``_fold_int32_overflow_cpp`` in ``lower`` below).
+                and self._fold_int32_overflow_cpp(expr_node.op, left, right) is None
+                and not any(
+                    self._security_emits_double(side, helper_binding_stack)
+                    for side in (expr_node.left, expr_node.right))
+                and not any(
+                    isinstance(sub, Identifier)
+                    and sub.name not in self._current_counted_loop_vars
+                    and any(sub.name in frame
+                            for frame in helper_binding_stack or ())
+                    for sub, _depth in iter_ast_nodes(expr_node))):
+            # 32-bit int operands whose value can leave int32 (``bar_index
+            # * 7200000``): Pine's int is 64-bit, as on the chart; an
+            # operand that can be na makes the value na (the double form
+            # of ``_wide_int_arith_cpp``: the requested value is a double).
+            # A side the builder re-evaluates as a double (``int n =
+            # math.round(x)``) already computes in double and keeps its
+            # NaN, and a name a helper binds here is its argument, which
+            # the chart's rule does not see; a helper loop's counter is a
+            # counted loop's binder there too.
+            if self._int_operand_may_be_na(expr_node):
+                wide_na = True
+            else:
+                left = f"static_cast<int64_t>({left})"
+
+        def lower(left: str, right: str) -> str:
+            if expr_node.op in ("and", "or"):
+                # Substitution changes the operands, not their evaluation rule.
+                return self._lower_binop(expr_node, left, right)
+            if expr_node.op == "%":
+                return f"std::fmod((double)({left}), (double)({right}))"
+            # Pine v6 ``/`` yields a float on int operands too (the chart's
+            # ``_visit_binop``); C++ divides two ints as integers. A double
+            # operand already divides in floating point and keeps its spelling.
+            if expr_node.op == "/" and not any(
+                self._security_emits_double(side, helper_binding_stack)
+                for side in (expr_node.left, expr_node.right)
+            ):
+                return f"((double)({left}) / (double)({right}))"
+            # A global is expanded into its declaration and a helper
+            # parameter into its argument here, so ``400 * step`` over
+            # ``step = 2 * 60 * 60 * 1000`` is C++ ``int`` literal
+            # arithmetic: a result beyond int32 is a 64-bit Pine int.
+            folded_cpp = self._fold_int32_overflow_cpp(expr_node.op, left, right)
+            if folded_cpp is not None:
+                return folded_cpp
+            # KI-71: honour Pine's falsy-on-na relational rule inside
+            # request.security expressions too (this builder is a second
+            # relational emission site independent of _visit_binop).
+            return self._lower_relational(
+                expr_node.op, expr_node.left, expr_node.right, left, right,
+                operand_is_double=lambda side: self._security_emits_double(
+                    side, helper_binding_stack),
+            )
+
+        # The left operand first, as on the chart (``_left_operand_first``).
+        if wide_na:
+            return self._left_operand_first(
+                expr_node, left, right,
+                lambda left, right: self._wide_int_arith_cpp(
+                    expr_node, left, right, lower))
+        if (expr_node.op in ("+", "-", "*", "/", "%")
+                and any(self._security_integer_na_operand(side, helper_binding_stack)
+                        for side in (expr_node.left, expr_node.right))):
+            return self._left_operand_first(
+                expr_node, left, right,
+                lambda a, b: self._na_arithmetic_cpp(expr_node, a, b, lower))
+        return self._left_operand_first(expr_node, left, right, lower)
+
     def _build_security_expr(self, sec_id, expr_node, ta_range, ta_results,
                              resolving=None, security_mutable_names=None,
                              helper_binding_stack=None, emitted_lines=None, **options):
@@ -12056,83 +12132,22 @@ class SecurityEmitter:
         # below, with the same fallback frame and index bindings as a getter.
         if (isinstance(expr_node, BinOp)
                 and self._closed_trade_text_equality_operands(expr_node) is None):
-            left = self._build_security_expr(
-                sec_id, expr_node.left, ta_range, ta_results, resolving, security_mutable_names, helper_binding_stack, emitted_lines
-            )
-            right = self._build_security_expr(
-                sec_id, expr_node.right, ta_range, ta_results, resolving, security_mutable_names, helper_binding_stack, emitted_lines
-            )
-            wide_na = False
-            if (self._int_arith_leaves_int32(expr_node)
-                    # Operands spelled as int literals keep their fold
-                    # (``_fold_int32_overflow_cpp`` in ``lower`` below).
-                    and self._fold_int32_overflow_cpp(expr_node.op, left, right) is None
-                    and not any(
-                        self._security_emits_double(side, helper_binding_stack)
-                        for side in (expr_node.left, expr_node.right))
-                    and not any(
-                        isinstance(sub, Identifier)
-                        and sub.name not in self._current_counted_loop_vars
-                        and any(sub.name in frame
-                                for frame in helper_binding_stack or ())
-                        for sub, _depth in iter_ast_nodes(expr_node))):
-                # 32-bit int operands whose value can leave int32 (``bar_index
-                # * 7200000``): Pine's int is 64-bit, as on the chart; an
-                # operand that can be na makes the value na (the double form
-                # of ``_wide_int_arith_cpp``: the requested value is a double).
-                # A side the builder re-evaluates as a double (``int n =
-                # math.round(x)``) already computes in double and keeps its
-                # NaN, and a name a helper binds here is its argument, which
-                # the chart's rule does not see; a helper loop's counter is a
-                # counted loop's binder there too.
-                if self._int_operand_may_be_na(expr_node):
-                    wide_na = True
-                else:
-                    left = f"static_cast<int64_t>({left})"
-
-            def lower(left: str, right: str) -> str:
-                if expr_node.op in ("and", "or"):
-                    # Substitution changes the operands, not their evaluation rule.
-                    return self._lower_binop(expr_node, left, right)
-                if expr_node.op == "%":
-                    return f"std::fmod((double)({left}), (double)({right}))"
-                # Pine v6 ``/`` yields a float on int operands too (the chart's
-                # ``_visit_binop``); C++ divides two ints as integers. A double
-                # operand already divides in floating point and keeps its spelling.
-                if expr_node.op == "/" and not any(
-                    self._security_emits_double(side, helper_binding_stack)
-                    for side in (expr_node.left, expr_node.right)
-                ):
-                    return f"((double)({left}) / (double)({right}))"
-                # A global is expanded into its declaration and a helper
-                # parameter into its argument here, so ``400 * step`` over
-                # ``step = 2 * 60 * 60 * 1000`` is C++ ``int`` literal
-                # arithmetic: a result beyond int32 is a 64-bit Pine int.
-                folded_cpp = self._fold_int32_overflow_cpp(expr_node.op, left, right)
-                if folded_cpp is not None:
-                    return folded_cpp
-                # KI-71: honour Pine's falsy-on-na relational rule inside
-                # request.security expressions too (this builder is a second
-                # relational emission site independent of _visit_binop).
-                return self._lower_relational(
-                    expr_node.op, expr_node.left, expr_node.right, left, right,
-                    operand_is_double=lambda side: self._security_emits_double(
-                        side, helper_binding_stack),
+            def operand_cpp(operand, _op=None, _other=None):
+                return self._build_security_expr(
+                    sec_id, operand, ta_range, ta_results, resolving, security_mutable_names, helper_binding_stack, emitted_lines
                 )
 
-            # The left operand first, as on the chart (``_left_operand_first``).
-            if wide_na:
-                return self._left_operand_first(
-                    expr_node, left, right,
-                    lambda left, right: self._wide_int_arith_cpp(
-                        expr_node, left, right, lower))
-            if (expr_node.op in ("+", "-", "*", "/", "%")
-                    and any(self._security_integer_na_operand(side, helper_binding_stack)
-                            for side in (expr_node.left, expr_node.right))):
-                return self._left_operand_first(
-                    expr_node, left, right,
-                    lambda a, b: self._na_arithmetic_cpp(expr_node, a, b, lower))
-            return self._left_operand_first(expr_node, left, right, lower)
+            if (is_long_chain(expr_node)
+                    and self._security_emits_double(expr_node, helper_binding_stack)):
+                return self._long_chain_cpp(
+                    expr_node, operand_cpp,
+                    lambda cpp, operand: self._security_float_cpp(
+                        cpp, operand, helper_binding_stack),
+                    lambda step, left, right: self._security_binop_cpp(
+                        step, left, right, helper_binding_stack))
+            return self._security_binop_cpp(
+                expr_node, operand_cpp(expr_node.left), operand_cpp(expr_node.right),
+                helper_binding_stack)
 
         if isinstance(expr_node, UnaryOp):
             operand = self._build_security_expr(

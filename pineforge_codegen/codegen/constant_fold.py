@@ -19,6 +19,7 @@ from ..ast_nodes import (
 )
 from ..intrinsic_binding import validate_intrinsic_keywords
 from ..limits import MAX_NESTING_DEPTH
+from ..operator_chains import chain_operands, is_long_chain
 from ..signatures import get_intrinsic, get_param_names
 from .helpers import (
     NA_PRESERVING_INT_TYPES, NUMERIC_OPERATOR_CPP_TYPE, operator_cpp_type, ternary_cpp_type,
@@ -537,6 +538,16 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
                 literal = reads._rewritten_int_literal(expr)
                 if literal is not None:
                     return literal
+            if is_long_chain(expr) and emits_double(expr):
+                # As in emitted arithmetic, floats go one by one from the left.
+                (_, first), *rest = chain_operands(expr)
+                total = primitive(visit(first, comparison_operand=comparison_operand))
+                for op, right in rest:
+                    if total is MISSING_INT64:
+                        raise ValueError("missing integer in a float chain")
+                    step = BinOp(left=NumberLiteral(value=total), op=op, right=right)
+                    total = primitive(visit(step, comparison_operand=comparison_operand))
+                return total
             if expr.op == "and":
                 return boolean(expr.left) and boolean(expr.right)
             if expr.op == "or":

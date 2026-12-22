@@ -101,8 +101,10 @@ def _limit_probe(which: str) -> tuple[str, str]:
     if which == "source":
         return (BASE + "//" + "x" * MAX_SOURCE_CHARS,
                 f"Source size exceeds {MAX_SOURCE_CHARS} characters.")
+    # README, "Limits": a chain such as a / b / c takes one level per operator,
+    # one of + is not nested (tests/test_long_operator_chains.py).
     if which == "terms":
-        return (BASE + "x = " + " + ".join(["1"] * 10000) + "\n",
+        return (BASE + "x = " + " / ".join(["1"] * 10000) + "\n",
                 f"AST nesting depth exceeds {N} nodes.")
     if which == "delimiters":
         return (BASE + "x = " + "(" * 1000 + "1" + ")" * 1000 + "\n",
@@ -111,7 +113,7 @@ def _limit_probe(which: str) -> tuple[str, str]:
         return (BASE + "".join("    " * i + "if true\n" for i in range(N + 2)),
                 f"Block nesting depth exceeds {N} levels.")
     if which == "ast":
-        return (BASE + "x = " + " + ".join(["1"] * (N + 2)) + "\n",
+        return (BASE + "x = " + " / ".join(["1"] * (N + 2)) + "\n",
                 f"AST nesting depth exceeds {N} nodes.")
     if which == "postfix":
         return (BASE + "a = array.from(1.0)\nb = a" + ".copy()" * N + "\n",

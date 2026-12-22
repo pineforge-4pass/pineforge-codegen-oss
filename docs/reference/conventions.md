@@ -136,9 +136,11 @@ of nesting (brackets, blocks, prefix operators, `?:`/`else if` chains and
 syntax-tree depth; TradingView documents none) and a cooperative 120-second
 guard (its two-minute compile limit). There is no statement-count or
 statement-size budget: none guarded a crash, and TradingView counts compiled
-tokens. The parser bounds the tree it builds, operator chains included,
-because freeing a tree about 4,000 levels deep overflows Pyodide's stack
-(fatal); `ensure_recursion_headroom` raises Python's recursion limit to 40
+tokens. The parser bounds the tree it builds, because freeing a tree about
+4,000 levels deep overflows Pyodide's stack (fatal). A long chain of `+` and
+`-`, of `*`, of `and` or of `or` is no nesting: `operator_chains.py` stores it
+as a shallow tree. Code that works out floats must take its `chain_operands`
+one by one. `ensure_recursion_headroom` raises Python's recursion limit to 40
 frames per level and never lowers it. A per-item loop whose body scans the
 whole script needs its own `self._budget.check` (the `var`-member scans in
 `codegen/base.py`), and `FuncCall.annotations["call_arg_order"]` is an
