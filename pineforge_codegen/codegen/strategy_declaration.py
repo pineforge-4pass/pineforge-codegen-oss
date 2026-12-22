@@ -211,11 +211,6 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
         (index for index, node in enumerate(program.body) if isinstance(node, StrategyDecl)),
         default=-1,
     )
-    # A setting can order the original number without changing chart storage.
-    # Its other uses cannot narrow a double the chart already keeps.
-    ordered = reads._ordered_int_reads(
-        program.body, (node for node in program.body if isinstance(node, StrategyDecl)),
-    )
     for index, statement in enumerate(program.body):
         if index > last_declaration:
             break
@@ -224,7 +219,7 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
         if isinstance(statement, VarDecl):
             binding = _binding_value(
                 statement, known_values, reassigned_names,
-                storage_type=reads.member_type(statement, ordered), reads=reads,
+                storage_type=reads.member_type(statement), reads=reads,
             )
             known_values[statement.name] = binding
             if binding is NON_CONSTANT:

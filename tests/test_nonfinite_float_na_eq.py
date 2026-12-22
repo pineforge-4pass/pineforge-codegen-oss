@@ -123,10 +123,12 @@ def test_ordered_na_predicate_follows_emitted_operand_types():
 strategy("Ordered operands")
 int limit = input.int(2)
 int rounded = math.floor(close)
+int quotient = math.floor(100 / close)
 bool bothInts = limit > 0
 bool integralBuiltin = bar_index > 0
 bool rightFloat = bar_index > close
-bool storedFloat = rounded > 0
+bool storedInt = rounded > 0
+bool storedFloat = quotient > 0
 """
     cpp = transpile(pine)
 
@@ -137,6 +139,9 @@ bool storedFloat = rounded > 0
     assert "_pf_v" not in assignment("bothInts")
     assert "_pf_v" not in assignment("integralBuiltin")
     assert "std::isnan(_pf_v)" in assignment("rightFloat")
+    # Only a number that can be infinite is stored as a double
+    # (docs/reference/known-codegen-quirks.md, 9).
+    assert "_pf_v" not in assignment("storedInt")
     assert "std::isnan(_pf_v)" in assignment("storedFloat")
 
 

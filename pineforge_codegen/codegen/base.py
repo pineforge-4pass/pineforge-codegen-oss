@@ -445,17 +445,24 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # During emission (declaration id, name) identifies a writer and
         # (None, name) the corresponding class member.
         self._plain_member_types: dict[tuple[int | None, str], str] = {}
-        self._nonfinite_int_reads: dict[tuple[int, str], set[int]] = {}
-        # Plain whole numbers stored as a ``double`` because an infinity can
-        # be written to them (``_holds_infinity``).
-        self._infinite_ints: set[tuple[int, str]] = set()
-        self._index_int_widths = {}
-        self._index_int_values = set()
-        self._index_int_stores = set()
-        self._index_int_reads = {}
-        self._index_int_members = {}
-        self._index_int_series = {}
-        self._index_int_calls = {}
+        # The places a whole number that can be infinite is written to
+        # (``_plan_index_int_reads``): a variable, a parameter or a function's
+        # result by its declaration, a field by its type. Each has the C++
+        # type of its whole numbers, None while it holds a float.
+        self._index_int_widths: dict[tuple, str | None] = {}
+        # The variables among them that are whole numbers whatever their type.
+        self._index_int_whole: set[tuple] = set()
+        # Whether a read of one has the type of the double it is stored as.
+        self._index_int_doubles = True
+        # The values written to a place, the names that read one, and the
+        # callees of the calls that return one.
+        self._index_int_stores: dict[int, tuple] = {}
+        self._index_int_reads: dict[int, tuple] = {}
+        self._index_int_calls: set[int] = set()
+        # The names of such fields, persistent variables and history buffers.
+        self._index_int_fields: set[str] = set()
+        self._index_int_members: dict[str, tuple] = {}
+        self._index_int_series: dict[str, tuple] = {}
         self._body_ops = ctx.ast.dialect.grammar.operations
         self._history_capacity = history_capacity
         self._drawing_capacity = drawing_capacity
@@ -4457,9 +4464,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         def owner_typed(owner: str | None, compute):
             """``compute()`` with the owner's parameter types bound, as the
             emitter binds them: a history read of a typed parameter's field
-            (``f(Outer p) => p.inner[1]``) types its Series by the field."""
+            (``f(Outer p) => p.inner[1]``) types its Series by the field. A
+            parameter without a type is not among them."""
             previous = self.__dict__.get("_current_func_param_specs")
-            self._current_func_param_specs = owner_lexical_specs(owner)
+            self._current_func_param_specs = {
+                name: spec for name, spec in owner_lexical_specs(owner).items()
+                if spec is not None}
             try:
                 return compute()
             finally:
@@ -5143,13 +5153,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                         movable[id(decl)] = location
                 members.setdefault(decl.name, {})[id(decl)] = decl
 
-        self._nonfinite_int_reads = self._plan_nonfinite_int_reads(members)
+        with self._unplanned_int_widths():
+            self._plan_index_int_reads()
         families: dict[str, set[PineType]] = {}
         for name, ptype in self.ctx.global_var_decls:
             families.setdefault(name, set()).add(ptype)
         needing = set(persistent_plain_block_keys(self.ctx.ast.body))
         shared_writers = set()
-        finite: set = set()
         for name, bindings in members.items():
             # Name-only analyzer metadata is usable only when unambiguous.
             kinds = families[name]
@@ -5160,12 +5170,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     self._budget.check(decl.loc, Phase.CODEGEN)
                 if self._writes_plain_member(key, name):
                     cpp = self._plain_binding_cpp_type(name, decl, ptype)
-                    if ((cpp == "int64_t" or (key, name) in self._index_int_widths)
-                            and isinstance(decl, VarDecl)
-                            and not self._decl_binding_is_series(key, name)
-                            and self._holds_infinity((key, name), finite)):
-                        cpp = "double"
-                        self._infinite_ints.add((key, name))
                     self._plain_member_types[key, name] = cpp
                 else:
                     # A lexical shadow is emitted as a local declaration.
@@ -5189,7 +5193,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     needing.add(movable[key])
                 elif len(bindings) > 1 and (key, name) in self._plain_member_types:
                     shared_writers.add(key)
-        self._plan_infinite_int_reads()
         if shared_writers:
             needing.update(overlapping_member_keys(self.ctx.ast.body, shared_writers))
         return frozenset(needing)
@@ -5198,6 +5201,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self, name: str, decl: VarDecl | TupleAssign, ptype: PineType,
     ) -> str:
         """Apply the member storage rules to this declaration's own source."""
+        with self._ordinary_int_reads():
+            cpp = self._ordinary_plain_type(name, decl, ptype)
+        return self._index_int_type(cpp, (id(decl), name))
+
+    def _ordinary_plain_type(
+        self, name: str, decl: VarDecl | TupleAssign, ptype: PineType,
+    ) -> str:
         if id(decl) in self._ordinary_global_var_decl_nodes:
             if self._global_color_hint(name):
                 return "int64_t"
@@ -5220,7 +5230,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 cpp = self._infer_type(decl.value)
         elif (id(decl) in self.ctx.primitive_block_shadow_types
               or (decl.type_hint and decl.type_hint != "int")):
-            cpp = self._type_for_decl(decl)
+            cpp = self._ordinary_decl_type(decl)
         elif (decl.value is None
               or (name in self._global_mutable_infos and ptype != PineType.UNKNOWN)):
             cpp = PINE_TYPE_TO_CPP.get(ptype, "double")
@@ -5229,14 +5239,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             cpp = "double"
         else:
             cpp = self._infer_type(decl.value)
-        binding = (id(decl), name)
-        if binding in self._index_int_widths:
-            if cpp == "int" and self._is_int64_builtin_init(name, decl):
-                cpp = "int64_t"
-            return self._index_int_type(cpp, binding)
-        cpp = self._ordered_int_type(cpp, binding, self._nonfinite_int_reads)
         if cpp == "int" and self._is_int64_builtin_init(name, decl):
-            return "int64_t"
+            cpp = "int64_t"
         return cpp
 
     def _prepare_array_journal(self) -> None:
@@ -5552,8 +5556,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         special_storage = set(self.ctx.series_vars) | self._var_names
         excluded_accumulators = special_storage | set(self._known_vars) | {
-            name for key, name in self._nonfinite_int_reads
-            if key in self._ordinary_global_var_decl_nodes
+            name for (key, name), width in self._index_int_widths.items()
+            if width is not None and key in self._ordinary_global_var_decl_nodes
         }
         excluded_locals = special_storage | self._global_member_vars
         for plan in plans:
@@ -5996,6 +6000,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 cpp_type = self._type_spec_to_cpp(spec)
                 if cpp_type == "int":
                     cpp_type = "int64_t"
+                cpp_type = self._index_int_type(cpp_type, (type_name, f.name))
                 default = self._default_for_spec(spec)
                 lines.append(f"    {cpp_type} {self._safe_name(f.name)} = {default};")
                 record_fields.append((self._safe_name(f.name), cpp_type))
@@ -7861,9 +7866,8 @@ class DeclarationReads(CodeGen):
 
         self._chart = chart
 
-    def member_type(self, declaration: VarDecl, ordered) -> str | None:
-        key = (id(declaration), declaration.name)
-        return self._ordered_int_type(self._chart()._plain_member_types.get(key), key, ordered)
+    def member_type(self, declaration: VarDecl) -> str | None:
+        return self._chart()._plain_member_types.get((id(declaration), declaration.name))
 
     def read_binding(self, node, known_values):
         """Ask the chart's inline lookup about the actual bound read."""

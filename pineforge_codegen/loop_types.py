@@ -551,10 +551,15 @@ class _ArgumentValueQuery(_NumericValueQuery):
         return _CounterQuery.array_result(name, spec)
 
 
+def argument_value_query(sources, bindings, scopes):
+    """``argument_value_spec`` for many values of one script. It keeps the
+    type of each declaration it has read, and reads declared parameters."""
+    return _ArgumentValueQuery(_CounterQuery(sources, bindings, scopes)).infer
+
+
 def argument_value_spec(node, sources, bindings):
     """The type of the value a written argument passes; ``None`` if unproven."""
-    check = _CounterQuery(sources, bindings, {})
-    return _ArgumentValueQuery(check).infer(node)
+    return argument_value_query(sources, bindings, {})(node)
 
 
 def has_float_argument_value(node, sources, bindings):

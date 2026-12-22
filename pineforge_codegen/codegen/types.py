@@ -53,9 +53,11 @@ from ..collection_history import has_history_concat, history_annotation
 from ..cpp_names import cpp_identifier_fragment
 from ..errors import CodegenInvariantError, Phase
 from ..external_requests import UNPINNED_ANNOTATION
-from ..limits import iter_ast_nodes, syntax_children
+from ..limits import iter_ast_nodes
 from ..builtin_constants import BUILTIN_ENUM_STORAGE, constant_value, is_builtin_enum
-from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type
+from ..loop_types import (
+    FLOAT_REASSIGNMENT, LoopTypeSources, argument_value_query, for_counter_type,
+)
 from ..matrix_overloads import matrix_sum_has_rhs
 from ..pine_spelling import member_path
 from ..reference_casts import na_reference_cast_kind
@@ -89,8 +91,6 @@ from .tables import (
     ARRAY_DRAWING_NEW_CTORS,
     ARRAY_INDEX_METHODS,
     ARRAY_METHODS,
-    CHECKED_ARRAY_METHOD_KWARGS,
-    MATRIX_METHOD_KWARGS,
     MATRIX_METHODS,
     BAR_BUILTINS,
     BAR_FIELDS,
@@ -104,13 +104,11 @@ from .tables import (
     STRATEGY_DIRECTION_VALUES,
     TA_RETURNS_BOOL,
     _absolute_index,
-    _bind_kwargs_aligned,
     _end_relative_index,
     _matrix_functional_receiver,
     checked_array_slice,
     ARRAY_JOURNAL_DELTA_METHODS,
     ARRAY_JOURNAL_FULL_METHODS,
-    is_place,
     journal_array_method,
     matrix_get_or_na,
 )
@@ -1160,6 +1158,9 @@ class TypeInferer:
                 # generic runtime estimate or the size of the increment.
                 limit = counter.bound
                 return (1 << 31) - 1 if limit is None else limit
+            if self._index_int_read_type(node) == "double":
+                # Stored and read as a double.
+                return None
             bound = self._narrow_int_name_bound(node.name, owner_info)
             if bound is not None:
                 return bound
@@ -1210,6 +1211,17 @@ class TypeInferer:
             self._int_width_scan_depth -= 1
             self._wide_int_epoch_only = saved
             self._wide_int_float_origins = saved_float
+
+    @contextlib.contextmanager
+    def _unplanned_int_widths(self):
+        """The scope of width questions asked before the script's slots have
+        their types. The cached answers stay as they were: a slot that will be
+        a 32-bit ``int`` is not known as one yet (``_narrow_int_name_info``)."""
+        names = ("_wide_int_provenance_cache", "_wide_int_epoch_provenance_cache",
+                 "_wide_int_epoch_arith_provenance_cache", "_wide_udt_int_field_cache")
+        saved = {name: self.__dict__.get(name) for name in names}
+        yield
+        self.__dict__.update(saved)
 
     def _narrow_int_name_bound(self, name: str, owner_info=None) -> int | None:
         """``_narrow_int_bound`` of a bare name (``_narrow_int_name_info``)."""
@@ -2540,6 +2552,7 @@ class TypeInferer:
         (``na_preserving_int_cast``: 0 on aarch64, 0 or INT_MIN on x86-64 by
         optimization level), where Pine stores na. Every other value keeps its
         spelling, so a store of a present int is byte for byte what it was."""
+        cpp_val = self._index_int_in_slot(value_node, cpp_val)
         if (self._holds_wide_int_constant(value_node)
                 or self._expr_returns_wide_int(value_node, None, set(), None)):
             return na_preserving_int_cast(cpp_val, "int")
@@ -3362,7 +3375,8 @@ class TypeInferer:
             if found_udt_binding:
                 if exact_udt is not None:
                     return TypeSpec.udt(exact_udt)
-                local_cpp = getattr(self, "_current_func_local_types", {}).get(node.name)
+                local_cpp = (self._index_int_width(node)
+                             or getattr(self, "_current_func_local_types", {}).get(node.name))
                 local_prim = {
                     "int": "int",
                     "int64_t": "int64",
@@ -3374,7 +3388,8 @@ class TypeInferer:
                     return TypeSpec.primitive(local_prim)
                 return None
             if self._collection_name_is_lexically_shadowed(node.name):
-                local_cpp = getattr(self, "_current_func_local_types", {}).get(node.name)
+                local_cpp = (self._index_int_width(node)
+                             or getattr(self, "_current_func_local_types", {}).get(node.name))
                 local_prim = {
                     "int": "int",
                     "int64_t": "int64",
@@ -4368,17 +4383,22 @@ class TypeInferer:
 
     def _persistent_scalar_cpp_type(self, name, ptype, declaration=None) -> str:
         """Use the same integer width for a member, its clones and its seed."""
+        return self._index_int_type(
+            self._ordinary_persistent_type(name, ptype, declaration),
+            getattr(self, "_index_int_members", {}).get(name))
+
+    def _ordinary_persistent_type(self, name, ptype, declaration=None) -> str:
         cpp_type = PINE_TYPE_TO_CPP.get(ptype, "double")
         if cpp_type == "int" and (
                 self._numeric_na_member(name)
                 or self._is_int64_builtin_init(
                     declaration.name if declaration is not None else name, declaration)):
             cpp_type = "int64_t"
-        key = getattr(self, "_index_int_members", {}).get(name)
-        return self._index_int_type(cpp_type, key) if key else cpp_type
+        return cpp_type
 
     def _type_for_decl(self, node: VarDecl) -> str:
-        cpp = self._ordinary_decl_type(node)
+        with self._ordinary_int_reads():
+            cpp = self._ordinary_decl_type(node)
         return self._index_int_type(cpp, (id(node), node.name))
 
     def _ordinary_decl_type(self, node: VarDecl) -> str:
@@ -4544,7 +4564,7 @@ class TypeInferer:
             return PINE_TYPE_TO_CPP.get(sym.pine_type, "double")
         if local is not None and local.pine_type == PineType.INT:
             if local_decl is not None and (local_decl.is_var or local_decl.is_varip):
-                return self._persistent_scalar_cpp_type(name, PineType.INT, local_decl)
+                return self._ordinary_persistent_type(name, PineType.INT, local_decl)
             return "int64_t"
         if local is not None and local.pine_type == PineType.STRING:
             # A function's or a block's string whose history is read
@@ -5671,13 +5691,17 @@ class TypeInferer:
         r"(?:\s*\))*\s*$"
     )
 
-    def _for_counter_cpp_type(self, start, *, step=None) -> str:
-        """Choose counter storage with the dedicated source-evidence query."""
+    def _numeric_sources(self) -> LoopTypeSources:
+        """The script's declarations, for the queries of ``loop_types``."""
         sources = getattr(self, "_loop_type_sources", None)
         if sources is None:
             sources = self._loop_type_sources = LoopTypeSources(self.ctx.ast)
+        return sources
+
+    def _for_counter_cpp_type(self, start, *, step=None) -> str:
+        """Choose counter storage with the dedicated source-evidence query."""
         counter_type = for_counter_type(
-            start, sources,
+            start, self._numeric_sources(),
             self.ctx.identifier_decl_bindings, self.ctx.identifier_binding_scopes,
             step=step,
         )
@@ -5694,6 +5718,8 @@ class TypeInferer:
         this function's answer decides whether a value reaching an integer
         slot needs the na-preserving cast.
         """
+        if self._index_int_target(node):
+            return True
         if (width := self._index_int_read_type(node)) is not None:
             return width == "double"
         if _memo is None:
@@ -5757,7 +5783,7 @@ class TypeInferer:
                     or name in self._current_func_param_types):
                 declared = self._slot_scalar_cpp_type(name)
                 if declared is not None:
-                    return declared == "double" and not self._reads_whole_int(node)
+                    return declared == "double"
         if isinstance(node, FuncCall):
             func_name, namespace = self._resolve_callee(node.callee)
             if isinstance(node.callee, MemberAccess) and node.callee.member == "get":
@@ -5916,58 +5942,133 @@ class TypeInferer:
     def _scalar_store_cpp_type(self, name: str) -> str | None:
         """Plain slots already include width; persistent slots have a separate layout."""
         cpp = self._slot_scalar_cpp_type(name)
-        if (cpp == "int" and name in self._var_names
+        if (name in self._var_names
                 and name not in self._current_func_local_types
                 and name not in self._current_func_param_types):
-            return self._persistent_scalar_cpp_type(name, PineType.INT)
+            if cpp == "int":
+                return self._persistent_scalar_cpp_type(name, PineType.INT)
+            return self._index_int_type(
+                cpp, getattr(self, "_index_int_members", {}).get(name))
         return cpp
 
     # ------------------------------------------------------------------
     # A Pine int TradingView holds as +-Infinity
     # ------------------------------------------------------------------
 
-    _NONFINITE_INT_READ_OPS = frozenset({"<", ">", "<=", ">=", "==", "!="})
     NONFINITE_INT_ORDERING_OPS = frozenset({"<", ">", "<=", ">="})
-
-    @staticmethod
-    def _ordered_int_type(cpp, binding, ordered):
-        return "double" if cpp in ("int", "int64_t") and binding in ordered else cpp
+    # The place of a ``?:`` or an ``int(...)`` that is read where it stands.
+    _INDEX_INT_SPOT = (None, "value")
 
     def _index_int_type(self, cpp, key):
-        if key not in getattr(self, "_index_int_widths", {}):
+        """The storage of a place an infinite whole number can be written to
+        (``_plan_index_int_reads``): a double, which holds both. A place that
+        holds a float, always or in one of a function's calls, stays as it
+        is, and so do its reads."""
+        widths = getattr(self, "_index_int_widths", {})
+        if key not in widths:
             return cpp
         if cpp in NA_PRESERVING_INT_TYPES:
-            self._index_int_widths[key] = cpp
-        return self._ordered_int_type(cpp, key, self._nonfinite_int_reads)
+            widths[key] = cpp
+            return "double"
+        widths[key] = "int64_t" if key in self._index_int_whole else None
+        return cpp
+
+    @contextlib.contextmanager
+    def _ordinary_int_reads(self):
+        """The type of a place goes by the whole numbers written to it, not by
+        the double each of them is written as."""
+        if not getattr(self, "_index_int_widths", None):
+            yield
+            return
+        doubles, stores = self._index_int_doubles, self._index_int_stores
+        self._index_int_doubles, self._index_int_stores = False, {}
+        try:
+            yield
+        finally:
+            self._index_int_doubles, self._index_int_stores = doubles, stores
+
+    @contextlib.contextmanager
+    def _called_int_widths(self, fi, call):
+        """The parameters of ``fi`` have the types of this call, for a
+        question about the function that is asked where it is called."""
+        widths = getattr(self, "_index_int_widths", {})
+        self._index_int_widths = dict(widths)
+        try:
+            for index, name in enumerate(fi.node.params if widths else ()):
+                site = self._callable_target_callsite_idx(fi, call)
+                self._index_int_type(
+                    self._func_param_int_cpp_type(fi, index, site), (id(fi.node), name))
+            yield
+        finally:
+            self._index_int_widths = widths
+
+    def _index_int_width(self, node):
+        """The whole-number type of the variable, parameter or field ``node``
+        names when it is such a place, else None."""
+        widths = getattr(self, "_index_int_widths", None)
+        if not widths:
+            return None
+        key = self._index_int_reads.get(id(node))
+        if key is None and isinstance(node, MemberAccess) and node.member in self._index_int_fields:
+            spec = self._type_spec_from_expr(node.object)
+            key = (spec.name, node.member) if spec is not None and spec.kind == "udt" else None
+        return widths.get(key)
 
     def _index_int_read_type(self, node):
+        """``double`` for a read of such a number and its whole-number type
+        where the type of a place is asked for, None for other nodes."""
         if not getattr(self, "_index_int_widths", None):
             return None
-        if isinstance(node, Subscript):
-            return self._index_int_widths.get(self._index_int_reads.get(id(node.object)))
-        key = self._index_int_reads.get(id(node)) or self._index_int_calls.get(id(node))
-        if key is None:
-            return None
-        if (id(node) in self._index_int_values
-                or id(node) in self._nonfinite_int_reads.get(key, ())):
+        if isinstance(node, Subscript) and not isinstance(node.object, Identifier):
+            # The history of a value has the type of the value.
+            return self._index_int_read_type(node.object)
+        if self._index_int_stores.get(id(node)) == self._INDEX_INT_SPOT:
             return "double"
-        return self._index_int_widths[key]
+        if isinstance(node, FuncCall):
+            # A copy of the call keeps the node of its callee.
+            callee = id(node.callee)
+            if callee not in self._index_int_calls:
+                return None
+            # The function can return a float in this call.
+            self._index_int_calls.remove(callee)
+            try:
+                width = self._infer_type(node)
+            finally:
+                self._index_int_calls.add(callee)
+            if width not in NA_PRESERVING_INT_TYPES:
+                return None
+        else:
+            width = self._index_int_width(node.object if isinstance(node, Subscript) else node)
+        return "double" if width is not None and self._index_int_doubles else width
 
-    def _index_int_read(self, node, cpp):
-        """Project the stored number back to the old slot on ordinary reads."""
-        width = self._index_int_read_type(node)
-        if width not in NA_PRESERVING_INT_TYPES:
+    def _index_int_target(self, node):
+        """Whether this value is written to such a place, as a double."""
+        widths = getattr(self, "_index_int_widths", None)
+        return bool(widths) and widths.get(self._index_int_stores.get(id(node))) is not None
+
+    def _index_int_makes_double(self, node):
+        """Whether the value of ``node`` is a double only because such a
+        number is read in it."""
+        if (not getattr(self, "_index_int_widths", None)
+                or not self._emitted_value_is_double(node)):
+            return False
+        with self._ordinary_int_reads():
+            return not self._emitted_value_is_double(node)
+
+    def _index_int_in_slot(self, node, cpp):
+        """``cpp`` for a slot that keeps whole numbers alone: a part of a
+        tuple, an element of an array, a key or a value of a map, a parameter
+        that several methods share and the offset of a history read. An
+        infinity that such a number brings is na there."""
+        if not self._index_int_makes_double(node):
             return cpp
-        if self._reads_whole_int(node):
-            cpp = self._finite_or_na_cpp(cpp)
-        return na_preserving_int_cast(cpp, width)
-
-    @staticmethod
-    def _finite_or_na_cpp(cpp):
-        """The stored number for a reader that gets na for an infinity."""
-        return evaluate_args_once(
+        with self._ordinary_int_reads():
+            width = self._infer_type(node)
+        finite = evaluate_args_once(
             [cpp], {0}, lambda args: f"(std::isfinite({args[0]}) ? {args[0]} : na<double>())",
             "_pf_round_a")
+        # A calculation is done in 64 bits.
+        return f"({na_preserving_int_cast(finite, 'int' if width == 'int' else 'int64_t')})"
 
     def _index_int_expr(self, node, render, ordinary, emits_double=None):
         """Convert a selected write, preserving laziness and the original NA width."""
@@ -5978,7 +6079,6 @@ class TypeInferer:
             return f"(({cond}) ? ({yes}) : ({no}))"
         if (isinstance(node, FuncCall) and len(node.args) == 1 and not node.kwargs
                 and self._resolve_callee(node.callee) == ("int", None)
-                and id(node) in self._index_int_values
                 and (emits_double or self._emitted_value_is_double)(node.args[0])):
             # Truncate the operand here, but only a read may stop on infinity.
             return self._index_int_store(render(node.args[0]))
@@ -5995,274 +6095,230 @@ class TypeInferer:
             f"}})({cpp})"
         )
 
-    def _plan_nonfinite_int_reads(self, members) -> dict[tuple[int, str], set[int]]:
-        writers = (
-            decl for name, bindings in members.items() for key, decl in bindings.items()
-            if self._writes_plain_member(key, name)
-        )
-        ordered = self._ordered_int_reads(writers, (self.ctx.ast,))
-        self._plan_index_int_reads(ordered)
-        return ordered
+    def _index_int_update(self, target, op, value, current, value_cpp):
+        """``x -= y`` on such a number stores the whole number ``x - y``.
+        ``current`` is the text of the stored one."""
+        return self._index_int_store(self._compound_assign_rhs(
+            current, op, value_cpp, target, value, series_type="int64_t"))
 
-    def _collection_places(self, call, method) -> list:
-        """The arguments of an array's or a matrix's call that are an index, a row or a column."""
-        if (not isinstance(call.callee, MemberAccess)
-                or (method not in CHECKED_ARRAY_METHOD_KWARGS and method not in MATRIX_METHOD_KWARGS)
-                or id(call) in self._wide_method_call_bindings()):
-            return []
-        receiver = call.callee.object
-        kind = ValueBindings.call_namespace(call)
-        if kind not in ("array", "matrix"):
-            spec = self._type_spec_from_expr(receiver)
-            kind = spec.kind if spec is not None else None
-        parameters = (CHECKED_ARRAY_METHOD_KWARGS if kind == "array" else MATRIX_METHOD_KWARGS).get(method, ())
-        args = (call.args[1:] if isinstance(receiver, Identifier) and self._is_array_namespace(receiver, kind)
-                else call.args)
-        return [value for parameter, value in (*zip(parameters, args), *call.kwargs.items())
-                if is_place(kind, method, parameter)]
+    def _plan_index_int_reads(self):
+        """Find each place an infinite whole number can be written to.
 
-    def _plan_index_int_reads(self, ordered):
-        """Intersect flow from an infinity producer with flow into a place in a collection.
-
-        A binding is a storage boundary. Only copies, selected arms and
-        scalar call boundaries forward its value; in particular neither
-        arithmetic nor a history offset forwards the current index.
+        A variable, a parameter, a function's result and a field is one when
+        a value written to it can be infinite (``_may_be_infinite``), whoever
+        reads it. It is stored as a double, and every read takes the stored
+        number as it is: it calculates and compares like a float. A ``?:`` or
+        an ``int(...)`` that can be infinite is such a number where it stands.
         """
-        inputs = {}
-        producers = {}
-        getters = set()
-        reads = {}
-        declarations = {}
-        calls = {}
-        selections = set()
+        # Until the end of this walk each type is the ordinary one.
+        self._index_int_widths = {}
+        written = {}  # a place -> the values written to it and their functions
+        writes = {}  # see ``_may_be_infinite``
+        reads, calls, forms, updates = {}, {}, [], []
+        declarations, parameters, results, histories = {}, {}, {}, {}
+        fixed = set()
+        fields = {(type_name, field.name): field
+                  for type_name, members in self._udt_defs.items() for field in members or ()
+                  if field.type_name in ("int", "float")}
+        field_names = {name for _type, name in fields}
 
-        def link(target, value):
-            if value is not None:
-                inputs.setdefault(target, set()).add(id(value))
+        def write(key, values, owner):
+            for value in values:
+                if value is not None:
+                    written.setdefault(key, []).append((value, owner))
+                    if key in fields:
+                        writes.setdefault(key, []).append((value, owner))
 
-        bodies = [(None, [s for s in self.ctx.ast.body if not isinstance(s, (FuncDef, MethodDef))])]
-        bodies.extend((fi, fi.node.body) for fi in self.ctx.func_infos if fi.node is not None)
+        def place(node, owner):
+            """The variable, the parameter or the number field a node names."""
+            if isinstance(node, MemberAccess):
+                if node.member not in field_names:
+                    return None
+                # The bare name of a local or of a loop's variable does not
+                # tell its type here, outside of its scope.
+                key = (self.ctx.field_receiver_types.get(id(node))
+                       or self._udt_receiver_type_name(node.object, owner)), node.member
+                return key if key in fields else None
+            key = self.ctx.identifier_decl_bindings.get(id(node)) or ValueBindings.declaration_of(node)
+            if (key is None and owner is not None and node.name in owner.node.params
+                    and self.ctx.identifier_binding_scopes.get(id(node)) != "global"):
+                key = (id(owner.node), node.name)
+            return key
+
+        for key, field in fields.items():
+            write(key, (field.default,), None)
+        bodies = [(fi, fi.node.body) for fi in self.ctx.func_infos if fi.node is not None]
+        for fi, _body in bodies:
+            results[id(fi.node), None] = fi
+            write((id(fi.node), None), _last_values(fi.node), fi)
+        # The chart comes last: a history buffer goes by the chart's variable.
+        bodies.append((None, [
+            *(s for s in self.ctx.ast.body if not isinstance(s, (FuncDef, MethodDef))),
+            *(trace.expr_node for trace in self.ctx.pf_trace_pragmas or ())]))
         for owner, body in bodies:
-            if owner is not None and body:
-                tail = body[-1]
-                link((id(owner.node), None), tail.expr if isinstance(tail, ExprStmt) else tail)
             for node in (part for stmt in body for part, _ in iter_ast_nodes(stmt)):
                 if isinstance(node, VarDecl):
-                    if node.type_hint in (None, "int") and not (node.annotations or {}).get(FLOAT_REASSIGNMENT):
+                    if node.type_hint in (None, "int", "float"):
                         key = (id(node), node.name)
                         declarations[key] = node
-                        link(key, node.value)
-                        inputs[id(node)] = {key}
-                elif isinstance(node, Assignment) and isinstance(node.target, Identifier):
-                    key = self._assignment_binding(node.target)
-                    if key and node.op == ":=":
-                        link(key, node.value)
-                        inputs[id(node)] = {key}
-                elif isinstance(node, Identifier):
-                    key = self.ctx.identifier_decl_bindings.get(id(node)) or ValueBindings.declaration_of(node)
-                    if (key is None and owner is not None and node.name in owner.node.params
-                            and self.ctx.identifier_binding_scopes.get(id(node)) != "global"):
-                        key = (id(owner.node), node.name)
-                    if key:
-                        inputs[id(node)] = {key}
+                        write(key, _last_values(node.value), owner)
+                        if (self._decl_binding_is_series(*key)
+                                and id(node) not in self.ctx.var_member_metadata_by_node):
+                            histories.setdefault(node.name, set()).add(key)
+                elif isinstance(node, TupleAssign):
+                    # A part of a tuple keeps its type, and so its buffer.
+                    parts = {(id(node), name) for name in node.names
+                             if self._decl_binding_is_series(id(node), name)}
+                    fixed |= parts
+                    for key in parts:
+                        histories.setdefault(key[1], set()).add(key)
+                elif isinstance(node, Assignment):
+                    target = node.target
+                    key = (self._assignment_binding(target) if isinstance(target, Identifier)
+                           else place(target, owner) if isinstance(target, MemberAccess) else None)
+                    if key not in declarations and key not in fields:
+                        continue
+                    reads[id(target)] = key
+                    if node.op == ":=":
+                        write(key, _last_values(node.value), owner)
+                    else:
+                        # ``x -= y`` writes ``x - y``.
+                        update = BinOp(left=target, op=node.op[0], right=node.value, loc=node.loc)
+                        updates.append((key, update, owner))
+                        writes.setdefault(key, []).append((update, owner))
+                        writes[id(node)] = [(update, owner)]
+                elif isinstance(node, (Identifier, MemberAccess)):
+                    key = place(node, owner)
+                    if key is not None:
                         reads[id(node)] = key
+                        if key in fields:
+                            writes[id(node)] = writes.setdefault(key, [])
                 elif isinstance(node, Ternary):
-                    selections.add(id(node))
-                    link(id(node), node.true_val)
-                    link(id(node), node.false_val)
+                    forms.append((node, owner))
+                elif isinstance(node, Subscript) and self._is_int_valued_math_call(node.object):
+                    # C++ rounds to a double, but the buffer goes by the type.
+                    forms.append((node.object, owner))
                 elif isinstance(node, FuncCall):
                     name, namespace = self._resolve_callee(node.callee)
-                    places = self._collection_places(node, name)
-                    if places:
-                        getters.update(map(id, places))
-                    elif ((name, namespace) in {("int", None), ("floor", "math"), ("ceil", "math")}
-                          and len(node.args) == 1 and not node.kwargs
-                          and (namespace is not None or name not in self._func_names)
-                          and (namespace is None or ValueBindings.call_namespace(node) == "math")):
-                        producers[id(node)] = (node.args[0], owner)
-                    elif namespace == "request" and name == "security":
-                        link(id(node), self._security_payload_node(node))
-                    elif namespace is None and name in self._func_info_map:
-                        for fi, args in self._wide_callable_args(node):
-                            key = (id(fi.node), None)
-                            inputs[id(node)] = {key}
-                            calls[id(node)] = key
-                            for index, arg in args:
-                                if self._param_is_integer_scalar(fi, index):
-                                    link((id(fi.node), fi.node.params[index]), arg)
+                    callees = self._wide_callable_args(node)
+                    if len(callees) == 1:
+                        calls[id(node.callee)] = id(callees[0][0].node), None
+                    for fi, args in callees:
+                        params = fi.node.params
+                        if len(callees) > 1:
+                            # Which method runs depends on the call around it.
+                            fixed.update((id(fi.node), name) for name in (None, *params))
+                        history = {*self.ctx.func_series_vars.get(fi.name, ()),
+                                   *ValueBindings.copied_history_parameters(fi.node)}
+                        for index, arg in args:
+                            if index >= len(params):
+                                continue
+                            if params[index] not in history:
+                                key = (id(fi.node), params[index])
+                                parameters[key] = fi, index
+                                write(key, (arg,), owner)
+                            elif fi.is_udt_method and isinstance(arg, Identifier):
+                                # A method takes the buffer itself, with its type.
+                                fixed.add(place(arg, owner))
+                    if callees:
+                        continue
+                    if ((name, namespace) == ("int", None) and len(node.args) == 1
+                            and not node.kwargs):
+                        forms.append((node, owner))
+                    elif name == "new" and namespace in self._udt_defs:
+                        names = [field.name for field in self._udt_defs[namespace] or ()]
+                        for member, value in (*zip(names, node.args), *node.kwargs.items()):
+                            if (namespace, member) in fields:
+                                write((namespace, member), (value,), owner)
 
-        def reach(roots, graph):
-            seen = set(roots)
-            pending = list(seen)
-            while pending:
-                for item in graph.get(pending.pop(), ()):
-                    if item not in seen:
-                        seen.add(item)
-                        pending.append(item)
-            return seen
+        known = {}
 
-        if not getters or not producers:
+        def infinite(value, owner):
+            key = (id(value), id(owner))
+            if key not in known:
+                known[key] = self._may_be_infinite(value, owner, known, writes)
+            return known[key]
+
+        live = {key for key, values in written.items()
+                if any(infinite(value, owner) for value, owner in values)}
+        live.update(key for key, update, owner in updates if infinite(update, owner))
+        for keys in histories.values():
+            # One buffer keeps the history of every variable of this name.
+            if not live.isdisjoint(keys):
+                live |= keys
+            if not fixed.isdisjoint(keys):
+                fixed |= keys
+        places = live - fixed
+        spots = [node for node, owner in forms if infinite(node, owner)]
+        if not places and not spots:
             return
-        needed = reach(getters, inputs)
-        sources = set()
-        for call, (operand, owner) in producers.items():
-            if call not in needed:
-                continue
-            if self._budget is not None:
-                self._budget.check(operand.loc, Phase.CODEGEN)
-            if (owner is not None and isinstance(operand, Identifier)
-                    and reads.get(id(operand)) == (id(owner.node), operand.name)):
-                i = owner.node.params.index(operand.name)
-                floating = self._func_param_int_cpp_type(owner, i, None) == "double"
+        value_type = argument_value_query(
+            self._numeric_sources(), self.ctx.identifier_decl_bindings,
+            self.ctx.identifier_binding_scopes)
+        whole = TypeSpec.primitive("int")
+        # The declarations in their order: each answer is kept for the next.
+        whole_names = {key for key, decl in declarations.items() if value_type(decl) == whole}
+        self._index_int_whole = whole_names & places
+
+        def width(key):
+            if key in parameters:
+                known_int = self._func_param_int_cpp_type(*parameters[key], None) in NA_PRESERVING_INT_TYPES
+            elif key in results:
+                known_int = (self._callsite_callable_return_pine_type(results[key], None)
+                             == PineType.INT)
+            elif key in fields:
+                known_int = fields[key].type_name == "int"
             else:
-                floating = (self._int_cast_arg_is_floating(operand, owner)
-                            or (not self._is_na_expr(operand)
-                                and self._emitted_value_is_double(operand)))
-            if floating:
-                sources.add(call)
-        if not sources:
-            return
-        outputs = {}
-        for target, values in inputs.items():
-            for value in values:
-                outputs.setdefault(value, set()).add(target)
-        live = needed & reach(sources, outputs)
-        bindings = {k for k in live if isinstance(k, tuple)}
-        self._index_int_reads = {read: key for read, key in reads.items() if key in bindings}
-        self._index_int_calls = {call: key for call, key in calls.items() if key in bindings}
-        self._index_int_widths = dict.fromkeys(bindings, "int64_t")
-        self._index_int_values = {k for k in live if isinstance(k, int)}
-        self._index_int_stores = {v for key in bindings for v in inputs.get(key, ())}
-        # A selection used as the index itself has no intervening slot.
-        # Join its arms in the same representation as a stored selection.
-        self._index_int_stores.update(getters & live & selections)
-        for key in inputs:
-            if key not in bindings:
-                continue
-            ordered[key] = set()
-            decl = declarations.get(key)
-            if decl is None:
+                known_int = key in self._index_int_whole
+            return "int64_t" if known_int else None
+
+        widths = {key: width(key) for key in places}
+        self._index_int_stores = stores = {
+            id(value): key for key in places for value, _owner in written.get(key, ())}
+        self._index_int_reads = {read: key for read, key in reads.items() if key in places}
+        self._index_int_calls = {callee for callee, key in calls.items() if key in places}
+        self._index_int_fields = {key[1] for key in fields if widths.get(key)}
+        self._index_int_members, self._index_int_series = {}, {}
+        for key, decl in declarations.items():
+            if key not in places:
                 continue
             meta = self.ctx.var_member_metadata_by_node.get(id(decl))
+            name = decl.name if meta is None else meta[1]
             if meta is not None:
-                self._index_int_members[meta[1]] = key
-                if self._decl_binding_is_series(*key):
-                    self._index_int_series[meta[1]] = key
-            elif self._decl_binding_is_series(*key):
-                self._index_int_series[decl.name] = key
-
-    def _ordered_int_reads(self, declarations, roots) -> dict[tuple[int, str], set[int]]:
-        """Map each infinity-preserving binding to its ordered reads.
-
-        ``math.floor(100 / 0)`` is +Infinity in TradingView, even in an ``int``
-        variable: ``>``/``>=`` against any number hold and ``<``/``<=`` do not,
-        while ``na()`` reads it as na, ``==``/``!=`` are false, ``str.tostring``
-        prints NaN and ``strategy.entry(qty = ...)`` trades the default quantity
-        (TradingView nonfinite-int probes; the nonfinite-int case). A C++ ``int`` narrows it to
-        ``na<int>()``, which orders as na. So a binding keeps the ``double``
-        its value already is when every write to it -- a global declaration
-        or ``:=`` -- is a one-argument ``math.floor``/``math.ceil``/
-        ``math.round``, some read of it is an ordering comparison's operand --
-        the one read whose answer an infinity changes -- and every read of it
-        is an operand of a comparison, the argument of ``na``/``nz``/
-        ``str.tostring`` or the quantity of ``strategy.entry``/
-        ``strategy.order``. Its reads keep the int's old answers:
-        an infinity reads na, except as the operand
-        of an ordering comparison, which reads it as the number.
-
-        A binding left out here keeps an infinity all the same when one can
-        be written to it (``_holds_infinity``).
-        """
-        ordered: dict[tuple[int, str], set[int]] = {}
-        rejected: set[tuple[int, str]] = set()
-
-        # Eligibility belongs to one declaration. A parameter, local or
-        # sibling of the same spelling neither qualifies nor vetoes it.
-        candidates = {
-            (id(decl), decl.name)
-            for decl in declarations if isinstance(decl, VarDecl)
-            and decl.type_hint in (None, "int") and self._is_int_valued_math_call(decl.value)
-            and not self._decl_binding_is_series(id(decl), decl.name)
-        }
-        if not candidates:
-            return ordered
-
-        def allowed_read(parent, child) -> bool:
-            if isinstance(parent, BinOp):
-                return parent.op in self._NONFINITE_INT_READ_OPS
-            if not isinstance(parent, FuncCall):
-                return False
-            func_name, namespace = self._resolve_callee(parent.callee)
-            if (namespace, func_name) == ("str", "tostring"):
-                if ValueBindings.namespace_name(parent.callee.object) != namespace:
-                    return False
-                bound = _bind_kwargs_aligned(
-                    parent.args, parent.kwargs, sigs.get_param_names(namespace, func_name),
-                    intrinsic=sigs.get_intrinsic(namespace, func_name))
-                return bool(bound) and bound[0] is child
-            if namespace is None and func_name in ("na", "nz"):
-                return bool(parent.args) and parent.args[0] is child
-            return (namespace == "strategy" and func_name in ("entry", "order")
-                    and (parent.kwargs.get("qty") is child
-                         or (len(parent.args) > 2 and parent.args[2] is child)))
-
-        pending = list(roots)
-        while pending:
-            node = pending.pop()
-            for child in syntax_children(node):
-                if not isinstance(child, Identifier):
-                    pending.append(child)
-                    continue
-                if isinstance(node, Assignment) and node.target is child:
-                    key = self._assignment_binding(child)
-                    if key in candidates and (
-                            node.op != ":=" or not self._is_int_valued_math_call(node.value)):
-                        rejected.add(key)
-                    continue
-                key = self.ctx.identifier_decl_bindings.get(id(child))
-                if key not in candidates:
-                    continue
-                if not allowed_read(node, child):
-                    rejected.add(key)
-                elif isinstance(node, BinOp) and node.op in self.NONFINITE_INT_ORDERING_OPS:
-                    ordered.setdefault(key, set()).add(id(child))
-        for key in rejected:
-            ordered.pop(key, None)
-        return ordered
+                self._index_int_members[name] = key
+            if self._decl_binding_is_series(*key):
+                self._index_int_series[name] = key
+        for node in spots:
+            if id(node) not in stores and value_type(node) == whole:
+                stores[id(node)] = self._INDEX_INT_SPOT
+                widths[self._INDEX_INT_SPOT] = "int64_t"
+        self._index_int_widths = widths
 
     # Functions that can leave the finite range on finite arguments, and calls
-    # that hand an infinity on. Any other built-in counts as finite: ``nz``,
-    # ``math.min``, ``math.max`` and a one-argument ``math.round`` replace an
-    # infinity or read it as na.
+    # that hand an infinity on. Any other built-in counts as finite:
+    # ``math.min``, ``math.max``, ``math.sign`` and a one-argument
+    # ``math.round`` read an infinity as na.
     _INFINITE_MATH = frozenset({"exp", "log", "log10", "pow"})
     _INFINITY_KEEPING_CALLS = frozenset({
-        (None, "float"), ("request", "security"), ("math", "abs"), ("math", "avg"),
-        ("math", "ceil"), ("math", "floor"), ("math", "round_to_mintick"),
+        (None, "float"), (None, "int"), ("request", "security"), ("math", "abs"),
+        ("math", "avg"), ("math", "ceil"), ("math", "floor"), ("math", "round_to_mintick"),
         ("math", "sqrt"), ("math", "todegrees"), ("math", "toradians"),
+        ("ta", "change"), ("ta", "valuewhen"),
     })
 
-    def _holds_infinity(self, key, finite) -> bool:
-        """Whether a value written to this whole number can be infinite.
-
-        What is written decides, not who reads the number. The value has to
-        reach the slot as the ``double`` it was computed as: ``int(...)``, a
-        function's result and a ``?:`` without ``na`` are whole numbers before
-        that, while an ``if`` or a ``switch`` writes each of its values itself.
-        ``finite`` collects the expressions shown to be finite.
-        """
-        return any(self._may_be_infinite(part, owner, finite)
-                   and self._emitted_value_is_double(part)
-                   for value, owner in self._int_binding_inventory()[0].get(key, ())
-                   for part in _last_values(value))
-
-    def _may_be_infinite(self, value, owner, finite) -> bool:
+    def _may_be_infinite(self, value, owner, known, writes) -> bool:
         """Whether an infinity can reach this value.
 
         It starts at a division by anything but a fixed number other than
         zero, or in ``_INFINITE_MATH`` of an argument that is not fixed.
-        Signs, sums, products, selected arms, history reads, names through
-        all their writes, parameters through all their arguments, results of
-        script functions and ``_INFINITY_KEEPING_CALLS`` hand it on.
+        Signs, sums, products, selected arms, history reads, names and fields
+        through all their writes, parameters through all their arguments,
+        results of script functions, the replacement of ``nz`` and
+        ``_INFINITY_KEEPING_CALLS`` hand it on.
+
+        ``known`` keeps the answers. ``writes`` has what the inventory of
+        names leaves out: what is written to a field, by each node that reads
+        it, and ``x / y`` for ``x /= y``, by the variable and by the statement.
         """
         from .constant_values import constant_number
 
@@ -6271,7 +6327,11 @@ class TypeInferer:
         while pending:
             value, owner = pending.pop()
             key = (id(value), id(owner))
-            if value is None or key in seen or key in finite:
+            if value is None or key in seen:
+                continue
+            if key in known:
+                if known[key]:
+                    return True
                 continue
             seen.add(key)
             if self._budget is not None:
@@ -6289,12 +6349,16 @@ class TypeInferer:
                 pending.extend((part, owner) for part in _last_values(value))
             elif isinstance(value, (Assignment, VarDecl)):
                 pending.append((value.value, owner))
+                pending.extend(writes.get(id(value), ()))
+            elif isinstance(value, MemberAccess):
+                pending.extend(writes.get(id(value), ()))
             elif isinstance(value, Subscript):
                 pending.append((value.object, owner))
             elif isinstance(value, Identifier):
                 binding = self._int_value_binding(value, owner)
                 if binding is not None:
                     pending.extend(binding[1])
+                    pending.extend(writes.get(binding[0], ()))
                 elif owner is not None and value.name in owner.node.params:
                     index = owner.node.params.index(value.name)
                     pending.extend(
@@ -6308,35 +6372,15 @@ class TypeInferer:
                 elif (namespace, name) in self._INFINITY_KEEPING_CALLS:
                     pending.extend((argument, owner)
                                    for argument in (*value.args, *value.kwargs.values()))
+                elif (namespace, name) == (None, "nz"):
+                    pending.extend((argument, owner) for argument in
+                                   (*value.args[1:], value.kwargs.get("replacement")))
                 else:
                     pending.extend((part, info)
                                    for info, _bound in self._wide_callable_args(value)
                                    for part in _last_values(info.node))
-        finite |= seen
+        known.update(dict.fromkeys(seen, False))
         return False
-
-    def _plan_infinite_int_reads(self) -> None:
-        """Find the reads that take such a number as it is stored."""
-        if not self._infinite_ints:
-            return
-        for key in self._infinite_ints:
-            self._nonfinite_int_reads.setdefault(key, set())
-        roots = [self.ctx.ast,
-                 *(info.node for info in self.ctx.func_infos if info.node is not None),
-                 *(pragma.expr_node for pragma in self.ctx.pf_trace_pragmas or ())]
-        for node in (part for root in roots for part, _ in iter_ast_nodes(root)):
-            if isinstance(node, BinOp) and node.op in self.NONFINITE_INT_ORDERING_OPS:
-                for side in (node.left, node.right):
-                    key = self.ctx.identifier_decl_bindings.get(id(side))
-                    if key in self._infinite_ints:
-                        self._nonfinite_int_reads[key].add(id(side))
-
-    def _reads_whole_int(self, node) -> bool:
-        """Whether this name is such a number and its reader gets a whole
-        number: every reader but an ordering comparison."""
-        key = self.ctx.identifier_decl_bindings.get(id(node))
-        return (key in getattr(self, "_infinite_ints", ())
-                and id(node) not in self._nonfinite_int_reads.get(key, ()))
 
     def _global_hint_names(self) -> dict[str, str]:
         """Index direct declarations once; a block hint belongs only to its binding."""
@@ -6603,8 +6647,9 @@ class TypeInferer:
         ``value_is_double`` overrides the AST judgement for emitters that
         build their own expression text.
         """
-        if target_cpp_type == "double" and id(node) in getattr(self, "_index_int_stores", ()):
-            return cpp_val
+        if self._index_int_target(node):
+            # It was made a double where it is written.
+            value_is_double = True
         if target_cpp_type == "double":
             if (value_is_double is True
                     or (node is not None and not self._integer_na_operand(node))):
@@ -6980,11 +7025,12 @@ class TypeInferer:
         ``request.security_lower_tf`` payload — without it the
         per-sub-bar accumulator vector would always default to
         ``std::vector<double>`` regardless of the source expression."""
-        if isinstance(node, (FuncCall, Identifier)):
-            spec = self._type_spec_from_expr(node)
-            if spec is not None:
-                return self._type_spec_to_cpp(spec)
-        inferred = self._infer_type(node)
+        with self._ordinary_int_reads():
+            if isinstance(node, (FuncCall, Identifier)):
+                spec = self._type_spec_from_expr(node)
+                if spec is not None:
+                    return self._type_spec_to_cpp(spec)
+            inferred = self._infer_type(node)
         if inferred in ("bool", "int", "double", "std::string"):
             return inferred
         if inferred.startswith("std::vector"):
@@ -7576,7 +7622,8 @@ class TypeInferer:
         if isinstance(expr, Identifier) and expr.name in local_types:
             cpp_type = local_types[expr.name]
         else:
-            cpp_type = self._infer_type(expr)
+            with self._ordinary_int_reads():
+                cpp_type = self._infer_type(expr)
             element_types = (literal.annotations or {}).get(
                 "pf_tuple_element_types", ()
             )
@@ -7649,7 +7696,8 @@ class TypeInferer:
                     if spec is not None:
                         local_types[stmt.name] = self._type_spec_to_cpp(spec)
                         continue
-                local_types[stmt.name] = self._infer_type(stmt.value)
+                with self._ordinary_int_reads():
+                    local_types[stmt.name] = self._infer_type(stmt.value)
             elif (isinstance(stmt, TupleAssign)
                     and isinstance(stmt.value, (IfStmt, SwitchStmt))):
                 for name, cpp_t in zip(

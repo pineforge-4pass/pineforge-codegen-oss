@@ -440,7 +440,10 @@ if n > 0
     strategy.entry("A", strategy.long)
 z = f(1)
 """)
-        name, storage = _member_for_store(cpp, r"std::floor\(.+\)", pattern=True)
+        # A number that can be infinite is written through one store, which keeps
+        # it a double (docs/reference/known-codegen-quirks.md, 9).
+        name, storage = _member_for_store(
+            cpp, r"\(\[\]\(auto _pf_v\) -> double .+std::floor\(.+\)", pattern=True)
         assert re.search(
             rf"auto _pna_l = \({name}\); auto _pna_r = \(0\);.*std::isnan\(_pf_v\)", cpp,
         )

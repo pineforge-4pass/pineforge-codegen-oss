@@ -226,8 +226,10 @@ def test_tostring_value_binding():
         cpp = _cpp("z = close - close\nshares = math.floor(100 / z)\n"
                    "positive = shares > 0\n"
                    f"textValue = str.tostring({argument})\n")
+        # The text takes the number itself
+        # (docs/reference/known-codegen-quirks.md, 9).
         return (cpp.count("double shares = 0.0;"),
                 cpp.count("auto _pna_l = (shares);"),
-                cpp.count("std::isfinite(shares) ? shares : na<double>()"))
+                cpp.count("pine_str_tostring_tv(shares, "))
 
     assert reads("shares") == reads("value=shares") == (1, 1, 1)

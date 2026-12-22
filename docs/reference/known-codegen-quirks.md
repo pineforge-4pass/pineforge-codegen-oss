@@ -150,8 +150,9 @@ you delete or weaken the special case, the test will tell you.
    `na` IS `std::numeric_limits<T>::min()`, which is what `is_na(T)`
    tests. The cast helper checks the original numeric type before narrowing:
    converting `na<int64_t>()` to `double` first loses its sentinel. A
-   `double` outside `int` narrows to `na<int>()` too (x86-64's `INT_MIN`; arm64
-   saturated an epoch a missed provenance narrowed). Dynamic
+   `double` outside the range of `int` or `int64_t` stops at the largest whole
+   number of that type, or at its negative, and so does an infinity; only a
+   NaN narrows to `na`. Dynamic
    history, matrix and lazy TA indices use `pine_index_int_cast` for the same
    reason. One bench slot booked 2412 trades built at `-O3` and 2411
    (TradingView's count) at `-O1` from the same source. A plain
@@ -175,26 +176,31 @@ you delete or weaken the special case, the test will tell you.
    stay native. `tests/test_na_truthiness.py` pins the generated form and
    runtime rows. The integer narrowing and truthiness batteries together are
    the closed conversion-site check. An int of TradingView can be infinite:
-   it keeps the +Infinity of a division by zero. A plain global int is stored
-   as the double its value is when a value written to it can be infinite
-   (`types._holds_infinity`): when that value contains a division by anything
-   but a fixed number other than zero, or `math.exp` / `log` / `log10` / `pow`
-   of something not fixed, followed through names, signs, sums, products,
-   selected values, parameters and script functions. Who reads the number
-   does not matter. `<` / `>` / `<=` / `>=` read it as it is: +Infinity is
-   above every number. The index of `array.get` reads it as it is too, and
-   stops the script. `==` / `!=` with it are false. Every other read reads na,
-   and an entry quantity of it trades the default quantity (the engine's rule;
-   `tests/test_e2e_nonfinite_int.py`, `fixtures/nonfinite_int_tv`).
-   `int(...)`, a script function's result and a `?:` without `na` are whole
-   numbers before they are written, and a local, a `var`, a field and a number
-   whose history is read have storage of their own: none of these keeps an
-   infinity, except for the index of `array.get`
-   (`types._plan_index_int_reads`). A global written only by one-argument
-   `math.floor` / `ceil` / `round`, and read by an ordering comparison and
-   otherwise only by a comparison, `na`, `nz`, `str.tostring` or a
-   `strategy.entry` / `strategy.order` quantity, is a double whether it can be
-   infinite or not (`types._ordered_int_reads`).
+   it keeps the +Infinity of a division by zero wherever it is stored. One
+   question decides the storage of a variable of the script, a function or a
+   block, of a `var`, a history, a field, a parameter and a script function's
+   result: can an infinity be written there (`types._plan_index_int_reads`)?
+   Then it is a `double`. An infinity can be written when a written value
+   contains a division by anything but a fixed number other than zero, or
+   `math.exp` / `log` / `log10` / `pow` of something not fixed, followed
+   through names, fields, signs, sums, products, selected values, parameters
+   and script functions (`types._may_be_infinite`). Who reads the number does
+   not matter, and every read takes it as it is: it compares and calculates
+   like a float, as recorded on TradingView. +Infinity is above every number,
+   and `==` / `!=` with it are false. Adding a number, multiplying or dividing
+   by one leaves it infinite, `-n` is minus infinity, and `n - n`, `n % 2` and
+   `n * 0` are na. `na()` is true, `str.tostring()` gives `NaN`, and an entry
+   quantity of it trades the default quantity (the engine's rule;
+   `tests/test_e2e_nonfinite_int.py`, `fixtures/nonfinite_int_tv`). As an
+   index, a row or a column of an array's or a matrix's call it stops the
+   script; a length, a count and a loop's bound take the cast above.
+   `math.max`, `math.min` and `math.sign` still read na for it. It is also na
+   where C++ still keeps a whole number (`types._index_int_in_slot`): an
+   element of an array, a map or a matrix, a part of a tuple, the variable of
+   `for ... in`, a parameter whose history its function reads, a number whose
+   history a method reads, and the parameters and the result of a method when
+   one call can reach more than one. A number that can never be infinite is an
+   ordinary whole number, whoever reads it.
    The other direction: a non-constant integer reaching a user-defined
    record's `float` field (`Cell.new(v = bar_index)`, an epoch) is
    converted where the designated initializer would narrow it, an

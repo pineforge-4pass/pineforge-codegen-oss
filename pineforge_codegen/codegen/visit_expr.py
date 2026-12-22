@@ -297,7 +297,7 @@ class ExprVisitor:
             delegated = self._security_fallback_delegate(node)
             if delegated is not None:
                 return delegated
-        if id(node) in getattr(self, "_index_int_stores", ()):
+        if self._index_int_target(node):
             return self._index_int_expr(node, self._visit_expr, self._ordinary_expr)
         return self._ordinary_expr(node)
 
@@ -313,7 +313,7 @@ class ExprVisitor:
         if isinstance(node, ColorLiteral):
             return _color_literal_to_int64(node.value)
         if isinstance(node, Identifier):
-            return self._index_int_read(node, self._visit_ident(node))
+            return self._visit_ident(node)
         if isinstance(node, MemberAccess):
             return self._visit_member_access(node)
         if isinstance(node, BinOp):
@@ -323,10 +323,9 @@ class ExprVisitor:
         if isinstance(node, Ternary):
             return self._visit_ternary(node)
         if isinstance(node, FuncCall):
-            return self._index_int_read(
-                node, note_list_call(self, node, self._visit_func_call(node)))
+            return note_list_call(self, node, self._visit_func_call(node))
         if isinstance(node, Subscript):
-            return self._index_int_read(node, self._visit_subscript(node))
+            return self._visit_subscript(node)
         if isinstance(node, TupleLiteral):
             staged = self._staged_parts_expr(
                 node, node.elements, lambda: self._ordinary_expr(node))
@@ -407,6 +406,9 @@ class ExprVisitor:
                     )
                     return (f"std::tuple<{', '.join(elements)}>",
                             self._tuple_default_expr(elements))
+            if self._index_int_target(value):
+                types.append("double")
+                continue
             spec = self._type_spec_from_expr(value)
             types.append(self._type_spec_to_cpp(spec)
                          if spec is not None and spec.kind != "primitive"
@@ -641,7 +643,15 @@ class ExprVisitor:
                 and element_spec.kind == "udt"
                 and element_spec.name in DRAWING_TYPE_TO_CPP):
             element_target = self._type_spec_to_cpp(element_spec)
-        return self._visit_rhs_value(element, target_cpp_type=element_target)
+        return self._index_int_in_slot(
+            element, self._visit_rhs_value(element, target_cpp_type=element_target))
+
+    def _tuple_number(self, element, cpp_type: str) -> str:
+        """One number of a tuple literal, for a position of this C++ type."""
+        value = self._visit_expr(element)
+        if cpp_type != "double":
+            value = self._index_int_in_slot(element, value)
+        return self._coerce_int_slot(value, element, cpp_type)
 
     def _tuple_position_widens_narrow_na(self, element, cpp_type: str) -> bool:
         """Whether ``element`` of a tuple literal is a 32-bit integer that can be
@@ -690,23 +700,22 @@ class ExprVisitor:
                     elements.append(self._coerce_int_slot(
                         self._visit_expr(element), element, "int64_t"))
                 elif cpp_type in ("double", "int"):
-                    elements.append(self._coerce_int_slot(
-                        self._visit_expr(element), element, cpp_type))
+                    elements.append(self._tuple_number(element, cpp_type))
                 else:
                     elements.append(self._tuple_literal_element(element))
             return f"std::make_tuple({', '.join(elements)})"
         if (tuple_types and isinstance(value_node, TupleLiteral)
-                and any((cpp_type == "double" and self._integer_na_operand(element))
+                and any((cpp_type == "double"
+                         and (self._integer_na_operand(element)
+                              or self._index_int_makes_double(element)))
                         # An int the emission holds as a double (an int that can
                         # be na) must not narrow implicitly into an int slot.
                         or (cpp_type == "int"
                             and self._emitted_value_is_double(element))
                         for element, cpp_type in zip(value_node.elements, tuple_types))):
             elements = [
-                self._coerce_int_slot(
-                    self._visit_expr(element),
-                    element, cpp_type,
-                ) if cpp_type in ("double", "int") else self._visit_expr(element)
+                self._tuple_number(element, cpp_type) if cpp_type in ("double", "int")
+                else self._index_int_in_slot(element, self._visit_expr(element))
                 for element, cpp_type in zip(value_node.elements, tuple_types)
             ]
             return f"std::make_tuple({', '.join(elements)})"
@@ -714,7 +723,8 @@ class ExprVisitor:
             func_name, namespace = self._resolve_callee(value_node.callee)
             info = self._func_info_map.get(func_name) if namespace is None else None
             if info is not None and info.returns_tuple:
-                source_types = self._infer_tuple_types(info.node, len(tuple_types))
+                with self._called_int_widths(info, value_node):
+                    source_types = self._infer_tuple_types(info.node, len(tuple_types))
                 # A position joined to int64_t from a callee's int element widens
                 # na-preservingly too: the tuple converts element by element.
                 if any((target == "double" and source in ("int", "int64_t"))
@@ -735,7 +745,8 @@ class ExprVisitor:
                     return (f"([&]() {{ auto _pf_raw = ({value}); "
                             f"return std::make_tuple({', '.join(elements)}); }}())")
         if (isinstance(value_node, Ternary)
-                and self._selection_contains_na(value_node)):
+                and self._selection_contains_na(value_node)
+                and not self._index_int_target(value_node)):
             scalar_target = target_cpp_type
             if scalar_target is None and target_name is not None:
                 scalar_target = self._slot_scalar_cpp_type(target_name)
@@ -923,14 +934,6 @@ class ExprVisitor:
         if self._binding_is_series(name, safe):
             return f"{safe}[0]"
         binding = self.ctx.identifier_decl_bindings.get(id(node))
-        ordered = self._nonfinite_int_reads.get(binding)
-        if ordered is not None and binding not in getattr(self, "_index_int_widths", {}):
-            # Only an ordering comparison reads infinity as a number.
-            if id(node) in ordered:
-                return safe
-            finite = self._finite_or_na_cpp(safe)
-            return (f"({na_preserving_int_cast(finite, 'int64_t')})"
-                    if self._reads_whole_int(node) else finite)
         # Safety net: by here the name resolved to none of the builtins,
         # constants, parameters, or declared variables handled above, so
         # ``return safe`` would emit a bare identifier that is an *undeclared
@@ -2555,8 +2558,11 @@ class ExprVisitor:
             return idx
         # Neither signed endpoint can come from an in-range double. A stored
         # overflow used to be missing here; raw offsets still face the range check.
-        if (self._infer_type(index_node) in ("int", "int64_t")
-                and self._history_integer_from_double(index_node)):
+        with self._ordinary_int_reads():
+            stored = (self._infer_type(index_node) in ("int", "int64_t")
+                      and self._history_integer_from_double(index_node))
+        idx = self._index_int_in_slot(index_node, idx)
+        if stored:
             idx = (
                 "([](auto _pf_idx_v) { "
                 "if constexpr (std::is_same_v<decltype(_pf_idx_v), int64_t>) { "

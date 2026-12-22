@@ -2485,6 +2485,10 @@ class SecurityEmitter:
         if op == ":=":
             lines.append(f"{pad}{safe} = {self._coerce_int_slot(val_cpp, value, int_slot)};")
             return
+        if self._security_mutable_is_infinite(name):
+            rhs = self._index_int_update(Identifier(name=name), op, value, safe, val_cpp)
+            lines.append(f"{pad}{safe} = {rhs};")
+            return
         rhs = self._compound_assign_rhs(
             safe, op, val_cpp, Identifier(name=name), value)
         if rhs is not None:
@@ -2713,9 +2717,14 @@ class SecurityEmitter:
     def _security_init_flag_name(self, sec_id: int, name: str) -> str:
         return f"{self._security_state_name(sec_id, name)}_initialized"
 
+    def _security_mutable_is_infinite(self, name: str) -> bool:
+        """Whether the changed global ``name`` is a whole number that an
+        infinity can be written to (``_plan_index_int_reads``)."""
+        decl = getattr(self._global_mutable_infos.get(name), "decl_node", None)
+        return getattr(self, "_index_int_widths", {}).get((id(decl), name)) is not None
+
     def _security_cpp_type_for_mutable(self, name: str, info) -> str:
-        decl = getattr(info, "decl_node", None)
-        if (id(decl), name) in getattr(self, "_index_int_widths", {}):
+        if self._security_mutable_is_infinite(name):
             return "double"
         if getattr(info, "is_series", False):
             return self._series_type_for(name)
@@ -6261,6 +6270,9 @@ class SecurityEmitter:
         """Resolve integer missingness on the same bindings as the evaluator."""
         if node is None or depth > 64:
             return node is not None
+        if self._index_int_target(node) or self._index_int_read_type(node) == "double":
+            # Its missing value is that of a double.
+            return False
         bound_type = self._security_bound_subscript_type(node, bindings)
         if bound_type is not None:
             # Before the first completed bar an integer slot reads
@@ -6445,7 +6457,7 @@ class SecurityEmitter:
 
     def _security_helper_series_type(self, stmt: VarDecl) -> str:
         """Resolve the declaration, not the C++ type of a nullable initializer."""
-        if (id(stmt), stmt.name) in getattr(self, "_index_int_widths", {}):
+        if getattr(self, "_index_int_widths", {}).get((id(stmt), stmt.name)) is not None:
             return "double"
         if (stmt.annotations or {}).get(FLOAT_REASSIGNMENT):
             return "double"
@@ -6809,6 +6821,14 @@ class SecurityEmitter:
                     lines,
                     expected_type=series_type if stmt.op == ":=" else None,
                 )
+                if stmt.op != ":=" and self._index_int_width(stmt.target) is not None:
+                    current = binding if series_name is None else _series_expr(series_name, "0")
+                    rhs = self._index_int_update(
+                        stmt.target, stmt.op, stmt.value, current, expr_cpp)
+                    lines.append(
+                        f"{pad}{binding} = {rhs};" if series_name is None else
+                        f"{pad}{self._security_helper_series_ref(series_name)}.update({rhs});")
+                    return
                 if series_name is not None:
                     if series_name in self._security_color_series:
                         expr_cpp = self._security_color_series_store(expr_cpp)
@@ -9436,6 +9456,9 @@ class SecurityEmitter:
         current = f"{state_name}[0]" if series else state_name
         if node.op == ":=":
             result = store(value_cpp)
+        elif self._security_mutable_is_infinite(target_name):
+            result = self._index_int_update(
+                node.target, node.op, node.value, current, value_cpp)
         elif cpp_type == "int64_t":
             rhs = self._compound_assign_rhs(
                 current, node.op, value_cpp, node.target, node.value, series_type=cpp_type)
@@ -9602,6 +9625,10 @@ class SecurityEmitter:
                         value_cpp, stmt.value, cpp_type, binding_stack
                     )
                     lines.append(f"{pad}{binding} = {value_cpp};")
+                elif self._index_int_width(stmt.target) is not None:
+                    rhs = self._index_int_update(
+                        stmt.target, stmt.op, stmt.value, binding, value_cpp)
+                    lines.append(f"{pad}{binding} = {rhs};")
                 else:
                     if cpp_type == "double":
                         value_cpp = self._security_float_cpp(
@@ -10843,19 +10870,22 @@ class SecurityEmitter:
                     emitted_lines=lines,
                 )
                 elem_t = self._infer_cpp_type_for_security_elem(el)
-                if self._security_tuple_epoch_element(item, i):
+                epoch = self._security_tuple_epoch_element(item, i)
+                if epoch or elem_t in ("int", "int64_t"):
+                    el_cpp = self._index_int_in_slot(el, el_cpp)
+                if epoch:
                     el_cpp = na_preserving_int_cast(el_cpp, "int64_t")
                 elif self._security_foreign(sec_id) and elem_t == "int":
                     # Held as a double (base.py): the integer's na stays na.
                     el_cpp = ("[](auto _pf_v) { return is_na(_pf_v) ? na<double>() "
                               f": static_cast<double>(_pf_v); }}({el_cpp})")
-                elif elem_t in ("int", "int64_t") and any(
+                elif elem_t in ("int", "int64_t") and (self._index_int_widths or any(
                         isinstance(sub, Subscript)
                         and id(sub) in self._security_double_hist_nodes
-                        for sub, _depth in iter_ast_nodes(el)):
+                        for sub, _depth in iter_ast_nodes(el))):
                     # A global's history is a double (``_emit_security_expr_hist_
-                    # members``): it narrows na-preserving into the integer
-                    # element (quirk 9).
+                    # members``), and so is a number that can be infinite: it
+                    # narrows na-preserving into the integer element (quirk 9).
                     el_cpp = na_preserving_int_cast(el_cpp, elem_t)
                 elif elem_t == "double":
                     el_cpp = self._security_float_cpp(el_cpp, el)
@@ -10917,8 +10947,9 @@ class SecurityEmitter:
                     expr_cpp = self._security_float_cpp(expr_cpp, expr_node)
                 elif ctype in ("int", "int64_t"):
                     expr_cpp = self._coerce_int_slot(
-                        expr_cpp, expr_node, ctype,
-                        value_is_double=self._security_emits_double(expr_node, ()),
+                        self._index_int_in_slot(expr_node, expr_cpp), expr_node, ctype,
+                        value_is_double=(bool(self._index_int_widths)
+                                         or self._security_emits_double(expr_node, ())),
                     )
                 if foreign:
                     lines.append(f"        const auto _pf_lower_value_{sec_id} = {expr_cpp};")
@@ -11539,7 +11570,7 @@ class SecurityEmitter:
             return self._held_part(
                 expr_node,
                 lambda part: self._build_security_expr(sec_id, part, *args, **options))
-        if id(expr_node) in getattr(self, "_index_int_stores", ()):
+        if self._index_int_target(expr_node):
             # The selected write already handles the producer. Do not
             # re-enter the getter's inline conversion on the same call.
             options.pop("lower_call", None)
@@ -11554,7 +11585,10 @@ class SecurityEmitter:
                 expr_node, render, ordinary,
                 lambda operand: self._security_emits_double(operand, helper_binding_stack))
         value = self._ordinary_security_expr(sec_id, expr_node, *args, **options)
-        return self._index_int_read(expr_node, value)
+        if self._index_int_read_type(expr_node) is None:
+            return value
+        # A copied argument or arm can still be a whole number here.
+        return self._index_int_store(value)
 
     def _ordinary_security_expr(
         self,
@@ -12456,7 +12490,7 @@ class SecurityEmitter:
             if staged is not None:
                 return staged
             elements = [
-                self._build_security_expr(
+                self._index_int_in_slot(element, self._build_security_expr(
                     sec_id,
                     element,
                     ta_range,
@@ -12465,7 +12499,7 @@ class SecurityEmitter:
                     security_mutable_names,
                     helper_binding_stack,
                     emitted_lines,
-                )
+                ))
                 for element in expr_node.elements
             ]
             return f"std::make_tuple({', '.join(elements)})"
@@ -13397,6 +13431,8 @@ class SecurityEmitter:
             ref = context["states"].get(name)
             value = build(node.value, cpp_type if node.op == ":=" else None)
             rhs = (value if node.op == ":="
+                   else self._index_int_update(node.target, node.op, node.value, name, value)
+                   if self._index_int_width(node.target) is not None
                    else self._compound_assign_rhs(
                        name, node.op, value, node.target, node.value,
                        series_type=cpp_type if ref or cpp_type == "std::string" else None))
@@ -13616,6 +13652,8 @@ class SecurityEmitter:
         ``float g = 1`` global is re-emitted as ``1``)."""
         if node is None or depth > 64:
             return False
+        if self._index_int_target(node):
+            return True
         if (width := self._index_int_read_type(node)) is not None:
             return width == "double"
         series_type = self._security_bound_series_type(node, helper_binding_stack)

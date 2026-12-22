@@ -138,7 +138,7 @@ def test_order_timing_uses_the_emitted_comparison(declaration, condition, expect
 
 
 def test_order_timing_ignores_a_parameter_named_like_the_ordered_global():
-    # Only the global is ordered. Its double slot keeps 2**63 positive.
+    # Only the global is ordered. It stops at the largest integer, 2**63 - 1.
     _check_order_timing(
         "int n = math.floor(9223372036854775808.0)\n", "n > 0", True,
         "identity(int n) => n\nplot(identity(1))\n",
@@ -155,13 +155,15 @@ plot(n == n ? 1 : 0)
     assert "cfg.process_orders_on_close = true;" in cpp
 
 
-def test_header_arithmetic_keeps_the_double_used_for_ordering():
+def test_header_arithmetic_reads_the_integer_the_chart_keeps():
     cpp = transpile('''//@version=6
 int n = math.floor(9223372036854775808.0)
 strategy("B", process_orders_on_close=(n + 0) > 0)
 plot(n > 0 ? 1 : 0)
 ''')
-    assert "double n = 0.0;" in cpp
+    # "A number that can never be infinite is an ordinary whole number,
+    # whoever reads it" (docs/reference/known-codegen-quirks.md, 9).
+    assert "int64_t n = 0;" in cpp
     assert "cfg.process_orders_on_close = true;" in cpp
 
 

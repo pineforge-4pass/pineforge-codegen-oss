@@ -1365,7 +1365,8 @@ class StmtVisitor:
         binding = self._assignment_binding(node.target) if target_name is not None else None
         tuple_type = self._lexical_tuple_cpp_type(node.target)
         scalar_type = self._plain_member_types.get(binding) or tuple_type
-        if binding in self._index_int_widths:
+        infinite = self._index_int_width(node.target) is not None
+        if infinite:
             scalar_type = "double"
         binding_cpp_type = tuple_type or self._nullable_local_array_type(node.target)
 
@@ -1464,7 +1465,7 @@ class StmtVisitor:
             val_cpp = self._visit_rhs_value(
                 node.value, target_cpp_type=target_cpp_type
             )
-            field_int = self._udt_field_int_cpp_type(node.target)
+            field_int = "double" if infinite else self._udt_field_int_cpp_type(node.target)
             array_field = self._udt_array_field_target(node.target)
             if node.op == ":=" and array_field is not None:
                 # The field rebinds to the array: an alias of a stable
@@ -1483,8 +1484,8 @@ class StmtVisitor:
             else:
                 rhs = self._compound_assign_rhs(
                     target_cpp, node.op, val_cpp, node.target, node.value)
-                if rhs is not None:
-                    if node.op in ("+=", "-=", "*="):
+                if infinite or rhs is not None:
+                    if infinite or node.op in ("+=", "-=", "*="):
                         # A checked lvalue is evaluated once, as by native compound assignment.
                         slot = "_pf_assign_target"
                         while slot in target_cpp or slot in val_cpp:
@@ -1492,11 +1493,15 @@ class StmtVisitor:
                         value = "_pf_assign_value"
                         while value in target_cpp or value in val_cpp:
                             value += "_"
-                        rhs = self._compound_assign_rhs(
-                            slot, node.op, value, node.target, node.value)
-                        rhs = self._coerce_int_slot(
-                            rhs, node.value, field_int, value_is_double=True,
-                        )
+                        if infinite:
+                            rhs = self._index_int_update(
+                                node.target, node.op, node.value, slot, value)
+                        else:
+                            rhs = self._compound_assign_rhs(
+                                slot, node.op, value, node.target, node.value)
+                            rhs = self._coerce_int_slot(
+                                rhs, node.value, field_int, value_is_double=True,
+                            )
                         # C++ compound assignment evaluates the RHS before
                         # checking the target, which the RHS may have resized.
                         lines.append(f"{pad}{{ auto {value} = ({val_cpp});")
@@ -1519,7 +1524,13 @@ class StmtVisitor:
         if self._active_var_remap and safe in self._active_var_remap:
             safe = self._active_var_remap[safe]
 
-        if self._binding_is_series(target_name, safe):
+        if node.op != ":=" and infinite:
+            is_series = self._binding_is_series(target_name, safe)
+            rhs = self._index_int_update(
+                node.target, node.op, node.value, f"{safe}[0]" if is_series else safe,
+                self._visit_rhs_value(node.value, target_name, target_cpp_type="double"))
+            lines.append(f"{pad}{safe}.update({rhs});" if is_series else f"{pad}{safe} = {rhs};")
+        elif self._binding_is_series(target_name, safe):
             val_cpp = self._visit_rhs_value(
                 node.value,
                 target_name,
@@ -1979,7 +1990,8 @@ class StmtVisitor:
             self._current_func_local_types = {}
             self._active_func_name = fi.name
             try:
-                return self._infer_tuple_types(fi.node, count)
+                with self._called_int_widths(fi, node.value):
+                    return self._infer_tuple_types(fi.node, count)
             finally:
                 for attr, value in saved.items():
                     setattr(self, attr, value)

@@ -471,7 +471,7 @@ class CallVisitor:
         """Resolve an exact typed user method before any builtin method."""
         receiver_spec = self._type_spec_from_expr(receiver)
         if receiver_spec is None and isinstance(receiver, Identifier):
-            receiver_spec = self._scalar_receiver_spec(receiver.name, member)
+            receiver_spec = self._scalar_receiver_spec(receiver, member)
         if receiver_spec is None:
             # Only pure namespace prefixes lack a receiver value. Bare
             # built-in values and declared bindings retain type inference.
@@ -519,7 +519,7 @@ class CallVisitor:
         "std::string": ("string",), "int64_t": ("int", "color"),
     }
 
-    def _scalar_receiver_spec(self, name: str, member: str):
+    def _scalar_receiver_spec(self, receiver: Identifier, member: str):
         """The primitive spec of a scalar a typed method is called on, where
         ``_type_spec_from_expr`` has only its tombstone: a global scalar is
         recorded as bound to no user type, which hid its own primitive type
@@ -527,7 +527,9 @@ class CallVisitor:
         call on a double). A local or parameter reads its C++ type, a global
         its symbol; an ``int64_t`` is whichever of ``int`` and ``color`` has
         the method."""
-        cpp = (getattr(self, "_current_func_local_types", {}).get(name)
+        name = receiver.name
+        cpp = (self._index_int_width(receiver)
+               or getattr(self, "_current_func_local_types", {}).get(name)
                or getattr(self, "_current_func_param_types", {}).get(name))
         if cpp is not None:
             candidates = self._SCALAR_RECEIVER_TYPES.get(cpp, ())
@@ -741,6 +743,7 @@ class CallVisitor:
                 f_cpp_type = self._type_spec_to_cpp(field_spec)
                 if f_cpp_type == "int":
                     f_cpp_type = "int64_t"
+                f_cpp_type = self._index_int_type(f_cpp_type, (type_name, f.name))
                 previous_expected = getattr(self, "_array_ctor_expected", None)
                 if (field_spec is not None and field_spec.kind == "array"
                         and field_spec.element == TypeSpec.primitive("int64")):
@@ -969,6 +972,9 @@ class CallVisitor:
             # A narrow element must preserve missing values even when the
             # expression uses a floating-point representation.
             return self._narrow_int_store(rendered, value_node)
+        if (elem_spec is not None and elem_spec.kind == "primitive"
+                and elem_spec.name in ("int", "int64")):
+            rendered = self._index_int_in_slot(value_node, rendered)
         if (store and elem_spec is not None and elem_spec.kind == "primitive"
                 and elem_spec.name == "int64"):
             # int(na) carries the narrow integer sentinel; a timestamp array
@@ -978,7 +984,7 @@ class CallVisitor:
 
     def _stored_get_index(self, node: ASTNode, value: str, stop: str | None = None) -> str:
         """Read the selected double slot only after the receiver is evaluated."""
-        if self._index_int_read_type(node) == "double" or id(node) in self._index_int_stores:
+        if self._index_int_read_type(node) == "double":
             return _integer_get_index(value, stop)
         return value
 
@@ -988,7 +994,8 @@ class CallVisitor:
             return render(node)
         name, namespace = self._resolve_callee(node.callee)
         source = node.args[0]
-        if namespace is None and name == "int" and emits_double(source):
+        if (namespace is None and name == "int" and emits_double(source)
+                and not self._index_int_target(node)):
             return _integer_get_index(render(source), stop)
         if namespace == "math" and name in ("floor", "ceil", "round") and emits_double(source):
             return _integer_get_index(render(node), stop)
@@ -1004,7 +1011,7 @@ class CallVisitor:
                 and self._resolve_callee(node.callee) == ("int", None)
                 and self._emitted_value_is_double(node.args[0]))
         value = self._visit_expr(node.args[0] if cast else node)
-        if cast or self._index_int_read_type(node) == "double" or id(node) in self._index_int_stores:
+        if cast or self._index_int_read_type(node) == "double":
             return index_with_infinity(value)
         return value
 
@@ -1411,6 +1418,8 @@ class CallVisitor:
         ]
         key_type = encoded_key_type(spec)
         if key_type and method in KEY_ARGUMENT:
+            if key_type != "double":
+                args[0] = self._index_int_in_slot(arg_nodes[0], args[0])
             args[0] = self._coerce_int_slot(args[0], arg_nodes[0], key_type)
         if (method == "put" and arg_nodes and spec is not None
                 and spec.value is not None and spec.value.kind == "primitive"
@@ -2064,25 +2073,35 @@ class CallVisitor:
         number_cpp = self._func_param_int_cpp_type(
             func_info, param_index,
             self._callable_target_callsite_idx(func_info, call_node))
-        if (param_spec is not None
-                and (param_spec.kind in {"map", "matrix"}
-                     or self._selection_contains_na(arg_node))):
-            # A map, a matrix and a value that can be a bare ``na`` are written
-            # in the parameter's own type, declared or learned from the calls:
-            # a bare ``na`` would be ``na<double>()``.
-            cpp = self._visit_rhs_value(
-                arg_node,
-                target_cpp_type=number_cpp or self._type_spec_to_cpp(param_spec))
-        else:
-            cpp = self._visit_expr(arg_node)
-        if number_cpp is None:
-            if param_spec != TypeSpec.primitive("float"):
-                return cpp
-            # A float receiver has no width of its own there.
-            number_cpp = "double"
-        number_cpp = self._index_int_type(
-            number_cpp, (id(func_info.node), func_info.node.params[param_index]))
-        return self._coerce_int_slot(cpp, arg_node, number_cpp)
+        params = getattr(func_info.node, "params", None) or ()
+        key = (id(func_info.node), params[param_index]) if param_index < len(params) else None
+        # The parameter has the type of this call while its argument is
+        # written, which can hold another call of the same function.
+        previous = self._index_int_widths.get(key)
+        number_cpp = self._index_int_type(number_cpp, key)
+        try:
+            if (param_spec is not None
+                    and (param_spec.kind in {"map", "matrix"}
+                         or self._selection_contains_na(arg_node))):
+                # A map, a matrix and a value that can be a bare ``na`` are
+                # written in the parameter's own type, declared or learned from
+                # the calls: a bare ``na`` would be ``na<double>()``.
+                cpp = self._visit_rhs_value(
+                    arg_node,
+                    target_cpp_type=number_cpp or self._type_spec_to_cpp(param_spec))
+            else:
+                cpp = self._visit_expr(arg_node)
+            if number_cpp is None:
+                if param_spec != TypeSpec.primitive("float"):
+                    return cpp
+                # A float receiver has no width of its own there.
+                number_cpp = "double"
+            if number_cpp != "double":
+                cpp = self._index_int_in_slot(arg_node, cpp)
+            return self._coerce_int_slot(cpp, arg_node, number_cpp)
+        finally:
+            if key in self._index_int_widths:
+                self._index_int_widths[key] = previous
 
     def _visit_typed_method_param(
         self,

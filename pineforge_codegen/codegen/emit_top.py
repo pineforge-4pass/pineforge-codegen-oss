@@ -3232,12 +3232,16 @@ private:
         # called it does not exist inside it.
         previous_loop_flags = self._loop_history_flags
         self._loop_history_flags = None
+        # The same place can hold a whole number in one variant of a function
+        # and a float in the next.
+        previous_widths = dict(self._index_int_widths)
         self._body_ops = definition_dialect(self.ctx.ast, fi.node).grammar.operations
         try:
             self._emit_func_def_body(fi, lines, call_site_idx, instance)
         finally:
             self._body_ops = previous
             self._loop_history_flags = previous_loop_flags
+            self._index_int_widths = previous_widths
 
     def _emit_func_def_body(self, fi: FuncInfo, lines: list[str],
                             call_site_idx: int | None = None,

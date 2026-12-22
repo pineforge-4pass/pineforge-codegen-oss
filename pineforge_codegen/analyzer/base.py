@@ -319,6 +319,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._identifier_decl_bindings: dict[int, tuple[int, str] | None] = {}
         self._for_counter_types: dict[int, PineType] = {}
         self._identifier_binding_nodes: dict[int, ASTNode | None] = {}
+        self._field_receiver_types: dict[int, str] = {}
         self._ta_counter = 0
         self._fixnan_counter = 0
         # All fixnan member names minted so far (base + clones), for O(1)
@@ -910,6 +911,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             primitive_block_shadow_types=dict(self._primitive_block_shadow_types),
             for_counter_types=dict(self._for_counter_types),
             identifier_binding_nodes=dict(self._identifier_binding_nodes),
+            field_receiver_types=self._field_receiver_types,
             var_member_init_exprs=self._var_member_init_exprs,
             var_member_metadata_by_node=self._var_member_metadata_by_node,
             var_member_type_specs_by_node=self._var_member_type_specs_by_node,
@@ -9551,6 +9553,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 primitive_type = self._callsite_primitive_expr_type(
                     obj, receiver_types,
                 )
+                if (primitive_type == PineType.FLOAT
+                        and f"float.{member}" not in self._method_signatures
+                        and self._is_known_int_argument(obj)):
+                    # The visitor types ``math.floor(x)`` as a float too.
+                    primitive_type = PineType.INT
                 if primitive_type in {
                     PineType.INT, PineType.FLOAT, PineType.BOOL,
                     PineType.STRING, PineType.COLOR,
@@ -11035,6 +11042,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 if udt_name is None and spec is not None and spec.kind == "udt":
                     udt_name = spec.name
                 if udt_name in self._udt_fields:
+                    self._field_receiver_types.setdefault(id(node), udt_name)
                     return self._udt_fields.get(udt_name, {}).get(node.member, PineType.UNKNOWN)
                 if spec is None:
                     return PineType.UNKNOWN
@@ -11242,6 +11250,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if owner_spec is not None and owner_spec.kind == "udt" and owner_spec.name:
                 field_spec = (self._udt_field_type_specs.get(owner_spec.name) or {}).get(node.member)
                 if field_spec is not None:
+                    self._field_receiver_types.setdefault(id(node), owner_spec.name)
                     # The receiver is read too: ``(o[1]).inner.v`` reads the
                     # history of ``o`` (fixtures/udt_history_tv udth_ref),
                     # which only its visit registers.
@@ -11265,6 +11274,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
         # General case
         obj_type = self._visit(node.object)
+        spec = self._type_spec_from_expr(node.object)
+        if spec is not None and spec.kind == "udt":
+            self._field_receiver_types.setdefault(id(node), spec.name)
         return PineType.UNKNOWN
 
     def _visit_TypeAnnotation(self, node: TypeAnnotation) -> PineType:
