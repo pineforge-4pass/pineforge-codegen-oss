@@ -255,6 +255,7 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E5109",  # An array store needs 64 bits but its elements hold 32.
                      "PF-E5110",  # A strategy() setting's text is none of its values (TradingView CE10036).
                      "PF-E5111",  # A loop counter has no history values (TradingView CE10070).
+                     "PF-E5112",  # The argument types of a call fit several definitions of its name.
                      "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553",
                      "PF-W1554",  # strategy() calc_on_every_history_tick = true is not emulated.
                      } | set(CATALOG_ENTRY_ADDITIONS)
