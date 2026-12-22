@@ -6973,6 +6973,13 @@ class SecurityEmitter:
                 fields = self._security_tuple_value_fields(
                     stmt.value, runtime_stack_local
                 )
+                # A request for finer bars gives one array for each name.
+                arrays = [
+                    TypeSpec.primitive({"double": "float", "int64_t": "int64",
+                                        "std::string": "string"}.get(element, element))
+                    for element in self._lower_tf_tuple_cpp_types(
+                        (stmt.value.annotations or {}).get("lower_tf_tuple_element_types", ()))
+                ]
                 for idx, name in enumerate(stmt.names):
                     if name == "_":
                         continue
@@ -7007,6 +7014,9 @@ class SecurityEmitter:
                     )
                     lines.append(f"{pad}auto {local_name} = {element};")
                     active_bindings[name] = local_name
+                    if idx < len(arrays):
+                        self._activate_callable_collection_binding(
+                            name, TypeSpec.array(arrays[idx]))
                 return
 
             if isinstance(stmt, (ForStmt, WhileStmt)):
@@ -8725,7 +8735,12 @@ class SecurityEmitter:
                                         and cell.counted_loop for param in info.node.params)):
                             if not steps or not runs_each_pass(n, info, call):
                                 self._security_refuse_in_loop(n, "a user function call", via)
-                            stepped()
+                            # A function that keeps nothing from bar to bar
+                            # stands for its text.
+                            if (self._security_call_has_state(n)
+                                    or any(isinstance(read, Subscript)
+                                           for read, _ in iter_ast_nodes(info.node))):
+                                stepped()
                         if self._budget is not None:
                             self._budget.check(n.loc, Phase.CODEGEN)
                         # The arguments are checked below in the caller's
