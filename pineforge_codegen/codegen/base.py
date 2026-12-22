@@ -3164,7 +3164,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if getattr(pragma, "expr_node", None) is not None
         ]
         for root in roots:
-            for node in self._walk_ast(root):
+            # Every syntax child: ``_walk_ast`` does not enter a tuple literal.
+            for node, _depth in iter_ast_nodes(root):
                 if isinstance(node, FuncCall) and (node.args or node.kwargs):
                     fn, ns = self._resolve_callee(node.callee)
                     if ns is None and fn in ("time", "time_close"):
@@ -3181,7 +3182,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for _, _, init_str in self.ctx.var_members:
             if init_str and "ta.vwap" in str(init_str):
                 return True
-        for node in self._walk_ast(self.ctx.ast):
+        # Every syntax child: ``_walk_ast`` does not enter a tuple literal.
+        for node, _depth in iter_ast_nodes(self.ctx.ast):
             if isinstance(node, FuncCall):
                 fn, ns = self._resolve_callee(node.callee)
                 if ns == "ta" and fn == "vwap":
