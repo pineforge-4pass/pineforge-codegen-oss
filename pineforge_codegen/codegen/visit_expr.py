@@ -93,6 +93,7 @@ from ..dialects import PeriodFormat
 from ..drawing_all import drawing_all_kind
 from ..errors import CodegenInvariantError, Phase
 from ..limits import iter_ast_nodes
+from ..operator_chains import chain_operands, is_long_chain
 from ..parser import short_circuits
 from ..pine_spelling import expr_start, member_path, name_span
 from ..symbols import TypeSpec
@@ -1815,6 +1816,10 @@ class ExprVisitor:
         folded = self._rewritten_int_literal(node)
         if folded is not None:
             return f"static_cast<int64_t>({folded}LL)"
+        if (is_long_chain(node) and self._infer_type(node) == "double"
+                and self._emitted_value_is_double(node)):
+            return self._long_chain_cpp(
+                node, self._visit_binop_operand, self._coerce_double_slot, self._binop_cpp)
         if node.op in ("%", "/"):
             # Both lower through doubles, which hold an int product's exact
             # value: compute a product operand in 64 bits (``_lower_binop``).
@@ -1823,6 +1828,30 @@ class ExprVisitor:
                     self._wide_int_products.add(id(operand))
         left = self._visit_binop_operand(node.left, node.op, node.right)
         right = self._visit_binop_operand(node.right, node.op, node.left)
+        return self._binop_cpp(node, left, right)
+
+    @staticmethod
+    def _long_chain_cpp(node: BinOp, render, to_double, join) -> str:
+        """A long chain of floats, one operand after the other.
+
+        The rounding of every step belongs to the value, so the operands may
+        not be grouped another way, and a bracket for each operator would pass
+        the compiler's limit. ``render(operand, operator, other)`` gives an
+        operand's C++, ``to_double(cpp, operand)`` its value as a double and
+        ``join(operation, left, right)`` the C++ of one operation. The chart
+        and the ``request.security`` expression builder share this."""
+        # Any float literal stands for the value so far: a double, never na.
+        total = NumberLiteral(value=0.5)
+        (_, first), *rest = chain_operands(node)
+        steps = [f"double _pf_chain = {to_double(render(first, node.op, total), first)};"]
+        for op, operand in rest:
+            step = BinOp(left=total, op=op, right=operand, loc=node.loc)
+            steps.append(
+                f"_pf_chain = {join(step, '_pf_chain', render(operand, op, total))};")
+        return f"([&]() -> double {{ {' '.join(steps)} return _pf_chain; }}())"
+
+    def _binop_cpp(self, node: BinOp, left: str, right: str) -> str:
+        """The C++ of one operation over its rendered operands."""
         if self._arithmetic_has_wide_int_operand(node):
             return self._left_operand_first(
                 node, left, right,

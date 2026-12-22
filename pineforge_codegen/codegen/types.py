@@ -1274,9 +1274,9 @@ class TypeInferer:
                 getattr(self, "_current_func_locals", ()) or ())):
             return (runtime, True) if local_types.get(name) == "int" else None
         if owner_node is not None:
-            hints = {str(child.type_hint or "") for child in
-                     self._walk_ast_list(owner_node.body)
-                     if isinstance(child, VarDecl) and child.name == name}
+            hints = {str(write.type_hint or "")
+                     for write in self._local_writes(owner_node).get(name, ())
+                     if isinstance(write, VarDecl)}
             if hints:
                 # A local of ``owner_info`` read outside its emission (its
                 # result type is decided before its locals are registered):
@@ -1312,6 +1312,34 @@ class TypeInferer:
             return None
         return ((runtime, True)
                 if self._slot_scalar_cpp_type(name) == "int" else None)
+
+    def _local_writes(self, function):
+        """The statements in a callable that give a name its value, by name.
+
+        Questions about whole numbers ask for it at every operand, so a body
+        is read once."""
+        inventories = self.__dict__.setdefault("_local_writes_by_callable", {})
+        if id(function) in inventories:
+            return inventories[id(function)][1]
+        writes = {}
+        for child in self._walk_ast_list(function.body):
+            if isinstance(child, VarDecl):
+                names = {child.name}
+            elif isinstance(child, Assignment) and isinstance(child.target, Identifier):
+                names = {child.target.name}
+            elif isinstance(child, TupleAssign):
+                names = set(child.names)
+            elif isinstance(child, ForStmt):
+                names = {child.var}
+            elif isinstance(child, ForInStmt):
+                names = {child.var, *(child.vars or ())}
+            else:
+                continue
+            for name in names:
+                writes.setdefault(name, []).append(child)
+        # The callable is kept too, so that its id stays its own.
+        inventories[id(function)] = function, writes
+        return writes
 
     def _int_operand_may_be_na(self, node, scope_info=None, *,
                                _seen=frozenset(), _memo=None) -> bool:
@@ -1389,17 +1417,7 @@ class TypeInferer:
                     and node.name in self._current_func_local_types):
                 function = self._func_info_map.get(getattr(self, "_active_func_name", None))
                 if function is not None:
-                    writes = [
-                        child for child in self._walk_ast_list(function.node.body)
-                        if (isinstance(child, VarDecl) and child.name == node.name)
-                        or (isinstance(child, Assignment)
-                            and isinstance(child.target, Identifier)
-                            and child.target.name == node.name)
-                        or (isinstance(child, TupleAssign) and node.name in child.names)
-                        or (isinstance(child, ForStmt) and child.var == node.name)
-                        or (isinstance(child, ForInStmt)
-                            and (child.var == node.name or node.name in (child.vars or ())))
-                    ]
+                    writes = self._local_writes(function.node).get(node.name, ())
                     if len(writes) == 1 and isinstance(writes[0], VarDecl):
                         value = writes[0].value
                         if self._pure_int_literal_value(value) is not None:
@@ -1599,26 +1617,9 @@ class TypeInferer:
                     binding_owner = binding[1][0][1]
                     scope = getattr(binding_owner, "name", "")
                     if scope not in storage_receipts:
-                        body = (binding_owner.node.body if binding_owner is not None
-                                else [stmt for stmt in self.ctx.ast.body
-                                      if not isinstance(stmt, (FuncDef, MethodDef))])
-                        declarations, declaration_counts, updates = {}, {}, {}
-                        for stmt in self._walk_ast_list(body):
-                            if isinstance(stmt, VarDecl):
-                                declarations[id(stmt)] = stmt
-                                declaration_counts[stmt.name] = (
-                                    declaration_counts.get(stmt.name, 0) + 1)
-                            if (not isinstance(stmt, Assignment)
-                                    or not isinstance(stmt.target, Identifier)
-                                    or stmt.op == ":="):
-                                continue
-                            target = self._int_value_binding(stmt.target, binding_owner)
-                            if target is None:
-                                return False
-                            # The value inventory contains a compound write's
-                            # RHS, not its result or its physical store range.
-                            updates.setdefault(target[0], set()).add(stmt.op)
-                        storage_receipts[scope] = declarations, declaration_counts, updates
+                        storage_receipts[scope] = self._integer_storage_receipt(binding_owner)
+                    if storage_receipts[scope] is None:
+                        return False
                     declarations, declaration_counts, updates = storage_receipts[scope]
                     if member_families is None:
                         member_families = {}
@@ -1694,6 +1695,40 @@ class TypeInferer:
             if self._int_operand_may_be_na(value, lexical_owner):
                 return False
         return True
+
+    def _integer_storage_receipt(self, owner):
+        """What a callable, or the script when ``owner`` is None, declares and
+        updates in place: its declarations, how often each name is declared,
+        and the operators of the updates. None when an update has no known
+        declaration.
+
+        Every whole-number operation asks for it, so a body is read once."""
+        receipts = self.__dict__.setdefault("_integer_storage_receipts", {})
+        if id(owner) in receipts:
+            return receipts[id(owner)][1]
+        body = (owner.node.body if owner is not None
+                else [stmt for stmt in self.ctx.ast.body
+                      if not isinstance(stmt, (FuncDef, MethodDef))])
+        declarations, declaration_counts, updates = {}, {}, {}
+        receipt = declarations, declaration_counts, updates
+        for stmt in self._walk_ast_list(body):
+            if isinstance(stmt, VarDecl):
+                declarations[id(stmt)] = stmt
+                declaration_counts[stmt.name] = declaration_counts.get(stmt.name, 0) + 1
+            if (not isinstance(stmt, Assignment)
+                    or not isinstance(stmt.target, Identifier)
+                    or stmt.op == ":="):
+                continue
+            target = self._int_value_binding(stmt.target, owner)
+            if target is None:
+                receipt = None
+                break
+            # The value inventory contains a compound write's RHS, not its
+            # result or its physical store range.
+            updates.setdefault(target[0], set()).add(stmt.op)
+        # The owner is kept too, so that its id stays its own.
+        receipts[id(owner)] = owner, receipt
+        return receipt
 
     def _int32_counter(self, key) -> _Int32Counter | None:
         if key is None or key[0] not in self.ctx.var_member_metadata_by_node:
