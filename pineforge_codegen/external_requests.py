@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 
+from .analyzer.tables import TA_TUPLE_ELEMENT_COUNTS
 from .analyzer.types import OperatorTypeQuery
 from .analyzer.value_bindings import ValueBindings
 from .ast_nodes import (
@@ -762,6 +763,14 @@ class _RequestTypes(OperatorTypeQuery):
     def _value_spec_uncached(self, expr):
         if isinstance(expr, TupleLiteral):
             return tuple(self._value_spec(element) for element in expr.elements)
+        if isinstance(expr, FuncCall):
+            # An indicator that gives several values gives that many numbers.
+            ns, name, _ = _resolved_call(expr)
+            if name == "vwap" and (len(expr.args) > 2 or "stdev_mult" in expr.kwargs):
+                name = "vwap_bands"
+            count = TA_TUPLE_ELEMENT_COUNTS.get(name, 0) if ns == "ta" else 0
+            if count:
+                return (TypeSpec.primitive("float"),) * count
         return super()._value_spec_uncached(expr)
 
     def _operand_type(self, value):
@@ -817,7 +826,9 @@ class _RequestTypes(OperatorTypeQuery):
 def _na_like(spec: TypeSpec | tuple | None, loc):
     """Use the missing value of each result slot, including array elements' type."""
     if isinstance(spec, tuple):
-        return TupleLiteral(elements=[_na_like(item, loc) for item in spec], loc=loc)
+        # Each name that takes an element gets its type, a list's included.
+        return TupleLiteral(elements=[_na_like(item, loc) for item in spec], loc=loc,
+                            annotations={"tuple_element_specs": spec})
     if spec is not None and spec.kind == "array" and spec.element is not None:
         ctor = MemberAccess(object=Identifier(name="array", loc=loc), member="new", loc=loc,
                             annotations={"template_args": [str(spec.element)]})

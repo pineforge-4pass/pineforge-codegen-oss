@@ -1883,6 +1883,17 @@ class StmtVisitor:
                     emit_call_tuple(call_expr, decompose=True)
                     return
 
+        # A request without data left its missing values (external_requests).
+        # Names that are reassigned stop the run here, where it is evaluated.
+        value = node.value
+        if isinstance(value, NaLiteral):
+            value = TupleLiteral(
+                elements=[NaLiteral(loc=value.loc) for _name in node.names],
+                loc=value.loc, annotations=value.annotations)
+        if isinstance(value, TupleLiteral) and len(value.elements) == len(node.names):
+            emit_call_tuple(self._visit_expr(value))
+            return
+
         lines.append(f"{pad}/* unsupported tuple assignment */")
 
     def _tuple_placeholder_name(self) -> str:
@@ -1923,6 +1934,10 @@ class StmtVisitor:
             ]
         if isinstance(node.value, (IfStmt, SwitchStmt)):
             return self._infer_selection_tuple_types(node.value, count)
+        if isinstance(node.value, TupleLiteral) and len(node.value.elements) == count:
+            # The missing values of a request without data (external_requests).
+            return [self._tuple_literal_element_cpp_type(node.value, index, {}, None)
+                    for index in range(count)]
         if not isinstance(node.value, FuncCall):
             return ["double"] * count
         if self._resolve_callee(node.value.callee) == ("security", "request"):
