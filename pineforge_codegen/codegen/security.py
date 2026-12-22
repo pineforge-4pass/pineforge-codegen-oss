@@ -549,8 +549,8 @@ class SecurityEmitter:
                     arm(value.default_body, value)
             else:
                 # Follow bar reads through operands and helper bodies. Known
-                # draws count on the chart; other opaque calls stay on setup
-                # unless an argument reads a bar.
+                # draws and indicators count on the chart; other opaque calls
+                # stay on setup unless an argument reads a bar.
                 if ((isinstance(value, (FuncCall, BinOp, UnaryOp))
                      or self._security_tf_values.mutable(value))
                         and (local_selection or self._security_tf_expr_is_per_bar(
@@ -2356,7 +2356,9 @@ class SecurityEmitter:
                     bound = set(info.node.params) | self._collect_binding_names(
                         info.node.body)
                     return per_bar(info.node.body, frozenset(bound), active | {key})
-                if (namespace, name) in _SECURITY_IMPURE_CALLS:
+                # An indicator moves with the bars, whatever it is given.
+                if ((namespace, name) in _SECURITY_IMPURE_CALLS
+                        or self._effect_builtin_callee(value)[1] == "ta"):
                     return implicit_calls or (
                         timeframe_request is not None and not timeframe_request.get("foreign"))
                 # Pure builtin calls inherit their arguments' dependencies.

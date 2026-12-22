@@ -953,6 +953,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._map_record_values: set[str] = set()
         # Request timeframe expressions can be rendered and cached in __init__,
         # before _generate_cpp runs: these flags are initialized only here.
+        self._uses_enum_string_lookup = False
         self._uses_tv_string_units = False
         self._joins_texts = False
         self._may_split_utf16 = any(
@@ -1010,6 +1011,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._enum_member_strings: dict[str, list[str]] = getattr(
             ctx, "enum_member_strings", None
         ) or {}
+        # The indicators a loop steps, as far as the script's own lines show
+        # them. What is written out below, such as a request's timeframe, asks
+        # before ``_build_func_instances`` has followed the script's functions.
+        self._loop_ta_members = self._ta_loop_members()
         # Contextual var name for input title fallback (set during _visit_var_decl)
         self._current_input_var_name: str | None = None
         self._init_scalar_reads()
@@ -2127,7 +2132,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     | set(ctx.func_fixnan_indices.keys())
                     | set(ctx.func_security_clone_only))
         if not stateful:
-            self._loop_ta_members = self._ta_loop_members()
             return
 
         func_bodies: dict[str, list] = {}
@@ -5568,7 +5572,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._closed_trade_folds[plan.for_node_id] = (node, plan)
 
     def _generate_cpp(self) -> str:
-        self._uses_enum_string_lookup = False
         # Titles already carry assigned declaration keys. Refuse an unproved
         # title first, then flag any remaining shared fallback/suffix keys.
         self._check_input_titles()
