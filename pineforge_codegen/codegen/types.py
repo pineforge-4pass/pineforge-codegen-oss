@@ -701,6 +701,8 @@ class TypeInferer:
             # (Line{} = na handle), NOT the lowercase Pine name (line{}).
             if spec.name in DRAWING_TYPE_TO_CPP:
                 return f"{DRAWING_TYPE_TO_CPP[spec.name]}{{}}"
+            if spec.name == "table" and self._observed_table_types is not None:
+                return "na<double>()"
             if spec.name in getattr(self, "_enum_defs", ()):
                 # An enum's element slot is a double (``_type_spec_to_cpp``);
                 # the absent value is na<double>(), not the first member and
@@ -7371,7 +7373,7 @@ class TypeInferer:
             func_name, namespace = self._resolve_callee(node.callee)
             if (func_name not in getattr(self, "_func_info_map", {})
                     and (cast_kind := na_reference_cast_kind(node))):
-                return DRAWING_TYPE_TO_CPP[cast_kind]
+                return self._type_spec_to_cpp(TypeSpec.udt(cast_kind))
             if namespace == "polyline" and func_name == "new":
                 return DRAWING_TYPE_TO_CPP["polyline"]
             if namespace == "color":

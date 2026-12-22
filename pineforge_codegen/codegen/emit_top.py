@@ -3486,8 +3486,10 @@ private:
                 if spec.kind == "udt":
                     self._udt_param_udt[p] = spec.name
                     self._udt_param_udt[self._safe_name(p)] = spec.name
+                    # A table is a number, including the temporary table(na).
                     if (spec.name not in self._udt_defs
-                            and spec.name not in DRAWING_TYPE_TO_CPP):
+                            and spec.name not in DRAWING_TYPE_TO_CPP
+                            and not self._is_numeric_table(spec)):
                         cpp_t = f"{cpp_t}&"
                 elif spec.kind in ("array", "map"):
                     elem = spec.element if spec.kind == "array" else spec.value
@@ -3744,7 +3746,7 @@ private:
                     # effect) and let the default-return path below supply the
                     # function's result.
                     if (self._call_is_void(s.expr) or self._is_skip_expr(s.expr)
-                            or self._is_table_call(s.expr)):
+                            or self._is_void_table_call(s.expr)):
                         self._visit_stmt(s, lines, indent=2)
                     else:
                         ret_cpp = self._coerce_int_slot(

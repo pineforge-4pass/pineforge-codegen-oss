@@ -12,6 +12,7 @@ import pytest
 from pineforge_codegen import signatures, transpile
 from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError
+from tests._compile import run_emitted_tu
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
@@ -101,6 +102,47 @@ def test_positional_after_keyword_keeps_the_argument_order_diagnostic():
 ))
 def test_existing_named_controls_keep_their_positional_emission(keyword, positional):
     assert transpile(_source(keyword)) == transpile(_source(positional))
+
+
+@pytest.mark.parametrize("cast", ["int", "float", "bool"])
+def test_named_conversion_emits_its_positional_twin(cast):
+    def source(label):
+        return HEADER + (
+            f"numberValue = {cast}({label}2)\n"
+            f"priceValue = {cast}({label}close)\n"
+            f"missingValue = {cast}({label}na)\n"
+        )
+
+    assert transpile(source("x = ")) == transpile(source(""))
+
+
+def test_named_conversions_keep_missing_values_and_a_scripts_own_int():
+    cpp = transpile(HEADER + """whole = int(x = na)
+fraction = float(x = na)
+truth = bool(x = na)
+int(float x) => x * 2
+doubled = int(x = 3)
+""")
+    driver = r"""
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    pineforge::Bar bar{100.0, 101.0, 99.0, 100.5, 1.0, 1700000000000LL};
+    strategy.run(&bar, 1);
+    if (!strategy.last_error().empty()) return 2;
+    std::cout << pineforge::is_na(strategy.whole) << ' '
+              << pineforge::is_na(strategy.fraction) << ' '
+              << strategy.truth << ' ' << strategy.doubled;
+}
+"""
+    # TradingView keeps the two numbers missing and converts na to false.
+    # After the declaration, int calls the script's function: 3 * 2 = 6.
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="named conversions") == "1 1 0 6"
+
+
+def test_an_unknown_conversion_argument_is_refused():
+    with pytest.raises(CompileError):
+        transpile(_source("int(y = 1)"))
 
 
 def test_a_record_without_verified_names_keeps_its_existing_keyword_policy(monkeypatch):

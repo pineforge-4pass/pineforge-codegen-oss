@@ -3124,7 +3124,7 @@ class StmtVisitor:
             return None
         if isinstance(last, ExprStmt) and (
                 self._call_is_void(last.expr) or self._is_skip_expr(last.expr)
-                or self._is_table_call(last.expr)):
+                or self._is_void_table_call(last.expr)):
             return None
         if not self._tail_value_fits(last, slot_cpp_type):
             return None
@@ -3218,7 +3218,7 @@ class StmtVisitor:
                     # branch's value (it lowers to a void C++ call) — emit it as
                     # a statement and leave ``target`` at its default. A
                     # table's method, kept for its arguments, is no value either.
-                    if (self._call_is_void(stmt.expr) or self._is_table_call(stmt.expr)
+                    if (self._call_is_void(stmt.expr) or self._is_void_table_call(stmt.expr)
                             or self._result_has_no_place_for(stmt.expr, target)):
                         self._visit_stmt(stmt, lines, indent)
                         return

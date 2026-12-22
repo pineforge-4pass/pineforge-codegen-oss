@@ -47,6 +47,65 @@ def _observe(body: str) -> str:
     ).strip()
 
 
+@pytest.mark.parametrize("body, expected", [
+    # TradingView accepts the typed declaration and reads a missing table
+    # in each spelling, including across a function call.
+    pytest.param("table value = table(na)\nobserved = na(value)\n", "1", id="typed"),
+    pytest.param("value = table(x = na)\nobserved = na(value)\n", "1", id="named"),
+    pytest.param("observe(table value) => na(value) ? 11 : 12\n"
+                 "observed = observe(table(na))\n", "11", id="argument"),
+    pytest.param("make() => table(na)\nvalue = make()\nobserved = na(value)\n",
+                 "1", id="result"),
+])
+def test_a_missing_table_stays_missing(body, expected):
+    assert _observe(body) == expected
+
+
+def test_a_table_is_missing_until_it_is_created():
+    # One digit per bar: missing on the first, made on the second, kept on the third.
+    assert _observe("""var table t = na
+if bar_index == 1
+    t := table.new(position.top_right, 1, 1)
+var observed = 0
+observed := observed * 10 + (na(t) ? 1 : 0)
+""") == "100"
+
+
+def test_na_of_a_numeric_namesake_leaves_the_table_inert():
+    source = HEADER + """missing(float panel) => na(panel)
+var table panel = na
+observed = missing(close)
+"""
+    # The helper tests a price. A purely visual assignment emits no C++.
+    assignment = "panel := table.new(position.top_right, 1, 1)\n"
+    assert transpile(source + assignment) == transpile(source)
+
+
+def test_a_table_constructor_supplies_the_selected_value():
+    # The first bar selects the missing table. Each later bar makes one.
+    assert _observe("""choose(bool create) =>
+    if create
+        table.new(position.top_right, 1, 1)
+    else
+        table(na)
+value = choose(bar_index > 0)
+var observed = 0
+observed := observed * 10 + (na(value) ? 1 : 0)
+""") == "100"
+
+
+def test_a_missing_table_survives_storage():
+    # Both slots start missing. Filling just the field leaves the array missing.
+    assert _observe("""type Board
+    table panel
+board = Board.new()
+panels = array.new<table>(1)
+empty = na(board.panel) and na(panels.get(0))
+board.panel := table.new(position.top_right, 1, 1)
+observed = empty and not na(board.panel) and na(panels.get(0))
+""") == "1"
+
+
 @pytest.mark.parametrize("use, expected", [
     pytest.param("t.push(close)\nobserved = t.size() + 0\n", "5", id="statement"),
     pytest.param("observed = t.size()\n", "2", id="declaration"),

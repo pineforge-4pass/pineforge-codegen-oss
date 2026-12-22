@@ -13399,7 +13399,7 @@ class SecurityEmitter:
                         return functions[key]
                 name, namespace = self._resolve_callee(value.callee)
                 return (self._call_is_void(value) or self._is_skip_expr(value)
-                        or self._is_table_call(value)
+                        or self._is_void_table_call(value)
                         or sigs.get_return_type(namespace, name, len(value.args)) == PineType.VOID)
             return False
 

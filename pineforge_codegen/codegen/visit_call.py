@@ -3568,9 +3568,9 @@ class CallVisitor:
         if func_name == "barssince" and namespace is None:
             self._codegen_error(expr_start(node), *render_diagnostic("PF-E1040", {}))
 
-        # Drawing casts of na use the same missing handle as a typed binding.
+        # A missing drawing uses its default handle; a table uses numeric na.
         if cast_kind := na_reference_cast_kind(node):
-            return f"{DRAWING_TYPE_TO_CPP[cast_kind]}{{}}"
+            return self._na_value_for_type(self._type_spec_to_cpp(TypeSpec.udt(cast_kind)))
 
         # Type cast functions: int(x), float(x), bool(x), string(x)
         if func_name == "int" and namespace is None and node.args:

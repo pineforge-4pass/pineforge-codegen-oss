@@ -1,11 +1,11 @@
-"""Shared argument binding for missing drawing-reference casts."""
+"""Shared argument binding for missing drawing and table references."""
 
 from .ast_nodes import FuncCall, Identifier, NaLiteral
 from .signatures import FuncSig, Param, merge_kwargs_to_positional
 from .symbols import PineType
 
 
-_REFERENCE_CAST_KINDS = frozenset({"line", "box", "label", "linefill", "polyline"})
+_REFERENCE_CAST_KINDS = frozenset({"line", "box", "label", "linefill", "polyline", "table"})
 _REFERENCE_CAST_SIGNATURE = FuncSig(
     params=[Param("x", PineType.NA)], return_type=PineType.UNKNOWN,
 )

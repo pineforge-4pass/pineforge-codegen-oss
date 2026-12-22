@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from dataclasses import dataclass, replace
-from functools import cache
+from functools import cache, cached_property
 
 from ..ast_nodes import (
     ASTNode, Program, StrategyDecl, VarDecl, Assignment, IfStmt, ForStmt, ForInStmt,
@@ -47,7 +47,7 @@ from ..pine_spelling import (
     expr_start, input_call_spans, pine_string_literal,
     spell_input_call, sub_identifiers, sub_outside_literals,
 )
-from ..written_types import compact_type
+from ..written_types import WrittenTypes, compact_type
 
 
 @dataclass(frozen=True)
@@ -1213,26 +1213,21 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # name collisions (see Analyzer._visit_VarDecl). Activated into
         # ``_active_var_remap`` while emitting the owning block's statements.
         self._block_var_renames: dict[int, dict[str, str]] = getattr(ctx, "block_var_renames", {}) or {}
-        self._udt_field_type_specs: dict[str, dict[str, TypeSpec]] = getattr(ctx, "udt_field_type_specs", {}) or {}
-        # Map UDT struct name -> visual-only table fields omitted from the
-        # emitted record. Populated eagerly
-        # here from ``self._udt_defs`` so downstream visitors (visit_expr /
-        # visit_stmt) can consult it before ``generate()`` runs. The struct
-        # emission loop later asserts/syncs against this same map. Used to
-        # rewrite or strip downstream references to those fields so the
-        # generated C++ never references a member that doesn't exist on the
-        # emitted struct. See: pineforge-codegen issue #10.
-        # Drawing-objects-as-data: line/box/label/linefill/chart.point are now
-        # REAL data (un-dropped from UDT structs). Polyline retains an opaque
-        # handle while its geometry remains visual-only. Only table is dropped.
-        _DRAWING_TYPES_INIT = {"table"}
+        self._udt_field_type_specs: dict[str, dict[str, TypeSpec]] = dict(
+            getattr(ctx, "udt_field_type_specs", None) or {}
+        )
+        # Constructors, reads and writes must agree on which table fields
+        # have a slot. Only a script that asks na() needs to keep them.
         self._udt_omitted_fields: dict[str, set[str]] = {}
-        for _type_name, _fields in self._udt_defs.items():
-            _omitted = set()
-            for _f in _fields:
-                if _f.type_name and _f.type_name in _DRAWING_TYPES_INIT:
-                    _omitted.add(_f.name)
-            self._udt_omitted_fields[_type_name] = _omitted
+        for type_name, fields in self._udt_defs.items():
+            table_fields = [field.name for field in fields if field.type_name == "table"]
+            if table_fields and self._observed_table_types is not None:
+                self._udt_field_type_specs[type_name] = {
+                    **self._udt_field_type_specs.get(type_name, {}),
+                    **dict.fromkeys(table_fields, TypeSpec.udt("table")),
+                }
+                table_fields = []
+            self._udt_omitted_fields[type_name] = set(table_fields)
         self._udt_param_udt: dict[str, str] = {}
         self._security_calls: list[dict] = [self._normalize_security_call(item) for item in ctx.security_calls]
         # Current function parameter types (set during _emit_func_def)
@@ -1589,9 +1584,41 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             or na_reference_cast_kind(node) is not None
         )
 
+    @cached_property
+    def _has_table_cast(self) -> bool:
+        """A table cast can supply a temporary to a table parameter."""
+        return any(na_reference_cast_kind(node) == "table"
+                   for node, _ in iter_ast_nodes(self.ctx.ast))
+
+    def _is_numeric_table(self, spec: TypeSpec) -> bool:
+        """A table value travels by number, without an object handle."""
+        return spec.name == "table" and (
+            self._observed_table_types is not None or self._has_table_cast
+        )
+
+    @cached_property
+    def _observed_table_types(self) -> WrittenTypes | None:
+        """Keep table values only when a call to na() can observe one.
+
+        A table and a float both occupy a double. Resolve the argument from
+        its Pine binding, including aliases, parameters and function results.
+        """
+        types = None
+        for call, _ in iter_ast_nodes(self.ctx.ast):
+            if not (isinstance(call, FuncCall) and isinstance(call.callee, Identifier)
+                    and call.callee.name == "na" and len(call.args) == 1):
+                continue
+            if types is None:
+                bindings = self.ctx.written_decl_bindings
+                types = WrittenTypes(self.ctx.ast, lambda read: bindings.get(id(read)))
+            if types.type_of(call.args[0]) == "table":
+                return types
+        return None
+
     def _declares_inert_table(self, stmt: VarDecl) -> bool:
-        """``table t = ...`` or ``t = table.new(...)``: a table has no C++
-        value to initialize, so only an effect of the right side needs code."""
+        """An unobserved table only needs code for effects on the right side."""
+        if self._observed_table_types is not None:
+            return False
         if stmt.type_hint:
             declares = compact_type(stmt.type_hint) == "table"
         else:
@@ -1715,6 +1742,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             self._member_udt_types[member_name] = (
                 spec.name
                 if spec is not None and spec.kind == "udt"
+                and not self._is_numeric_table(spec)
                 else None
             )
         self._runtime_var_init_flags: dict[tuple[int, str], str] = {}
@@ -1982,7 +2010,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     )
                 )
             )
-            if not callable_decl_site and not established_decl_site:
+            # An observed table starts at numeric na. Evaluate its initializer
+            # once at first reach, like any other persistent scalar.
+            table_decl_site = (
+                stmt.value is not None
+                and self._observed_table_types is not None
+                and self._observed_table_types.type_of(stmt) == "table"
+            )
+            if not callable_decl_site and not established_decl_site and not table_decl_site:
                 continue
 
             if not is_callable_scoped:
@@ -7254,6 +7289,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     # _enforce_enum_declared_before_input_enum live on InputHelper
     # (codegen/input.py).
 
+    def _is_void_table_call(self, node) -> bool:
+        """Only table.new can supply a value that na() observes."""
+        return self._is_table_call(node) and (
+            node.callee.member != "new" or self._observed_table_types is None
+        )
+
     def _is_skip_expr(self, node) -> bool:
         """Check if an expression should be skipped (visual/unsupported)."""
         if isinstance(node, FuncCall):
@@ -7270,14 +7311,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 return ("bound_user_function" not in (node.annotations or {})
                         and not self._visual_effect_args(node))
             if isinstance(node.callee, MemberAccess):
-                # A table has no C++ representation, so its methods
-                # (``panel.cell(...)``) are visual no-ops like the functions
-                # of the visual namespaces. The receiver's own type decides,
-                # not its name: a script can give an array the name of a
-                # table, or of a namespace. A receiver or an argument that
-                # changes something (``make().cell(...)``) still runs.
+                # Keep the finite result of table.new when a script observes
+                # table presence. Visual calls still run any receiver or
+                # argument that changes something (``make().cell(...)``).
                 if self._is_table_call(node):
-                    return not self._visual_effect_args(node)
+                    return self._is_void_table_call(node) and not self._visual_effect_args(node)
                 root = node.callee.object
                 while isinstance(root, MemberAccess):
                     root = root.object

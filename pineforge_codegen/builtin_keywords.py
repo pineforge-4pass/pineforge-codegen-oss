@@ -25,8 +25,12 @@ diagnostic. So does ``na``: the analyzer visits its argument by position, and a
 So does ``matrix.new``, whose lowering read ``rows``, ``columns``
 and ``initial_value`` by position (``matrix.new<float>(rows = 2, columns = 3)``
 built a matrix with no rows and no columns); a count it skips takes its default
-(0). A keyword none of them declares is refused with the unknown-keyword code,
-as TradingView refuses it. These records are bound here only
+(0). The conversions ``int``, ``float``, ``bool`` and ``string`` also read
+their sole argument by position. Bind ``x`` here so ``int(x = close)`` and
+``int(close)`` reach the same type inference and conversion.
+
+Records with verified keyword sets reject unknown names here. These
+records are bound here only
 (``keyword_bound_builtin``): the support checker's arity policy for them is
 unchanged.
 """
@@ -49,6 +53,9 @@ POSITIONAL_BUILTINS = {
 # Calls whose lowering reads its arguments by position (see above).
 KEYWORD_ONLY_BOUND_BUILTINS = {
     "na": sigs.BUILTIN_FUNCTIONS["na"],
+    "int": sigs.BUILTIN_FUNCTIONS["int"],
+    "float": sigs.BUILTIN_FUNCTIONS["float"],
+    "bool": sigs.BUILTIN_FUNCTIONS["bool"],
     "string": sigs.BUILTIN_FUNCTIONS["string"],
     "timeframe.change": sigs.BUILTIN_FUNCTIONS["timeframe.change"],
     "timeframe.in_seconds": sigs.BUILTIN_FUNCTIONS["timeframe.in_seconds"],
