@@ -161,6 +161,20 @@ class @JOURNAL@ {
     bool recording(const void* array) const {
         return recording() && std::find(copied_.begin(), copied_.end(), array) == copied_.end();
     }
+    // How many old entries of each list this calculation has written down.
+    struct Written { uint64_t generation = 0; size_t entries = 0; };
+    std::unordered_map<const void*, Written> written_;
+    // After as many old entries as the list has now, one full copy takes the
+    // place of all that would follow.
+    template <typename T>
+    bool saves_entry(std::vector<T>& array) {
+        if (!recording(&array)) return false;
+        auto& written = written_[&array];
+        if (written.generation != generation_) written = {generation_, 0};
+        if (written.entries++ < array.size()) return true;
+        save_full(array);
+        return false;
+    }
     template <typename T, typename F>
     size_t append(std::vector<T>& array, F&& undo, bool committed) {
         entries_.push_back(Entry{&array, generation_, committed,
@@ -211,10 +225,11 @@ public:
             if (entry.committed) entry.undo();
             entries_.pop_back();
         }
+        written_.clear();
     }
     template <typename T>
     void save_set(std::vector<T>& array, size_t index) {
-        if (!recording(&array)) return;
+        if (!saves_entry(array)) return;
         T old = array[index];
         append(array, [owner = &array, index, old = std::move(old)]() {
             (*owner)[index] = old;
@@ -222,7 +237,7 @@ public:
     }
     template <typename T>
     void save_remove(std::vector<T>& array, size_t index) {
-        if (!recording(&array)) return;
+        if (!saves_entry(array)) return;
         T old = array[index];
         append(array, [owner = &array, index, old = std::move(old)]() {
             owner->insert(owner->begin() + index, old);
@@ -921,6 +936,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Request timeframe expressions can be rendered and cached in __init__,
         # before _generate_cpp runs: these flags are initialized only here.
         self._uses_tv_string_units = False
+        self._joins_texts = False
         self._may_split_utf16 = any(
             isinstance(node, FuncCall)
             and isinstance(node.callee, MemberAccess)
@@ -6681,8 +6697,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             error = CompileError(list(self._refused_copies.values()))
             error.copied_types = frozenset(self._refused_copies)
             raise error
-        from .run_stops import define_list_room
-        return define_list_room(cpp)
+        from .run_stops import define_list_room, define_text_end
+        return define_text_end(define_list_room(cpp), self._joins_texts)
 
     # ------------------------------------------------------------------
     # Top-level emitters (_emit_includes / _emit_constructor / _emit_on_bar

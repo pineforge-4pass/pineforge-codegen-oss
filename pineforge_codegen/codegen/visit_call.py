@@ -5046,9 +5046,10 @@ class CallVisitor:
                 _bind_kwargs_aligned(node.args, node.kwargs, param_names, intrinsic=intrinsic))
         # A bare ``na`` str.split separator is the string na (the empty text,
         # an empty separator), not the numeric one: ``na<double>()`` has no
-        # conversion to std::string (issue #382).
+        # conversion to std::string (issue #382). The same for the texts of
+        # str.repeat.
         string_na = set()
-        if func_name == "split" and intrinsic is not None:
+        if func_name in ("split", "repeat") and intrinsic is not None:
             aligned = _bind_kwargs_aligned(
                 node.args, node.kwargs, param_names, intrinsic=intrinsic)
             for position, arg in enumerate(aligned):
@@ -5171,14 +5172,19 @@ class CallVisitor:
                     f'if(__pf_t.empty()||__pf_occ<0) return __pf_s; '
                     f'size_t __pf_p=0; int __pf_i=0; '
                     f'while((__pf_p=__pf_s.find(__pf_t,__pf_p))!=std::string::npos){{ '
-                    f'if(__pf_i==__pf_occ){{ __pf_s.replace(__pf_p,__pf_t.length(),__pf_r); break; }} '
+                    f'if(__pf_i==__pf_occ){{ ::_pf_text_replace_room(__pf_s,__pf_t,__pf_r); '
+                    f'__pf_s.replace(__pf_p,__pf_t.length(),__pf_r); break; }} '
                     f'__pf_p+=__pf_t.length(); __pf_i++; }} return __pf_s; }}()'
                 )
             if len(args) >= 3:
-                # target is read twice: evaluate it once.
+                # target is read more than once: evaluate it once.
                 return evaluate_args_once(
                     args, (1,),
-                    lambda a: f'[&](){{ std::string __pf_s={a[0]}; auto __pf_p=__pf_s.find({a[1]}); if(__pf_p!=std::string::npos) __pf_s.replace(__pf_p,{a[1]}.length(),{a[2]}); return __pf_s; }}()',
+                    lambda a: (
+                        f'[&](){{ std::string __pf_s={a[0]}; auto __pf_p=__pf_s.find({a[1]}); '
+                        f'if(__pf_p!=std::string::npos){{ const std::string& __pf_r={a[2]}; '
+                        f'::_pf_text_replace_room(__pf_s,{a[1]},__pf_r); '
+                        f'__pf_s.replace(__pf_p,{a[1]}.length(),__pf_r); }} return __pf_s; }}()'),
                     "_pf_str_a")
             return 'std::string("")'
 

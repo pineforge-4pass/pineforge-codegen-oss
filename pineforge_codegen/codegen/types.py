@@ -4032,11 +4032,10 @@ class TypeInferer:
             )
         elif method == "join" and elem_cpp == "std::string":
             join_args = list(args) or ['std::string(",")']
-            result = (self._rejoin_string_units("std::move(__pf_r)")
-                      if getattr(self, "_may_split_utf16", False) else "__pf_r")
+            result = self._rejoin_string_units("__pf_r.done()")
             lower_receiver = lambda recv: evaluate_args_once(
                 join_args, ARRAY_ARGS_READ_REPEATEDLY["join"],
-                lambda a: f"[&](){{ std::string __pf_r; for(size_t __pf_i=0;__pf_i<{recv}.size();__pf_i++){{ if(__pf_i>0)__pf_r+={a[0]}; __pf_r+={recv}[__pf_i]; }} return {result}; }}()",
+                lambda a: f"[&](){{ ::_PFText __pf_r; for(size_t __pf_i=0;__pf_i<{recv}.size();__pf_i++){{ if(__pf_i>0)__pf_r+={a[0]}; __pf_r+={recv}[__pf_i]; }} return {result}; }}()",
                 "_pf_array_a",
             )
         else:

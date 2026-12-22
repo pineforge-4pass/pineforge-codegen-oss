@@ -550,6 +550,8 @@ CPP_EMITTER_NAMES = frozenset("""
     _PFPivotPointLevels _PFArrayField _PFTvFormatValue
     _PFCollectionTraits _PFArrayHistoryValue _PFCollectionHistory _PFLocalArrayHistory
     _PFListRoom
+    _PFText _pf_text_end _pf_text_units _pf_text_check _pf_text_room
+    _pf_text_repeat_room _pf_text_replace_room _pf_text_replace_all_room
     _pf_collection_history_changed kLoopTimeLimitMs kTvFloatStepEnd
     checked_settings trace is_na na nz fixnan
 """.split())

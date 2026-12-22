@@ -30,6 +30,8 @@ HELPERS = (
     "note_run_failure", "note_run_failure_unknown",
     "_pf_invariant_at", "_pf_setting_failure_info_",
     "_pf_setting_error_base", "_pf_latched_setting_error",
+    "_PFText", "_pf_text_end", "_pf_text_units", "_pf_text_check", "_pf_text_room",
+    "_pf_text_repeat_room", "_pf_text_replace_room", "_pf_text_replace_all_room",
 )
 SHIMS = (
     "_PF_NO_DATA_STOP", "_PF_OTHER_SYMBOL_STOP", "_PF_ARRAY_STOP",

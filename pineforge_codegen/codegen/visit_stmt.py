@@ -1225,15 +1225,18 @@ class StmtVisitor:
         match those semantics (C++ ``/=`` would do integer division on int
         operands; ``%=`` does not even compile for doubles). Returns None
         for operators where the native C++ compound form is correct
-        (+=, -=, *=).
+        (+=, -=, *= of numbers). A text is joined by an addition, which checks
+        its end; it hands its memory over and so still grows in place. A series
+        is read as a copy already.
         """
         # Requested helper state has its own physical type. A missing integer
         # must be tested before operating on either operand.
         target_type = series_type or self._infer_type(target_node)
         if (op == "+=" and target_type == "std::string"
-                and getattr(self, "_may_split_utf16", False)
-                and self._infer_type(value_node) == "std::string"):
-            return self._rejoin_string_units(f"({target_read} + {val_cpp})")
+                and not self._is_na_expr(value_node)):
+            self._joins_texts = True
+            text = target_read if target_read.endswith("[0]") else f"std::move({target_read})"
+            return self._rejoin_string_units(f"({text} + {val_cpp})")
         if (target_type != "std::string" and series_type != "double"
                 and (series_type == "int64_t" or self._integer_na_operand(target_node)
                      or self._integer_na_operand(value_node))):
@@ -1551,6 +1554,7 @@ class StmtVisitor:
                     lines.append(f"{pad}{safe}.update({rhs});")
                 else:
                     # Compound assignment: x += y → x.update(x[0] + y)
+                    self._joins_texts |= self._series_type_for(target_name) == "std::string"
                     op_char = node.op[0]  # e.g., "+" from "+="
                     combined = self._coerce_int_slot(
                         f"{safe}[0] {op_char} {val_cpp}", node.value, elem_int,

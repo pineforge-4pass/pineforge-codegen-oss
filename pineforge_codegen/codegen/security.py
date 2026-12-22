@@ -6764,8 +6764,10 @@ class SecurityEmitter:
                         # when the RHS cannot supply an integer sentinel.
                         rhs = None
                     else:
+                        cpp_type = self._security_local_cpp_types.get(binding)
                         rhs = self._compound_assign_rhs(
-                            binding, stmt.op, expr_cpp, stmt.target, stmt.value)
+                            binding, stmt.op, expr_cpp, stmt.target, stmt.value,
+                            series_type=cpp_type if cpp_type == "std::string" else None)
                     if rhs is None:
                         lines.append(f"{pad}{binding} {stmt.op} {expr_cpp};")
                     else:
@@ -9288,6 +9290,10 @@ class SecurityEmitter:
         elif store(value_cpp) != value_cpp:
             result = store(self._compound_assign_rhs(current, node.op, value_cpp)
                            or f"({current} {node.op[0]} {value_cpp})")
+        elif (cpp_type == "std::string" and node.op == "+="
+              and not self._is_na_expr(node.value)):
+            result = self._compound_assign_rhs(
+                current, node.op, value_cpp, node.target, node.value, series_type=cpp_type)
         elif series:
             result = f"{current} {node.op[0]} {value_cpp}"
         else:
@@ -9456,7 +9462,8 @@ class SecurityEmitter:
                         rhs = None
                     else:
                         rhs = self._compound_assign_rhs(
-                            binding, stmt.op, value_cpp, stmt.target, stmt.value
+                            binding, stmt.op, value_cpp, stmt.target, stmt.value,
+                            series_type=cpp_type if cpp_type == "std::string" else None,
                         )
                     if rhs is None:
                         lines.append(f"{pad}{binding} {stmt.op} {value_cpp};")
@@ -11311,6 +11318,9 @@ class SecurityEmitter:
             folded_cpp = self._fold_int32_overflow_cpp(expr_node.op, left, right)
             if folded_cpp is not None:
                 return folded_cpp
+            if expr_node.op == "+" and not self._joins_texts:
+                self._joins_texts = self._security_value_is_string(
+                    expr_node, helper_binding_stack, ())
             # KI-71: honour Pine's falsy-on-na relational rule inside
             # request.security expressions too (this builder is a second
             # relational emission site independent of _visit_binop).
@@ -13194,7 +13204,7 @@ class SecurityEmitter:
             rhs = (value if node.op == ":="
                    else self._compound_assign_rhs(
                        name, node.op, value, node.target, node.value,
-                       series_type=cpp_type if ref else None))
+                       series_type=cpp_type if ref or cpp_type == "std::string" else None))
             if rhs is not None:
                 if node.op == ":=":
                     rhs = self._security_local_value(rhs, node.value, cpp_type, args[5])

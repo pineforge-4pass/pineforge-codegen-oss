@@ -6,6 +6,7 @@ knew an end of a list. Tests that pin older text compare after taking them out.
 
 import re
 
+from pineforge_codegen.codegen.run_stops import FORMAT_TEXT_END, TEXT_END_CPP
 from pineforge_codegen.codegen.run_stops import LIST_MEMORY_BEGIN, LIST_MEMORY_END
 
 _BLOCK = re.compile(
@@ -38,6 +39,14 @@ def list_checks(cpp: str) -> list[tuple[int, int]]:
     return found
 
 
+def without_text_end(cpp: str) -> str:
+    """The same for the end of a text. Only ``str.format`` gets its older lines
+    back: no older text that is compared makes one longer in another way."""
+    for without_end, with_end in FORMAT_TEXT_END:
+        cpp = cpp.replace(with_end, without_end, 1)
+    return cpp.replace(TEXT_END_CPP, "", 1)
+
+
 def without_list_memory(cpp: str) -> str:
     cpp = _BLOCK.sub("", cpp).replace(_RECEIPT, "")
     pieces = []
@@ -45,4 +54,4 @@ def without_list_memory(cpp: str) -> str:
     for start, end in list_checks(cpp):
         pieces.append(cpp[last:start])
         last = end
-    return "".join(pieces) + cpp[last:]
+    return without_text_end("".join(pieces) + cpp[last:])

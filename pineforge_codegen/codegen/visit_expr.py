@@ -2312,6 +2312,8 @@ class ExprVisitor:
             lt = _concat_type(node.left)
             rt = _concat_type(node.right)
             if lt == "std::string" or rt == "std::string":
+                self._joins_texts = True
+
                 def _as_string(rendered, inferred):
                     if inferred == "std::string":
                         return rendered

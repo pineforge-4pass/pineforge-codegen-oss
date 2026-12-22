@@ -314,6 +314,17 @@ the end that this run has. That is also so when the script would shorten the arr
 right after the call. A script whose arrays don't go beyond their end computes what
 it computes without one.
 
+A string holds at most 40960 UTF-16 units, as on TradingView, counted as
+`str.length` counts them: a character outside the basic plane, such as an emoji,
+is two. Whatever would make a longer one (`+`, `+=`, `str.repeat`, `str.replace`,
+`str.replace_all`, `str.format` or `array.join`) stops the run with
+`pine_runtime_limit`, the typed arguments `{"limit":"string_length","max":40960}`
+and TradingView's words, such as `String is too long 40961, max allowed length is
+40960.`; `str.repeat` has words of its own. A string that comes from outside the
+script, such as an input or the name of a symbol, is taken as it is, and only the
+first longer one made from it stops the run. A script whose strings stay at or
+under 40960 units computes what it computed before.
+
 The paired engine provides `strategy_get_last_error_code` and
 `strategy_get_last_error_args` beside `strategy_get_last_error`; its run harness
 adds `code` and typed `args` beside failure `error`. An empty English message

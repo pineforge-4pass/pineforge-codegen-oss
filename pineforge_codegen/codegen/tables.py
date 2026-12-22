@@ -1448,11 +1448,11 @@ DRAWING_ARRAY_SEARCHES = _array_searches("_pf_item.id==_pf_needle.id")
 def _array_join(a: str, args: list[str]) -> str:
     separator = args[0] if args else 'std::string(",")'
     return (
-        f"[&](){{ {_array_missing()}std::string __pf_r; "
+        f"[&](){{ {_array_missing()}::_PFText __pf_r; "
         f"for(size_t __pf_i=0;__pf_i<{a}.size();__pf_i++){{ "
         f"if(__pf_i>0)__pf_r+={separator}; "
         f'__pf_r+=_pf_missing({a}[__pf_i])?"NaN":std::to_string({a}[__pf_i]); '
-        "} return __pf_r; }()"
+        "} return __pf_r.done(); }()"
     )
 
 
@@ -1964,15 +1964,16 @@ STR_FUNC_MAP = {
     # The two statements keep the source before the needle in evaluation order.
     "pos":         lambda args: f"[&](){{ const std::string __pf_s = ({args[0]}); const std::string __pf_t = ({args[1]}); return _pf_u16_pos(__pf_s, __pf_t); }}()",
     "substring":   None,  # handled separately (2 vs 3 args)
-    "replace_all": lambda args: f"[&](){{ std::string __pf_s={args[0]}; size_t __pf_p=0; while((__pf_p=__pf_s.find({args[1]},__pf_p))!=std::string::npos){{ __pf_s.replace(__pf_p,{args[1]}.length(),{args[2]}); __pf_p+={args[2]}.length(); }} return __pf_s; }}()",
+    "replace_all": lambda args: f"[&](){{ std::string __pf_s={args[0]}; ::_pf_text_replace_all_room(__pf_s,{args[1]},{args[2]}); size_t __pf_p=0; while((__pf_p=__pf_s.find({args[1]},__pf_p))!=std::string::npos){{ __pf_s.replace(__pf_p,{args[1]}.length(),{args[2]}); __pf_p+={args[2]}.length(); }} return __pf_s; }}()",
     "replace":     None,  # handled separately (3 vs 4 args)
     "lower":       None,  # handled by the Unicode case-mapping helper
     "upper":       None,  # handled by the Unicode case-mapping helper
     "trim":        lambda args, helper=TV_STRING_TRIM_NAME: f"::{helper}({args[0]})",
     "repeat":      lambda args: (
-        f"[&](){{ std::string __pf_r; for(int __pf_i=0;__pf_i<{checked_int_length(args[1])};__pf_i++) __pf_r+={args[0]}; return __pf_r; }}()"
-        if len(args) < 3 else
-        f"[&](){{ std::string __pf_r; for(int __pf_i=0;__pf_i<{checked_int_length(args[1])};__pf_i++){{ if(__pf_i>0) __pf_r+={args[2]}; __pf_r+={args[0]}; }} return __pf_r; }}()"
+        f"[&](){{ ::_pf_text_repeat_room({', '.join((args[0], checked_int_length(args[1]), *args[2:3]))}); "
+        + (f"std::string __pf_r; for(int __pf_i=0;__pf_i<{checked_int_length(args[1])};__pf_i++) __pf_r+={args[0]}; return __pf_r; }}()"
+           if len(args) < 3 else
+           f"std::string __pf_r; for(int __pf_i=0;__pf_i<{checked_int_length(args[1])};__pf_i++){{ if(__pf_i>0) __pf_r+={args[2]}; __pf_r+={args[0]}; }} return __pf_r; }}()")
     ),
     "match":       lambda args: f'_pf_u8_match({args[0]}, {args[1]})',
     "split":       _str_split_expr,
