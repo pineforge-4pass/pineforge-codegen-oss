@@ -125,6 +125,8 @@ HOST_MEMBER_NAMES = frozenset({
     "pine_session_ismarket",
     "pine_session_ispostmarket",
     "pine_session_ispremarket",
+    "pine_time",
+    "pine_time_close",
     "pine_time_offset",
     "pine_time_tradingday_calendar",
     "position_entry_name",
