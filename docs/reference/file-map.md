@@ -151,6 +151,12 @@ pineforge_codegen/
     ├── input.py                    input.* / `input()` lowering.
     ├── constant_fold.py            Bounded numeric folding of constructor
     │                               expressions, without Python execution.
+    ├── date_text.py                timestamp(text): the reader of a text that
+    │                               is known before the first bar, and the C++
+    │                               reader of one that can change.
+    ├── settled_texts.py            Which of these two a text goes to: the
+    │                               texts the script alone decides, followed
+    │                               through names, functions and tuples.
     ├── drawing.py                  Drawing objects as data (line / box /
     │                               label / linefill arenas) and their
     │                               lifetime rule (DRAWING_LIFETIME_CPP).

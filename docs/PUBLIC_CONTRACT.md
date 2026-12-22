@@ -832,7 +832,7 @@ them identically.
 - A typed numeric input (`input.int`, `.float`, `.price`, `.time`) publishes
   numeric `default`, `min`, `max`, `step` and the numeric choices of an
   `options=[...]` dropdown where the receipt's value is a literal: a signed number (`-2.5`), a named constant (`LEN = 14`,
-  `minval=-RATIO`) or `timestamp("2024-01-02T00:00:00")` of a string literal. A
+  `minval=-RATIO`) or `timestamp("2024-01-02T00:00:00")` of a constant text. A
   plain `input(-5)` or `input(-2.5)` is typed `int` or `float` by its literal;
   these signed forms retain a double getter and a `float` receipt type.
   A plain `input(5)` uses an int getter and receipt.

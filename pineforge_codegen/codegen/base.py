@@ -382,6 +382,7 @@ from .emit_top import ENUM_STRING_INCLUDE, LOOP_CLOCK_INCLUDE, LOOP_WATCHDOG_CPP
 from .visit_stmt import StmtVisitor
 from .visit_expr import ExprVisitor, _BUILTIN_NAMESPACE_NAMES, _MemberFallback
 from .visit_call import CallVisitor
+from .settled_texts import settle_date_texts
 
 # DrawingVisitor owns the drawing-objects-as-data dispatch (line/box/label/
 # linefill/chart.point lowering onto the per-type arenas) plus _uses_drawing
@@ -481,6 +482,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._order_shape_constructor: list[str] = []
         self._budget = budget
         self._budget_visit_count = 0
+        settle_date_texts(self, ctx.ast)
         self._initialise_safe_names(ctx.ast)
         from ..analyzer.callable_history_names import OWN_HISTORY_NAMES
         self._private_history_names = {
@@ -977,6 +979,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._uses_tv_string_trim = False
         self._uses_case_mapping = False
         self._timeframe_from_seconds_name: str | None = None
+        self._date_text_name: str | None = None
         # Retain each loop node alongside its plan; ids are lookup keys only.
         self._closed_trade_folds: dict[int, tuple[ForStmt, object]] = {}
         self._tuple_assign_counter = 0
@@ -6871,6 +6874,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._settle_case_mapping(lines)
         self._settle_round_steps(lines)
         self._settle_timeframe_from_seconds(lines)
+        self._settle_date_text(lines)
         cpp = "\n".join(lines)
         if self._udt_defs and object_memory_cpp is None:
             cpp = without_object_memory(cpp)

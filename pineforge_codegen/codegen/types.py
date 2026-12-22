@@ -1482,6 +1482,12 @@ class TypeInferer:
                     and function in {"timestamp", "year", "month", "dayofmonth",
                                      "dayofweek", "hour", "minute", "second",
                                      "weekofyear"}):
+                if function == "timestamp":
+                    from .settled_texts import date_text_argument, date_texts
+
+                    if date_text_argument(node) is not None:
+                        # Only a text that is read on the bar can be no date.
+                        return date_texts(node)[1]
                 return any(self._int_operand_may_be_na(
                                arg, scope_info, _seen=_seen, _memo=_memo)
                            for arg in (*node.args, *node.kwargs.values()))

@@ -183,11 +183,11 @@ def test_timestamp_unparseable_datestring_rejected():
         _gen('t = timestamp("not a date")\nplot(close)\n')
 
 
-def test_timestamp_non_literal_datestring_rejected():
-    # Loud reject (either the literal-required or the arity message,
-    # depending on how the analyzer types the argument).
-    with pytest.raises(CompileError, match="timestamp"):
-        _gen('s = syminfo.ticker\nt = timestamp(s)\nplot(close)\n')
+def test_timestamp_of_a_text_from_the_run_is_read_on_the_bar():
+    # This was refused. TradingView takes a text of the run, as recorded there
+    # for the text of an input, and reads it on the bar.
+    cpp = _gen('s = syminfo.ticker\nt = timestamp(s)\nplot(close)\n')
+    assert "t = ::_pf_date_text(" in cpp
 
 
 def test_timestamp_tz_missing_day_rejected():

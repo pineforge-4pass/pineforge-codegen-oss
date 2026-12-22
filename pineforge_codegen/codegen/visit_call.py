@@ -194,6 +194,7 @@ from ..method_binding import (
 from .. import signatures as sigs
 from .color_constants import COLOR_PARAMETERS, color_arguments, literal_color_value
 from .constant_values import ConstantResolver, constant_number
+from .date_text import DATE_TEXT_NAME, settled_date_ms
 from .drawing import (
     ALL_DRAWING_METHODS, DRAWING_METHODS_BY_TYPE, _DRAWING_METHOD_PARAMS,
 )
@@ -204,6 +205,7 @@ from .helpers import (
 from .id_sites import BUILTIN_NAMESPACES
 from .memory_sites import note_list
 from .run_stops import list_room, request_stop
+from .settled_texts import date_texts
 from .strategy_declaration import POSSIBLE_VALUES
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_NAME, timeframe_from_seconds
 from .tv_string_trim import TV_STRING_TRIM_NAME
@@ -293,15 +295,19 @@ def _member_name_has_lowering(recv_spec, name: str) -> bool:
 
 
 def _parse_pine_datestring_ms(text: str) -> int | None:
-    """Parse a Pine ``timestamp(dateString)`` literal to Unix milliseconds.
+    """Unix milliseconds of a ``timestamp(dateString)`` text that is known
+    before the first bar, None when it names no date.
 
-    Pine v6 accepts ISO-8601 strings ("2025-01-01", "2011-10-10T14:48:00",
-    with optional offset) and the "DD MMM YYYY hh:mm:ss ±HHMM" /
-    "MMM DD YYYY ..." forms, with abbreviated or full month names. A dateString
+    ``settled_date_ms`` reads what TradingView reads. The forms read below it
+    ("2024-02-01T12:00 GMT+2", "2024-02-01T12") are no dates on TradingView; a
+    script that holds one converts with the value it always had. A dateString
     without a time zone is GMT+0 per the Pine reference. A UTC/GMT zone word of
     any size (``UTC+25``) is subtracted from the fields as plain arithmetic.
-    Returns None when the string cannot be parsed.
     """
+    moment = settled_date_ms(text)
+    if moment is not None:
+        return moment
+
     import re
     from datetime import datetime, timezone, timedelta
 
@@ -3473,25 +3479,7 @@ class CallVisitor:
                     date_string_node = node.args[0]
 
             if date_string_node is not None:
-                # It used to fall through with year=1970 defaults — silently
-                # wrong. Pine dateString is a const string, so parse it at
-                # transpile time (common as the input.time defval); reject
-                # loudly when it is not a literal or does not parse.
-                if isinstance(date_string_node, StringLiteral):
-                    ms = _parse_pine_datestring_ms(date_string_node.value)
-                    if ms is None:
-                        # PF-E5027, rendered from the catalog: the string is the
-                        # call's first argument or its dateString keyword.
-                        self._codegen_error(node, *render_diagnostic(
-                            "PF-E5027", {"args": date_string_node.value}))
-                    return f"{ms}LL"
-                self._codegen_error(
-                    node,
-                    "timestamp(dateString) requires a literal string in "
-                    "PineForge (Pine v6 dateString is a const string).",
-                    hint="Use a string literal, or timestamp(year, month, "
-                         "day[, hour, minute, second]).",
-                )
+                return self._visit_date_text(node, date_string_node)
             if is_tz_first:
                 bound = _bind_kwargs_aligned(
                     node.args, node.kwargs, zoned_params, intrinsic=timestamp_record,
@@ -5436,6 +5424,40 @@ class CallVisitor:
             )
         value = na_preserving_int_cast(self._visit_expr(argument), "int64_t")
         return f"::{self._timeframe_from_seconds_name}({value})"
+
+    def _visit_date_text(self, node: FuncCall, argument) -> str:
+        """``timestamp(text)``: a text the script alone decides is read here,
+        any other one on the bar (``settled_texts``, ``date_text``)."""
+        written_type = public_type_name(self._type_spec_from_expr(argument))
+        cpp_type = self._text_type(argument)
+        if written_type != "string" and cpp_type != "std::string":
+            from ..pine_spelling import expr_start
+
+            self._codegen_error(expr_start(argument), *render_diagnostic("PF-E2095", {
+                "function_name": "timestamp",
+                "argument_type": written_type or public_cpp_type_name(cpp_type),
+                "parameter_type": "string",
+                "name": "dateString",
+            }))
+        texts, can_change = date_texts(node)
+        moments = {text: _parse_pine_datestring_ms(text) for text in texts}
+        for text, moment in moments.items():
+            if moment is None:
+                # Whatever way it comes, also in an arm that is never taken:
+                # TradingView refuses the script (CE10275).
+                self._codegen_error(node, *render_diagnostic("PF-E5027", {"args": text}))
+        if (not can_change and len(set(moments.values())) == 1
+                and not self._expr_contains_user_call(argument)):
+            return f"{moments[texts[0]]}LL"
+        if self._date_text_name is None:
+            self._date_text_name = self._allocate_generated_cpp_name(
+                DATE_TEXT_NAME, self._safe_name_occupied.copy())
+        arguments = [self._visit_expr(argument)]
+        if moments:
+            pairs = ", ".join(f'{{"{self._cpp_string_escape(text)}", {moment}LL}}'
+                              for text, moment in moments.items())
+            arguments.append(f"{{{pairs}}}")
+        return f"::{self._date_text_name}({', '.join(arguments)})"
 
     def _visit_float_arg(self, node, default: str = "na<double>()") -> str:
         """Render an actual double argument through the numeric destination rule."""

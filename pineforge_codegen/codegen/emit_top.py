@@ -115,6 +115,7 @@ from .tables import (
 from ..library_inline import definition_dialect
 from ..limits import iter_ast_nodes
 from ..session_reads import exit_alert_texts
+from .date_text import DATE_TEXT_MARKER, date_text_cpp
 from .drawing import DRAWING_LIFETIME_CPP, POLYLINE_HANDLE_CPP
 from .helpers import SECURITY_SERIES_MARK, cpp_code_only
 from .memory_sites import note_list
@@ -705,6 +706,7 @@ class TopLevelEmitter:
         lines.append("")
         lines.extend((ROUND_STEPS_MARKER, ""))
         lines.extend((TIMEFRAME_FROM_SECONDS_MARKER, ""))
+        lines.extend((DATE_TEXT_MARKER, ""))
         # Emit the prefix and ticker helpers before the optional request overload.
         from .helpers_syminfo import REQUEST_MAIN_TICKERID_CPP, emit_syminfo_helpers
         lines.extend(emit_syminfo_helpers())
@@ -3010,6 +3012,16 @@ private:
         name = self._timeframe_from_seconds_name
         if name is not None and f"::{name}(" in cpp_code_only("\n".join(lines)):
             lines[marker] = timeframe_from_seconds_cpp(name)
+        else:
+            del lines[marker:marker + 2]
+
+    def _settle_date_text(self, lines: list[str]) -> None:
+        marker = lines.index(DATE_TEXT_MARKER)
+        name = self._date_text_name
+        if name is not None and f"::{name}(" in cpp_code_only("\n".join(lines)):
+            # A wrong zone stops the run here as it does in a calendar call.
+            shim = "" if self._uses_timestamp_calendar else f"{TIMEZONE_STOP_SHIM_CPP}\n"
+            lines[marker] = shim + date_text_cpp(name)
         else:
             del lines[marker:marker + 2]
 

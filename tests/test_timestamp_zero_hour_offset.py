@@ -71,9 +71,11 @@ def test_datestring_offset_calendar_value(literal, expected_utc):
     assert _parse_pine_datestring_ms(literal) == _utc_ms(expected_utc)
 
 
+# Recorded on TradingView: day 32 is refused. 30 February and 29 February 2023,
+# which stood here, run on into March there.
 @pytest.mark.parametrize("literal", [
-    "2024-02-30 00:00 UTC-00:30",
-    "29 February 2023 00:00 GMT-0:45",
+    "2024-02-32 00:00 UTC-00:30",
+    "32 February 2023 00:00 GMT-0:45",
 ])
 def test_invalid_dates_keep_the_located_parse_diagnostic(literal):
     assert _parse_pine_datestring_ms(literal) is None
