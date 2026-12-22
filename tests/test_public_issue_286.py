@@ -124,27 +124,25 @@ def test_misspelled_order_parameter_with_integer_keeps_generic_error(
 
 @pytest.mark.parametrize("name, arguments", ORDER_CALLS)
 @pytest.mark.parametrize("check_support", (True, False))
-def test_v5_order_when_keeps_existing_refusal(name, arguments, check_support):
-    # The support gate checks keywords before analysis; bypassing it reaches
-    # the existing v6-only version gate before any order lowering.
+def test_v5_order_when_reports_the_version_first(name, arguments, check_support):
+    # TradingView's "To Pine Script version 6", Introduction: convert v5
+    # in the editor before applying the v6 rules for order arguments.
     source = (
         '//@version=5\nstrategy("order keywords")\n'
         + _call(name, (*arguments, "when = true")) + "\n"
     )
-    if check_support:
-        _assert_unknown_keyword(source, name, "when")
-        return
     with pytest.raises(CompileError) as caught:
-        transpile(source, filename="order_keywords.pine", check_support=False)
+        transpile(source, filename="order_keywords.pine", check_support=check_support)
     diagnostic, = caught.value.diagnostics
     assert diagnostic.level == Level.ERROR
-    assert diagnostic.code == "PF-E2002"
+    assert diagnostic.code == "PF-E2102"
     assert diagnostic.args == {"version": 5}
     assert diagnostic.message == (
-        "PineForge supports PineScript v6 only (found //@version=5)."
+        "PineForge supports Pine Script v6 only (found //@version=5)."
     )
     assert diagnostic.hint == (
-        "Migrate the script to //@version=6 using TradingView's editor."
+        "Open the script in TradingView's Pine Editor. "
+        'In the "Manage script" menu (three dots), choose "Convert code to v6".'
     )
     assert diagnostic.location.file == "order_keywords.pine"
     assert (

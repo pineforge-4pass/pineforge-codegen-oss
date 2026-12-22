@@ -13,6 +13,9 @@ from tests.test_field_default_refusal import CPP_REFERENCE, _CASES
 
 
 LIBRARY = "example/Defaults/1"
+# TradingView's "To Pine Script version 6", Introduction: a v5 script
+# gets the direct editor conversion hint before any field is examined.
+_V5_MAIN_ERROR = "PF-E2102"
 _V5_CASES = [
     pytest.param(
         case.values[0].replace("//@version=6", "//@version=5", 1),
@@ -93,12 +96,21 @@ def _assert_unchanged(source, reference, tmp_path, *, libraries=None):
 @pytest.mark.parametrize("source", _V5_CASES)
 def test_v5_main_defaults_keep_version_refusal(source):
     # Main scripts require v6 before the analyzer visits any type defaults.
-    _refusal(source, "PF-E2002")
+    _refusal(source, _V5_MAIN_ERROR)
 
 
 @pytest.mark.parametrize("source", _V5_CASES)
 def test_v5_main_defaults_match_reference(source, reference, tmp_path):
-    _assert_unchanged(source, reference, tmp_path)
+    pine = tmp_path / "strategy.pine"
+    pine.write_text(source, encoding="utf-8")
+    before = transpile_json(pine, root=reference)
+    assert not before["ok"]
+    previous, = before["diagnostics"]
+    # The reference predates the Pine Editor hint. Its pinned code still
+    # identifies the same directive, not an error in the field default.
+    assert previous["code"] == "PF-E2002"
+    current = _refusal(source, _V5_MAIN_ERROR)
+    assert previous["args"] == current.args == {"version": 5}
 
 
 @pytest.mark.parametrize("body", _LIBRARY_CASES)
@@ -123,12 +135,12 @@ def test_v6_library_defaults_are_refused_in_the_library(body):
 def test_main_default_refusal_differs_only_by_version():
     source = _CASES[0].values[0]
     _refusal(source, "PF-E2087")
-    _refusal(source.replace("//@version=6", "//@version=5", 1), "PF-E2002")
+    _refusal(source.replace("//@version=6", "//@version=5", 1), _V5_MAIN_ERROR)
 
 
 def test_v5_main_importing_v6_default_keeps_version_refusal():
     _refusal(
-        _strategy(5), "PF-E2002",
+        _strategy(5), _V5_MAIN_ERROR,
         libraries=_lib(6, _LIBRARY_CASES[0].values[0]),
     )
 

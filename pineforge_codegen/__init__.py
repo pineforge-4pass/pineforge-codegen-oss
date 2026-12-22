@@ -24,7 +24,7 @@ from .finite_ta_length import expand_finite_choice_extrema_lengths
 from .function_overloads import bind_scalar_overloads, bind_table_methods
 from .input_keys import assign_input_keys
 from .left_grouping import LeftGrouping
-from .library_inline import inline_libraries
+from .library_inline import inline_libraries, require_main_script
 from .limits import (
     TimeBudget, check_ast_depth, check_source_size, ensure_recursion_headroom,
 )
@@ -46,6 +46,8 @@ def _parse_bounded(pine_source: str, filename: str, budget: TimeBudget | None = 
     budget = budget or TimeBudget(filename)
     # Normalize once before the pre-pass; all stages use the lexer's text.
     lexer = Lexer(pine_source, filename=filename, budget=budget)
+    # The directive is already bound, even if the body cannot be tokenized.
+    require_main_script(lexer.tokens, filename)
     pine_source = lexer.source
     pragmas = extract_pf_trace_pragmas(
         pine_source, filename=filename, budget=budget,

@@ -50,6 +50,7 @@ from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
 from .cpp_names import cpp_identifier_fragment
+from .lexer import Tokens
 from .library_modules import LibraryModule, parse_library_module
 from .limits import TimeBudget
 from .pine_libraries import LibraryResolveError, LibraryResolver, library_resolver
@@ -1273,8 +1274,8 @@ class SourceForms:
         return owner is not None and not self._is_source_form(owner)
 
 
-def require_main_script(program: Program, filename: str) -> None:
-    """An entry script must already use the target language of the linker."""
+def require_main_script(program: Tokens | Program, filename: str) -> None:
+    """Check the entry dialect before lexing or when analyzing a parsed script."""
     refusal = program.dialect.main_error
     if refusal is None:
         return

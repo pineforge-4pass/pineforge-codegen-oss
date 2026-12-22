@@ -78,10 +78,12 @@ def test_visitor_keeps_the_defining_dialect():
     assert visitor._pine_version is entry
 
 
+# TradingView's "To Pine Script version 6", Introduction: the original
+# directive determines whether the editor can convert directly to v6.
 @pytest.mark.parametrize("directive,replacement,code", [
-    ("", "//@version=5", "PF-E2001"),
-    ("//@version=4", "", "PF-E2002"),
-    ("//@version=5", "//@version=6", "PF-E2002"),
+    ("", "//@version=5", "PF-E2104"),
+    ("//@version=4", "", "PF-E2103"),
+    ("//@version=5", "//@version=6", "PF-E2102"),
 ])
 def test_main_refusal_preserves_original_directive(directive, replacement, code):
     program = _parse(directive + '\nstrategy("Entry")\n')

@@ -51,8 +51,8 @@ from pathlib import Path
 
 import pytest
 
-from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
+from pineforge_codegen import render_diagnostic, transpile
+from pineforge_codegen.errors import CompileError, Level, SourceLocation
 from pineforge_codegen.parser import Parser
 
 
@@ -64,6 +64,50 @@ CANONICAL = {"s": "s01-canonical", "t": "t07-main-period-canonical",
 # v6 on TradingView; PineForge reads the directive and its lexer refuses the
 # script, before and after the directive rule changed.
 LEXER_REFUSES = {"u17-formfeed-before-slashes": r"Unexpected character: '\\x0c'"}
+
+
+# TradingView's Pine Script User Manual, "To Pine Script version 6",
+# Introduction: the editor converts v5 directly and earlier versions in steps.
+_MENU = (
+    "Open the script in TradingView's Pine Editor. "
+    'In the "Manage script" menu (three dots), '
+)
+_DIRECT = _MENU + 'choose "Convert code to v6".'
+_STEPS = _MENU + 'convert to v5 one version at a time, then choose "Convert code to v6".'
+_ORDER = 'strategy("Order")\nx = close > open\nstrategy.entry("L", strategy.long, when = x)\n'
+
+
+@pytest.mark.parametrize("version,body,code,hint", [
+    # Pine v6 removed the boolean overload of nz().
+    pytest.param(5, 'strategy("Flag")\nplot(nz(close > open) ? 1 : 0)\n',
+                 "PF-E2102", _DIRECT, id="v5-bool-nz"),
+    pytest.param(4, 'study("Line")\nplot(close)\n', "PF-E2103", _STEPS, id="v4-study"),
+    pytest.param(3, _ORDER, "PF-E2103", _STEPS, id="v3-when"),
+    pytest.param(2, 'strategy("Sum")\nx = (1 + )\n', "PF-E2103", _STEPS, id="v2-parse"),
+    pytest.param(1, 'strategy("Name")\nx = @\n', "PF-E2103", _STEPS, id="v1-lex"),
+    pytest.param(None, _ORDER, "PF-E2104", _STEPS, id="missing-when"),
+])
+def test_version_precedes_body_diagnostics(version, body, code, hint):
+    directive = "" if version is None else f"//@version={version}\n"
+    with pytest.raises(CompileError) as caught:
+        transpile(directive + body, filename="version.pine")
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.level == Level.ERROR
+    assert diagnostic.location == SourceLocation("version.pine", 1, 1, 1)
+    assert diagnostic.code == code
+    assert diagnostic.args == ({} if version is None else {"version": version})
+    # TradingView treats a missing version directive as Pine v1.
+    if version is None:
+        assert diagnostic.message == (
+            "This script has no version directive, so TradingView reads it as v1. "
+            "PineForge supports Pine Script v6 only."
+        )
+    else:
+        assert diagnostic.message == (
+            f"PineForge supports Pine Script v6 only (found //@version={version})."
+        )
+    assert diagnostic.hint == hint
+    assert render_diagnostic(code, diagnostic.args) == (diagnostic.message, hint)
 
 
 def _source(probe: dict) -> str:
@@ -116,10 +160,8 @@ def test_pineforge_reads_the_directive_as_tradingview_does(probe):
         with pytest.raises(CompileError, match=r"found //@version=5"):
             transpile(_source(probe))
     elif "\r" in _source(probe):
-        # A CR after // exposes malformed code on the next line (u11/u13).
-        # Its diagnostics must equal LF's, rather than relying on the old
-        # lexer swallowing that code as part of the comment. Keep the
-        # recorded TradingView fixture unchanged.
+        # Neither spelling supplies a version directive. TradingView reads
+        # both as v1, even if the next line is malformed.
         source = _source(probe)
         lf = source.replace("\r\n", "\n").replace("\r", "\n")
         assert Parser([], source=source)._extract_version() is None
@@ -127,9 +169,12 @@ def test_pineforge_reads_the_directive_as_tradingview_does(probe):
             transpile(lf)
         with pytest.raises(CompileError) as actual:
             transpile(source)
+        diagnostic, = actual.value.diagnostics
+        assert diagnostic.code == "PF-E2104"
         assert actual.value.diagnostics == expected.value.diagnostics
     else:
-        with pytest.raises(CompileError, match="Missing PineScript version directive"):
+        # TradingView defaults to v1 without a complete directive line.
+        with pytest.raises(CompileError, match="no version directive"):
             transpile(_source(probe))
 
 

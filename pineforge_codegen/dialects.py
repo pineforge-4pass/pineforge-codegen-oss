@@ -100,8 +100,5 @@ _FRAGMENT = replace(_LEGACY, operations=DEFAULT_OPERATIONS)
 _DIRECTIVES = {
     6: SourceDialect(_DYNAMIC, _CURRENT),
     5: SourceDialect(_FIXED, _LEGACY, _unsupported(5)),
-    None: SourceDialect(_DYNAMIC, _FRAGMENT, (
-        "Missing PineScript version directive. PineForge supports PineScript v6 only.",
-        "Add //@version=6 as the first line of your script.",
-    ), "no //@version directive"),
+    None: SourceDialect(_DYNAMIC, _FRAGMENT, _unsupported(None), "no //@version directive"),
 }

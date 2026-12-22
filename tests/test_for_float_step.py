@@ -490,9 +490,13 @@ def test_float_steps_in_v5_library_bodies_still_translate(source: str) -> None:
 
 @pytest.mark.parametrize("source", [COUNTER_DEPENDENT_STEP, VARIABLE_STEP])
 def test_top_level_v5_keeps_its_existing_version_diagnostic(source: str) -> None:
-    # Only library bodies accept v5; top-level scripts already require v6.
+    # TradingView's "To Pine Script version 6", Introduction: convert v5 first.
     with pytest.raises(CompileError) as caught:
         transpile(source.replace("//@version=6", "//@version=5"))
     diagnostic, = caught.value.diagnostics
-    assert diagnostic.code != "PF-E2079"
-    assert diagnostic.message == "PineForge supports PineScript v6 only (found //@version=5)."
+    assert diagnostic.code == "PF-E2102"
+    assert diagnostic.message == "PineForge supports Pine Script v6 only (found //@version=5)."
+    assert diagnostic.hint == (
+        "Open the script in TradingView's Pine Editor. "
+        'In the "Manage script" menu (three dots), choose "Convert code to v6".'
+    )

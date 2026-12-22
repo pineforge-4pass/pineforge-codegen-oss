@@ -48,8 +48,10 @@ def test_script_admission_precedes_body():
         return _error(lambda: transpile(source))
 
     bare = refusal("")
-    assert bare.code == "PF-E2002"
-    assert refusal(", when = true").code == "PF-E2027"
+    # TradingView's "To Pine Script version 6", Introduction: a v5
+    # script needs conversion before the v6 keyword rules apply.
+    assert bare.code == "PF-E2102"
+    assert refusal(", when = true") == bare
 
 
 def test_library_admission_precedes_body():

@@ -54,11 +54,28 @@ class SourceDialect:
         )
 
 
-def _unsupported(directive: int) -> tuple[str, str]:
-    return (
-        f"PineForge supports PineScript v6 only (found //@version={directive}).",
-        "Migrate the script to //@version=6 using TradingView's editor.",
+def _unsupported(directive: int | None) -> tuple[str, str]:
+    if directive is None:
+        message = (
+            "This script has no version directive, so TradingView reads it as v1. "
+            "PineForge supports Pine Script v6 only."
+        )
+    elif 1 <= directive <= 5:
+        message = f"PineForge supports Pine Script v6 only (found //@version={directive})."
+    else:
+        # The editor's converter is for older versions, not arbitrary numbers.
+        return (
+            f"PineForge supports PineScript v6 only (found //@version={directive}).",
+            "Migrate the script to //@version=6 using TradingView's editor.",
+        )
+
+    menu = (
+        "Open the script in TradingView's Pine Editor. "
+        'In the "Manage script" menu (three dots), '
     )
+    if directive != 5:
+        menu += "convert to v5 one version at a time, then "
+    return message, menu + 'choose "Convert code to v6".'
 
 
 _DYNAMIC = LoopRules()
