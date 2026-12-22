@@ -372,6 +372,9 @@ class _SecurityArgumentSample:
     completed_type: str | None = None
     counted_loop: bool = False
     derived: bool = False
+    # The local stands for the argument's own text, worked out ahead of the
+    # body: it has the type that text has where the body reads the parameter.
+    held: bool = False
 
 
 class SecurityEmitter:
@@ -4246,6 +4249,9 @@ class SecurityEmitter:
             sample = None
             if isinstance(frame, _SecurityHelperArgumentFrame):
                 sample = frame.samples.get(name)
+                if sample is None and (opened := getattr(self, "_security_opened_arguments", None)):
+                    sample = opened.get(
+                        (self._security_argument_call_path((*frame.caller_stack, frame)), name))
                 # Type queries rebuild the callee's frame without emitting
                 # its prelude. The field type belongs to the same written
                 # call path; the prelude's C++ local is not in scope here.
@@ -4526,29 +4532,205 @@ class SecurityEmitter:
         return [arg for arg in args if isinstance(arg, ASTNode)
                 and any(id(node) in sites for node, _ in iter_ast_nodes(arg))]
 
+    def _security_arguments_ahead(self, call, bindings) -> list[tuple[str | None, ASTNode]]:
+        """The arguments of a script function's call that are worked out before
+        its body, once each, as (parameter, argument).
+
+        Pine works every argument out that way, in the order of the parameter
+        list. A request writes the body out in place, and an argument stands
+        where the body reads its parameter. That gives another value only if
+        the argument has an effect, or if an effect of this call can change it.
+        The argument of a parameter the body never mentions is not worked out.
+
+        A call without an effect keeps its text. Only an argument with a
+        stateful call then comes first (no parameter is named for it)."""
+        stateful = self._security_sparse_value_arguments(call, bindings)
+        if not self._expr_has_ordered_effect(call):
+            return [(None, arg) for arg in stateful]
+        info, stack = self._security_bind_helper_args(call, bindings)
+        written = stack[len(bindings)]
+        unread = self._unread_parameters(info)
+        opened = getattr(self, "_security_opened_arguments", None) or {}
+        path = (*self._security_argument_call_path(bindings), id(call))
+        ahead = []
+        for index, parameter in enumerate(info.node.params):
+            arg = written.get(parameter)
+            if arg is None or (path, parameter) in opened:
+                # A method's default value, or worked out for a ta.* call.
+                continue
+            has_state = any(arg is other for other in stateful)
+            if index in unread and (not has_state or self._expr_has_ordered_effect(arg)):
+                continue
+            if has_state or self._security_argument_can_change(arg, bindings):
+                ahead.append((parameter, arg))
+        return ahead
+
+    def _security_argument_can_change(self, arg, bindings) -> bool:
+        """Whether the value of an argument depends on when it is worked out:
+        it has an effect or reads what one changes, also through the value of
+        a variable, which a request writes out in place. An array or an object
+        is handed on as the thing itself, so there is nothing to hold."""
+        if not self._security_bound_is_scalar(arg, bindings):
+            return False
+        values = getattr(self.ctx, "global_expr_map", {}) or {}
+        seen = set()
+        pending = [(arg, bindings)]
+        while pending:
+            value, frames = pending.pop()
+            if self._security_sees_effects(value, frames):
+                return True
+            bodies = [stmt for info in self._security_called_functions(value)
+                      for stmt in info.node.body]
+            for root in (value, *bodies):
+                for node, _depth in iter_ast_nodes(root):
+                    if (isinstance(node, Identifier) and node.name in values
+                            and node.name not in seen
+                            and node.name not in self._global_mutable_infos
+                            and self._security_identifier_is_global_binding(node)):
+                        seen.add(node.name)
+                        pending.append((values[node.name], ()))
+        return False
+
+    def _security_sees_effects(self, node, bindings) -> bool:
+        """``_sees_effects`` for a node written where ``bindings`` stand: the
+        names of the function it belongs to have the types this call gives."""
+        specs = {}
+        for frame in bindings:
+            if isinstance(frame, _SecurityHelperArgumentFrame) and frame.call is not None:
+                specs = self._map_effect_callable_specs(frame.func_info, frame.call, specs)
+        return self._sees_effects(node, specs)
+
+    def _security_called_functions(self, node) -> list[FuncInfo]:
+        """The script functions ``node`` calls, directly or not, once each."""
+        found: dict[str, FuncInfo] = {}
+        pending = [node]
+        while pending:
+            for part, _depth in iter_ast_nodes(pending.pop()):
+                key = self._security_user_call_key(part)
+                info = self._func_info_map.get(key) if key is not None else None
+                if info is not None and info.node is not None and key not in found:
+                    found[key] = info
+                    pending.extend(info.node.body)
+        return list(found.values())
+
+    @cached_property
+    def _security_skippable_calls(self) -> set[int]:
+        """The written calls an evaluation can skip, also in a script whose
+        functions keep no state (``_security_lazy_call_ids`` is empty there)."""
+        return self._security_lazy_call_ids or self._security_conditional_calls()
+
+    def _security_call_stands_ahead(self, call, bindings) -> bool:
+        """Whether this call puts statements ahead of the expression it is part
+        of: it calls a function of several statements, and no evaluation skips
+        it. They run once, however often a variable's text is read."""
+        path = (*self._security_argument_call_path(bindings), id(call))
+        return self._security_skippable_calls.isdisjoint(path) and any(
+            len(info.node.body) != 1
+            or not isinstance(info.node.body[0], (ExprStmt, IfStmt, SwitchStmt))
+            for info in self._security_called_functions(call))
+
+    def _security_hold_argument(
+        self, parameter, arg, sec_id, ta_range, ta_results, resolving, names, bindings, lines,
+    ) -> _SecurityArgumentSample:
+        """Work one argument out into a local that ``lines`` declares."""
+        value = self._build_security_expr(
+            sec_id, arg, ta_range, ta_results, resolving, names, bindings, lines)
+        name = "_pf" + self._security_next_inline_name(sec_id, "argument", "value")
+        # A copy: a later argument can take the element away that this one
+        # reads. A std::vector<bool> element is a proxy, so a bool is a bool.
+        cpp_type = "bool" if parameter and self._infer_type(arg) == "bool" else "auto"
+        lines.append(f"        const {cpp_type} {name} = {value};")
+        return _SecurityArgumentSample(name, None, held=parameter is not None)
+
     def _security_call_with_value_arguments(
         self, call, arguments, sec_id, ta_range, ta_results, resolving, names, bindings,
+        emitted_lines,
     ):
         """Evaluate the arguments when the written call runs, before its body."""
+        def evaluate(lines):
+            values = {
+                id(arg): self._security_hold_argument(
+                    parameter, arg, sec_id, ta_range, ta_results, resolving, names, bindings, lines)
+                for parameter, arg in arguments
+            }
+            return self._build_security_expr(
+                sec_id, call, ta_range, ta_results, resolving, names, bindings, lines,
+                argument_values=values)
+
+        if (emitted_lines is not None and self._expr_has_ordered_effect(call)
+                and self._security_call_stands_ahead(call, bindings)):
+            return evaluate(emitted_lines)
         lines = []
-        values = {}
         scope = self._security_open_scope()
         saved = self._security_arg_call_values
         self._security_arg_call_values = dict(saved)
         try:
-            for arg in arguments:
-                value = self._build_security_expr(
-                    sec_id, arg, ta_range, ta_results, resolving, names, bindings, lines)
-                name = "_pf" + self._security_next_inline_name(sec_id, "argument", "value")
-                lines.append(f"        const auto {name} = {value};")
-                values[id(arg)] = name
-            result = self._build_security_expr(
-                sec_id, call, ta_range, ta_results, resolving, names, bindings, lines,
-                argument_values=values)
+            result = evaluate(lines)
         finally:
             self._security_arg_call_values = saved
             self._security_scope_path = scope
         return "([&]() {\n" + "\n".join(lines) + f"\n        return {result}; }}())"
+
+    def _security_open_ta_arguments(
+        self, sec_id, site, bindings, ta_results, names, lines,
+    ) -> None:
+        """Work out the arguments a ``ta.*`` call reads, before the evaluator
+        computes it ahead of the calls it stands in. The bodies of those calls
+        read the same locals, so that no argument is worked out twice.
+
+        The other arguments of these calls come with them, in Pine's order, if
+        nothing speaks against it: each evaluation runs the call on the
+        requested bar, and they read no ``ta.*`` value and no variable the
+        evaluator has yet to set. A ``ta.*`` call whose own source has an
+        effect, or reads what one changes, comes after all of them."""
+        calls = [
+            (frame, self._security_arguments_ahead(frame.call, frame.caller_stack))
+            for frame in bindings
+            if isinstance(frame, _SecurityHelperArgumentFrame) and frame.call is not None
+            and self._expr_has_ordered_effect(frame.call)
+        ]
+        if not calls:
+            return
+        read = self._security_parameters_read(
+            [node for node in (site.node, *(site.compute_args or ())) if node is not None],
+            bindings)
+        if site.node is None or not self._security_sees_effects(site.node, bindings):
+            while calls and not any(
+                    (id(calls[-1][0]), name) in read for name, _arg in calls[-1][1]):
+                calls.pop()
+        for frame, arguments in calls:
+            path = self._security_argument_call_path((*frame.caller_stack, frame))
+            if not (self._security_requested_calls
+                    and self._security_skippable_calls.isdisjoint(path) and all(
+                    (id(frame), name) in read
+                    or not (self._collect_security_ta_binding_stacks(arg, None, frame.caller_stack)
+                            or self._expr_depends_on_security_mutables(
+                                arg, names, None, frame.caller_stack))
+                    for name, arg in arguments)):
+                arguments = [pair for pair in arguments if (id(frame), pair[0]) in read]
+            for name, arg in arguments:
+                self._security_opened_arguments[path, name] = self._security_hold_argument(
+                    name, arg, sec_id, None, ta_results, None, names, frame.caller_stack, lines)
+
+    def _security_parameters_read(self, nodes, bindings) -> set[tuple[int, str]]:
+        """The parameters ``nodes`` read, each as its frame's id and its name,
+        followed through the arguments that name a caller's parameter."""
+        read = set()
+        pending = [(node, bindings) for node in nodes]
+        while pending:
+            root, frames = pending.pop()
+            for node, _depth in iter_ast_nodes(root):
+                if (not isinstance(node, Identifier)
+                        or self._security_identifier_is_global_binding(node)):
+                    continue
+                frame = next((frame for frame in reversed(frames) if node.name in frame), None)
+                if frame is None or (id(frame), node.name) in read:
+                    continue
+                read.add((id(frame), node.name))
+                if (isinstance(frame, _SecurityHelperArgumentFrame)
+                        and isinstance(frame[node.name], ASTNode)):
+                    pending.append((frame[node.name], frame.caller_stack))
+        return read
 
     def _security_discover_helper_clock(self, stack) -> None:
         """A local series, var or TA history needs a clock in its own right."""
@@ -10185,6 +10367,7 @@ class SecurityEmitter:
             for depth, site in enumerate(path):
                 children.setdefault(path[:depth], set()).add(site)
         outer_arg_sec = self._security_arg_history_sec
+        outer_opened_arguments = getattr(self, "_security_opened_arguments", None)
         outer_arg_values = self._security_arg_call_values
         outer_arg_globals = self._security_arg_globals
         outer_arg_global_values = self._security_arg_global_values
@@ -10200,6 +10383,9 @@ class SecurityEmitter:
             self._security_eval_info[item["sec_id"]].get("pre_call_globals") or ()
         )
         self._security_arg_call_values = {}
+        # (path of the written call, parameter) -> the local that holds its
+        # argument where the evaluator opens (``_security_open_ta_arguments``).
+        self._security_opened_arguments = {}
         inventory = self._security_arg_inventory.get(item["sec_id"], {})
         self._security_arg_globals = {
             node.name: node
@@ -10213,6 +10399,7 @@ class SecurityEmitter:
             self._security_arg_history_sec = outer_arg_sec
             self._active_security_pre_call_globals = outer_pre_call_globals
             self._security_arg_call_values = outer_arg_values
+            self._security_opened_arguments = outer_opened_arguments
             self._security_arg_globals = outer_arg_globals
             self._security_arg_global_values = outer_arg_global_values
             self._security_sample_lines = outer_sample_lines
@@ -10394,6 +10581,9 @@ class SecurityEmitter:
                     # the same written variant share this evaluator local.
                     register_sample(self._security_call_ta, idx, variant)
                     continue
+                self._security_open_ta_arguments(
+                    sec_id, self.ctx.ta_call_sites[idx], variant.get("binding_stack", ()),
+                    ta_results, security_mutable_names, lines)
                 self._emit_security_prologue_ta(
                     sec_id, idx, variant, ta_results, security_mutable_names, lines,
                 )
@@ -11106,7 +11296,7 @@ class SecurityEmitter:
         emitted_lines: list[str] | None = None,
         *,
         expected_type: str | None = None,
-        argument_values: dict[int, str] | None = None,
+        argument_values: dict[int, _SecurityArgumentSample] | None = None,
         lower_call=None,
     ) -> str:
         """Build C++ expression for a security evaluator.
@@ -11150,7 +11340,7 @@ class SecurityEmitter:
             if string_global and expr_node.name in security_mutable_names:
                 return f"{self._security_state_name(sec_id, expr_node.name)}[0]"
             sample = self._security_sampled_argument(expr_node.name, helper_binding_stack)
-            if sample is not None:
+            if sample is not None and not sample.held:
                 return sample.current
             raw_cpp = self._security_raw_cpp.get(expr_node.name)
             if raw_cpp is not None:
@@ -11160,6 +11350,9 @@ class SecurityEmitter:
                 binding = self._security_lookup_helper_binding_context(
                     expr_node.name, helper_binding_stack
                 )
+                if binding is None and sample is not None:
+                    # The argument is a global with the parameter's own name.
+                    return sample.current
             if binding is not None:
                 bound, bound_stack = binding
                 if isinstance(bound, str):
@@ -11167,7 +11360,7 @@ class SecurityEmitter:
                     if series_name is not None:
                         return self._security_helper_series_value(series_name, "0")
                     return bound
-                rendered = self._build_security_expr(
+                rendered = sample.current if sample is not None else self._build_security_expr(
                     sec_id,
                     bound,
                     ta_range,
@@ -12098,11 +12291,11 @@ class SecurityEmitter:
                 if literal is not None:
                     return literal
                 if argument_values is None:
-                    arguments = self._security_sparse_value_arguments(expr_node, helper_binding_stack)
+                    arguments = self._security_arguments_ahead(expr_node, helper_binding_stack)
                     if arguments:
                         return self._security_call_with_value_arguments(
                             expr_node, arguments, sec_id, ta_range, ta_results, resolving,
-                            security_mutable_names, helper_binding_stack)
+                            security_mutable_names, helper_binding_stack, emitted_lines)
                 if id(expr_node) in self._security_arg_inventory.get(sec_id, {}):
                     # Reach shared refusals before a linear helper's eager TA
                     # or loop emission, in legacy mode as well as requested.
@@ -12137,7 +12330,7 @@ class SecurityEmitter:
 
                 def argument_value(arg, stack, target_lines):
                     if argument_values and id(arg) in argument_values:
-                        return argument_values[id(arg)]
+                        return argument_values[id(arg)].current
                     return self._build_security_expr(
                         sec_id, arg, ta_range, ta_results, resolving,
                         security_mutable_names, stack, target_lines)
@@ -12146,8 +12339,7 @@ class SecurityEmitter:
                     for callee_frame in plan["binding_stack"][len(helper_binding_stack):]:
                         for param, arg in callee_frame.items():
                             if id(arg) in argument_values:
-                                callee_frame.samples[param] = _SecurityArgumentSample(
-                                    argument_values[id(arg)], None)
+                                callee_frame.samples[param] = argument_values[id(arg)]
                 sparse_body = self._security_sparse_call_prelude(
                     sec_id, plan["binding_stack"], len(helper_binding_stack),
                     argument_value)
@@ -13216,7 +13408,7 @@ class SecurityEmitter:
         if isinstance(node, Identifier):
             sample = self._security_sampled_argument(
                 node.name, helper_binding_stack, type_query=True)
-            if sample is not None:
+            if sample is not None and not sample.held:
                 return sample.completed_type in (None, "double")
         history_type = self._security_sparse_history_type(node, helper_binding_stack)
         if history_type is not None:
