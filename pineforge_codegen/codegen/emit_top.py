@@ -2282,17 +2282,20 @@ private:
         column = f', "{self._cpp_string_escape(column)}"' if column else ""
         chart_args = f"{sec_id}, {tf_expr}, input_tf_"
         feed_args = f"{sec_id}, _pf_symbol, {tf_expr}, input_tf_"
+        ignore_node = info.get("ignore_invalid_node")
+        if ignore_node is None:
+            ignore = "false"
+        elif isinstance(ignore_node, BoolLiteral):
+            ignore = "true" if ignore_node.value else "false"
+        else:
+            ignore = f"static_cast<bool>({self._security_tf_runtime_expr(ignore_node)})"
         if info.get("is_lower_tf_array"):
             register = RUNTIME_REGISTER_SECURITY_LOWER_TF_EVAL_FN
+            # The engine's own default is false.
+            if ignore != "false":
+                feed_args += f", {ignore}"
         else:
             register = RUNTIME_REGISTER_SECURITY_EVAL_FN
-            ignore_node = info.get("ignore_invalid_node")
-            if ignore_node is None:
-                ignore = "false"
-            elif isinstance(ignore_node, BoolLiteral):
-                ignore = "true" if ignore_node.value else "false"
-            else:
-                ignore = f"static_cast<bool>({self._security_tf_runtime_expr(ignore_node)})"
             # A symbol resolved to the chart at setup uses the same candle
             # transform as a statically known chart symbol.
             chart_args += f", {la}, {go}" + (", true" if info.get("heikinashi") else "")
