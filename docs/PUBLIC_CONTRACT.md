@@ -473,10 +473,10 @@ From 1.1.0 on, `transpile_full()`'s result and `gate/glue.py`'s
 fields are unchanged). Request discovery does not change the emitted C++.
 
 `requests` lists, in source order, every request site that reads another
-symbol's feed: a `request.security` of another symbol whose value can reach a
-trade. A run supplies such bars as one feed per (symbol string, timeframe) and
-the engine matches both byte for byte, so each entry states them as the
-generated code computes them before the first bar:
+symbol's feed: a `request.security` or `request.security_lower_tf` of another
+symbol whose value can reach a trade. A run supplies such bars as one feed per
+(symbol string, timeframe) and the engine matches both byte for byte, so each
+entry states them as the generated code computes them before the first bar:
 
 ```json
 {"line": 7, "fn": "request.security",
@@ -488,8 +488,8 @@ generated code computes them before the first bar:
 | Field | Value |
 | --- | --- |
 | `line` | The 1-based line of the `request.security` call. A helper's request is listed once per symbol and timeframe its call paths pass, each at the request's line. |
-| `fn` | The Pine function, `"request.security"`. |
-| `symbol` | `{"kind": "literal", "value"}`: the exact key, exchange prefix and suffix kept (`"BINANCE:ETHUSDT.P"`). `{"kind": "input", "title", "default"}`: an `input.symbol`, `input.string` or string `input()` (`ticker.standard` / `ticker.inherit` of one too); the key is the run's value of the input, overridden under `title` (the manifest's override key), else `default`. `{"kind": "computed", "expr"[, "value"][, "inputs"]}`: `expr` spells the expression as written, `value` is its key at the inputs' defaults when literals and inputs compute it (string `+`, `==`, `!=`, `and`, `or`, `not`, `?:`; never the chart's own `syminfo.*` strings), and `inputs` names the override keys of the inputs it reads. `{"kind": "unresolvable", "expr"}`: a request whose symbol, timeframe or expression PineForge cannot key before the first bar; no feed serves it, and the run stops where its value is read. |
+| `fn` | The Pine function, `"request.security"` or `"request.security_lower_tf"`. |
+| `symbol` | `{"kind": "literal", "value"}`: the exact key, exchange prefix and suffix kept (`"BINANCE:ETHUSDT.P"`). `{"kind": "input", "title", "default"}`: an `input.symbol`, `input.string` or string `input()` (`ticker.standard` / `ticker.inherit` of one too); the key is the run's value of the input, overridden under `title` (the manifest's override key), else `default`. `{"kind": "computed", "expr"[, "value"][, "inputs"]}`: `expr` spells the expression as written, `value` is its key at the inputs' defaults when literals and inputs compute it (string `+`, `==`, `!=`, `and`, `or`, `not`, `?:`; never the chart's own `syminfo.*` strings), and `inputs` names the override keys of the inputs it reads. `{"kind": "unresolvable", "expr"}`: a request whose symbol, timeframe or expression PineForge cannot key before the first bar; no feed serves it, and the run stops where its value is read. An empty `default` or `value` is the chart's own symbol. |
 | `timeframe` | `{"kind": "literal", "value"}` in the engine's spelling: whole minutes (`"240"`), `<n>D`, `<n>W`, `<n>M` or `<n>S` (`"1D"`), Pine's bare `"D"` / `"W"` / `"M"` / `"S"` as `"1D"` / `"1W"` / `"1M"` / `"1S"`; other text is kept as written and no feed matches it. `{"kind": "chart"}`: `timeframe.period`, `timeframe.main_period` or `""`, the chart's timeframe (a run that reads another symbol's feed takes the chart's bars unaggregated). `{"kind": "input", "title", "default"}`: an input's raw value, spelled by the same rule, `""` the chart's. `{"kind": "computed", "expr"[, "value"][, "inputs"]}` as for the symbol, a `switch` of one-expression arms included (no matching arm and no default is the chart's); an empty `value` is the chart's timeframe. |
 | `lookahead`, `gaps` | Booleans: `barmerge.lookahead_on`, `barmerge.gaps_on`. |
 | `ignore_invalid_symbol` | `false` when omitted, else its value (at the inputs' defaults), `null` when not computable. |
@@ -498,11 +498,15 @@ generated code computes them before the first bar:
 A request whose value reaches only plots, alerts, tables or logs is lowered to
 `na` and reads no feed; a request in a helper nothing calls never runs. Neither
 is listed. Nor are requests that read no other symbol's bars: the chart's own
-symbol (`syminfo.tickerid`, `syminfo.ticker` and `ticker.*` of them), a
-`request.security_lower_tf` of another symbol (the run stops where it is
-evaluated), and `request.earnings` / `dividends` / `splits` / `financial`
-(recorded series, not bars). A symbol string equal to the chart's at run time
-reads the chart.
+symbol (`syminfo.tickerid`, `syminfo.ticker`, the empty string `""` and
+`ticker.*` of them), and `request.earnings` / `dividends` / `splits` /
+`financial` (recorded series, not bars). A `request.security_lower_tf` follows
+its symbol as `request.security` does: it reads another symbol's feed, and only
+without a feed does the run stop, where the value is read. A symbol string equal
+to the chart's at run time reads the chart, and so does an empty one where the
+script can compute it (the literal `""`, or an input that starts empty). A
+request with an input that starts empty follows the input: left empty, it reads
+the chart and does not stop the run.
 
 ## Released contract
 

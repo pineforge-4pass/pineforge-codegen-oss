@@ -106,9 +106,11 @@ you delete or weaken the special case, the test will tell you.
    the chart and another's its pinned feed, or stops the run where read
    (never the chart's bars in its place); one reaching display sinks only
    warns and keeps its chart-symbol lowering. Safe
-   forms include `syminfo.tickerid`, `syminfo.ticker`, and
-   `ticker.inherit/standard/heikinashi(<chart sym>)` (`ticker.inherit`'s
-   symbol is its second argument). `gaps` and
+   forms include `syminfo.tickerid`, `syminfo.ticker`, the empty string
+   `""` and `ticker.inherit/standard/heikinashi(<chart sym>)`
+   (`ticker.inherit`'s symbol is its second argument). An input that starts
+   empty can select the chart's or another symbol, as a ternary does.
+   `gaps` and
    `lookahead` must be the literal `barmerge.gaps_*` /
    `barmerge.lookahead_*` member access (codegen does not parse other
    shapes). `barmerge.lookahead_on` is ACCEPTED with a repaint WARNING —

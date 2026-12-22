@@ -223,11 +223,14 @@ def _request_name(node) -> str | None:
 
 
 def is_chart_symbol(node) -> bool:
-    """The host supplies the chart's identity before any feed is selected."""
+    """The host supplies the chart's identity before any feed is selected.
+    An empty symbol string is the chart's own too."""
     from .analyzer.value_bindings import ValueBindings
     from .codegen.helpers_syminfo import ChartSymbol
     from .codegen.tables import SYMINFO_MEMBER_MAP
 
+    if isinstance(node, StringLiteral):
+        return node.value == ""
     return (isinstance(node, MemberAccess)
             and ValueBindings.namespace_name(node.object) == "syminfo"
             and isinstance(SYMINFO_MEMBER_MAP.get(node.member), ChartSymbol))

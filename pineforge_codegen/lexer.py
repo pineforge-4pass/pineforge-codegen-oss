@@ -5,7 +5,7 @@ Improvements over tokens.py:
 - Scientific notation support (1.5e-3)
 - Leading-dot float support (.5 -> 0.5)
 - PERCENT_EQUALS operator (%=)
-- IMPORT and METHOD keywords
+- IMPORT keyword (``method`` is a name; the parser reads a method declaration)
 - Uses Diagnostic/CompileError for malformed tokens instead of silent skips
 """
 
@@ -100,7 +100,6 @@ class TokenType(Enum):
     FALSE = auto()
     NA = auto()
     IMPORT = auto()
-    METHOD = auto()
     IN = auto()
 
     # Color literal (#rrggbb / #rrggbbaa)
@@ -150,7 +149,6 @@ KEYWORDS: dict[str, TokenType] = {
     "false": TokenType.FALSE,
     "na": TokenType.NA,
     "import": TokenType.IMPORT,
-    "method": TokenType.METHOD,
     "in": TokenType.IN,
     "int": TokenType.TYPE_INT,
     "float": TokenType.TYPE_FLOAT,

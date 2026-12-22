@@ -35,10 +35,10 @@ direct literal returns and bare `ValueError` raises in both visitors.
 |---|---|---|
 | `visit_expr.py:967,1429` | Missing namespace constant or drawing member | PF-E5105, `Undeclared identifier` with the full dotted name. Declared enum members and drawing collections resolve first. |
 | `visit_expr.py:972,1415,1425` | Unknown field of `dayofweek`, `strategy.opentrades` or `strategy.closedtrades` | PF-E5106, `Object has no field` with just the field name. |
-| `visit_call.py:2616,4296,4390` | An empty array keyword binding or a trade getter missing `trade_num` | PF-E5107 names the first missing parameter and the function. The getter and direct text comparison share the same check. |
-| `visit_call.py:2683,2831,3418,4386` | Unknown function on a visual namespace without remaining methods, `request` or `timeframe` | PF-E5108, `Could not find function or function reference` with the dotted name. Table methods remain open. |
-| `visit_call.py:4885,4916`, `drawing.py:532,593,605` | A `str`, drawing or `chart.point.copy` call without a required argument | PF-E5107 names the first missing parameter and the function. |
-| `visit_call.py:4709`, `security.py:5849` | A `math` constant or a `syminfo` variable called as a function | PF-E5108, in a requested expression too. |
+| `visit_call.py:2962,4564,4729` | An empty array keyword binding or a trade getter missing `trade_num` | PF-E5107 names the first missing parameter and the function. The getter and direct text comparison share the same check. |
+| `visit_call.py:3029,3184,3780,4719` | Unknown function on a visual namespace without remaining methods, `request` or `timeframe` | PF-E5108, `Could not find function or function reference` with the dotted name. Table methods remain open. |
+| `visit_call.py:4903,4934`, `drawing.py:535,596,608` | A `str`, drawing or `chart.point.copy` call without a required argument | PF-E5107 names the first missing parameter and the function. |
+| `visit_call.py:4727`, `security.py:6033` | A `math` constant or a `syminfo` variable called as a function | PF-E5108, in a requested expression too. |
 
 ### Values and earlier guards
 
@@ -58,8 +58,8 @@ direct literal returns and bare `ValueError` raises in both visitors.
 | `visit_call.py:2677-2694` | Visual calls | Chart points, polyline handles and bound script functions have separate paths. Table and plot values remain open. |
 | `visit_call.py:2829` | External data | A declared feed without data can still produce `na`. An unknown request cannot. |
 | `visit_call.py:2984,3114` | `timestamp` and `barssince` | Numeric, timezone and date string overloads retain their lowerings and diagnostics. Bare `barssince` keeps PF-E1040. |
-| `visit_call.py:4248,4282,4294` | Trade and strategy calls | The existing PF-E1044 guard covers `strategy.opentrades.exit_time` and the other exit accessors. Unknown trade accessors and strategy calls retain PF-E1045. |
-| `visit_call.py:2656,4442,4455,4464,4468` | Color calls | Missing required arguments retain PF-E2025, unknown functions PF-E1053. Gradients interpolate packed channels. Only an unread local gradient without effects uses a zero initializer. |
+| `visit_call.py:4516,4550,4562` | Trade and strategy calls | The existing PF-E1044 guard covers `strategy.opentrades.exit_time` and the other exit accessors. Unknown trade accessors and strategy calls retain PF-E1045. |
+| `visit_call.py:3002,4781,4794,4803,4807` | Color calls | Missing required arguments retain PF-E2025, unknown functions PF-E1053. Gradients interpolate packed channels. Only an unread local gradient without effects uses a zero initializer. |
 
 ### Array calls and remaining emitter gaps
 
@@ -85,7 +85,7 @@ is missing `id1`, while `array.covariance(id1 = a)` is missing `id2`.
 | `table.all` (`visit_expr.py:1380`) | It needs a live table collection. |
 | A table field in a user-defined record (`visit_expr.py:1001`) | The backing record omits the field and a read emits zero. It needs a storable table handle. |
 | Malformed color literal | The color literal helper returns zero when it cannot decode the digits. A TradingView compile result, and the value if accepted, are needed. |
-| One-argument `color.new(c)` in an imported v5 library (`visit_call.py:4490`) | The older overload needs a confirmed transparency rule. |
+| One-argument `color.new(c)` in an imported v5 library (`visit_call.py:4829`) | The older overload needs a confirmed transparency rule. |
 | `ta.*` function with no lowering | The support checker refuses the name in every position. Without that check the fallback emits `na` with a comment. |
 | `syminfo.*` function with no lowering | The support checker refuses the name in every position. Without that check the fallback emits `na` with a comment, except for a variable called as a function, which PF-E5108 refuses. |
 | Declared requests without feed data (`visit_call.py:2830`) | Each needs its own data source and result contract. |

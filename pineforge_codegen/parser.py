@@ -430,7 +430,7 @@ class Parser:
             return self._parse_expr_or_assign_stmt()
 
         # method declaration: method name(TypeName self, ...) =>
-        if cur.type == TokenType.METHOD:
+        if self._is_method_def():
             return self._parse_method_def()
 
         if cur.type == TokenType.IDENT:
@@ -541,6 +541,14 @@ class Parser:
             return False
         return True
 
+    def _is_method_def(self) -> bool:
+        """``method`` declares a method only before a name and an opening
+        bracket, at the start of a statement; anywhere else it is a name."""
+        cur = self._current()
+        return (cur.type == TokenType.IDENT and cur.value == "method"
+                and self._peek().type == TokenType.IDENT
+                and self._peek(2).type == TokenType.LPAREN)
+
     def _is_func_def(self) -> bool:
         """Look ahead to check if this is a function definition: name(args) =>"""
         if self._current().type != TokenType.IDENT or self._peek().type != TokenType.LPAREN:
@@ -587,7 +595,7 @@ class Parser:
         export_tok = self._advance()  # consume 'export'
         cur = self._current()
         node = None
-        if cur.type == TokenType.METHOD:
+        if self._is_method_def():
             node = self._parse_method_def()
         elif cur.type == TokenType.IDENT:
             if (cur.value in ("type", "enum")

@@ -3639,12 +3639,17 @@ class CallVisitor:
                             name = func_name
                             self._codegen_error(node, f"matrix.{name}(...) is not implemented in PineForge runtime.")
                     else:
-                        if not isinstance(recv_node, _Ident):
-                            self._codegen_error(node, f"matrix.{func_name} receiver must be a variable reference")
-                        recv_name = recv_node.name
-                        recv_spec = self._collection_spec_for_name(recv_name)
+                        # A call's result lasts to the end of the expression, so
+                        # the function reads it there and the call runs once.
+                        recv_spec = (self._type_spec_from_expr(matrix_receiver)
+                                     if isinstance(matrix_receiver, FuncCall) else None)
                         if recv_spec is None or recv_spec.kind != "matrix":
-                            self._codegen_error(node, f"matrix.{func_name}: receiver '{recv_name}' is not a known matrix variable")
+                            if not isinstance(recv_node, _Ident):
+                                self._codegen_error(node, f"matrix.{func_name} receiver must be a variable reference")
+                            recv_name = recv_node.name
+                            recv_spec = self._collection_spec_for_name(recv_name)
+                            if recv_spec is None or recv_spec.kind != "matrix":
+                                self._codegen_error(node, f"matrix.{func_name}: receiver '{recv_name}' is not a known matrix variable")
                     self._check_matrix_method_allowed(func_name, recv_spec, node)
                 if func_name == "sort":
                     if isinstance(matrix_receiver, _Ident):

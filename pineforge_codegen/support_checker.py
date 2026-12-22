@@ -60,7 +60,7 @@ from .intrinsic_binding import intrinsic_keyword_diagnostics
 from .limits import iter_ast_nodes
 from .builtin_constants import builtin_constant
 from .diagnostic_codes import render_diagnostic
-from .pine_spelling import expr_start
+from .pine_spelling import expr_start, is_input_call
 from .external_requests import (
     CHART_FALLBACK_ANNOTATION, FEED_LOWERING, FEED_WARNING_ANNOTATION,
     FOOTPRINT_COLUMN_ANNOTATION, LOWERING_ANNOTATION, NO_DATA_REQUEST_FUNCS,
@@ -2867,8 +2867,17 @@ class SupportChecker:
         self, node: ASTNode, _seen: frozenset[object] = frozenset(),
         *, require_all_paths: bool = False,
     ) -> bool:
-        if is_chart_symbol(node) and id(node.object) not in self._security_symbol_refs:
+        if is_chart_symbol(node) and (
+                isinstance(node, StringLiteral)
+                or id(node.object) not in self._security_symbol_refs):
             return True
+        # An input that starts empty can be the chart's symbol: the run may set
+        # another one, so it is not the chart's on every path.
+        if is_input_call(node):
+            default = node.args[0] if node.args else node.kwargs.get("defval")
+            default = self._request_value_index().immutable_source(default)
+            return (not require_all_paths and isinstance(default, StringLiteral)
+                    and default.value == "")
         # ticker.inherit(from_tickerid, symbol) / ticker.standard(symbol) are
         # passthrough of their symbol (ticker_symbol_arg: inherit names it
         # second), and ticker.heikinashi(symbol) is the chart's OWN symbol with

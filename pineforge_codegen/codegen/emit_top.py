@@ -91,9 +91,10 @@ from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP
 
 from ..ast_nodes import (
     BoolLiteral, ExprStmt, ForInStmt, ForStmt, FuncCall, Identifier, IfStmt,
-    MemberAccess, NumberLiteral, StringLiteral, SwitchStmt, TupleAssign,
+    MemberAccess, NumberLiteral, StringLiteral, SwitchStmt, Ternary, TupleAssign,
     TupleLiteral, VarDecl, WhileStmt,
 )
+from ..pine_spelling import is_input_call
 from ..analyzer import FuncInfo, TACallSite
 from ..analyzer.qualifiers import risk_rule_setup
 from ..analyzer.value_bindings import ValueBindings
@@ -2245,6 +2246,28 @@ private:
             ])
         lines.append("#endif")
 
+    def _security_symbol_may_be_empty(self, node) -> bool:
+        """Whether the symbol string the run computes for ``node`` can be empty:
+        the literal ``""`` or an input that starts empty, read through names,
+        ``?:`` arms and the ``ticker.*`` passthroughs."""
+        from ..security_contexts import ticker_symbol_arg
+
+        node = self._security_tf_inventory().index.immutable_source(node)
+        if isinstance(node, StringLiteral):
+            return node.value == ""
+        if isinstance(node, Ternary):
+            parts = (node.true_val, node.false_val)
+        elif is_input_call(node):
+            parts = (node.args[0] if node.args else node.kwargs.get("defval"),)
+        elif (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+              and ValueBindings.namespace_name(node.callee.object) == "ticker"
+              and node.callee.member in ("inherit", "standard", "heikinashi")):
+            parts = (ticker_symbol_arg(node),)
+        else:
+            return False
+        return any(part is not None and self._security_symbol_may_be_empty(part)
+                   for part in parts)
+
     def _emit_foreign_security_registration(
             self, info: dict, tf_expr: str, la: str, go: str, lines: list[str],
             ticker: str | None = None) -> None:
@@ -2282,10 +2305,17 @@ private:
             f"                _pf_sec_missing_{sec_id} = false;",
         ]
         feed = f"if (_pf_symbol_data_installed(_pf_symbol, {tf_expr}{column})) {{"
+        named = [f"            const std::string _pf_symbol = {symbol};"]
+        if self._security_symbol_may_be_empty(info["symbol_node"]):
+            named = [
+                f"            std::string _pf_symbol = {symbol};",
+                "            // An empty symbol is the chart's own.",
+                "            if (_pf_symbol.empty()) _pf_symbol = syminfo_.tickerid;",
+            ]
         lines.extend([
             "#ifdef PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1",
             "        {",
-            f"            const std::string _pf_symbol = {symbol};",
+            *named,
             *chart,
             ("            } else " if chart else "            ") + feed,
             f"                {register}({feed_args});",

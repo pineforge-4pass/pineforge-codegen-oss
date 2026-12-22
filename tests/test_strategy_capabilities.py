@@ -125,7 +125,8 @@ def test_on_close_settings_compose_across_order_shapes():
     ('htf = "D"\nh = request.security(syminfo.tickerid, htf, close)', 'D', False, 'chart'),
     ('f(tf) => request.security(syminfo.tickerid, tf, close)\nh = f("5")', '5', False, 'chart'),
     ('sym = ticker.heikinashi(syminfo.tickerid)\nh = request.security(sym, "5", close)', '5', True, 'chart'),
-    ('h = request.security("", "5", close)', '5', False, 'auxiliary'),
+    # TradingView reads the chart's own symbol for an empty one.
+    ('h = request.security("", "5", close)', '5', False, 'chart'),
 ])
 def test_receipts_use_the_registration_lowering(body, clock, heikinashi, feed):
     source = f'//@version=6\nstrategy("lowering")\n{body}\nif h > close\n    strategy.entry("L", strategy.long)'
