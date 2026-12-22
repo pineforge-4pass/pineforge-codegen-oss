@@ -535,29 +535,6 @@ class CallHandlers:
         proof = resolver.expression(node) or resolver._scalar(node, 0, contract="input")
         return proof.value if proof is not None else None
 
-    def _is_daily_vwap_anchor(self, node, _seen=frozenset()) -> bool:
-        """Recognize PineForge's established default VWAP anchor."""
-        if isinstance(node, FuncCall):
-            callee = node.callee
-            if (
-                isinstance(callee, MemberAccess)
-                and isinstance(callee.object, Identifier)
-                and callee.object.name == "timeframe"
-                and callee.member == "change"
-                and len(node.args) + len(node.kwargs) == 1
-            ):
-                tf = node.args[0] if node.args else node.kwargs.get("timeframe")
-                return isinstance(tf, StringLiteral) and tf.value in {"D", "1D"}
-            return False
-        if isinstance(node, Identifier) and node.name not in _seen:
-            if node.name in getattr(self, "_global_reassigned_names", set()):
-                return False
-            expr = self._global_expr_map.get(node.name)
-            return expr is not None and self._is_daily_vwap_anchor(
-                expr, _seen | {node.name}
-            )
-        return False
-
     def _conditional_call_ids(self) -> set[int]:
         """The calls of the script's own statements that an ``if`` / ``else``
         block runs, by node id: each is skipped on the bars where its block
@@ -841,11 +818,11 @@ class CallHandlers:
         member_name = f"_ta_{func_name}_{self._ta_counter}"
         returns_tuple = func_name in TA_TUPLE_RETURNS
 
-        # vwap_bands special dispatch: ta.vwap(source, anchor, stdev_mult)
+        # vwap_bands special dispatch: ta.vwap(source, stdev_mult=...), the
+        # band form without an anchor.
         # ctor receives stdev_mult only; compute receives source only.
-        # The anchor arg (index 1) is the Pine-level "when to reset" series;
-        # our VWAPBands wrapper resets on the symbol's session day, the
-        # default anchor, which is the only one the support checker admits.
+        # VWAPBands resets on the symbol's session day, the default anchor;
+        # a call that writes an anchor took the anchored class above.
         if func_name == "vwap_bands":
             ctor_args: list[str] = []
             if len(all_args) >= 3 and all_args[2] is not None:

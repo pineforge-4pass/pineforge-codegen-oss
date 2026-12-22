@@ -340,7 +340,7 @@ def transpile_full(pine_source: str, *, check_support: bool = True,
       surfaced (e.g. ``initial_capital``, ``pyramiding``).
     - ``diagnostics``: the warnings and notes (:class:`~pineforge_codegen.errors.Diagnostic`,
       ``Level.WARNING`` / ``Level.NOTE``) the support checker and the analyzer raised for a
-      script that transpiled -- e.g. an approximated ``ta.vwap`` anchor. An
+      script that transpiled -- e.g. a read of ``bar_index``. An
       error still raises ``CompileError``, which carries nonfatal diagnostics too.
     - ``requests``: every request site that reads another symbol's feed,
       by line: its symbol and timeframe as registration computes them
