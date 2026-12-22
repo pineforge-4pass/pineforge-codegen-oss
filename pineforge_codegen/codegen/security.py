@@ -13739,7 +13739,9 @@ class SecurityEmitter:
             if isinstance(n, MemberAccess):
                 namespace = ValueBindings.namespace_name(n.object)
                 if (namespace in _SECURITY_PURE_MEMBER_NAMESPACES
-                        or (namespace == "session" and n.member in _SECURITY_PURE_SESSION_MEMBERS)):
+                        or (namespace == "session" and n.member in _SECURITY_PURE_SESSION_MEMBERS)
+                        # A member of the script's own enum is a constant.
+                        or n.member in self._enum_defs.get(namespace, ())):
                     continue
             if isinstance(n, FuncCall) and not self._security_user_call_site(n):
                 func_name, namespace = self._resolve_callee(n.callee)
