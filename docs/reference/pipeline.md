@@ -25,7 +25,10 @@ retains written argument order and source locations.
 1. `pragmas.extract_pf_trace_pragmas` — pulls `// @pf-trace name=expr`
   comments out before the lexer strips comments.
 2. `Lexer` → `Parser` → `Program` AST. Before the support check,
-  `library_inline.inline_libraries` inlines the libraries the script imports
+  `library_inline.inline_libraries` inlines the libraries the script imports,
+  `function_overloads.separate_builtin_types` gives a type named like a
+  built-in namespace (`type line`) a private name, and with it each written
+  type, `line.new(...)` and `line.copy(object)` that follow the declaration,
   and `block_locals.rename_block_locals` names apart the block declarations a
   previous run asked for.
 3. `support_checker.check_support_or_raise` — rejects any Pine surface

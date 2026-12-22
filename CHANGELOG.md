@@ -243,6 +243,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - `str.length` and `str.substring` count a long text eight bytes at a time, with the same result.
 - Fixed: A method may have the name of a built-in namespace, as on TradingView: `method strategy(float price) => price + 1`, then `close.strategy()`. PineForge refused such a script. Only the name `text` stays refused; TradingView refuses it too ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: `float`, `int`, `bool` and `string` may name a variable, a function, a method, a parameter, a loop's variable, a field or a member of an enum, as on TradingView: `add(float) => float + 1`. `strategy` and `indicator` may name a function. PineForge refused such a script ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
+- Fixed: A type of the script may have the name of a built-in namespace, as on TradingView: `type line`, then `item = line.new(close)`. The namespace keeps its own functions beside it. PineForge refused such a script ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 
 ## 1.16.0 — 2026-12-10
 

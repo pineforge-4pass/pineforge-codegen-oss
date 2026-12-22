@@ -122,6 +122,7 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
         support_diagnostics = []
         if check_support:
             support_diagnostics = _support_diagnostics(ast, filename=filename)
+            _restore_authored_names(ast, support_diagnostics)
             if any(d.level == Level.ERROR for d in support_diagnostics):
                 raise CompileError(support_diagnostics)
         budget.check(phase=Phase.ANALYZER)

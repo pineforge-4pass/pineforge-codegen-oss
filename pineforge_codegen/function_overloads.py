@@ -30,7 +30,7 @@ from .array_binding import array_result_spec
 from .ast_nodes import (
     ArgOrder, ASTNode, Assignment, BinOp, EnumDecl, ForInStmt, ForStmt, FuncCall,
     FuncDef, Identifier, IfStmt, MemberAccess, MethodDef, Program, Subscript, SwitchStmt,
-    TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
+    TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
 from .errors import CompileError, Diagnostic, Level, Phase
 from .limits import TimeBudget, syntax_children
@@ -54,6 +54,9 @@ _NUMBERS = frozenset({"int", "float", "number"})
 # The other types a value can go to: an int goes to a float, and a value known
 # only as a number or as a plain value can have any of those types.
 _OPEN_TYPES = {"int": _NUMBERS, "number": _NUMBERS, "plain": _SCALAR_TYPES.keys()}
+# Each type in a written type such as ``map<string, chart.point>``; the word
+# before ``<`` is the collection itself.
+_TYPE_WORD = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\b(?!\s*<)")
 
 
 def _nodes(root: ASTNode):
@@ -530,11 +533,73 @@ def bind_visible_calls(root, visible, budget):
             node.callee.name = visible.get(node.callee.name, node.callee.name)
 
 
+def separate_builtin_types(program: Program, budget: TimeBudget | None = None) -> None:
+    """Name a type apart from the built-in namespace it is spelled like.
+
+    From its declaration on, the script's ``type line`` is meant wherever a
+    type is written, by ``line.new(...)`` and by ``line.copy(object)``. Any
+    other member stays the namespace's: ``math.abs(x)`` beside ``type math``,
+    ``array.new<float>()`` beside ``type array``.
+    """
+    from .analyzer.base import _BUILTIN_NAMESPACE_NAMES
+    from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
+
+    # Pine keeps the word ``text`` for itself; no type may have it.
+    namespaces = _BUILTIN_NAMESPACE_NAMES - {"text"}
+    if not any(isinstance(stmt, TypeDecl) and stmt.name in namespaces
+               for stmt in program.body):
+        return
+    allocate = _identity_allocator(program)
+    visible: dict[str, str] = {}
+
+    def written(hint):
+        return hint and _TYPE_WORD.sub(lambda word: visible.get(word[0], word[0]), hint)
+
+    for statement in program.body:
+        if isinstance(statement, TypeDecl) and statement.name in namespaces:
+            name = statement.name
+            if name not in visible:
+                visible[name] = allocate(f"pf_type_{name}")
+            statement.name = visible[name]
+        # A library never sees the types of the script that imports it.
+        if not visible or (statement.annotations or {}).get("library"):
+            continue
+        for node in _nodes(statement):
+            if budget is not None:
+                budget.check(node.loc, phase=Phase.ANALYZER)
+            notes = node.annotations or {}
+            for key in ("param_type_hints", "template_args"):
+                if key in notes:
+                    notes[key] = [written(hint) for hint in notes[key]]
+            if isinstance(node, VarDecl):
+                node.type_hint = written(node.type_hint)
+            elif isinstance(node, MethodDef):
+                node.type_name = written(node.type_name)
+            elif isinstance(node, TypeDecl):
+                for item in node.fields:
+                    item.type_name = written(item.type_name)
+            elif isinstance(node, FuncCall):
+                callee = node.callee
+                if (isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier)
+                        and (callee.member == "new"
+                             and not (callee.annotations or {}).get("template_args")
+                             or callee.member == "copy" and (node.args or node.kwargs))):
+                    callee.object.name = visible.get(callee.object.name, callee.object.name)
+    program.annotations = {
+        **(program.annotations or {}),
+        AUTHORED_LOCAL_NAMES: {
+            **(program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {}),
+            **{private: name for name, private in visible.items()},
+        },
+    }
+
+
 def separate_builtin_functions(program: Program, budget: TimeBudget | None = None) -> None:
     """Bind bare calls before any pass interprets a built-in spelling."""
     from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
     from .codegen.tables import SKIP_FUNC_NAMES
 
+    separate_builtin_types(program, budget)
     bare = (BUILTIN_FUNCTIONS.keys() | SKIP_FUNC_NAMES | _SCALAR_TYPES.keys()
             | {"barssince", "strategy", "indicator"})
     if not any(isinstance(stmt, FuncDef) and stmt.name in bare for stmt in program.body):

@@ -78,7 +78,7 @@ is missing `id1`, while `array.covariance(id1 = a)` is missing `id2`.
 
 | Construct | What remains to establish or implement |
 | --- | --- |
-| A declared record named `syminfo` | The support checker reads `syminfo.factor` as a namespace member. The analyzer also checks declarations of objects named like builtin namespaces. A TradingView compile result for the declaration and an observed field read are needed. |
+| An object named `syminfo` | A type of that name is lowered. The analyzer refuses an object named like a built-in namespace, as TradingView does for `box` and `line`, but the support checker reads `syminfo.factor` as a namespace member before that. A TradingView compile result for the object is needed. |
 | A record named `xloc`, `yloc` or `extend` in a drawing call | The coordinate and extension helpers select literal modes from the spelling. A TradingView example must establish which declarations are legal and the mode chosen from the record's field. |
 | A declared function named `barssince` | The checker and emitter refuse the bare call. The declaration of `ta.barssince` does not establish whether a script can declare and call its own `barssince`. A corpus example or capture of that call is needed. |
 | Visual calls used in an expression (`visit_call.py:2684,2694`) | Table calls need signatures and storable handles. Plot references need identity even without rendering. |
