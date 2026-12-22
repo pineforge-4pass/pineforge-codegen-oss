@@ -226,14 +226,16 @@ plot(close, color = shade)
     from pineforge_codegen.codegen.helpers import cpp_code_only
 
     math_cpp, price_cpp = discarded("math"), discarded("price")
-    for cpp, receiver in ((math_cpp, "pf_safe_math"), (price_cpp, "price")):
+    # docs/reference/pipeline.md gives a value a private spelling where a method
+    # of it would read as a call of a namespace.
+    for cpp, receiver in ((math_cpp, "math__pfvar1"), (price_cpp, "price")):
         code = cpp_code_only(cpp)
         # Exclude the method definition with its double parameter.
         calls = re.findall(r"\b(_udt_float_touch\w*)\s*\((?!\s*double\b)", code)
         assert len(calls) == 1, calls
         assert f"_pf_gradient_v = ({calls[0]}({receiver}));" in code
 
-    assert re.sub(r"\bpf_safe_math\b", "price", math_cpp) == price_cpp
+    assert re.sub(r"\bmath__pfvar1\b", "price", math_cpp) == price_cpp
 
 
 def test_mutable_method_read_precedes_writer():
