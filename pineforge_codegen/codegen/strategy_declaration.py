@@ -61,6 +61,8 @@ _SETTING_WORDS = {
 POSSIBLE_VALUES = {
     "default_qty_type": ("fixed", "cash_per_order", "percent_of_equity"),
     "commission_type": ("percent", "cash_per_contract", "cash_per_order"),
+    "close_entries_rule": ("FIFO", "ANY"),
+    "format": ("inherit", "price", "volume", "percent"),
 }
 
 

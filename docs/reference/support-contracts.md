@@ -235,7 +235,9 @@ it with CE10042.
 A text for `default_qty_type` or `commission_type` in `strategy()` counts when
 it is the own text of one of the setting's constants, such as
 `"cash_per_order"` for `strategy.cash`. Another constant text reports PF-E5110,
-as TradingView refuses it with CE10036.
+as TradingView refuses it with CE10036. So does a word that is no value of
+`close_entries_rule` (`"FIFO"`, `"ANY"`) or of `format` (`"inherit"`, `"price"`,
+`"volume"`, `"percent"`).
 
 An aggregate `var` initializer that reads a statement-computed value (directly,
 through a user helper, or through another declaration-site `var`) runs at its

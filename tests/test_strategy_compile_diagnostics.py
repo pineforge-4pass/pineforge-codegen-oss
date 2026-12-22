@@ -75,12 +75,14 @@ def test_nonnegative_strategy_margin_is_accepted(margin):
     assert transpile_full(source)["strategyParams"]["margin_long"] == margin
 
 
-# Recorded on TradingView: default_qty_type = "cash" is CE10036, with this sentence.
-# The values of commission_type are TradingView's own list of that setting.
+# Recorded on TradingView with this sentence (CE10036): default_qty_type = "cash",
+# and an unknown word for each of the other three. The values are its own lists.
 @pytest.mark.parametrize("held", [False, True], ids=["in place", "in a variable"])
 @pytest.mark.parametrize("name, possible", [
     ("default_qty_type", '["fixed", "cash_per_order", "percent_of_equity"]'),
     ("commission_type", '["percent", "cash_per_contract", "cash_per_order"]'),
+    ("close_entries_rule", '["FIFO", "ANY"]'),
+    ("format", '["inherit", "price", "volume", "percent"]'),
 ])
 def test_a_text_that_no_constant_of_the_setting_holds_is_refused(name, possible, held):
     prefix, value = ('const string WORD = "cash"\n', "WORD") if held else ("", '"cash"')
