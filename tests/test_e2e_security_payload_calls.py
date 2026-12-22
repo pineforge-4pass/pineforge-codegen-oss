@@ -54,8 +54,9 @@ def test_payload_calls_read_the_requested_bar_like_the_tape(tmp_path_factory):
     assert len(tape) == 265
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
-    # The codegen before the lowering read the chart bar in a1, a3, a4 and a5.
-    assert len(mismatches(tape, exits["pre_fix"])) == len(tape)
+    # The codegen before the lowering read the chart bar in a1, a3, a4 and a5:
+    # not one of its exits spells TradingView's values.
+    assert all(exits["pre_fix"].get(ms) != signal for ms, signal in tape.items())
     print(f"payload calls: {len(tape)} of {len(tape)} exit Signals equal TradingView's "
           "(the codegen before the lowering: 0)")
 

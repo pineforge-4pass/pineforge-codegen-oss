@@ -39,7 +39,7 @@ def test_the_timezone_tape_replays(tmp_path):
     tape = tape_rows(f"{NAME}_eth15")
     assert len(tape) == 82
     # Entries carry their id ("L"); closes spell the facts.
-    tape = {key: value for key, value in tape.items() if key[0] == "X"}
+    tape = tape.only(lambda key, signal: key[0] == "X")
     chart = feed(engine, tmp_path, START_MS + DAY_MS + BAR_MS)
     workdir = build(tmp_path, NAME, source(NAME))
     for zone in (None, "UTC", "Etc/UTC"):

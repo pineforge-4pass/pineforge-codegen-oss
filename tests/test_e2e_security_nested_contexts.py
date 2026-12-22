@@ -23,7 +23,7 @@ from tests._e2e import (
     Build, assert_same_runs, chart_feed_head, closed_trades, execute_all, ok,
     per_bar_mismatches, skip_unless_e2e_env, trade_count,
 )
-from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests._security_tapes import engine_exits, mismatches, replay, source, tape_exits
 
 
 XSYM_TV = Path(__file__).parent / "fixtures" / "xsym_tv"
@@ -58,9 +58,9 @@ def test_nested_helper_timeframes_replay_tradingview_tape(tmp_path_factory):
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     # Overrides of both inputs move a, b and d; the literal "60" stays.
-    overridden = closed_trades(engine, base / "probe", base / "tape_chart.csv",
-                               {"A": "120", "B": "D"})
-    assert {t["exit_time"]: t["exit_comment"] for t in overridden} == exits["twin"]
+    overridden = engine_exits(engine, base / "probe", base / "tape_chart.csv",
+                              {"A": "120", "B": "D"})
+    assert overridden == exits["twin"]
     print(f"nested helper timeframes: {len(tape)} of {len(tape)} exit Signals equal "
           f"TradingView's; under A=120, B=D the probe's {len(overridden)} exits "
           "equal its literal twin's")

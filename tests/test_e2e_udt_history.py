@@ -34,6 +34,7 @@ from tests._e2e import (
     skip_unless_e2e_env, transpile_json,
 )
 from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests._tape_trades import assert_same_trades
 
 FIXTURES = Path(__file__).parent / "fixtures" / "udt_history_tv"
 TAPES = ("udth_ref", "udth_box", "udth_box2", "udth_fn", "udth_fn2", "udth_method",
@@ -72,6 +73,8 @@ def test_a_method_receivers_history_still_counts_calls(exits):
                  for ms, signal in tape.items() if engine.get(ms) != signal}
     assert len(differing) == 111
     assert all(ours == theirs - 3 for theirs, ours in differing.values())
+    # The gap is in the values: the trades are TradingView's.
+    assert_same_trades(tape.trades, engine.trades)
 
 
 def test_the_tapes_read_references():

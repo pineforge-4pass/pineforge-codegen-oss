@@ -39,6 +39,7 @@ from pineforge_codegen import transpile
 from tests._compile import compile_cpp
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import replay, source, tape_exits
+from tests._tape_trades import Rows, assert_same_trades
 
 FIXTURES = Path(__file__).parent / "fixtures" / "cgint6_tv"
 NAME = "cgint6_compositions"
@@ -52,15 +53,11 @@ TRUNCATED = {0: "11", 1: "11", 2: "11", 3: "11", 4: "11", 5: "11",
 HEAD = '//@version=6\nstrategy("composition probe")\n'
 
 
-def _field_mismatches(tape: dict[int, str], exits: dict[int, str]) -> dict[int, set]:
+def _field_mismatches(tape: Rows, exits: Rows) -> dict[int, set]:
     """Per field index, the (tape, engine) pairs that differ. Up to the
-    tape's last exit (the replay's feed runs past it) the engine exits at
-    exactly the tape's instants, each with as many fields."""
-    last = max(tape)
-    inside = {ms for ms in exits if ms <= last}
-    assert inside == set(tape), (
-        f"{len(set(tape) - inside)} tape exits missing, "
-        f"{len(inside - set(tape))} engine exits not on the tape")
+    tape's last exit (the replay's feed runs past it) the engine holds
+    exactly the tape's trades, each exit with as many fields."""
+    assert_same_trades(tape.trades, exits.trades)
     out: dict[int, set] = {}
     for ms, signal in tape.items():
         tv_fields, pf_fields = signal.split("|"), exits[ms].split("|")

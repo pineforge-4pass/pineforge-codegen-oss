@@ -32,6 +32,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
+from tests._tape_trades import assert_same_trades, tape_trades
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "krunerr_tv"
@@ -73,8 +74,10 @@ def test_epoch_ints_read_like_the_tape(runs):
         "f=1743468300000|g=1743465600000|p=1743468300001",
         "sel=1743468300000|tern=1743468300000|hit=true",
     ])
-    engine_ids = sorted(t["entry_id"] for t in closed_trades(engine, base / "int64", feed))
+    trades = closed_trades(engine, base / "int64", feed)
+    engine_ids = sorted(t["entry_id"] for t in trades)
     assert engine_ids == tape
+    assert_same_trades(tape_trades(FIXTURES / "int64_provenance_tv_trades.csv"), trades)
     print("int64 provenance:", len(tape), "entry ids equal TradingView's Signals")
 
 
@@ -89,8 +92,10 @@ def test_int_cast_of_an_epoch_keeps_it(runs):
         "it=1743468300000|first=1743466500000",
         "ts=1743468300000|fid=1743468300000",
     ])
-    engine_ids = sorted(t["entry_id"] for t in closed_trades(engine, base / "cast", feed))
+    trades = closed_trades(engine, base / "cast", feed)
+    engine_ids = sorted(t["entry_id"] for t in trades)
     assert engine_ids == tape
+    assert_same_trades(tape_trades(FIXTURES / "int64_cast_tv_trades.csv"), trades)
 
 
 def test_chart_type_reads_spell_true(runs):
@@ -103,9 +108,11 @@ def test_chart_type_reads_spell_true(runs):
     # engine refuses the second and third (fixtures/krunerr_tv/README.md).
     tape = [s for s in _entry_signals("env_facts_tv_trades.csv") if s.startswith("tf=")]
     assert tape == ["tf=15|m=15|min=true|d=false|std=true"]
-    engine_ids = [t["entry_id"] for t in closed_trades(engine, base / "env", feed)
-                  if t["entry_id"].startswith("tf=")]
+    trades = closed_trades(engine, base / "env", feed)
+    engine_ids = [t["entry_id"] for t in trades if t["entry_id"].startswith("tf=")]
     assert engine_ids == tape
+    # Times, prices and sizes read no syminfo: all three trades are compared.
+    assert_same_trades(tape_trades(FIXTURES / "env_facts_tv_trades.csv"), trades)
 
 
 def test_every_wide_slot_is_declared_int64():

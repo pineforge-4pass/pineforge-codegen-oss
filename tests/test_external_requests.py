@@ -16,8 +16,6 @@ a US-listed stock, 15-minute chart.
 
 from __future__ import annotations
 
-import csv
-import datetime as dt
 from pathlib import Path
 
 import pytest
@@ -30,12 +28,13 @@ from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp
 from tests._e2e import (
-    CORPUS_QTY_STEP, Build, closed_trades, execute_all, ok, reference_codegen,
-    skip_unless_e2e_env, transpile_json,
+    Build, closed_trades, execute_all, ok, reference_codegen, skip_unless_e2e_env,
+    transpile_json,
 )
 from tests._legacy_cpp import without_magnifier_number
 from tests._list_memory import without_list_memory
-from tests._security_tapes import TAPE_TZ, source, tape_feed
+from tests._security_tapes import source, tape_feed
+from tests._tape_trades import assert_same_trades, tape_trades, trades_in_lots
 
 
 XSYM_TV = Path(__file__).parent / "fixtures" / "xsym_tv"
@@ -308,26 +307,10 @@ def test_request_reassigned_or_inside_an_expression_stops_where_it_is_evaluated(
         assert f'{PINNED}"); return na<double>(); }}())' in cpp
 
 
-def _tape_trades(name: str) -> list[tuple[int, int, float, float]]:
-    """(entry, exit, entry price, exit price) of every trade on a tape."""
-    with (XSYM_TV / f"{name}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
-        rows = list(csv.DictReader(fh))
-    trades: dict[str, dict] = {}
-    for row in rows:
-        stamp = int(dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
-                    .replace(tzinfo=TAPE_TZ).timestamp() * 1000)
-        price = float(row["Price USDT"])
-        trade = trades.setdefault(row["Trade number"], {})
-        key = "entry" if row["Type"].startswith("Entry") else "exit"
-        trade[key], trade[key + "_price"] = stamp, price
-    return sorted((t["entry"], t["exit"], t["entry_price"], t["exit_price"])
-                  for t in trades.values())
-
-
 def test_watchlist_trades_like_the_strategy_without_it(tmp_path_factory):
     """TradingView books the same 22 trades with and without the watchlist;
     PineForge builds both, books one set of trades for the two, and holds
-    every one of TradingView's."""
+    TradingView's trades and no other."""
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("watchlist_replay")
     feed = tape_feed(engine, base)
@@ -337,14 +320,10 @@ def test_watchlist_trades_like_the_strategy_without_it(tmp_path_factory):
     for key in runs:
         ok(runs, key)
     assert runs["watch"].trades["default"] == runs["plain"].trades["default"]
-    # The recording sizes its orders on the symbol's quantity step.
-    engine_trades = {(t["entry_time"], t["exit_time"]): (t["entry_price"], t["exit_price"])
-                     for t in closed_trades(engine, base / "watch", feed,
-                                            syminfo_metadata={"qty_step": CORPUS_QTY_STEP})}
-    tape = _tape_trades("xa_watchlist")
+    tape = tape_trades(XSYM_TV / "xa_watchlist_tv_trades.csv")
     assert len(tape) == 22
-    missed = [t for t in tape if engine_trades.get(t[:2]) != pytest.approx(t[2:])]
-    assert not missed, missed[:5]
+    # The recording sizes its orders on the symbol's quantity step.
+    assert_same_trades(tape, trades_in_lots(engine, base / "watch", feed))
 
 
 def test_request_read_only_in_an_arm_never_taken_runs(tmp_path_factory):

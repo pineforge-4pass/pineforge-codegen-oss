@@ -23,6 +23,7 @@ from pineforge_codegen.errors import CompileError
 from tests._e2e import (
     Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env,
 )
+from tests._tape_trades import assert_same_trades, tape_trades
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "popfix_tv"
@@ -42,21 +43,22 @@ def test_alert_freq_values_match_the_tape(tmp_path_factory):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("popfix_alert_freq")
     full_feed = derive_chart_feed(engine, base / "full_chart.csv")
-    # The tape covers 2025-04-01..04-03 (Asia/Taipei); trade on 2025-03-31
-    # 16:00 UTC onward, three days of 15m bars.
+    # TradingView's first bar is 2025-04-01 00:00 UTC: ours is the same, so
+    # that a trade of ours before TradingView's first is a difference.
     feed = base / "chart.csv"
     with full_feed.open() as inp, feed.open("w") as out:
         out.write(next(inp))
         for line in inp:
             ts = int(line.split(",", 1)[0])
-            if 1743436800000 <= ts < 1743696000000:
+            if 1743465600000 <= ts < 1743696000000:
                 out.write(line)
     runs = execute_all(engine, feed, base, {
         "probe": Build((FIXTURES / "alert_freq_values.pine").read_text()),
     })
     ok(runs, "probe")
-    engine_exits = {t["exit_time"]: t["exit_comment"]
-                    for t in closed_trades(engine, base / "probe", feed)}
+    ours = closed_trades(engine, base / "probe", feed)
+    assert_same_trades(tape_trades(FIXTURES / "alert_freq_values_tv_trades.csv"), ours)
+    engine_exits = {t["exit_time"]: t["exit_comment"] for t in ours}
     with (FIXTURES / "alert_freq_values_tv_trades.csv").open(encoding="utf-8-sig") as fh:
         tape_exits = {
             int(dt.datetime.strptime(r["Date and time"], "%Y-%m-%d %H:%M")

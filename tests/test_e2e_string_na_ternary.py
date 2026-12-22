@@ -52,7 +52,7 @@ def test_string_na_replays_tradingview_tape(tmp_path_factory):
     exits = replay(engine, base, {"probe": Build(source("xc_string_na", FIXTURES))})
     # TradingView lists the position still open at the window's end with an
     # empty Signal: no close was sent for it.
-    tape = {k: v for k, v in tape_exits("xc_string_na", FIXTURES).items() if v}
+    tape = tape_exits("xc_string_na", FIXTURES).only(lambda ms, signal: signal)
     assert len(tape) == 96
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])

@@ -26,8 +26,8 @@ from pathlib import Path
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
-from tests._e2e import Build, closed_trades, execute_all, ok, skip_unless_e2e_env
-from tests._security_tapes import mismatches, source, tape_exits, tape_feed
+from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
+from tests._security_tapes import engine_exits, mismatches, source, tape_exits, tape_feed
 
 FIXTURES = Path(__file__).parent / "fixtures" / "alias_len_tv"
 NAME = "cgt_alias_len"
@@ -75,9 +75,8 @@ def test_the_alias_length_tapes_replay_with_an_override(tmp_path):
     params = {"override": {"B": "6"}}
     for name, run in ((NAME, NAME), (TWIN, TWIN), (TWIN, "override")):
         ok(runs, run)
-        trades = closed_trades(engine, tmp_path / run, feed, params.get(run),
-                               syminfo_metadata=RANGE_START_EMA)
-        exits = {t["exit_time"]: t["exit_comment"] for t in trades}
+        exits = engine_exits(engine, tmp_path / run, feed, params.get(run),
+                             syminfo_metadata=RANGE_START_EMA)
         tape = tape_exits(name, FIXTURES)
         assert len(tape) == 336
         missed = mismatches(tape, exits)

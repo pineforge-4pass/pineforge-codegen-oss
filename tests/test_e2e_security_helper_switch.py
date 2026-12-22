@@ -19,8 +19,8 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
-from tests._e2e import Build, closed_trades, skip_unless_e2e_env
-from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests._e2e import Build, skip_unless_e2e_env
+from tests._security_tapes import engine_exits, mismatches, replay, source, tape_exits
 
 
 XSYM_TV = Path(__file__).parent / "fixtures" / "xsym_tv"
@@ -43,8 +43,8 @@ def test_switch_local_in_helper_replays_tradingview_tape(tmp_path_factory):
     assert len(tape) == 265
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
-    overridden = closed_trades(engine, base / "probe", base / "tape_chart.csv", {"MA": "EMA"})
-    assert {t["exit_time"]: t["exit_comment"] for t in overridden} == exits["ema"]
+    overridden = engine_exits(engine, base / "probe", base / "tape_chart.csv", {"MA": "EMA"})
+    assert overridden == exits["ema"]
 
 
 def test_switch_with_stateful_arm_initializer_is_refused():

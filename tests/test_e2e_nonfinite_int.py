@@ -31,6 +31,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
+from tests._tape_trades import assert_same_trades, tape_trades
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "nonfinite_int_tv"
@@ -78,7 +79,9 @@ def test_every_leg_and_read_out_is_the_tapes(run):
     tape = _tape()
     assert len(tape) == 66
     assert {t["exit"][1] for t in tape} == {"i=11110000,NaN,true,-1|n=0000,NaN,true,-1"}
-    by_entry = {t["entry_time"]: t for t in closed_trades(engine, base / "inf", feed)}
+    ours = closed_trades(engine, base / "inf", feed)
+    assert_same_trades(tape_trades(FIXTURES / "int_inf_tv_trades.csv"), ours)
+    by_entry = {t["entry_time"]: t for t in ours}
     misses = []
     for trade in tape:
         twin = by_entry.get(trade["entry"][0])

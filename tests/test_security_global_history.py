@@ -38,7 +38,7 @@ from pineforge_codegen import transpile, transpile_full
 from tests._compile import compile_cpp
 from tests._numeric_expected import ROUND_WHOLE
 from tests._e2e import Build, closed_trades, skip_unless_e2e_env
-from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests._security_tapes import engine_exits, mismatches, replay, source, tape_exits
 
 
 TAIL_A_TV = Path(__file__).parent / "fixtures" / "tail_a_tv"
@@ -188,15 +188,14 @@ def test_nested_bucket_replays_tradingview_tapes(tmp_path_factory):
     # that opened there (20179.75 days) reads the smoothed close and open of
     # the bucket before, through the helpers and at the top level.
     assert tape[1743530400000] == "1914.886935|1913.274803|1914.886935|20179.75|20179.8333"
-    missed = mismatches({ms: s for ms, s in tape.items() if s}, exits["probe"])
+    missed = mismatches(tape.only(lambda ms, signal: signal), exits["probe"])
     assert not missed, "\n".join(missed[:10])
     # The twin: Hull averages of the close one bar back, whose history the
     # helper reads at each of four TA calls.
     twin = tape_exits("taila_nested_bucket_hull_lag", TAIL_A_TV)
-    overridden = closed_trades(engine, base / "probe", base / "tape_chart.csv",
-                               {"Kind": "HULL", "Lag": 1})
-    missed = mismatches({ms: s for ms, s in twin.items() if s},
-                        {t["exit_time"]: t["exit_comment"] for t in overridden})
+    overridden = engine_exits(engine, base / "probe", base / "tape_chart.csv",
+                              {"Kind": "HULL", "Lag": 1})
+    missed = mismatches(twin.only(lambda ms, signal: signal), overridden)
     assert not missed, "\n".join(missed[:10])
     # A run that takes the Heikin-Ashi arm stops where it reads it.
     with pytest.raises(RuntimeError, match="a Heikin-Ashi request inside another request"):

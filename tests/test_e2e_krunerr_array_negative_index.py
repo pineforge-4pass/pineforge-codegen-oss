@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
+from tests._tape_trades import assert_same_trades, tape_trades
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "krunerr_tv"
@@ -63,8 +64,10 @@ def test_negative_indices_read_like_the_tape(runs):
         "s4=yx|s5=3.5,1.5",
         "s6=99,50,99,5,10,20,30,45",
     ])
-    engine_ids = sorted(t["entry_id"] for t in closed_trades(engine, base / "values", feed))
+    trades = closed_trades(engine, base / "values", feed)
+    engine_ids = sorted(t["entry_id"] for t in trades)
     assert engine_ids == tape
+    assert_same_trades(tape_trades(FIXTURES / "array_negative_index_tv_trades.csv"), trades)
 
 
 @pytest.mark.parametrize("probe", [p["probe"] for p in VERDICTS])

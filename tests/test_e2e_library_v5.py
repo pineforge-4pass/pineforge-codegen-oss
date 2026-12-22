@@ -33,6 +33,7 @@ import pytest
 from tests._e2e import Build, closed_trades, derive_chart_feed, execute_all, ok, skip_unless_e2e_env
 from tests._pine_libraries import Layout, library_text
 from tests._security_tapes import END_MS, START_MS, TAPE_TZ
+from tests._tape_trades import assert_same_trades, tape_trades
 
 SCRIPTS = Path(__file__).parent / "fixtures" / "library_scripts"
 FIXTURES = Path(__file__).parent / "fixtures" / "xsym_lib_tv"
@@ -128,9 +129,10 @@ def test_a_v5_library_replays_the_15_minute_tape(runs):
     ok(outcomes, "v5")
     tape = tape_signals("xc_v5_lib_tv_trades.csv")
     assert sum(map(len, tape.values())) == 288
-    got = engine_signals(closed_trades(engine, base / "v5", feed15))
-    bad = missed(tape, got)
+    ours = closed_trades(engine, base / "v5", feed15)
+    bad = missed(tape, engine_signals(ours))
     assert not bad, "\n".join(bad[:10])
+    assert_same_trades(tape_trades(FIXTURES / "xc_v5_lib_tv_trades.csv"), ours)
 
 
 def test_a_v5_library_replays_the_daily_tape(runs):
@@ -138,9 +140,10 @@ def test_a_v5_library_replays_the_daily_tape(runs):
     ok(outcomes, "v5")
     tape = tape_signals("xc_v5_lib_eth1d_tv_trades.csv")
     assert sum(map(len, tape.values())) == 45
-    got = engine_signals(closed_trades(engine, base / "v5", feed1d))
-    bad = missed(tape, got)
+    ours = closed_trades(engine, base / "v5", feed1d)
+    bad = missed(tape, engine_signals(ours))
     assert not bad, "\n".join(bad[:10])
+    assert_same_trades(tape_trades(FIXTURES / "xc_v5_lib_eth1d_tv_trades.csv"), ours)
     # timeframe.period on a daily chart: v5 spells it "D".
     assert all(s.endswith(" f D") for v in tape.values() for s in v if s.startswith("k "))
 

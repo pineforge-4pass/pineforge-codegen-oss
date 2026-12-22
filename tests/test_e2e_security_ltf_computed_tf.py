@@ -24,10 +24,11 @@ from pathlib import Path
 import pytest
 
 from tests._e2e import (
-    build_strategy_library, closed_trades, reference_codegen, skip_unless_e2e_env,
-    transpile_json,
+    build_strategy_library, reference_codegen, skip_unless_e2e_env, transpile_json,
 )
-from tests._security_tapes import END_MS, START_MS, mismatches, source, tape_exits, tape_feed
+from tests._security_tapes import (
+    END_MS, START_MS, engine_exits, mismatches, source, tape_exits, tape_feed,
+)
 from tests._numeric_expected import (
     integer_arithmetic, integer_store, integer_to_double, require_numeric_hunk,
 )
@@ -60,11 +61,10 @@ def _exits(engine: Path, base: Path, key: str, pine: str, feed: Path, aux: Path,
     result = transpile_json(workdir / "strategy.pine")
     assert result.get("ok"), result.get("diagnostics")
     build_strategy_library(result["cpp"], workdir)
-    trades = closed_trades(
+    return engine_exits(
         engine, workdir, feed, params, input_tf="15", script_tf="15",
         aux_security_ohlcv_csv=aux, aux_security_input_tf="1",
     )
-    return {t["exit_time"]: t["exit_comment"] for t in trades}
 
 
 def test_computed_lower_timeframe_matches_the_tape_and_its_override(tmp_path_factory):

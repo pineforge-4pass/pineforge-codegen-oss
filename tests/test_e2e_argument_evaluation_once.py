@@ -38,9 +38,10 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from tests._e2e import (
-    Build, assert_same_runs, chart_feed_head, closed_trades, derive_chart_feed,
-    execute_all, ok, skip_unless_e2e_env,
+    Build, assert_same_runs, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
+from tests._security_tapes import tape_feed
+from tests._tape_trades import assert_same_trades, tape_trades, trades_in_lots
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "w2_trio_tv"
@@ -154,10 +155,12 @@ LAZY_FIELDS = (22, 23)
 def test_the_tradingview_count_tape_replays(tmp_path_factory):
     engine = skip_unless_e2e_env()
     base = tmp_path_factory.mktemp("w2_arg_tape")
-    feed = derive_chart_feed(engine, base / "chart.csv")
+    # From TradingView's first bar, so that our run does not trade before it.
+    feed = tape_feed(engine, base)
     ok(execute_all(engine, feed, base, {
         "tape": Build((FIXTURES / "eval_counts.pine").read_text())}), "tape")
-    by_entry = {t["entry_time"]: t for t in closed_trades(engine, base / "tape", feed)}
+    ours = trades_in_lots(engine, base / "tape", feed)
+    by_entry = {t["entry_time"]: t for t in ours}
     tape = _tape("eval_counts")
     assert len(tape) == 7
     for trade in tape:
@@ -173,6 +176,7 @@ def test_the_tradingview_count_tape_replays(tmp_path_factory):
             got[field - 1] = want[field - 1]
         assert all(int(want[field - 1]) < 0 for field in LAZY_FIELDS), want
         assert got == want, f"tape {trade['exit'][1]!r}, engine {twin['exit_comment']!r}"
+    assert_same_trades(tape_trades(FIXTURES / "eval_counts_tv_trades.csv"), ours)
     print(f"argument evaluation: {len(tape)}/{len(tape)} TradingView exit comments")
 
 

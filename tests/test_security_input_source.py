@@ -34,8 +34,8 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from tests._compile import compile_cpp
-from tests._e2e import Build, closed_trades, skip_unless_e2e_env
-from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests._e2e import Build, skip_unless_e2e_env
+from tests._security_tapes import engine_exits, mismatches, replay, source, tape_exits
 from tests.test_security_helper_arg_history import (
     _CHART_CLOSES, _HOURLY_OPENS, _assert_completed, _run_requested,
 )
@@ -196,9 +196,9 @@ def test_source_payload_replays_tradingview_tapes(tmp_path_factory):
     assert not missed, "\n".join(missed[:10])
     # Overrides naming the twin's sources replay the twin's tape.
     twin = tape_exits("xa2_source_payload_high", XSYM_A2_TV)
-    overridden = closed_trades(engine, base / "probe", base / "tape_chart.csv",
-                               {"Src": "high", "HL Src": "ohlc4"})
-    missed = mismatches(twin, {t["exit_time"]: t["exit_comment"] for t in overridden})
+    overridden = engine_exits(engine, base / "probe", base / "tape_chart.csv",
+                              {"Src": "high", "HL Src": "ohlc4"})
+    missed = mismatches(twin, overridden)
     assert not missed, "\n".join(missed[:10])
     print(f"input.source payloads: {len(tape)} of {len(tape)} exit Signals equal "
           f"TradingView's; under Src=high, HL Src=ohlc4 {len(twin)} of {len(twin)} "
@@ -218,8 +218,8 @@ def test_source_parameter_payload_replays_tradingview_tapes(tmp_path_factory):
     missed = mismatches(tape, exits["probe"])
     assert not missed, "\n".join(missed[:10])
     twin = tape_exits("xa2_source_param_low", XSYM_A2_TV)
-    overridden = closed_trades(engine, base / "probe", base / "tape_chart.csv", {"Src": "low"})
-    missed = mismatches(twin, {t["exit_time"]: t["exit_comment"] for t in overridden})
+    overridden = engine_exits(engine, base / "probe", base / "tape_chart.csv", {"Src": "low"})
+    missed = mismatches(twin, overridden)
     assert not missed, "\n".join(missed[:10])
     print(f"input.source payload parameters: {len(tape)} of {len(tape)} exit Signals "
           f"equal TradingView's; under Src=low {len(twin)} of {len(twin)} equal the twin's")

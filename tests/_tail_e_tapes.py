@@ -7,22 +7,22 @@ builds the probe through the glue's ``transpile_json`` and the built runtime,
 runs it on the corpus BINANCE:ETHUSDT.P 15m feed cut to the tape's range (one
 bar past its end, so the last order fills), and pairs every tape row with the
 engine row of the same kind filled at the same instant: an entry by its order
-id, a close by its comment.
+id, a close by its comment. The trades themselves are compared both ways
+(``tests/_tape_trades.py``). One probe orders the whole equity, so every
+replay runs with the symbol's lot size.
 """
 
 from __future__ import annotations
 
-import csv
 import datetime as dt
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-from tests._e2e import build_strategy_library, closed_trades, derive_chart_feed, transpile_json
+from tests._e2e import build_strategy_library, derive_chart_feed, transpile_json
 from tests._private_fixtures import fixture_path
+from tests._tape_trades import Rows, tape_trades, trade_differences, trades_in_lots
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "tail_e_tv"
-TAPE_TZ = ZoneInfo("Asia/Taipei")  # the exporting account's chart timezone
 START_MS = 1743465600000  # 2025-04-01 00:00 UTC, every tape's first chart bar
 DAY_MS = 86_400_000
 BAR_MS = 900_000
@@ -32,18 +32,20 @@ def source(name: str) -> str:
     return (FIXTURES / f"{name}.pine").read_text(encoding="utf-8")
 
 
-def tape_rows(tape: str, by_comment: bool = False) -> dict[tuple[str, int], str]:
-    """``(kind, fill instant UTC ms) -> Signal`` of every tape row, ``kind``
-    "E" for an entry and "X" for a close."""
+def _rows(trades: list[dict]) -> Rows:
     rows = {}
-    with fixture_path(FIXTURES / f"{tape}_tv_trades.csv").open(encoding="utf-8-sig") as fh:
-        for row in csv.DictReader(fh):
-            if not row["Signal"]:
-                continue  # the range-end close of a position left open
-            ms = int(dt.datetime.strptime(row["Date and time"], "%Y-%m-%d %H:%M")
-                     .replace(tzinfo=TAPE_TZ).timestamp() * 1000)
-            rows[("E" if row["Type"].startswith("Entry") else "X", ms)] = row["Signal"]
-    return rows
+    for trade in trades:
+        rows[("E", trade["entry_time"])] = trade["entry_id"]
+        rows[("X", trade["exit_time"])] = trade["exit_comment"]
+    return Rows(rows, trades)
+
+
+def tape_rows(tape: str, by_comment: bool = False) -> Rows:
+    """``(kind, fill instant UTC ms) -> Signal`` of every tape row, ``kind``
+    "E" for an entry and "X" for a close, without the row that has no Signal:
+    the range-end close of a position left open."""
+    path = fixture_path(FIXTURES / f"{tape}_tv_trades.csv")
+    return _rows(tape_trades(path)).only(lambda key, signal: signal)
 
 
 def feed(engine: Path, base: Path, end_ms: int) -> Path:
@@ -86,22 +88,19 @@ def build(base: Path, key: str, pine: str) -> Path:
 
 
 def engine_rows(engine: Path, workdir: Path, chart: Path, params: dict | None = None,
-                **run_kwargs) -> tuple[dict[tuple[str, int], str], list[dict]]:
+                **run_kwargs) -> tuple[Rows, list[dict]]:
     """The run's rows keyed like ``tape_rows`` (an entry by its id, a close
     by its comment), and its closed trades."""
-    trades = closed_trades(engine, workdir, chart, params, **run_kwargs)
-    rows = {}
-    for trade in trades:
-        rows[("E", trade["entry_time"])] = trade["entry_id"]
-        rows[("X", trade["exit_time"])] = trade["exit_comment"]
-    return rows, trades
+    trades = trades_in_lots(engine, workdir, chart, params, **run_kwargs)
+    return _rows(trades), trades
 
 
-def mismatches(tape: dict, engine: dict, drop=None) -> list[str]:
-    """Tape rows the engine does not reproduce at that instant (each value
-    passed through ``drop`` first when given)."""
+def mismatches(tape: Rows, engine: Rows, drop=None) -> list[str]:
+    """Trades only the tape or only the engine holds, then tape rows the
+    engine does not reproduce at that instant (each value passed through
+    ``drop`` first when given)."""
     keep = drop or (lambda value: value)
-    out = []
+    out = trade_differences(tape.trades, engine.trades)
     for key, signal in sorted(tape.items(), key=lambda item: (item[0][1], item[0][0])):
         got = engine.get(key)
         if got is None or keep(got) != keep(signal):
