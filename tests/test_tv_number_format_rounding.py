@@ -1,9 +1,10 @@
 """Compile the emitted formatter and check numeric rounding and padding.
 
 The test driver uses the exact C++ helper that codegen emits. Only the engine's
-mintick helper is stubbed; none of these cases calls that separate path, whose
-TradingView behavior is covered by test_e2e_tv_number_rendering.py. The same
-driver source is also compiled on Linux amd64 with GCC 13 in the C6 gate.
+mintick and time helpers are stubbed; none of these cases calls those separate
+paths, whose TradingView behavior is covered by test_e2e_tv_number_rendering.py
+and test_str_format_patterns.py. The same driver source is also compiled on
+Linux amd64 with GCC 13 in the C6 gate.
 """
 
 from __future__ import annotations
@@ -133,10 +134,13 @@ CASES = (
      '_pf_tv_pattern(std::nextafter(0.01005, 1.0), "#.##%")', "1.01%"),
     ("preset_percent_below",
      '_pf_tv_number_style(std::nextafter(0.125, 0.0), "percent")', "12%"),
-    ("preset_percent_tie", '_pf_tv_number_style(0.125, "percent")', "13%"),
+    # The styles of str.format round a half to the even digit. Recorded on
+    # TradingView for a pattern (format_half_even); here derived from it.
+    ("preset_percent_tie", '_pf_tv_number_style(0.125, "percent")', "12%"),
     ("currency_below",
      '_pf_tv_number_style(std::nextafter(1.005, 0.0), "currency")', "$1.00"),
-    ("currency_tie", '_pf_tv_number_style(1.005, "currency")', "$1.01"),
+    # The double 1.005 is 1.00499999999999989..., so it is no half at all.
+    ("currency_tie", '_pf_tv_number_style(1.005, "currency")', "$1.00"),
     ("currency_negative", '_pf_tv_number_style(-1234.567, "currency")',
      "-$1,234.57"),
     ("volume_below", 'pine_str_tostring_tv(std::nextafter(1005.0, 0.0), "volume")',
@@ -148,6 +152,25 @@ CASES = (
     ("volume_trillion", 'pine_str_tostring_tv(1e12, "volume")', "1T"),
     ("format_grouped", 'pine_str_format_tv("{0}", {1234.56789})',
      "1,234.568"),
+    # Recorded on TradingView: the half goes to the even digit, and the blank in
+    # front of the pattern is printed.
+    ("format_half_even", 'pine_str_format_tv("{0, number, #.#}", {1.25})', " 1.2"),
+    # Derived from Java's DecimalFormat, whose rule that is.
+    ("format_half_odd", 'pine_str_format_tv("{0,number,#.##}", {0.375})', "0.38"),
+    ("format_half_integer", 'pine_str_format_tv("{0,number,integer}", {2.5})', "2"),
+    ("format_below_half", 'pine_str_format_tv("{0,number,#.##}", {1.005})', "1"),
+    ("format_negative_blank", 'pine_str_format_tv("{0, number, #.#}", {-1.25})', "- 1.2"),
+    # Recorded on TradingView for str.format("{0}", 1e300 * 1e300).
+    ("format_inf",
+     'pine_str_format_tv("{0}", {std::numeric_limits<double>::infinity()})', "∞"),
+    # Derived: an infinity keeps its sign and what a style puts around a number.
+    ("format_negative_inf",
+     'pine_str_format_tv("{0}", {-std::numeric_limits<double>::infinity()})', "-∞"),
+    ("format_inf_percent",
+     'pine_str_format_tv("{0,number,percent}", '
+     "{std::numeric_limits<double>::infinity()})", "∞%"),
+    ("format_nan",
+     'pine_str_format_tv("{0}", {std::numeric_limits<double>::quiet_NaN()})', "NaN"),
     ("nan", "_pf_tv_decimal(std::numeric_limits<double>::quiet_NaN(), 0, 2, false)",
      "NaN"),
     # TradingView reading 2026-12-09 (#607): a division by zero prints NaN
@@ -189,6 +212,9 @@ template <class T> bool is_na(T value) {
 template <class T> T na() { return std::numeric_limits<T>::quiet_NaN(); }
 std::string pine_str_tostring(double, const std::string&, double) {
     return "unused mintick stub";
+}
+std::string pine_str_format_time(long long, const std::string&, const std::string&) {
+    return "unused time stub";
 }
 [[noreturn]] void pine_runtime_error(const std::string& english) {
     throw std::runtime_error(english);

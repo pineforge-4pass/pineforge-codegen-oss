@@ -50,6 +50,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: An infinite `array.get` index picked by a `?:` inside the call now stops the run with TradingView's message. It gave an out-of-bounds message unless a variable of the script also held such an index.
 - Fixed: An infinite index, row or column now stops every call of an array or a matrix with TradingView's words, such as "In 'array.insert()' function. Index 2147483647 is out of bounds, array size is 3." A missing index in `array.set()` writes nothing and `matrix.get()` gives `na` at a missing row or column, and the run goes on ([#789](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/789)).
 - Fixed: A faulty pattern in `str.format()` now stops the run with TradingView's message, such as "Unmatched braces in the pattern." So does a text under `{0,number}` or `{0,date}`. The same holds for `log.info()`, `log.warning()` and `log.error()` with arguments. The pattern or the text was printed as it stood (#798).
+- Fixed: `str.format()` and the `log.*()` functions with arguments now print dates, times and halves as TradingView does. `{0,date}` and `{0,time}` write a time in UTC, a half goes to the even digit (`1.25` under `#.#` is `1.2`), an infinite number is `∞`, and a placeholder without its argument is its number in braces. Dates and times were printed as the pattern had them, a half went up, and an infinite number was `NaN`. `str.tostring()` is unchanged (#798).
 - Tests: The shared comparison with TradingView recordings now also fails on a trade that only PineForge books, and compares prices and sizes exactly. Nothing changes for scripts.
 - Fixed: A whole number of 2^64 or more counts as a float, as on TradingView; it was refused.
 - Fixed: The arguments of a call are worked out from left to right, as on TradingView. A script function that changes an array or an object's field, used twice in one call, gave wrong values.
@@ -171,7 +172,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - When the analyzer binds `plotbar` or `plotarrow` to a script function,
   the emitter now uses its return value in assignments and expressions
   ([#620](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/620)).
-- Number formatting prints `NaN` for either sign of infinity. Ordered
+- `str.tostring` prints `NaN` for either sign of infinity. Ordered
   comparisons keep the sign of an infinite `float` or `int` even when
   the engine treats infinity as `na`
   ([#643](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/643)).

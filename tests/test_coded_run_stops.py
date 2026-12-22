@@ -429,9 +429,18 @@ def test_a_faulty_format_pattern_or_argument_stops_the_run(legacy):
          "stop: 10000 exceeds the ArgumentIndex implementation limit"),
         ('text := str.format("{00000000001}:{00000000000}", 7, 8)', "text: 8:7"),
         ('''text := str.format("'{0}'", 7)''', "text: {0}"),
-        # Derived: the pattern is read to its end before an argument is looked at.
+        # Of two faults the pattern's comes first.
         ('text := str.format("{0,number} {", "text")',
          "stop: Unmatched braces in the pattern."),
+        ('text := str.format("{ 0}", 7)', "stop: can't parse argument number:  0"),
+        ('text := str.format("{0 }", 7)', "stop: can't parse argument number: 0 "),
+        ('text := str.format("{0,unknown}", 7)', "stop: unknown format type: unknown"),
+        # Derived from Java's MessageFormat, not recorded.
+        ('text := str.format("{-1}", 7)', "stop: negative argument number: -1"),
+        ('text := str.format("{0,number}", true)',
+         "stop: Cannot format given Object as a Number"),
+        ('text := str.format("{0,time}", "text")',
+         "stop: Cannot format given Object as a Date"),
         # TradingView's manual: with arguments, log.*() formats as str.format()
         # does. A message alone is no pattern.
         ('log.error("{0} {", 7)', "stop: Unmatched braces in the pattern."),

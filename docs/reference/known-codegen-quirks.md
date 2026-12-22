@@ -51,9 +51,19 @@ you delete or weaken the special case, the test will tell you.
    round the exact binary value to nearest at 16 significant digits, ties to
    even, when the integer part has fewer than 16 digits; larger integer parts
    print in full. Both paths use C++17 `std::to_chars` and pad required
-   fraction places with zeros. `tests/test_tv_number_format_rounding.py` pins
-   63 edge cases on
+   fraction places with zeros. That is `str.tostring`; in `str.format` a half
+   goes to the even digit, by the number's exact value (`1.25` under `#.#`
+   prints `1.2`), and an infinity prints `∞` where `str.tostring` prints `NaN`.
+   `tests/test_tv_number_format_rounding.py` pins the edge cases on
    AppleClang arm64 and GCC 13 Linux amd64.
+   `str.format` reads its pattern as Java's `MessageFormat` does: once, from
+   left to right, before it looks at an argument. A fault in the pattern stops
+   the run first, then an argument that isn't of its placeholder's type
+   (`tests/test_coded_run_stops.py`). `{0,date,...}` and `{0,time,...}` print a
+   time in milliseconds, in UTC, through the engine's `pine_str_format_time`
+   (`tests/test_str_format_patterns.py`); letters that function doesn't know
+   stay as they are. `{0,choice,...}` and the `long` and `full` forms of a time
+   aren't converted and print as they are written.
    The lowering is `visit_call._str_format_expr`, shared with
    `log.info` / `log.warning` / `log.error(fmt, arg0, ...)` (TradingView:
    the second overloads of `log.*()` have "the same parameter signature and
