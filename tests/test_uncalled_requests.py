@@ -50,7 +50,8 @@ def test_uncalled_request_leaves_only_a_located_warning(name, body):
 
 @pytest.mark.parametrize("call", [QUANDL, TEXT], ids=["external", "text"])
 def test_omit_the_uncalled_chain_but_keep_an_independent_helper(call):
-    keep = 'ordinary() => request.security(syminfo.tickerid, "60", close)\n'
+    keep = ('ordinary() => request.security(syminfo.tickerid, "60", close)\n'
+            'value = ordinary()\n')
     chain = f'a() => {call}\nb() => a()\n'
     expected = transpile(HEAD + keep + "\n\n" + PLOT)
     assert "ordinary" in expected
