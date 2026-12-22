@@ -1,4 +1,5 @@
-"""The texts that reach a ``timestamp(text)``, as far as the script decides them.
+"""The texts that reach a ``timestamp(text)`` or a ``str.trim``, as far as the
+script decides them.
 
 TradingView works such a text out before the first bar. It follows names,
 joined texts, choices by a constant, the script's own functions with their
@@ -6,6 +7,9 @@ parameters, and tuples, whatever types and qualifiers the script declares.
 A text that hangs on a bar, an input, a name written again, a list, a field of
 an object or ``str.format`` is read on the bar, by the strict reader of
 ``date_text.py``.
+
+``str.trim`` takes more kinds of spaces away from a text of the first sort than
+from one of the second (``tv_string_trim.py``).
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from .constant_values import ConstantResolver
 
 CHANGES = object()  # what the script alone does not decide
 _ANNOTATION = "pf_date_texts"
+_FIXED_TRIM = "pf_trims_a_fixed_text"
 _LONGEST_TEXT = 4096
 _MOST_ARGUMENT_SETS = 64
 _MOST_RESULTS = 1024
@@ -63,6 +68,28 @@ def settle_date_texts(owner, program) -> None:
     for call, argument in calls:
         call.annotations = {**(call.annotations or {}),
                             _ANNOTATION: settled.texts(call, argument)}
+
+
+def trims_a_fixed_text(call) -> bool:
+    """Whether a ``str.trim`` reads a text that the script alone decides."""
+    return (call.annotations or {}).get(_FIXED_TRIM, True)
+
+
+def settle_trimmed_texts(owner, program) -> None:
+    """Note at each ``str.trim`` of the program what ``trims_a_fixed_text`` answers."""
+    calls = [
+        (node, arguments[0]) for node, _ in iter_ast_nodes(program)
+        if isinstance(node, FuncCall) and member_path(node.callee) == "str.trim"
+        and len(arguments := [*node.args, *node.kwargs.values()]) == 1
+        and not isinstance(arguments[0], StringLiteral)
+    ]
+    if not calls:
+        return
+    settled = SettledTexts(ConstantResolver.for_program(owner, program))
+    for call, argument in calls:
+        texts, another = settled.texts(call, argument)
+        call.annotations = {**(call.annotations or {}),
+                            _FIXED_TRIM: bool(texts) and not another}
 
 
 def _text_of(value):

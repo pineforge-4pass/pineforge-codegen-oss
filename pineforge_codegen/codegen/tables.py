@@ -2017,7 +2017,8 @@ STR_FUNC_MAP = {
     "replace":     None,  # handled separately (3 vs 4 args)
     "lower":       None,  # handled by the Unicode case-mapping helper
     "upper":       None,  # handled by the Unicode case-mapping helper
-    "trim":        lambda args, helper=TV_STRING_TRIM_NAME: f"::{helper}({args[0]})",
+    "trim":        lambda args, helper=TV_STRING_TRIM_NAME, fixed=True: (
+        f"::{helper}({args[0]})" if fixed else f"::{helper}({args[0]}, true)"),
     "repeat":      lambda args: (
         f"[&](){{ ::_pf_text_repeat_room({', '.join((args[0], checked_int_length(args[1]), *args[2:3]))}); "
         + (f"std::string __pf_r; for(int __pf_i=0;__pf_i<{checked_int_length(args[1])};__pf_i++) __pf_r+={args[0]}; return __pf_r; }}()"

@@ -140,6 +140,50 @@ def test_trim_edge_runs(text, expected, n):
     _assert_trim(_pine_string(text), expected, n)
 
 
+def test_a_running_text_loses_plain_spaces_only():
+    """Recorded on TradingView (tri1, 2026-12-23): the length of an "a" between
+    two equal characters after ``str.trim``, 1 where they go and 3 where they
+    stay, for a plain space, U+3000, U+FEFF, a tab and U+200B in this order."""
+    edges = (" ", "\u3000", "\ufeff", "\t", "\u200b")
+    whole = [_pine_string(f"{edge}a{edge}") for edge in edges]
+    joined = ['{0} + "a" + {0}'.format(_pine_string(edge)) for edge in edges]
+
+    def lengths(texts):
+        return " + ".join(f"vNum(str.length(str.trim({text})))" for text in texts)
+
+    script = (
+        f'string vInA = input.string({whole[0]}, "One")\n'
+        f'string vInB = input.string({whole[1]}, "Two")\n'
+        f'string vInC = input.string({whole[2]}, "Three")\n'
+        "vNum(int vN) => str.tostring(vN)\n"
+        f"string vFixed = {lengths(whole)}\n"
+        f"string vJoined = {lengths(joined)}\n"
+        f"string vInput = {lengths(['vInA', 'vInB', 'vInC'])}\n"
+        "vRun(string vChars) =>\n"
+        '    string vOut = ""\n'
+        "    for vIndex = 0 to str.length(vChars) - 1\n"
+        "        string vEdge = str.substring(vChars, vIndex, vIndex + 1)\n"
+        '        vOut := vOut + vNum(str.length(str.trim(vEdge + "a" + vEdge)))\n'
+        "    vOut\n"
+        f"string vRunning = vRun({_pine_string(''.join(edges))})\n"
+        f'string vSame = str.trim({whole[1]}) == "a" ? "yes" : "no"\n'
+        f"string vText = {whole[1]}\n"
+        'string vLater = bar_index >= 0 ? vText : "b"\n'
+        'string vSameLater = str.trim(vLater) == "a" ? "yes" : "no"\n'
+    )
+    recorded = {
+        "vFixed": "11113",
+        "vJoined": "11113",
+        "vInput": "133",
+        "vRunning": "13313",
+        "vSame": "yes",
+        "vSameLater": "no",
+    }
+    actual = _run(script, " ".join(f"print_hex(strategy.{name});" for name in recorded))
+    assert dict(zip(recorded, map(bytes.fromhex, actual.split()))) == {
+        name: text.encode("utf-8") for name, text in recorded.items()}
+
+
 @pytest.mark.parametrize("script", [
     pytest.param('n = str.length("abc")\n', id="no-trim"),
     pytest.param('plot(str.length(str.trim(" abc ")))\n', id="elided-plot"),
