@@ -57,7 +57,9 @@ retains written argument order and source locations.
   TradingView accepts a namespace call after an expired block local with the
   same name; PineForge's analysis no longer refuses it, but code generation
   still rejects some such calls (a known gap).
-  With those bindings, before any request lowering,
+  With those bindings, `analyzer.qualifiers.settle_requested_direction` puts a
+  constant in the place of the request that hands it to
+  `strategy.risk.allow_entry_in`. Then, before any request lowering,
   `analyzer.callable_history_names.separate_builtin_script_declarations` gives
   a declaration of the script's top level, blocks or loops that is named like a
   built-in variable, and exactly the uses bound to it, a private spelling

@@ -9,6 +9,7 @@ from .analyzer.callable_history_names import (
     restore_callable_diagnostics as _restore_authored_names,
     separate_builtin_script_declarations as _separate_builtin_script_declarations,
 )
+from .analyzer.qualifiers import settle_requested_direction
 from .analyzer.value_bindings import ValueBindings
 from .array_binding import bind_array_namespace_calls
 from .codegen import CodeGen
@@ -139,6 +140,7 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
             grouping.apply(ast, pragmas, filename, budget)
         bindings = ValueBindings(ast, filename, budget)
         bindings.resolve()
+        settle_requested_direction(ast, bindings.declaration_bindings, filename, budget)
         # Freeze declaration keys before request copies and TA argument text
         # lose the original input call's identity.
         assign_input_keys(ast, budget)

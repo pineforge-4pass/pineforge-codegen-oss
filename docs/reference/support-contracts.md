@@ -85,7 +85,9 @@ TradingView's CE10188. A rule whose value takes a bar begins at its line; every
 other rule holds from the first bar on, wherever its line stands: the generated
 run setup applies it too. A price or another series, a request, a variable the
 script reassigns, and a function that keeps a value from call to call or acts
-(an order, a drawing, a message) take a bar.
+(an order, a drawing, a message) take a bar. For `allow_entry_in`, a
+`request.security` for a constant is that constant, whichever symbol and
+timeframe it names.
 
 In `//@version=6` scripts and libraries, user-defined type field defaults
 containing a call or an authored variable reference raise PF-E2087 at the

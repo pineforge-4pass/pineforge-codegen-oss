@@ -24,7 +24,9 @@ from ..library_inline import (
 from ..limits import iter_ast_nodes, syntax_children
 from ..method_binding import MethodBindError, bind_method_call, inventory_method_signatures
 from ..pine_spelling import expr_start
-from ..security_contexts import ScriptIndex, _request_args, _request_payload, is_chart_symbol
+from ..security_contexts import (
+    ScriptIndex, _request_args, _request_payload, is_chart_symbol, replace_nodes,
+)
 from .diagnostics import DiagnosticsHelper
 from .tables import BUILTIN_VARS
 from .value_bindings import ValueBindings
@@ -638,6 +640,44 @@ class ParameterQualifiers(DiagnosticsHelper):
                     # Builtin collection/drawing receiver calls return series.
                     return _SERIES
         return None
+
+
+class _RequestedConstants(ParameterQualifiers):
+    """Takes a request for a constant as that constant, whichever symbol and
+    timeframe it names, and holds the requests it met in ``requests``."""
+
+    def __init__(self, program, bindings, filename, budget=None):
+        super().__init__(program, bindings, filename, budget, infer_only=True)
+        self.requests = {}
+
+    def _infer(self, node, environment):
+        if isinstance(node, FuncCall) and self.builtin_name(node) == "request.security":
+            value = _request_payload(node)
+            if not isinstance(value, TupleLiteral) and self.never_changes(value):
+                self.requests[id(node)] = node
+                return _CONST
+        return super()._infer(node, environment)
+
+
+def settle_requested_direction(program, bindings, filename, budget=None):
+    """Where the value of ``strategy.risk.allow_entry_in`` comes from a request
+    for a constant, put the constant in the place of the request.
+
+    TradingView takes such a value, and the rule holds from the first bar on.
+    In a run a request has no value until a bar of its timeframe closes, and
+    none at all without bars of its symbol.
+    """
+    rules = [stmt.expr for stmt in program.body
+             if isinstance(stmt, ExprStmt) and isinstance(stmt.expr, FuncCall)
+             and isinstance(stmt.expr.callee, MemberAccess)
+             and stmt.expr.callee.member == "allow_entry_in"]
+    if not rules:
+        return
+    qualifiers = _RequestedConstants(program, bindings, filename, budget)
+    for rule in rules:
+        qualifiers.infer(rule.args[0] if rule.args else rule.kwargs.get("value"), {})
+    for request in qualifiers.requests.values():
+        replace_nodes(program, {id(request): _request_payload(request)})
 
 
 class FixedValues(ParameterQualifiers):

@@ -1,18 +1,17 @@
-"""A request for the chart's own symbol and timeframe is a constant if the value it asks for is one.
+"""A request for a constant sets the entry direction like the constant itself.
 
 TradingView runs ``chosen = request.security(syminfo.tickerid, timeframe.period,
-strategy.direction.long)`` followed by ``strategy.risk.allow_entry_in(chosen)``
-(a probe's tape: every entry is made), although the qualifier table declares
-allow_entry_in's parameter simple and every request was typed series; the
-script was refused with "Cannot call 'strategy.risk.allow_entry_in' with a
-series argument for simple parameter 'value'.".
+strategy.direction.long)`` followed by ``strategy.risk.allow_entry_in(chosen)``,
+and makes the long entries only. It does the same when the request names
+another symbol or another timeframe. All three are recorded there. The script
+was refused with "Cannot call 'strategy.risk.allow_entry_in' with a series
+argument for simple parameter 'value'.".
 
 With an input in the value it asks for, TradingView refuses the same request:
 'An argument of "series string" type was used but a "simple string" is
-expected.' The rows marked "derived" follow from these two answers and are not
-recorded. A request of another symbol or timeframe, and one for a series, keeps
-the refusal that TradingView's own series forms are measured to get
-(tests/test_allow_entry_in_qualifier.py).
+expected.' The rows marked "derived" follow from these answers and are not
+recorded. A request for a series keeps the refusal that TradingView's own
+series forms are measured to get (tests/test_allow_entry_in_qualifier.py).
 """
 
 import pytest
@@ -23,6 +22,7 @@ from pineforge_codegen.analyzer.value_bindings import ValueBindings
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
+from tests.test_runtime_var_initialization import _compile_and_run
 
 HEADER = '//@version=6\nstrategy("request const direction", initial_capital = 100000)\n'
 LONG = "strategy.direction.long"
@@ -62,6 +62,56 @@ def test_the_keyword_forms_of_the_same_request_are_accepted():
 def test_a_request_of_a_constant_counts_as_one(declarations, request_call):
     cpp = transpile(HEADER + declarations + f"chosen = {request_call}\n{CALL}(chosen)\n" + ENTRY)
     assert "set_pine_risk_direction(" in cpp
+
+
+@pytest.mark.parametrize("rule", [
+    # Recorded on TradingView: every long entry was made and no short one.
+    pytest.param(
+        f'chosen = request.security(syminfo.tickerid, "1D", {LONG})\n{CALL}(chosen)\n',
+        id="other-timeframe"),
+    pytest.param(
+        f'chosen = request.security("BINANCE:ETHUSDT", timeframe.period, {LONG})\n'
+        f"{CALL}(chosen)\n",
+        id="other-symbol"),
+    # Derived, not recorded.
+    pytest.param(
+        f'{CALL}(request.security(syminfo.tickerid, "1D", {LONG}))\n',
+        id="written-into-the-call"),
+    pytest.param(
+        f'chosen = request.security(syminfo.tickerid, "1D", {LONG})\n'
+        f"both = input.bool(false)\n{CALL}(both ? {ALL} : chosen)\n",
+        id="chosen-by-an-input"),
+    pytest.param(
+        f'daily() => request.security(syminfo.tickerid, "1D", {LONG})\n{CALL}(daily())\n',
+        id="out-of-a-function"),
+])
+def test_the_requested_direction_holds_from_the_first_bar(rule):
+    # The short entry comes on the first bar, when no day has closed yet. On
+    # TradingView the day before has closed by then. The size is given so that
+    # the position does not follow the default share of the equity
+    # (tests/test_e2e_strategy_defaults.py).
+    cpp = transpile(
+        HEADER + rule
+        + 'if bar_index == 0\n    strategy.entry("S", strategy.short, qty = 1)\n'
+        'if bar_index == 2\n    strategy.entry("L", strategy.long, qty = 1)\n'
+    )
+    driver = r'''
+#include <iostream>
+
+int main() {
+    Bar bars[] = {
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 60000},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 120000},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 180000},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 240000},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 4);
+    std::cout << strategy.last_error() << strategy.trade_count() << " closed, "
+              << strategy.live_position_size() << " open\n";
+}
+'''
+    assert _compile_and_run(cpp + driver) == "0 closed, 1 open\n"
 
 
 # TradingView refuses both forms.
@@ -107,24 +157,13 @@ def test_the_parts_of_a_request_count_by_their_value(lines, qualifier):
     assert qualifiers.infer(program.body[-1].value, {}) == _RANKS[qualifier]
 
 
-@pytest.mark.parametrize(
-    "request_call",
-    [
-        pytest.param(
-            f"request.security(syminfo.tickerid, timeframe.period, close > open ? {LONG} : {ALL})",
-            id="series-expression",
-        ),
-        pytest.param(
-            f'request.security(syminfo.tickerid, "D", {LONG})',
-            id="other-timeframe",
-        ),
-        pytest.param(
-            f'request.security("BINANCE:ETHUSDT", timeframe.period, {LONG})',
-            id="other-symbol",
-        ),
-    ],
-)
-def test_every_other_request_stays_a_series_argument(request_call):
+@pytest.mark.parametrize("context", [
+    pytest.param("syminfo.tickerid, timeframe.period", id="own"),
+    pytest.param('syminfo.tickerid, "D"', id="other-timeframe"),
+    pytest.param('"BINANCE:ETHUSDT", timeframe.period', id="other-symbol"),
+])
+def test_a_request_for_a_series_stays_a_series_argument(context):
+    request_call = f"request.security({context}, close > open ? {LONG} : {ALL})"
     with pytest.raises(CompileError) as raised:
         transpile(HEADER + f"chosen = {request_call}\n{CALL}(chosen)\n" + ENTRY)
     messages = [diagnostic.message for diagnostic in raised.value.diagnostics]
