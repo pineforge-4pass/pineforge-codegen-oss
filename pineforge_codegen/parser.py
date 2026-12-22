@@ -1817,7 +1817,10 @@ class Parser:
                     out_of_range = not math.isfinite(val)
                 else:
                     val = int(cur.value)
-                    out_of_range = val > (1 << 64) - 1
+                    # Recorded on TradingView: a whole number that no 64 bits hold is a float.
+                    if val > (1 << 64) - 1:
+                        val = float(val)
+                    out_of_range = False
             except (ValueError, OverflowError):
                 out_of_range = True
             if out_of_range:

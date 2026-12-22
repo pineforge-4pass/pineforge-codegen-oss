@@ -199,7 +199,16 @@ def test_malformed_trace_expression_has_source_location(expression: str) -> None
     assert caught.value.diagnostics[0].location.line == 3
 
 
-@pytest.mark.parametrize("literal", ["9" * 30, "1e9999"])
+# Recorded on TradingView: 2 to the 64th, written as a whole number, is above 0. A
+# whole number that no 64 bits hold counts as the float of the same value.
+@pytest.mark.parametrize("literal", [str(1 << 64), "9" * 30, "9" * 300])
+def test_a_whole_number_beyond_64_bits_is_a_float(literal: str) -> None:
+    line = 'x = {0}\nplot(x > 0 ? 1 : 0)\n'
+    assert transpile(BASE + line.format(literal)) == transpile(BASE + line.format(literal + ".0"))
+
+
+# expectation corrected: "9" * 30 -> "9" * 400, because the shorter one is a float now.
+@pytest.mark.parametrize("literal", ["9" * 400, "1e9999"])
 def test_numeric_literals_that_broke_cpp_are_located_errors(literal: str) -> None:
     with pytest.raises(CompileError) as caught:
         transpile(BASE + f"x = {literal}\n", filename="number.pine")
