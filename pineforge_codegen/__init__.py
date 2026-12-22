@@ -101,7 +101,9 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
     Each pass inlines the libraries the script imports before the support
     check (``library_inline``). A declaration in a top-level block whose type
     the member of its name cannot hold gets a name of its own, and the
-    pipeline runs again (``block_locals``).
+    pipeline runs again (``block_locals``). It also runs again when the script
+    copies objects whose array fields were stored apart: their types take the
+    storage an object shares with its copy (``codegen/retained_alias.py``).
 
     Returns ``(codegen, ctx, cpp, support_diagnostics, sites)``: ``sites``
     are the requests of another symbol's data the support checker lowered
@@ -110,6 +112,7 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
     clones: frozenset[str] = frozenset()
     renamed: frozenset = frozenset()
     excluded_string_replays: frozenset[int] = frozenset()
+    copied_types: frozenset[str] = frozenset()
     while True:
         ast, pragmas, budget = _parse_bounded(pine_source, filename, budget)
         ast = inline_libraries(ast, pine_source, libraries=libraries,
@@ -180,11 +183,17 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
                 options["drawing_capacity"] = drawing_capacity
             if loop_timeout_ms is not None:
                 options["loop_timeout_ms"] = loop_timeout_ms
+            if copied_types:
+                options["copied_types"] = copied_types
             gen = CodeGen(ctx, budget=budget, **options)
             cpp = gen.generate()
         except CompileError as error:
             if getattr(error, "limit", False):
                 raise
+            copied = getattr(error, "copied_types", frozenset()) - copied_types
+            if copied:
+                copied_types |= copied
+                continue
             # Some refusals need more than a statement (e.g. a helper's
             # bindings or a TA constructor). Ask the actual evaluator. If
             # shared member setup failed before an evaluator was reached,

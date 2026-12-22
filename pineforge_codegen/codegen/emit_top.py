@@ -2769,6 +2769,8 @@ private:
         #     Collection history then keeps its established end-of-bar value.
         for member in self._retained_alias_plan.sources.values():
             lines.append(f"        {member}.close();")
+        for member in self._retained_alias_plan.copies.values():
+            lines.append(f"        {member}.close();")
         self._emit_collection_history_closes(lines, "        ")
 
         # e. ``// @pf-trace`` pragma block — emitted last so trace values

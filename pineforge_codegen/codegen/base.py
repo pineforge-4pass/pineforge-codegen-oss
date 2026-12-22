@@ -417,9 +417,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                  budget: TimeBudget | None = None, *,
                  history_capacity: int | None = None,
                  drawing_capacity: int | None = None,
-                 loop_timeout_ms: int | None = None) -> None:
+                 loop_timeout_ms: int | None = None,
+                 copied_types: frozenset[str] = frozenset()) -> None:
         validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, ctx.filename)
         self.ctx = ctx
+        # User types whose objects are copied with their arrays, and the types
+        # a copy was met for that are not among them (codegen/retained_alias.py).
+        self._copied_types = copied_types
+        self._refused_copies: dict[str, Diagnostic] = {}
         # During emission (declaration id, name) identifies a writer and
         # (None, name) the corresponding class member.
         self._plain_member_types: dict[tuple[int | None, str], str] = {}
@@ -5575,11 +5580,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         #
         # Pine UDT values are object IDs: ordinary assignment aliases the same
         # object, while ``copy()`` allocates one detached outer object and keeps
-        # nested UDT/map/matrix IDs shallow-shared. Retained array fields (the
-        # vector copy of an unproved lifetime, and the creation-bar binding of
-        # a proven one) retain their copy refusal; bar-local fields use shared
-        # handles. Emit every authored type as a small nullable handle first,
-        # then its value record.
+        # nested UDT/map/matrix IDs shallow-shared. Its array fields are shared
+        # until the bar ends (codegen/retained_alias.py); bar-local fields use
+        # shared handles. Emit every authored type as a small nullable handle
+        # first, then its value record.
         # The two-phase order also permits self/nested UDT fields without
         # embedding a C++ type recursively by value.
         handle_ends: dict[str, str] = {}
@@ -5779,10 +5783,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if self._udt_has_array_fields():
             lines.append(UDT_ARRAY_FIELD_CPP)
         if self._retained_alias_plan:
-            from .retained_alias import RUNTIME as retained_array_runtime
-            lines.append(retained_array_runtime.replace(
-                "@FIELD@", self._retained_alias_plan.cpp_name).replace(
-                "@MANAGER@", self._retained_alias_plan.manager_name))
+            lines.append(self._retained_alias_plan.runtime())
         from .array_field_width import timestamp_array_fields
         timestamp_fields = timestamp_array_fields(self)
         for type_name, fields in self._udt_defs.items():
@@ -5855,6 +5856,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 source, self._array_spec_for_name(source))
             manager_cpp = self._retained_alias_plan.manager_cpp(self, spec)
             lines.append(f"    {manager_cpp} {member};")
+        for field_cpp, member in self._retained_alias_plan.copies.items():
+            lines.append(
+                f"    {self._retained_alias_plan.copies_manager_cpp(field_cpp)} {member};")
         if self._array_journal_members:
             lines.append(f"    {self._array_journal_cpp_name} {self._array_journal_member_name};")
 
@@ -6667,6 +6671,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             from .array_slice import lower_storage
             cpp = lower_storage(cpp, self)
         self._settle_session_reads(cpp)
+        if self._refused_copies:
+            # Raised once every copy was met: the pipeline runs again with
+            # these types on the storage that copies can share.
+            error = CompileError(list(self._refused_copies.values()))
+            error.copied_types = frozenset(self._refused_copies)
+            raise error
         from .run_stops import define_list_room
         return define_list_room(cpp)
 

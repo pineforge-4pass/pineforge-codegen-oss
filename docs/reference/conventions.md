@@ -47,6 +47,16 @@ reads dereference it, an assignment rebinds it. Every other type keeps
 the `std::vector<T>` copy it always stored. A record built each bar
 copied its growing arrays and the arena keeps every record: memory grew
 with the square of the bars (`tests/test_e2e_udt_array_fields.py`).
+A copy of an object (`a.copy()`, `T.copy(a)`) holds the arrays of its
+original until the bar of the copy ends; from the next bar on each object
+keeps its own. A copied type that is not bar-local therefore stores its
+array fields as `_PFRetainedArrayField<T>` (`codegen/retained_alias.py`):
+`share` gives the field of the copy a binding to the original's array, and
+`close`, after the bar's last statement, gives it an array of its own.
+`_reject_unsupported_udt_copy` notes a copy of a type without that storage,
+and `_generate_tree` generates the script again with these types
+(`copied_types`). The copy of an `na` object of a type with array fields is
+`na` (`tests/test_object_copy_array_fields.py`).
 - **TA tuple request helpers.** A helper whose value is a
 `request.security` of a TA tuple (`htf() => request.security(t, "D",
 ta.macd(...))`) returns the request's stored result struct

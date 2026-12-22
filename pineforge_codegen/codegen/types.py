@@ -372,7 +372,8 @@ class TypeInferer:
         """The record storage type of a UDT array field.
 
         Bar-local types keep ``_PFArrayField<T>``. Proven direct retained
-        bindings use the creation-bar handle; other fields retain vectors."""
+        bindings, and types whose objects the script copies, use the
+        creation-bar handle; other fields retain vectors."""
         if spec is None or spec.kind != "array" or spec.element is None:
             return None
         retained = getattr(self, "_retained_alias_plan", None)
@@ -381,6 +382,19 @@ class TypeInferer:
         if type_name not in self._udt_bar_local_types():
             return None
         return f"_PFArrayField<{self._type_spec_to_cpp(spec.element)}>"
+
+    def _udt_array_fields(self, type_name: str) -> list[tuple[str, str]]:
+        """The array fields a user type stores as handles, each with its
+        storage type (``_udt_array_field_cpp``)."""
+        omitted = self._udt_omitted_fields.get(type_name, ())
+        return [
+            (name, field_cpp)
+            for name, spec in self._udt_field_type_specs.get(type_name, {}).items()
+            if name not in omitted
+            and (field_cpp := self._udt_array_field_cpp(
+                self._array_widths.widen(spec, {("field", type_name, name)}),
+                type_name)) is not None
+        ]
 
     def _udt_has_array_fields(self) -> bool:
         """Whether any emitted UDT record holds a ``_PFArrayField``."""
@@ -582,27 +596,31 @@ class TypeInferer:
         if isinstance(value_node, NaLiteral) or value_cpp == "na<double>()":
             return f"{field_cpp}()"
         name = value_node.name if isinstance(value_node, Identifier) else None
+        alias = f"{field_cpp}::alias"
         retained = getattr(self, "_retained_alias_plan", None)
         if retained and field_cpp.startswith(retained.cpp_name + "<"):
-            if name not in retained.sources:
+            if name in retained.sources:
+                return retained.binding(self, name)
+            if field_cpp not in retained.copies:
                 raise CodegenInvariantError(value_node)
-            return retained.binding(self, name)
+            alias = f"{retained.copies[field_cpp]}.pending"
         decl = self.ctx.identifier_binding_nodes.get(id(value_node))
         if (id(decl) in self._direct_program_var_decl_nodes
                 and decl.is_var and not decl.is_varip
                 and (id(decl), decl.name) not in self._writes_by_decl):
-            return f"{field_cpp}::alias({value_cpp})"
+            return f"{alias}({value_cpp})"
         return f"{field_cpp}({value_cpp})"
 
     def _udt_direct_array_fields(self, type_name: str) -> tuple[str, ...]:
-        """Direct array-valued fields whose UDT copy semantics are unsupported.
+        """Direct array-valued fields a copy of the object cannot share.
 
         Maps, matrices, nested UDTs and bar-local array fields hold handles,
-        so an outer record copy is shallow. Retained array fields (the vector
-        copy of earlier builds, and the creation-bar binding of a record type
-        the retained-alias plan selects) keep the copy refusal: TradingView
-        does not share the array between a record and its copy.
+        so an outer record copy is shallow. An object and its copy share a
+        retained array field until the bar ends, which needs the storage of
+        the copied types (``_copied_types``).
         """
+        if type_name in self._copied_types:
+            return ()
         retained = getattr(self, "_retained_alias_plan", None)
         return tuple(
             field_name
@@ -615,12 +633,15 @@ class TypeInferer:
         )
 
     def _reject_unsupported_udt_copy(self, type_name: str, node) -> None:
-        """Fail closed before copying a record with direct vector storage."""
+        """Note a copy that needs another storage of its type's arrays.
+
+        A request evaluator falls back to the chart when its expression is
+        refused, so the refusal waits for the end of the generation."""
         fields = self._udt_direct_array_fields(type_name)
         if not fields:
             return
         rendered = ", ".join(fields)
-        self._codegen_error(
+        self._refused_copies.setdefault(type_name, self._codegen_error_diagnostic(
             node,
             f"{type_name}.copy() is unsupported because direct array field(s) "
             f"{rendered} still use value storage",
@@ -629,7 +650,7 @@ class TypeInferer:
                 "map/matrix or nested UDT handle until array fields gain handle "
                 "identity."
             ),
-        )
+        ))
 
     @staticmethod
     def _is_nullable_collection_cpp_type(cpp_type: str | None) -> bool:

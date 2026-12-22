@@ -764,8 +764,27 @@ class CallVisitor:
         return field_inits
 
     def _emit_udt_copy_expr(self, type_name: str, source_cpp: str) -> str:
-        """Allocate a detached outer record while shallow-copying nested IDs."""
-        return f"{self._udt_arena_member_name(type_name)}.copy({source_cpp})"
+        """Allocate a detached outer record while shallow-copying nested IDs.
+
+        A record with array fields shares them until the bar ends: a bar-local
+        field holds a shared handle, a retained one is shared by its manager.
+        The copy of ``na`` is ``na``.
+        """
+        arena = self._udt_arena_member_name(type_name)
+        fields = self._udt_array_fields(type_name)
+        if not fields:
+            return f"{arena}.copy({source_cpp})"
+        handle = self._udt_handle_cpp_type(type_name)
+        if source_cpp == "na<double>()":
+            source_cpp = f"{handle}{{}}"
+        retained = getattr(self, "_retained_alias_plan", None)
+        shares = "".join(
+            f"{retained.copies[field_cpp]}.share(_pf_out.{self._safe_name(name)}); "
+            for name, field_cpp in fields if retained and field_cpp in retained.copies)
+        return (f"([&]({handle} _pf_value) {{ "
+                "if (is_na(_pf_value)) return _pf_value; "
+                f"auto _pf_out = {arena}.read(_pf_value); {shares}"
+                f"return {arena}.create(std::move(_pf_out)); }}({source_cpp}))")
 
     def _emit_typed_user_method_call(
         self,

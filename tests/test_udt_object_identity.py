@@ -1,8 +1,9 @@
 """Pine v6 user-defined object identity, copy, and rollback regressions.
 
 These probes cover UDTs whose fields are scalar, nested UDT, or shared-ID
-matrix values.  Array-valued UDT fields intentionally remain outside this
-claim; arrays *of* UDT handles are covered separately below.
+matrix values, and the copy of one with an array field (more of it is in
+``test_object_copy_array_fields.py``); arrays *of* UDT handles are covered
+separately below.
 """
 
 from __future__ import annotations
@@ -788,19 +789,35 @@ var Item invalid = {call}
 
 
 @pytest.mark.parametrize("copy_expr", ["original.copy()", "Bag.copy(original)"])
-def test_udt_copy_with_direct_array_field_fails_closed(copy_expr: str) -> None:
+def test_udt_copy_shares_a_direct_array_field_until_the_bar_ends(copy_expr: str) -> None:
+    # Read on TradingView: in the bar of the copy both objects hold one array,
+    # and from the next bar on each keeps its own. Bar 0 pushes through the copy
+    # and both read 2 + 1 = 3; bar 1 pushes again and only the copy reads 4.
     source = f'''//@version=6
 strategy("UDT array field copy boundary")
 type Bag
     array<int> values
 var Bag original = Bag.new(array.from(1, 2))
-var Bag invalid = {copy_expr}
+var Bag detached = {copy_expr}
+detached.values.push(3)
+observed = original.values.size() * 10 + detached.values.size()
 '''
-    with pytest.raises(
-        CompileError,
-        match=r"Bag\.copy\(\) is unsupported because direct array field\(s\) values",
-    ):
-        transpile(source)
+    driver = r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bars[] = {{1.0, 1.0, 1.0, 1.0, 1.0, 0}, {1.0, 1.0, 1.0, 1.0, 1.0, 60000}};
+    for (int count : {1, 2}) {
+        strategy.run(bars, count);
+        if (!strategy.last_error().empty()) return 2;
+        std::cout << strategy.observed << "\n";
+    }
+}
+'''
+    assert _compile_and_run(
+        transpile(source) + driver,
+        label="udt-array-field-copy-runtime",
+    ) == "33\n34\n"
 
 
 def test_udt_generated_record_name_avoids_authored_type_collision() -> None:
