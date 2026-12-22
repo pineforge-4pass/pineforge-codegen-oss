@@ -108,6 +108,24 @@ supported as exact pairs; on the 0.x line they are independent. See the
   `profit`, `loss`, `limit` or `stop` with `PF-E2094`. Both used to compile;
   TradingView refuses them with `CE10041` and `CE10042`
   ([#688](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/688)).
+- `strategy.exit()` without any exit level is now refused with `PF-E2100`, as
+  on TradingView (`CE10042`). Give it `profit`, `loss`, `limit`, `stop` or a
+  trailing pair, or close at the market with `strategy.close()`.
+- `strategy.risk.max_position_size()` with a negative number is now refused
+  with `PF-E2099`, as on TradingView (`CE10039`). Pass a positive number, or
+  leave the call out for no limit.
+- `request.security()` without an expression is now refused with `PF-E2025`,
+  and `request.security_lower_tf()` has that code, too. Pass what the request
+  should give back.
+- Inside a request, an indicator whose length or flag is a variable that
+  another line changes is now refused with `PF-E3107` or `PF-E3106` when its
+  value at the request isn't known. The converter took a wrong value there.
+  This is a limit of PineForge; TradingView runs such a script. Write the
+  number into the call, or finish changing the variable before the request.
+- A whole number that can need more than 32 bits is now refused with
+  `PF-E5109` where it would go into an `int` array that was planned for
+  smaller ones. Its upper digits were cut. This is a limit of PineForge;
+  TradingView runs such a script. Keep such numbers in an array of floats.
 - `PF-W2015` now warns when `strategy.exit` uses the same literal ID
   with and without `from_entry`. The warning lists the calls by line
   because results may differ from TradingView's.
