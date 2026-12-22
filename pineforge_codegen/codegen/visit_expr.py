@@ -1174,10 +1174,11 @@ class ExprVisitor:
                     return "max_contracts_held_long()"
                 if node.member == "max_contracts_held_short":
                     return "max_contracts_held_short()"
+                # A number here, whatever type the engine keeps the two in.
                 if node.member == "max_drawdown":
-                    return "max_drawdown_"
+                    return "double(max_drawdown_)"
                 if node.member == "max_runup":
-                    return "max_runup_"
+                    return "double(max_runup_)"
                 if node.member == "max_drawdown_percent":
                     return "max_drawdown_percent()"
                 if node.member == "max_runup_percent":

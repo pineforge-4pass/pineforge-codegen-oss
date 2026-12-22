@@ -1056,6 +1056,19 @@ def test_strategy_max_runup():
     assert "max_runup_" in cpp
 
 
+def test_the_two_extremes_are_read_as_numbers():
+    """nz(), math.max() and a history take a double, however the engine keeps the two."""
+    cpp = _generate_raw(
+        'strategy("test")\n'
+        "a = nz(strategy.max_drawdown)\n"
+        "b = math.max(strategy.max_runup, 1)\n"
+        "c = strategy.max_drawdown[1]\n"
+        "d = strategy.max_runup - strategy.max_drawdown\n")
+    reads = re.findall(r"(\w*\(?)(max_drawdown_|max_runup_)\b", cpp)
+    assert {name for _, name in reads} == {"max_drawdown_", "max_runup_"}
+    assert {before for before, _ in reads} == {"double("}, reads
+
+
 def test_strategy_closedtrades_entry_price():
     src = 'strategy("test")\nx = strategy.closedtrades.entry_price(0)\n'
     cpp = _generate_raw(src)
