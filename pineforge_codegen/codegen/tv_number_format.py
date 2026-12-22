@@ -248,18 +248,21 @@ static std::string _pf_tv_number_style(double value, const std::string& style) {
     return digits[0] == '-' ? "-" + front + digits.substr(1) : front + digits;
 }
 
-// A time in milliseconds, in UTC. The engine writes it: the named forms in
-// strftime's letters, a pattern of the script's own as it is.
+// A time in milliseconds, in UTC. The engine writes it: the named forms in the
+// letters of str.format_time, a pattern of the script's own as it is.
 static std::string _pf_tv_time_style(double value, bool date, const std::string& style) {
-    // What can't be a time, a missing one first of all, prints as a number.
+    // A missing time prints as the first moment of 1970.
+    if (std::isnan(value)) value = 0;
+    // What can't be a time prints as a number.
     if (!(std::fabs(value) < 9.2e18)) return _pf_tv_number_style(value, "");
     const std::string form = _pf_tv_keyword(style);
     std::string pattern = style;
-    if (form.empty() || form == "medium") pattern = date ? "%b %-d, %Y" : "%-I:%M:%S %p";
-    else if (form == "short") pattern = date ? "%-m/%-d/%y" : "%-I:%M %p";
-    else if (date && form == "long") pattern = "%B %-d, %Y";
-    else if (date && form == "full") pattern = "%A, %B %-d, %Y";
-    return pine_str_format_time(static_cast<long long>(value), pattern, "UTC");
+    if (form.empty() || form == "medium") pattern = date ? "MMM d, yyyy" : "h:mm:ss a";
+    else if (form == "short") pattern = date ? "M/d/yy" : "h:mm a";
+    else if (form == "long") pattern = date ? "MMMM d, yyyy" : "h:mm:ss a z";
+    else if (form == "full") pattern = date ? "EEEE, MMMM d, yyyy" : "h:mm:ss a zzzz";
+    // By this name the zone is called UTC, by the name "UTC" it is called GMT.
+    return pine_str_format_time(static_cast<long long>(value), pattern, "Etc/UTC");
 }
 
 static std::string pine_str_format_tv(
@@ -363,7 +366,6 @@ static std::string pine_str_format_tv(
         }
         const auto& arg = args[placeholder.index];
         const std::string& type = placeholder.type;
-        const std::string form = _pf_tv_keyword(placeholder.style);
         if (arg.kind == _PFTvFormatValue::Kind::Text) {
             if (type == "number")
                 argument_stop("Cannot format given Object as a Number");
@@ -372,9 +374,8 @@ static std::string pine_str_format_tv(
             result += arg.text;
         } else if (type.empty() || type == "number") {
             result += _pf_tv_number_style(arg.number, placeholder.style);
-        } else if (type == "choice" || (type == "time" && (form == "long" || form == "full"))) {
-            // Not converted: a choice, and a time with the name of its zone.
-            result += placeholder.written;
+        } else if (type == "choice") {
+            result += placeholder.written;  // Not converted.
         } else {
             result += _pf_tv_time_style(arg.number, type == "date", placeholder.style);
         }

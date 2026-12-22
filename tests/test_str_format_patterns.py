@@ -21,12 +21,24 @@ RECORDED = [
     ('str.format("{0,date,short}", time)', "10/6/26"),
     ('str.format("{0,date} {0,time}", time)', "Oct 6, 2026 3:30:00 PM"),
     ('str.format("{0}", 1e300 * 1e300)', "∞"),
+    # Recorded on 23 December 2026 with this moment: the eight named forms.
+    ('str.format("{0,date,short}", 1700000000000)', "11/14/23"),
+    ('str.format("{0,date}", 1700000000000)', "Nov 14, 2023"),
+    ('str.format("{0,date,long}", 1700000000000)', "November 14, 2023"),
+    ('str.format("{0,date,full}", 1700000000000)', "Tuesday, November 14, 2023"),
+    ('str.format("{0,time,short}", 1700000000000)', "10:13 PM"),
+    ('str.format("{0,time}", 1700000000000)', "10:13:20 PM"),
+    ('str.format("{0,time,long}", 1700000000000)', "10:13:20 PM UTC"),
+    ('str.format("{0,time,full}", 1700000000000)', "10:13:20 PM Coordinated Universal Time"),
+    # expectation corrected: NaN -> the first moment of 1970, because a missing
+    # time was recorded on 23 December 2026 and prints as that moment.
+    ('str.format("{0,date}", int(na))', "Jan 1, 1970"),
+    ('str.format("{0,time}", int(na))', "12:00:00 AM"),
+    ('str.format("{0,date,yyyy-MM-dd}", int(na))', "1970-01-01"),
+    ('str.format("{0}", int(na))', "NaN"),
 ]
 # Not recorded: they follow from the public description of MessageFormat.
 DERIVED = [
-    ('str.format("{0,date,long}", time)', "October 6, 2026"),
-    ('str.format("{0,date,full}", time)', "Tuesday, October 6, 2026"),
-    ('str.format("{0,time,short}", time)', "3:30 PM"),
     # Capitals don't count in a type or a style, and a number may have a sign.
     ('str.format("{+0,DATE,Short}", time)', "10/6/26"),
     # Without a type the style doesn't count.
@@ -38,8 +50,6 @@ DERIVED = [
     ('str.format("a {0,date,{", time)', "a "),
     ('str.format("{0,number,#.##}", big)', "∞"),
     ('str.format("{0}", -big)', "-∞"),
-    # Not derived either: a missing time prints as a missing number does.
-    ('str.format("{0,date}", int(na))', "NaN"),
 ]
 
 

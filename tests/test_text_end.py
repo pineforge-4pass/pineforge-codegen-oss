@@ -299,6 +299,24 @@ int main() {
     assert run_emitted_tu(cpp, driver, opt="-O0", label="na text") == "[][abab]"
 
 
+def test_the_text_of_str_format_time_may_be_longer():
+    # Recorded on TradingView: 45,000 units. The first day of 1970 was a Thursday.
+    cpp = transpile('''//@version=6
+strategy("texts")
+units = str.length(str.format_time(0, str.repeat("EEEE ", 5000), "UTC"))
+''')
+    driver = r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
+    strategy.run(&bar, 1);
+    std::cout << "[" << strategy.last_error() << "] " << static_cast<long long>(strategy.units);
+}
+'''
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="long time text") == "[] 45000"
+
+
 @pytest.mark.parametrize("body, blocks", [
     ('a = "x" + str.tostring(close)\nb = a + a\n', 1),
     ('var string a = ""\na += "x"\n', 1),

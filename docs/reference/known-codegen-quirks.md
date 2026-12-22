@@ -61,9 +61,9 @@ you delete or weaken the special case, the test will tell you.
    the run first, then an argument that isn't of its placeholder's type
    (`tests/test_coded_run_stops.py`). `{0,date,...}` and `{0,time,...}` print a
    time in milliseconds, in UTC, through the engine's `pine_str_format_time`
-   (`tests/test_str_format_patterns.py`); letters that function doesn't know
-   stay as they are. `{0,choice,...}` and the `long` and `full` forms of a time
-   aren't converted and print as they are written.
+   (`tests/test_str_format_patterns.py`), which also stops the run at a letter
+   that is no pattern letter. A missing time prints as the first moment of 1970.
+   `{0,choice,...}` isn't converted and prints as it is written.
    The lowering is `visit_call._str_format_expr`, shared with
    `log.info` / `log.warning` / `log.error(fmt, arg0, ...)` (TradingView:
    the second overloads of `log.*()` have "the same parameter signature and

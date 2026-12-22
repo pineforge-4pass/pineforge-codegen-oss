@@ -321,9 +321,10 @@ is two. Whatever would make a longer one (`+`, `+=`, `str.repeat`, `str.replace`
 `pine_runtime_limit`, the typed arguments `{"limit":"string_length","max":40960}`
 and TradingView's words, such as `String is too long 40961, max allowed length is
 40960.`; `str.repeat` has words of its own. A string that comes from outside the
-script, such as an input or the name of a symbol, is taken as it is, and only the
-first longer one made from it stops the run. A script whose strings stay at or
-under 40960 units computes what it computed before.
+script, such as an input or the name of a symbol, and one that `str.format_time`
+writes are taken as they are, and only the first longer one made from them stops
+the run. A script whose strings stay at or under 40960 units computes what it
+computed before.
 
 The paired engine provides `strategy_get_last_error_code` and
 `strategy_get_last_error_args` beside `strategy_get_last_error`; its run harness
