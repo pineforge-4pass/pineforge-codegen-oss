@@ -30,6 +30,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: Installed as compiled files only, the converter refused every script.
 - Fixed: A sum or a difference in parentheses after `+`, and a product in parentheses after `*`, are now worked out from the left, as TradingView does: `x + (y - z)` is `(x + y) - z`. An operation of two constants is still worked out first. A result can differ from before in its last digits.
 - Fixed: `syminfo.session` now gives the kind of session, `"regular"` or `"extended"`. It gave the trading hours, so a comparison with `session.regular` was always false.
+- Fixed: `syminfo.pricescale` and `syminfo.minmove` now give the values the run supplies in `syminfo_metadata`. They were `na` in every run, so a script that rounded a price or a size with them got `na`. A run that supplies no value still reads `na`, and `PF-W1520` now notes each read, as for `syminfo.mincontract`.
 - Fixed: A script whose only `ta.vwap` or `time()` call stands inside a tuple now compiles.
 - Fixed: `max_lines_count`, `max_boxes_count` and `max_labels_count` now also take a constant name or an expression. They were ignored there, and the script got 50 drawings of each kind.
 - Fixed: `matrix.median()` inside an arm of a `switch` now stops the conversion with `PF-E1063`. It gave 0.0 with only a warning. Assign the median to a variable before the `switch` instead.

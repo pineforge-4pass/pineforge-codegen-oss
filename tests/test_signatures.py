@@ -1007,7 +1007,7 @@ class TestG2SyminfoVariables:
 
     def test_critical_fix_fields_present(self):
         """syminfo.prefix/root/pricescale/minmove were silently emitting 0;
-        now accepted as na-producing fields in SYMINFO_VARIABLES."""
+        all four are typed fields in SYMINFO_VARIABLES."""
         for field in ("syminfo.prefix", "syminfo.root", "syminfo.pricescale", "syminfo.minmove"):
             assert field in sigs.SYMINFO_VARIABLES, f"{field} missing from SYMINFO_VARIABLES"
 
@@ -1085,9 +1085,9 @@ class TestG2CodegenHelpers:
         cpp = self._generate('x = syminfo.prefix\n')
         assert '_pf_derive_prefix(syminfo_.tickerid)' in cpp
 
-    def test_syminfo_pricescale_emits_na(self):
+    def test_syminfo_pricescale_reads_the_run_metadata(self):
         cpp = self._generate('x = syminfo.pricescale\n')
-        assert 'na<double>()' in cpp
+        assert 'get_syminfo_metadata("pricescale")' in cpp
 
     def test_syminfo_shares_outstanding_routes_to_metadata(self):
         # Financial fields are injectable at runtime (#19); reads resolve

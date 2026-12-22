@@ -642,13 +642,13 @@ SYMINFO_MEMBER_MAP = {
     "description": "syminfo_.description",
     # The run supplies the symbol's country. Empty text means no country.
     "country": "(syminfo_.country.empty() ? na<std::string>() : syminfo_.country)",
-    # --- Critical fix: these 4 are NOT in the SymInfo struct; emit na<T>() ---
+    # Not in the SymInfo struct: prefix comes from the ticker id, root is na.
     "prefix": "_pf_derive_prefix(syminfo_.tickerid)",
     "root": 'na<std::string>()',
-    "pricescale": 'na<double>()',
-    "minmove": 'na<double>()',
-    # Read the value from runtime_overrides.syminfo_metadata; return na
-    # if the run does not declare it.
+    # Read each value from runtime_overrides.syminfo_metadata; a value the
+    # run does not declare is na.
+    "pricescale": 'get_syminfo_metadata("pricescale")',
+    "minmove": 'get_syminfo_metadata("minmove")',
     "mincontract": 'get_syminfo_metadata("mincontract")',
     # --- External-data fields: na-accept so scripts compile ---
     "current_contract": 'na<std::string>()',

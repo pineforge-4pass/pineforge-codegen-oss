@@ -98,8 +98,8 @@ def test_plain_arithmetic_use_warns():
 
 
 @pytest.mark.parametrize("condition", [
-    pytest.param("na(syminfo.pricescale)", id="na-test-is-true"),
-    pytest.param("syminfo.pricescale > 0", id="direct-comparison-is-false"),
+    pytest.param("na(syminfo.root)", id="na-test-is-true"),
+    pytest.param('syminfo.root == "XYZ"', id="direct-comparison-is-false"),
 ])
 def test_condition_warning_describes_the_field_read(condition):
     source = (
@@ -108,9 +108,9 @@ def test_condition_warning_describes_the_field_read(condition):
     )
     diagnostics = transpile_full(source)["diagnostics"]
     [warning] = [d for d in diagnostics if d.code == "PF-W1522"]
-    expected = "In this condition, PineForge returns na for syminfo.pricescale."
+    expected = "In this condition, PineForge returns na for syminfo.root."
     assert (warning.level, warning.args, warning.message) == (
-        Level.WARNING, {"member": "pricescale"}, expected,
+        Level.WARNING, {"member": "root"}, expected,
     )
     assert render(warning.user_message, warning.args) == expected
 
@@ -118,33 +118,34 @@ def test_condition_warning_describes_the_field_read(condition):
 def test_plain_warning_does_not_claim_the_result_of_nz():
     source = (
         '//@version=6\nstrategy("Replace a missing symbol field")\n'
-        'replacement = nz(syminfo.pricescale, 1.0)\nplot(replacement)\n'
+        'replacement = nz(str.tonumber(syminfo.root), 1.0)\nplot(replacement)\n'
     )
     diagnostics = transpile_full(source)["diagnostics"]
     [warning] = [d for d in diagnostics if d.code == "PF-W1521"]
-    expected = "PineForge returns na for syminfo.pricescale."
+    expected = "PineForge returns na for syminfo.root."
     assert (warning.level, warning.args, warning.message) == (
-        Level.WARNING, {"member": "pricescale"}, expected,
+        Level.WARNING, {"member": "root"}, expected,
     )
     assert render(warning.user_message, warning.args) == expected
 
 
-def test_symbol_field_that_the_run_can_supply_warns_about_missing_metadata():
+@pytest.mark.parametrize("field", ["employees", "pricescale", "minmove"])
+def test_symbol_field_that_the_run_can_supply_warns_about_missing_metadata(field):
     source = (
         '//@version=6\nstrategy("Symbol field supplied with the run")\n'
-        'if syminfo.employees > 0\n    strategy.entry("L", strategy.long)\n'
+        f'if syminfo.{field} > 0\n    strategy.entry("L", strategy.long)\n'
     )
     diagnostics = transpile_full(source)["diagnostics"]
     [warning] = [
         d for d in diagnostics if d.code in {"PF-W1520", "PF-W1521", "PF-W1522"}
     ]
     assert (warning.code, warning.level, warning.args, warning.message) == (
-        "PF-W1520", Level.WARNING, {"member": "employees"},
-        'syminfo.employees is na unless the run declares a value for '
-        '"employees" in its symbol metadata.',
+        "PF-W1520", Level.WARNING, {"member": field},
+        f'syminfo.{field} is na unless the run declares a value for '
+        f'"{field}" in its symbol metadata.',
     )
     assert render(warning.user_message, warning.args) == (
-        "PineForge returns na for syminfo.employees unless the run supplies a value."
+        f"PineForge returns na for syminfo.{field} unless the run supplies a value."
     )
 
 

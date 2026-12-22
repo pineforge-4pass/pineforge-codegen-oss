@@ -85,15 +85,15 @@ def test_g2_syminfo_root_emits_na_string():
     assert 'na<std::string>()' in cpp
 
 
-def test_g2_syminfo_pricescale_emits_na_double():
-    """syminfo.pricescale should emit na<double>() after G2 critical fix."""
+def test_g2_syminfo_pricescale_reads_the_run_metadata():
+    """syminfo.pricescale is the run's value in syminfo_metadata."""
     cpp = _gen("x = syminfo.pricescale\n")
-    assert 'na<double>()' in cpp
+    assert 'get_syminfo_metadata("pricescale")' in cpp
 
 
-def test_g2_syminfo_minmove_emits_na_double():
+def test_g2_syminfo_minmove_reads_the_run_metadata():
     cpp = _gen("x = syminfo.minmove\n")
-    assert 'na<double>()' in cpp
+    assert 'get_syminfo_metadata("minmove")' in cpp
 
 
 def test_g2_derivation_helpers_always_emitted():
