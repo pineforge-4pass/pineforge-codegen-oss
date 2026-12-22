@@ -50,7 +50,10 @@ def test_every_cpp_keyword_compiles_or_pine_rejects_it(name: str) -> None:
         assert exc.diagnostics[0].location.file == "keyword.pine"
         assert exc.diagnostics[0].location.line == 3
     else:
-        assert f"pf_safe_{name}" in cpp or f"_{name}_" in cpp
+        # A word that Pine lets a script give away (int, float, bool) gets a
+        # name with the number of its binding.
+        assert any(spelled in cpp for spelled in (
+            f"pf_safe_{name}", f"_{name}_", f"{name}__pfvar"))
         compile_cpp(cpp, label=f"cpp_keyword_{name}", standard="c++20")
 
 
