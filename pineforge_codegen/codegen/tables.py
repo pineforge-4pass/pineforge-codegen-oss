@@ -303,11 +303,18 @@ ROUND_STEPS_CPP = """inline double _pf_whole_steps(double value, double step) {
     return std::copysign(steps, value);
 }
 
+// Recorded on TradingView 2026-12-22, to the last bit: on a step below 1 the whole part
+// stands apart, and the fraction is its count of steps over the inverse of the step.
+inline double _pf_on_step(double value, double step) {
+    const double size = std::abs(value), whole = std::floor(size);
+    return std::copysign(whole + _pf_whole_steps(size - whole, step) / (1.0 / step), value);
+}
+
 inline double _pf_round_digits(double value, double digits) {
     if (std::isnan(digits)) return digits;
     if (!std::isfinite(value)) return value;
-    const double scale = std::pow(10.0, digits);
-    return _pf_whole_steps(value, 1.0 / scale) / scale;
+    const double scale = std::pow(10.0, digits), step = 1.0 / scale;
+    return step < 1.0 ? _pf_on_step(value, step) : _pf_whole_steps(value, step) / scale;
 }"""
 
 ROUND_TO_MINTICK_HELPER_CPP = """    double _pf_round_to_mintick_(double price) const {
@@ -316,10 +323,7 @@ ROUND_TO_MINTICK_HELPER_CPP = """    double _pf_round_to_mintick_(double price) 
         if (tick <= 0.0) return price;
         // Adding 0.0 keeps zero positive.
         if (tick >= 1.0) return ::_pf_whole_steps(price, tick) * tick + 0.0;
-        // Recorded on TradingView 2026-12-22, to the last bit: the whole part stands
-        // apart, and the fraction is its count of ticks over the inverse of the tick.
-        const double size = std::abs(price), whole = std::floor(size);
-        return std::copysign(whole + ::_pf_whole_steps(size - whole, tick) / (1.0 / tick), price) + 0.0;
+        return ::_pf_on_step(price, tick) + 0.0;
     }"""
 
 BAR_SERIES_PUSH = {

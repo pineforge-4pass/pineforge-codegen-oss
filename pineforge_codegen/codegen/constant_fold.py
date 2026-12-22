@@ -84,7 +84,12 @@ def _bar_round(value: int | float, precision: int | float | None = None):
     except OverflowError:
         scale = math.inf
     step = _float_arithmetic("/", 1.0, scale)
-    return _float_arithmetic("/", _whole_steps(number, step), scale)
+    if not 0.0 < step < 1.0:
+        return _float_arithmetic("/", _whole_steps(number, step), scale)
+    # The whole part stands apart, as in the generated helper.
+    size = abs(number)
+    whole = _integral_double(math.floor, size)
+    return math.copysign(whole + _whole_steps(size - whole, step) / (1.0 / step), number)
 
 
 def _round_ratio(numerator: int, denominator: int) -> int:

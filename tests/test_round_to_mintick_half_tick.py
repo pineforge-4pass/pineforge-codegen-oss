@@ -5,7 +5,7 @@ import math
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.codegen.constant_fold import _whole_steps
+from pineforge_codegen.codegen.constant_fold import _bar_round, _whole_steps
 from tests._compile import run_emitted_tu
 
 
@@ -287,6 +287,27 @@ plot(pf_tick + pf_requested)
     rows = _native_values(source, [(x, x, x) for x in prices], ("pf_tick", "pf_requested"), tick=tick)
     for row, (_, wanted) in zip(rows, samples, strict=True):
         assert row == (wanted, wanted)
+
+
+# The same rule with 1 / 10^digits in the tick's place, recorded on TradingView
+# 2026-12-22. The numbers are our own. The count of all steps over 10^digits would
+# give another last bit for the first two of each row.
+@pytest.mark.parametrize("digits, samples", [
+    (2, ((3.7778, 3.7800000000000002), (5.941, 5.9399999999999995), (2.345, 2.35))),
+    (3, ((1.8861, 1.8860000000000001), (13.68097, 13.681000000000001), (0.4449, 0.445))),
+    (4, ((4.97204, 4.9719999999999995), (13.15134, 13.151299999999999), (0.56784, 0.5678))),
+])
+def test_the_last_bit_of_a_number_rounded_to_digits(digits, samples):
+    source = _HEADER + f"""pf_digits = math.round(close, {digits})
+pf_negative = math.round(-close, {digits})
+pf_requested = request.security(syminfo.tickerid, "1", math.round(close, {digits}))
+plot(pf_digits + pf_negative + pf_requested)
+"""
+    rows = _native_values(source, [(x, x, x) for x, _ in samples],
+                          ("pf_digits", "pf_negative", "pf_requested"))
+    for row, (value, wanted) in zip(rows, samples, strict=True):
+        assert row == (wanted, -wanted, wanted), value
+        assert _bar_round(value, digits) == wanted
 
 
 def test_an_order_at_a_rounded_price_stays_on_its_tick():

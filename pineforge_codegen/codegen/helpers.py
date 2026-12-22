@@ -536,7 +536,7 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_case_range_contains _pf_case_full_map _pf_case_simple_map
     _pf_case_decode _pf_case_encode _pf_case_before_cased _pf_case_after_cased
     _pf_case_map _pf_case_upper _pf_case_lower _pf_case_char
-    _pf_whole_steps _pf_round_digits _pf_round_to_mintick_
+    _pf_whole_steps _pf_on_step _pf_round_digits _pf_round_to_mintick_
     _pf_u8_decode_points _pf_u8_match _pf_u8_trim
     _security_helper_series_ _security_helper_series_str_ _security_helper_series_int_
     _use_precalc _var_initialized _ta_initialized_ _inputs_initialized_
@@ -597,7 +597,8 @@ CPP_RESERVED = set(
 # that never calls the engine member then keeps its original C++ spelling.
 SECURITY_SERIES_MARK = "mark_security_series_selected"
 _ROUNDING_NAMES = frozenset({
-    "_pf_whole_steps", "_pf_round_digits", "_pf_round_to_mintick_", "price_tick_at",
+    "_pf_whole_steps", "_pf_on_step", "_pf_round_digits", "_pf_round_to_mintick_",
+    "price_tick_at",
 })
 
 # Temporaries the emitter declares in the C++ it generates around a user's
