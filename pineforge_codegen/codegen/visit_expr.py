@@ -145,6 +145,7 @@ from .tables import (
     DRAWING_STYLE_NS,
     DRAWING_TYPE_TO_CPP,
     NAMESPACE_CONSTANTS,
+    NAN_ONLY_IS_NA_CPP,
     SKIP_NAMESPACES,
     STRATEGY_DIRECTION_VALUES,
     SYMINFO_MEMBER_MAP,
@@ -1565,15 +1566,6 @@ class ExprVisitor:
             return None
         return "int" if cpp_type in ("int", "int64_t") else "float"
 
-    @staticmethod
-    def _ordered_na_predicate() -> str:
-        """Only floating operands need a NaN test that preserves infinities."""
-        return (
-            "const auto is_na = [](const auto& _pf_v) { "
-            "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
-            "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; "
-        )
-
     def _emit_na_relational(self, op: str, left: str, right: str, ordered_na: str) -> str:
         """Compare operands inferred as integers, evaluating each once.
 
@@ -1657,7 +1649,8 @@ class ExprVisitor:
             # A requested evaluator may substitute a value of a different C++ type.
             is_double = operand_is_double or self._emitted_value_is_double
             if comparison_has_double_operand(left_node, right_node, is_double):
-                ordered_na = self._ordered_na_predicate()
+                # Only a float needs a NaN test that keeps infinities.
+                ordered_na = NAN_ONLY_IS_NA_CPP
         if wrapper == "float":
             return self._emit_float_relational(op, left_cpp, right_cpp, ordered_na)
         return self._emit_na_relational(op, left_cpp, right_cpp, ordered_na)

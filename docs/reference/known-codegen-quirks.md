@@ -189,18 +189,19 @@ you delete or weaken the special case, the test will tell you.
    like a float, as recorded on TradingView. +Infinity is above every number,
    and `==` / `!=` with it are false. Adding a number, multiplying or dividing
    by one leaves it infinite, `-n` is minus infinity, and `n - n`, `n % 2` and
-   `n * 0` are na. `na()` is true, `str.tostring()` gives `NaN`, and an entry
-   quantity of it trades the default quantity (the engine's rule;
+   `n * 0` are na. `math.max(n, 5)` is infinite, `math.min(n, 5)` is 5 and
+   `math.sign(n)` is 1. `na()` is true, `str.tostring()` gives `NaN`, and an
+   entry quantity of it trades the default quantity (the engine's rule;
    `tests/test_e2e_nonfinite_int.py`, `fixtures/nonfinite_int_tv`). As an
    index, a row or a column of an array's or a matrix's call it stops the
-   script; a length, a count and a loop's bound take the cast above.
-   `math.max`, `math.min` and `math.sign` still read na for it. It is also na
-   where C++ still keeps a whole number (`types._index_int_in_slot`): an
-   element of an array, a map or a matrix, a part of a tuple, the variable of
-   `for ... in`, a parameter whose history its function reads, a number whose
-   history a method reads, and the parameters and the result of a method when
-   one call can reach more than one. A number that can never be infinite is an
-   ordinary whole number, whoever reads it.
+   script; a loop's bound takes the cast above, and the size of a new array
+   and the count of `str.repeat` read na. It is also na where C++ still keeps
+   a whole number (`types._index_int_in_slot`): an element of an array, a map
+   or a matrix, a part of a tuple, the variable of `for ... in`, a parameter
+   whose history its function reads, a number whose history a method reads,
+   and the parameters and the result of a method when one call can reach more
+   than one. A number that can never be infinite is an ordinary whole number,
+   whoever reads it.
    The other direction: a non-constant integer reaching a user-defined
    record's `float` field (`Cell.new(v = bar_index)`, an epoch) is
    converted where the designated initializer would narrow it, an

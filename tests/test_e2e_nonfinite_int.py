@@ -317,7 +317,7 @@ def test_every_place_keeps_the_infinity(body):
 # Recorded on TradingView: such a number calculates like a float. The infinity
 # plus 1, times 2 or divided by 2 stays, its negative is minus infinity, and
 # nothing is left of it when it is subtracted from itself, divided for the rest
-# or multiplied by 0.
+# or multiplied by 0. It is larger than 5, and its sign is 1.
 @pytest.mark.parametrize("number, expected", [
     # 50 + 1 = 51 and 100 + 1 = 101, 50 * 2 = 100 and 100 * 2 = 200.
     pytest.param("n + 1", [(100111,), (100000,), (100000,)], id="sum"),
@@ -327,6 +327,10 @@ def test_every_place_keeps_the_infinity(body):
     # -50 and -100.
     pytest.param("-n", [(10111,), (10000,), (10000,)], id="negative"),
     pytest.param("math.abs(n)", [(100111,), (1100000,), (100000,)], id="abs"),
+    # Of 5 and 50, and of 5 and 100, 5 is the smaller one.
+    pytest.param("math.max(n, 5)", [(100111,), (1100000,), (100000,)], id="max"),
+    pytest.param("math.min(n, 5)", [(100000,)] * 3, id="min"),
+    pytest.param("math.sign(n)", [(100000,)] * 3, id="sign"),
     # 50 - 50, 50 % 2 and 50 * 0 are 0, and so they are for 100.
     pytest.param("n - n", [(111,), (1000,), (1000,)], id="difference-with-itself"),
     pytest.param("n % 2", [(111,), (1000,), (1000,)], id="rest"),

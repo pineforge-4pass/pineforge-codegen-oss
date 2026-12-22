@@ -6295,14 +6295,14 @@ class TypeInferer:
         self._index_int_widths = widths
 
     # Functions that can leave the finite range on finite arguments, and calls
-    # that hand an infinity on. Any other built-in counts as finite:
-    # ``math.min``, ``math.max``, ``math.sign`` and a one-argument
-    # ``math.round`` read an infinity as na.
+    # that hand an infinity on. Any other built-in counts as finite: a
+    # one-argument ``math.round`` reads an infinity as na.
     _INFINITE_MATH = frozenset({"exp", "log", "log10", "pow"})
     _INFINITY_KEEPING_CALLS = frozenset({
         (None, "float"), (None, "int"), ("request", "security"), ("math", "abs"),
-        ("math", "avg"), ("math", "ceil"), ("math", "floor"), ("math", "round_to_mintick"),
-        ("math", "sqrt"), ("math", "todegrees"), ("math", "toradians"),
+        ("math", "avg"), ("math", "ceil"), ("math", "floor"), ("math", "max"),
+        ("math", "min"), ("math", "round_to_mintick"), ("math", "sqrt"),
+        ("math", "todegrees"), ("math", "toradians"),
         ("ta", "change"), ("ta", "valuewhen"),
     })
 

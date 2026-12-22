@@ -1849,13 +1849,23 @@ MATRIX_METHODS = {
 # Math / String dispatch
 # ---------------------------------------------------------------------------
 
+# For the code after it in one block ``is_na`` finds only a NaN in a double.
+# The engine's own test counts an infinity as missing too.
+NAN_ONLY_IS_NA_CPP = (
+    "const auto is_na = [](const auto& _pf_v) { "
+    "if constexpr (std::is_floating_point_v<std::decay_t<decltype(_pf_v)>>) "
+    "return std::isnan(_pf_v); else return pineforge::is_na(_pf_v); }; "
+)
+
+
 def _math_minmax_na_expr(func_name: str, args: list[str]) -> str:
     """Emit Pine-compatible math.min/math.max with na propagation.
 
     ``std::min``/``std::max`` do not propagate NaN consistently because their
     comparison is specified in terms of ``operator<``. Pine math.min/max return
     ``na`` when any operand is ``na``, so generated clamp-style expressions
-    like ``math.max(-1, math.min(1, na))`` must stay ``na``.
+    like ``math.max(-1, math.min(1, na))`` must stay ``na``. An infinity is
+    a number to them.
     """
     if not args:
         return "na<double>()"
@@ -1870,7 +1880,7 @@ def _math_minmax_na_expr(func_name: str, args: list[str]) -> str:
         f"_out = {op}(_out, _v{i});" for i in range(1, len(args))
     )
     return (
-        f"([&]() -> double {{ {decls} "
+        f"([&]() -> double {{ {decls} {NAN_ONLY_IS_NA_CPP}"
         f"if ({guard}) return na<double>(); "
         f"double _out = _v0; {updates} return _out; }}())"
     )
@@ -1885,7 +1895,7 @@ def _math_round_digits_expr(args: list[str]) -> str:
 # call template because the stable-runtime TA reset fallback also substitutes
 # bare ``math.sign`` member text with this same C++ function expression.
 _MATH_SIGN_CPP_FN = (
-    "([](const auto _pf_sign_v) -> double { "
+    f"([](const auto _pf_sign_v) -> double {{ {NAN_ONLY_IS_NA_CPP}"
     "return is_na(_pf_sign_v) ? na<double>() "
     ": (double)((_pf_sign_v > 0) - (_pf_sign_v < 0)); })"
 )
