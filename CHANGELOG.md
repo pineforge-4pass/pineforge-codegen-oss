@@ -36,7 +36,8 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: `matrix.median()` inside an arm of a `switch` now stops the conversion with `PF-E1063`. It gave 0.0 with only a warning. Assign the median to a variable before the `switch` instead.
 - Fixed: An allowed entry side set from constants or inputs now holds from the first bar wherever the script sets it.
 - Fixed: A method call now follows the type of its receiver. An array, a map or an object that shares its name with a table lost its method calls, and so did one named `size`, `position`, `chart`, `display`, `table` or `polyline`.
-- Fixed: A script's own method on a `table` now compiles and runs.
+- Fixed: A script's own method on a `table` now compiles and runs. So does a function whose only line calls a method of a `table`.
+- Fixed: A script that keeps `strategy.position_entry_name` in a variable, or joins it to another text, now compiles.
 - Fixed: `line`, `box`, `label` and `linefill` calls, `chart.point.copy` and `na` now take their arguments by name too. A drawing call with its handle by name did nothing or read 0, and `na(x = ta.sma(close, 50))` was always true.
 - Fixed: A call that changes something now also runs inside an argument whose value PineForge drops, in the order of the parameters: in a `table` call, in the color, style, size or tooltip of a new `line`, `box`, `label` or `linefill`, and in the alert arguments of an order call. `table.cell(t, 0, 0, str.tostring(array.shift(queue)))` left the array as it was.
 - Fixed: An object that takes a `table` in its constructor now compiles.

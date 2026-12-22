@@ -43,6 +43,11 @@ def _assignment(cpp: str, target: str) -> str:
     )
 
 
+def _held_names(cpp: str) -> list[str]:
+    """The names of the held parts, in the order ``cpp`` first reads them."""
+    return list(dict.fromkeys(re.findall(r"\b__pf_call_arg_\d+\b", cpp)))
+
+
 def _script(head: str, rows) -> str:
     """One assignment per row, each with ``a`` set back to 0, and the element
     it leaves in ``<name>_left``."""
@@ -170,7 +175,7 @@ ends(x, y, z) => 10 * x + z
 beside_array(int x, array<int> y) => x
 beside_text(int x, string y) => x
 beside_object(int x, Counter y) => x
-method only(Counter self, int x, int y) => x
+method only(Counter self, int x, int y) => self.n + x
 made() =>
     next()
     array.new<int>(1, 0)
@@ -334,7 +339,7 @@ def test_the_first_parameter_is_bound_outermost(statement, held, call):
     (_, first), (_, second) = bound
     # The C++ call takes these two in the order of the parameter list, too.
     start = cpp.index(call, cpp.index(f"{second})"))
-    assert re.match(rf"[^;]*?\b{first}\b[^;]*?\b{second}\b", cpp[start:]), cpp[start:][:300]
+    assert _held_names(cpp[start:])[:2] == [first, second], cpp[start:][:600]
 
 
 def test_a_requested_expression_binds_its_parts_too():
@@ -343,7 +348,7 @@ payload = request.security(syminfo.tickerid, "60", math.pow(queue.remove(-1), qu
 '''), "_req_sec_0")
     (first_held, first), (second_held, second) = _HELD.findall(line)
     assert (first_held, second_held) == ("auto", "auto")
-    assert re.search(rf"\bpow\([^;]*\b{first}\b[^;]*\b{second}\b", line), line
+    assert _held_names(line[line.index("pow("):])[:2] == [first, second], line
 
 
 @pytest.mark.parametrize("statement", [

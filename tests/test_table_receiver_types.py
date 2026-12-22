@@ -120,6 +120,19 @@ def test_a_table_is_known_by_its_type_not_by_its_declaration(use):
     assert _observe(panel + use) == "2"
 
 
+@pytest.mark.parametrize("body, expected", [
+    pytest.param('show(table t) => t.cell(0, 0, "x")\n'
+                 "var panel = table.new(position.top_right, 1, 1)\n"
+                 "show(panel)\nobserved = close\n", "103", id="table"),
+    # The first point of the line stands at the high of the last bar.
+    pytest.param("method top(line this) => this.get_y1()\n"
+                 "mark = line.new(bar_index, high, bar_index, low)\n"
+                 "observed = mark.top()\n", "106", id="line"),
+])
+def test_a_method_call_is_the_whole_body_of_a_function(body, expected):
+    assert _observe(body) == expected
+
+
 def test_the_methods_of_a_table_stay_dropped():
     source = HEADER + '''method row(table this, int r) => this.cell(0, r, "x")
 show(table t) =>

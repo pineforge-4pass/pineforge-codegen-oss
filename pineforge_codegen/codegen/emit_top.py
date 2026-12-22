@@ -3599,9 +3599,12 @@ private:
         if node.is_single_expr and node.body:
             hoisted = self._emit_lazy_call_history_hoists(node.body[0], lines, indent=2)
             expr = node.body[0].expr if isinstance(node.body[0], ExprStmt) else None
-            if expr and self._call_is_void(expr):
-                # void setter as the sole body expr — emit as statement, fall
-                # through to the default return.
+            if expr and (self._call_is_void(expr)
+                         or (self._is_table_call(expr)
+                             and ValueBindings.is_table(expr.callee.object))):
+                # void setter, or a method of a table, as the sole body expr —
+                # emit as statement, fall through to the default return. A
+                # function of the ``table`` namespace returns its own 0 below.
                 self._visit_stmt(node.body[0], lines, indent=2)
             elif expr:
                 ret_cpp = self._coerce_int_slot(

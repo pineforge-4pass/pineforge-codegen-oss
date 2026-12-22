@@ -7069,7 +7069,7 @@ class TypeInferer:
             # These settings and display masks have integer storage.
             if ename in ("backadjustment", "settlement_as_close", "display"):
                 return "int"
-            if ename == "strategy" and node.member == "account_currency":
+            if ename == "strategy" and node.member in ("account_currency", "position_entry_name"):
                 return "std::string"
             if ename == "order":
                 return "std::string"
