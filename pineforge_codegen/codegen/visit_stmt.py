@@ -79,6 +79,7 @@ import functools
 import re
 
 from ..errors import Phase
+from ..left_grouping import update_parts
 from ..loop_types import (
     CountedLoop, Continuation, HeaderUse, StepRule, counted_loop, for_in_element_spec,
 )
@@ -1230,6 +1231,31 @@ class StmtVisitor:
             return f"std::fmod((double)({target_read}), (double)({val_cpp}))"
         return None
 
+    def _emit_update_by_parts(self, node: Assignment, parts, target_cpp: str,
+                              lines: list[str], pad: str) -> None:
+        """``target += y + z`` as ``(target + y) + z`` (``left_grouping``).
+
+        The values come before the target, as in the other checked updates:
+        they can resize the array that holds it. Each is worked out once."""
+        values = [self._visit_binop_operand(part, op, node.target) for op, part in parts]
+        text = "\n".join((target_cpp, *values))
+        slot, value = "_pf_assign_target", "_pf_assign_value"
+        while slot in text:
+            slot += "_"
+        while value in text:
+            value += "_"
+        for index, cpp in enumerate(values):
+            start = "    " if index else "{ "
+            lines.append(f"{pad}{start}auto {value}{index} = ({cpp});")
+        lines.append(f"{pad}    auto&& {slot} = ({target_cpp});")
+        joined, total = node.target, slot
+        for index, (op, part) in enumerate(parts):
+            name = f"{value}{index}"
+            total = (self._compound_assign_rhs(total, f"{op}=", name, joined, part)
+                     or f"({total} {op} {name})")
+            joined = BinOp(left=joined, op=op, right=part, loc=node.loc)
+        lines.append(f"{pad}    {slot} = {total}; }}")
+
     def _matrix_rhs_specs(self, value: ASTNode | None) -> list[TypeSpec]:
         """Return every known concrete matrix type in an RHS selection.
 
@@ -1390,6 +1416,10 @@ class StmtVisitor:
                 return
             # General expression target (e.g., member access)
             target_cpp = self._visit_mutable_expr(node.target)
+            parts = update_parts(node)
+            if parts and self._udt_field_is_double(node.target):
+                self._emit_update_by_parts(node, parts, target_cpp, lines, pad)
+                return
             target_cpp_type = self._nullable_collection_target_cpp_type(
                 target_node=node.target,
             )

@@ -29,6 +29,11 @@ existing parser grammar.
   previous run asked for.
 3. `support_checker.check_support_or_raise` — rejects any Pine surface
   PineForge cannot faithfully execute (see "Support contracts" below).
+  After it, `left_grouping.LeftGrouping` groups sums and products in
+  parentheses on the right side from the left, as TradingView works them out
+  (`x + (y - z)` is `(x + y) - z`); two constants stay one value. If a later
+  pass refuses the changed tree, the pipeline runs once more on the tree as
+  written, so a refusal quotes the script.
 4. `analyzer.value_bindings.ValueBindings` resolves authored value uses through
   scopes with declaration positions before request lowering, retaining their
   exact bindings through copies. Every block and callable owns its declarations;

@@ -174,6 +174,11 @@ def legacy_symbol_key_cpp(cpp: str) -> str:
     return cpp.replace("feed.instrument != _pf_symbol_key", "feed.instrument != symbol")
 
 
+def with_update_sums_in_parentheses(cpp: str) -> str:
+    """Restore ``x += (a + b);`` where ``x`` now takes the parts one by one."""
+    return re.sub(r"\b(\w+) = \(\(\1 \+ (\w+)\) \+ (\w+)\);", r"\1 += (\2 + \3);", cpp)
+
+
 def with_country_derivation(cpp: str) -> str:
     cpp = prior_integer_casts(without_max_unfilled_orders(cpp))
     # Restore the exchange lookup and separating blank line removed by c458905.

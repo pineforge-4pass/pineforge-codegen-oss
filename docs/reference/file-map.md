@@ -16,6 +16,10 @@ pineforge_codegen/
 │                                   its value query alone sees fractional
 │                                   reassignment storage before analysis;
 │                                   check types retain hints or initializers.
+├── left_grouping.py                Sums and products in parentheses on the
+│                                   right side, grouped from the left as
+│                                   TradingView works them out, before the
+│                                   analysis.
 ├── pragmas.py                      // @pf-trace extraction
 ├── library_modules.py              A Pine library source parsed as a
 │                                   module: its library() declaration,

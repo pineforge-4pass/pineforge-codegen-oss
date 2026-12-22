@@ -23,6 +23,7 @@ from .builtin_keywords import bind_builtin_keywords
 from .finite_ta_length import expand_finite_choice_extrema_lengths
 from .function_overloads import bind_scalar_overloads, bind_table_methods
 from .input_keys import assign_input_keys
+from .left_grouping import LeftGrouping
 from .library_inline import inline_libraries
 from .limits import (
     TimeBudget, check_ast_depth, check_source_size, ensure_recursion_headroom,
@@ -64,6 +65,30 @@ def _generate(pine_source: str, check_support: bool, filename: str,
               history_capacity: int | None = None,
               drawing_capacity: int | None = None,
               loop_timeout_ms: int | None = None):
+    """Run the pipeline (``_generate_tree``) with sums and products grouped
+    from the left (``left_grouping``).
+
+    A refusal quotes the script as it is written: if the grouping changed the
+    tree, the written tree gives the refusal, or the result if it has none."""
+    budget = TimeBudget(filename)
+    grouping = LeftGrouping()
+    options = {"history_capacity": history_capacity, "drawing_capacity": drawing_capacity,
+               "loop_timeout_ms": loop_timeout_ms}
+    try:
+        return _generate_tree(pine_source, check_support, filename, libraries,
+                              grouping, budget, **options)
+    except CompileError:
+        if not grouping.used:
+            raise
+    return _generate_tree(pine_source, check_support, filename, libraries,
+                          None, budget, **options)
+
+
+def _generate_tree(pine_source: str, check_support: bool, filename: str,
+                   libraries: Mapping[str, str] | None,
+                   grouping: LeftGrouping | None, budget: TimeBudget, *,
+                   history_capacity: int | None, drawing_capacity: int | None,
+                   loop_timeout_ms: int | None):
     """The pipeline, first without the per-call clones of functions that read
     a ``session.<flag>[k]``, as scripts compiled before such reads were
     supported; then again with the functions whose reads that C++ holds
@@ -82,7 +107,6 @@ def _generate(pine_source: str, check_support: bool, filename: str,
     are the requests of another symbol's data the support checker lowered
     (``request_discovery.request_sites``)."""
     _validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, filename)
-    budget = None
     clones: frozenset[str] = frozenset()
     renamed: frozenset = frozenset()
     excluded_string_replays: frozenset[int] = frozenset()
@@ -98,6 +122,8 @@ def _generate(pine_source: str, check_support: bool, filename: str,
             if any(d.level == Level.ERROR for d in support_diagnostics):
                 raise CompileError(support_diagnostics)
         budget.check(phase=Phase.ANALYZER)
+        if grouping is not None:
+            grouping.apply(ast, pragmas, filename, budget)
         bindings = ValueBindings(ast, filename, budget)
         bindings.resolve()
         # Freeze declaration keys before request copies and TA argument text

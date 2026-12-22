@@ -13,7 +13,9 @@ from pineforge_codegen import transpile
 from tests import _compile as compile_env
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._e2e import build_strategy_library
-from tests._legacy_cpp import with_country_derivation, without_loop_watchdog
+from tests._legacy_cpp import (
+    with_country_derivation, with_update_sums_in_parentheses, without_loop_watchdog,
+)
 from tests._for_counter_header_cases import (
     BASELINE_SOURCES, INT_START_SOURCES, MAIN_COMMIT,
 )
@@ -361,6 +363,8 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
     # Project #607's float ==/!= and float na() before hashing the actual C++.
     cpp = without_nonfinite_float_forms(cpp)
     cpp = with_country_derivation(cpp)
+    # TradingView adds the parts of ``total += walkIndex + 1`` one by one.
+    cpp = with_update_sums_in_parentheses(cpp)
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == baseline["cpp_sha256"], (
         f"{name}: the complete C++ changed from reference {MAIN_COMMIT}"
     )

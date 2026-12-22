@@ -625,10 +625,10 @@ def test_counted_loop_binder_shadows_global_series_and_uses_history_bridge():
         "    total += i + lag(i)\n"
         "plot(globalPrior + total)"
     )
-    assert "total += (i + lag_cs1(" in cpp
+    assert "total = ((total + i) + lag_cs1(" in cpp
     assert "auto _pf_series_raw = (i)" in cpp
     assert "is_na(_pf_series_raw) ? na<double>()" in cpp
-    assert "total += (i[0]" not in cpp
+    assert "(total + i[0]" not in cpp
     compile_cpp(cpp, label="counted-loop-binder-shadows-global-series")
 
 
