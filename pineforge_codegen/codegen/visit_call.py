@@ -2345,8 +2345,17 @@ class CallVisitor:
                 raw_args = self._matrix_method_arg_nodes(callee.member, node)
                 arguments = self._matrix_bool_value_args(
                     callee.member, [self._visit_expr(arg) if arg is not None else None for arg in raw_args], raw_args, receiver_spec)
-                return self._matrix_method_expr(
-                    self._visit_expr(callee.object), callee.member, arguments, raw_args, node)
+                matrix_expr = self._visit_expr(callee.object)
+                meth_raw = callee.member
+                try:
+                    return self._matrix_method_expr(
+                        matrix_expr, meth_raw, arguments, raw_args, node)
+                except IndexError:
+                    self._codegen_error(
+                        node,
+                        f"matrix.{meth_raw}: wrong number of arguments",
+                        hint="Check Pine v6 matrix method signature (positional vs keyword).",
+                    )
 
         # chart.point.now/new/from_index/from_time/copy — REAL data (a ChartPoint
         # aggregate). Routed here BEFORE the obj.field.method receiver logic,
@@ -3613,12 +3622,12 @@ class CallVisitor:
                     hint="Check Pine v6 matrix method signature (positional vs keyword).")
             if func_name in MATRIX_METHODS and matrix_receiver is not None:
                 from ..ast_nodes import Identifier as _Ident
-                if func_name in MATRIX_NUMERIC_ONLY:
+                if func_name in MATRIX_NUMERIC_ONLY or func_name == "median":
                     recv_node = matrix_receiver
                     if history_annotation(recv_node) is not None:
                         # A matrix's history is a matrix of its type.
                         recv_node = recv_node.object
-                    if func_name == "sum":
+                    if func_name in ("sum", "median"):
                         recv_spec = self._type_spec_from_expr(recv_node)
                         if recv_spec is None or recv_spec.kind != "matrix":
                             name = func_name

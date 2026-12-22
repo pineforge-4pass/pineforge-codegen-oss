@@ -34,7 +34,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: In `strategy()`, a word written as a text for `default_qty_type`, `commission_type`, `currency` or `format` now counts like its constant. `default_qty_type = "cash"` was ignored, so an amount of money was read as a number of units, and `commission_type = "cash_per_order"` as a percentage.
 - Fixed: A script whose only `ta.vwap` or `time()` call stands inside a tuple now compiles.
 - Fixed: `max_lines_count`, `max_boxes_count` and `max_labels_count` now also take a constant name or an expression. They were ignored there, and the script got 50 drawings of each kind.
-- Fixed: `matrix.median()` inside an arm of a `switch` now stops the conversion with `PF-E1063`. It gave 0.0 with only a warning. Assign the median to a variable before the `switch` instead.
+- Added: `matrix.median()` of an `int` or `float` matrix, written `matrix.median(id)` or `id.median()`. It is the median of the matrix's elements by the rule of `array.median`: `na` elements are left out, an even count gives the mean of the two in the middle, and a matrix without a number gives `na`. It was refused, and in an arm of a `switch` it gave 0.0 with only a warning.
 - Fixed: An allowed entry side set from constants or inputs now holds from the first bar wherever the script sets it.
 - Fixed: A method call now follows the type of its receiver. An array, a map or an object that shares its name with a table lost its method calls, and so did one named `size`, `position`, `chart`, `display`, `table` or `polyline`.
 - Fixed: A script's own method on a `table` now compiles and runs. So does a function whose only line calls a method of a `table`.
@@ -44,6 +44,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: An object that takes a `table` in its constructor now compiles.
 - Fixed: A function, or an arm of an `if` or a `switch`, whose last line declares or assigns a drawing, an object, an array, a map or a matrix now has that value. Before, a drawing came back as `na`, an array from an arm stayed empty, and the other forms stopped the conversion or the C++ compile.
 - Fixed: A method that reads an earlier value of a `session` flag, such as `session.ismarket[1]`, can now be called on the result of a function, as in `clock().wasOpen()`. The conversion stopped there.
+- Added: `array.new_table()` makes an array of tables, like `array.new<table>()`. It was refused, except in an arm of a `switch`.
 - Fixed: A function name that Pine does not have, such as `math.rond` or `ta.smaa`, is now an error inside an arm of a `switch` too. It gave 0, `na` or an empty text there with only a warning.
 - Fixed: A constant or a built-in variable called as a function, such as `math.pi()` or `syminfo.mintick()`, is now an error, and so is a `str` call without a required argument. They gave 0, `na` or an empty text.
 - Added: On engines that support `max_unfilled_orders`, both strategy setters accept a limit on open orders with no fills. The effective settings receipt shows the limit, which defaults to 100000.

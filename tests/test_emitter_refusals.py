@@ -109,13 +109,22 @@ def test_unknown_array_function_is_refused() -> None:
                     {"name": "nonexistent"}, 4, 21)
 
 
-@pytest.mark.parametrize("name", ["median", "nonexistent"])
+@pytest.mark.parametrize("name", ["nonexistent"])
 def test_matrix_function_without_a_lowering_is_refused(name: str) -> None:
-    """matrix.median() in a switch arm was lowered to 0.0: the script read
-    zero where TradingView gives the median."""
+    """A matrix function with no lowering is refused in a switch arm too: the
+    arm never takes 0.0 in its place."""
     source = _script("m = matrix.new<float>(2, 2, 1.0)", "x = switch",
                      f"    close > open => matrix.{name}(m)", "    => 0.0", "plot(x)")
     _assert_refused(source, "PF-E1063", {"name": name}, 5, 21)
+
+
+@pytest.mark.parametrize("element, value", [("bool", "true"), ("string", '"a"')])
+@pytest.mark.parametrize("call", ["matrix.median(m)", "m.median()"])
+def test_median_of_a_matrix_without_numbers_is_refused(
+        element: str, value: str, call: str) -> None:
+    """Only a matrix of int or float has a median."""
+    source = _script(f"m = matrix.new<{element}>(1, 1, {value})", f"x = {call}")
+    _assert_refused(source, "PF-E1063", {"name": "median"}, 4, 5)
 
 
 def test_array_function_without_its_array_is_refused() -> None:

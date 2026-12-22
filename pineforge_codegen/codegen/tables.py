@@ -575,11 +575,14 @@ DRAWING_ARENA = {
 
 # Pine typed array constructors for drawing handles — ``array.new_line(...)``
 # is the typed alias of ``array.new<line>(...)`` (and likewise for box/label/
-# linefill). Maps the constructor name to the drawing element type name, so the
-# element TypeSpec resolves to the C++ handle struct (Line/Box/Label/Linefill).
+# linefill/table). Maps the constructor name to the drawing element type name,
+# so the element TypeSpec resolves to the C++ handle struct (Line/Box/Label/
+# Linefill). A table has no C++ value: its element is a number, and the array
+# keeps only its size and order.
 ARRAY_DRAWING_NEW_CTORS = {
     "new_line": "line", "new_box": "box",
     "new_label": "label", "new_linefill": "linefill",
+    "new_table": "table",
 }
 # Pine array methods whose C++ lowering is void (or a non-scalar iterator) and
 # whose Pine semantics is mutate-in-place: a function whose body ends in one of
@@ -1559,6 +1562,22 @@ def _matrix_sum(receiver: str, arguments: list[str]) -> str:
     )
 
 
+def _matrix_median(receiver: str, arguments: list[str]) -> str:
+    """The median of the matrix's elements, read row by row: ``array.median``'s
+    rule (``_array_median``) on a copy of them."""
+    if arguments:
+        raise IndexError("matrix.median")
+    return (
+        "([](const auto& _pf_matrix) { "
+        "std::vector<std::decay_t<decltype(_pf_matrix.get(0, 0))>> _pf_median_elements; "
+        "for (int _pf_row = 0; _pf_row < _pf_matrix.rows(); ++_pf_row) "
+        "for (int _pf_col = 0; _pf_col < _pf_matrix.columns(); ++_pf_col) "
+        "_pf_median_elements.push_back(_pf_matrix.get(_pf_row, _pf_col)); "
+        f"return {_array_median('_pf_median_elements', [])}; "
+        f"}}({receiver}))"
+    )
+
+
 def _matrix_submatrix(receiver: str, arguments: list[str]) -> str:
     if len(arguments) > 4:
         raise IndexError("matrix.submatrix")
@@ -1712,6 +1731,7 @@ MATRIX_METHODS = {
     "min":       lambda m, args: f"{m}.min()",
     "max":       lambda m, args: f"{m}.max()",
     "mode":      lambda m, args: f"{m}.mode()",
+    "median":    _matrix_median,
     "sum":       _matrix_sum,
     "diff":      lambda m, args: f"{m}.diff({args[0]})",
     "mult":      lambda m, args: f"{m}.mult({args[0]})",

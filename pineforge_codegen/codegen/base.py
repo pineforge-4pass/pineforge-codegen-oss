@@ -43,7 +43,7 @@ from .capacities import CapacityPolicy, validate_codegen_options
 from ..session_reads import emitted_session_reads
 from ..block_locals import block_declarations, decl_key
 from ..pine_spelling import (
-    input_call_spans, pine_string_literal,
+    expr_start, input_call_spans, pine_string_literal,
     spell_input_call, sub_identifiers, sub_outside_literals,
 )
 from ..written_types import compact_type
@@ -3032,11 +3032,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
     def _check_matrix_method_allowed(self, meth_name, recv_spec, node) -> None:
         """Validate matrix method against the receiver's element TypeSpec.
 
-        Centralises two gates that previously lived inline at three call sites
+        Centralises the gates that previously lived inline at three call sites
         in ``visit_call.py``:
 
         * Numeric-only methods (``det``, ``inv``, ``sum``, …) require
           ``matrix<float>``.
+        * ``median`` requires ``matrix<int>`` or ``matrix<float>``.
         * ``sort`` requires a primitive element (``int``/``bool``/``string``/
           ``float``); UDT element types are rejected.
 
@@ -3054,6 +3055,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     f"matrix.{meth_name} requires matrix<float>; got matrix<{elem_str}>",
                     hint="Numeric-only methods are not available for matrix<int>, matrix<bool>, matrix<string>, or matrix<UDT>.",
                 )
+        if meth_name == "median" and not (elem.kind == "primitive" and elem.name in ("int", "float")):
+            self._codegen_error(expr_start(node), *render_diagnostic("PF-E1063", {"name": meth_name}))
         if meth_name == "sort":
             if elem.kind == "primitive":
                 if elem.name not in MATRIX_SORT_ALLOWED_GENERIC_ELEMS and elem.name != "float":
@@ -6307,13 +6310,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 # data/validation/udt-method-probe-20-udt-return-from-func.
                 udt_t = self._member_udt_type(name)
                 # Drawing handle global (L-N6 / U): map line/box/label/linefill
-                # to the C++ handle struct (the default is na, id=-1).
-                _draw_cpp = DRAWING_TYPE_TO_CPP.get(udt_t)
-                if _draw_cpp is not None:
-                    lines.append(f"    {_draw_cpp} {safe} = {_draw_cpp}{{}};")
-                else:
-                    udt_cpp = self._udt_handle_cpp_type(udt_t)
-                    lines.append(f"    {udt_cpp} {safe} = {udt_cpp}{{}};")
+                # to the C++ handle struct (the default is na, id=-1). A table
+                # has no value in the C++: it is a number, as in an array.
+                udt_cpp = self._type_spec_to_cpp(TypeSpec.udt(udt_t))
+                lines.append(f"    {udt_cpp} {safe} = {udt_cpp}{{}};")
             else:
                 cpp_type = self._plain_member_types[None, name]
                 default = self._default_for_type(cpp_type)

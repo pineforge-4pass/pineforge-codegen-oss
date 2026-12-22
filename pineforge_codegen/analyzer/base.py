@@ -9949,6 +9949,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     recv_spec = recv_spec or self._collection_types.get(obj.name)
                 if recv_spec is not None and recv_spec.kind == "matrix":
                     return self._handle_matrix_method(member, recv_spec)
+            # A matrix's median is a float also where the receiver is not a
+            # variable: ``matrix.median(m)`` or a returned matrix.
+            if member == "median" and (
+                    ValueBindings.namespace_name(obj) == "matrix"
+                    or (receiver_spec is not None and receiver_spec.kind == "matrix")):
+                return PineType.FLOAT
             return PineType.VOID
 
         if isinstance(callee, Identifier):
