@@ -2927,7 +2927,12 @@ private:
         if self._security_calls:
             # If there are security calls, use the full run path. Pass empty strings
             # so the C++ runtime auto-detects input_tf from bar timestamps.
+            # This entry has no magnifier argument: -1 says that none was given.
+            lines.append("#ifdef PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1")
+            lines.append('        strat->run(bars, n, "", "", -1, 4, MagnifierDistribution::ENDPOINTS);')
+            lines.append("#else")
             lines.append('        strat->run(bars, n, "", "", false, 4, MagnifierDistribution::ENDPOINTS);')
+            lines.append("#endif")
         else:
             lines.append("        strat->run(bars, n);")
         lines.append("        if (!strat->_pf_refuse_failed_setting(out)) strat->fill_report(out);")
@@ -2950,6 +2955,24 @@ private:
         lines.append("#endif")
         lines.append('        std::string itf = input_tf ? input_tf : "";')
         lines.append('        std::string stf = script_tf ? script_tf : "";')
+        # An engine with this mark takes the number as it is: 0 is off, a
+        # positive number is on, a negative number means that none was given,
+        # and only then does the script's own declaration count. There
+        # run(bars, n) means "none was given" too, so for a script that
+        # declares the magnifier the short call has to say 0 itself. Either
+        # way an off run without timeframes ignores the sample arguments.
+        # An older engine takes a bool, and a negative number is 0 for it.
+        lines.append("#ifdef PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1")
+        if not self._security_calls:
+            if self._declares_bar_magnifier():
+                lines.append('        if (bar_magnifier == 0 && itf.empty() && stf.empty()) '
+                             'strat->run(bars, n, "", "", 0, 4, MagnifierDistribution::ENDPOINTS); else')
+            else:
+                lines.append("        if (bar_magnifier <= 0 && itf.empty() && stf.empty()) strat->run(bars, n); else")
+        lines.append("        strat->run(bars, n, itf, stf, bar_magnifier, magnifier_samples,")
+        lines.append("                   static_cast<MagnifierDistribution>(magnifier_dist));")
+        lines.append("#else")
+        lines.append("        if (bar_magnifier < 0) bar_magnifier = 0;")
         if self._security_calls:
             # Pass empty strings through — the C++ runtime auto-detects input_tf from bar timestamps.
             # script_tf defaults to input_tf in the runtime if empty.
@@ -2984,6 +3007,7 @@ private:
             lines.append("            strat->run(bars, n, itf, stf, bar_magnifier != 0, magnifier_samples,")
             lines.append("                       static_cast<MagnifierDistribution>(magnifier_dist));")
             lines.append("        }")
+        lines.append("#endif")
         lines.append("        if (!strat->_pf_refuse_failed_setting(out)) strat->fill_report(out);")
         lines.append("    }")
         lines.extend([

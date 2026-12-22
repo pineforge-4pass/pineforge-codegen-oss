@@ -43,8 +43,34 @@ _UNFILLED_ORDER_BLOCKS = (
 )
 
 
+# The wrapper lines that hand the bar-magnifier number on as it is. They only
+# surround the earlier lines, so without them the earlier text is left.
+_MAGNIFIER_NUMBER_BLOCKS = (
+    '        if (bar_magnifier <= 0 && itf.empty() && stf.empty()) strat->run(bars, n); else\n',
+    '        if (bar_magnifier == 0 && itf.empty() && stf.empty()) '
+    'strat->run(bars, n, "", "", 0, 4, MagnifierDistribution::ENDPOINTS); else\n',
+    '#ifdef PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1\n'
+    '        strat->run(bars, n, itf, stf, bar_magnifier, magnifier_samples,\n'
+    '                   static_cast<MagnifierDistribution>(magnifier_dist));\n'
+    '#else\n'
+    '        if (bar_magnifier < 0) bar_magnifier = 0;\n',
+    '#ifdef PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1\n'
+    '        strat->run(bars, n, "", "", -1, 4, MagnifierDistribution::ENDPOINTS);\n'
+    '#else\n',
+)
+_FILL_REPORT = '        if (!strat->_pf_refuse_failed_setting(out)) strat->fill_report(out);\n'
+
+
+def without_magnifier_number(cpp: str) -> str:
+    """Restore the wrappers that fold the bar-magnifier number to a bool."""
+    for block in _MAGNIFIER_NUMBER_BLOCKS:
+        cpp = cpp.replace(block, "", 1)
+    return cpp.replace('#endif\n' + _FILL_REPORT, _FILL_REPORT)
+
+
 def legacy_settings_freeze(cpp: str) -> str:
-    """Restore the two historical guards and their sorted host read."""
+    """Restore the wrappers, the two historical guards and their sorted host read."""
+    cpp = without_magnifier_number(cpp)
     guard = (
         '        ::pineforge::checked_settings::require(stream_phase_ == StreamPhase::IDLE, '
         '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);\n'
@@ -564,6 +590,7 @@ def without_restore_script_state(cpp: str) -> str:
 
 
 def legacy_cpp(cpp: str) -> str:
+    cpp = without_magnifier_number(cpp)
     # Coded-stop ABIs are additive; retain their actual call-site changes.
     cpp = _without_run_failure_scaffold(cpp)
     # The trade-history policy and per-strategy reader export are also
