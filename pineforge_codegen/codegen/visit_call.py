@@ -1978,6 +1978,39 @@ class CallVisitor:
             )
         return lowered
 
+    def _visit_param_arg(self, func_info, param_index: int, arg_node,
+                         call_node: FuncCall) -> str:
+        """The C++ of one argument of a script function or method, for a
+        parameter that is not passed as a ``Series``.
+
+        A number takes the width of its parameter, and a missing one stays
+        missing: a NaN or a 64-bit na put into an ``int`` as it is would lose
+        that. A whole number written in the script keeps its text. Pine
+        ``color`` parameters are integers in the emitted signature too."""
+        param_specs = getattr(func_info, "param_type_specs", ()) or ()
+        param_spec = self._array_param_spec(
+            func_info, param_index,
+            param_specs[param_index] if param_index < len(param_specs) else None)
+        number_cpp = self._func_param_int_cpp_type(
+            func_info, param_index,
+            self._callable_target_callsite_idx(func_info, call_node))
+        if (param_spec is not None
+                and (param_spec.kind in {"map", "matrix"}
+                     or self._selection_contains_na(arg_node))):
+            # A map, a matrix and a value that can be a bare ``na`` are written
+            # in the parameter's own type, declared or learned from the calls:
+            # a bare ``na`` would be ``na<double>()``.
+            cpp = self._visit_rhs_value(
+                arg_node,
+                target_cpp_type=number_cpp or self._type_spec_to_cpp(param_spec))
+        else:
+            cpp = self._visit_expr(arg_node)
+        if number_cpp is None:
+            return cpp
+        number_cpp = self._index_int_type(
+            number_cpp, (id(func_info.node), func_info.node.params[param_index]))
+        return self._coerce_int_slot(cpp, arg_node, number_cpp)
+
     def _visit_typed_method_param(
         self,
         func_info,
@@ -2000,50 +2033,12 @@ class CallVisitor:
             if param_index < len(param_specs)
             else None
         )
-        param_spec = self._array_param_spec(func_info, param_index, param_spec)
         method_series = self.ctx.func_series_vars.get(func_info.name, set())
-        if (param_spec is not None
-                and (param_spec.kind in {"map", "matrix"}
-                     or (param_name not in method_series
-                         and self._selection_contains_na(arg_node)))):
-            # Both UDT-method dispatch paths funnel through this helper after
-            # positional/keyword/default merging. Lower a bare ``na`` (and
-            # nullable selections containing it) against the declared exact
-            # parameter type instead of the legacy numeric ``na<double>()``.
-            target_cpp_type = (
-                self._func_param_int_cpp_type(
-                    func_info, param_index,
-                    self._callable_target_callsite_idx(func_info, call_node),
-                )
-                or self._type_spec_to_cpp(param_spec)
-            )
-            cpp = self._visit_rhs_value(arg_node, target_cpp_type=target_cpp_type)
-            return (self._coerce_int_slot(cpp, arg_node, target_cpp_type)
-                    if target_cpp_type == "int64_t" else cpp)
-        if param_name not in method_series:
-            cpp = self._visit_expr(arg_node)
-            int_cpp = self._func_param_int_cpp_type(
-                func_info, param_index,
-                self._callable_target_callsite_idx(func_info, call_node))
-            if int_cpp == "double":
-                return self._coerce_int_slot(cpp, arg_node, int_cpp)
-            if int_cpp == "int64_t":
-                cpp = self._coerce_int_slot(cpp, arg_node, int_cpp)
-            elif (int_cpp is not None
-                    and (self._holds_na_aware_wide_double(arg_node)
-                         or isinstance(arg_node, (Identifier, Subscript)))
-                    and self._emitted_value_is_double(arg_node)):
-                # An integer stored as double (including a bare-na global)
-                # must translate NaN to the parameter's integer sentinel.
-                # Same-width integer reads and direct numeric selections
-                # retain their existing argument expression.
-                cpp = na_preserving_int_cast(cpp, int_cpp)
-            elif int_cpp == "int" and isinstance(arg_node, MemberAccess):
-                # A UDT ``int`` field is ``int64_t`` storage: its na
-                # (INT64_MIN) passed into an ``int`` parameter would truncate
-                # to 0. ``_coerce_int_slot`` narrows exactly such a field read.
-                cpp = self._coerce_int_slot(cpp, arg_node, int_cpp)
-            return cpp
+        if (param_name not in method_series
+                or (param_spec is not None
+                    and param_spec.kind in {"map", "matrix"})):
+            return self._visit_param_arg(
+                func_info, param_index, arg_node, call_node)
         expected_cpp_type = self._series_param_element_cpp_type(
             func_info,
             param_index,
@@ -3941,26 +3936,8 @@ class CallVisitor:
                     f"{member}.update(_sv); "
                     f"return {member}; }}())"
                 )
-            # A concrete nullable collection specialization learned through an
-            # untyped wrapper chain also target-types its call arguments.
             if fi_lookup is not None:
-                param_specs = getattr(fi_lookup, "param_type_specs", []) or []
-                if arg_idx < len(param_specs):
-                    param_spec = self._array_param_spec(
-                        fi_lookup, arg_idx, param_specs[arg_idx])
-                    if (param_spec is not None
-                            and (param_spec.kind in {"map", "matrix"}
-                                 or self._selection_contains_na(arg_node))):
-                        return self._visit_rhs_value(
-                            arg_node,
-                            target_cpp_type=(
-                                self._func_param_int_cpp_type(
-                                    fi_lookup, arg_idx,
-                                    self._callable_target_callsite_idx(fi_lookup, node),
-                                )
-                                or self._type_spec_to_cpp(param_spec)
-                            ),
-                        )
+                return self._visit_param_arg(fi_lookup, arg_idx, arg_node, node)
             return self._visit_expr(arg_node)
 
         ordered_arg_nodes: list = []
@@ -4011,11 +3988,6 @@ class CallVisitor:
         if namespace is None and func_name in self._func_names:
             fi = self._func_info_map[func_name]
             call_site_idx = self._callable_target_callsite_idx(fi, node)
-            # A double-valued argument bound to an integer parameter narrows at
-            # the call boundary, which is undefined for na.
-            self._coerce_int_param_args(
-                func_name, ordered_arg_nodes, all_args, call_site_idx,
-            )
             self._coerce_bool_param_args(
                 func_name, ordered_arg_nodes, all_args, call_site_idx,
             )
@@ -4089,26 +4061,6 @@ class CallVisitor:
                     self._func_info_map.get(func_name), ordered_arg_nodes),
             )
         return f"{call_head}({', '.join(all_args)})"
-
-    def _coerce_int_param_args(self, func_name, arg_nodes, all_args,
-                               call_site_idx) -> None:
-        """Convert each bound numeric argument without losing missingness.
-
-        Pine ``color`` parameters are integers in the emitted signature too, so
-        a ``na`` colour argument (``na<double>()``) is a NaN crossing into an
-        ``int`` — undefined, and it defeats ``is_na`` on the other side."""
-        fi = self._func_info_map.get(func_name)
-        if not fi or not getattr(fi, "node", None) or not fi.node.params:
-            return
-        for i, arg in enumerate(arg_nodes):
-            if i >= len(all_args):
-                break
-            int_cpp = self._func_param_int_cpp_type(fi, i, call_site_idx)
-            if int_cpp is None:
-                continue
-            if i < len(fi.node.params):
-                int_cpp = self._index_int_type(int_cpp, (id(fi.node), fi.node.params[i]))
-            all_args[i] = self._coerce_int_slot(all_args[i], arg, int_cpp)
 
     def _coerce_bool_param_args(self, func_name, arg_nodes, all_args,
                                 call_site_idx) -> None:

@@ -6,7 +6,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp, run_emitted_tu
-from tests._numeric_expected import integer_arithmetic, integer_to_double
+from tests._numeric_expected import integer_arithmetic, integer_store, integer_to_double
 
 
 def _source(body: str) -> str:
@@ -462,6 +462,15 @@ _INT64_CONSUMER_VALUES = (
 )
 
 
+# A method whose int parameter comes back unchanged.
+_TAKE_METHOD = (
+    "type Holder\n"
+    "    int seed\n"
+    "method take(Holder self, int value) => self, value\n"
+    "holder = Holder.new(0)\n"
+)
+
+
 _FUNCTION_CONSUMER_ROWS = [
     pytest.param(
         "var int held = c ? 1 : na\n"
@@ -602,6 +611,122 @@ _FUNCTION_CONSUMER_ROWS = [
         "1 2 1 1 1 1 1 0\n",  # The earlier global read narrows to INT_MIN or 1 before shadowing.
         id="global-before-local-shadow",
     ),
+    pytest.param(
+        _TAKE_METHOD + "selected = holder.take(math.abs(k))\n",
+        ("_udt_Holder_take(holder, [&](){ auto _pf_v = (",),
+        "int",
+        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
+        "1 2 1 1 1 1 1 0\n",  # abs(na) stays missing in the parameter; abs(1) is 1.
+        id="method-parameter-math-call",
+    ),
+    pytest.param(
+        _TAKE_METHOD + "selected = holder.take(math.max(k, 3) + 1)\n",
+        ("_udt_Holder_take(holder, [&](){ auto _pf_v = (",),
+        "int",
+        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
+        "4 5 1 4 4 4 4 0\n",  # max(na, 3) + 1 is na; max(1, 3) + 1 is 4.
+        id="method-parameter-arithmetic",
+    ),
+    pytest.param(
+        _TAKE_METHOD + "selected = holder.take(c ? math.abs(k) : na)\n",
+        ("_udt_Holder_take(holder, [&](){ auto _pf_v = (",),
+        "int",
+        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
+        "1 2 1 1 1 1 1 0\n",  # Bear takes the na arm; bull takes abs(1), which is 1.
+        id="method-parameter-conditional-around-math",
+    ),
+    pytest.param(
+        _TAKE_METHOD + "selected = holder.take(c ? math.max(k, 3) : 7)\n",
+        ("_udt_Holder_take(holder, ",),
+        "int",
+        # Never missing: bear takes 7, bull takes max(1, 3), which is 3.
+        "7 8 1 7 7 7 7 0\n"
+        "3 4 1 3 3 3 3 0\n",
+        id="method-parameter-present",
+    ),
+    # An argument held in 64 bits: a missing one stays missing in the 32-bit
+    # parameter. docs/reference/known-codegen-quirks.md, "Preserve `na` at
+    # numeric boundaries": "an integer crossing between those widths, must go
+    # through `helpers.na_preserving_int_cast`". Beside each stands the same
+    # argument with a number in it.
+    pytest.param(
+        _TAKE_METHOD
+        + "var int n = na\n"
+        "if c\n"
+        "    n := 1\n"
+        "selected = holder.take(n + 1)\n",
+        ("int n = na<int>();",
+         "_udt_Holder_take(holder, [&](){ auto _pf_v = (([&]() { auto _pna_l = (n); "),
+        "int",
+        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
+        "2 3 1 2 2 2 2 0\n",  # na + 1 is na; 1 + 1 is 2.
+        id="method-parameter-whole-sum",
+    ),
+    pytest.param(
+        _TAKE_METHOD
+        + "var int n = na\n"
+        "if c\n"
+        "    n := 1\n"
+        "else\n"
+        "    n := 7\n"
+        "selected = holder.take(n + 1)\n",
+        ("int n = na<int>();", "_udt_Holder_take(holder, "),
+        "int",
+        "8 9 1 8 8 8 8 0\n"
+        "2 3 1 2 2 2 2 0\n",  # 7 + 1 is 8; 1 + 1 is 2.
+        id="method-parameter-whole-sum-present",
+    ),
+    pytest.param(
+        _TAKE_METHOD
+        + "var int held = c ? 1 : na\n"
+        "selected = holder.take(held)\n",
+        ("int64_t held = na<int64_t>();",
+         "_udt_Holder_take(holder, [&](){ auto _pf_v = (held); "),
+        "int",
+        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
+        "1 2 1 1 1 1 1 0\n",  # Bear holds na from its first bar on; bull holds 1.
+        id="method-parameter-held",
+    ),
+    pytest.param(
+        _TAKE_METHOD
+        + "var int held = c ? 1 : na\n"
+        "if not c\n"
+        "    held := 7\n"
+        "selected = holder.take(held)\n",
+        ("int64_t held = na<int64_t>();", "_udt_Holder_take(holder, "),
+        "int",
+        "7 8 1 7 7 7 7 0\n"
+        "1 2 1 1 1 1 1 0\n",  # Bear writes 7 over the na on each bar; bull holds 1.
+        id="method-parameter-held-present",
+    ),
+    pytest.param(
+        _TAKE_METHOD
+        + "var int held = c ? 1 : na\n"
+        "selected = holder.take(held[1])\n",
+        ("Series<int64_t> held",
+         "_udt_Holder_take(holder, [&](){ auto _pf_v = (held[1]); "),
+        "int",
+        # The first bar has none before it, so held[1] is na there on both
+        # feeds. On the second bear reads na and bull reads 1, and one number
+        # makes no average of two.
+        "-2147483648 nan 0 NaN nan nan -2147483648 1\n"
+        "1 2 1 1 1 nan 1 0\n",
+        id="method-parameter-held-before",
+    ),
+    pytest.param(
+        _TAKE_METHOD
+        + "var int held = c ? 1 : na\n"
+        "if not c\n"
+        "    held := 7\n"
+        "selected = bar_index > 0 ? holder.take(held[1]) : holder.take(7)\n",
+        ("Series<int64_t> held", "_udt_Holder_take(holder, 7)"),
+        "int",
+        # Both feeds take 7 on the first bar. On the second bear reads 7 and
+        # bull reads 1: the averages are (7 + 7) / 2 = 7 and (7 + 1) / 2 = 4.
+        "7 8 1 7 7 7 7 0\n"
+        "1 2 1 1 1 4 1 0\n",
+        id="method-parameter-held-before-present",
+    ),
 ]
 
 
@@ -612,8 +737,11 @@ _METHOD_CONSUMER_ROWS = [
         "method take(Holder self, int value) => self, value\n"
         "holder = Holder.new(0)\n"
         "selected = holder.take(c ? 1 : na)\n",
-        "selected = _udt_Holder_take(holder, ((c) ? (1) : (na<double>())));",
-        # The method takes an int; its numeric ternary argument retains the implicit conversion.
+        "selected = _udt_Holder_take(holder, "
+        + integer_store("((c) ? (1) : (na<double>()))") + ");",
+        # docs/reference/known-codegen-quirks.md, "Preserve `na` at numeric
+        # boundaries": "A `double` expression reaching an `int` / `int64_t`
+        # slot [...] must go through `helpers.na_preserving_int_cast`".
         id="method-parameter",
     ),
     pytest.param(
@@ -623,8 +751,11 @@ _METHOD_CONSUMER_ROWS = [
         "holder = Holder.new(0)\n"
         "selected = c ? holder.take(1) : holder.take()\n",
         "selected = ((c) ? (_udt_Holder_take(holder, 1)) : "
-        "(_udt_Holder_take(holder, ((true) ? (na<double>()) : (1)))));",
-        # The omitted int parameter receives its authored numeric selection at the call.
+        "(_udt_Holder_take(holder, "
+        + integer_store("((true) ? (na<double>()) : (1))") + ")));",
+        # The omitted int parameter receives its authored numeric selection at
+        # the call, converted by the same sentence of that page. The written 1
+        # is never missing and keeps its text.
         id="method-parameter-default",
     ),
 ]

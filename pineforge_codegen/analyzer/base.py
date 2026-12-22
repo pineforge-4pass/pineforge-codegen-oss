@@ -38,7 +38,10 @@ from ..library_inline import SourceForms, require_main_script
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..builtin_constants import BUILTIN_ENUM_STORAGE, contains_builtin_enum, is_builtin_enum
 from ..input_keys import assign_input_keys
-from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type, for_in_element_spec
+from ..loop_types import (
+    FLOAT_REASSIGNMENT, LoopTypeSources, argument_value_spec, for_counter_type,
+    for_in_element_spec,
+)
 from ..security_contexts import (
     GLOBAL_ANNOTATION, PASS_WARNINGS_ANNOTATION, ResolvedTicker, context_key,
     plan_security_rebind_stmt, reads_bar_series, resolve_ticker, _request_name, _request_payload,
@@ -8521,6 +8524,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 and isinstance(callee.object, Identifier)
             ):
                 if callee.object.name == "math":
+                    # These three keep the type of their arguments.
+                    values = (*node.args, *node.kwargs.values())
+                    if (callee.member in ("abs", "max", "min") and values
+                            and all(map(self._is_known_int_argument, values))):
+                        return PineType.INT
                     math_type = sigs.get_return_type(
                         "math",
                         callee.member,
@@ -8543,6 +8551,25 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     return PineType.STRING
             return PineType.UNKNOWN
         return PineType.UNKNOWN
+
+    def _is_known_int_argument(self, node: ASTNode) -> bool:
+        """Whether a math argument is known to be an int; unknown is not."""
+        proven = self._certain_scalar_type(node)
+        if proven != PineType.UNKNOWN:
+            return proven == PineType.INT
+        # A partial analyzer that only reads types has no sources to ask.
+        sources = getattr(self, "_loop_type_sources", None)
+        if sources is None:
+            return False
+        # The written sources follow conditionals, inputs, script functions,
+        # array elements, loop counters and later float writes.
+        spec = argument_value_spec(
+            node, sources, self._value_bindings.declaration_bindings,
+        )
+        if spec is None:
+            # A record field or a map or matrix element has its declared type.
+            spec = self._operator_operand_type(node)
+        return spec in (TypeSpec.primitive("int"), TypeSpec.primitive("int64"))
 
     def _numeric_condition_type(self, node: ASTNode) -> PineType:
         """Prove numeric or missing syntax without legacy fallback types."""
