@@ -116,6 +116,7 @@ def test_declaration_tail_cannot_return_a_collection(kind, check_support, body, 
 @pytest.mark.parametrize("check_support", [True, False])
 @pytest.mark.parametrize("body", [
     "saved = {kind}.all\ncount = saved.size()\n",
+    "saved = {kind}.all\nif bar_index > 0\n    oldest = saved.get(0)\n",
     "if bar_index == 0\n    saved = {kind}.all\n",
     "switch\n    bar_index == 0 =>\n        saved = {kind}.all\n",
     "for i = 0 to 1\n    saved = {kind}.all\n",

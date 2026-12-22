@@ -39,6 +39,9 @@ _ADD = "add(int value) => value + 1\n"
             "plot(add(math.abs(first) * 2 - math.min(first, 4)))\n",
             id="arithmetic-on-the-results"),
         pytest.param(
+            "int size = bar_index > 1 ? -6 : 4\nplot(add(-math.abs(size)))\n",
+            id="minus-in-front-of-a-result"),
+        pytest.param(
             "int first = -3\nplot(add(math.abs(math.max(first, -9))))\n",
             id="one-call-inside-another"),
         pytest.param(
