@@ -559,6 +559,8 @@ class ValueBindings(DiagnosticsHelper):
                 receiver.annotations = {
                     **(receiver.annotations or {}), _RECEIVER_TYPE: types.type_of(receiver),
                 }
+        from .qualifiers import check_na_declarations
+        check_na_declarations(self, self._filename)
 
     def _qualifier_binding(self, node: Identifier, binding: _Binding | None,
                            calls: NamespaceCalls, call: FuncCall) -> _Binding | None:

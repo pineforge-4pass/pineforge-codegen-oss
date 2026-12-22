@@ -44,6 +44,39 @@ EMA_SEED_TEXT_DELTA = TEXT_DELTAS["PF-W1505"]
 BEFORE = json.loads((FIXTURES / "catalog.before.json").read_text())["codes"]
 PRODUCT_BEFORE = json.loads((FIXTURES / "product.before.json").read_text())
 CATALOG_ENTRY_ADDITIONS = {
+    # TradingView can read a visible na in place of an omitted order argument.
+    "PF-E2105": {
+        "severity": "error",
+        "area": "analysis",
+        "message": (
+            "TradingView accepts the name na for a variable, but then reads that "
+            "variable wherever {function_name} leaves out an argument, such as the {argument}."
+        ),
+        "hint": "Give the variable another name, for example na_value.",
+        "explanation": (
+            "When a variable or parameter named na is in scope, TradingView can use "
+            "its value for an omitted order argument. For example, na = close can "
+            "set the order quantity to the closing price."
+        ),
+        "args": {"function_name": {"kind": "identifier"}, "argument": {"kind": "text"}},
+        "user_message": "TradingView can use na for the omitted {argument} in {function_name}.",
+    },
+    # Multiplication and nz can read the same constant differently on TradingView.
+    "PF-E2106": {
+        "severity": "error",
+        "area": "analysis",
+        "message": (
+            "TradingView reads a constant named na as the missing value in some "
+            "places and as its value in others."
+        ),
+        "hint": "Give the variable another name, for example na_value.",
+        "explanation": (
+            "When na names a constant or a parameter given a constant, multiplying "
+            "it can give a missing value even when nz reads the constant itself."
+        ),
+        "args": {},
+        "user_message": "TradingView sometimes reads a constant named na as a missing value.",
+    },
     # TradingView runs the script without asking for data in an uncalled function.
     "PF-W1556": {
         "severity": "warning",

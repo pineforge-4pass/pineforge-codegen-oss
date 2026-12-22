@@ -16,7 +16,8 @@ from ..ast_nodes import (
     MethodDef, NaLiteral, NumberLiteral, StringLiteral, Subscript, SwitchStmt,
     Ternary, TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
-from ..errors import Phase
+from ..diagnostic_codes import render_diagnostic
+from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..library_inline import (
     _CONST_MEMBER_NAMESPACES, _PURE_CALL_NAMESPACES, _PURE_CALLS,
     _PURE_TIMEFRAME_CALLS, _SIMPLE_MEMBER_NAMESPACES,
@@ -27,6 +28,7 @@ from ..pine_spelling import expr_start
 from ..security_contexts import (
     ScriptIndex, _request_args, _request_payload, is_chart_symbol, replace_nodes,
 )
+from ..signatures import STRATEGY_FUNCTIONS
 from .diagnostics import DiagnosticsHelper
 from .tables import BUILTIN_VARS
 from .value_bindings import ValueBindings
@@ -206,6 +208,73 @@ def _declared_qualifiers(definition):
     return notes.get("param_qualifiers") or notes.get("method_param_qualifiers", ())
 
 
+def _refuse_na(code: str, location: SourceLocation, **arguments: str) -> None:
+    message, hint = render_diagnostic(code, arguments)
+    raise CompileError([Diagnostic(
+        level=Level.ERROR, phase=Phase.ANALYZER, location=location,
+        message=message, hint=hint,
+    )])
+
+
+def check_na_declarations(bindings: ValueBindings, filename: str) -> None:
+    """Check authored declarations before lowering can move an order or its arguments."""
+    declarations = [
+        binding.declaration
+        for scope in bindings.scopes
+        for binding in scope.declarations.get("na", ())
+        if binding.kind in ("global", "local", "parameter")
+    ]
+    if not declarations:
+        return
+    qualifiers = ParameterQualifiers(
+        bindings.program, bindings.declaration_bindings, filename, bindings.budget,
+        infer_only=True,
+    )
+    locations = {}
+    for key in declarations:
+        node = qualifiers.nodes.get(key)
+        if node is None:
+            continue
+        notes = node.annotations or {}
+        if isinstance(node, (FuncDef, MethodDef)):
+            if "na_parameter" in notes:
+                locations[key] = notes["na_parameter"][1]
+        elif isinstance(node, VarDecl):
+            # A tuple could always have a part named na, beside an order too.
+            # Such a script goes on being converted.
+            locations[key] = dict(notes.get("declaration_names", ())).get("na", node.loc)
+
+    # A strategy call has no syntax node for an omitted argument. Look up
+    # na at the position of its receiver, just like a written value there.
+    orders = {
+        id(call.callee.object): call
+        for call in qualifiers.nodes.values()
+        if isinstance(call, FuncCall) and bindings.call_namespace(call) == "strategy"
+    }
+    for receiver, scope, position, _ in bindings.uses:
+        call = orders.get(id(receiver))
+        if call is None:
+            continue
+        signature = STRATEGY_FUNCTIONS.get(call.callee.member)
+        if signature is None or not signature.keyword_names_verified:
+            continue
+        binding = scope.resolve("na", position)
+        if binding is None or binding.declaration not in locations:
+            continue
+        for name in signature.param_names[len(call.args):]:
+            if name not in call.kwargs:
+                _refuse_na(
+                    "PF-E2105", locations[binding.declaration], function_name=signature.name,
+                    argument="quantity" if name == "qty" else name.replace("_", " "),
+                )
+
+    for key, location in locations.items():
+        node = qualifiers.nodes[key]
+        if (isinstance(node, VarDecl) and (key, node.name) not in qualifiers.writes
+                and qualifiers.never_changes(node)):
+            _refuse_na("PF-E2106", location)
+
+
 def assignment_controls(body):
     """Map each write to the branch and loop inputs that decide whether it runs."""
     result = {}
@@ -245,9 +314,9 @@ class ParameterQualifiers(DiagnosticsHelper):
         self.budget = budget
         self.bindings = bindings
         self.active = not infer_only and (any(
-            qualifier in {"simple", "const"}
+            "na_parameter" in (node.annotations or {})
+            or any(q in {"simple", "const"} for q in _declared_qualifiers(node))
             for node in program.body if isinstance(node, (FuncDef, MethodDef))
-            for qualifier in _declared_qualifiers(node)
         ) or any(
             isinstance(node, FuncCall)
             and self.builtin_name(node) in _BUILTIN_PARAMETERS
@@ -346,6 +415,13 @@ class ParameterQualifiers(DiagnosticsHelper):
         qualifiers = list(_declared_qualifiers(definition))
         qualifiers += [None] * (len(definition.params) - len(qualifiers))
         if self.active:
+            if "na_parameter" in notes:
+                index, location = notes["na_parameter"]
+                # These are the actuals after receiver, keyword and default
+                # binding. A written argument replaces even a constant default.
+                if (index < len(values) and ranks[index] == _CONST
+                        and self.never_changes(values[index], environment)):
+                    _refuse_na("PF-E2106", location)
             for name, qualifier, value, rank in zip(
                 definition.params, qualifiers, values, ranks,
             ):
@@ -392,21 +468,25 @@ class ParameterQualifiers(DiagnosticsHelper):
     def is_constant(self, expression):
         return self.infer(expression, {}) == _CONST
 
-    def never_changes(self, expression):
+    def never_changes(self, expression, environment=None):
         """Whether ``expression`` is const for certain: every value it is made
         of is known to be const, and no name in it is written again."""
+        # The same helper can forward a constant at one call and a series
+        # at another. Only results independent of its arguments are shared.
+        fixed = {} if environment else self.fixed
+        environment = environment or {}
         pending = [expression]
         seen = set()
         while pending:
             node = pending.pop()
-            if id(node) in seen or self.fixed.get(id(node)):
+            if id(node) in seen or fixed.get(id(node)):
                 continue
             seen.add(id(node))
             binding = self.bindings.get(id(node)) if isinstance(node, Identifier) else None
             declaration = self.nodes.get(binding[0]) if binding is not None else None
-            if (self.fixed.get(id(node)) is False or self.infer(node, {}) != _CONST
+            if (fixed.get(id(node)) is False or self.infer(node, environment) != _CONST
                     or binding in self.writes or isinstance(declaration, ForStmt)):
-                self.fixed[id(expression)] = False
+                fixed[id(expression)] = False
                 return False
             if isinstance(declaration, (VarDecl, TupleAssign)):
                 pending.append(declaration.value)
@@ -414,7 +494,7 @@ class ParameterQualifiers(DiagnosticsHelper):
                 pending.extend((*node.args, *node.kwargs.values()))
             elif not isinstance(node, (Identifier, MemberAccess)):
                 pending.extend(syntax_children(node))
-        self.fixed.update(dict.fromkeys(seen, True))
+        fixed.update(dict.fromkeys(seen, True))
         return True
 
     def _is_chart_member(self, node, namespace, member):

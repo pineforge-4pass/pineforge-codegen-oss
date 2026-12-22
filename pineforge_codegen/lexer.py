@@ -158,7 +158,7 @@ KEYWORDS: dict[str, TokenType] = {
 
 # The words above that Pine does not keep for itself: a script may give one to
 # anything it names, but not to a type or an enum.
-NAME_KEYWORDS = frozenset({"int", "float", "bool", "string"})
+NAME_KEYWORDS = frozenset({"int", "float", "bool", "string", "na"})
 
 
 def _normalize_line_endings(source: str) -> str:

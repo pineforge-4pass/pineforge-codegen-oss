@@ -257,6 +257,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: A function that the script never calls may hold a request that PineForge has no data for, such as `request.economic` or `request.quandl`. The function is left out, with the warning `PF-W1556`. PineForge refused the whole script ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: The functions of a built-in namespace, or of a type of the script, can be called beside a variable or a parameter of the same name, as on TradingView: `float math = close - open`, then `math.abs(math)`. A line may be called `line`, and a box, a label or a table likewise. PineForge refused such a script ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: The first parameter of a method may have `series`, `simple` or `const` before its type, and a method on a colour or on a member of an enum can be called inside a request. PineForge refused both ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
+- Fixed: `na` may name a function, a method, a field, a member of an enum, a loop's variable, a parameter or a variable, as on TradingView. PineForge refused such a script. It still refuses a constant of that name (`PF-E2106`) and a variable that TradingView's own orders would read for an argument left out (`PF-E2105`) ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 
 ## 1.16.0 — 2026-12-10
 

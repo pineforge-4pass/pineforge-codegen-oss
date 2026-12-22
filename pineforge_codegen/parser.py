@@ -93,6 +93,8 @@ class Parser:
         # These parent productions admit expressions, not local blocks.
         # Keep the role active through a simple statement's initializer too.
         self._expression_slots: list[str] = []
+        # A bare na is the missing value until a visible declaration binds it.
+        self._na_is_declared = False
         # The functions defined so far: ``strategy(...)`` calls the script's
         # own function of that name, if it has one.
         self._functions: set[str] = set()
@@ -174,6 +176,20 @@ class Parser:
             **(node.annotations or {}),
             "declaration_names": tuple((tok.value, self._loc(tok)) for tok in tokens),
         }
+        # The initializer has already been parsed in the enclosing scope.
+        if (isinstance(node, (VarDecl, TupleAssign))
+                and any(tok.type == TokenType.NA for tok in tokens)):
+            self._na_is_declared = True
+
+    @contextmanager
+    def _name_scope(self, *names: str):
+        """Keep a block's declarations, including its header, local to it."""
+        outside = self._na_is_declared
+        self._na_is_declared = outside or "na" in names
+        try:
+            yield
+        finally:
+            self._na_is_declared = outside
 
     @contextmanager
     def _expression_slot(self, role: str):
@@ -489,7 +505,7 @@ class Parser:
                 return self._parse_assignment()
 
             # Check for member.member := or member.member += etc., or a type
-            # word that is written to.
+            # word or na that is written to.
             # We need to parse an expression first, then check if it's followed by an assignment op
             return self._parse_expr_or_assign_stmt()
 
@@ -1026,7 +1042,7 @@ class Parser:
         name = name_tok.value
         self._functions.add(name)
         self._consume(TokenType.LPAREN)
-        params = []
+        param_tokens = []
         param_type_hints: list = []
         param_defaults: list = []
         param_qualifiers: list = []
@@ -1037,12 +1053,12 @@ class Parser:
             # ``line[] ln``, ``color c``, ``SDZone z``, ``string tf``, as well as
             # the untyped bare-name case.
             hint = self._parse_param_type_annotation()
-            param_name = self._consume_name().value
+            param = self._consume_name()
             pdefault = None
             if self._check(TokenType.EQUALS):
                 self._advance()  # consume '='
                 pdefault = self._parse_expression()  # default value
-            params.append(param_name)
+            param_tokens.append(param)
             param_type_hints.append(hint)
             param_defaults.append(pdefault)
             self._match(TokenType.COMMA)
@@ -1050,15 +1066,16 @@ class Parser:
         self._skip_newlines()
         self._consume(TokenType.FAT_ARROW)
 
+        params = [param.value for param in param_tokens]
         # Single expression or indented block
         if self._check(TokenType.NEWLINE):
             self._advance()
             self._consume(TokenType.INDENT)
-            body = self._parse_block()
+            body = self._parse_block(*params)
             self._consume(TokenType.DEDENT)
             node = FuncDef(name=name, params=params, body=body, is_single_expr=False)
         else:
-            body, is_single_expr = self._parse_inline_func_body()
+            body, is_single_expr = self._parse_inline_func_body(*params)
             node = FuncDef(
                 name=name,
                 params=params,
@@ -1079,8 +1096,17 @@ class Parser:
             # string``); ``library_inline`` picks the overload by them. Script
             # definitions also retain qualifiers for signature comparisons.
             node.annotations["param_qualifiers"] = param_qualifiers
-        self._retain_declaration_names(node, name_tok)
+        self._retain_parameter_names(node, name_tok, param_tokens)
         return self._set_loc(node, start_tok)
+
+    def _retain_parameter_names(
+        self, node: FuncDef | MethodDef, name_tok: Token, params: list[Token],
+    ) -> None:
+        self._retain_declaration_names(node, name_tok)
+        for index, param in enumerate(params):
+            if param.type == TokenType.NA:
+                # Keyword binding may give the parameter a private spelling.
+                node.annotations["na_parameter"] = index, self._loc(param)
 
     def _param_qualifier_ahead(self) -> str | None:
         """The ``series`` / ``simple`` / ``const`` word a parameter's
@@ -1167,7 +1193,7 @@ class Parser:
         else:
             qualifier = None
         type_name = self._parse_type_hint_string()
-        params = [self._consume_name().value]  # 'self' or user's name
+        param_tokens = [self._consume_name()]  # 'self' or user's name
         param_type_hints = [type_name]
         # Preserve per-param default expressions so codegen can substitute
         # them at the UDT-method call site when a caller omits trailing
@@ -1180,26 +1206,27 @@ class Parser:
             # / ``series float x`` / ``lib.Type t``.
             param_qualifiers.append(self._param_qualifier_ahead())
             param_type = self._parse_param_type_annotation()
-            p = self._consume_name().value
+            param = self._consume_name()
             pdefault = None
             if self._check(TokenType.EQUALS):
                 self._advance()
                 pdefault = self._parse_expression()
-            params.append(p)
+            param_tokens.append(param)
             param_type_hints.append(param_type)
             param_defaults.append(pdefault)
         self._consume(TokenType.RPAREN)
         self._skip_newlines()
         self._consume(TokenType.FAT_ARROW)
 
+        params = [param.value for param in param_tokens]
         if self._check(TokenType.NEWLINE):
             self._advance()
             self._consume(TokenType.INDENT)
-            body = self._parse_block()
+            body = self._parse_block(*params)
             self._consume(TokenType.DEDENT)
             node = MethodDef(name=name, type_name=type_name, params=params, body=body)
         else:
-            body, is_single_expr = self._parse_inline_func_body()
+            body, is_single_expr = self._parse_inline_func_body(*params)
             node = MethodDef(
                 name=name,
                 type_name=type_name,
@@ -1219,7 +1246,7 @@ class Parser:
             # Keep method contracts separate from the library linker's
             # established qualifier-only overload-selection metadata.
             node.annotations["method_param_qualifiers"] = param_qualifiers
-        self._retain_declaration_names(node, name_tok)
+        self._retain_parameter_names(node, name_tok, param_tokens)
         return self._set_loc(node, start_tok)
 
     # -- Control flow --
@@ -1270,7 +1297,7 @@ class Parser:
             iterable = self._parse_expression()
             self._consume(TokenType.NEWLINE)
             self._consume(TokenType.INDENT)
-            body = self._parse_block()
+            body = self._parse_block(*vars_list)
             self._consume(TokenType.DEDENT)
             node = ForInStmt(vars=vars_list, iterable=iterable, body=body)
             return self._set_loc(node, start_tok)
@@ -1283,7 +1310,7 @@ class Parser:
             iterable = self._parse_expression()
             self._consume(TokenType.NEWLINE)
             self._consume(TokenType.INDENT)
-            body = self._parse_block()
+            body = self._parse_block(var_name)
             self._consume(TokenType.DEDENT)
             node = ForInStmt(var=var_name, iterable=iterable, body=body)
             return self._set_loc(node, start_tok)
@@ -1292,18 +1319,19 @@ class Parser:
         self._consume(TokenType.EQUALS)
         start = self._parse_expression_in_slot("for start")
         self._consume(TokenType.TO)
-        end = self._parse_expression_in_slot("for end")
         step = None
         step_location = None
-        if self._match(TokenType.BY):
-            step_location = self._loc(self._current())
-            step = self._parse_expression()
-            last_token = self.tokens[self.pos - 1]
-            if last_token.line == step_location.line:
-                step_location.end_col = last_token.end_col
-        self._consume(TokenType.NEWLINE)
-        self._consume(TokenType.INDENT)
-        body = self._parse_block()
+        with self._name_scope(var_name):
+            end = self._parse_expression_in_slot("for end")
+            if self._match(TokenType.BY):
+                step_location = self._loc(self._current())
+                step = self._parse_expression()
+                last_token = self.tokens[self.pos - 1]
+                if last_token.line == step_location.line:
+                    step_location.end_col = last_token.end_col
+            self._consume(TokenType.NEWLINE)
+            self._consume(TokenType.INDENT)
+            body = self._parse_block()
         self._consume(TokenType.DEDENT)
         node = ForStmt(var=var_name, start=start, end=end, step=step, body=body,
                        rules=self._dialect.loops)
@@ -1385,7 +1413,7 @@ class Parser:
         (``tests/fixtures/tail_f_tv``). A lone expression is the node an arm
         always held.
         """
-        with self._expression_slot("inline switch arm"):
+        with self._expression_slot("inline switch arm"), self._name_scope():
             return self._parse_arm_simple_statements()
 
     def _parse_arm_simple_statements(self) -> list:
@@ -1415,7 +1443,7 @@ class Parser:
             return self._set_loc(node, start_tok)
         return ExprStmt(expr=expr)
 
-    def _parse_inline_func_body(self) -> tuple[list, bool]:
+    def _parse_inline_func_body(self, *params: str) -> tuple[list, bool]:
         """Parse a function or method body written after ``=>``.
 
         Use the block's statement parser and flattening so commas never move
@@ -1426,9 +1454,10 @@ class Parser:
         """
         first_token = self._current()
         body: list = []
-        self._extend_statement_list(
-            body, self._parse_statement(allow_comma_continuation=True),
-        )
+        with self._name_scope(*params):
+            self._extend_statement_list(
+                body, self._parse_statement(allow_comma_continuation=True),
+            )
         if first_token.starts_indent_continuation and not self._check(TokenType.COMMA):
             # A wrapped arrow body ends at a real statement boundary; physical
             # line numbers cannot split adjacent expressions on its logical line.
@@ -1466,10 +1495,11 @@ class Parser:
 
     # -- Block parsing --
 
-    def _parse_block(self) -> list:
+    def _parse_block(self, *names: str) -> list:
         self._enter(self._current())
         try:
-            return self._parse_block_statements()
+            with self._name_scope(*names):
+                return self._parse_block_statements()
         finally:
             self._depth -= 1
 
@@ -1871,7 +1901,7 @@ class Parser:
             node = ColorLiteral(value=cur.value)
             return self._set_loc(node, cur)
 
-        # na literal (can also be used as function: na(x))
+        # A call still names a function when a variable is named na.
         if cur.type == TokenType.NA:
             self._advance()
             if self._check(TokenType.LPAREN):
@@ -1879,7 +1909,7 @@ class Parser:
                 callee = Identifier(name="na")
                 self._set_loc(callee, cur)
                 return self._parse_call_with_callee(callee)
-            node = NaLiteral()
+            node = Identifier(name=cur.value) if self._na_is_declared else NaLiteral()
             return self._set_loc(node, cur)
 
         # Type keywords used as values (e.g., type=float in input kwargs)
