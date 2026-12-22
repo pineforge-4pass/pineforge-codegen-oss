@@ -399,17 +399,12 @@ class ExprVisitor:
                 pending.append(self._selection_terminal_expr(value.body))
                 continue
             if isinstance(value, TupleLiteral):
-                elements = self._infer_selection_tuple_types(node, len(value.elements))
-                return (f"std::tuple<{', '.join(elements)}>",
-                        self._tuple_default_expr(elements))
+                return self._tuple_selection_slot(node, value, len(value.elements))
             if isinstance(value, FuncCall) and isinstance(value.callee, Identifier):
                 info = self._func_info_map.get(value.callee.name)
                 if info is not None and info.returns_tuple:
-                    elements = self._infer_selection_tuple_types(
-                        node, info.tuple_element_count,
-                    )
-                    return (f"std::tuple<{', '.join(elements)}>",
-                            self._tuple_default_expr(elements))
+                    return self._tuple_selection_slot(
+                        node, info.node, info.tuple_element_count)
             if self._index_int_target(value):
                 types.append("double")
                 continue
@@ -433,6 +428,16 @@ class ExprVisitor:
         initial = (self._na_value_for_type(cpp_type)
                    if cpp_type in self._UNMATCHED_NA_SLOTS else f"{cpp_type}{{}}")
         return cpp_type, initial
+
+    def _tuple_selection_slot(self, node, source, count: int) -> tuple[str, str]:
+        """The slot of a block whose arms are tuples. ``source`` is the tuple of
+        one arm, or the function that gives it."""
+        elements = self._infer_selection_tuple_types(node, count)
+        for index in self._security_arm_integers(source):
+            # A request keeps this whole number as a double. An integer slot in
+            # between would turn a missing one into a number.
+            elements[index] = "double"
+        return f"std::tuple<{', '.join(elements)}>", self._tuple_default_expr(elements)
 
     # A ``?:`` chain continued in its false arms (``a ? x : b ? y : z``) of at
     # least this many links is emitted without the per-link brackets: they add
@@ -691,6 +696,14 @@ class ExprVisitor:
                 value_node, value_node.elements, lambda: lower(value_node))
             if staged is not None:
                 return staged
+            integers = self._security_arm_integers(value_node)
+            if integers:
+                # A missing whole number becomes a double at its own width,
+                # before std::make_tuple takes it for a plain number.
+                parts = [self._tuple_literal_element(part) for part in value_node.elements]
+                return "std::make_tuple({})".format(", ".join(
+                    self._coerce_double_slot(part, None) if index in integers else part
+                    for index, part in enumerate(parts)))
         tuple_types = self._tuple_slot_types(target_cpp_type)
         if (tuple_types and isinstance(value_node, TupleLiteral)
                 and any(self._tuple_position_widens_narrow_na(element, cpp_type)

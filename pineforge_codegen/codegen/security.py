@@ -5728,6 +5728,21 @@ class SecurityEmitter:
                      if family == PineType.INT}
         return {id(literal.annotations): positions for literal, _ in literals}
 
+    def _security_arm_integers(self, source) -> set[int]:
+        """Those positions for an arm of the ``if`` that is being lowered.
+
+        ``source`` is the arm's tuple, or the function that gives it. Empty for
+        a tuple that does not go straight into the storage of the request.
+        """
+        context = getattr(self, "_security_selection_context", None)
+        if context is None:
+            return set()
+        published = self._security_eval_info[context["args"][0]].get(
+            "tuple_integer_positions", {})
+        literals, _ = self._tuple_literals(source, None)
+        return {index for literal, _ in literals
+                for index in published.get(id(literal.annotations), ())}
+
     @classmethod
     def _security_tuple_result_default(
         cls,

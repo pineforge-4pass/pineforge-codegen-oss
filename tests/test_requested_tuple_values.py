@@ -7,9 +7,16 @@ from tests._compile import run_emitted_tu
 from tests._series_sma_oracle import per_bar_driver
 
 
-def _bars(body, members, closes, minutes):
-    source = '//@version=6\nstrategy("Tuple values")\n' + body
+def _bars(body, members, closes, minutes, chart=None):
+    """What ``members`` hold after each bar of ``minutes``. ``chart`` is the
+    timeframe of the chart where it is longer than these bars."""
+    source = ('//@version=6\nstrategy("Tuple values", default_qty_type=strategy.fixed, '
+              'default_qty_value=1)\n' + body)
     driver = per_bar_driver(members, closes=closes, minutes=minutes)
+    if chart is not None:
+        frames = f'"{minutes}", "{minutes}"'
+        assert frames in driver
+        driver = driver.replace(frames, f'"{minutes}", "{chart}"')
     output = run_emitted_tu(transpile(source), driver, opt="-O2", label="tuple values")
     rows = [line.split() for line in output.splitlines()]
     assert len(rows) == len(closes), (
@@ -26,10 +33,12 @@ def test_requested_index_starts_missing_then_holds_the_last_hour():
     rows = _bars("""\
 [stamp, idx, active] = request.security(syminfo.tickerid, "60", [time, bar_index, session.ismarket])
 whenSeen = na(stamp) ? -1.0 : float(stamp)
-""", ("idx", "whenSeen", "active"), (10,) * 13, 15)
+activeSeen = active ? 1 : 0
+""", ("idx", "whenSeen", "activeSeen"), (10,) * 13, 15)
     # TradingView on a 15-minute chart starting on the hour, sampled every
     # other bar. The first completed hour has index zero, unlike a missing hour.
     assert [row[0] for row in rows[::2]] == ["na", "na", "0", "0", "1", "1", "2"]
+    # Before the first completed hour the flag reads as false.
     assert [row[2] for row in rows[:3]] == ["0"] * 3
     # The driver starts at midnight UTC. Each fourth close publishes the
     # opening millisecond of the hour, held until the following close.
@@ -44,11 +53,12 @@ def test_five_minute_tuple_on_three_minute_bars():
 [started, ended, idx] = request.security(syminfo.tickerid, "5", [time, time_close, bar_index], gaps=barmerge.gaps_on)
 leftEdge = na(started) ? -1.0 : float(started)
 rightEdge = na(ended) ? -1.0 : float(ended)
-""", ("idx", "leftEdge", "rightEdge"), (10,) * 30, 3)
+""", ("idx", "leftEdge", "rightEdge"), (10,) * 90, 1, chart=3)
     # TradingView: ten chart bars starting one hour into the feed. The
     # twelfth five-minute interval has already closed. A gap clears both times.
+    # Each chart bar is read after its third minute.
     expected = [None, 12, None, 13, 14, None, 15, None, 16, 17]
-    for row, index in zip(rows[20:], expected, strict=True):
+    for row, index in zip(rows[62::3], expected, strict=True):
         if index is None:
             assert row == ["na", "-1", "-1"]
         else:

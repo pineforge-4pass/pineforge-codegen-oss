@@ -652,14 +652,15 @@ plot(p0 + p1 + q0 + q1 + q2 + q3)
     # leak into the generated evaluator as an undeclared C++ name.
     body0 = _eval_body(cpp, 0, 1)
     body1 = _eval_body(cpp, 1, None)
-    assert "std::make_tuple(bar.close, 2)" in body0
+    # A request keeps a whole number as a double.
+    assert "std::make_tuple(bar.close, static_cast<double>(2))" in body0
     assert re.search(
         r"double _sec1_quad_\d+_shifted = \(bar\.close \+ 1\.0\);",
         body1,
     )
     assert re.search(
         r"_req_sec_1 = std::make_tuple\(bar\.close, "
-        r"_sec1_quad_\d+_shifted, 3, \(bar\.close \+ 3\.0\)\);",
+        r"_sec1_quad_\d+_shifted, static_cast<double>\(3\), \(bar\.close \+ 3\.0\)\);",
         body1,
     )
     compile_env.compile_cpp(cpp, label="security-helper-numeric-tuple-arity")
