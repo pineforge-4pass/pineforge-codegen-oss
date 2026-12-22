@@ -2280,7 +2280,7 @@ class SupportChecker:
                 self._visit_children(node)
                 return
             if self._request_field_ctx_depth == 0 and self._reject_if_in(
-                UNSUPPORTED_NAMESPACE_VARS, namespace, node,
+                UNSUPPORTED_NAMESPACE_VARS, node.object.name, node,
                 lambda k, v: f"{k}.{node.member}: {v}",
             ):
                 return
