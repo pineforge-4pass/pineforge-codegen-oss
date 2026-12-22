@@ -367,8 +367,8 @@ STRATEGY_EXIT_ALERT_TEXTS = ("alert_message", "alert_profit", "alert_loss", "ale
 _order("exit", _sig([
     ("id", S), ("from_entry", S, ""),
     ("qty", F, None), ("qty_percent", F, None),
-    ("profit", F, None), ("loss", F, None),
-    ("limit", F, None), ("stop", F, None),
+    ("profit", F, None), ("limit", F, None),
+    ("loss", F, None), ("stop", F, None),
     ("trail_price", F, None), ("trail_points", F, None),
     ("trail_offset", F, None),
     ("oca_name", S, None),
