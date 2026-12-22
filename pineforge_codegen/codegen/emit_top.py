@@ -115,6 +115,7 @@ from ..library_inline import definition_dialect
 from ..limits import iter_ast_nodes
 from .drawing import DRAWING_LIFETIME_CPP, POLYLINE_HANDLE_CPP
 from .helpers import SECURITY_SERIES_MARK, cpp_code_only
+from .memory_sites import note_list
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_MARKER, timeframe_from_seconds_cpp
 from .tv_number_format import TV_NUMBER_FORMAT_CPP
 from .tv_string_trim import TV_STRING_TRIM_CPP, TV_STRING_TRIM_MARKER, TV_STRING_TRIM_NAME
@@ -3393,6 +3394,8 @@ private:
                 cpp_t = (f"_PFArrayHistoryValue<{cpp_t}>"
                          if (fi.name, i) in self.ctx.nullable_array_parameters
                          else f"{cpp_t}&")
+                if not cpp_t.endswith("&"):  # handed over as a list of its own
+                    note_list(self, node, cpp_t, 0, ("parameter", i))
             cpp_t = self._index_int_type(cpp_t, (id(node), p))
             param_strs.append(f"{cpp_t} {self._safe_name(p)}")
             self._current_func_param_types[p] = cpp_t

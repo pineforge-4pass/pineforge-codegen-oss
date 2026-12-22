@@ -28,6 +28,7 @@ from ..symbols import PineType
 from ..color_constants import COLOR_CONSTANT_VALUES
 from .helpers import _int_cast_body, checked_int_length, pine_index_int_cast, pine_truth_cast
 from .helpers_syminfo import ChartSymbol
+from .run_stops import list_room
 from .tv_string_trim import TV_STRING_TRIM_NAME
 
 
@@ -850,12 +851,13 @@ def _checked_array_insert(a: str, args: list[str], *, index: _IndexOperation,
     ``index == size`` appends, so the bound is ``index <= size``.
     """
     check = _checked_array_index_prelude(method="insert", allow_size=True, index=index)
+    value = f"{list_room('__pf_array.size()')}__pf_array_value"
     write = (
         f"{journal}.insert(__pf_array, __pf_array.begin()+(size_t)__pf_array_index, "
-        "__pf_array_value); "
+        f"{value}); "
         if journal else
         "__pf_array.insert(__pf_array.begin()+(size_t)__pf_array_index, "
-        "__pf_array_value); "
+        f"{value}); "
     )
     return (
         "[&](auto&& __pf_array){ "
@@ -1391,8 +1393,8 @@ ARRAY_METHODS = {
     # Standalone table consumers use the Pine v6 two-argument API.
     **{name: partial(emit, index=_end_relative_index)
        for name, emit in ARRAY_INDEX_METHODS.items()},
-    "push":      lambda a, args: f"{a}.push_back({args[0]})",
-    "unshift":   lambda a, args: f"{a}.insert({a}.begin(), {args[0]})",
+    "push":      lambda a, args: f"{a}.push_back({list_room(f'{a}.size()')}{args[0]})",
+    "unshift":   lambda a, args: f"{a}.insert({a}.begin(), {list_room(f'{a}.size()')}{args[0]})",
     "pop":       lambda a, args: _checked_array_end_remove(a, "pop"),
     "shift":     lambda a, args: _checked_array_end_remove(a, "shift"),
     "first":     lambda a, args: _checked_array_end_get(a, "first"),
@@ -1410,7 +1412,7 @@ ARRAY_METHODS = {
     "slice":     lambda a, args: checked_array_slice(a, args, result_type="std::vector<double>"),
     # The two names may refer to one vector. Copy its source range before insertion.
     "concat":    lambda a, args: (
-        f"([&]() {{ const std::vector __pf_c({args[0]}.begin(), {args[0]}.end()); "
+        f"([&]() {{ const std::vector __pf_c({list_room(f'{a}.size()', f'{args[0]}.size()')}{args[0]}.begin(), {args[0]}.end()); "
         f"{a}.insert({a}.end(), __pf_c.begin(), __pf_c.end()); }}(), {a})"),
     "sum":       lambda a, args: f"[&](){{ {_array_total(a)}if(!_pf_n) return na<double>(); return _pf_sum; }}()",
     "avg":       lambda a, args: f"[&](){{ {_array_total(a)}if(!_pf_n) return na<double>(); return _pf_sum/_pf_n; }}()",
@@ -1460,9 +1462,9 @@ def journal_array_method(a: str, method: str, args: list[str], journal: str) -> 
     if method in {"pop", "shift"}:
         return _checked_array_end_remove(a, method, journal)
     if method == "push":
-        return f"{journal}.push({a}, {args[0]})"
+        return f"{journal}.push({a}, {list_room(f'{a}.size()')}{args[0]})"
     if method == "unshift":
-        return f"{journal}.insert({a}, {a}.begin(), {args[0]})"
+        return f"{journal}.insert({a}, {a}.begin(), {list_room(f'{a}.size()')}{args[0]})"
     if method == "clear":
         return f"{journal}.clear({a})"
     if method == "fill":
@@ -1475,7 +1477,8 @@ def journal_array_method(a: str, method: str, args: list[str], journal: str) -> 
     if method == "reverse":
         return f"{journal}.reverse({a}, {a}.begin(), {a}.end())"
     if method == "concat":
-        return f"({journal}.concat({a}, {a}.end(), {args[0]}.begin(), {args[0]}.end()), {a})"
+        room = list_room(f"{a}.size()", f"{args[0]}.size()")
+        return f"({journal}.concat({a}, {a}.end(), {room}{args[0]}.begin(), {args[0]}.end()), {a})"
     raise AssertionError(f"unclassified array mutation: {method}")
 
 # The ARRAY_METHODS arguments (receiver excluded) a template reads more than

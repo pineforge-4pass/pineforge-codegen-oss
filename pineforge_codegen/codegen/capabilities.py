@@ -292,6 +292,7 @@ def emit_capabilities_exports(emitter, lines: list[str]) -> None:
         "        });", "    }", "#endif", "#endif",
     ])
     from .id_sites import id_sites_document
+    from .memory_sites import memory_sites_export
     from .order_shapes import order_shapes_document
     lines[-2:-2] = [
         "    uint32_t strategy_order_shapes_api_version(void) { return 1u; }",
@@ -308,4 +309,5 @@ def emit_capabilities_exports(emitter, lines: list[str]) -> None:
         '            ::pineforge::checked_settings::require(s != nullptr, "null strategy");',
         f"            ::pineforge::checked_settings::receipt({json.dumps(id_sites_document(emitter))}, json, capacity, required);",
         "        });", "    }",
+        *memory_sites_export(emitter),
     ]

@@ -440,13 +440,13 @@ _PFSliceArray<T, A> _pf_slice_copy(const std::vector<T, A>& source) {
 template <typename T, typename A, typename R>
 void _pf_insert_concat_range(_PFSliceArray<T, A>& left, const R& right) {
     // The range insert snapshots its source before changing storage.
-    left.insert(left.end(), right.begin(), right.end());
+    left.insert(left.end(), _PF_LIST_ROOM(left.size(), right.size())right.begin(), right.end());
     left.share_identity();
 }
 
 template <typename T, typename A, typename R>
 void _pf_insert_concat_range(std::vector<T, A>& left, const R& right) {
-    const std::vector<typename R::value_type> values(right.begin(), right.end());
+    const std::vector<typename R::value_type> values(_PF_LIST_ROOM(left.size(), right.size())right.begin(), right.end());
     left.insert(left.end(), values.begin(), values.end());
 }
 

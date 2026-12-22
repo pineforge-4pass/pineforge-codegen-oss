@@ -29,6 +29,9 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: A function whose last line is a table now compiles.
 - Fixed: Installed as compiled files only, the converter refused every script.
 - Fixed: A sum or a difference in parentheses after `+`, and a product in parentheses after `*`, are now worked out from the left, as TradingView does: `x + (y - z)` is `(x + y) - z`. An operation of two constants is still worked out first. A result can differ from before in its last digits.
+- Fixed: An array now ends at 100,000 elements, as on TradingView. The call that would add one more stops the run with "Array is too large. Maximum size is 100000." It had no end, so a script could use up the memory of its host.
+- Fixed: A loop that changes one array many times with `calc_on_order_fills = true` no longer keeps a copy for each change; one copy of the array is enough to go back.
+- Added: Every generated library now states the arrays it can hold at one time, through `strategy_memory_sites_receipt`, so that a host can work out the memory of a run before it starts.
 - Fixed: `syminfo.session` now gives the kind of session, `"regular"` or `"extended"`. It gave the trading hours, so a comparison with `session.regular` was always false.
 - Fixed: `syminfo.pricescale` and `syminfo.minmove` now give the values the run supplies in `syminfo_metadata`. They were `na` in every run, so a script that rounded a price or a size with them got `na`. A run that supplies no value still reads `na`, and `PF-W1520` now notes each read, as for `syminfo.mincontract`.
 - Fixed: In `strategy()`, a word written as a text for `default_qty_type`, `commission_type`, `currency` or `format` now counts like its constant. `default_qty_type = "cash"` was ignored, so an amount of money was read as a number of units, and `commission_type = "cash_per_order"` as a percentage.

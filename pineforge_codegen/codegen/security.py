@@ -97,6 +97,8 @@ from .helpers import (
     cpp_code_only, na_preserving_int_cast, pine_index_int_cast,
     requested_string_global, unary_sign_cpp,
 )
+from .memory_sites import note_list
+from .run_stops import list_room
 from ..security_contexts import (
     GLOBAL_ANNOTATION, TIMEFRAME_SOURCES_ANNOTATION, UNREACHED_ANNOTATION,
     _FIXED_INPUT_KINDS, _request_name, _request_payload, is_chart_symbol,
@@ -10355,6 +10357,7 @@ class SecurityEmitter:
                 inferred = self._infer_cpp_type_for_security_elem(site.node)
                 if inferred == "bool" or inferred.startswith("std::vector<"):
                     cpp_t = inferred
+            note_list(self, site.node, cpp_t, 11, ("sample", idx))  # pivot levels
             self._security_shared_definitions.append(
                 f"        std::optional<{cpp_t}> {variant['member_name']}_sample;")
 
@@ -10518,9 +10521,9 @@ class SecurityEmitter:
                             "[](auto _pf_v) { return is_na(_pf_v) ? na<double>() "
                             f": static_cast<double>(_pf_v); }}({value})"
                         )
+                    target = f"std::get<{index}>(_req_sec_lower_tf_{sec_id})"
                     publish.append(
-                        f"        std::get<{index}>(_req_sec_lower_tf_{sec_id})"
-                        f".push_back({value});"
+                        f"        {target}.push_back({list_room(f'{target}.size()')}{value});"
                     )
             else:
                 # Match the accumulator's element type before adapting its value.
@@ -10540,7 +10543,8 @@ class SecurityEmitter:
                     f"        if (security_lower_tf_sub_bar_index({sec_id}) == 0)"
                     f" _req_sec_lower_tf_{sec_id}.clear();"
                 )
-                publish.append(f"        _req_sec_lower_tf_{sec_id}.push_back({expr_cpp});")
+                room = list_room(f"_req_sec_lower_tf_{sec_id}.size()")
+                publish.append(f"        _req_sec_lower_tf_{sec_id}.push_back({room}{expr_cpp});")
             if foreign:
                 lines.append("        if (is_complete) {")
                 lines.extend("    " + statement for statement in publish)
@@ -10987,6 +10991,8 @@ class SecurityEmitter:
                 name = f"_pf_shared_{sec_id}_{len(definitions)}"
                 definitions.append(f"        const auto {name} = {value};")
                 values[receiver.name] = name
+                note_list(self, decl.value, self._type_spec_to_cpp(spec), len(decl.value.args),
+                          ("request", sec_id))
             index_cpp = self._build_security_expr(
                 sec_id, index, ta_range, ta_results, resolving, mutable_names, bindings, lines,
                 lower_call=index_call)
@@ -11009,7 +11015,9 @@ class SecurityEmitter:
         value, index = self._security_array_operands((node.object, node.index, *plan), args)
         # Only replayable inputs reach this point. A skipped read can use
         # the same requested initializer without evaluating its index.
-        inner = f"std::make_shared<const {self._type_spec_to_cpp(plan[1])}>({value})"
+        cpp_type = self._type_spec_to_cpp(plan[1])
+        note_list(self, node, cpp_type, 0, ("request", args[0]), 2)
+        inner = f"std::make_shared<const {cpp_type}>({value})"
         snapshot = self._security_expression_history_read(
             args[0], node, meta, inner, index, args[5],
             fallback=inner if meta["may_skip"] else None)

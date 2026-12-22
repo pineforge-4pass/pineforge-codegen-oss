@@ -153,7 +153,13 @@ class @JOURNAL@ {
     uint64_t generation_ = 0;
     bool active_ = false;
     bool replaying_ = false;
+    // Lists with a full copy among the entries. Going back ends at that copy,
+    // so nothing more is written down for them.
+    std::vector<const void*> copied_;
     bool recording() const { return active_ && !replaying_; }
+    bool recording(const void* array) const {
+        return recording() && std::find(copied_.begin(), copied_.end(), array) == copied_.end();
+    }
     template <typename T, typename F>
     size_t append(std::vector<T>& array, F&& undo, bool committed) {
         entries_.push_back(Entry{&array, generation_, committed,
@@ -175,11 +181,13 @@ public:
     }
     void begin(uint64_t generation) noexcept {
         entries_.clear();
+        copied_.clear();
         generation_ = generation;
         active_ = true;
     }
     void reset_for_run() noexcept {
         entries_.clear();
+        copied_.clear();
         active_ = false;
         replaying_ = false;
     }
@@ -205,7 +213,7 @@ public:
     }
     template <typename T>
     void save_set(std::vector<T>& array, size_t index) {
-        if (!recording()) return;
+        if (!recording(&array)) return;
         T old = array[index];
         append(array, [owner = &array, index, old = std::move(old)]() {
             (*owner)[index] = old;
@@ -213,7 +221,7 @@ public:
     }
     template <typename T>
     void save_remove(std::vector<T>& array, size_t index) {
-        if (!recording()) return;
+        if (!recording(&array)) return;
         T old = array[index];
         append(array, [owner = &array, index, old = std::move(old)]() {
             owner->insert(owner->begin() + index, old);
@@ -221,14 +229,16 @@ public:
     }
     template <typename T>
     void save_full(std::vector<T>& array) {
-        if (!recording()) return;
-        append(array, [owner = &array, old = array]() mutable {
+        if (!recording(&array)) return;
+        append(array, [this, owner = &array, old = array]() mutable {
             owner->swap(old);
+            copied_.erase(std::remove(copied_.begin(), copied_.end(), owner), copied_.end());
         }, true);
+        copied_.push_back(&array);
     }
     template <typename T, typename V>
     void push(std::vector<T>& array, V&& value) {
-        if (!recording()) {
+        if (!recording(&array)) {
             array.push_back(std::forward<V>(value));
             return;
         }
@@ -241,7 +251,7 @@ public:
     }
     template <typename T, typename I, typename V>
     typename std::vector<T>::iterator insert(std::vector<T>& array, I position, V&& value) {
-        if (!recording()) {
+        if (!recording(&array)) {
             return array.insert(position, std::forward<V>(value));
         }
         if constexpr (std::is_same_v<T, std::string>) {
@@ -428,6 +438,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._loop_watchdog_count = 0
         self._max_bars_back_cap = None
         self._inferred_history_capacity = None
+        # What the program keeps in lists (codegen/memory_sites.py).
+        self._list_notes = {}
+        self._list_declarations: list[str] = []
+        self._lists_grow = False
+        self._session_texts = {}
         self._order_shape_calls = {}
         self._order_shape_host_reads: set[str] = set()
         self._order_shape_constructor: list[str] = []
@@ -6456,6 +6471,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # if it introduces an unfamiliar declaration form).
         _script_state_declarations = lines[_script_state_decl_start:-1]
         self._runtime_security_declarations = _script_state_declarations
+        # The caches of precalculated indicators hold bars, not a script's list.
+        self._list_declarations = [
+            line for line in _script_state_declarations
+            if self._script_state_member_name(line) not in precalc_members]
         _script_state_members = self._collect_script_state_members(
             _script_state_declarations, precalc_members
         )
@@ -6646,7 +6665,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             from .array_slice import lower_storage
             cpp = lower_storage(cpp, self)
         self._settle_session_reads(cpp)
-        return cpp
+        from .run_stops import define_list_room
+        return define_list_room(cpp)
 
     # ------------------------------------------------------------------
     # Top-level emitters (_emit_includes / _emit_constructor / _emit_on_bar

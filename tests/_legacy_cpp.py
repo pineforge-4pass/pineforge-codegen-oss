@@ -9,6 +9,7 @@ from pineforge_codegen.codegen.run_stops import (
 )
 from pineforge_codegen.codegen.tv_string_units import TV_STRING_UNITS_CPP
 from tests._cpp_tokens import code_only, regions
+from tests._list_memory import without_list_memory
 from tests._numeric_expected import integer_store, prior_integer_casts, require_numeric_hunk
 
 
@@ -70,7 +71,7 @@ def without_magnifier_number(cpp: str) -> str:
 
 def legacy_settings_freeze(cpp: str) -> str:
     """Restore the wrappers, the two historical guards and their sorted host read."""
-    cpp = without_magnifier_number(cpp)
+    cpp = without_list_memory(without_magnifier_number(cpp))
     guard = (
         '        ::pineforge::checked_settings::require(stream_phase_ == StreamPhase::IDLE, '
         '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);\n'
@@ -497,7 +498,7 @@ def without_source_rename(cpp: str) -> str:
 
 
 def _without_run_failure_scaffold(cpp: str) -> str:
-    cpp = cpp.replace(RUN_STOP_SHIMS_CPP + '\n', '')
+    cpp = without_list_memory(cpp).replace(RUN_STOP_SHIMS_CPP + '\n', '')
     output = []
     stack = []
     active = True
@@ -565,7 +566,7 @@ def without_trade_history_policy(cpp: str) -> str:
     exports are removed as well (``without_id_sites_receipt``), and so is the
     conditional timezone stop macro block (``without_timezone_stop_macros``).
     """
-    cpp = without_timezone_stop_macros(cpp)
+    cpp = without_timezone_stop_macros(without_list_memory(cpp))
     cpp = without_id_sites_receipt(cpp)
     cpp = cpp.replace(
         '        this->configure_pine_strategy(cfg);\n',

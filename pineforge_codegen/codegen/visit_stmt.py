@@ -116,6 +116,7 @@ from ..external_requests import UNPINNED_ANNOTATION
 from ..security_contexts import ScriptIndex
 from .for_loops import for_continuation
 from .helpers import NA_PRESERVING_INT_TYPES, cpp_code_only, na_preserving_int_cast
+from .memory_sites import note_list, note_list_variable, note_tuple_lists
 from .tables import (
     ARRAY_NEW_CTORS,
     DRAWING_TYPE_TO_CPP,
@@ -272,10 +273,12 @@ class StmtVisitor:
                     **previous_pending_alias,
                     node.name: alias,
                 }
+            written_from = len(lines)
             try:
                 self._visit_var_decl(node, lines, pad)
             finally:
                 self._pending_decl_outer_alias = previous_pending_alias
+            note_list_variable(self, node, lines[written_from:], pad)
             self._enter_local_array_history(node, lines, pad)
             if primitive_shadow:
                 # Inputs and expression-valued declarations can return before
@@ -361,8 +364,10 @@ class StmtVisitor:
         elif isinstance(node, Assignment):
             self._visit_assignment(node, lines, pad)
         elif isinstance(node, TupleAssign):
+            written_from = len(lines)
             self._visit_tuple_assign(node, lines, pad)
             tuple_cpp_types = self._tuple_binding_cpp_types(node)
+            note_tuple_lists(self, node, tuple_cpp_types, lines[written_from:], pad)
             tuple_array_specs = {}
             for name, cpp_type in zip(node.names, tuple_cpp_types):
                 if cpp_type.startswith("std::vector<") and cpp_type.endswith(">"):
@@ -2652,6 +2657,7 @@ class StmtVisitor:
                 lines.append(f"{pad}    int {self._safe_name(index_name)} = {index_token};")
             if row_name != "_":
                 row_cpp = self._type_spec_to_cpp(elem_spec)
+                note_list(self, node, row_cpp, None)
                 lines.append(
                     f"{pad}    {row_cpp} {self._safe_name(row_name)} = "
                     f"{matrix_token}.row({index_token});"
@@ -2710,6 +2716,8 @@ class StmtVisitor:
             )
             lines.append(f"{pad}auto {map_token} = {iterable};")
             keys = self._map_method_expr(map_token, "keys", [], iterable_spec)
+            key_spec = iterable_spec.key or TypeSpec.primitive("string")
+            note_list(self, node, self._type_spec_to_cpp(TypeSpec.array(key_spec)), None)
             lines.append(f"{pad}for (auto {key_cpp} : {keys}) {{")
             if value_name != "_":
                 value_cpp = self._safe_name(value_name)

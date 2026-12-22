@@ -81,6 +81,7 @@ from ..array_binding import (
     ARRAY_SCALAR_CTORS, ARRAY_TYPED_RESULTS, array_arguments, array_from_element_type,
     array_result_spec,
 )
+from .memory_sites import note_list, note_list_method
 from .tables import (
     ALERT_FREQ_VALUES,
     ARRAY_ARGS_READ_REPEATEDLY,
@@ -3770,6 +3771,7 @@ class TypeInferer:
                 element_cpp = self._type_spec_to_cpp(element_spec)
                 count = "columns" if method == "add_row" else "rows"
                 append = "rows" if method == "add_row" else "columns"
+                note_list(self, node, f"std::vector<{element_cpp}>", None)
                 values = (f"std::vector<{element_cpp}>((size_t)_pf_matrix_target.{count}(), "
                           f"{self._array_init_value_expr(element_spec, NaLiteral())})")
                 if untyped_number:
@@ -3804,8 +3806,27 @@ class TypeInferer:
                 )
         return MATRIX_METHODS[method](receiver, arguments)
 
+    def _reads_same_list_twice(self, node: ASTNode | None) -> bool:
+        """Whether reading the list of this call again finds the same list and
+        changes nothing: a name, a field, or an entry of another collection."""
+        callee = getattr(node, "callee", None)
+        if not isinstance(callee, MemberAccess):
+            return False
+        receiver = callee.object
+        if isinstance(receiver, Identifier) and receiver.name == "array":
+            receiver = node.args[0] if node.args else node.kwargs.get("id")
+        user_methods = self._wide_method_call_bindings()
+        return not any(
+            isinstance(part, FuncCall) and (
+                id(part) in user_methods
+                or not isinstance(part.callee, MemberAccess)
+                or part.callee.member not in ("get", "first", "last", "size"))
+            for part in self._walk_ast(receiver)
+        )
+
     def _array_receiver_once_expr(
         self, array_expr: str, args: list[str], lower_receiver,
+        reread: bool = False,
     ) -> str:
         """Lower an array method without duplicating its receiver evaluation.
 
@@ -3823,6 +3844,7 @@ class TypeInferer:
         plain-identifier lowerings remain byte-for-byte unchanged. Slice
         storage always establishes the receiver before staged call arguments
         and materializes bool reads before temporary receiver destruction.
+        ``reread`` marks a receiver that may stand in the text twice.
         """
         counter = getattr(self, "_array_receiver_counter", 0)
         occupied = "\n".join((array_expr, *args))
@@ -3835,7 +3857,7 @@ class TypeInferer:
 
         lowered = lower_receiver(receiver)
         if (not getattr(self, "_uses_array_slice_views", False)
-                and (lowered.count(receiver) <= 1 or array_expr.isidentifier())):
+                and (reread or lowered.count(receiver) <= 1 or array_expr.isidentifier())):
             return lower_receiver(array_expr)
         return (
             f"[&]() {{ auto&& {receiver} = ({array_expr}); "
@@ -3870,6 +3892,8 @@ class TypeInferer:
         spec: TypeSpec | None = None, node: ASTNode | None = None,
     ) -> str:
         """Lower ``arr.method(...)`` to its C++ form, validating numeric requirements."""
+        note_list_method(self, node, method, args, self._type_spec_to_cpp(
+            spec or TypeSpec.array(TypeSpec.primitive("float"))))
         checked_concat = method == "concat" and has_history_concat(node)
         if self._uses_nullable_array_ids() or checked_concat:
             array_expr = (f"({array_expr})._pf_concat_target(this->bar_index_)" if checked_concat
@@ -4035,7 +4059,10 @@ class TypeInferer:
             read_receiver = lower_receiver
             lower_receiver = lambda recv: f"bool({read_receiver(recv)})"
         try:
-            return self._array_receiver_once_expr(array_expr, args, lower_receiver)
+            # The size check of a push reads its list once more.
+            return self._array_receiver_once_expr(
+                array_expr, args, lower_receiver,
+                reread=method == "push" and self._reads_same_list_twice(node))
         except IndexError:
             self._codegen_error(node, f"array.{method}: wrong number of arguments")
 

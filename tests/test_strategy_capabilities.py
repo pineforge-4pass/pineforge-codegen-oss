@@ -6,6 +6,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import run_emitted_tu
+from tests._list_memory import without_list_memory
 from pineforge_codegen.codegen.capabilities import STRATEGY_PARAMETERS
 from pineforge_codegen.errors import CompileError
 
@@ -23,7 +24,7 @@ def emitted_receipt(source):
 
 
 def emitted_confirmed_receipt(source):
-    cpp = transpile(source)
+    cpp = without_list_memory(transpile(source))
     documents = re.findall(r'checked_settings::receipt\(("(?:[^"\\]|\\.)*"), json, capacity, required\);', cpp)
     assert len(documents) == 4
     assert 'strategy_confirmed_bar_api_version(void) { return 1u; }' in cpp
@@ -426,7 +427,7 @@ def test_capabilities_collect_facts_in_one_walk(monkeypatch):
 
 
 @pytest.mark.parametrize('declaration', ['calc_on_every_tick=true', 'process_orders_on_close=true'])
-@pytest.mark.parametrize('receipt_kind', ['capabilities', 'confirmed_bar', 'order_shapes'])
+@pytest.mark.parametrize('receipt_kind', ['capabilities', 'confirmed_bar', 'order_shapes', 'memory_sites'])
 def test_receipt_runtime_buffer_protocol_and_reused_handle(declaration, receipt_kind):
     cpp = transpile(f'''//@version=6
 strategy("runtime receipt", {declaration})
@@ -484,6 +485,11 @@ int main() {
     elif receipt_kind == 'confirmed_bar':
         assert receipt == {'version': 1, 'requests': [], 'orders': ['entry:market'],
                            'intrabar_persistence': False}
+    elif receipt_kind == 'memory_sites':
+        # The script has no list, and its longest text is the id "entry".
+        assert receipt == {'version': 1, 'recalculates': False, 'lists_in_objects': False,
+                           'longest_list': 0, 'longest_label': 5, 'longest_pattern': 0,
+                           'session_texts_made': False, 'lists': []}
     else:
         assert receipt['version'] == 1
         assert receipt['process_orders_on_close'] is (declaration == 'process_orders_on_close=true')

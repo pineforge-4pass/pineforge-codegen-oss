@@ -7,6 +7,7 @@ these were inert no-ops declared as ``double`` / ``auto``.)
 """
 
 from pineforge_codegen import transpile
+from tests._list_memory import without_list_memory
 
 
 def _cpp(body: str) -> str:
@@ -24,7 +25,7 @@ def test_line_handle_in_loop_is_a_real_handle():
     assert "Line ln = _pf_collect_lines_(pf_line_new(_pf_lines_," in cpp
     # The array<line> is a std::vector<Line>; the handle pushes by value.
     assert "std::vector<Line>" in cpp
-    assert "a.push_back(ln)" in cpp
+    assert "a.push_back(ln)" in without_list_memory(cpp)
     # Drawing runtime is included + arena declared.
     assert "#include <pineforge/drawing.hpp>" in cpp
     assert "DrawingArena<LineRec> _pf_lines_" in cpp

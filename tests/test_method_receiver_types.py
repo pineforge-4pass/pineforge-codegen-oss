@@ -17,6 +17,7 @@ from pineforge_codegen.ast_nodes import MethodDef
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp
+from tests._list_memory import without_list_memory
 
 
 @pytest.mark.parametrize(
@@ -94,9 +95,9 @@ result = values.get(0)
 
     cpp = transpile(source)
     assert re.search(r"_udt_array_int_+push\(values, 7\)", cpp)
-    assert "values.push_back(7);" not in cpp
+    assert "values.push_back(7);" not in without_list_memory(cpp)
     # ea9ad9d proves the parameter present from the literal actual, 7.
-    assert "self.insert(self.begin(), (value + 100));" in cpp
+    assert "self.insert(self.begin(), (value + 100));" in without_list_memory(cpp)
     compile_cpp(cpp, label="array-method-builtin-collision")
 
 

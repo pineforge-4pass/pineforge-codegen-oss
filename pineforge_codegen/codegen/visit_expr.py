@@ -130,6 +130,7 @@ from .color_constants import color_literal_to_int64 as _color_literal_to_int64
 from .helpers import (
     na_preserving_int_cast, pine_index_int_cast, requested_string_global, unary_sign_cpp,
 )
+from .memory_sites import note_list, note_list_call
 from .types import (
     COLLECTION_MUTATING_METHODS, NA_SCALAR_CPP, comparison_has_double_operand, ternary_target_cpp_type,
     uses_float_comparator,
@@ -321,7 +322,8 @@ class ExprVisitor:
         if isinstance(node, Ternary):
             return self._visit_ternary(node)
         if isinstance(node, FuncCall):
-            return self._index_int_read(node, self._visit_func_call(node))
+            return self._index_int_read(
+                node, note_list_call(self, node, self._visit_func_call(node)))
         if isinstance(node, Subscript):
             return self._index_int_read(node, self._visit_subscript(node))
         if isinstance(node, TupleLiteral):
@@ -348,6 +350,7 @@ class ExprVisitor:
         if target_cpp_type is not None:
             cpp_type = target_cpp_type
             initial = self._na_value_for_type(cpp_type)
+        note_list(self, node, cpp_type, 0)
         target = f"__selection_value_{self._switch_counter}"
         self._switch_counter += 1
         lines = [
@@ -441,6 +444,7 @@ class ExprVisitor:
             links, self._infer_type, self._emitted_value_is_double,
         )
         array_history_type = self._array_history_value_expr_cpp_type(node)
+        note_list(self, node, array_history_type, 0)
         widen = set() if integer_target else self._ternary_wide_arm_ids(links)
         if len(links) < self._FLAT_TERNARY_CHAIN:
             c = self._coerce_bool_expr(
@@ -793,6 +797,7 @@ class ExprVisitor:
             if branch_target.startswith("_PFArrayHistoryValue<"):
                 # A vector converts to a nullable ID and the ID converts back
                 # to a vector reference. Give ?: an unambiguous result type.
+                note_list(self, value_node, branch_target, 0)
                 true_value = f"{branch_target}({true_value})"
                 false_value = f"{branch_target}({false_value})"
             return (
@@ -1074,6 +1079,7 @@ class ExprVisitor:
             if kind is not None:
                 if kind == "polyline":
                     self._codegen_error(node, drawing_all_refusal(kind))
+                note_list(self, node, f"std::vector<{DRAWING_TYPE_TO_CPP[kind]}>", None)
                 return self._emit_drawing_all_snapshot(kind)
             sizing = self._builtin_sizing_constant(node)
             if sizing is not None:

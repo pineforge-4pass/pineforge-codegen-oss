@@ -15,6 +15,7 @@ from pineforge_codegen.collection_history import ARRAY_CHANGING_METHODS
 from tests._compile import run_emitted_tu
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
 from tests._engine_interface import expected
+from tests._list_memory import without_list_memory
 from tests._numeric_expected import INT_STORE_BRANCHES
 from tests import test_e2e_security_coof_restore_witness as schedule
 
@@ -86,7 +87,7 @@ def test_history_sharing_does_not_require_a_fill_checkpoint(header):
     ("(a[0]).push(7)", ".push(a, 7)"),
 ])
 def test_every_mutating_family_uses_the_observed_boundary(operation, fragment):
-    cpp = transpile(HEADER + SEED + operation + "\n" + HISTORY)
+    cpp = without_list_memory(transpile(HEADER + SEED + operation + "\n" + HISTORY))
     _shared(cpp)
     assert cpp.count(WRITER + fragment) == 1  # One authored operation has one emitted dirty site.
 

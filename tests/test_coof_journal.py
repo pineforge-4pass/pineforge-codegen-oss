@@ -14,6 +14,7 @@ from pineforge_codegen.collection_history import ARRAY_CHANGING_METHODS
 from tests._compile import run_emitted_tu
 from tests._e2e import Build, execute_all, ok, skip_unless_e2e_env
 from tests._engine_interface import expected
+from tests._list_memory import without_list_memory
 from tests import test_e2e_security_coof_restore_witness as schedule
 
 
@@ -92,7 +93,8 @@ def test_array_journal_catalogue_is_closed():
     ("a[1] += 9", "this->_pf_array_journal.save_set(_pf_history_array, (size_t)_pf_history_offset)"),
 ])
 def test_direct_mutation_has_token_and_one_write_site(operation, fragment):
-    cpp = transpile(HEADER + "var a = array.from(2, 5)\n" + operation + "\n")
+    cpp = without_list_memory(
+        transpile(HEADER + "var a = array.from(2, 5)\n" + operation + "\n"))
     _enrolled(cpp)
     assert cpp.count(fragment) == 1  # One source operation emits one mutation-boundary call.
     assert "this->_pf_array_journal.replace(a," in cpp
@@ -104,7 +106,7 @@ var a = array.from(2, 5)
 a.push(7)
 """)
     _enrolled(cpp)
-    assert "this->_pf_array_journal.push(a, 7)" in cpp
+    assert "this->_pf_array_journal.push(a, 7)" in without_list_memory(cpp)
 
 
 def test_append_records_do_not_move_payload_copying_out_of_the_checkpoint():
@@ -510,7 +512,7 @@ def test_slice_free_concat_keeps_journal_write_and_eager_source():
                             extra="var b = array.from(7, 9)\n")
     cpp = transpile(source)
     _enrolled(cpp)
-    assert "this->_pf_array_journal.concat(a, a.end(), b.begin(), b.end())" in cpp
+    assert "this->_pf_array_journal.concat(a, a.end(), b.begin(), b.end())" in without_list_memory(cpp)
     assert "            b,\n" in _snapshot(cpp)
 
 
@@ -603,7 +605,7 @@ int main() {
     # Two/three int payloads allocate on the eager path; tokens allocate zero bytes at either hook.
     assert run_emitted_tu(cpp, driver, opt="-O2", label="checkpoint allocations") == "0 0\n"
     _enrolled(cpp)
-    assert "this->_pf_array_journal.push(a, value)" in cpp
+    assert "this->_pf_array_journal.push(a, value)" in without_list_memory(cpp)
 
 
 @pytest.mark.parametrize("values", [
@@ -1224,3 +1226,187 @@ def test_growing_arrays_match_eager_execution_under_real_fill_callbacks(tmp_path
             assert row["closed"] == row["margin"] == (1 if is_late else closed[index])
     # Eight committed chart steps retain the literal sequence [1,2,3,4,5,6,7,8].
     assert [rows[chart[7][0]][-1][f"a{i}"] for i in range(8)] == [1, 2, 3, 4, 5, 6, 7, 8]
+
+
+def _copying_every_time(cpp):
+    """The same program, with a full copy for every change that needs one."""
+    latch = ("return recording() && std::find(copied_.begin(), copied_.end(), array)"
+             " == copied_.end();")
+    assert cpp.count(latch) == 1
+    return cpp.replace(latch, "return recording();")
+
+
+def test_a_list_has_at_most_one_full_copy_among_the_records():
+    cpp = transpile(_native_source("5.0", "float value", """for i = 1 to 50
+    a.sort()
+    a.reverse()
+    a.fill(value)
+    a.concat(b)
+a.size()""", "7.0", extra="var b = array.from(2.0)\n"))
+    _enrolled(cpp)
+    driver = r'''
+#include <cassert>
+#include <iostream>
+#include <new>
+static size_t held_bytes = 0;
+// Each block has its size in front of it, in room that keeps its alignment.
+constexpr size_t kFront = 16;
+void* operator new(std::size_t size) {
+    char* block = static_cast<char*>(std::malloc(size + kFront));
+    if (!block) throw std::bad_alloc();
+    *reinterpret_cast<std::size_t*>(block) = size;
+    held_bytes += size;
+    return block + kFront;
+}
+void operator delete(void* value) noexcept {
+    if (!value) return;
+    char* block = static_cast<char*>(value) - kFront;
+    held_bytes -= *reinterpret_cast<std::size_t*>(block);
+    std::free(block);
+}
+void operator delete(void* value, std::size_t) noexcept { operator delete(value); }
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
+    strategy.run(&bar, 1);
+    assert(strategy.last_error().empty());
+    const std::vector<double> before(10000, 3.0);
+    strategy.a = before;
+    strategy.snapshot_script_state();
+    assert(strategy.mutate(7.0) == 10050);
+    const size_t with_records = held_bytes;
+    strategy.commit_script_state();
+    const size_t copies = (with_records - held_bytes) / (before.size() * sizeof(double));
+    strategy.a = before;
+    strategy.snapshot_script_state();
+    strategy.mutate(7.0);
+    strategy.restore_script_state();
+    assert(strategy.a == before);
+    std::cout << copies << "\n";
+}
+'''
+    # Four changes in each of fifty rounds: 200 copies of ten thousand entries, or one.
+    assert run_emitted_tu(_copying_every_time(cpp), driver, opt="-O2", label="copies every time") == "200\n"
+    assert run_emitted_tu(cpp, driver, opt="-O2", label="one copy") == "1\n"
+
+
+_START = ("5 3 8 1", "beta alpha gamma", "1 0 1")
+# The function, the lists after a call with 4, and after a call with 6.
+_ONE_BAR = [
+    # Appends, sorts, drops to one entry, grows to seven, turns round, loses the front, gets a second entry.
+    ("shrink_and_grow", ("9 4 8 7 6 5 1", *_START[1:]), ("11 6 10 9 8 7 1", *_START[1:])),
+    # Emptied twice, so the first copy has to outlive the second emptying.
+    ("grow_and_clear", ("6", *_START[1:]), ("8", *_START[1:])),
+    # Three single changes stand before the copy, two more follow it.
+    ("changes_before_the_copy", ("4 7 8", *_START[1:]), ("6 9 8", *_START[1:])),
+    # Texts copy the whole list for each insertion; bools go through their packed form.
+    ("words_and_flags", (_START[0], "mid", "0 1 0"), (_START[0], "zeta", "0 1 1")),
+]
+
+
+def test_one_copy_goes_back_to_the_same_lists_as_a_copy_every_time(monkeypatch):
+    source = HEADER + '''var a = array.from(5, 3, 8, 1)
+var b = array.from(7, 9)
+var words = array.from("beta", "alpha", "gamma")
+var flags = array.from(true, false, true)
+shrink_and_grow(int value) =>
+    a.push(value)
+    a.sort()
+    while a.size() > 1
+        a.pop()
+    for i = 1 to 6
+        a.push(value + i)
+    a.reverse()
+    a.shift()
+    a.insert(1, value)
+    a.size()
+grow_and_clear(int value) =>
+    a.clear()
+    a.push(value)
+    a.concat(b)
+    a.clear()
+    a.push(value + 1)
+    a.set(0, value + 2)
+    a.size()
+changes_before_the_copy(int value) =>
+    a.set(0, value)
+    a.remove(1)
+    a.unshift(value)
+    a.fill(value + 1, 1, 2)
+    a.set(1, value + 3)
+    a.pop()
+    a.size()
+words_and_flags(string word, bool bit) =>
+    words.insert(1, word)
+    words.sort()
+    words.pop()
+    words.push(word)
+    words.clear()
+    words.unshift(word)
+    flags.reverse()
+    flags.push(bit)
+    flags.fill(bit, 0, 1)
+    flags.remove(0)
+    flags.size()
+armed = input.bool(false)
+if armed
+    shrink_and_grow(4)
+    grow_and_clear(4)
+    changes_before_the_copy(4)
+    words_and_flags("mid", false)
+'''
+    cpp = transpile(source)
+    for name in ("a", "words", "flags"):
+        _enrolled(cpp, name)
+    driver = r'''
+#include <cassert>
+#include <iostream>
+template <typename V>
+void show(const V& values, const char* end) {
+    for (size_t i = 0; i < values.size(); ++i) std::cout << (i ? " " : "") << values[i];
+    std::cout << end;
+}
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
+    const auto lists = [&] {
+        show(strategy.a, " | ");
+        show(strategy.words, " | ");
+        show(strategy.flags, "\n");
+    };
+    const auto drive = [&](auto change) {
+        strategy.run(&bar, 1);
+        assert(strategy.last_error().empty());
+        strategy.snapshot_script_state();
+        change(4);
+        lists();
+        strategy.restore_script_state();
+        lists();
+        change(6);
+        lists();
+        strategy.restore_script_state();
+        lists();
+        change(4);
+        strategy.commit_script_state();
+        change(6);
+        strategy.restore_script_state();
+        lists();
+    };
+    drive([&](int value) { strategy.shrink_and_grow(value); });
+    drive([&](int value) { strategy.grow_and_clear(value); });
+    drive([&](int value) { strategy.changes_before_the_copy(value); });
+    drive([&](int value) {
+        strategy.words_and_flags(std::string(value == 4 ? "mid" : "zeta"), value == 6);
+    });
+}
+'''
+    # Changed, back, changed otherwise, back, and back to what a commit kept.
+    expected_lists = "".join(
+        " | ".join(lists) + "\n"
+        for _, first, second in _ONE_BAR for lists in (first, _START, second, _START, first))
+    for variant, program in (
+        ("one copy", cpp),
+        ("a copy every time", _copying_every_time(cpp)),
+        ("no records", _eager_cpp(source, monkeypatch)),
+    ):
+        assert run_emitted_tu(program, driver, opt="-O0", label=variant) == expected_lists, variant

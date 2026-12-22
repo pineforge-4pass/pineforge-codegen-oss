@@ -334,7 +334,7 @@ CPP_STANDARD_MACROS = frozenset("""
     PINEFORGE_HAS_TIME_TRADINGDAY_CALENDAR_V1 PINEFORGE_HAS_SESSION_KIND_V1
     _PF_NO_DATA_STOP _PF_OTHER_SYMBOL_STOP _PF_ARRAY_STOP _PF_COLLECTION_STOP
     _PF_NA_STOP _PF_LIMIT_STOP _PF_UNSUPPORTED_STOP _PF_STRING_STOP _PF_TIMEZONE_STOP
-    _PF_ENGINE_INVARIANT _PF_INVARIANT_AT _PF_SETTING_FAILURE
+    _PF_ENGINE_INVARIANT _PF_INVARIANT_AT _PF_SETTING_FAILURE _PF_LIST_ROOM
     PINEFORGE_HAS_EXPLICIT_PINE_EXECUTION_ADAPTER_V1
     PINEFORGE_NO_STRATEGY_DECLS PF_PINE_TIME_HAS_SESSION_DAY
     PF_PINE_TIME_SESSION_DAY_ARGS PF_VWAP_HAS_SESSION_ANCHOR
@@ -469,6 +469,7 @@ CPP_EMITTER_NAMES = frozenset("""
     strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
     strategy_order_shapes_api_version strategy_order_shapes_receipt
     strategy_id_sites_api_version strategy_id_sites_receipt
+    strategy_memory_sites_api_version strategy_memory_sites_receipt
     strategy_settings_api_version strategy_get_effective_settings
     strategy_create strategy_create_checked strategy_free report_free
     run_backtest run_backtest_full run_backtest_full_checked
@@ -547,6 +548,7 @@ CPP_EMITTER_NAMES = frozenset("""
     _PFSeriesPivot _PFSeriesPivotHigh _PFSeriesPivotLow
     _PFPivotPointLevels _PFArrayField _PFTvFormatValue
     _PFCollectionTraits _PFArrayHistoryValue _PFCollectionHistory _PFLocalArrayHistory
+    _PFListRoom
     _pf_collection_history_changed kLoopTimeLimitMs kTvFloatStepEnd
     checked_settings trace is_na na nz fixnan
 """.split())

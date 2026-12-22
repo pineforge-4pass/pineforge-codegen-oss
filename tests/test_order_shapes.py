@@ -10,6 +10,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.codegen.order_shapes import HostReadLines, scan_host_reads
 from pineforge_codegen.errors import CompileError
 from tests._compile import compile_cpp
+from tests._list_memory import without_list_memory
 
 
 SOURCE = '//@version=6\nstrategy("order shapes", process_orders_on_close=true)\n'
@@ -21,7 +22,7 @@ def receipt(body, declaration=SOURCE, *, check_support=True):
 
 
 def _receipt_from_cpp(cpp):
-    documents = re.findall(RECEIPT_PATTERN, cpp)
+    documents = re.findall(RECEIPT_PATTERN, without_list_memory(cpp))
     # Capabilities, confirmed bar, order shapes, then the id-sites receipt.
     assert len(documents) == 4, f"NOT COMPARED: expected 4 embedded receipts, got {len(documents)}"
     document = json.loads(documents[2])

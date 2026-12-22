@@ -11,6 +11,7 @@ from hashlib import sha256
 import pytest
 
 from tests._legacy_cpp import legacy_cpp, legacy_tickerid_cpp
+from tests._list_memory import without_list_memory
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
 
@@ -34,7 +35,7 @@ def _ordered_source(
 def _body(cpp: str, signature: str) -> str:
     start = cpp.index(signature)
     end = cpp.index("\n    }", start) + len("\n    }")
-    return cpp[start:end]
+    return without_list_memory(cpp[start:end])
 
 
 def _pair_source(family: str, reverse: bool) -> str:
@@ -315,7 +316,7 @@ def test_top_level_collection_alias_keeps_live_registry_inference() -> None:
     assert "std::vector<int> seed;" in cpp
     assert "std::vector<int> alias;" in cpp
     assert "alias = seed;" in cpp
-    assert "alias.push_back(2);" in cpp
+    assert "alias.push_back(2);" in without_list_memory(cpp)
     compile_cpp(cpp, label="collection_scope_top_level_alias")
 
 
@@ -659,7 +660,7 @@ result = h.use()
 def test_method_persistent_collection_member_uses_scoped_spec() -> None:
     cpp = transpile(_METHOD_PERSISTENT_COLLECTION_SOURCE)
     assert "std::vector<std::string> slot;" in cpp
-    assert 'slot.push_back(std::string("y"))' in cpp
+    assert 'slot.push_back(std::string("y"))' in without_list_memory(cpp)
     compile_cpp(cpp, label="collection_scope_method_persistent")
 
 
@@ -678,7 +679,7 @@ result = loop_persistent()
 def test_loop_persistent_collection_member_uses_block_owner_spec() -> None:
     cpp = transpile(_LOOP_PERSISTENT_COLLECTION_SOURCE)
     assert "std::vector<std::string> slot;" in cpp
-    assert 'slot.push_back(std::string("y"))' in cpp
+    assert 'slot.push_back(std::string("y"))' in without_list_memory(cpp)
     compile_cpp(cpp, label="collection_scope_loop_persistent")
 
 
@@ -792,7 +793,7 @@ def test_loop_binder_specs_match_array_from_declaration(case: str) -> None:
             "std::vector<std::string> slot = "
             "std::vector<std::string>{value};"
         ) in cpp
-        assert 'slot.push_back(std::string("y"))' in cpp
+        assert 'slot.push_back(std::string("y"))' in without_list_memory(cpp)
     else:
         assert "std::vector<int> slot = std::vector<int>" in cpp
     if case == "map-pair":

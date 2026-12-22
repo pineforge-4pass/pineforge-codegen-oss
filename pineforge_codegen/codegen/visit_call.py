@@ -194,7 +194,8 @@ from .helpers import (
     na_preserving_int_cast, pine_truth_cast,
 )
 from .id_sites import BUILTIN_NAMESPACES
-from .run_stops import request_stop
+from .memory_sites import note_list
+from .run_stops import list_room, request_stop
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_NAME, timeframe_from_seconds
 from .tv_string_trim import TV_STRING_TRIM_NAME
 from .tables import (
@@ -603,6 +604,7 @@ class CallVisitor:
         argument passes the symbol's hours, not the kind the member reads."""
         if arg is None:
             return default
+        self._session_texts[id(arg)] = arg
         if (isinstance(arg, MemberAccess) and arg.member == "session"
                 and ValueBindings.namespace_name(arg.object) == "syminfo"):
             return "syminfo_.session"
@@ -2840,6 +2842,7 @@ class CallVisitor:
                     else self._default_for_spec(elem_spec)
                 )
                 size_node, value_node = bind_array_constructor_arguments(node, func_name)
+                note_list(self, node, cpp_type, 0 if size_node is None else size_node)
                 if size_node is not None or value_node is not None:
                     size_arg = (
                         self._array_constructor_arg_expr(size_node)
@@ -2901,7 +2904,8 @@ class CallVisitor:
                         "_pf_array_new_size<0||"
                         "(long double)_pf_array_new_size>(long double)std::numeric_limits<size_t>::max()) "
                         '_PF_ARRAY_STOP("size_invalid", "new", "cannot create std::vector larger than max_size()"); '
-                        f"try {{ return {cpp_type}((size_t)(_pf_array_new_size), _pf_array_new_value); "
+                        f"try {{ return {cpp_type}({list_room('0', '(size_t)(_pf_array_new_size)')}"
+                        "(size_t)(_pf_array_new_size), _pf_array_new_value); "
                         "} catch (const std::length_error& _pf_array_new_error) { "
                         '_PF_ARRAY_STOP("size_invalid", "new", _pf_array_new_error.what()); '
                         f"return {cpp_type}(); }} "
@@ -2947,7 +2951,9 @@ class CallVisitor:
                     self._array_init_value_expr(elem_spec, a)
                     for a in node.args
                 )
-                return f"{self._type_spec_to_cpp(spec)}{{{elems}}}"
+                cpp_type = self._type_spec_to_cpp(spec)
+                note_list(self, node, cpp_type, len(node.args))
+                return f"{cpp_type}{{{elems}}}"
             # Method calls: array.method(arr, args...)
             if func_name in ARRAY_METHODS and (
                 node.args or node.kwargs or func_name == "copy"
