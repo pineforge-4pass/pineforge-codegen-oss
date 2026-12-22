@@ -2332,7 +2332,7 @@ class SupportChecker:
     ) -> None:
         # Only a known Pine request can be left out. A switch arm that
         # already compiles with a warning keeps its existing lowering.
-        signature = sigs.UNAVAILABLE_REQUEST_FUNCTIONS.get(full)
+        signature = sigs.unavailable_request(full)
         if signature is None or self._switch_arm_depth:
             self._err(node, message, hint=hint)
             return

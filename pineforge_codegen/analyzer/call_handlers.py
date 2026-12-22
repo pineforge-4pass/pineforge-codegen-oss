@@ -1180,7 +1180,7 @@ class CallHandlers:
             self._visit(val)
         if (node.annotations or {}).get(DEAD_ANNOTATION):
             self._check_primitive_arguments(
-                node, sigs.UNAVAILABLE_REQUEST_FUNCTIONS[f"request.{func_name}"])
+                node, sigs.unavailable_request(f"request.{func_name}"))
         return PineType.FLOAT
 
     def _handle_request_security_lower_tf(self, node: FuncCall) -> PineType:
