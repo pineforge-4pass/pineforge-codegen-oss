@@ -8655,7 +8655,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
         A decimal in any arm makes the whole choice a decimal, as in ``?:``.
         Each written arm's type stays on the node for the generator; it is
-        UNKNOWN where only a call's own arguments can tell it.
+        UNKNOWN where only a call's own arguments can tell it. Such an arm may
+        be a decimal, so a whole number beside it leaves the choice open.
         """
         value_type = getattr(self, "_arm_value_type", None)
         sources = getattr(self, "_loop_type_sources", None)
@@ -8664,7 +8665,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 sources, self._value_bindings.declaration_bindings, {},
             )
         whole = otherwise == PineType.INT
-        decimal = False
+        decimal = unproven = False
         kinds = []
         for arm, visited in arms:
             if arm is None:
@@ -8682,6 +8683,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             known = visited if kind == PineType.UNKNOWN else kind
             whole |= known == PineType.INT
             decimal |= known == PineType.FLOAT
+            unproven |= spec is None and known in (PineType.UNKNOWN, PineType.VOID)
             if kind == PineType.UNKNOWN and (
                     visited in (PineType.INT, PineType.BOOL, PineType.STRING, PineType.COLOR)
                     or isinstance(arm, Assignment)):
@@ -8690,6 +8692,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         node.annotations = {**(node.annotations or {}), "pf_arm_types": tuple(kinds)}
         if whole and decimal and otherwise in (PineType.INT, PineType.NA):
             return PineType.FLOAT
+        if unproven and otherwise == PineType.INT:
+            return PineType.UNKNOWN
         return otherwise
 
     def _visit_ForStmt(self, node: ForStmt) -> PineType:

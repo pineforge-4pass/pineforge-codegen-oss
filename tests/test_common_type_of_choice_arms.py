@@ -178,6 +178,13 @@ seen = str.tostring(kept)
     picked
 seen = str.tostring(pick(1.5))
 """, id="parameter-without-a-type"),
+    pytest.param("""pick(v) =>
+    picked = switch
+        close > open => 1
+        => v
+    picked[1]
+seen = str.tostring(pick(1.5))
+""", id="bar-before-in-a-function"),
     pytest.param("""chosen = if close > open
     1
 else
