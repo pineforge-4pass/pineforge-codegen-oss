@@ -28,6 +28,7 @@ from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
+from tests._series_sma_oracle import per_bar_driver
 
 
 @pytest.mark.parametrize("name", ["sec2_mixed_tuple", "sec2_tuple_string"])
@@ -115,6 +116,26 @@ plot(c)
 """
     with pytest.raises(CompileError, match=r"inferred 2 element\(s\) \[float, unknown\]"):
         transpile(src)
+
+
+def test_what_a_method_of_an_array_gives_back_is_an_element():
+    """Hourly bars, read at noon of three days. The first day closes at 4 and
+    makes two elements, the second at 9 and makes three; at noon the chart has
+    the day before, and on the first day nothing yet."""
+    src = """//@version=6
+strategy("array results in a requested tuple")
+counted() =>
+    values = array.new_float(close > 5 ? 3 : 2, 0.0)
+    kept = values.size()
+    [7, values.size(), kept, values.includes(0.0), 8]
+[lead, amount, same, found, tail] = request.security(syminfo.tickerid, "D", counted())
+"""
+    closes = (9,) * 23 + (4,) * 24 + (9,) + (4,) * 13
+    driver = per_bar_driver(("lead", "amount", "same", "found", "tail"), closes=closes, minutes=60)
+    bars = compile_env.run_emitted_tu(
+        transpile(src), driver, opt="-O0", label="security-array-result-tuple").splitlines()
+    assert [bars[noon] for noon in (12, 36, 60)] == [
+        "na na na 0 na", "7 2 2 1 8", "7 3 3 1 8"]
 
 
 @pytest.mark.parametrize("src", [

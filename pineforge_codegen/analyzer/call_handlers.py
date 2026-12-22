@@ -74,12 +74,14 @@ from ..ast_nodes import (
     NumberLiteral, StringLiteral, Subscript, SwitchStmt, Ternary, TupleAssign,
     TupleLiteral, UnaryOp, VarDecl, NaLiteral, WhileStmt,
 )
+from ..array_binding import array_value_type
 from ..method_binding import bind_function_defaults
 from ..input_defaults import (
     PLAIN_INPUT_STRING_DEFAULT, input_param_names, plain_input_default, plain_input_type,
 )
 from ..loop_types import (
-    FLOAT_REASSIGNMENT, has_float_argument_value, has_fractional_int_value,
+    FLOAT_REASSIGNMENT, argument_value_spec, has_float_argument_value,
+    has_fractional_int_value,
 )
 from ..diagnostic_codes import render_diagnostic
 from ..drawing_all import drawing_all_result_spec
@@ -88,7 +90,7 @@ from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
 from ..pine_spelling import expr_start
 from ..security_contexts import CONTEXT_ANNOTATION, DEAD_ANNOTATION, security_arguments
-from ..symbols import PineType, unify_pine_types
+from ..symbols import PineType, TypeSpec, unify_pine_types
 from .. import signatures as sigs
 from .. import tv_input_choices as tv_in
 from .contracts import FixnanCallSite, FuncInfo, SecurityCallInfo, TACallSite
@@ -104,10 +106,12 @@ from .tables import (
 # Element types a request.security helper tuple may carry (see
 # ``_handle_request_call``); an ``na`` element is stored as a double like every
 # numeric one. An element the definition leaves untyped is typed at the call
-# (``_security_callsite_tuple_types``) or refused.
+# (``_security_callsite_tuple_types``), by its own value
+# (``_tuple_value_types``) or refused.
 _SECURITY_TUPLE_ELEMENT_TYPES = frozenset({
     PineType.INT, PineType.FLOAT, PineType.BOOL, PineType.STRING, PineType.NA,
 })
+_UNTYPED = frozenset({PineType.VOID, PineType.UNKNOWN})
 _HINT_TYPES = {
     "int": PineType.INT, "float": PineType.FLOAT, "bool": PineType.BOOL,
     "string": PineType.STRING,
@@ -953,6 +957,61 @@ class CallHandlers:
             refined.append(known)
         return tuple(refined)
 
+    def _tuple_value_types(
+        self, node: TupleLiteral, specs: tuple[TypeSpec | None, ...],
+    ) -> tuple[PineType, ...]:
+        """The types of a tuple's values, for a request that keeps them. The
+        visit gives no type to what a method of an array gives back, nor to a
+        name that holds it. The exact type in ``specs`` or the value itself
+        tells it, while the names in the tuple are in scope."""
+        def typed(known: PineType, element: ASTNode, spec: TypeSpec | None) -> PineType:
+            if known not in _UNTYPED:
+                return known
+            if spec is None:
+                return self._written_value_type(element)
+            if spec == TypeSpec.primitive("int64"):
+                return PineType.INT
+            return self._primitive_pine_type_from_spec(spec)
+
+        known_types = self._tuple_element_types_by_node.get(id(node), ())
+        return tuple(map(typed, known_types, node.elements, specs))
+
+    def _written_value_type(
+        self, node: ASTNode, followed: tuple[int, ...] = (),
+    ) -> PineType:
+        """The type ``node`` itself shows, ``UNKNOWN`` where it shows none.
+        ``followed`` are the declarations already on the way to it."""
+        if isinstance(node, NaLiteral):
+            return PineType.NA
+        number = argument_value_spec(
+            node, self._loop_type_sources, self._value_bindings.declaration_bindings)
+        if number in (TypeSpec.primitive("int"), TypeSpec.primitive("float")):
+            return self._primitive_pine_type_from_spec(number)
+        if isinstance(node, Ternary):
+            return unify_pine_types(
+                self._written_value_type(node.true_val, followed),
+                self._written_value_type(node.false_val, followed),
+            )
+        if isinstance(node, Subscript):
+            return self._written_value_type(node.object, followed)
+        if isinstance(node, UnaryOp) and node.op != "not":
+            return self._written_value_type(node.operand, followed)
+        if isinstance(node, Identifier):
+            symbol = self._symbols.resolve(node.name)
+            if symbol is not None and symbol.pine_type not in _UNTYPED:
+                return symbol.pine_type
+            declaration = getattr(symbol, "_pf_decl_node", None)
+            if isinstance(declaration, VarDecl) and id(declaration) not in followed:
+                return self._written_value_type(
+                    declaration.value, (*followed, id(declaration)))
+            return PineType.UNKNOWN
+        if isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess):
+            method = node.callee.member
+            if any(key.rsplit(".", 1)[-1] == method for key in self._method_signatures):
+                return PineType.UNKNOWN
+            return array_value_type(method)
+        return self._callsite_primitive_expr_type(node, {})
+
     def _require_request_expression(self, node: FuncCall, expression) -> None:
         if expression is None:
             message, _ = render_diagnostic(
@@ -1011,6 +1070,12 @@ class CallHandlers:
                         if PineType.UNKNOWN in tuple_types:
                             tuple_types = self._security_callsite_tuple_types(
                                 expr_func, expr_node, tuple_types
+                            )
+                        value_types = self._func_tuple_value_types.get(expr_func, ())
+                        if len(value_types) == len(tuple_types):
+                            tuple_types = tuple(
+                                own if known in _UNTYPED and own != PineType.UNKNOWN else known
+                                for known, own in zip(tuple_types, value_types)
                             )
                         # TradingView returns a tuple of any mix of scalars. A
                         # bool element keeps a bool slot, a string element a

@@ -356,6 +356,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._func_udt_return_types: dict[str, str] = {}
         self._func_return_type_specs: dict[str, "TypeSpec"] = {}
         self._func_tuple_element_specs: dict[str, tuple] = {}
+        # The same tuple for a request, which keeps each value by its type.
+        self._func_tuple_value_types: dict[str, tuple[PineType, ...]] = {}
         self._callable_bound_param_specs_by_node: dict[int, tuple] = {}
         self._callable_bound_return_specs_by_node: dict[int, TypeSpec] = {}
         self._callable_edge_specs: dict = {}
@@ -7672,12 +7674,17 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 self._type_spec_from_expr(element)
                 for element in terminal_ret_expr.elements
             )
+            self._func_tuple_value_types[node.name] = self._tuple_value_types(
+                terminal_ret_expr, self._func_tuple_element_specs[node.name])
         elif (isinstance(terminal_ret_expr, FuncCall)
                 and isinstance(terminal_ret_expr.callee, Identifier)):
             self._func_tuple_element_specs[node.name] = (
                 self._func_tuple_element_specs.get(
                     terminal_ret_expr.callee.name, ()
                 )
+            )
+            self._func_tuple_value_types[node.name] = (
+                self._func_tuple_value_types.get(terminal_ret_expr.callee.name, ())
             )
         terminal_map_return = self._terminal_map_call_return(
             terminal_ret_expr,
