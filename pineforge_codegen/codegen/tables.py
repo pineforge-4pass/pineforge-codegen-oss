@@ -533,17 +533,23 @@ TA_TUPLE_FIELDS = {
 # Type / namespace tables
 # ---------------------------------------------------------------------------
 
-# Pine builtins that return int64_t (engine ``pine_time`` etc.). When a Pine
-# ``int`` variable is initialised from one of these, the symbol storage type
-# must be promoted to ``int64_t`` so the ``na`` sentinel (``INT64_MIN``)
-# survives — narrowing to 32-bit ``int`` collapses it to ``0`` and breaks
-# ``is_na<int>`` detection.
-INT64_BUILTINS = {"time", "time_close", "timenow", "timestamp", "time_tradingday"}
+# Pine builtins that return int64_t (engine ``pine_time`` etc.), by their full
+# name. When a Pine ``int`` variable is initialised from one of these, the
+# symbol storage type must be promoted to ``int64_t`` so the ``na`` sentinel
+# (``INT64_MIN``) survives — narrowing to 32-bit ``int`` collapses it to ``0``
+# and breaks ``is_na<int>`` detection.
+INT64_BUILTINS = {
+    "time", "time_close", "timenow", "timestamp", "time_tradingday", "input.time",
+    "strategy.closedtrades.entry_time", "strategy.closedtrades.exit_time",
+    "strategy.opentrades.entry_time",
+}
 
-# Subset of INT64_BUILTINS spelled as a bare identifier (no call args) in Pine.
+# The int64_t builtins spelled as a bare identifier (no call args) in Pine.
 # ``entryTime := time`` parses the RHS as an ``Identifier`` named ``time`` (not a
 # ``FuncCall``), so int64 promotion must match these by identifier name too.
-INT64_BUILTIN_IDENTIFIERS = {"time", "time_close", "timenow"}
+INT64_BUILTIN_IDENTIFIERS = {
+    "time", "time_close", "timenow", "time_tradingday", "last_bar_time",
+}
 
 PINE_TYPE_TO_CPP = {
     "int": "int", "float": "double", "bool": "bool", "string": "std::string",

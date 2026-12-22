@@ -57,6 +57,7 @@ from ..limits import iter_ast_nodes, syntax_children
 from ..builtin_constants import BUILTIN_ENUM_STORAGE, constant_value, is_builtin_enum
 from ..loop_types import FLOAT_REASSIGNMENT, LoopTypeSources, for_counter_type
 from ..matrix_overloads import matrix_sum_has_rhs
+from ..pine_spelling import member_path
 from ..reference_casts import na_reference_cast_kind
 from ..symbols import (
     SCALAR_TYPE_NAMES,
@@ -5086,16 +5087,18 @@ class TypeInferer:
 
     def _expr_is_int64_builtin(self, expr) -> bool:
         """True if ``expr`` is a top-level int64-returning Pine builtin: either a
-        call to one of ``INT64_BUILTINS`` (``time(...)``, ``timestamp(...)``, …)
-        or ``input.time(...)``, or a bare ``Identifier`` spelled like ``time`` /
-        ``time_close`` / ``timenow`` (which Pine exposes as a value, not a call)."""
+        call to one of ``INT64_BUILTINS`` (``time(...)``, ``input.time(...)``,
+        ``strategy.closedtrades.entry_time(...)``, …), or a bare ``Identifier``
+        spelled like ``time`` / ``time_close`` / ``last_bar_time`` (which Pine
+        exposes as a value, not a call)."""
         from .tables import INT64_BUILTINS, INT64_BUILTIN_IDENTIFIERS
         if expr is None:
             return False
         if isinstance(expr, FuncCall):
             func_name, namespace = self._resolve_callee(expr.callee)
-            return ((namespace is None and func_name in INT64_BUILTINS)
-                    or (namespace == "input" and func_name == "time"))
+            if namespace is not None:
+                func_name = member_path(expr.callee)
+            return func_name in INT64_BUILTINS
         if isinstance(expr, Identifier):
             return expr.name in INT64_BUILTIN_IDENTIFIERS
         return False
