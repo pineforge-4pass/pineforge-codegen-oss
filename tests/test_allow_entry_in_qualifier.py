@@ -271,19 +271,26 @@ def test_method_history_reference_is_refused_at_the_call_in_the_method(tmp_path)
     assert not now["ok"] and errors == [("PF-E2097", 6, 5)], now["diagnostics"]
 
 
-def test_unknown_helper_qualifier_stays_unknown():
-    from pineforge_codegen.analyzer.qualifiers import ParameterQualifiers
+@pytest.mark.parametrize("value, qualifier", [
+    # The converter has no qualifier for this member, so the helper has none.
+    pytest.param("strategy.position_entry_name", None, id="unknown"),
+    # expectation corrected: none -> simple, because a direction constant counts as a
+    # constant now, and a script function returns no less than a simple value.
+    pytest.param(LONG, "simple", id="constant"),
+])
+def test_a_helper_has_the_qualifier_of_its_value(value, qualifier):
+    from pineforge_codegen.analyzer.qualifiers import _RANKS, ParameterQualifiers
     from pineforge_codegen.analyzer.value_bindings import ValueBindings
     from pineforge_codegen.lexer import Lexer
     from pineforge_codegen.parser import Parser
 
-    source = _accepted_source(f"direction() => {LONG}\n", "direction()")
+    source = _accepted_source(f"direction() => {value}\n", "direction()")
     ast = Parser(Lexer(source).tokenize(), source=source).parse()
     bindings = ValueBindings(ast, "direction.pine")
     bindings.resolve()
     qualifiers = ParameterQualifiers(ast, bindings.declaration_bindings, "direction.pine")
     call = ast.body[-2].expr
-    assert qualifiers.infer(call.args[0], {}) is None
+    assert qualifiers.infer(call.args[0], {}) == _RANKS.get(qualifier)
     qualifiers.check_builtin(call)
 
 
