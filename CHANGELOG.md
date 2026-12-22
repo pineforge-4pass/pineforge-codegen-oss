@@ -24,6 +24,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- Fixed: `matrix.median()` inside an arm of a `switch` now stops the conversion with `PF-E1063`. It gave 0.0 with only a warning. Assign the median to a variable before the `switch` instead.
 - Fixed: An allowed entry side set from constants or inputs now holds from the first bar wherever the script sets it.
 - Added: On engines that support `max_unfilled_orders`, both strategy setters accept a limit on open orders with no fills. The effective settings receipt shows the limit, which defaults to 100000.
 - A request of another symbol now finds its installed feed and symbol facts under the key the engine resolves the written symbol string to, when the engine provides that resolver (`PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1`), so the generated chart and data checks agree with the engine's own lookups. With an engine that lacks it, the written string stays the key, as before.

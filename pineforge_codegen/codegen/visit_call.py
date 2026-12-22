@@ -3405,7 +3405,8 @@ class CallVisitor:
                         f"matrix.{func_name}: wrong number of arguments",
                         hint="Check Pine v6 matrix method signature (positional vs keyword).",
                     )
-            return "0.0"
+            name = func_name
+            self._codegen_error(node, f"matrix.{name}(...) is not implemented in PineForge runtime.")
 
         # log.* calls (log.error, log.warning, log.info). TradingView: "The
         # second overloads of all log.*() functions have the same parameter
