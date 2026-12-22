@@ -384,7 +384,8 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
             lines.append(f'        if (_pf_value == {index}) return "{option}";')
         lines.extend(['        return "invalid";', '    }'])
     require_idle = (
-        '        ::pineforge::checked_settings::require(stream_phase_ == StreamPhase::IDLE, '
+        '        ::pineforge::checked_settings::require('
+        '!pineforge::source::PineStrategyHost::settings_in_use(), '
         '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);'
     )
     lines.extend([

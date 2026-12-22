@@ -200,6 +200,31 @@ int main() {
     run_emitted_tu(transpile(source), driver, opt="-O0", label="settings between runs")
 
 
+def test_checked_settings_are_frozen_before_the_first_bar_of_a_run():
+    driver = r'''
+#include <cassert>
+struct Probe : GeneratedStrategy {
+    int code = PF_SETTINGS_OK;
+    char error[256]{};
+    // The run has begun here, and no bar has been calculated yet.
+    void prepare_script_run(const Bar* bars, int n, bool allow) override {
+        GeneratedStrategy::prepare_script_run(bars, n, allow);
+        code = strategy_set_override_checked(static_cast<GeneratedStrategy*>(this),
+                                             "default_qty_value", "2", error, sizeof(error));
+    }
+};
+int main() {
+    Probe strategy;
+    Bar bars[]{{100, 101, 99, 100, 1000, 1577836800000LL}};
+    strategy.run(bars, 1);
+    assert(strategy.code == PF_SETTINGS_UNSUPPORTED);
+    assert(std::string(strategy.error) == "settings are frozen during execution");
+}
+'''
+    run_emitted_tu(transpile('//@version=6\nstrategy("Setting before the first bar")\n'),
+                   driver, opt="-O0", label="setting before the first bar")
+
+
 def test_duplicate_input_titles_have_independent_checked_keys():
     source = '''//@version=6
 strategy("duplicate settings")
@@ -264,7 +289,7 @@ int main() {
 
 SETTINGS_MEMBER_NAMES = (
     "StreamPhase", "config_", "inputs_", "last_error", "last_error_", "override_",
-    "script_bars_processed", "stream_phase_", "_pf_record_failure",
+    "script_bars_processed", "settings_in_use", "stream_phase_", "_pf_record_failure",
     "_pf_record_setting_failure", "_pf_require_settings_ok",
     "_pf_setting_failed_", "_pf_setting_failure_",
     "_pf_refuse_failed_setting", "_pf_settings_declared_config", "_pf_settings_inputs",

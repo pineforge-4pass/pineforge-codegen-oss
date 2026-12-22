@@ -73,7 +73,8 @@ def legacy_settings_freeze(cpp: str) -> str:
     """Restore the wrappers, the two historical guards and their sorted host read."""
     cpp = without_list_memory(without_magnifier_number(cpp))
     guard = (
-        '        ::pineforge::checked_settings::require(stream_phase_ == StreamPhase::IDLE, '
+        '        ::pineforge::checked_settings::require('
+        '!pineforge::source::PineStrategyHost::settings_in_use(), '
         '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);\n'
     )
     if cpp.count(guard) != 2:
@@ -86,11 +87,14 @@ def legacy_settings_freeze(cpp: str) -> str:
         'stream_phase_ == StreamPhase::IDLE, "settings are frozen after execution begins", '
         'PF_SETTINGS_UNSUPPORTED);\n'
     ))
-    return re.sub(
-        r'(\\"host_reads\\":\[[^\]]*?\\"run\\",(?:\\"runtime_\w+\\",)*)',
-        lambda match: match[1] + '\\"script_bars_processed\\",',
-        cpp, count=1,
-    )
+
+    def host_reads(match):
+        # The historical guards read these three names themselves.
+        names = {*re.findall(r'\\"(\w+)\\"', match[2]),
+                 "StreamPhase", "script_bars_processed", "stream_phase_"}
+        return match[1] + ",".join(f'\\"{name}\\"' for name in sorted(names)) + "]"
+
+    return re.sub(r'(\\"host_reads\\":\[)([^\]]*)\]', host_reads, cpp, count=1)
 
 
 def without_max_unfilled_orders(cpp: str) -> str:

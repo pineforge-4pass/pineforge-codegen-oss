@@ -101,6 +101,7 @@ from ..ast_nodes import (
     MemberAccess,
     MethodDef,
     NaLiteral,
+    NumberLiteral,
     StrategyDecl,
     Subscript,
     SwitchStmt,
@@ -525,6 +526,9 @@ class StmtVisitor:
                             else node.expr.kwargs[first_param]
                         )
                         val = self._visit_expr(first_arg)
+                        if cast_type == "double":
+                            # A missing int reaches the setter as a missing double.
+                            val = self._coerce_int_slot(val, first_arg, cast_type)
                         # The percent flag travels with the matching setter so
                         # every risk update atomically replaces both fields.
                         if risk_func in ("max_drawdown", "max_intraday_loss"):
@@ -548,7 +552,14 @@ class StmtVisitor:
                                 f"{percent_flag});"
                             )
                         else:
-                            lines.append(f"{pad}{setter}(({cast_type})({val}));")
+                            # A missing count stays missing: (int) of a missing
+                            # double is undefined, and 0 on arm64. A number the
+                            # script writes can't be missing and keeps its text.
+                            if cast_type == "int" and not isinstance(first_arg, NumberLiteral):
+                                value = self._coerce_int_slot_with_cast(val, first_arg, cast_type)
+                            else:
+                                value = f"({cast_type})({val})"
+                            lines.append(f"{pad}{setter}({value});")
                         return
             if self._is_skip_expr(node.expr):
                 return

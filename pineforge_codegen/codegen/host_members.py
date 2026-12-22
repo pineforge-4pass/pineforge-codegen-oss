@@ -8,7 +8,6 @@ strategy class, so ``_safe_name`` renames it.
 """
 
 HOST_MEMBER_NAMES = frozenset({
-    "StreamPhase",
     "_src_close_",
     "_src_high_",
     "_src_hl2_",
@@ -181,7 +180,6 @@ HOST_MEMBER_NAMES = frozenset({
     "strategy_exit",
     "strategy_exit_with_leg_comments",
     "strategy_order",
-    "stream_phase_",
     "symbol_facts_",
     "symbol_feeds_",
     "syminfo_",

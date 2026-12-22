@@ -208,19 +208,22 @@ def _with_idle_settings_guard(cpp):
     """Write today's settings guard into the reference translation.
 
     Settings are frozen only while a run is open, so a host can change them
-    after a completed run. The guard stands in both setters and no longer
-    reads the number of processed bars. Nothing else may differ.
+    after a completed run. The guard stands in both setters and asks the host:
+    settings_in_use() in the engine's pine_strategy_host.hpp. It reads neither
+    the number of processed bars nor the stream phase. Nothing else may differ.
     """
     require = "        ::pineforge::checked_settings::require("
     setter = "    void _pf_set_input_checked("
     for count, old, new in (
         (2, require + 'script_bars_processed() == 0 && stream_phase_ == StreamPhase::IDLE, '
             '"settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);\n',
-         require + 'stream_phase_ == StreamPhase::IDLE, '
+         require + '!pineforge::source::PineStrategyHost::settings_in_use(), '
             '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);\n'),
         (1, setter, "    // script_bars_processed describes the last run, "
                     "not whether settings are frozen.\n" + setter),
         (1, '\\"script_bars_processed\\",', ""),
+        (1, '\\"StreamPhase\\",', ""),
+        (1, ',\\"stream_phase_\\"', ""),
     ):
         assert cpp.count(old) == count, f"expected {count} of {old!r}, got {cpp.count(old)}"
         cpp = cpp.replace(old, new)
