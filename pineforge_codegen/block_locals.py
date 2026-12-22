@@ -50,7 +50,7 @@ def _block_declarations(body: list):
         yield from _declarations(stmt, None)
 
 
-def _declarations(node, block: int | None):
+def _declarations(node, block: tuple[int, ...] | None):
     if isinstance(node, VarDecl):
         yield node, block
         return
@@ -63,7 +63,7 @@ def _declarations(node, block: int | None):
     else:
         return
     for body in bodies:
-        owner = id(body) if block is None else block
+        owner = (*block, id(body)) if block else (id(body),)
         for stmt in body:
             yield from _declarations(stmt, owner)
 
@@ -84,8 +84,8 @@ def overlapping_member_keys(body: list, writers: set[int]) -> set[tuple]:
 def persistent_plain_block_keys(body: list) -> frozenset:
     """Persistent declarations sharing a name with a plain sibling block.
 
-    Nested statements keep their outermost body's identity: a declaration
-    shadowing an ancestor in that body alone does not select either one.
+    The last block on a path owns the declaration. A plain declaration
+    shadowing an enclosing persistent one alone does not select either one.
     Direct script declarations, including tuple bindings, keep their route.
     """
     decls = list(_block_declarations(body))
@@ -93,17 +93,27 @@ def persistent_plain_block_keys(body: list) -> frozenset:
     for stmt in body:
         if isinstance(stmt, TupleAssign):
             direct.update(stmt.names)
-    plain_blocks: dict[str, set[int]] = {}
+    # Keep the blocks containing *every* plain declaration of each name.
+    # A persistent sibling has at least one plain writer outside its block,
+    # even when both paths start in the same arm of an outer if.
+    enclosing: dict[str, set[int]] = {}
     for decl, block in decls:
         if block is not None and not (decl.is_var or decl.is_varip):
-            plain_blocks.setdefault(decl.name, set()).add(block)
+            if decl.name in enclosing:
+                enclosing[decl.name].intersection_update(block)
+            else:
+                enclosing[decl.name] = set(block)
     needing: set = set()
+    earlier_plain: set[str] = set()
     for decl, block in decls:
-        if (block is None or decl.name in direct
-                or not (decl.is_var or decl.is_varip)):
+        if block is None or decl.name in direct:
             continue
-        siblings = plain_blocks.get(decl.name, set())
-        if len(siblings) > 1 or (siblings and block not in siblings):
+        if not (decl.is_var or decl.is_varip):
+            earlier_plain.add(decl.name)
+            continue
+        # A block above this line cannot shadow a declaration made here.
+        if decl.name in earlier_plain or (
+                decl.name in enclosing and block[-1] not in enclosing[decl.name]):
             key = decl_key(decl)
             if key is not None:
                 needing.add(key)

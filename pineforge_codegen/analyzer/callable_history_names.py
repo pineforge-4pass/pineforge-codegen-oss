@@ -553,9 +553,11 @@ def separate_shared_histories(
 
     The script's variables and the parameters keep the written name. A
     ``var`` keeps it too unless its history would hide a parameter in the
-    same callable. Where a parameter or a ``var`` keeps a history, the
-    other declarations of its name in that callable take a private name
-    instead: the emitter knows a callable's names, not their declarations.
+    same callable or, in a block of a callable, share the buffer of a
+    variable of the script. Where a parameter or a ``var`` keeps a history
+    under its own name, the other declarations of that name in that
+    callable take a private name instead: the emitter knows a callable's
+    names, not their declarations.
     ``over_maps`` lists the histories whose name the script gives a map too.
 
     Two kinds of histories are no reason for a private name outside their
@@ -580,9 +582,10 @@ def separate_shared_histories(
     own_member = {
         id(stmt) for stmt in program.body if isinstance(stmt, (VarDecl, TupleAssign))
     }
+    script_histories = {name for node_id, name in histories if node_id in own_member}
     for statement in program.body:
         body = statement if isinstance(statement, (FuncDef, MethodDef)) else program
-        for node, _ in iter_ast_nodes(statement):
+        for node, depth in iter_ast_nodes(statement):
             if budget is not None:
                 budget.check(node.loc, Phase.ANALYZER)
             for attr in ("name", "var", "member"):
@@ -593,7 +596,16 @@ def separate_shared_histories(
                 taken.update(v for v in (getattr(node, attr, None) or [])
                              if isinstance(v, str))
             if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
-                own_member.add(id(node))
+                # Direct function locals (children of the definition) have
+                # an owner-specific member. A nested var needs the same
+                # lexical separation as a plain local before that pass.
+                shared_block_history = (
+                    body is not program and depth > 2
+                    and node.name in script_histories
+                    and (id(node), node.name) in histories
+                )
+                if not shared_block_history:
+                    own_member.add(id(node))
                 var_names.add(node.name)
             elif isinstance(node, FuncCall):
                 receiver = _method_receiver(node, method_names)
