@@ -6519,7 +6519,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
     def _check_reserved_definition_name(
         self, node: MethodDef,
     ) -> None:
-        if node.name in _BUILTIN_NAMESPACE_NAMES and self._is_source_form(node):
+        # Pine keeps the word "text" for itself. The name of any other
+        # namespace may name a method, as on TradingView: a call finds its
+        # method by the receiver's type, and the namespace keeps its own.
+        if node.name == "text" and self._is_source_form(node):
             self._error(
                 f'"{node.name}" cannot be used as a variable or function name.',
                 node.loc,

@@ -240,6 +240,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
   unsupported
   ([#592](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/592), [#630]).
 - `str.length` and `str.substring` count a long text eight bytes at a time, with the same result.
+- Fixed: A method may have the name of a built-in namespace, as on TradingView: `method strategy(float price) => price + 1`, then `close.strategy()`. PineForge refused such a script. Only the name `text` stays refused; TradingView refuses it too ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 
 ## 1.16.0 — 2026-12-10
 
