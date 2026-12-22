@@ -1060,16 +1060,7 @@ class StmtVisitor:
             ta_name = self._ta_member_name(site)
 
             def step() -> str:
-                compute_args = self._ta_compute_args_for_site(site)
-                # A ta.sma call a loop can run several times on a bar keeps one
-                # sample per bar (``_ta_one_sample_per_bar_cpp``, codegen/ta.py).
-                once_per_bar = self._ta_one_sample_per_bar_cpp(ta_name, compute_args)
-                if once_per_bar is not None:
-                    return once_per_bar
-                return (
-                    f"(history_advances_new_bar() ? {ta_name}.compute({compute_args}) "
-                    f": {ta_name}.recompute({compute_args}))"
-                )
+                return self._ta_step_cpp(ta_name, self._ta_compute_args_for_site(site))
 
             ta_expr = self._staged_call_expr(node.value, step)
             ret_type = (
@@ -1790,10 +1781,7 @@ class StmtVisitor:
             result_var = f"_result_{ta_mem}"
 
             def step() -> str:
-                compute_args = self._ta_compute_args_for_site(site)
-                return (f"(history_advances_new_bar() ? "
-                        f"{ta_mem}.compute({compute_args}) : "
-                        f"{ta_mem}.recompute({compute_args}))")
+                return self._ta_step_cpp(ta_mem, self._ta_compute_args_for_site(site))
 
             lines.append(
                 f"{pad}auto {result_var} = {self._staged_call_expr(node.value, step)};")

@@ -1237,20 +1237,13 @@ class ExprVisitor:
                                 # TradingView's read equals hlc3 on
                                 # a daily bar), never of the close.
                                 _hlc3 = "((current_bar_.high + current_bar_.low + current_bar_.close) / 3.0)"
-                                return (
-                                    f"(history_advances_new_bar() ? {self._ta_member_name(site)}.compute("
+                                args = (
                                     f"{_hlc3}, current_bar_.volume, current_bar_.timestamp"
-                                    " PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)) "
-                                    f": {self._ta_member_name(site)}.recompute({_hlc3}, "
-                                    "current_bar_.volume, current_bar_.timestamp"
-                                    " PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)))"
+                                    " PF_VWAP_SESSION_ANCHOR_ARGS(syminfo_.timezone, syminfo_.session)"
                                 )
-                            return (
-                                f"(history_advances_new_bar() ? {self._ta_member_name(site)}.compute("
-                                f"{TA_IMPLICIT_COMPUTE_FULL[node.member]}) : "
-                                f"{self._ta_member_name(site)}.recompute("
-                                f"{TA_IMPLICIT_COMPUTE_FULL[node.member]}))"
-                            )
+                            else:
+                                args = TA_IMPLICIT_COMPUTE_FULL[node.member]
+                            return self._ta_step_cpp(self._ta_member_name(site), args)
                     # No registered call site for this TA property read —
                     # the old fallback emitted std::string("<name>"), a
                     # silent type mismatch. Reject loudly instead.

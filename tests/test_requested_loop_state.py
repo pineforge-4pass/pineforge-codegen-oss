@@ -174,12 +174,6 @@ WITHOUT_A_CHART_ROW = {
     "names_like_the_parameter",
 }
 
-# A loop on a chart still takes a sample of these for each pass.
-STEPPED_BY_EACH_PASS_ON_A_CHART = {
-    "an_indicator", "a_function_with_a_loop", "an_indicator_read_twice", "a_while",
-    "a_variable", "a_function_with_the_call", "a_pass_without_the_call",
-}
-
 
 def _function(name: str) -> str:
     return f"{name}() =>\n    float s = 0.0{SHAPES[name][0]}\n    s\n"
@@ -308,8 +302,7 @@ def test_each_hour_starts_from_what_the_hour_before_left(name):
 
 
 def test_a_chart_of_the_hours_gives_the_same_values():
-    names = [name for name in SHAPES
-             if name not in WITHOUT_A_CHART_ROW | STEPPED_BY_EACH_PASS_ON_A_CHART]
+    names = [name for name in SHAPES if name not in WITHOUT_A_CHART_ROW]
     output = run_emitted_tu(
         transpile(HEAD + "".join(map(_function, names))
                   + "".join(f"{name}_row = {name}()\n" for name in names)

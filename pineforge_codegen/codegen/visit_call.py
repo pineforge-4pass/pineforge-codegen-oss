@@ -2763,21 +2763,10 @@ class CallVisitor:
                 # change/mom/roc below a top-level lazy edge: TradingView reads
                 # the call's own held ``source[length]`` (see ``ta.py``).
                 return self._lazy_source_clock_expr(site, node)
+            step = self._ta_step_cpp(ta_mem, compute_args)
             if uses_precalc:
-                return (
-                    f"(_use_precalc ? _precalc_{ta_mem}[bar_index_] : "
-                    f"(history_advances_new_bar() ? {ta_mem}.compute({compute_args}) "
-                    f": {ta_mem}.recompute({compute_args})))"
-                )
-            # A ta.sma call a loop can run several times on a bar keeps one
-            # sample per bar (``_ta_one_sample_per_bar_cpp``, codegen/ta.py).
-            once_per_bar = self._ta_one_sample_per_bar_cpp(ta_mem, compute_args)
-            if once_per_bar is not None:
-                return once_per_bar
-            return (
-                f"(history_advances_new_bar() ? {ta_mem}.compute({compute_args}) "
-                f": {ta_mem}.recompute({compute_args}))"
-            )
+                return f"(_use_precalc ? _precalc_{ta_mem}[bar_index_] : {step})"
+            return step
 
         # math.* calls
         if namespace == "math":
@@ -3595,11 +3584,7 @@ class CallVisitor:
             routed_site = self._get_ta_site(node)
             if routed_site is not None:
                 compute_args = self._ta_compute_args_for_site(routed_site)
-                ta_mem = self._ta_member_name(routed_site)
-                return (
-                    f"(history_advances_new_bar() ? {ta_mem}.compute({compute_args}) "
-                    f": {ta_mem}.recompute({compute_args}))"
-                )
+                return self._ta_step_cpp(self._ta_member_name(routed_site), compute_args)
             if node.kwargs:
                 args = _merge_kwargs(
                     node.args,
