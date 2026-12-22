@@ -90,7 +90,8 @@ from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
 from ..pine_spelling import expr_start
 from ..security_contexts import (
-    CONTEXT_ANNOTATION, DEAD_ANNOTATION, request_count, security_arguments,
+    CONTEXT_ANNOTATION, DEAD_ANNOTATION, UNCALLED_HELPERS, note_uncalled_request,
+    request_count, security_arguments,
 )
 from ..symbols import PineType, TypeSpec, unify_pine_types
 from .. import signatures as sigs
@@ -1177,6 +1178,9 @@ class CallHandlers:
             self._visit(arg)
         for val in node.kwargs.values():
             self._visit(val)
+        if (node.annotations or {}).get(DEAD_ANNOTATION):
+            self._check_primitive_arguments(
+                node, sigs.UNAVAILABLE_REQUEST_FUNCTIONS[f"request.{func_name}"])
         return PineType.FLOAT
 
     def _handle_request_security_lower_tf(self, node: FuncCall) -> PineType:
@@ -1195,9 +1199,7 @@ class CallHandlers:
 
         Scalar calls retain their existing numeric/bool arrays. Tuple calls
         carry each primitive element's type to its own array accumulator."""
-        param_names = ["symbol", "timeframe", "expression",
-                       "ignore_invalid_symbol", "currency",
-                       "ignore_invalid_timeframe", "calc_bars_count"]
+        param_names = sigs.SECURITY_LOWER_TF.param_names
 
         unknown = set(node.kwargs) - set(param_names)
         if unknown:
@@ -1271,12 +1273,29 @@ class CallHandlers:
                 PineType.STRING: "string",
                 PineType.COLOR: "color",
             }.get(unsupported, str(unsupported))
-            self._error(
-                "request.security_lower_tf element type '" + element_label
-                + "' is not yet supported. Supported element types: float, int, bool. "
-                "UDT / color / string element types are out of scope.",
-                node.loc,
-            )
+            message, _ = render_diagnostic("PF-E2037", {"element_label": element_label})
+            owner = self._enclosing_func_names[-1] if self._enclosing_func_names else None
+            # A request that reads no data is gone by now, with the calls in its
+            # expression: ask for the calls the script wrote.
+            uncalled = (self._ast.annotations or {}).get(UNCALLED_HELPERS, ())
+            if unsupported == PineType.STRING and owner in uncalled:
+                # The element type is known only here. Check the rest of the
+                # signature before omitting the helper, without allocating a
+                # security ID or an evaluator for the text array. A request of
+                # another symbol has only its expression left.
+                from ..method_binding import MethodBindError, bind_method_call, signature_from_callable
+                whole = LOWERING_ANNOTATION not in cached_anns
+                defaults = [None if whole and p.default is None else NaLiteral()
+                            for p in sigs.SECURITY_LOWER_TF.primary.params]
+                signature = signature_from_callable(sigs.SECURITY_LOWER_TF.name, param_names, defaults)
+                try:
+                    bind_method_call(signature, node)
+                except MethodBindError as exc:
+                    self._error(str(exc), node.loc)
+                self._check_primitive_arguments(node, sigs.SECURITY_LOWER_TF)
+                self._diagnostics.append(note_uncalled_request(self._ast, owner, node, message))
+                return PineType.UNKNOWN
+            self._error(message, node.loc)
 
         sec_id = len(self._security_calls)
 

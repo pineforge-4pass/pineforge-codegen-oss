@@ -254,6 +254,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: The length of an indicator can be a constant that is declared inside a block or a function. PineForge refused it ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: A function may hand its parameter to `request.security_lower_tf` as the value to ask for, as it can with `request.security`, and to `request.security` also a value that reads `bar_index`. PineForge called the parameter an unknown variable ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Changed: A script of an older Pine version is told so before anything else, with the menu entry in TradingView's editor that converts it. PineForge could complain about an argument first.
+- Fixed: A function that the script never calls may hold a request that PineForge has no data for, such as `request.economic` or `request.quandl`. The function is left out, with the warning `PF-W1556`. PineForge refused the whole script ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 
 ## 1.16.0 — 2026-12-10
 

@@ -44,6 +44,25 @@ EMA_SEED_TEXT_DELTA = TEXT_DELTAS["PF-W1505"]
 BEFORE = json.loads((FIXTURES / "catalog.before.json").read_text())["codes"]
 PRODUCT_BEFORE = json.loads((FIXTURES / "product.before.json").read_text())
 CATALOG_ENTRY_ADDITIONS = {
+    # TradingView runs the script without asking for data in an uncalled function.
+    "PF-W1556": {
+        "severity": "warning",
+        "area": "support",
+        "message": (
+            "PineForge leaves out {function}() because the script never calls it. "
+            "Calling it would cause this error: {reason}"
+        ),
+        "hint": None,
+        "explanation": (
+            "A request in a function the script never calls needs no data. "
+            "The warning explains why PineForge could not run the request."
+        ),
+        "args": {"function": {"kind": "identifier"}, "reason": {"kind": "text"}},
+        "user_message": (
+            "PineForge leaves out {function}() because the script never calls it. "
+            "Calling it would cause an error."
+        ),
+    },
     # Expectation corrected for #560: PF-E5100 covers declarations with only void arms.
     "PF-E5100": {
         "severity": "error",

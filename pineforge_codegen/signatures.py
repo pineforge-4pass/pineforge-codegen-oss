@@ -618,6 +618,29 @@ REQUEST_FUNCTIONS: dict[str, IntrinsicFunc] = {
     ),
 }
 
+# Pine v6 signatures for checking calls that need no runtime data. Keep these
+# apart from REQUEST_FUNCTIONS: none has an ordinary scalar lowering. The
+# expression is polymorphic and the support checker binds the gaps enum.
+UNAVAILABLE_REQUEST_FUNCTIONS = {
+    "request.economic": _func("request.economic", _sig([
+        ("country_code", S), ("field", S), ("gaps", PineType.UNKNOWN, "gaps_off"),
+        ("ignore_invalid_symbol", B, False),
+    ])),
+    "request.quandl": _func("request.quandl", _sig([
+        ("ticker", S), ("gaps", PineType.UNKNOWN, "gaps_off"), ("index", I, 0),
+        ("ignore_invalid_symbol", B, False),
+    ])),
+    "request.seed": _func("request.seed", _sig([
+        ("source", S), ("symbol", S), ("expression", PineType.UNKNOWN),
+        ("ignore_invalid_symbol", B, False), ("calc_bars_count", I, 0),
+    ])),
+}
+SECURITY_LOWER_TF = _func("request.security_lower_tf", _sig([
+    ("symbol", S), ("timeframe", S), ("expression", PineType.UNKNOWN),
+    ("ignore_invalid_symbol", B, False), ("currency", S, ""),
+    ("ignore_invalid_timeframe", B, False), ("calc_bars_count", I, 0),
+]))
+
 # Requests with payload-dependent returns keep their custom registration and
 # argument binder. The bool overload describes the value, without changing the
 # numeric storage chosen by that registration.

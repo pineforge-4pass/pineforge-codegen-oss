@@ -108,6 +108,7 @@ from .ast_nodes import (
 from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
 )
+from .diagnostic_codes import render_diagnostic
 from .limits import iter_ast_nodes, syntax_children
 from .pine_spelling import input_binding_names
 from .signatures import BUILTIN_VARIABLES, INPUT_FUNCTIONS
@@ -116,6 +117,11 @@ from .symbols import PineType
 
 CONTEXT_ANNOTATION = "pf_security_context"
 DEAD_ANNOTATION = "pf_security_dead"
+# On the program: requests that would prevent an uncalled helper from running.
+OMITTED_REQUESTS = "pf_omitted_requests"
+# On the program: the helpers the written script never calls. A later pass can
+# take away the only call of another one.
+UNCALLED_HELPERS = "pf_uncalled_helpers"
 # On a payload's read of a parameter of a helper no top-level statement
 # reaches: the codegen does not warn that it reads na.
 UNREACHED_ANNOTATION = "pf_security_unreached"
@@ -2083,6 +2089,34 @@ def _reached(prog: ScriptIndex) -> set[str]:
                 out.add(name)
                 changed = True
     return out
+
+
+def note_uncalled_request(program: Program, owner: str, node: FuncCall, reason: str) -> Diagnostic:
+    """Keep checking the whole function for Pine errors before leaving it out."""
+    message, _ = render_diagnostic("PF-W1556", {"function": owner, "reason": reason})
+    warning = Diagnostic(Level.WARNING, Phase.ANALYZER, node.loc, message)
+    notes = program.annotations = dict(program.annotations or {})
+    notes.setdefault(OMITTED_REQUESTS, []).append((owner, warning))
+    return warning
+
+
+def omit_request_helpers(program: Program, owners: set[str]) -> None:
+    """Drop only the uncalled helpers with a refusal and their callers.
+
+    Follow the reverse edges once. A callee shared with another part of the
+    script stays, as does an ordinary uncalled request.security helper.
+    """
+    index = ScriptIndex(program)
+    omitted = set(owners)
+    pending = list(owners)
+    while pending:
+        for call in index.calls[pending.pop()]:
+            caller = index.owner[id(call)]
+            if caller not in omitted:
+                omitted.add(caller)
+                pending.append(caller)
+    program.body = [stmt for stmt in program.body
+                    if not (isinstance(stmt, FuncDef) and stmt.name in omitted)]
 
 
 def _mark_unreached(prog: ScriptIndex, reached: set[str]) -> None:

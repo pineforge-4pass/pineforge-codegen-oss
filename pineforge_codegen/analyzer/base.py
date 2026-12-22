@@ -9373,9 +9373,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         intrinsic = sigs.BUILTIN_FUNCTIONS.get(f"timeframe.{callee.member}")
         if intrinsic is None:
             return
+        self._check_primitive_arguments(node, intrinsic, parameter_types)
+
+    def _check_primitive_arguments(
+        self, node: FuncCall, intrinsic: sigs.IntrinsicFunc,
+        parameter_types: dict[str, PineType | TypeSpec] | None = None,
+    ) -> None:
+        """Check the known primitive slots of a bound Pine signature."""
         bound = self._bind_callable_args(node, intrinsic.param_names)
         for parameter, value in zip(intrinsic.primary.params, bound):
-            if value is None:
+            if value is None or parameter.pine_type == PineType.UNKNOWN:
                 continue
             actual = self._operator_operand_type(value, parameter_types)
             accepted = {parameter.pine_type.value, "na"}

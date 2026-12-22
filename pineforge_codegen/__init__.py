@@ -33,7 +33,8 @@ from .pragmas import extract_pf_trace_pragmas
 from .request_discovery import discover_requests, request_sites
 from .request_feed_inventory import build_request_feed_inventory
 from .security_contexts import (
-    mark_payload_helpers, specialize_method_security_payloads, specialize_security_contexts,
+    OMITTED_REQUESTS, mark_payload_helpers, omit_request_helpers,
+    specialize_method_security_payloads, specialize_security_contexts,
 )
 from .block_locals import rename_block_locals
 from .support_checker import check_support as _support_diagnostics
@@ -116,6 +117,7 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
     excluded_string_replays: frozenset[int] = frozenset()
     copied_types: frozenset[str] = frozenset()
     unbound_requests: set[tuple[str, int, int]] = set()
+    omitted_requests: list[tuple[str, Diagnostic]] = []
     while True:
         ast, pragmas, budget = _parse_bounded(pine_source, filename, budget)
         ast = inline_libraries(ast, pine_source, libraries=libraries,
@@ -124,9 +126,11 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
             mark_payload_helpers(ast, unbound_requests)
         ast = bind_scalar_overloads(ast, budget=budget)
         rename_block_locals(ast, renamed)
-        support_diagnostics = []
+        if omitted_requests:
+            omit_request_helpers(ast, {owner for owner, _ in omitted_requests})
+        support_diagnostics = [warning for _, warning in omitted_requests]
         if check_support:
-            support_diagnostics = _support_diagnostics(ast, filename=filename)
+            support_diagnostics.extend(_support_diagnostics(ast, filename=filename))
             _restore_authored_names(ast, support_diagnostics)
             if any(d.level == Level.ERROR for d in support_diagnostics):
                 raise CompileError(support_diagnostics)
@@ -163,6 +167,14 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
             ast, filename=filename, budget=budget, session_clones=clones,
             excluded_string_replays=excluded_string_replays,
         ).analyze(trace_pragmas=pragmas)
+        # Pine checks even the functions it never runs. Once their arguments
+        # and bodies have been checked, start with a clean tree so no input,
+        # call-site numbering or request registration survives their removal.
+        omissions = (ast.annotations or {}).get(OMITTED_REQUESTS)
+        if omissions:
+            omitted_requests.extend(omissions)
+            del ast, ctx, sites
+            continue
         # Typed receiver dispatch is known only after analysis. Resolve method
         # payload arguments with those bindings, then type the rewritten bodies.
         try:

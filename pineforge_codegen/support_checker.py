@@ -38,6 +38,7 @@ Buckets:
 from __future__ import annotations
 
 import re
+from functools import cached_property
 from typing import Callable, Iterator
 
 from .ast_nodes import (
@@ -69,7 +70,8 @@ from .external_requests import (
 )
 from .external_requests import _nodes as _walk_nodes
 from .security_contexts import (
-    bind_ticker_new, chart_ticker_new, is_ticker_new,
+    DEAD_ANNOTATION, _reached, bind_ticker_new, chart_ticker_new, is_ticker_new,
+    UNCALLED_HELPERS, note_uncalled_request,
     ScriptIndex, _request_payload, is_chart_symbol, resolve_barmerge_value, ticker_symbol_arg,
 )
 from .session_reads import exit_alert_texts
@@ -1682,7 +1684,8 @@ class SupportChecker:
 
         # Hard rejects by full name.
         if full in HARD_REJECT_FUNC:
-            self._err(node, f"{full}(...) is not supported.", hint=HARD_REJECT_FUNC[full])
+            self._reject_unavailable_call(
+                node, full, f"{full}(...) is not supported.", HARD_REJECT_FUNC[full])
             self._visit_children(node)
             return
 
@@ -1882,6 +1885,9 @@ class SupportChecker:
         # and element-type rejection (UDT/color/string). Still validate the
         # timeframe literal here so codegen catches malformed TF strings early.
         if full == "request.security_lower_tf":
+            # The analyzer leaves out an uncalled helper that asks for texts.
+            self._ast.annotations = {**(self._ast.annotations or {}),
+                                     UNCALLED_HELPERS: self._uncalled_helpers}
             self._check_request_security_lower_tf_tf(node)
             self._check_request_symbol(node)
             self._visit_children_const_ok(node)
@@ -1892,8 +1898,8 @@ class SupportChecker:
             self._visit_children(node)
             return
         if ns == "request":
-            self._err(
-                node,
+            self._reject_unavailable_call(
+                node, full,
                 f"{full}(...) is not supported. Only request.security(...) and request.security_lower_tf(...) are available in PineForge.",
                 hint="External request feeds and other request.* variants are intentionally unavailable.",
             )
@@ -2329,6 +2335,34 @@ class SupportChecker:
                 else:
                     self._warn(node, f"PineForge returns na for syminfo.{node.member}.")
         self._visit_children(node)
+
+    @cached_property
+    def _uncalled_helpers(self) -> set[str]:
+        index = self._request_value_index()
+        return index.funcs.keys() - _reached(index)
+
+    def _reject_unavailable_call(
+        self, node: FuncCall, full: str, message: str, hint: str,
+    ) -> None:
+        # Only a known Pine request can be left out. A switch arm that
+        # already compiles with a warning keeps its existing lowering.
+        signature = sigs.UNAVAILABLE_REQUEST_FUNCTIONS.get(full)
+        if signature is None or self._switch_arm_depth:
+            self._err(node, message, hint=hint)
+            return
+        owner = self._request_value_index().owner.get(id(node))
+        if owner not in self._uncalled_helpers:
+            self._err(node, message, hint=hint)
+            return
+        if not self._check_builtin_arguments(node, full, func=signature):
+            return
+        bound = dict(zip(signature.param_names, node.args)) | node.kwargs
+        if not self._is_barmerge_value(bound.get("gaps"), "gaps"):
+            self._err(node, message, hint=hint)
+            return
+        node.annotations = {**(node.annotations or {}), DEAD_ANNOTATION: True}
+        self._diagnostics.append(note_uncalled_request(
+            self._ast, owner, node, f"{message} {hint}"))
 
     # -- request.security parameter rules --
 
