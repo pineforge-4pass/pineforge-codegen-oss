@@ -594,9 +594,10 @@ MATRIX_ROWS = [
     # Swapping columns exchanges each row's two cells; equal indices retain the seed.
     ("swap_columns", "int first, int second", "m.swap_columns(first, second)\nm.get(0, 0)",
      "0, 1", 2, 2, 2, [2, 1, 4, 3], "1, 1", 1, 2, 2, [1, 2, 3, 4]),
-    # Generic reshape reads row-major: 1x4 retains four cells and 2x1 truncates the final two.
+    # Reshape keeps all four cells in row order. A shape with another number of cells
+    # stops the run; the engine says "reshape: total element count must match".
     ("reshape", "int rows, int columns", "m.reshape(rows, columns)\nm.elements_count()",
-     "1, 4", 4, 1, 4, [1, 2, 3, 4], "2, 1", 2, 2, 1, [1, 2]),
+     "1, 4", 4, 1, 4, [1, 2, 3, 4], "4, 1", 4, 4, 1, [1, 2, 3, 4]),
     # Constant rows make reversing rows alone or both axes yield the same [3,3,1,1].
     ("reverse", "", "m.reverse()\nm.get(0, 0)",
      "", 3, 2, 2, [3, 3, 1, 1], "", 3, 2, 2, [3, 3, 1, 1]),

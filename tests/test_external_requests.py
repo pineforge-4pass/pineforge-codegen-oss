@@ -27,12 +27,7 @@ from pineforge_codegen.external_requests import TradeSlice, _Taint
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp
-from tests._e2e import (
-    Build, closed_trades, execute_all, ok, reference_codegen, skip_unless_e2e_env,
-    transpile_json,
-)
-from tests._legacy_cpp import without_magnifier_number
-from tests._list_memory import without_list_memory
+from tests._e2e import Build, closed_trades, execute_all, ok, skip_unless_e2e_env
 from tests._security_tapes import source, tape_feed
 from tests._tape_trades import assert_same_trades, tape_trades, trades_in_lots
 
@@ -167,6 +162,7 @@ _FOUND = f'bool found = {_REQUEST}\nplot(found ? 1 : 0)\n'
 
 
 @pytest.mark.parametrize("helper", [
+    pytest.param("f() => close > 1\n", id="direct"),
     pytest.param("f() =>\n    b = close > 1\n    b\n", id="local"),
     pytest.param("f() =>\n    b = close > 1\n    copy = b\n    copy\n", id="alias"),
     pytest.param("f() =>\n    if close > open\n        b = high > 1\n        b\n"
@@ -201,51 +197,6 @@ def test_inert_tuple_types_a_call_in_the_same_scope_as_its_arguments():
         "inner(x) => x\nf() =>\n    b = close > 1\n    [inner(b), b]\n"
         f"scan() => {_REQUEST}\n[leftFlag, rightFlag] = scan()\nplot(leftFlag or rightFlag ? 1 : 0)\n")
     assert "std::tuple<bool, bool> scan(" in transpile(source)
-
-
-def _with_idle_settings_guard(cpp):
-    """Write today's settings guard into the reference translation.
-
-    Settings are frozen only while a run is open, so a host can change them
-    after a completed run. The guard stands in both setters and asks the host:
-    settings_in_use() in the engine's pine_strategy_host.hpp. It reads neither
-    the number of processed bars nor the stream phase. Nothing else may differ.
-    """
-    require = "        ::pineforge::checked_settings::require("
-    setter = "    void _pf_set_input_checked("
-    for count, old, new in (
-        (2, require + 'script_bars_processed() == 0 && stream_phase_ == StreamPhase::IDLE, '
-            '"settings are frozen after execution begins", PF_SETTINGS_UNSUPPORTED);\n',
-         require + '!pineforge::source::PineStrategyHost::settings_in_use(), '
-            '"settings are frozen during execution", PF_SETTINGS_UNSUPPORTED);\n'),
-        (1, setter, "    // script_bars_processed describes the last run, "
-                    "not whether settings are frozen.\n" + setter),
-        (1, '\\"script_bars_processed\\",', ""),
-        (1, '\\"StreamPhase\\",', ""),
-        (1, ',\\"stream_phase_\\"', ""),
-    ):
-        assert cpp.count(old) == count, f"expected {count} of {old!r}, got {cpp.count(old)}"
-        cpp = cpp.replace(old, new)
-    return cpp
-
-
-def test_inert_direct_return_keeps_the_same_cpp_bytes(tmp_path):
-    base = "28ee81b611076cdc380f31b5e894ff107f551f93"
-    reference = reference_codegen(base)
-    if reference is None:
-        pytest.skip(f"NOT COMPARED: expected reference {base}, got no checkout")
-    pine = tmp_path / "direct.pine"
-    pine.write_text(HEAD + "f() => close > 1\n" + _FOUND, encoding="utf-8")
-    before = transpile_json(pine, root=reference)
-    after = transpile_json(pine)
-    expected = _with_idle_settings_guard(before.get("cpp") or "").encode("utf-8")
-    actual = without_list_memory(
-        without_magnifier_number(after.get("cpp") or "")).encode("utf-8")
-    assert before["ok"] and after["ok"] and expected and actual, (
-        "NOT COMPARED: expected two translations with C++; "
-        f"base ok={before['ok']} bytes={len(expected)} {before['diagnostics']}, "
-        f"head ok={after['ok']} bytes={len(actual)} {after['diagnostics']}")
-    assert actual == expected
 
 
 PINNED = "no data is pinned for this request, and its value was read"

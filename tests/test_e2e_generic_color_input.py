@@ -12,8 +12,6 @@ import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-import pytest
-
 from tests import _compile as native
 from tests._e2e import REPO_ROOT, _GLUE_MAIN
 
@@ -33,6 +31,7 @@ TYPED = GENERIC.replace('lineCol = input(', 'lineCol = input.color(', 1)
 TITLE = "Line color"
 DEFAULT = 4278249078
 OVERRIDE = 4278255360
+FEED = Path(__file__).parent / "fixtures" / "binance_btcusdt_1h_2024_jan_feb.csv"
 FEED_SHA256 = "46306ea9a90a6df0f1d2e18f29d929a1e36caaacc8536310503136e8cfdababf"
 FIRST_MS, LAST_MS, HOUR_MS = 1704067200000, 1709251200000, 3600000
 GETTER = re.compile(r'\blineCol\s*=\s*(get_input_\w+)\("Line color",')
@@ -200,23 +199,18 @@ def _command(directory, name, argv, **kwargs):
 
 
 def _feed(out):
-    raw = os.environ.get("PINEFORGE_416_BTCUSDT_1H_FEED")
-    if not raw:
-        unavailable = pytest.fail if os.environ.get("PINEFORGE_REQUIRE_NATIVE") == "1" else pytest.skip
-        unavailable("set PINEFORGE_416_BTCUSDT_1H_FEED to the pinned #416 hourly feed")
-    path = Path(raw).resolve(strict=True)
-    data = path.read_bytes()
+    data = FEED.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     reader = csv.DictReader(io.StringIO(data.decode("ascii")))
     assert reader.fieldnames == ["timestamp", "open", "high", "low", "close", "volume"]
     stamps = [int(row["timestamp"]) for row in reader]
     _json(out / "feed.json", {
-        "path": str(path), "sha256": digest, "bars": len(stamps),
+        "path": str(FEED), "sha256": digest, "bars": len(stamps),
         "first_ms": stamps[0] if stamps else None, "last_ms": stamps[-1] if stamps else None,
     })
     assert digest == FEED_SHA256
     assert stamps == list(range(FIRST_MS, LAST_MS + HOUR_MS, HOUR_MS))
-    return path, len(stamps)
+    return FEED, len(stamps)
 
 
 def _run_arm(root, label, source, feed):

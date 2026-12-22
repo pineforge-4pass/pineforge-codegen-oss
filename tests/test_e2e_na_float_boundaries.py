@@ -320,7 +320,8 @@ def supplemental_runs(tmp_path_factory):
     )
     return execute_all(engine, feed, base, {
         name: Build(
-            (FIXTURES / f"{name}.pine").read_text(encoding="utf-8"), trace=True,
+            (FIXTURES / f"{name}.pine").read_text(encoding="utf-8")
+            + "\n// @pf-trace infinite=qV > 1e300 ? 1.0 : 0.0\n", trace=True,
         )
         for name in SUPPLEMENTAL_QUANTITIES
     })
@@ -335,10 +336,11 @@ def test_numeric_depth_and_signed_controls(supplemental_runs, name):
     )
     zero_division_bars = {"divide_zero": 0, "divide_signed_phase1": 7}
     if name in zero_division_bars:
-        values = [r["value"] for r in result.traces["default"] if r["name"] == "current"]
-        # Infinity keeps its arithmetic value and selects the declared default
-        # order quantity; converting the result to NaN would hide that boundary.
-        assert values[zero_division_bars[name]] == math.inf
+        values = [r["value"] for r in result.traces["default"] if r["name"] == "infinite"]
+        # TradingView keeps the infinity of a division by zero and orders it above
+        # every number (fixtures/nonfinite_int_tv). A NaN is above none. The order
+        # quantity can't tell them apart, because na() is true of both.
+        assert [bar for bar, value in enumerate(values) if value] == [zero_division_bars[name]]
     if name.startswith("fractional"):
         values = [r["value"] for r in result.traces["default"] if r["name"] == "current"]
         if name == "fractional_depth1_signed":
