@@ -586,9 +586,21 @@ class CallVisitor:
         self._order_shape_host_reads.add("pine_time_offset")
         return (
             f"pine_time_offset(current_bar_.timestamp, {offset('bars_back')}, "
-            f"{text('timeframe', 'script_tf_')}, {text('session', empty)}, "
+            f"{text('timeframe', 'script_tf_')}, "
+            f"{self._time_session_cpp(bound['session'], empty)}, "
             f"{text('timezone', empty)}, {offset('timeframe_bars_back')}, {close})"
         )
+
+    def _time_session_cpp(self, arg, default: str) -> str:
+        """The session argument of ``time()`` / ``time_close()``. The engine
+        takes trading hours there, so ``syminfo.session`` written as the
+        argument passes the symbol's hours, not the kind the member reads."""
+        if arg is None:
+            return default
+        if (isinstance(arg, MemberAccess) and arg.member == "session"
+                and ValueBindings.namespace_name(arg.object) == "syminfo"):
+            return "syminfo_.session"
+        return self._visit_expr(arg)
 
     def _check_time_bars_back(self, func_name: str, node: FuncCall) -> FuncCall:
         """``time()`` / ``time_close()`` reading the current bar, spelled for
@@ -4605,7 +4617,8 @@ class CallVisitor:
             return default
 
         timeframe = lowered(0, 'script_tf_')
-        session = lowered(1, 'std::string("")')
+        session = self._time_session_cpp(bound[1] if len(bound) > 1 else None,
+                                         'std::string("")')
         timezone = lowered(2, 'std::string("")')
         return timeframe, session, timezone
 

@@ -972,19 +972,27 @@ class DrawingVisitor:
     def _compute_drawing_caps(self) -> dict:
         """Per-type arena capacity from the strategy() header (default 50)."""
         from ..ast_nodes import StrategyDecl
+        from ..pine_spelling import expr_start
+        from .strategy_declaration import strategy_arguments
         caps = {"line": 50, "box": 50, "label": 50, "linefill": 50}
         header_field = {"line": "max_lines_count", "box": "max_boxes_count",
                         "label": "max_labels_count"}
         for node in self._walk_ast(self.ctx.ast):
             if isinstance(node, StrategyDecl):
+                arguments = strategy_arguments(node)
                 for key, field in header_field.items():
-                    argument = node.kwargs.get(field)
-                    v = self._int_literal_value(argument)
-                    if v is not None and v > DRAWING_DECLARED_COUNT_MAX:
+                    # The declaration's binding has folded a name or an expression.
+                    v = self.ctx.strategy_params.get(field)
+                    if type(v) is float and v.is_integer():
+                        v = int(v)
+                    if type(v) is not int:
+                        continue
+                    if v > DRAWING_DECLARED_COUNT_MAX:
                         # The native factory takes the count as an int32 and refuses more than
                         # DRAWING_DECLARED_COUNT_MAX; a larger written value would wrap when it
                         # is printed into the call, so it is refused here instead of narrowed.
-                        self._codegen_error(argument, "Numeric literal exceeds the generated C++ range.")
-                    if v is not None and v > 0:
+                        self._codegen_error(expr_start(arguments.get(field)),
+                                            "Numeric literal exceeds the generated C++ range.")
+                    if v > 0:
                         caps[key] = v
         return caps

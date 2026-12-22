@@ -265,6 +265,22 @@ TIME_TRADINGDAY_HELPER_CPP = "\n".join((
     "    }",
 ))
 
+# The class member SYMINFO_MEMBER_MAP["session"] calls, added like the one
+# above. Pine's syminfo.session is the kind of session, "regular" or
+# "extended"; the engine keeps it apart from the trading hours. An engine
+# without the macro has the hours only, and the read stays as it was there.
+# For a requested symbol the run does not describe the kind is empty text,
+# as syminfo.type and syminfo.currency are.
+SYMINFO_SESSION_HELPER_CPP = "\n".join((
+    "    const std::string& _pf_syminfo_session_() const {",
+    "#ifdef PINEFORGE_HAS_SESSION_KIND_V1",
+    "        return syminfo_.session_kind;",
+    "#else",
+    "        return syminfo_.session;",
+    "#endif",
+    "    }",
+))
+
 ROUND_STEPS_MARKER = "/* __PINEFORGE_ROUND_STEPS__ */"
 ROUND_STEPS_CPP = """inline double _pf_whole_steps(double value, double step) {
     // Recorded on TradingView 2026-12-13: whole steps use the exact half.
@@ -610,7 +626,7 @@ SYMINFO_MEMBER_MAP = {
     # the engine calls taking the symbol's zone keep reading syminfo_.timezone.
     "timezone": ('(syminfo_.timezone.empty() || syminfo_.timezone == "UTC"'
                  ' ? std::string("Etc/UTC") : syminfo_.timezone)'),
-    "session": "syminfo_.session",
+    "session": "_pf_syminfo_session_()",  # SYMINFO_SESSION_HELPER_CPP
     "volumetype": "syminfo_.volumetype",
     "description": "syminfo_.description",
     # The run supplies the symbol's country. Empty text means no country.
