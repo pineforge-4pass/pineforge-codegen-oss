@@ -17,10 +17,12 @@ it calls `enable_pine_intraday_cap()`. Selection finishes before
 `strategy_create` returns, so host metadata setters see the selected component.
 It is constructor configuration, outside script-state reset and rollback.
 
-`strategy.risk.max_intraday_filled_orders(expression)` remains a statement.
-The expression is evaluated only where the source executes it, and limit
-updates preserve the existing quota and pending obligations. Selection does
-not evaluate a limit or move a conditional statement into the constructor.
+`strategy.risk.max_intraday_filled_orders(expression)` remains a statement,
+in global scope only. An expression known before the run is also evaluated in
+the run setup, so the limit holds from the first bar; any other expression is
+evaluated only where the source executes it. Limit updates preserve the
+existing quota and pending obligations. Selection does not evaluate a limit or
+move a statement into the constructor.
 
 Engine `v1.4.0`, like `v1.3.0`, defines both macros
 in `pineforge/source/pine_strategy_host.hpp`,

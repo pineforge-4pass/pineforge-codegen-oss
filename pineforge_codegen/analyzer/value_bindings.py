@@ -27,7 +27,15 @@ from .tables import BUILTIN_VARS
 _VALUE_USE = "pf_authored_value_use"
 _WRITE_DECL = "pf_write_declaration"
 _RECEIVER_TYPE = "pf_receiver_type"
-_GLOBAL_ONLY_CALLS = frozenset({"strategy.risk.allow_entry_in"})
+# The risk rules of a strategy are written in global scope only.
+_GLOBAL_ONLY_CALLS = frozenset({
+    "strategy.risk.allow_entry_in",
+    "strategy.risk.max_cons_loss_days",
+    "strategy.risk.max_drawdown",
+    "strategy.risk.max_intraday_filled_orders",
+    "strategy.risk.max_intraday_loss",
+    "strategy.risk.max_position_size",
+})
 
 
 @dataclass(frozen=True)

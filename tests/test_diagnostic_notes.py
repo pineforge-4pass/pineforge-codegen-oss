@@ -613,6 +613,14 @@ def _restore_ema_seed_text(text):
     return text
 
 
+def _without_risk_setup(cpp):
+    """Remove the risk limits set before the first bar; the frozen text has none."""
+    head, mark, rest = cpp.partition("    void prepare_script_run(")
+    body, close, tail = rest.partition("\n    }")
+    body = re.sub(r"^        set_pine_risk_\w+\([^\n]*\n", "", body, flags=re.M)
+    return head + mark + body + close + tail
+
+
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
 def test_real_interfaces_keep_notes_and_short_sentences(case):
     source = case["source"]
@@ -662,7 +670,8 @@ def test_real_interfaces_keep_notes_and_short_sentences(case):
         normalized["error"] = _restore_ema_seed_text(normalized["error"])
     expected_wire = json.loads(PRODUCT_BEFORE["wire"][case["name"]])
     if "cpp" in normalized and "cpp" in expected_wire:
-        normalized["cpp"] = without_trade_history_policy(legacy_tickerid_cpp(normalized["cpp"]))
+        normalized["cpp"] = _without_risk_setup(
+            without_trade_history_policy(legacy_tickerid_cpp(normalized["cpp"])))
         expected_wire["cpp"] = without_trade_history_policy(expected_wire["cpp"])
         # The frozen chart EMA fixture includes precalculation. Expect the
         # checked EMA type and guarded replay together on the frozen side.

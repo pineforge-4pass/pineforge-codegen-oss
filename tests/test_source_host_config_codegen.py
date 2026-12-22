@@ -184,6 +184,40 @@ def test_position_dependent_direction_stays_in_the_callback_only():
     assert "signed_position_size()" in call
 
 
+@pytest.mark.parametrize("declarations,value", [
+    ("", "math.round(input.float(2.5))"),
+    ("", "strategy.initial_capital / 1000"),
+    ("", "syminfo.mintick > 0 ? 2 : 1"),
+    ("tight = input.bool(true)\nbase = input.int(4)\n", "tight ? int(base / 2) : base"),
+    ("enum Mode\n    one\n    two\nmode = input.enum(Mode.two)\n", "mode == Mode.one ? 1 : 2"),
+], ids=("pure-call", "initial-capital", "syminfo", "input-aliases", "enum-input"))
+def test_a_limit_known_before_the_run_is_set_in_its_setup(declarations, value):
+    setup, callback = _risk_setters(transpile(
+        _DIRECTION_HEADER + declarations + _FIRST_ENTRY.format(side="long")
+        + f"strategy.risk.max_position_size({value})\n"
+    ))
+    for calls in (setup, callback):
+        call, = calls
+        assert call.startswith("set_pine_risk_max_position_size((double)(")
+
+
+@pytest.mark.parametrize("declarations,value", [
+    ("", "close"),
+    ("", "strategy.equity / close"),
+    ("", "ta.sma(close, 5)"),
+    ("", "bar_index + 1"),
+    ("lots = 10\nlots := 20\n", "lots"),
+    ("cap_value() => 10\n", "cap_value()"),
+], ids=("price", "equity", "series-call", "bar-index", "reassigned", "function"))
+def test_a_limit_read_while_the_script_runs_starts_at_its_line(declarations, value):
+    setup, callback = _risk_setters(transpile(
+        _DIRECTION_HEADER + declarations + _FIRST_ENTRY.format(side="long")
+        + f"strategy.risk.max_position_size({value})\n"
+    ))
+    assert setup == []
+    assert len(callback) == 1
+
+
 def test_setup_selects_each_direction_separately_through_input_aliases():
     cpp = transpile(
         _DIRECTION_HEADER
@@ -214,8 +248,9 @@ strategy.risk.max_intraday_filled_orders(6)
 strategy.risk.max_position_size(7.0)
 ''')
     setup, calls = _risk_setters(cpp)
-    assert setup == ["set_pine_risk_direction(1);"]
-    assert calls == [
+    # TradingView holds a limit from the first bar, so every rule whose value
+    # is known before the run is set in its setup too.
+    assert setup == calls == [
         "set_pine_risk_direction(1);",
         "set_pine_risk_max_cons_loss_days((int)(2));",
         "set_pine_risk_max_drawdown((double)(3.0), true);",
@@ -262,10 +297,8 @@ strategy.risk.max_intraday_loss(10, strategy.percent_of_equity)
 strategy.risk.max_intraday_loss(500, strategy.cash)
 ''')
 
-    calls = [
-        line.strip() for line in cpp.splitlines() if line.lstrip().startswith("set_pine_risk_max_")
-    ]
-    assert calls == [
+    setup, calls = _risk_setters(cpp)
+    assert setup == calls == [
         "set_pine_risk_max_drawdown((double)(10), true);",
         "set_pine_risk_max_drawdown((double)(500), false);",
         "set_pine_risk_max_intraday_loss((double)(10), true);",
@@ -294,14 +327,9 @@ def test_risk_type_argument_uses_the_supplied_enum(
         + type_argument.format(enum_member=enum_member)
         + ")\n"
     )
-    cpp = transpile(source)
-    calls = [
-        line.strip()
-        for line in cpp.splitlines()
-        if line.lstrip().startswith("set_pine_risk_max_")
-    ]
+    setup, calls = _risk_setters(transpile(source))
     expected_flag = "true" if enum_member == "percent_of_equity" else "false"
-    assert calls == [
+    assert setup == calls == [
         f"set_pine_risk_{risk_func}((double)({value}), {expected_flag});"
     ]
 
@@ -370,17 +398,18 @@ def test_risk_computed_type_emits_the_selection(risk_func, keyword):
         f"strategy.risk.{risk_func}(15, {keyword}"
         "use_percent ? strategy.percent_of_equity : strategy.cash)\n"
     )
-    calls = [
-        line.strip() for line in cpp.splitlines()
-        if line.lstrip().startswith(f"set_pine_risk_{risk_func}(")
-    ]
-    assert len(calls) == 1
-    assert calls[0].startswith(f"set_pine_risk_{risk_func}((double)(15), ")
-    assert "use_percent" in calls[0]
-    assert "? (1) : (2)" in calls[0]
-    assert calls[0].endswith(
-        " == static_cast<int>(QtyType::PERCENT_OF_EQUITY)));"
-    )
+    (setup,), (call,) = _risk_setters(cpp)
+    for line in (setup, call):
+        assert line.startswith(f"set_pine_risk_{risk_func}((double)(15), ")
+        assert "? (1) : (2)" in line
+        assert line.endswith(
+            " == static_cast<int>(QtyType::PERCENT_OF_EQUITY)));"
+        )
+    assert "use_percent" in call
+    # Before the first bar the input is read, not the script's own variable.
+    assert "use_percent" not in setup
+    preparation = cpp.split("void prepare_script_run(", 1)[1].split("\n    }", 1)[0]
+    assert preparation.index('get_input_bool("Use percent",') < preparation.index(setup)
 
 
 @pytest.mark.parametrize("risk_func", ("max_drawdown", "max_intraday_loss"))
@@ -390,17 +419,11 @@ def test_risk_type_alias_uses_its_lexical_declaration(risk_func):
         "t = strategy.cash\n"
         "if close > open\n"
         "    t = strategy.percent_of_equity\n"
-        f"    strategy.risk.{risk_func}(16, type = t)\n"
+        "    x = t\n"
         f"strategy.risk.{risk_func}(17, type = t)\n"
     )
-    calls = [
-        line.strip() for line in cpp.splitlines()
-        if line.lstrip().startswith(f"set_pine_risk_{risk_func}(")
-    ]
-    assert calls == [
-        f"set_pine_risk_{risk_func}((double)(16), true);",
-        f"set_pine_risk_{risk_func}((double)(17), false);",
-    ]
+    setup, calls = _risk_setters(cpp)
+    assert setup == calls == [f"set_pine_risk_{risk_func}((double)(17), false);"]
 
 
 @pytest.mark.parametrize("argument", ("{depth}", "num = {depth}"))

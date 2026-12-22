@@ -77,9 +77,15 @@ These checks change no accepted script's emission. The controls in
 `tests/test_series_to_simple_parameter_refusal.py` compare complete C++ to
 the pinned reference.
 
-`strategy.risk.allow_entry_in()` must be called at global scope. A call in a
-function, method or other local block raises PF-E2097 at the start of the
-call, matching TradingView's CE10188.
+The `strategy.risk` rules (`allow_entry_in`, `max_cons_loss_days`,
+`max_drawdown`, `max_intraday_filled_orders`, `max_intraday_loss` and
+`max_position_size`) must be called at global scope. A call in a function,
+method or other local block raises PF-E2097 at the start of the call, matching
+TradingView's CE10188. A rule holds from the script's first bar, wherever its
+line stands: when its arguments are known before the run (constants, inputs,
+`syminfo` facts and calculations over them) the generated run setup applies it.
+A rule with any other argument, such as a price, a variable the script
+reassigns or a call of a script function, begins at its line.
 
 In `//@version=6` scripts and libraries, user-defined type field defaults
 containing a call or an authored variable reference raise PF-E2087 at the

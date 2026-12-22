@@ -8,6 +8,8 @@ observable at the strategy boundary.
 
 from __future__ import annotations
 
+import pytest
+
 from pineforge_codegen import transpile
 from tests.test_runtime_var_initialization import _compile_and_run
 
@@ -41,6 +43,78 @@ int main() {
 }
 '''
     assert _compile_and_run(cpp + driver) == "short-direction-ok\n"
+
+
+_FIRST_BAR_CAP_SOURCE = '''//@version=6
+strategy("first bar position cap", initial_capital=100000,
+    default_qty_type=strategy.fixed, default_qty_value=1)
+{declaration}if bar_index == 0
+    strategy.entry("big", strategy.long, qty=20)
+strategy.risk.max_position_size({value})
+'''
+
+
+@pytest.mark.parametrize("declaration,value", [
+    ("", "10"),
+    ("", "input.float(10)"),
+    ("cap = input.float(10)\n", "cap"),
+], ids=("literal", "input", "input-variable"))
+def test_a_position_cap_below_a_first_bar_entry_holds_for_it(declaration, value) -> None:
+    cpp = transpile(_FIRST_BAR_CAP_SOURCE.format(declaration=declaration, value=value))
+    driver = r'''
+#include <iostream>
+
+int main() {
+    // TradingView opens 10 here: the entry asks for 20 on the first bar, and
+    // the cap of 10 written below it holds from that bar. It fills at bar 1.
+    Bar bars[] = {
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 60000},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 120000},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 180000},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 3);
+    if (!strategy.last_error().empty()) return 2;
+    if (strategy.live_position_size() != 10.0) return 3;
+    std::cout << "first-bar-cap-ok\n";
+}
+'''
+    assert _compile_and_run(cpp + driver) == "first-bar-cap-ok\n"
+
+
+_FIRST_BAR_FILL_CAP_SOURCE = '''//@version=6
+strategy("first bar fill cap", process_orders_on_close=true, pyramiding=2,
+    default_qty_type=strategy.fixed, default_qty_value=1)
+if bar_index == 0
+    strategy.entry("A", strategy.long)
+    strategy.entry("B", strategy.long)
+strategy.risk.max_intraday_filled_orders(1)
+'''
+
+
+def test_a_fill_cap_below_first_bar_entries_closes_them() -> None:
+    cpp = transpile(_FIRST_BAR_FILL_CAP_SOURCE)
+    driver = r'''
+#include <iostream>
+
+int main() {
+    // Derived from the rule, not recorded. Both entries fill at bar 0's close.
+    // The cap of 1 is in force there: 2 filled orders reach it, so it closes
+    // the position, 1 + 1 - 2 = 0 units, one closed trade for each entry.
+    Bar bars[] = {
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 60000},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 120000},
+        Bar{100.0, 100.0, 100.0, 100.0, 1.0, 180000},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 3);
+    if (!strategy.last_error().empty()) return 2;
+    if (strategy.live_position_size() != 0.0) return 3;
+    if (strategy.trade_count() != 2) return 4;
+    std::cout << "first-bar-fill-cap-ok\n";
+}
+'''
+    assert _compile_and_run(cpp + driver) == "first-bar-fill-cap-ok\n"
 
 
 _DRAWDOWN_LIMITS_SOURCE = '''//@version=6

@@ -38,29 +38,86 @@ _BUILTIN_PARAMETERS = {
     "strategy.risk.allow_entry_in": (("value", "simple"),),
 }
 
+# What each strategy.risk rule is set from: its value and, for the two loss
+# limits, the unit of that value. The engine's setters take no alert_message.
+_RISK_RULE_ARGUMENTS = {
+    "allow_entry_in": ("value",),
+    "max_cons_loss_days": ("count",),
+    "max_drawdown": ("value", "type"),
+    "max_intraday_filled_orders": ("count",),
+    "max_intraday_loss": ("value", "type"),
+    "max_position_size": ("contracts",),
+}
+# Namespaces whose members no bar changes: constants, and what the run fixes
+# before its first bar. Of strategy's own members only a few are such.
+_FIXED_NAMESPACES = (
+    _CONST_MEMBER_NAMESPACES | _SIMPLE_MEMBER_NAMESPACES | {"math", "dayofweek"}
+)
+_FIXED_STRATEGY_MEMBERS = frozenset({"cash", "initial_capital", "percent_of_equity"})
+
 
 def _join(values):
     known = [value for value in values if value is not None]
     return max(known) if known else None
 
 
-def entry_direction_setup(body, bindings, writes, is_scalar_input):
-    """Global direction calls and their immutable dependencies, in source order.
+def _is_fixed_member(node, enums):
+    """``node`` reads a member that holds its value from before the first bar."""
+    if (isinstance(node.object, MemberAccess) and node.object.member == "direction"
+            and ValueBindings.namespace_name(node.object.object) == "strategy"):
+        return node.member in {"long", "short", "all"}
+    namespace = ValueBindings.namespace_name(node.object)
+    if namespace == "strategy":
+        return node.member in _FIXED_STRATEGY_MEMBERS
+    return namespace in _FIXED_NAMESPACES or namespace in enums
 
-    Unlike qualifier diagnostics, setup needs positive evidence for every
-    operand. Follow bound declarations, never a name or its default value.
+
+def _is_pure_call(node, functions):
+    """``node``'s result is as fixed as its arguments. ``functions`` are the
+    script's own, which may take a built-in's name."""
+    callee = node.callee
+    if isinstance(callee, Identifier):
+        return callee.name in _PURE_CALLS and callee.name not in functions
+    if not isinstance(callee, MemberAccess):
+        return False
+    namespace = ValueBindings.namespace_name(callee.object)
+    if namespace == "math":
+        return callee.member not in {"random", "sum"}
+    if namespace == "timeframe":
+        return callee.member in _PURE_TIMEFRAME_CALLS
+    return namespace in _PURE_CALL_NAMESPACES
+
+
+def risk_rule_setup(body, bindings, writes, is_scalar_input):
+    """Global risk rules and their immutable dependencies, in source order.
+
+    A rule holds from the first bar, so one whose arguments are known before
+    the run is also set in the run's setup. Unlike qualifier diagnostics,
+    setup needs positive evidence for every operand. Follow bound
+    declarations, never a name or its default value.
     """
+    enums = {stmt.name for stmt in body if isinstance(stmt, EnumDecl)}
+    functions = {stmt.name for stmt in body if isinstance(stmt, FuncDef)}
     selected = set()
     for stmt in body:
         if not isinstance(stmt, ExprStmt) or not isinstance(stmt.expr, FuncCall):
             continue
         call = stmt.expr
         callee = call.callee
-        if not (isinstance(callee, MemberAccess) and callee.member == "allow_entry_in"
+        if not (isinstance(callee, MemberAccess)
                 and isinstance(callee.object, MemberAccess) and callee.object.member == "risk"
                 and ValueBindings.namespace_name(callee.object.object) == "strategy"):
             continue
-        pending = [call.args[0] if call.args else call.kwargs.get("value")]
+        names = _RISK_RULE_ARGUMENTS.get(callee.member)
+        if names is None:
+            continue
+        # Without its value a rule proves nothing; the unit may be left out.
+        pending = [call.args[0] if call.args else call.kwargs.get(names[0])]
+        for index, name in enumerate(names[1:], 1):
+            if index < len(call.args):
+                pending.append(call.args[index])
+            elif name in call.kwargs:
+                pending.append(call.kwargs[name])
         dependencies = set()
         while pending:
             node = pending.pop()
@@ -80,12 +137,12 @@ def entry_direction_setup(body, bindings, writes, is_scalar_input):
                 pending.extend((node.left, node.right))
             elif isinstance(node, Ternary):
                 pending.extend((node.condition, node.true_val, node.false_val))
-            elif (isinstance(node, MemberAccess) and node.member in {"long", "short", "all"}
-                  and isinstance(node.object, MemberAccess) and node.object.member == "direction"
-                  and ValueBindings.namespace_name(node.object.object) == "strategy"):
+            elif isinstance(node, MemberAccess) and _is_fixed_member(node, enums):
                 continue
             elif isinstance(node, FuncCall) and is_scalar_input(node):
                 continue
+            elif isinstance(node, FuncCall) and _is_pure_call(node, functions):
+                pending.extend((*node.args, *node.kwargs.values()))
             else:
                 break
         else:

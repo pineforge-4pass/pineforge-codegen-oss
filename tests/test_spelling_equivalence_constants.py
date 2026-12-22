@@ -224,7 +224,10 @@ def test_nonnegative_strategy_argument(call, code, prefix):
     # The host sees the supplied value only when execution reaches the call.
     def runtime_call(argument):
         lines = transpile(source(argument)).splitlines()
-        index, = [i for i, line in enumerate(lines) if line.strip().startswith(prefix)]
+        found = [i for i, line in enumerate(lines) if line.strip().startswith(prefix)]
+        # A risk limit is also set before the first bar, above the statement.
+        assert len(found) == (1 if call.startswith("if false") else 2)
+        index = found[-1]
         if call.startswith("if false"):
             assert lines[index - 1].strip() == "if (false) {"
             assert lines[index + 1].strip() == "}"
