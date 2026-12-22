@@ -862,6 +862,8 @@ class ExprVisitor:
         # Bare 'na' identifier → na<double>()
         if name == "na":
             return "na<double>()"
+        if name in self._length_constants:
+            return name
         pending_outer = getattr(self, "_pending_decl_outer_alias", {})
         if name in pending_outer:
             return pending_outer[name]

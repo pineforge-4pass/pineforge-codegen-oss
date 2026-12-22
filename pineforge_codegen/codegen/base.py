@@ -7215,32 +7215,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         """
         import re
 
-        # Expand class-scope derived vars (``wilderLen`` -> ``(rsiLen * 2 - 1)``,
-        # ``fastPeriod`` -> ``(isM5 ? ... : ...)``) to their raw RHS so input
-        # leaves become get_input_*() reads below. Recursive (bounded) to
-        # handle chains of derived vars; guards against cycles.
-        expanded_bindings: set[str] = set()
-
-        def _expand_derived(s: str, seen: frozenset = frozenset(), depth: int = 0) -> str:
-            if depth > 32:
-                return s
-            reads, _ = self._ctor_dependencies(self._parse_ctor_expr(s))
-            positions = {read.loc.col - 1 for read in reads}
-
-            def _rep(p: re.Match) -> str:
-                nm = p.group(0)
-                if (p.start() in positions and nm in self._derived_input_expr
-                        and nm not in seen
-                        and not self._known_var_is_lexically_shadowed(nm)):
-                    expanded_bindings.add(nm)
-                    inner = self._derived_input_expr[nm]
-                    return "(" + _expand_derived(inner, seen | {nm}, depth + 1) + ")"
-                return nm
-            return sub_identifiers(s, _rep)
-
-        expanded = _expand_derived(arg_str)
+        expanded, constants, expanded_bindings = self._expand_derived(arg_str)
+        parts = {name: self._parse_ctor_expr(text) for name, text in constants.items()}
         node = self._parse_ctor_expr(expanded)
-        reads, namespaces = self._ctor_dependencies(node)
+        nodes = (*parts.values(), node)
+        dependencies = [self._ctor_dependencies(part) for part in nodes]
+        reads = [read for found, _ in dependencies for read in found]
+        namespaces = set().union(*(found for _, found in dependencies))
         has_inline_input = "input" in namespaces
         # A persistent member may be initialized after reset. Evaluate
         # its stable initializer here if it needs more than a literal.
@@ -7253,25 +7234,98 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # Check only value reads for shadowing. Calls and members are
         # classified by the same stability rules as the original expression.
         def spell_read(read):
-            return read.name if self._expr_is_stable(read) else None
+            return (read.name if read.name in constants or self._expr_is_stable(read)
+                    else None)
 
-        if not self._expr_is_stable(node, _spell_read=spell_read):
+        if not all(self._expr_is_stable(part, _spell_read=spell_read) for part in nodes):
             return None
 
-        lowered = (
-            self._lower_reset_expr_via_visitor(node)
-            if pine_type == PineType.INT
-            else self._lower_reset_expr_via_visitor(node, pine_type)
-        )
+        if parts:
+            lowered = self._lower_reset_expr_via_visitor(node, pine_type, parts)
+        elif pine_type == PineType.INT:
+            lowered = self._lower_reset_expr_via_visitor(node)
+        else:
+            lowered = self._lower_reset_expr_via_visitor(node, pine_type)
         if lowered is not None:
             return lowered
 
         # Keep the fallback renderer for failures in the expression visitor.
         if has_inline_input:
             expanded, _ = self._render_inline_input_calls(expanded)
+        rewritten = self._render_reset_tokens(expanded)
+        if constants:
+            lines = "".join(
+                f"const auto {name} = "
+                f"{self._render_reset_tokens(self._render_inline_input_calls(text)[0])}; "
+                for name, text in constants.items())
+            rewritten = f"([&]() {{ {lines}return {rewritten}; }}())"
 
-        expr = expanded
+        # Preserve the base renderer's decision to narrow.
+        # If any math.* function appears (returns double) OR a timeframe.*
+        # boolean is part of a ternary whose branches are doubles, wrap the
+        # whole expression in an explicit int cast so the TA ctor gets an
+        # integer length. A constant can hold either.
+        if constants or "std::" in rewritten or re.search(r"\btimeframe\b", expanded):
+            if pine_type == PineType.FLOAT:
+                return self._coerce_double_slot(rewritten, None)
+            return checked_int_length(rewritten)
+        return rewritten
 
+    def _expand_derived(self, arg_str: str) -> tuple[str, dict[str, str], set[str]]:
+        """Write a length out down to its inputs, which become get_input_*()
+        reads: its text, the constants the text needs, the names written out.
+
+        A class-scope derived name is replaced by its raw right side
+        (``wilderLen`` -> ``(rsiLen * 2 - 1)``, ``fastPeriod`` ->
+        ``(isM5 ? ... : ...)``). When a name is read again, each name becomes
+        a constant after those it reads, so that the C++ grows with the
+        script's lines and not with the ways through its names. Names that
+        nest too deep for one expression become constants too.
+        """
+        @cache
+        def reads_of(text: str) -> dict[int, str]:
+            reads, _ = self._ctor_dependencies(self._parse_ctor_expr(text))
+            return {read.loc.col - 1: read.name for read in reads
+                    if read.name in self._derived_input_expr
+                    and not self._known_var_is_lexically_shadowed(read.name)}
+
+        order: list[str] = []
+        seen: set[str] = set()
+        by_constants = False
+
+        def collect(text: str, depth: int) -> None:
+            nonlocal by_constants
+            for name in reads_of(text).values():
+                if name in seen or depth > 32:
+                    by_constants = True
+                if name not in seen:
+                    seen.add(name)
+                    collect(self._derived_input_expr[name], depth + 1)
+                    order.append(name)
+
+        collect(arg_str, 0)
+        spelled: dict[str, str] = {}
+        constants: dict[str, str] = {}
+
+        def spell(text: str) -> str:
+            at = reads_of(text)
+            return sub_identifiers(
+                text, lambda p: spelled.get(at.get(p.start()), p.group(0)))
+
+        for name in order:
+            text = spell(self._derived_input_expr[name])
+            if by_constants:
+                constant = f"_pf_len_{len(constants)}"
+                while constant in self._safe_name_bound:
+                    constant += "_"
+                constants[constant] = text
+                spelled[name] = constant
+            else:
+                spelled[name] = f"({text})"
+        return spell(arg_str), constants, seen
+
+    def _render_reset_tokens(self, expr: str) -> str:
+        """The C++ of a length's text, token by token."""
         # 1) timeframe.<member> -> C++ (before ident substitution so the
         # member names don't get caught by the identifier pass). Use a
         # targeted regex so e.g. ``isminutes`` is not confused with
@@ -7324,22 +7378,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         # Identifier tokens only: a string literal's text is not identifiers
         # (a literal that spells an input's or a constant's name stays as is).
-        rewritten = sub_identifiers(expr, _sub)
-
-        # 5) Preserve the base renderer's decision to narrow.
-        # If any math.* function appears (returns double) OR a timeframe.*
-        # boolean is part of a ternary whose branches are doubles, wrap the
-        # whole expression in an explicit int cast so the TA ctor gets an
-        # integer length.
-        had_math = "std::" in rewritten or bool(re.search(r"\btimeframe\b", expanded))
-        if had_math:
-            if pine_type == PineType.FLOAT:
-                return self._coerce_double_slot(rewritten, None)
-            return checked_int_length(rewritten)
-        return rewritten
+        return sub_identifiers(expr, _sub)
 
     def _lower_reset_expr_via_visitor(
         self, node: ASTNode, pine_type: PineType = PineType.INT,
+        constants: dict[str, ASTNode] | None = None,
     ) -> str | None:
         """Lower the expanded argument through the expression visitor the statement path uses,
         so operator grouping and Pine numeric typing are preserved identically
@@ -7353,10 +7396,21 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         ``math.*`` / ``timeframe.*`` members lower through the visitor's own
         handlers (same C++ the statement path would emit).
 
+        ``constants`` are the names the argument reads that are worked out
+        first, each once. A constant has the type its expression has where a
+        script stores it, so the value is the one the script's variable gets.
+
         Returns None if lowering fails, so the caller can use the fallback."""
         prev = self._reset_input_getter_mode
         self._reset_input_getter_mode = True
+        self._length_constants = {}
+        lines = ""
         try:
+            for name, value in (constants or {}).items():
+                cpp_type = self._infer_type(value)
+                text = self._coerce_int_slot(self._visit_expr(value), value, cpp_type)
+                lines += f"const {cpp_type} {name} = {text}; "
+                self._length_constants[name] = cpp_type
             rendered = self._visit_expr(node)
         except Exception:
             return None
@@ -7369,13 +7423,15 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # or a ``timeframe.*`` helper (which references script_tf_).
         # A bare int / identifier length carries none of these and is left
         # unwrapped, so simple sites stay byte-identical to the legacy output.
-        if ("std::" in rendered or "(double)" in rendered
+        # A constant can be a double.
+        if (lines or "std::" in rendered or "(double)" in rendered
                 or "script_tf_" in rendered):
             if pine_type == PineType.FLOAT:
                 # Check an integer's sentinel before promoting it to double.
-                return self._coerce_double_slot(rendered, node)
-            return checked_int_length(rendered)
-        return rendered
+                rendered = self._coerce_double_slot(rendered, node)
+            else:
+                rendered = checked_int_length(rendered)
+        return f"([&]() {{ {lines}return {rendered}; }}())" if lines else rendered
 
 
     def _ta_run_ctor_args(self, site: TACallSite) -> tuple[list[str], bool]:

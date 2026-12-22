@@ -235,6 +235,10 @@ class TypeInferer:
 
     Mixed into ``CodeGen``; not intended to be instantiated standalone."""
 
+    # The constants the ``ta.*`` length being written reads, each with its C++
+    # type (``CodeGen._lower_reset_expr_via_visitor``). No script name is one.
+    _length_constants: dict[str, str] = {}
+
     # ------------------------------------------------------------------
     # Hint-name + spec helpers
     # ------------------------------------------------------------------
@@ -5511,6 +5515,8 @@ class TypeInferer:
             # A field of a record is floating when its declared type is float.
             return self._udt_field_is_double(node)
         if isinstance(node, Identifier):
+            if node.name in self._length_constants:
+                return self._length_constants[node.name] in ("double", "int64_t")
             if (node.name in self._FLOAT_SERIES_BUILTINS
                     and node.name not in self._known_vars
                     and node.name not in getattr(self, "_current_func_param_types", {})):
@@ -6926,6 +6932,8 @@ class TypeInferer:
         if literal is not None:
             return literal
         if isinstance(node, Identifier):
+            if node.name in self._length_constants:
+                return self._length_constants[node.name]
             lexical_tuple_type = self._lexical_tuple_cpp_type(node)
             if lexical_tuple_type is not None:
                 return lexical_tuple_type
