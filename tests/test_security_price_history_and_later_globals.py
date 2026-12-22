@@ -263,8 +263,9 @@ def test_earlier_globals_order_every_prologue_read(monkeypatch):
 
 def test_a_later_string_global_keeps_the_parents_refusal():
     # The analyzer types the name it cannot bind a float: put in, the string
-    # request was typed a double and the C++ did not compile.
-    with pytest.raises(CompileError, match="Unknown variable '_e'"):
+    # request was typed a double and the C++ did not compile. The words are
+    # the catalog's PF-E3112: '_e' is a parameter of g, no unknown variable.
+    with pytest.raises(CompileError, match="the argument for parameter '_e' of 'g'"):
         transpile(PRELUDE + (
             'g(_e) => request.security(syminfo.tickerid, "D", _e)\n'
             'sv = input.string("abc", "S")\nx = g(sv)\n'
