@@ -101,9 +101,11 @@ Mixin contract — host class must provide the following attributes
   the series-arg lowering helper.
 - ``self._fixnan_counter`` (``int``): monotonically incremented by
   ``_visit_fixnan`` to mint fresh ``_prev_fixnan_<n>`` member names.
-- ``self._random_call_counter`` (``int``): monotonically incremented
-  by ``_visit_math_call`` for ``math.random`` so each call gets a
-  unique site id (used to seed the runtime PRNG).
+- ``self._random_streams`` (``dict``): the places that draw with
+  ``math.random``, on the chart (``None``) and in each request, filled
+  by ``_random_draw``; ``base.py`` declares one stream for each.
+- ``self._func_instances`` (``dict[str, dict]``): the copies of the
+  script's functions, each with the calls that run it.
 
 Sibling-mixin methods consumed via ``self``:
 
@@ -145,6 +147,8 @@ from ..ast_nodes import (
     BoolLiteral,
     ColorLiteral,
     ExprStmt,
+    ForInStmt,
+    ForStmt,
     FuncCall,
     Identifier,
     MemberAccess,
@@ -155,6 +159,7 @@ from ..ast_nodes import (
     TupleLiteral,
     StringLiteral,
     VarDecl,
+    WhileStmt,
 )
 from ..collection_history import history_annotation, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
@@ -166,7 +171,7 @@ from ..external_requests import (
     NO_DATA_REQUEST_FUNCS, RECORDED_KEY_ANNOTATION, UNPINNED_ANNOTATION, request_stop_marker,
 )
 from ..intrinsic_binding import bind_intrinsic_arguments, validate_intrinsic_keywords
-from ..limits import iter_ast_nodes
+from ..limits import iter_ast_nodes, syntax_children
 from ..reference_casts import na_reference_cast_kind
 from ..security_contexts import resolve_ticker, security_arguments
 from ..session_reads import exit_alert_texts, ignored_order_arguments
@@ -177,6 +182,7 @@ from ..symbols import (
     public_cpp_type_name,
     public_type_name,
 )
+from ..analyzer.qualifiers import FixedValues
 from ..analyzer.value_bindings import ValueBindings
 from ..method_binding import (
     MethodBindError,
@@ -5289,12 +5295,9 @@ class CallVisitor:
             x = args[0] if args else "0.0"
             return f"({x} * M_PI / 180.0)"
         if func_name == "random":
-            lo = args[0] if len(args) > 0 else "0.0"
-            hi = args[1] if len(args) > 1 else "1.0"
-            seed = args[2] if len(args) > 2 else "0"
-            call_site = self._random_call_counter
-            self._random_call_counter += 1
-            return f"pine_random({lo}, {call_site}u, {hi}, (uint32_t)({seed}), bar_index_)"
+            frame = self._security_fallback_frame
+            return self._random_draw(
+                node, arg_nodes, args, () if frame is None else frame["args"][5])
         if func_name == "avg" and len(args) > 2:
             sum_expr = " + ".join(f"(double)({a})" for a in args)
             return f"(({sum_expr}) / {len(args)}.0)"
@@ -5308,6 +5311,92 @@ class CallVisitor:
         # Unknown math.* — safe fallback
         comment_name = self._cpp_comment_escape(self._cpp_string_escape(func_name))
         return f"0.0 /* unsupported: math.{comment_name} */"
+
+    @cached_property
+    def _calls_in_loops(self) -> frozenset[int]:
+        """The written calls that a loop can run more than once. A request in a
+        loop works its payload out apart from the loop."""
+        repeated = set()
+        pending = [(self.ctx.ast, False)]
+        while pending:
+            node, in_loop = pending.pop()
+            in_loop = in_loop or isinstance(node, (ForStmt, ForInStmt, WhileStmt))
+            if isinstance(node, FuncCall):
+                if in_loop:
+                    repeated.add(id(node))
+                in_loop = in_loop and ValueBindings.call_namespace(node) != "request"
+            pending.extend((child, in_loop) for child in syntax_children(node))
+        return frozenset(repeated)
+
+    def _random_streams_member(self, sec_id: int | None) -> str:
+        """The member that holds the streams of the chart, or of a request."""
+        if sec_id is None:
+            return self._generated_helper_name(("random-streams",), "_pf_random_streams")
+        return f"_sec{sec_id}_random_streams"
+
+    @cached_property
+    def _fixed_values(self) -> FixedValues:
+        return FixedValues(
+            self.ctx.ast, self.ctx.written_decl_bindings, self.ctx.filename, self._budget)
+
+    def _copy_parameters(self, copy: dict | None) -> dict:
+        """The qualifiers of the parameters of a function's copy, the widest of
+        all the calls that run it."""
+        ranks: dict = {}
+        for caller, call in (copy or {}).get("reached_by", {}).values():
+            given = self._fixed_values.parameters(
+                copy["fname"], call, self._copy_parameters(caller))
+            ranks = {key: max(rank, ranks.get(key, rank)) for key, rank in given.items()}
+        return ranks
+
+    def _seed_is_fixed(self, seed: ASTNode, bindings) -> bool:
+        """Whether the seed of a draw stands before the first bar. A parameter
+        is what the calls hand over that lead to the draw."""
+        if self._security_arg_history_sec is None:
+            copy = self._func_instances.get(self._current_instance_name)
+            return self._fixed_values.is_fixed(seed, self._copy_parameters(copy))
+        return self._fixed_values.is_fixed(seed, self._security_parameters(bindings))
+
+    def _random_draw(self, node: FuncCall, arg_nodes: list, args: list[str], bindings=()) -> str:
+        """The next number of this place's stream for the seed of the call.
+
+        A place is a written call. Every copy of a function has places of its
+        own, as it has its own ``ta.*`` state, and so has every request. The
+        streams are not part of what a repeated calculation of a bar puts back
+        (``_script_state_members``), so it goes on with the next number.
+
+        A request reads the text of a variable or an argument wherever the
+        payload names it. Such a call runs once on a requested bar, so the
+        evaluator holds its number for the later reads. A call that a loop can
+        repeat draws on every pass.
+
+        A seed of 0 is no seed if it is fixed before the first bar. If a bar
+        works it out, the place goes on where it stands. The engine has a call
+        for each, and the one for a fixed seed takes the number of the place.
+        """
+        sec_id = self._security_arg_history_sec
+        if sec_id is None:
+            key = (self._current_instance_name, getattr(self, "_active_func_name", None), id(node))
+            held = False
+        else:
+            key = (*self._security_argument_call_path(bindings), id(node))
+            held = self._calls_in_loops.isdisjoint(key)
+        places = self._random_streams.setdefault(sec_id, {})
+        if key not in places:
+            # Without a seed the number of the place is where its stream begins.
+            place = sum(map(len, self._random_streams.values()))
+            places[key] = (len(places), place, held, node)
+        index, place, held, _node = places[key]
+        arguments = [*args, *("0.0", "1.0", "0")[len(args):]]
+        if len(args) > 2:
+            arguments[2] = na_preserving_int_cast(args[2], "int64_t")
+        if len(args) < 3 or self._seed_is_fixed(arg_nodes[2], bindings):
+            arguments.append(f"{place}u")
+        draw = f"this->{self._random_streams_member(sec_id)}[{index}].draw({', '.join(arguments)})"
+        if not held:
+            return draw
+        number = f"_sec{sec_id}_drawn_{index}"
+        return f"({number} ? *{number} : {number}.emplace({draw}))"
 
     # ------------------------------------------------------------------
     # Arg/kwarg resolution (PineScript parameter signatures)

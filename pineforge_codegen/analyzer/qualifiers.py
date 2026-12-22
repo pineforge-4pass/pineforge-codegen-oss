@@ -8,6 +8,8 @@ An unknown expression supplies no evidence for a new refusal.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from ..ast_nodes import (
     Assignment, BinOp, BoolLiteral, ColorLiteral, EnumDecl, ExprStmt,
     ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, IfStmt, MemberAccess,
@@ -636,3 +638,45 @@ class ParameterQualifiers(DiagnosticsHelper):
                     # Builtin collection/drawing receiver calls return series.
                     return _SERIES
         return None
+
+
+class FixedValues(ParameterQualifiers):
+    """Which values stand before the first bar: a constant, an input, what the
+    symbol gives, and what is made of these alone.
+
+    A name that is written again and the counter of a loop do not, nor does
+    anything that can't be told.
+    """
+
+    def __init__(self, program, bindings, filename, budget=None):
+        super().__init__(program, bindings, filename, budget, infer_only=True)
+
+    def is_fixed(self, value, parameters):
+        """``parameters`` is what ``parameters()`` gives for the function that
+        ``value`` stands in, and empty outside of one."""
+        return self.infer(value, parameters) < _SERIES
+
+    def parameters(self, name, call, caller):
+        """The qualifiers that one call gives the parameters of the script
+        function ``name``. ``caller`` holds those of the function around it."""
+        method = self.methods.get(name)
+        definition = method.declaration if method is not None else self.functions[name][0]
+        if isinstance(call.callee, MemberAccess):
+            call = replace(call, args=[call.callee.object, *call.args])
+        declared = dict(zip(definition.params, _declared_qualifiers(definition)))
+        return {
+            (id(definition), parameter): _RANKS.get(
+                declared.get(parameter),
+                _SERIES if value is None else self.infer(value, caller),
+            )
+            for parameter, value in zip(definition.params, self._bound(definition, call))
+        }
+
+    def _infer(self, node, environment):
+        if isinstance(node, Identifier):
+            binding = self.bindings.get(id(node))
+            if binding is not None and (
+                    binding in self.writes or isinstance(self.nodes.get(binding[0]), ForStmt)):
+                return _SERIES
+        rank = super()._infer(node, environment)
+        return _SERIES if rank is None else rank

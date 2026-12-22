@@ -71,8 +71,7 @@ MATRIX_NO_ROWS = (
 )
 
 # `math.random(seed = 3)` skips `min` and `max`, which default to 0 and 1. Each
-# spelling is its own script: the value depends on the call's position in the
-# script, so two calls in one script would differ whatever their seeds.
+# spelling is its own script.
 RANDOM_KEYWORD = "float random_value = math.random(seed = 3)\n// @pf-trace random_value=random_value\n"
 RANDOM_POSITIONAL = "float random_value = math.random(0.0, 1.0, 3)\n// @pf-trace random_value=random_value\n"
 

@@ -990,19 +990,22 @@ def test_array_percentrank():
 
 
 # === math.random + variadic math tests ===
+# A draw is written as ``math::RandomStream`` of the engine's ``math.hpp`` asks
+# for a seed that is fixed before the first bar: min, max, the seed (64 bits),
+# 0 if there is none, and the number of the place.
 
 
 def test_math_random():
     src = "x = math.random(0.0, 1.0)\n"
     cpp = _generate_raw(src)
-    assert "pine_random(0.0, 0u, 1.0, (uint32_t)(0), bar_index_)" in cpp
+    assert "this->_pf_random_streams[0].draw(0.0, 1.0, 0, 0u)" in cpp
     assert "rand()" not in cpp
 
 
 def test_math_random_no_args():
     src = "x = math.random()\n"
     cpp = _generate_raw(src)
-    assert "pine_random(0.0, 0u, 1.0, (uint32_t)(0), bar_index_)" in cpp
+    assert "this->_pf_random_streams[0].draw(0.0, 1.0, 0, 0u)" in cpp
     assert "rand()" not in cpp
 
 
@@ -1377,8 +1380,8 @@ def test_math_atan2():
 
 def test_math_random_seed_emits_runtime_prng_helper():
     cpp = _generate('//@version=6\nstrategy("T")\nx = math.random(0.0, 1.0, 42)')
-    assert "pine_random(0.0, 0u, 1.0, (uint32_t)(42), bar_index_)" in cpp
-    assert "bar_index_" in cpp
+    # The arguments of ``math::RandomStream::draw`` in the engine's ``math.hpp``.
+    assert "this->_pf_random_streams[0].draw(0.0, 1.0, (int64_t)(42), 0u)" in cpp
 
 
 # === Task 6: color.* Constants + log.* + runtime.error() ===

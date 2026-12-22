@@ -901,6 +901,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             identifier_decl_bindings={
                 read: self._identifier_decl_bindings[read] for read in self._identifier_binding_nodes
             },
+            written_decl_bindings={
+                id(name): self._value_bindings.ctor_binding(name)
+                for name, *_use in self._value_bindings.uses
+            },
             primitive_block_shadow_types=dict(self._primitive_block_shadow_types),
             for_counter_types=dict(self._for_counter_types),
             identifier_binding_nodes=dict(self._identifier_binding_nodes),
@@ -4613,6 +4617,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             r.owner for r in self._collection_history_reads
             if r.owner is not None and r.owner not in self._session_history_unsafe
             and literal_offset(r.node) != 0
+        )
+        # A function that draws keeps a stream for each of its written calls.
+        history_owners.update(
+            name for name, func_def in func_defs.items()
+            if any(isinstance(node, FuncCall) and id(node) not in requested_node_ids
+                   and ValueBindings.call_namespace(node) == "math"
+                   and node.callee.member == "random"
+                   for node, _depth in iter_ast_nodes(func_def))
         )
         family_polymorphic = self._bounded_family_polymorphism(
             family_polymorphic,

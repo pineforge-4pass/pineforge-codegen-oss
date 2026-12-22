@@ -338,6 +338,8 @@ class TaSiteHelper:
             return all(self._expr_safe_for_ta_precalc(elem) for elem in expr.elements)
         if isinstance(expr, FuncCall) and isinstance(expr.callee, MemberAccess):
             namespace = ValueBindings.namespace_name(expr.callee.object)
+            if (namespace, expr.callee.member) == ("math", "random"):
+                return False  # a draw is taken when the script runs
             if namespace in self._PURE_CALL_NAMESPACES and self._get_ta_site(expr) is None:
                 # Safety depends on every supplied value, irrespective of slot order.
                 return all(self._expr_safe_for_ta_precalc(arg)

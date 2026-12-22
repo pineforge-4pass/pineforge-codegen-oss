@@ -168,7 +168,7 @@ _SECURITY_PURE_CALLS = frozenset({
     "hour", "minute", "second", "dayofmonth", "dayofweek", "month", "year", "weekofyear",
 })
 _SECURITY_PURE_CALL_NAMESPACES = frozenset({"math", "str", "color", "input"})
-# ``math.random`` draws per chart bar (its stream is keyed by ``bar_index_``).
+# ``math.random`` takes the next number of its place each time it runs.
 _SECURITY_IMPURE_CALLS = frozenset({("math", "random")})
 _SECURITY_PURE_MEMBER_NAMESPACES = frozenset({"math", "color", "syminfo", "format"})
 # The session flags the payload reads at the requested bar's time; the
@@ -864,6 +864,9 @@ class SecurityEmitter:
             name = self._script_state_member_name(declaration)
             if name in owned:
                 names.append(name)
+        if self._random_streams.get(sec_id):
+            streams = self._random_streams_member(sec_id)
+            names.extend((streams, f"{streams}_saved"))
         return names
 
     def _emit_runtime_security_templates(self, lines: list[str]) -> None:
@@ -4303,6 +4306,14 @@ class SecurityEmitter:
         return tuple(id(frame.call) for frame in bindings
                      if isinstance(frame, _SecurityHelperArgumentFrame) and frame.call is not None)
 
+    def _security_parameters(self, bindings) -> dict:
+        """The qualifiers of the parameters of the innermost requested helper."""
+        ranks: dict = {}
+        for frame in bindings:
+            if isinstance(frame, _SecurityHelperArgumentFrame) and frame.call is not None:
+                ranks = self._fixed_values.parameters(frame.func_info.name, frame.call, ranks)
+        return ranks
+
     def _security_conditional_calls(self) -> set[int]:
         """Written calls below a lazy edge in their *own* lexical scope.
 
@@ -6156,16 +6167,7 @@ class SecurityEmitter:
             x = args[0] if args else "0.0"
             return f"({x} * M_PI / 180.0)"
         if func_name == "random":
-            # Its stream is keyed by the chart's bar_index_.
-            self._security_note_chart_read(
-                node, "the payload reads 'math.random' on the chart's bar"
-            )
-            lo = args[0] if len(args) > 0 else "0.0"
-            hi = args[1] if len(args) > 1 else "1.0"
-            seed = args[2] if len(args) > 2 else "0"
-            call_site = self._random_call_counter
-            self._random_call_counter += 1
-            return f"pine_random({lo}, {call_site}u, {hi}, (uint32_t)({seed}), bar_index_)"
+            return self._random_draw(node, arg_nodes, args, helper_binding_stack)
         if func_name == "avg" and len(args) > 2:
             sum_expr = " + ".join(f"(double)({a})" for a in args)
             return f"(({sum_expr}) / {len(args)}.0)"
@@ -10610,6 +10612,16 @@ class SecurityEmitter:
         if commits:
             close = max(i for i in range(start, len(lines)) if lines[i] == "    }")
             lines[close:close] = commits
+        if places := self._random_streams.get(item["sec_id"]):
+            # A requested bar that is worked out again draws its numbers again.
+            streams = self._random_streams_member(item["sec_id"])
+            definitions = [
+                f"        if (security_series_slot_is_new({item['sec_id']})) {streams}_saved.reset();",
+                f"        if ({streams}_saved) {streams} = *{streams}_saved;",
+                f"        else if (!{complete}) {streams}_saved = {streams};",
+                *(f"        std::optional<double> _sec{item['sec_id']}_drawn_{index};"
+                  for index, _place, held, _node in places.values() if held),
+            ] + definitions
         lines[start + 1:start + 1] = definitions
 
     def _security_share_pure_call(self, sec_id: int, text: str) -> str:
@@ -13486,8 +13498,7 @@ class SecurityEmitter:
                     continue
             if isinstance(n, FuncCall) and not self._security_user_call_site(n):
                 func_name, namespace = self._resolve_callee(n.callee)
-                if (namespace, func_name) not in _SECURITY_IMPURE_CALLS and (
-                        (namespace is None and func_name in _SECURITY_PURE_CALLS)
+                if ((namespace is None and func_name in _SECURITY_PURE_CALLS)
                         or namespace in _SECURITY_PURE_CALL_NAMESPACES):
                     stack.extend(n.args)
                     stack.extend(n.kwargs.values())

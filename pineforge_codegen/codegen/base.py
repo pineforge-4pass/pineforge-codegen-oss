@@ -881,6 +881,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # authority for nested stateful-helper dispatch (see visit_call).
         self._current_instance_name: str | None = None
         self._instance_dispatch: dict[tuple[str | None, int], str] = {}
+        # Every copy of a function by its emitted name. ``reached_by`` in it
+        # holds the calls that run it, each with the copy that the call stands in.
+        self._func_instances: dict[str, dict] = {}
         self._live_func_instances: set[str] | None = None
         self._fresh_instances: list[dict] = []
         self._fresh_var_members: list[tuple[str, str, str]] = []
@@ -940,7 +943,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_arg_call_values: dict[tuple, str] = {}
         self._security_arg_globals: dict[str, Any] = {}
         self._security_arg_global_values: dict[str, str] = {}
-        self._random_call_counter = 0
+        # The places that draw, of the chart (None) and of each request: how a
+        # written call is reached -> (index of its stream, number of the place,
+        # whether its number is held, the call). See ``_random_draw``.
+        self._random_streams: dict[int | None, dict[tuple, tuple]] = {}
         self._for_counter = 0
         self._uses_tv_float_step_end = False
         self._map_key_cpp_name: str | None = None
@@ -2221,6 +2227,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         worklist: list[dict] = []
         seen_walk: set[str] = set()
         instances: dict[str, dict] = {}
+        self._func_instances = instances
         fresh_counter = 0
 
         # Seed with the natural clones the flat emission loop produces.
@@ -2476,6 +2483,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             for call in self._iter_func_calls(body):
                 call_gated = (gated or id(call) in lazy_rhs) and id(call) not in separate_clock
                 for target in targets(call, parent):
+                    if target in instances:
+                        instances[target].setdefault("reached_by", {})[id(parent), id(call)] = (
+                            parent, call)
                     yield target, call_gated
 
         pending_reaches = list(reaches(roots, None, False))
@@ -6762,6 +6772,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         )
 
         _runtime_templates: list[str] = []
+        for sec_id, places in self._random_streams.items():
+            # Not among the script state: a repeated calculation of a bar goes
+            # on with the next number. The run-time requests copy their own.
+            streams = self._random_streams_member(sec_id)
+            array_type = f"std::array<math::RandomStream, {len(places)}>"
+            _runtime_templates.append(f"    {array_type} {streams}{{}};")
+            lines.insert(watchdog_reset_at, f"        this->{streams} = {{}};")
+            if sec_id is not None:
+                _runtime_templates.append(f"    std::optional<{array_type}> {streams}_saved;")
+                lines.insert(watchdog_reset_at, f"        this->{streams}_saved.reset();")
         self._emit_runtime_security_templates(_runtime_templates)
         _script_state_hooks: list[str] = []
         if self._loop_watchdog_count:
@@ -6850,6 +6870,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             support.extend([LOOP_WATCHDOG_CPP.replace("@TYPE@", self._loop_watchdog_type()), ""])
             lines[support_at:support_at] = support
             lines.insert(0, LOOP_CLOCK_INCLUDE)
+        elif self._random_streams:
+            lines.insert(0, "#include <array>")
         # Function bodies and security evaluators can select the enum lookup.
         if self._uses_enum_string_lookup:
             lines.insert(0, ENUM_STRING_INCLUDE)

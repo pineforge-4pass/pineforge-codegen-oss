@@ -485,7 +485,7 @@ CPP_EMITTER_NAMES = frozenset("""
     pine_bar_index pine_last_bar_index prev_chart_close is_first_tick is_last_tick
     history_advances_new_bar security_series_slot_is_new last_bar_dual_entry_path
     live_position_size pending_order_count market_admission_journal
-    pine_time pine_time_close pine_time_tradingday pine_time_tradingday_calendar pine_random
+    pine_time pine_time_close pine_time_tradingday pine_time_tradingday_calendar
     pine_time_offset pine_hour pine_minute pine_second pine_dayofmonth
     pine_dayofweek pine_month pine_year pine_weekofyear
     pine_log_info pine_log_warning pine_log_error
