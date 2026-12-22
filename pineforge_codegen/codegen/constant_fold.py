@@ -64,9 +64,9 @@ def _whole_steps(value: float, step: float) -> float:
     blocks = _integral_double(math.floor, magnitude / block)
     remainder = magnitude - blocks * block
     half_step_margin = 1e-10
-    steps = blocks * steps_per_block + _integral_double(
-        math.ceil, remainder / step - 0.5 + half_step_margin,
-    )
+    count = remainder / step
+    full = _integral_double(math.floor, count)
+    steps = blocks * steps_per_block + full + (count - full >= 0.5 - half_step_margin)
     return math.copysign(steps, value)
 
 

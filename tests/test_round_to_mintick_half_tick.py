@@ -5,6 +5,7 @@ import math
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.codegen.constant_fold import _whole_steps
 from tests._compile import run_emitted_tu
 
 
@@ -209,6 +210,33 @@ plot(pf_tick + pf_neg_tick)
                           ("pf_tick", "pf_neg_tick"), tick=tick)
     for row, (price, wanted) in zip(rows, samples, strict=True):
         assert row == pytest.approx((wanted, -wanted), abs=1e-9), price
+
+
+# The half of a very small step goes away from zero as well, and what lies below it
+# doesn't. The rule is recorded on TradingView 2026-12-22, the numbers are our own.
+@pytest.mark.parametrize("tick, digits, samples", [
+    (0.00000001, 8, (
+        (0.364214525, 0.36421453),
+        (0.557582075, 0.55758208),
+        (0.364214524, 0.36421452),
+    )),
+    (0.0000001, 7, (
+        (0.43124575, 0.4312458),
+        (0.73124545, 0.7312455),
+        (0.73124544, 0.7312454),
+    )),
+])
+def test_half_of_a_very_small_step(tick, digits, samples):
+    source = _HEADER + f"""pf_tick = math.round_to_mintick(close)
+pf_neg_tick = math.round_to_mintick(-close)
+pf_digits = math.round(close, {digits})
+plot(pf_tick + pf_neg_tick + pf_digits)
+"""
+    rows = _native_values(source, [(x, x, x) for x, _ in samples],
+                          ("pf_tick", "pf_neg_tick", "pf_digits"), tick=tick)
+    for row, (price, wanted) in zip(rows, samples, strict=True):
+        assert row == pytest.approx((wanted, -wanted, wanted), abs=tick / 10), price
+        assert _whole_steps(price, tick) == round(wanted / tick), price
 
 
 # The rule is recorded on TradingView 2026-12-22: the whole part of the number, plus
