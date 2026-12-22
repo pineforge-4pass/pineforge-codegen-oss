@@ -431,7 +431,8 @@ class Parser:
                     # Kept for the ta.* length lowering: an explicit
                     # ``series`` makes TradingView re-window the call.
                     stmt.annotations = {**(stmt.annotations or {}),
-                                        "qualifier": qualifier}
+                                        "qualifier": qualifier,
+                                        "qualifier_loc": self._loc(cur)}
                 if self._library and qualifier == "const" and isinstance(stmt, VarDecl):
                     # A library's ``const`` declaration: the only globals an
                     # exported function may read, and a v5 const operand.

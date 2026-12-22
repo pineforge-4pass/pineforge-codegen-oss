@@ -94,6 +94,30 @@ CATALOG_ENTRY_ADDITIONS = {
         "user_message": (
             "PineForge leaves out {function}() because the script never calls it. "
             "Calling it would cause an error."
+    # Pine v6 type casting and TradingView CE10173 for a typed variable.
+    "PF-E2107": {
+        "severity": "error",
+        "area": "analysis",
+        "message": (
+            'Cannot assign a value of the "{actual}" type to the "{name}" variable. '
+            'The variable is declared with the "{declared}" type. '
+            'Use a value such as {example}.'
+        ),
+        "hint": None,
+        "explanation": (
+            "Pine does not automatically convert between numbers, strings, "
+            "bools and colors. The declared type applies to both the initial "
+            "value and later assignments."
+        ),
+        "args": {
+            "actual": {"kind": "type"},
+            "name": {"kind": "identifier"},
+            "declared": {"kind": "type"},
+            "example": {"kind": "text"},
+        },
+        "user_message": (
+            '"{name}" needs a {declared} value, but this expression has type '
+            '"{actual}". Try {example}.'
         ),
     },
     # Expectation corrected for #560: PF-E5100 covers declarations with only void arms.

@@ -36,6 +36,7 @@ from ..errors import SourceLocation, Diagnostic, CompileError, Level, Phase
 from ..library_inline import SourceForms, require_main_script
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
 from ..builtin_constants import BUILTIN_ENUM_STORAGE, contains_builtin_enum, is_builtin_enum
+from ..color_constants import COLOR_CONSTANT_VALUES
 from ..input_keys import assign_input_keys
 from ..loop_types import (
     FLOAT_REASSIGNMENT, LoopTypeSources, argument_value_spec, for_counter_type,
@@ -127,7 +128,7 @@ from .callable_history_names import AUTHORED_LOCAL_NAMES
 from .value_bindings import ValueBindings
 from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 from ..unread_results import mark_unread_results
-from ..written_types import DRAWN_TYPES
+from ..written_types import DRAWN_TYPES, _results
 
 
 _BUILTIN_NAMESPACE_NAMES = frozenset({
@@ -200,6 +201,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._budget = budget
         # Build name-dependent inventories after lexical locals are separated.
         self._condition_reassigned_names: set[str] = set()
+        self._scalar_declarations: dict[int, Symbol] = {}
         # The functions that may be emitted once per call site for their
         # session.<flag>[k] reads; None: every one that reads a flag at an
         # offset (pineforge_codegen._generate passes none first, then each
@@ -6826,6 +6828,65 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 self._block_var_taken.add(member_name)
                 return member_name
 
+    def _assignment_value_type(self, value: ASTNode) -> PineType:
+        """Use only proven results. A missing arm contributes no type."""
+        if not isinstance(value, (IfStmt, SwitchStmt, Ternary)):
+            return self._certain_scalar_type(value)
+        types = {self._certain_scalar_type(arm) for arm in _results(value)}
+        types.discard(PineType.NA)
+        if types == {PineType.INT, PineType.FLOAT}:
+            return PineType.FLOAT
+        return types.pop() if len(types) == 1 else PineType.UNKNOWN
+
+    def _check_scalar_assignment(self, node: VarDecl | Assignment) -> None:
+        """Compare the value with the written type, before storage conversions."""
+        if not self._is_source_form(node):
+            return
+        if isinstance(node, Assignment):
+            # A sibling block may have reused the same symbol table slot.
+            binding = ValueBindings.write_declaration(node.target)
+            if binding is None:
+                return
+            sym = self._scalar_declarations.get(binding[0])
+            if not getattr(sym, "_pf_certain_declared", False):
+                return
+            declaration = sym._pf_decl_node
+        else:
+            declaration = node
+        declared = declaration.type_hint
+        proven = self._assignment_value_type(node.value)
+        if proven.value not in SCALAR_TYPE_NAMES or proven.value == declared:
+            return
+        if declared in ("int", "float") and proven in (PineType.INT, PineType.FLOAT):
+            return
+
+        # Show an example of the destination type, using x for the source.
+        number = {
+            PineType.STRING: 'str.tonumber("1")',
+            PineType.BOOL: "x ? 1 : 0",
+            PineType.COLOR: "color.r(x)",
+        }.get(proven)
+        example = {
+            "float": number,
+            "int": f"int({number})",
+            "string": "str.tostring(x)",
+            "bool": {
+                PineType.STRING: 'x == "true"',
+                PineType.COLOR: "x == color.red",
+            }.get(proven, "x != 0"),
+            "color": "color.red",
+        }[declared]
+        actual = proven.value
+        if isinstance(node.value, (NumberLiteral, BoolLiteral, StringLiteral, ColorLiteral)):
+            actual = f"literal {actual}"
+        name = declaration.name
+        self._error(
+            f'Cannot assign a value of the "{actual}" type to the "{name}" variable. '
+            f'The variable is declared with the "{declared}" type. '
+            f'Use a value such as {example}.',
+            (node.annotations or {}).get("qualifier_loc", node.loc),
+        )
+
     def _visit_VarDecl(self, node: VarDecl) -> PineType:
         if (not node.is_var and not node.is_varip and node.type_hint is None
                 and isinstance(node.value, NaLiteral)
@@ -6988,12 +7049,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             udt_type_name=udt_ctor,
             type_spec=type_spec,
         )
-        certain_type = self._certain_scalar_type(node.value)
-        if node.type_hint in ("int", "float", "bool", "string"):
+        if node.type_hint in SCALAR_TYPE_NAMES:
+            self._check_scalar_assignment(node)
             certain_type = val_type
             setattr(sym, "_pf_certain_declared", True)
+        else:
+            certain_type = self._certain_scalar_type(node.value)
         if certain_type != PineType.UNKNOWN:
             setattr(sym, "_pf_certain_type", certain_type)
+        self._scalar_declarations[id(node)] = sym
         self._operator_types_by_node[id(node)] = (
             TypeSpec("enum", name=node.type_hint)
             if node.type_hint in self._enum_defs else
@@ -7221,6 +7285,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                             end_col=node.value.loc.end_col,
                         )
                     self._bool_na_error(location)
+                if node.op == ":=":
+                    self._check_scalar_assignment(node)
                 if sym.scope == "global":
                     self._global_reassigned_names.add(node.target.name)
                     self._record_global_binding_stmt(
@@ -8265,10 +8331,22 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             return PineType.STRING
         if isinstance(node, BoolLiteral):
             return PineType.BOOL
+        if isinstance(node, ColorLiteral) or (
+            isinstance(node, MemberAccess)
+            and ValueBindings.namespace_name(node.object) == "color"
+            and node.member in COLOR_CONSTANT_VALUES
+        ):
+            return PineType.COLOR
         if isinstance(node, NaLiteral):
             return PineType.NA
         if isinstance(node, Identifier):
             sym = self._symbols.resolve(node.name)
+            # The last expression of a selection can be queried after the
+            # arm's scope has closed. Its local still owns the read.
+            if self._scalar_declarations:
+                binding = self._value_bindings.ctor_binding(node)
+                if binding is not None:
+                    sym = self._scalar_declarations.get(binding[0], sym)
             builtin_type = getattr(
                 sym, "_pf_builtin_condition_type", PineType.UNKNOWN
             )
@@ -8333,6 +8411,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if (
                 isinstance(callee, MemberAccess)
                 and isinstance(callee.object, Identifier)
+                and not ValueBindings.has_value_binding(callee.object)
             ):
                 if callee.object.name == "math":
                     # These three keep the type of their arguments.
@@ -8357,8 +8436,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         return PineType.INT
                     if callee.member == "tonumber":
                         return PineType.FLOAT
-                if (callee.object.name == "timeframe" and callee.member == "from_seconds"
-                        and not ValueBindings.has_value_binding(callee.object)):
+                if callee.object.name == "timeframe" and callee.member == "from_seconds":
                     return PineType.STRING
             return PineType.UNKNOWN
         return PineType.UNKNOWN
