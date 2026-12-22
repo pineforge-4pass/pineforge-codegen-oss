@@ -205,7 +205,7 @@ inline std::string _pf_u8_match(const std::string& source, const std::string& pa
             const std::wregex expression(pattern_units.begin(), pattern_units.end());
             std::wsmatch match;
             if (!std::regex_search(text, match, expression)) return {};
-            const auto& part = match[match.size() > 1 ? 1 : 0];
+            const auto& part = match[0];
             return _pf_u16_encode(source_units, part.first - text.cbegin(),
                                   part.second - text.cbegin());
         } catch (const std::regex_error&) {
