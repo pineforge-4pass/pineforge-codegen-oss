@@ -232,6 +232,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
   its signal text, and the support check no longer reports the comment as
   unsupported
   ([#592](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/592), [#630]).
+- `str.length` and `str.substring` count a long text eight bytes at a time, with the same result.
 
 ## 1.16.0 — 2026-12-10
 
