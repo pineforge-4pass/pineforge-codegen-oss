@@ -27,6 +27,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: The arguments of a call are worked out from left to right, as on TradingView. A script function that changes an array or an object's field, used twice in one call, gave wrong values.
 - Fixed: Arguments given by name run in the order of the parameter list, and an argument whose parameter the function never mentions is not worked out. In the `plot` functions, `fill()`, `hline()`, `bgcolor()`, `barcolor()`, `alert()` and `alertcondition()`, they still run in the written order.
 - Fixed: A function whose last line is a table now compiles.
+- Fixed: Installed as compiled files only, the converter refused every script.
 - Fixed: `syminfo.session` now gives the kind of session, `"regular"` or `"extended"`. It gave the trading hours, so a comparison with `session.regular` was always false.
 - Fixed: A script whose only `ta.vwap` or `time()` call stands inside a tuple now compiles.
 - Fixed: `max_lines_count`, `max_boxes_count` and `max_labels_count` now also take a constant name or an expression. They were ignored there, and the script got 50 drawings of each kind.

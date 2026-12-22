@@ -122,7 +122,7 @@ from .tv_string_units import TV_STRING_UNITS_CPP, TV_STRING_UNITS_MARKER
 from .unicode_case import CASE_MAPPING_CPP, CASE_MAPPING_MARKER
 
 
-# Keep the late-selected include beside the headers the C++ allowlist reads.
+# Keep the late-selected include beside the headers the C++ allowlist lists.
 ENUM_STRING_INCLUDE = '#include <pineforge/source/pine_policy_support.hpp>'
 LOOP_CLOCK_INCLUDE = '#include <array>\n#include <chrono>'
 LOOP_WATCHDOG_CPP = """struct @TYPE@ {
@@ -266,9 +266,9 @@ class TopLevelEmitter:
     # The text behind the header and feature-macro columns of
     # ``_TA_PINE_LAYER_CLASSES`` and ``_TA_SERIES_LENGTH_CLASSES``
     # (codegen/ta.py). Each line is one whole literal of this module: the
-    # generated-C++ allowlist reads its allowed ``#include`` set and its fixed
-    # ``#error`` texts from this file (cpp_allowlist.py), and a message is C++
-    # text only inside its quotes (scripts/gen_host_members.py).
+    # generated-C++ allowlist's table (cpp_allowlist_table.py) lists its
+    # ``#include`` names and ``#error`` lines as they are spelled here, and a
+    # message is C++ text only inside its quotes (scripts/gen_host_members.py).
     #
     # The include line of every engine header a Pine-layer type is declared
     # in, by the key the class tables name it with, in the order the lines

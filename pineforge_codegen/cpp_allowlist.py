@@ -7,10 +7,12 @@ their delimiters), character literals, identifiers, preprocessor lines,
 digraphs, trigraphs, line splices and NUL -- never on raw text, so text a
 Pine script lands inside a literal or a comment is inert.
 
-Allowed ``#include`` lines come from ``codegen/emit_top.py`` and
-``codegen/map_keys.py``. Allowed ``#define`` lines come from the top-level
-emitter and ``codegen/run_stops.py``. Fixed ``#error`` texts come from the
-top-level emitter alone.
+The allowed ``#include`` names, ``#define`` lines and ``#error`` lines are
+listed in ``cpp_allowlist_table.py``, so no file is read to build them and the
+checker also works where the package holds compiled files only.  The table
+holds what the emitters spell: ``#include`` names from ``codegen/emit_top.py``
+and ``codegen/map_keys.py``, ``#define`` lines from the top-level emitter and
+``codegen/run_stops.py``, ``#error`` lines from the top-level emitter alone.
 
 Two generated constructs are allowed by exact shape (see ASSESSMENT.md
 section 1f): the ``timestamp(...)`` and time-field timezone lambdas in
@@ -26,16 +28,12 @@ named and exits 1 when any finding is reported.
 from __future__ import annotations
 
 import argparse
-import ast
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-_PACKAGE_DIR = Path(__file__).resolve().parent
-_EMIT_TOP = _PACKAGE_DIR / "codegen" / "emit_top.py"
-_MAP_KEYS = _PACKAGE_DIR / "codegen" / "map_keys.py"
-_RUN_STOPS = _PACKAGE_DIR / "codegen" / "run_stops.py"
+from .cpp_allowlist_table import DEFINE_LINES, ERROR_LINES, INCLUDE_NAMES
 
 #: Reasons are fixed per rule: no token, file name or script text is ever
 #: interpolated into a finding's message (ASSESSMENT.md section 3b).
@@ -84,73 +82,27 @@ def _normalise_pp(line: str) -> str:
     return " ".join(line.strip().split())
 
 
-def _string_constants(path: Path) -> list[tuple[str, int]]:
-    """String constants of a Python source file with their first line."""
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError):
-        return []
-    return [
-        (node.value, node.lineno)
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    ]
-
-
-def _directive_lines(path: Path) -> list[tuple[str, int]]:
-    """Normalized preprocessor lines spelled by one emitter module."""
-    out: list[tuple[str, int]] = []
-    for value, lineno in _string_constants(path):
-        for line in value.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("#"):
-                out.append((_normalise_pp(stripped), lineno))
-    return out
-
-
-_INCLUDE_DIRECTIVE_RE = re.compile(r"^#\s*include\s*<([^>]+)>$")
 _DEFINE_NAME_RE = re.compile(r"^#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
-def _load_policy() -> tuple[
-    frozenset[str], frozenset[str], frozenset[str], frozenset[str]
-]:
-    emit = _directive_lines(_EMIT_TOP)
-    stops = _directive_lines(_RUN_STOPS)
-
-    includes: set[str] = set()
-    for line, _lineno in emit + _directive_lines(_MAP_KEYS):
-        match = _INCLUDE_DIRECTIVE_RE.match(line)
-        if match:
-            includes.add(match.group(1))
-
-    define_lines: set[str] = set()
-    for line, _lineno in emit + stops:
-        if line.startswith("#define "):
-            define_lines.add(line)
-    define_names: set[str] = set()
-    for line in define_lines:
-        match = _DEFINE_NAME_RE.match(line)
-        if match:
-            define_names.add(match.group(1))
-
-    error_lines = frozenset(
-        line for line, _lineno in emit if line.startswith("#error ")
-    )
-    return (
-        frozenset(includes),
-        frozenset(define_lines),
-        frozenset(define_names),
-        error_lines,
-    )
+def _listed(name: str, entries: tuple[str, ...]) -> frozenset[str]:
+    """One list of the table; an empty one would refuse generated programs."""
+    if not entries:
+        raise ImportError(
+            "the pineforge_codegen package is incomplete: "
+            f"cpp_allowlist_table.{name} is empty; install the package again"
+        )
+    return frozenset(entries)
 
 
-(
-    ALLOWED_INCLUDES,
-    _ALLOWED_DEFINE_LINES,
-    _ALLOWED_DEFINE_NAMES,
-    _ALLOWED_ERROR_LINES,
-) = _load_policy()
+ALLOWED_INCLUDES = _listed("INCLUDE_NAMES", INCLUDE_NAMES)
+_ALLOWED_DEFINE_LINES = _listed("DEFINE_LINES", DEFINE_LINES)
+_ALLOWED_DEFINE_NAMES = frozenset(
+    match.group(1)
+    for line in _ALLOWED_DEFINE_LINES
+    if (match := _DEFINE_NAME_RE.match(line))
+)
+_ALLOWED_ERROR_LINES = _listed("ERROR_LINES", ERROR_LINES)
 
 # Handled as fixed shapes, never by a guessed allowlist.
 _ALLOWED_CONTROL_DIRECTIVES = frozenset(

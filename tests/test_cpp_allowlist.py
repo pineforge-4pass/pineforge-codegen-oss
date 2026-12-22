@@ -6,11 +6,19 @@ findings -- the checker may never refuse real codegen output.
 exactly that rule's finding.
 (3) The two sealed timezone templates keep their environment calls and the
 same templates with any other spelling do not.
+(4) The allowlist table holds the lines the emitters spell, and the checker
+needs no source file.
 """
 
 from __future__ import annotations
 
+import ast
+import compileall
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +26,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.cpp_allowlist import (
     Finding,
+    _normalise_pp,
     check_generated_cpp,
 )
 
@@ -316,3 +325,109 @@ def test_a_timezone_template_with_any_other_spelling_is_refused(source: str):
     )
     findings = check_generated_cpp(mutated)
     assert {finding.rule for finding in findings} == {"env"}, findings
+
+
+def _directive_lines(module: str) -> list[str]:
+    """The preprocessor lines the string constants of one emitter spell."""
+    path = ROOT / "pineforge_codegen" / "codegen" / module
+    return [
+        _normalise_pp(line)
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        for line in node.value.splitlines()
+        if line.strip().startswith("#")
+    ]
+
+
+def test_the_allowlist_table_holds_what_the_emitters_spell():
+    from pineforge_codegen import cpp_allowlist_table
+
+    top = _directive_lines("emit_top.py")
+    include = re.compile(r"^#\s*include\s*<([^>]+)>$")
+    spelled = {
+        "INCLUDE_NAMES": {
+            match.group(1)
+            for line in top + _directive_lines("map_keys.py")
+            if (match := include.match(line))
+        },
+        "DEFINE_LINES": {
+            line
+            for line in top + _directive_lines("run_stops.py")
+            if line.startswith("#define ")
+        },
+        "ERROR_LINES": {line for line in top if line.startswith("#error ")},
+    }
+    differences = []
+    for name, lines in spelled.items():
+        listed = getattr(cpp_allowlist_table, name)
+        differences += [
+            f"add to {name}: {line!r}" for line in sorted(lines - set(listed))
+        ]
+        differences += [
+            f"remove from {name}: {line!r}"
+            for line in sorted(set(listed) - lines)
+        ]
+        if list(listed) != sorted(set(listed)):
+            differences.append(f"{name} is not sorted or repeats an entry")
+    assert not differences, (
+        "an #include, #define or #error line added to an emitter must be added "
+        "to pineforge_codegen/cpp_allowlist_table.py as well:\n"
+        + "\n".join(differences)
+    )
+
+
+def _run_python(
+    code: str, root: Path, stdin: str = ""
+) -> subprocess.CompletedProcess[str]:
+    """Run ``code`` in a new interpreter that imports the package in ``root``."""
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        input=stdin,
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(root), "PYTHONUTF8": "1"},
+        capture_output=True,
+        encoding="utf-8",
+    )
+
+
+def test_a_package_of_compiled_files_only_converts_a_script(tmp_path: Path):
+    package = tmp_path / "pineforge_codegen"
+    shutil.copytree(
+        ROOT / "pineforge_codegen",
+        package,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    assert compileall.compile_dir(package, quiet=1, legacy=True)
+    for path in package.rglob("*.py"):
+        path.unlink()
+
+    script = '//@version=6\nstrategy("compiled")\nplot(ta.sma(close, 3))\n'
+    result = _run_python(
+        "import sys, pineforge_codegen\n"
+        "print(pineforge_codegen.__file__)\n"
+        "sys.stdout.write(pineforge_codegen.transpile(sys.stdin.read()))\n",
+        tmp_path,
+        script,
+    )
+    assert result.returncode == 0, result.stderr
+    loaded_from, _, cpp = result.stdout.partition("\n")
+    assert Path(loaded_from) == package / "__init__.pyc"
+    assert cpp == transpile(script)
+
+
+def test_an_empty_include_list_stops_the_import():
+    result = _run_python(
+        "import sys, types\n"
+        "table = types.ModuleType('pineforge_codegen.cpp_allowlist_table')\n"
+        "table.INCLUDE_NAMES = ()\n"
+        "table.DEFINE_LINES = ('#define A',)\n"
+        "table.ERROR_LINES = ('#error B',)\n"
+        "sys.modules[table.__name__] = table\n"
+        "import pineforge_codegen\n",
+        ROOT,
+    )
+    assert result.returncode != 0
+    assert (
+        "ImportError: the pineforge_codegen package is incomplete: "
+        "cpp_allowlist_table.INCLUDE_NAMES is empty" in result.stderr
+    ), result.stderr
