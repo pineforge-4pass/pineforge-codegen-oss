@@ -305,11 +305,12 @@ z = ta.sma(close, p)
     _assert_method_declaration_does_not_fence_sma(source, control)
 
 
+# Recorded on TradingView: ``if`` cannot name a variable; ``int`` can.
 @pytest.mark.parametrize(
     "bad_fragment",
     [
-        "var int = 1",
-        "if close > open\n    var int = 1",
+        "var if = 1",
+        "if close > open\n    var if = 1",
     ],
     ids=["top-level", "nested-block"],
 )
@@ -321,7 +322,7 @@ def test_any_unrelated_parse_error_precedes_literal_admission(
         + bad_fragment
         + "\nvar int p = 5\nz = ta.sma(close, p)\n"
     )
-    expected_line = [line.strip() for line in source.splitlines()].index("var int = 1") + 1
+    expected_line = [line.strip() for line in source.splitlines()].index("var if = 1") + 1
 
     _assert_parse_error_precedes_sma(source, expected_line=expected_line)
 

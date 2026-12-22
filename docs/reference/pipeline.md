@@ -15,11 +15,12 @@ at that expression's first token. `_parse_bounded`, direct `Analyzer` clients
 and v6 library parsing share this rule, including unused bodies and parameter
 defaults; imported v5 subtrees keep their existing policy.
 
-In call argument lists, the parser accepts a primitive type keyword
-(`int`, `float`, `bool`, `string`) followed by `=` as an argument label.
-It records the token text as the label and retains written argument order
-and source locations. Declaration names and type annotations keep their
-existing parser grammar.
+The words `int`, `float`, `bool` and `string` are names as well
+(`parser.NAME_TOKENS`). A script may give them to a variable, a function, a
+method, a parameter, a loop's variable, a field or a member of an enum, but
+not to a type or an enum. In call argument lists each of them followed by `=`
+is an argument label. The parser records the token text as the label and
+retains written argument order and source locations.
 
 1. `pragmas.extract_pf_trace_pragmas` — pulls `// @pf-trace name=expr`
   comments out before the lexer strips comments.

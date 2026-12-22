@@ -535,7 +535,8 @@ def separate_builtin_functions(program: Program, budget: TimeBudget | None = Non
     from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
     from .codegen.tables import SKIP_FUNC_NAMES
 
-    bare = BUILTIN_FUNCTIONS.keys() | SKIP_FUNC_NAMES | _SCALAR_TYPES.keys() | {"barssince"}
+    bare = (BUILTIN_FUNCTIONS.keys() | SKIP_FUNC_NAMES | _SCALAR_TYPES.keys()
+            | {"barssince", "strategy", "indicator"})
     if not any(isinstance(stmt, FuncDef) and stmt.name in bare for stmt in program.body):
         return
     allocate = _identity_allocator(program)

@@ -7,6 +7,7 @@ from ..ast_nodes import (
     ForInStmt, ForStmt, FuncCall, FuncDef, Identifier, MemberAccess, MethodDef,
     StrategyDecl, Subscript, TupleAssign, VarDecl,
 )
+from ..lexer import NAME_KEYWORDS
 from ..limits import iter_ast_nodes
 from ..errors import Phase
 from ..pine_spelling import AUTHORED_SCRIPT_NAMES
@@ -66,7 +67,7 @@ def separate_builtin_callable_locals(program, bindings) -> bool:
     """
     from .value_bindings import _declared_names
 
-    builtin_names = _builtin_callable_local_names()
+    builtin_names = _builtin_callable_local_names() | NAME_KEYWORDS
     colliding = set()
     parameter_owners = set()
     for scope in bindings.scopes:
@@ -306,7 +307,7 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
     if notes.get(_SCRIPT_NAMES_SEPARATED):
         return False
     budget = bindings.budget
-    builtin_names = _builtin_callable_local_names()
+    builtin_names = _builtin_callable_local_names() | NAME_KEYWORDS
     candidates = {}
     for scope in bindings.scopes:
         if budget is not None:
@@ -356,7 +357,7 @@ def separate_builtin_script_declarations(program, bindings, trace_pragmas=()) ->
             key = bindings.declaration_bindings[id(node.object)]
             if key is None or key in candidates:
                 history.add(node.object.name)
-    spelled = (set(BAR_FIELDS) | _NAMESPACE_PREFIX_IDENTIFIERS) & builtin_names
+    spelled = (set(BAR_FIELDS) | _NAMESPACE_PREFIX_IDENTIFIERS | NAME_KEYWORDS) & builtin_names
     # A trace expression is no node of the program tree. It is evaluated at
     # the top level after the script body, so its ``name[k]`` reads the last
     # top-level declaration of ``name``, or the built-in when the top level

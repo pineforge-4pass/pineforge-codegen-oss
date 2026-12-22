@@ -1,4 +1,4 @@
-"""Type keywords are call labels without becoming declaration names."""
+"""Type keywords are call labels, and may name what a script declares."""
 
 import pytest
 
@@ -74,27 +74,21 @@ def test_type_annotations_keep_their_meaning(annotation, value):
     assert _transpile(f"{annotation} pf_value = {value}")
 
 
+# Recorded on TradingView: a variable and a parameter, with a default and
+# without one, may have the name of a type.
+@pytest.mark.parametrize("body", [
+    "{name} = 5", "pf_echo({name}) => 1.0", "pf_echo({name} = 1) => 1.0",
+])
 @pytest.mark.parametrize("name", TYPE_NAMES)
-def test_type_keyword_is_still_refused_as_a_variable_name(name):
-    assert _error(f"{name} = 5").phase == Phase.PARSER
+def test_type_keyword_names_a_variable_or_a_parameter(name, body):
+    assert _transpile(body.format(name=name))
 
 
+# Recorded on TradingView: a type and an enum may not.
+@pytest.mark.parametrize("body", ["type {name}\n    float price", "enum {name}\n    first"])
 @pytest.mark.parametrize("name", TYPE_NAMES)
-def test_type_keyword_is_still_refused_as_a_parameter_name(name):
-    assert _error(f"pf_echo({name}) => 1.0").phase == Phase.PARSER
-
-
-@pytest.mark.parametrize("name", TYPE_NAMES)
-def test_type_keyword_parameter_name_with_default_is_still_refused(name):
-    control = _error(f"pf_echo({name}) => 1.0")
-    body = f"pf_echo({name} = 1) => 1.0"
-    diagnostic = _error(body)
-    assert diagnostic.code == control.code
-    assert diagnostic.phase == control.phase == Phase.PARSER
-    assert diagnostic.location.line == control.location.line
-    column = body.index("=") + 1
-    assert diagnostic.location.col == column
-    assert diagnostic.location.end_col == column + len("=")
+def test_type_keyword_is_refused_as_the_name_of_a_type_or_an_enum(name, body):
+    assert _error(body.format(name=name)).phase == Phase.PARSER
 
 
 @pytest.mark.parametrize("call,late_argument", [
