@@ -45,7 +45,7 @@ object of a type this cannot tell keeps every type, while the result of
 `var` array no statement rebinds, else the value moved or copied in;
 reads dereference it, an assignment rebinds it. Every other type keeps
 the `std::vector<T>` copy it always stored. A record built each bar
-copied its growing arrays and the arena keeps every record: memory grew
+copied its growing arrays and the arena kept every record: memory grew
 with the square of the bars (`tests/test_e2e_udt_array_fields.py`).
 A copy of an object (`a.copy()`, `T.copy(a)`) holds the arrays of its
 original until the bar of the copy ends; from the next bar on each object
@@ -57,6 +57,15 @@ array fields as `_PFRetainedArrayField<T>` (`codegen/retained_alias.py`):
 and `_generate_tree` generates the script again with these types
 (`copied_types`). The copy of an `na` object of a type with array fields is
 `na` (`tests/test_object_copy_array_fields.py`).
+- **Objects are freed.** Before a calculation starts, an object that no
+member of the class reaches any more gives its slot back
+(`codegen/object_memory.py`). A new kind of member or field that can hold
+an object needs a form there; without one, a script that uses it frees
+nothing. The next look waits for two new objects for each place that the
+last one passed, so a form that passes many places also counts them
+(`visited`). With `_PF_OBJECTS_CHECKED` defined, a use of a freed object
+ends the run; an ordinary program does not ask, because every read of a
+field would (`tests/test_object_memory.py`).
 - **TA tuple request helpers.** A helper whose value is a
 `request.security` of a TA tuple (`htf() => request.security(t, "D",
 ta.macd(...))`) returns the request's stored result struct

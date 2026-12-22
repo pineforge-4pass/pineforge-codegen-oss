@@ -227,7 +227,7 @@ has no whitespace, and its keys stand in this order, not sorted:
 | --- | --- |
 | `version` | 1 |
 | `recalculates` | whether the declaration sets `calc_on_order_fills = true`; the program then also writes down the changes of its lists that it may have to take back |
-| `lists_in_objects` | whether the script declares a type of its own. The run decides how many objects there are, and each stays in memory until the run ends, so they and the lists in them have no rows |
+| `lists_in_objects` | whether the script declares a type of its own. The run decides how many objects there are, so they and the lists in them have no rows |
 | `longest_list` | the most elements a call gives a list when every length is a constant and no call makes a list longer, also when a run ends its arrays before that; otherwise `null`, and [the end of the run's arrays](#optional-coded-run-failures) holds |
 | `longest_label` | bytes, in UTF-8, of the longest order id, `from_entry`, `oca_name`, comment or alert text; `null` when the run or an input decides one of them |
 | `longest_pattern` | the same for the pattern of `str.match` |

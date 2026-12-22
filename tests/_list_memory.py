@@ -1,11 +1,14 @@
-"""A program's text without its list checks, its list document and its list ends.
+"""A program's text without its list checks, its list document, its list ends
+and what frees its objects.
 
 All are additions: taken out, the text is what the converter wrote before it
-knew an end of a list. Tests that pin older text compare after taking them out.
+knew an end of a list or of an object. Tests that pin older text compare after
+taking them out.
 """
 
 import re
 
+from pineforge_codegen.codegen.object_memory import without_object_memory
 from pineforge_codegen.codegen.run_stops import FORMAT_TEXT_END, TEXT_END_CPP
 from pineforge_codegen.codegen.run_stops import LIST_MEMORY_BEGIN, LIST_MEMORY_END
 
@@ -63,7 +66,7 @@ def without_text_end(cpp: str) -> str:
 
 
 def without_list_memory(cpp: str) -> str:
-    cpp = _BLOCK.sub("", cpp).replace(_RECEIPT, "")
+    cpp = _BLOCK.sub("", without_object_memory(cpp)).replace(_RECEIPT, "")
     pieces = []
     last = 0
     for start, end in list_checks(cpp):

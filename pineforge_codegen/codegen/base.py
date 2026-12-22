@@ -346,6 +346,7 @@ from .helpers import (
     checked_int_length, cpp_code_only, pine_truth_cast,
 )
 from .constant_fold import FoldedBinding, fold_numeric_expression
+from .object_memory import object_lines, object_memory, without_object_memory
 from .session_market import SESSION_MARKET_CPP, SESSION_MARKET_MEMBER
 from .for_loops import TV_FLOAT_STEP_END_CPP
 
@@ -5082,6 +5083,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             )
             self._udt_arena_member_names[type_name] = allocated
             self._all_member_names.add(allocated)
+        if self._udt_defs:
+            self._object_walk_cpp_name = self._allocate_generated_cpp_name(
+                "_PFReach", global_used
+            )
+            self._object_collect_cpp_name = self._allocate_generated_cpp_name(
+                "_pf_free_objects_", member_used
+            )
+            self._all_member_names.add(self._object_collect_cpp_name)
 
     def _writes_plain_member(self, key: int, name: str) -> bool:
         """Whether a chart declaration writes shared storage rather than a local."""
@@ -5646,6 +5655,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    std::vector<std::function<void()>> _pf_undo_;",
                 "    uint64_t _pf_generation_ = 0;",
                 "    bool _pf_active_ = false;",
+                *object_lines(
+                    "    std::size_t _pf_due_ = 4096;    // objects in use at the next collection",
+                    "    std::size_t _pf_visited_ = 0;   // places that the running one has passed",
+                ),
                 "public:",
                 "    struct Snapshot { uint64_t generation; };",
                 f"    {self._udt_undo_coordinator_cpp_name}() = default;",
@@ -5661,6 +5674,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    void reset_for_run() {",
                 "        _pf_undo_.clear();",
                 "        _pf_active_ = false;",
+                *object_lines(
+                    "        _pf_due_ = 4096;",
+                    "        _pf_visited_ = 0;",
+                ),
                 "        // Keep generation monotonic: an old token cannot become valid again.",
                 "    }",
                 "",
@@ -5676,6 +5693,20 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    uint64_t generation() const { return _pf_generation_; }",
                 "    bool active() const { return _pf_active_; }",
                 "    bool empty() const { return _pf_undo_.empty(); }",
+                *object_lines(
+                    "    // A collection passes every place that can hold an object, however few",
+                    "    // objects are new. The next one waits for two new objects for each place,",
+                    "    // so that the walks stay a small share of the making. The objects in use",
+                    "    // are at most those that the last one kept plus twice the places it passed",
+                    "    // (at least 4,096), plus what one calculation makes.",
+                    "    bool collection_due(std::size_t used) const { return used >= _pf_due_; }",
+                    "    void visited(std::size_t places) { _pf_visited_ += places; }",
+                    "    void collected(std::size_t kept) {",
+                    "        // An object that stays is looked into, so it is a place as well.",
+                    "        _pf_due_ = kept + std::max<std::size_t>(4096, 2 * (_pf_visited_ + kept));",
+                    "        _pf_visited_ = 0;",
+                    "    }",
+                ),
                 "    void record(uint64_t generation, std::function<void()> undo) {",
                 "        if (!_pf_active_ || generation != _pf_generation_) {",
                 '            _PF_ENGINE_INVARIANT("invalid UDT undo generation", std::runtime_error);',
@@ -5699,12 +5730,40 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    struct _PFSlot {",
                 "        _PFRecord value;",
                 "        uint64_t logged_generation = 0;",
+                *object_lines(
+                    "        bool live = true;",
+                    "        bool reached = false;",
+                ),
                 "    };",
                 "    std::deque<_PFSlot> _pf_records_;",
                 f"    {self._udt_undo_coordinator_cpp_name}* _pf_coordinator_;",
                 "    std::size_t _pf_checkpoint_size_ = 0;",
                 "    uint64_t _pf_checkpoint_generation_ = 0;",
                 "    bool _pf_checkpoint_active_ = false;",
+                *object_lines(
+                    "    std::vector<int32_t> _pf_used_;     // in the order they were given out",
+                    "    std::size_t _pf_checkpoint_used_ = 0;",
+                    "    std::vector<int32_t> _pf_free_;     // the last one is given out next",
+                    "    std::vector<int32_t> _pf_pending_;  // reached, but not looked into yet",
+                    "",
+                    "    void empty_slot(int32_t id) {",
+                    "        auto& slot = _pf_records_[static_cast<std::size_t>(id)];",
+                    "        // An empty text assigned to a long one may keep its memory. A swap",
+                    "        // gives it back.",
+                    "        _PFRecord freed{};",
+                    "        std::swap(slot.value, freed);",
+                    "        slot.logged_generation = 0;",
+                    "        slot.live = false;",
+                    "    }",
+                    "    // Every read and every write of a field would ask this, so only a",
+                    "    // program that is built for a test does.",
+                    "#ifdef _PF_OBJECTS_CHECKED",
+                    "    void check_live(int32_t id) const {",
+                    "        if (_pf_records_[static_cast<std::size_t>(id)].live) return;",
+                    '        _PF_ENGINE_INVARIANT("a freed object was used", std::runtime_error);',
+                    "    }",
+                    "#endif",
+                ),
                 "",
                 "    void capture(std::size_t index) {",
                 "        if (!_pf_checkpoint_active_) return;",
@@ -5746,16 +5805,37 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        _pf_checkpoint_size_ = 0;",
                 "        _pf_checkpoint_generation_ = 0;",
                 "        _pf_checkpoint_active_ = false;",
+                *object_lines(
+                    "        _pf_used_.clear();",
+                    "        _pf_checkpoint_used_ = 0;",
+                    "        _pf_free_.clear();",
+                    "        _pf_pending_.clear();",
+                ),
                 "        // The arena remains attached to its original coordinator.",
                 "    }",
                 "",
                 "    _PFHandle create(_PFRecord value) {",
+                *object_lines(
+                    "        // With the check, a freed slot is never given out again.",
+                    "#ifndef _PF_OBJECTS_CHECKED",
+                    "        if (!_pf_free_.empty()) {",
+                    "            const int32_t id = _pf_free_.back();",
+                    "            _pf_free_.pop_back();",
+                    "            auto& slot = _pf_records_[static_cast<std::size_t>(id)];",
+                    "            slot.value = std::move(value);",
+                    "            slot.live = true;",
+                    "            _pf_used_.push_back(id);",
+                    "            return _PFHandle{id};",
+                    "        }",
+                    "#endif",
+                ),
                 "        if (_pf_records_.size() > static_cast<std::size_t>(",
                 "                std::numeric_limits<int32_t>::max())) {",
                 '            _PF_LIMIT_STOP("udt_objects", 2147483647LL, "UDT object-ID capacity exceeded");',
                 "        }",
                 "        const auto id = static_cast<int32_t>(_pf_records_.size());",
                 "        _pf_records_.push_back(_PFSlot{std::move(value), 0});",
+                *object_lines("        _pf_used_.push_back(id);"),
                 "        return _PFHandle{id};",
                 "    }",
                 "    _PFHandle copy(_PFHandle value) {",
@@ -5767,6 +5847,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "                || static_cast<std::size_t>(value.__pf_id) >= _pf_records_.size()) {",
                 '            _PF_NA_STOP("udt_object", "UDT access on na or invalid object ID");',
                 "        }",
+                *object_lines(
+                    "#ifdef _PF_OBJECTS_CHECKED",
+                    "        check_live(value.__pf_id);",
+                    "#endif",
+                ),
                 "        const auto index = static_cast<std::size_t>(value.__pf_id);",
                 "        capture(index);",
                 "        return _pf_records_[index].value;",
@@ -5776,12 +5861,52 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "                || static_cast<std::size_t>(value.__pf_id) >= _pf_records_.size()) {",
                 '            _PF_NA_STOP("udt_object", "UDT access on na or invalid object ID");',
                 "        }",
+                *object_lines(
+                    "#ifdef _PF_OBJECTS_CHECKED",
+                    "        check_live(value.__pf_id);",
+                    "#endif",
+                ),
                 "        return _pf_records_[static_cast<std::size_t>(value.__pf_id)].value;",
                 "    }",
                 "    const _PFRecord& read(_PFHandle value) const {",
                 "        return get(value);",
                 "    }",
                 "    std::size_t size() const { return _pf_records_.size(); }",
+                *object_lines(
+                    "    std::size_t used() const { return _pf_used_.size(); }",
+                    "    // A collection: reach() what the script holds, look into each object",
+                    "    // that next_reached() gives, then free the others.",
+                    "    void reach(_PFHandle value) {",
+                    "        if (value.__pf_id < 0",
+                    "                || static_cast<std::size_t>(value.__pf_id) >= _pf_records_.size()) return;",
+                    "        auto& slot = _pf_records_[static_cast<std::size_t>(value.__pf_id)];",
+                    "        if (!slot.live || slot.reached) return;",
+                    "        slot.reached = true;",
+                    "        _pf_pending_.push_back(value.__pf_id);",
+                    "    }",
+                    "    const _PFRecord* next_reached() {",
+                    "        if (_pf_pending_.empty()) return nullptr;",
+                    "        const int32_t id = _pf_pending_.back();",
+                    "        _pf_pending_.pop_back();",
+                    "        return &_pf_records_[static_cast<std::size_t>(id)].value;",
+                    "    }",
+                    "    std::size_t free_unreached() {",
+                    "        _pf_pending_.clear();",
+                    "        std::size_t kept = 0;",
+                    "        for (const int32_t id : _pf_used_) {",
+                    "            auto& slot = _pf_records_[static_cast<std::size_t>(id)];",
+                    "            if (slot.reached) {",
+                    "                slot.reached = false;",
+                    "                _pf_used_[kept++] = id;",
+                    "            } else {",
+                    "                empty_slot(id);",
+                    "                _pf_free_.push_back(id);",
+                    "            }",
+                    "        }",
+                    "        _pf_used_.resize(kept);",
+                    "        return kept;",
+                    "    }",
+                ),
                 "    _PFRecord& record_at(std::size_t index) {",
                 "        capture(index);",
                 "        return _PF_INVARIANT_AT(_pf_records_, index).value;",
@@ -5795,6 +5920,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        }",
                 "        _pf_checkpoint_generation_ = _pf_coordinator_->generation();",
                 "        _pf_checkpoint_size_ = _pf_records_.size();",
+                *object_lines("        _pf_checkpoint_used_ = _pf_used_.size();"),
                 "        _pf_checkpoint_active_ = true;",
                 "        return Snapshot{_pf_checkpoint_generation_,",
                 "                        _pf_checkpoint_size_};",
@@ -5808,6 +5934,16 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "                || !_pf_coordinator_->empty()) {",
                 '            _PF_ENGINE_INVARIANT("invalid UDT checkpoint token", std::runtime_error);',
                 "        }",
+                *object_lines(
+                    "        // A slot taken from the free ones goes back in the same order, so the",
+                    "        // next calculation is given the same numbers.",
+                    "        for (; _pf_used_.size() > _pf_checkpoint_used_; _pf_used_.pop_back()) {",
+                    "            const int32_t id = _pf_used_.back();",
+                    "            if (static_cast<std::size_t>(id) >= snapshot.size) continue;",
+                    "            empty_slot(id);",
+                    "            _pf_free_.push_back(id);",
+                    "        }",
+                ),
                 "        _pf_records_.resize(snapshot.size);",
                 "    }",
                 "};",
@@ -5825,8 +5961,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lines.append(self._retained_alias_plan.runtime())
         from .array_field_width import timestamp_array_fields
         timestamp_fields = timestamp_array_fields(self)
+        # Each record's emitted fields with their C++ types (object_memory.py).
+        self._udt_record_fields: dict[str, list[tuple[str, str]]] = {}
         for type_name, fields in self._udt_defs.items():
             record_type = self._udt_record_cpp_type(type_name)
+            record_fields = self._udt_record_fields[type_name] = []
             lines.append(f"struct {record_type} {{")
             field_specs = self._udt_field_type_specs.get(type_name, {})
             omitted = self._udt_omitted_fields.get(type_name, set())
@@ -5839,12 +5978,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 array_field = self._udt_array_field_cpp(spec, type_name)
                 if array_field is not None:
                     lines.append(f"    {array_field} {self._safe_name(f.name)} = {array_field}();")
+                    record_fields.append((self._safe_name(f.name), array_field))
                     continue
                 cpp_type = self._type_spec_to_cpp(spec)
                 if cpp_type == "int":
                     cpp_type = "int64_t"
                 default = self._default_for_spec(spec)
                 lines.append(f"    {cpp_type} {self._safe_name(f.name)} = {default};")
+                record_fields.append((self._safe_name(f.name), cpp_type))
             lines.append("};")
             lines.append("")
 
@@ -6666,6 +6807,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         lines.append("};")
         lines.append("")
 
+        # 12a. What frees the objects of the script's own types. Without it
+        #      the marked lines above go too, once the text is whole.
+        object_memory_cpp = (object_memory(self, _script_state_declarations)
+                             if self._udt_defs else None)
+        if object_memory_cpp is not None:
+            lines.append(object_memory_cpp)
+
         # 13. extern "C" interface
         self._emit_extern_c(lines)
 
@@ -6716,6 +6864,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._settle_round_steps(lines)
         self._settle_timeframe_from_seconds(lines)
         cpp = "\n".join(lines)
+        if self._udt_defs and object_memory_cpp is None:
+            cpp = without_object_memory(cpp)
         if self._uses_array_slice_views:
             from .array_slice import lower_storage
             cpp = lower_storage(cpp, self)

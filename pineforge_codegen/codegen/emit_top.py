@@ -118,6 +118,7 @@ from ..session_reads import exit_alert_texts
 from .drawing import DRAWING_LIFETIME_CPP, POLYLINE_HANDLE_CPP
 from .helpers import SECURITY_SERIES_MARK, cpp_code_only
 from .memory_sites import note_list
+from .object_memory import object_lines
 from .timeframe_from_seconds import TIMEFRAME_FROM_SECONDS_MARKER, timeframe_from_seconds_cpp
 from .tv_number_format import TV_NUMBER_FORMAT_CPP
 from .tv_string_trim import TV_STRING_TRIM_CPP, TV_STRING_TRIM_MARKER, TV_STRING_TRIM_NAME
@@ -1627,7 +1628,12 @@ private:
         )
         lines.append("    std::optional<_PFScriptState> _pf_script_state_checkpoint_;")
         lines.append("")
+        if getattr(self, "_udt_defs", {}):
+            lines.extend(object_lines(f"    void {self._object_collect_cpp_name}();"))
         lines.append("    void snapshot_script_state() override {")
+        if getattr(self, "_udt_defs", {}):
+            # The checkpoint this one replaces is never gone back to again.
+            lines.extend(object_lines(f"        this->{self._object_collect_cpp_name}();"))
         if journal:
             generation = self._array_journal_generation_name
             lines.append(f"        const auto {generation} = {journal}.next_generation();")
@@ -2431,6 +2437,12 @@ private:
         self._lexical_series_bindings = {}
         self._lexical_known_var_tombstones = set()
         lines.append("    void on_source_bar(const Bar& bar) override {")
+        if self._udt_defs:
+            # No local of the script is alive here. With a checkpoint the
+            # objects are freed where the next one replaces it.
+            lines.extend(object_lines(
+                "        if (!_pf_script_state_checkpoint_) "
+                f"this->{self._object_collect_cpp_name}();"))
 
         # A GeneratedStrategy handle may execute multiple batch runs or
         # streaming lifecycles. BacktestEngine resets broker/base state, but

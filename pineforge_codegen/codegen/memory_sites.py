@@ -340,7 +340,7 @@ def memory_sites_document(emitter) -> str:
     return json.dumps({
         "version": 1,
         "recalculates": emitter.ctx.strategy_params.get("calc_on_order_fills") is True,
-        # An object lives until the run ends, and the run decides how many there are.
+        # The run decides how many objects there are.
         "lists_in_objects": bool(emitter._udt_field_type_specs),
         "longest_list": script.longest_list(),
         "longest_label": script.longest_text(labels + script.alerts),
