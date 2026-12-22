@@ -142,6 +142,7 @@ HOST_MEMBER_NAMES = frozenset({
     "replace",
     "request_currency_rate",
     "restore_script_state",
+    "round_to_mintick",
     "run",
     "runtime_contexts",
     "runtime_security_frontier",
