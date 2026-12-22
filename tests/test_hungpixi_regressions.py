@@ -125,8 +125,11 @@ def test_trade_text_accessors_are_string_typed_without_retyping_numeric_accessor
     for declaration in expected_strings:
         assert declaration in cpp
 
-    # Numeric accessor declarations are intentionally outside this fix.
-    assert "double closedEntryBar = closed_trade_entry_bar_index(i);" in cpp
+    # Numeric accessors stay numbers. A bar number is an integer: the na of a
+    # trade that doesn't exist is an integer sentinel, which a double would keep
+    # as a finite number ("Preserve `na` at numeric boundaries",
+    # docs/reference/known-codegen-quirks.md).
+    assert "int closedEntryBar = closed_trade_entry_bar_index(i);" in cpp
     assert "double closedProfit = closed_trade_profit(i);" in cpp
 
 

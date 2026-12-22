@@ -2295,9 +2295,10 @@ class StmtVisitor:
         """Whether a counted-loop bound can hold the integer na sentinel at run time.
 
         The header guard is needed only for a bound that reads a history value, spells na,
-        or reads a name the integer-missing analysis cannot prove present. Calls over present
-        arguments (``int(n / 2)``, a helper called with literals) cannot become missing and
-        keep the established C++ of integer loops; a callee's own name is not a value read.
+        reads a trade, which need not exist, or reads a name the integer-missing analysis
+        cannot prove present. Other calls over present arguments (``int(n / 2)``, a helper
+        called with literals) cannot become missing and keep the established C++ of integer
+        loops; a callee's own name is not a value read.
         """
         if operand is None:
             return False
@@ -2305,6 +2306,7 @@ class StmtVisitor:
         callees = {id(part.callee) for part in parts if isinstance(part, FuncCall)}
         return any(
             isinstance(part, (NaLiteral, Subscript))
+            or self._reads_trade_whole_number(part)
             or (isinstance(part, Identifier) and id(part) not in callees
                 and self._integer_na_operand(part))
             for part in parts)
@@ -2424,6 +2426,9 @@ class StmtVisitor:
             na_capable = (
                 guard_na or start_cpp != f"({start})"
                 or end_cpp != f"({end})" or step_cpp != f"({step})"
+                or any(self._reads_trade_whole_number(part)
+                       for bound in (node.start, node.end, node.step)
+                       for part in self._walk_ast(bound))
             )
         lines.append(f"{inner}{counter_cpp_type} {e_var} = {end_cpp};")
         lines.append(f"{inner}{counter_cpp_type} {step_var} = {step_cpp};")

@@ -2987,6 +2987,9 @@ class ExprVisitor:
             cpp_t = reference_cpp or self._infer_type(node.object)
             if reference_cpp is not None or cpp_t in ("double", "int", "int64_t", "bool"):
                 inner = self._visit_expr(node.object)
+                if cpp_t == "double":
+                    # Arithmetic over whole numbers gives an integer na.
+                    inner = self._coerce_int_slot(inner, node.object, cpp_t)
                 idx_int = self._history_offset_cpp(idx, node.index)
                 return (
                     f"([&]() -> {cpp_t} {{ "

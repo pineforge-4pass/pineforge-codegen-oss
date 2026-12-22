@@ -2539,6 +2539,20 @@ class TypeInferer:
             return self._coerce_int_slot(cpp_val, value_node, "int")
         return cpp_val
 
+    def _nz_default_is_double(self, node) -> bool:
+        """Whether only the 0.0 of an ``nz(x)`` makes ``node`` a C++ double.
+
+        ``nz(x)`` of a whole number is written with that default, and an
+        ``int`` slot narrows the value by itself. Braces don't.
+        """
+        if self._emitted_value_is_double(node):
+            return False
+        if isinstance(node, (UnaryOp, BinOp, Ternary)):
+            return emitted_operator_is_double(
+                node, self._nz_default_is_double, self._infer_type)
+        return (isinstance(node, FuncCall) and len(node.args) == 1
+                and self._resolve_callee(node.callee) == ("nz", None))
+
     def _widen_int_slot(self, cpp_type: str, expr, owner_info=None) -> str:
         """``int64_t`` for an ``int`` slot ``expr`` gives a 64-bit value."""
         if cpp_type == "int" and (
@@ -5195,6 +5209,13 @@ class TypeInferer:
             )
         return False
 
+    @staticmethod
+    def _reads_trade_whole_number(node) -> bool:
+        """A trade's time or bar number: na where the trade doesn't exist."""
+        record = (sigs.TRADE_ACCESSOR_FUNCTIONS.get(member_path(node.callee))
+                  if isinstance(node, FuncCall) else None)
+        return record is not None and record.primary.return_type == PineType.INT
+
     def _expr_is_int64_builtin(self, expr) -> bool:
         """True if ``expr`` is a top-level int64-returning Pine builtin: either a
         call to one of ``INT64_BUILTINS`` (``time(...)``, ``input.time(...)``,
@@ -5757,8 +5778,10 @@ class TypeInferer:
                 # Already spelled as an explicit, na-preserving cast.
                 return False
             if namespace is None and func_name == "nz" and node.args:
-                # ``nz(x)`` / ``nz(x, y)`` keep the replaced value's type.
-                return self._emitted_value_is_double(node.args[0], _memo=_memo)
+                # ``nz(x)`` keeps the replaced value's type. ``nz(x, y)`` is
+                # C++'s common type of both.
+                return any(self._emitted_value_is_double(arg, _memo=_memo)
+                           for arg in node.args[:2])
             if namespace == "timeframe" and func_name == "in_seconds":
                 return False
             if namespace == "session":
@@ -7093,18 +7116,15 @@ class TypeInferer:
             if (namespace == "request" and func_name == "security"
                     and self._security_call_returns_string(node)):
                 return "std::string"
-            # Nested trade-accessor calls bypass the flat namespace signature
-            # table.  Their textual metadata accessors return std::string from
-            # the runtime, so hintless locals must not use the double fallback.
-            if (isinstance(node.callee, MemberAccess)
-                    and isinstance(node.callee.object, MemberAccess)
-                    and isinstance(node.callee.object.object, Identifier)
-                    and node.callee.object.object.name == "strategy"
-                    and node.callee.object.member in ("closedtrades", "opentrades")
-                    and func_name in (
-                        "entry_id", "exit_id", "entry_comment", "exit_comment",
-                    )):
-                return "std::string"
+            # A reading of a trade has a record of its own, beside the flat
+            # namespace tables. A whole number of a trade that doesn't exist
+            # is the integer na, and only an integer type is checked for it:
+            # the double fallback would keep it as a finite number.
+            record = sigs.TRADE_ACCESSOR_FUNCTIONS.get(member_path(node.callee))
+            if record is not None:
+                if self._expr_is_int64_builtin(node):
+                    return "int64_t"
+                return PINE_TYPE_TO_CPP[record.primary.return_type]
             # Drawing scalar getter return type (get_text -> std::string,
             # get_x* -> int64_t, get_y*/get_price/get_top/get_bottom -> double).
             if getattr(self, "_uses_drawing", False):
@@ -7319,7 +7339,7 @@ class TypeInferer:
                 ):
                     return "int64_t"
                 return cpp_type
-            return self._first_arm_cpp_type(node.body)
+            return self._selection_slot_type(node, node.body)
         if isinstance(node, SwitchStmt):
             if self._selection_contains_na(node):
                 block_spec = self._type_spec_from_expr(node)
@@ -7332,8 +7352,50 @@ class TypeInferer:
                     ):
                         return "int64_t"
                     return cpp_type
-            return self._first_arm_cpp_type(node.cases[0][1] if node.cases else None)
+            return self._selection_slot_type(node, node.cases[0][1] if node.cases else None)
         return "double"
+
+    def _selection_slot_type(self, node: IfStmt | SwitchStmt, first_body) -> str:
+        """The type of an if/switch as a value: that of its first arm.
+
+        A whole number there that can be missing shares its slot with a
+        decimal or a bare na of another arm as a double, as in ``?:``.
+        """
+        cpp_type = self._first_arm_cpp_type(first_body)
+        # A value can lead back here through the name this selection sets.
+        active = self.__dict__.setdefault("_selection_slot_queries", set())
+        if cpp_type not in NA_PRESERVING_INT_TYPES or id(node) in active:
+            return cpp_type
+        active.add(id(node))
+        try:
+            first, *others = self._selection_leaf_arms(node)
+            if (any(self._selection_node_is_na(arm)
+                    or (self._infer_type(arm) == "double"
+                        and self._emitted_value_is_double(arm)) for arm in others)
+                    and self._integer_na_operand(first)):
+                return "double"
+            return cpp_type
+        finally:
+            active.remove(id(node))
+
+    @classmethod
+    def _selection_leaf_arms(cls, node: IfStmt | SwitchStmt) -> list[ASTNode]:
+        """The values an if/switch can leave, in the order of its arms."""
+        leaves = []
+        pending = [node]
+        while pending:
+            arm = pending.pop()
+            if isinstance(arm, IfStmt):
+                bodies = [arm.body, arm.else_body]
+            elif isinstance(arm, SwitchStmt):
+                bodies = [*(body for _case, body in arm.cases), arm.default_body]
+            else:
+                # A declaration or an assignment leaves the value it stores.
+                leaves.append(arm.value if isinstance(arm, (VarDecl, Assignment)) else arm)
+                continue
+            pending.extend(cls._selection_terminal_expr(body)
+                           for body in reversed(bodies) if body)
+        return leaves
 
     def _first_arm_cpp_type(self, body: list[ASTNode] | None) -> str:
         """The type of the value the first arm of an if/switch leaves."""

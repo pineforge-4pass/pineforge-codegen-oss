@@ -491,6 +491,10 @@ class CallVisitor:
                     "std::string": "string",
                     "int64_t": "int",
                 }.get(inferred_cpp)
+            if (inferred_pine == "int" and f"int.{member}" not in self._func_info_map
+                    and f"float.{member}" in self._func_info_map):
+                # Without a method of its own, a whole number takes the float one.
+                inferred_pine = "float"
             if inferred_pine is not None:
                 receiver_spec = TypeSpec.primitive(inferred_pine)
         receiver_name = method_receiver_type_name(receiver_spec)
@@ -747,7 +751,9 @@ class CallVisitor:
                 finally:
                     self._array_ctor_expected = previous_expected
                 if f_cpp_type == "int64_t":
-                    val = self._coerce_int_slot(val, value_node, "int64_t")
+                    val = self._coerce_int_slot(
+                        val, value_node, "int64_t",
+                        value_is_double=self._nz_default_is_double(value_node) or None)
                     if val == "na<double>()":
                         val = "na<int64_t>()"
                 elif f_cpp_type == "bool":
@@ -924,7 +930,7 @@ class CallVisitor:
             frame["memo"] = saved_memo
 
     def _array_init_value_expr(self, elem_spec: TypeSpec | None, value_node,
-                               store: bool = True, render=None) -> str:
+                               store: bool = True, render=None, braced: bool = False) -> str:
         if isinstance(value_node, NaLiteral):
             if elem_spec is not None and elem_spec.kind == "udt":
                 return self._default_for_spec(elem_spec)
@@ -948,6 +954,10 @@ class CallVisitor:
         if (elem_spec is not None and elem_spec.kind == "primitive"
                 and elem_spec.name == "bool"):
             return self._coerce_bool_expr(rendered, value_node)
+        if (braced and elem_spec is not None and elem_spec.kind == "primitive"
+                and elem_spec.name in ("int", "int64")
+                and self._nz_default_is_double(value_node)):
+            return na_preserving_int_cast(rendered, self._type_spec_to_cpp(elem_spec))
         if (store and elem_spec is not None and elem_spec.kind == "primitive"
                 and elem_spec.name == "int"):
             # A narrow element must preserve missing values even when the
@@ -2060,7 +2070,10 @@ class CallVisitor:
         else:
             cpp = self._visit_expr(arg_node)
         if number_cpp is None:
-            return cpp
+            if param_spec != TypeSpec.primitive("float"):
+                return cpp
+            # A float receiver has no width of its own there.
+            number_cpp = "double"
         number_cpp = self._index_int_type(
             number_cpp, (id(func_info.node), func_info.node.params[param_index]))
         return self._coerce_int_slot(cpp, arg_node, number_cpp)
@@ -3007,7 +3020,7 @@ class CallVisitor:
                 for a in node.args:
                     self._warn_narrow_int_element(a, spec, a)
                 elems = ", ".join(
-                    self._array_init_value_expr(elem_spec, a)
+                    self._array_init_value_expr(elem_spec, a, braced=True)
                     for a in node.args
                 )
                 cpp_type = self._type_spec_to_cpp(spec)
