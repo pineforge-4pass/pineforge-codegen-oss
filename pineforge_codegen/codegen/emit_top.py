@@ -1141,6 +1141,7 @@ private:
         if any(item.get("runtime_context") for item in self._security_calls):
             lines.append("        runtime_contexts().enable_history();")
         seen: set[str] = set()
+        resets: dict[str, str] = {}
         for declaration in declarations:
             name = self._script_state_member_name(declaration)
             if name is None:
@@ -1176,10 +1177,11 @@ private:
                     value = f"decltype(this->{name}){suffix}"
                 else:
                     raise AssertionError(f"unknown generated reset initializer: {declaration!r}")
-            lines.append(f"        this->{name} = {value};")
+            resets[name] = f"        this->{name} = {value};"
+            lines.append(resets[name])
         if not set(constructor_values).issubset(seen) or not udt_state.issubset(seen):
             raise AssertionError("generated lifecycle reset does not cover all constructor/UDT state")
-        self._emit_risk_rule_setup(lines)
+        self._emit_risk_rule_setup(lines, resets)
         if self._has_precalculated_ta():
             lines.append("        if (allow_precalculation) precalculate(bars, n);")
         else:
@@ -1187,35 +1189,77 @@ private:
         lines.append("    }")
         return watchdog_reset_at
 
-    def _emit_risk_rule_setup(self, lines: list[str]) -> None:
+    def _emit_risk_rule_setup(self, lines: list[str], resets: dict[str, str]) -> None:
         # Input overrides are available now, but the chart declarations have
-        # not run. Evaluate only the rules' dependencies in setup locals.
-        setup = risk_rule_setup(
-            self.ctx.ast.body, self.ctx.identifier_binding_nodes,
-            self._writes_by_decl, self._is_stable_inline_input,
+        # not run. Evaluate only the rules' dependencies in setup locals. A
+        # function or a block reads the script's own variable, which holds the
+        # value too until the rules are set.
+        setup, shared = risk_rule_setup(
+            self.ctx.ast.body, self.ctx.identifier_decl_bindings,
+            self._writes_by_decl, self._is_stable_inline_input, self._budget,
         )
         if not setup:
             return
+
+        def storage(stmt, name: str) -> tuple[str, bool, str | None]:
+            """The member of a script name, whether it keeps history, its type."""
+            metadata = self.ctx.var_member_metadata_by_node.get(id(stmt))
+            stored = metadata[1] if metadata is not None else name
+            member = self._safe_name(stored)
+            series = self._binding_is_series(stored, member)
+            return member, series, (self._series_type_for(stored) if series
+                                    else self._scalar_store_cpp_type(stored))
+
         used = set(self._safe_name_occupied)
         saved = self._pending_decl_outer_alias
-        self._pending_decl_outer_alias = dict(saved)
+        aliases = dict(saved)
+        held: list[str] = []
         try:
             for index, stmt in enumerate(setup):
-                if isinstance(stmt, VarDecl):
-                    name = self._allocate_generated_cpp_name(
-                        f"_pf_risk_arg_{index}", used
-                    )
+                self._pending_decl_outer_alias = aliases
+                if isinstance(stmt, ExprStmt):
+                    self._visit_stmt(stmt, lines, indent=2)
+                    continue
+                local = self._allocate_generated_cpp_name(f"_pf_risk_arg_{index}", used)
+                if isinstance(stmt, TupleAssign):
+                    elements = [
+                        storage(stmt, name)[2] or cpp if name != "_" else cpp
+                        for name, cpp in zip(stmt.names, self._tuple_binding_cpp_types(stmt))
+                    ]
+                    cpp_type = f"std::tuple<{', '.join(elements)}>"
+                    parts = {name: f"std::get<{position}>({local})"
+                             for position, name in enumerate(stmt.names) if name != "_"}
+                else:
                     cpp_type = self._type_for_decl(stmt)
+                    if (id(stmt), stmt.name) in shared:
+                        cpp_type = storage(stmt, stmt.name)[2] or cpp_type
+                    parts = {stmt.name: local}
+                if isinstance(stmt.value, (IfStmt, SwitchStmt)):
+                    # A block can declare a name of its own over an alias.
+                    self._pending_decl_outer_alias = saved
+                    value = self._selection_value_expr(
+                        stmt.value, None if isinstance(stmt, TupleAssign) else cpp_type,
+                    ).replace("\n", "\n        ")
+                elif isinstance(stmt, TupleAssign):
+                    value = self._visit_rhs_value(stmt.value, None, cpp_type)
+                else:
                     value = self._visit_rhs_value(stmt.value, stmt.name, cpp_type)
                     value = self._coerce_int_slot(
                         value, stmt.value, self._int_slot_cpp_type(stmt.name, cpp_type)
                     )
-                    lines.append(f"        const {cpp_type} {name} = {value};")
-                    self._pending_decl_outer_alias[stmt.name] = name
-                else:
-                    self._visit_stmt(stmt, lines, indent=2)
+                lines.append(f"        const {cpp_type} {local} = {value};")
+                aliases.update(parts)
+                for name, part in parts.items():
+                    if (id(stmt), name) not in shared:
+                        continue
+                    member, series, _ = storage(stmt, name)
+                    if member in resets:
+                        lines.append(f"        this->{member}.push({part});" if series
+                                     else f"        this->{member} = {part};")
+                        held.append(resets[member])
         finally:
             self._pending_decl_outer_alias = saved
+        lines.extend(held)
 
     def _emit_handle_checkpoint_traits(self, lines: list[str]) -> None:
         """Emit recursive rollback adapters for shared-ID collection state.

@@ -190,7 +190,15 @@ def test_position_dependent_direction_stays_in_the_callback_only():
     ("", "syminfo.mintick > 0 ? 2 : 1"),
     ("tight = input.bool(true)\nbase = input.int(4)\n", "tight ? int(base / 2) : base"),
     ("enum Mode\n    one\n    two\nmode = input.enum(Mode.two)\n", "mode == Mode.one ? 1 : 2"),
-], ids=("pure-call", "initial-capital", "syminfo", "input-aliases", "enum-input"))
+    ("", "syminfo.session == session.regular ? 2 : 1"),
+    # A function's value is as fixed as its arguments and what it reads.
+    ("cap_value() => 10\n", "cap_value()"),
+    ("base = input.int(4)\nscaled(n) =>\n    total = 0\n    for i = 1 to n\n"
+     "        total += i * base\n    total\n", "scaled(2)"),
+    ("cap = switch input.string(\"low\")\n    \"low\" => 1\n    => 2\n", "cap"),
+    ("limits(n) => [n, n * 10]\n[small, large] = limits(input.int(2))\n", "large"),
+], ids=("pure-call", "initial-capital", "syminfo", "input-aliases", "enum-input",
+        "session-name", "function", "function-with-a-loop", "switch", "tuple"))
 def test_a_limit_known_before_the_run_is_set_in_its_setup(declarations, value):
     setup, callback = _risk_setters(transpile(
         _DIRECTION_HEADER + declarations + _FIRST_ENTRY.format(side="long")
@@ -201,14 +209,34 @@ def test_a_limit_known_before_the_run_is_set_in_its_setup(declarations, value):
         assert call.startswith("set_pine_risk_max_position_size((double)(")
 
 
+def test_a_function_in_the_setup_reads_the_script_variable_only_until_the_rules_are_set():
+    cpp = transpile(
+        _DIRECTION_HEADER
+        + "base = input.int(4)\ntreble = base * 3\nshare(part) => treble / part\n"
+        + "strategy.risk.max_position_size(share(2))\n"
+    )
+    (rule,), _ = _risk_setters(cpp)
+    preparation = cpp.split("void prepare_script_run(", 1)[1].split("\n    }", 1)[0]
+    reset, stored, reset_again = [
+        line for line in preparation.splitlines() if "this->treble = " in line
+    ]
+    # Bar 0 finds the variable as it does without the rule.
+    assert reset == reset_again != stored
+    assert preparation.index(stored) < preparation.index(rule) < preparation.rindex(reset)
+
+
 @pytest.mark.parametrize("declarations,value", [
     ("", "close"),
     ("", "strategy.equity / close"),
     ("", "ta.sma(close, 5)"),
     ("", "bar_index + 1"),
     ("lots = 10\nlots := 20\n", "lots"),
-    ("cap_value() => 10\n", "cap_value()"),
-], ids=("price", "equity", "series-call", "bar-index", "reassigned", "function"))
+    ("calls() =>\n    var n = 0\n    n += 1\n    n\n", "calls()"),
+    ("half(v) => v / 2\n", "half(close)"),
+    ("cap = switch\n    bar_index > 0 => 2\n    => 1\n", "cap"),
+    ("", 'request.security(syminfo.tickerid, "1D", 10)'),
+], ids=("price", "equity", "series-call", "bar-index", "reassigned", "function-state",
+        "function-of-the-price", "switch-on-the-bar", "request"))
 def test_a_limit_read_while_the_script_runs_starts_at_its_line(declarations, value):
     setup, callback = _risk_setters(transpile(
         _DIRECTION_HEADER + declarations + _FIRST_ENTRY.format(side="long")

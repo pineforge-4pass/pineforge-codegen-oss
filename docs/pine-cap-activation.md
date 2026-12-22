@@ -18,9 +18,9 @@ it calls `enable_pine_intraday_cap()`. Selection finishes before
 It is constructor configuration, outside script-state reset and rollback.
 
 `strategy.risk.max_intraday_filled_orders(expression)` remains a statement,
-in global scope only. An expression known before the run is also evaluated in
-the run setup, so the limit holds from the first bar; any other expression is
-evaluated only where the source executes it. Limit updates preserve the
+in global scope only. An expression whose value takes a bar is evaluated only
+where the source executes it; every other one is also evaluated in the run
+setup, so the limit holds from the first bar on. Limit updates preserve the
 existing quota and pending obligations. Selection does not evaluate a limit or
 move a statement into the constructor.
 

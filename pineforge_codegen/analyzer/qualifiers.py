@@ -50,11 +50,15 @@ _RISK_RULE_ARGUMENTS = {
     "max_position_size": ("contracts",),
 }
 # Namespaces whose members no bar changes: constants, and what the run fixes
-# before its first bar. Of strategy's own members only a few are such.
+# before its first bar. Of session's and strategy's members only a few are such.
 _FIXED_NAMESPACES = (
-    _CONST_MEMBER_NAMESPACES | _SIMPLE_MEMBER_NAMESPACES | {"math", "dayofweek"}
+    _CONST_MEMBER_NAMESPACES | _SIMPLE_MEMBER_NAMESPACES | {"chart", "math", "dayofweek"}
 )
-_FIXED_STRATEGY_MEMBERS = frozenset({"cash", "initial_capital", "percent_of_equity"})
+_FIXED_MEMBERS = {
+    "session": {"regular", "extended"},
+    "strategy": {"account_currency", "cash", "fixed", "initial_capital", "long",
+                 "percent_of_equity", "short"},
+}
 
 
 def _join(values):
@@ -64,21 +68,19 @@ def _join(values):
 
 def _is_fixed_member(node, enums):
     """``node`` reads a member that holds its value from before the first bar."""
-    if (isinstance(node.object, MemberAccess) and node.object.member == "direction"
-            and ValueBindings.namespace_name(node.object.object) == "strategy"):
-        return node.member in {"long", "short", "all"}
+    if isinstance(node.object, MemberAccess):
+        return (node.object.member in {"commission", "direction", "oca"}
+                and ValueBindings.namespace_name(node.object.object) == "strategy")
     namespace = ValueBindings.namespace_name(node.object)
-    if namespace == "strategy":
-        return node.member in _FIXED_STRATEGY_MEMBERS
+    if namespace in _FIXED_MEMBERS:
+        return node.member in _FIXED_MEMBERS[namespace]
     return namespace in _FIXED_NAMESPACES or namespace in enums
 
 
-def _is_pure_call(node, functions):
-    """``node``'s result is as fixed as its arguments. ``functions`` are the
-    script's own, which may take a built-in's name."""
-    callee = node.callee
+def _is_pure_call(callee):
+    """The result of a built-in call is as fixed as its arguments."""
     if isinstance(callee, Identifier):
-        return callee.name in _PURE_CALLS and callee.name not in functions
+        return callee.name in _PURE_CALLS or callee.name == "timestamp"
     if not isinstance(callee, MemberAccess):
         return False
     namespace = ValueBindings.namespace_name(callee.object)
@@ -86,20 +88,32 @@ def _is_pure_call(node, functions):
         return callee.member not in {"random", "sum"}
     if namespace == "timeframe":
         return callee.member in _PURE_TIMEFRAME_CALLS
-    return namespace in _PURE_CALL_NAMESPACES
+    return namespace in _PURE_CALL_NAMESPACES or namespace in {"color", "syminfo"}
 
 
-def risk_rule_setup(body, bindings, writes, is_scalar_input):
-    """Global risk rules and their immutable dependencies, in source order.
+def _is_series_declaration(node):
+    return (node.annotations or {}).get("qualifier") == "series"
 
-    A rule holds from the first bar, so one whose arguments are known before
-    the run is also set in the run's setup. Unlike qualifier diagnostics,
-    setup needs positive evidence for every operand. Follow bound
-    declarations, never a name or its default value.
+
+def risk_rule_setup(body, bindings, writes, is_scalar_input, budget=None):
+    """The risk rules to set before the first bar, with the declarations
+    their values are made of, in source order, and which of the declared
+    names a script function or a block reads.
+
+    A rule whose value takes a bar begins at its line; every other rule holds
+    from the first bar on. Unlike qualifier diagnostics, setup needs positive
+    evidence for every operand. Follow bound declarations, never a name or
+    its default value.
     """
     enums = {stmt.name for stmt in body if isinstance(stmt, EnumDecl)}
-    functions = {stmt.name for stmt in body if isinstance(stmt, FuncDef)}
-    selected = set()
+    declarations = {
+        id(stmt): stmt for stmt in body if isinstance(stmt, (VarDecl, TupleAssign))
+    }
+    callables = {}
+    for stmt in body:
+        if isinstance(stmt, (FuncDef, MethodDef)):
+            callables.setdefault(stmt.name, []).append(stmt)
+    selected, shared = set(), set()
     for stmt in body:
         if not isinstance(stmt, ExprStmt) or not isinstance(stmt.expr, FuncCall):
             continue
@@ -112,6 +126,8 @@ def risk_rule_setup(body, bindings, writes, is_scalar_input):
         names = _RISK_RULE_ARGUMENTS.get(callee.member)
         if names is None:
             continue
+        if budget is not None:
+            budget.check(stmt.loc, Phase.CODEGEN)
         # Without its value a rule proves nothing; the unit may be left out.
         pending = [call.args[0] if call.args else call.kwargs.get(names[0])]
         for index, name in enumerate(names[1:], 1):
@@ -119,37 +135,66 @@ def risk_rule_setup(body, bindings, writes, is_scalar_input):
                 pending.append(call.args[index])
             elif name in call.kwargs:
                 pending.append(call.kwargs[name])
-        dependencies = set()
+        # Ask each part of the value whether it takes a bar. ``inner`` marks
+        # the parts of a function's body or a block.
+        pending = [(node, False) for node in pending]
+        dependencies, read_inside, walked = set(), set(), set()
         while pending:
-            node = pending.pop()
-            if isinstance(node, _LITERALS):
-                continue
+            node, inner = pending.pop()
+            if node is None or isinstance(node, (Subscript, ForInStmt)):
+                break  # No value, an earlier bar's, or a collection's.
             if isinstance(node, Identifier):
-                decl = bindings.get(id(node))
-                if (not isinstance(decl, VarDecl) or (id(decl), decl.name) in writes
-                        or (decl.annotations or {}).get("qualifier") == "series"):
+                binding = bindings.get(id(node))
+                if binding is None:
+                    if node.name == "na" or ValueBindings.is_ctor_parameter(node):
+                        continue  # The call's argument is a part of its own.
                     break
-                if id(decl) not in dependencies and id(decl) not in selected:
-                    dependencies.add(id(decl))
-                    pending.append(decl.value)
-            elif isinstance(node, UnaryOp):
-                pending.append(node.operand)
-            elif isinstance(node, BinOp):
-                pending.extend((node.left, node.right))
-            elif isinstance(node, Ternary):
-                pending.extend((node.condition, node.true_val, node.false_val))
-            elif isinstance(node, MemberAccess) and _is_fixed_member(node, enums):
-                continue
-            elif isinstance(node, FuncCall) and is_scalar_input(node):
-                continue
-            elif isinstance(node, FuncCall) and _is_pure_call(node, functions):
-                pending.extend((*node.args, *node.kwargs.values()))
+                decl = declarations.get(binding[0])
+                if decl is None:
+                    continue  # A local: its declaration is a part of its own.
+                if binding in writes or _is_series_declaration(decl):
+                    break
+                if inner:
+                    read_inside.add(binding)
+                if binding[0] not in dependencies:
+                    dependencies.add(binding[0])
+                    pending.append((decl.value, isinstance(decl.value, (IfStmt, SwitchStmt))))
+            elif isinstance(node, MemberAccess):
+                if not _is_fixed_member(node, enums):
+                    break
+            elif isinstance(node, FuncCall):
+                if is_scalar_input(node):
+                    continue
+                callee, parts = node.callee, [*node.args, *node.kwargs.values()]
+                name = callee.name if isinstance(callee, Identifier) else None
+                if (isinstance(callee, MemberAccess)
+                        and ValueBindings.namespace_name(callee.object) is None):
+                    name = callee.member  # A method reads its receiver too.
+                    parts.append(callee.object)
+                if name not in callables and not _is_pure_call(callee):
+                    break
+                pending.extend((part, inner) for part in parts)
+                for definition in callables.get(name, ()):
+                    if id(definition) not in walked:
+                        walked.add(id(definition))
+                        defaults = (definition.annotations or {}).get("param_defaults", ())
+                        pending.extend((part, True) for part in (*defaults, *definition.body)
+                                       if part is not None)
+            elif isinstance(node, VarDecl) and (
+                    node.is_var or node.is_varip or _is_series_declaration(node)):
+                break  # A local kept from bar to bar.
+            elif isinstance(node, Assignment):
+                target = ValueBindings.write_declaration(node.target)
+                if target is None or target[0] in declarations:
+                    break
+                pending.append((node.value, inner))
             else:
-                break
+                pending.extend((part, inner) for part in syntax_children(node))
         else:
             selected.update(dependencies)
             selected.add(id(stmt))
-    return [stmt for stmt in body if id(stmt) in selected]
+            shared.update(read_inside)
+    return [stmt for stmt in body if id(stmt) in selected], shared
 
 
 def _declared_qualifiers(definition):

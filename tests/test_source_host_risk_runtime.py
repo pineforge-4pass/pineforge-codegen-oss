@@ -58,7 +58,18 @@ strategy.risk.max_position_size({value})
     ("", "10"),
     ("", "input.float(10)"),
     ("cap = input.float(10)\n", "cap"),
-], ids=("literal", "input", "input-variable"))
+    # (4 + 1) * 2 = 10, through a script variable the function reads.
+    ("base = input.float(4)\nunit = base + 1\ncap(k) => unit * k\n", "cap(2)"),
+    # The input names the first case: 5 * 2 = 10.
+    ('unit = input.float(5)\ncap = switch input.string("low")\n    "low" => unit * 2\n'
+     "    => 30.0\n", "cap"),
+    # The second of 2 and 2 * 5 = 10.
+    ("caps(k) => [k, k * 5]\n[small, large] = caps(2)\n", "large"),
+    # "1" and "0" put together read 10.
+    ('cap(digits) => str.tonumber(digits + "0")\n', 'cap("1")'),
+    ("", "session.regular == session.extended ? 30 : 10"),
+], ids=("literal", "input", "input-variable", "function", "switch", "tuple", "text",
+        "session-name"))
 def test_a_position_cap_below_a_first_bar_entry_holds_for_it(declaration, value) -> None:
     cpp = transpile(_FIRST_BAR_CAP_SOURCE.format(declaration=declaration, value=value))
     driver = r'''
