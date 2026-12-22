@@ -1373,6 +1373,14 @@ class StmtVisitor:
 
         # If/switch expression in assignment: x := if cond ...
         if isinstance(node.value, (IfStmt, SwitchStmt)) and node.op == ":=":
+            if self._is_omitted_udt_field(node.target):
+                # There is no field to write, even in an arm that returns na.
+                # Keep the receiver's effects and run just the chosen arm.
+                receiver = node.target.object
+                if self._expr_has_ordered_effect(receiver, tables=False):
+                    lines.append(f"{pad}static_cast<void>({self._visit_expr(receiver)});")
+                self._visit_stmt(node.value, lines, len(pad) // 4)
+                return
             safe = (
                 self._safe_name(target_name)
                 if target_name

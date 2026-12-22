@@ -1620,6 +1620,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 return types
         return None
 
+    def _is_unstored_table_selection(self, value) -> bool:
+        """A constructor supplies a Pine arm value but no C++ result."""
+        return (isinstance(value, (IfStmt, SwitchStmt))
+                and self._observed_table_types is None
+                and self._value_lacks_result(value, {}, self._is_void_table_call))
+
     def _declares_inert_table(self, stmt: VarDecl) -> bool:
         """An unobserved table only needs code for effects on the right side."""
         if self._observed_table_types is not None:
@@ -1628,6 +1634,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             declares = compact_type(stmt.type_hint) == "table"
         else:
             declares = self._is_table_call(stmt.value) and stmt.value.callee.member == "new"
+        # The expression effect check counts calls and field writes. An arm
+        # can also change a scalar, which must run at the first reach of var.
+        if (declares and self._is_unstored_table_selection(stmt.value)
+                and any(isinstance(part, Assignment) for part in self._walk_ast(stmt.value))):
+            return False
         return declares and (
             stmt.value is None
             or not self._expr_has_ordered_effect(stmt.value, tables=False))

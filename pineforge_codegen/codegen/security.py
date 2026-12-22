@@ -13467,16 +13467,34 @@ class SecurityEmitter:
             walk(node, {})
 
     def _security_require_value(self, node) -> None:
-        """Reject void results before a default-valued emitter can hide them."""
+        """A request can return neither a void result nor a table."""
         from ..diagnostic_codes import render_diagnostic
 
-        if self._value_is_void(node):
+        def unavailable(call):
+            return self._is_void_table_call(call) or self._pine_call_is_void(call)
+
+        # When na() observes tables, a constructor can supply an intermediate
+        # argument. The table itself still cannot be the requested result.
+        tables = self._observed_table_types
+        if ((tables is not None and tables.type_of(node) == "table")
+                or self._value_lacks_result(node, {}, unavailable)):
             message, hint = render_diagnostic("PF-E3102", {})
             self._codegen_error(node.callee if isinstance(node, FuncCall) else node,
                                 message, hint=hint)
 
+    def _pine_call_is_void(self, call) -> bool:
+        # A backtest can omit a table constructor without changing its Pine type.
+        if self._is_table_call(call):
+            return call.callee.member != "new"
+        name, namespace = self._resolve_callee(call.callee)
+        return (self._call_is_void(call) or self._is_skip_expr(call)
+                or sigs.get_return_type(namespace, name, len(call.args)) == PineType.VOID)
+
     def _value_is_void(self, node, bindings=None) -> bool:
-        """Share requested-value classification with ordinary selection checks.
+        return self._value_lacks_result(node, bindings, self._pine_call_is_void)
+
+    def _value_lacks_result(self, node, bindings, unavailable) -> bool:
+        """Follow the bindings and calls that supply a result in this context.
 
         A list denotes an arm body, including the bindings before its terminal.
         """
@@ -13531,10 +13549,7 @@ class SecurityEmitter:
                         if key not in functions:
                             functions[key] = block(info.node.body, {}, active)
                         return functions[key]
-                name, namespace = self._resolve_callee(value.callee)
-                return (self._call_is_void(value) or self._is_skip_expr(value)
-                        or self._is_void_table_call(value)
-                        or sigs.get_return_type(namespace, name, len(value.args)) == PineType.VOID)
+                return unavailable(value)
             return False
 
         local = {} if bindings is None else bindings

@@ -4,6 +4,8 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
+from tests._compile import compile_cpp
+from tests.test_argument_order import _run
 
 
 PLAIN_SOURCE = '''//@version=6
@@ -258,3 +260,121 @@ plot(x)
 def test_requested_selection_keeps_its_existing_refusal():
     diagnostic = assert_located_refusal(REQUEST_SOURCE, "PF-E3102", 7, 62)
     assert diagnostic.args == {}
+
+
+TABLE_HEADER = HEADER + 'shown = input.bool(true, "Show")\n'
+
+
+@pytest.mark.parametrize("body", (
+    pytest.param('''var table board = if shown
+    table.new(position.top_right, 1, 1)
+else
+    table.new(position.top_left, 1, 1)
+''', id="if-two-tables"),
+    pytest.param('''table board = switch bar_index
+    0 => table.new(position.top_right, 1, 1)
+    => na
+''', id="switch-value-na"),
+    pytest.param('''board = switch
+    shown => table.new(position.top_right, 1, 1)
+    => table(na)
+''', id="switch-condition-cast"),
+    pytest.param('''board = if shown
+    table.new(position.top_right, 1, 1)
+''', id="if-without-else"),
+    pytest.param('''var table board = na
+board := switch
+    shown => table.new(position.top_right, 1, 1)
+''', id="reassign-without-default"),
+    pytest.param('''type Panel
+    table grid
+    int rows
+var panel = Panel.new(rows = 1)
+panel.grid := if shown
+    table.new(position.top_right, 1, 1)
+else
+    na
+''', id="reassign-field"),
+    pytest.param('''type Panel
+    table grid
+    int rows
+method place(Panel this, table board, bool show) =>
+    this.grid := if show
+        board
+    else
+        na
+    this.rows
+var panel = Panel.new(rows = 1)
+rows = panel.place(table.new(position.top_right, 1, 1), shown)
+''', id="reassign-field-from-parameter"),
+    pytest.param('''choose(bool show) =>
+    if show
+        table.new(position.top_right, 1, 1)
+    else
+        table(na)
+board = choose(shown)
+''', id="function-result"),
+    pytest.param('''make() => table.new(position.top_right, 1, 1)
+var table other = table.new(position.top_left, 1, 1)
+board = if shown
+    make()
+else
+    other
+''', id="function-and-binding"),
+))
+def test_table_selection_compiles_without_a_presence_check(body):
+    # Recorded on TradingView: an arm that makes a table gives that table, and
+    # a missing arm gives na.
+    cpp = transpile(TABLE_HEADER + body)
+    assert "/* unknown */" not in cpp
+    compile_cpp(cpp, label="table selection")
+
+
+def test_table_initializer_runs_only_the_selected_order_once():
+    cpp = transpile(TABLE_HEADER + '''var table board = if shown
+    strategy.order("shown", strategy.long, qty = 1)
+    table.new(position.top_right, 1, 1)
+else
+    strategy.order("hidden", strategy.long, qty = 2)
+    table.new(position.top_left, 1, 1)
+units = strategy.position_size
+string filled = ""
+if strategy.opentrades > 0
+    filled := strategy.opentrades.entry_id(0)
+''')
+    # Show defaults to true. The var initializer places one order on the
+    # first bar, it fills on the second, and the third sees no repeat.
+    assert _run(cpp, ("units", "filled"), label="table order", bars=3) == "1|shown\n"
+
+
+def test_table_initializer_keeps_a_counter_update_without_an_order():
+    cpp = transpile(TABLE_HEADER + '''var int visits = 0
+var table board = if shown
+    visits += 1
+    table.new(position.top_right, 1, 1)
+else
+    visits += 10
+    na
+''')
+    # Only the first arm runs, once for the lifetime of the var.
+    assert _run(cpp, ("visits",), label="table counter", bars=3) == "1\n"
+
+
+def test_table_cell_and_constructor_are_mixed_arms():
+    source = TABLE_HEADER + '''var table other = table.new(position.top_left, 1, 1)
+board = if shown
+    table.cell(other, 0, 0, "Ready")
+else
+    table.new(position.top_right, 1, 1)
+'''
+    # table.cell writes to a table but returns nothing, unlike table.new.
+    diagnostic = assert_located_refusal(source, "PF-E5088", 5, 9)
+    assert diagnostic.args == {"kind": "if"}
+    assert "one returns a value and another returns nothing" in diagnostic.message
+
+
+def test_requested_table_keeps_its_existing_refusal():
+    call = ("board = request.security(syminfo.tickerid, timeframe.period, "
+            "table.new(position.top_right, 1, 1))")
+    # A table cannot be the result of a request. The callee is located at new.
+    assert_located_refusal(HEADER + call + "\n", "PF-E3102", 3, call.index("new") + 1)
