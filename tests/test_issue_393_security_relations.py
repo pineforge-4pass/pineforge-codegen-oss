@@ -56,7 +56,11 @@ plot(currentV + heldV)
     )
     assert body.count("_sec0_heldIndex = ") == 2
     assert "_req_sec_0_0 = _sec0_bar_index_;" in body
-    assert "_req_sec_0_1 = _sec0_heldIndex;" in body
+    # The held index starts at na. Check it before converting to the
+    # requested result's double, where the integer sentinel would be finite.
+    held = body.split("_req_sec_0_1 = ", 1)[1].splitlines()[0]
+    assert held.count("_sec0_heldIndex") == 1
+    assert "is_na(" in held and "na<double>()" in held
 
 
 def test_p3_2b_selected_and_later_reads_share_each_compound_write():

@@ -6117,28 +6117,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     for stmt in self._security_mutable_source_stmts(name, pre_call):
                         hist_fields |= self._collect_security_ohlc_hist_fields(stmt)
                 self._security_ohlc_hist_fields_by_sec[sec_id] = hist_fields
-                for i, el in enumerate(expr_node.elements):
-                    epoch = self._security_tuple_epoch_element(item, i)
-                    ctype = (
-                        "int64_t" if epoch else self._infer_cpp_type_for_security_elem(el)
-                    )
-                    if ctype == "int" and item.get("foreign"):
-                        # Other integer elements from another symbol keep
-                        # their double storage and missing value.
-                        ctype = "double"
+                for i in range(len(expr_node.elements)):
+                    ctype, default = self._security_tuple_member(item, i)
                     if ctype.startswith("std::vector<"):
                         lines.append(f"    {ctype} _req_sec_{sec_id}_{i}{{}};")
                     else:
-                        default = "na<int64_t>()" if epoch else {
-                            "double": "na<double>()",
-                            "bool": "false",
-                            "int": "0",
-                            "std::string": 'std::string("")',
-                        }.get(ctype, self._default_for_type(ctype))
                         lines.append(
                             f"    {ctype} _req_sec_{sec_id}_{i} = {default};"
                         )
             elif returns_tuple and tuple_size and tuple_size > 0:
+                self._security_eval_info[sec_id]["tuple_integer_positions"] = (
+                    self._security_tuple_integer_positions(item)
+                )
                 self._security_ohlc_hist_fields_by_sec[sec_id] = (
                     self._collect_security_ohlc_hist_fields_for_call(state_item)
                 )

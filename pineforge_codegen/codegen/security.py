@@ -5712,6 +5712,22 @@ class SecurityEmitter:
             for item in tuple_element_types
         ]
 
+    def _security_tuple_integer_positions(self, item: dict) -> dict[int, set[int]]:
+        """Integer positions published by a helper, across all return arms.
+
+        A tuple unpacked *inside* the helper still has its own types. Only
+        the returned literals feed the request's double slots. Substituting
+        block locals can copy a literal but keeps its original annotations.
+        """
+        payload = item["expr_node"]
+        literals, _ = self._tuple_literals(payload, None)
+        families = [item.get("tuple_element_types", ())]
+        families.extend((literal.annotations or {}).get("pf_tuple_element_types", ())
+                        for literal, _ in literals)
+        positions = {i for types in families for i, family in enumerate(types)
+                     if family == PineType.INT}
+        return {id(literal.annotations): positions for literal, _ in literals}
+
     @classmethod
     def _security_tuple_result_default(
         cls,
@@ -11058,11 +11074,13 @@ class SecurityEmitter:
                     el_cpp = self._index_int_in_slot(el, el_cpp)
                 if epoch:
                     el_cpp = na_preserving_int_cast(el_cpp, "int64_t")
+                elif elem_t == "int64_t" and self._security_tuple_is_integer(item, i):
+                    el_cpp = self._coerce_double_slot(el_cpp, None)
                 elif self._security_foreign(sec_id) and elem_t == "int":
                     # Held as a double (base.py): the integer's na stays na.
                     el_cpp = ("[](auto _pf_v) { return is_na(_pf_v) ? na<double>() "
                               f": static_cast<double>(_pf_v); }}({el_cpp})")
-                elif elem_t in ("int", "int64_t") and (self._index_int_widths or any(
+                elif elem_t == "int64_t" and (self._index_int_widths or any(
                         isinstance(sub, Subscript)
                         and id(sub) in self._security_double_hist_nodes
                         for sub, _depth in iter_ast_nodes(el))):
@@ -11070,7 +11088,9 @@ class SecurityEmitter:
                     # members``), and so is a number that can be infinite: it
                     # narrows na-preserving into the integer element (quirk 9).
                     el_cpp = na_preserving_int_cast(el_cpp, elem_t)
-                elif elem_t == "double":
+                elif elem_t in ("int", "double"):
+                    # Check a nullable integer at its original width before
+                    # publishing it. A present value needs no conversion.
                     el_cpp = self._security_float_cpp(el_cpp, el)
                 lines.append(f"        _req_sec_{sec_id}_{i} = {el_cpp};")
             self._emit_security_ohlc_hist_pushes(sec_id, lines)
@@ -11271,8 +11291,7 @@ class SecurityEmitter:
             expr_node = item["expr_node"]
             returns_tuple = item.get("returns_tuple", False)
             tuple_size = item.get("tuple_size", 0)
-            if self._security_foreign(sec_id):
-                # Foreign results have their own storage types for missing values.
+            if self._security_foreign(sec_id) and not returns_tuple:
                 self._emit_foreign_security_clear(item, lines)
                 continue
             if item.get("is_lower_tf_array"):
@@ -11287,23 +11306,12 @@ class SecurityEmitter:
                 continue
             if returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
                 lines.append(f"            case {sec_id}:")
-                for i, el in enumerate(expr_node.elements):
-                    if self._security_tuple_epoch_element(item, i):
-                        lines.append(f"                _req_sec_{sec_id}_{i} = na<int64_t>();")
-                        continue
-                    ctype = self._infer_cpp_type_for_security_elem(el)
-                    if ctype == "double":
-                        lines.append(f"                _req_sec_{sec_id}_{i} = na<double>();")
-                    elif ctype == "bool":
-                        lines.append(f"                _req_sec_{sec_id}_{i} = false;")
-                    elif ctype == "int":
-                        lines.append(f"                _req_sec_{sec_id}_{i} = 0;")
-                    elif ctype == "std::string":
-                        lines.append(f'                _req_sec_{sec_id}_{i} = std::string("");')
-                    elif ctype.startswith("std::vector<"):
+                for i in range(len(expr_node.elements)):
+                    ctype, default = self._security_tuple_member(item, i)
+                    if ctype.startswith("std::vector<"):
                         lines.append(f"                _req_sec_{sec_id}_{i}.clear();")
                     else:
-                        lines.append(f"                _req_sec_{sec_id}_{i} = 0;")
+                        lines.append(f"                _req_sec_{sec_id}_{i} = {default};")
                 lines.append("                break;")
             elif returns_tuple and tuple_size and tuple_size > 0:
                 site = self._get_ta_site(expr_node)
@@ -11349,47 +11357,9 @@ class SecurityEmitter:
         reads na there. The requested context's own history (``close[1]``,
         ``ta.*``) is that symbol's and carries on at its next bar."""
         sec_id = item["sec_id"]
-        expr_node = item["expr_node"]
-        returns_tuple = item.get("returns_tuple", False)
-        tuple_size = item.get("tuple_size", 0)
         lines.append(f"            case {sec_id}:")
         if item.get("is_lower_tf_array"):
             lines.append(f"                {self._lower_tf_clear_cpp(item)}")
-        elif returns_tuple and tuple_size and tuple_size > 0 and isinstance(expr_node, TupleLiteral):
-            for i, el in enumerate(expr_node.elements):
-                if self._security_tuple_epoch_element(item, i):
-                    lines.append(f"                _req_sec_{sec_id}_{i} = na<int64_t>();")
-                    continue
-                ctype = self._infer_cpp_type_for_security_elem(el)
-                value = {
-                    "double": "na<double>()",
-                    "bool": "false",
-                    "int": "na<double>()",
-                    "std::string": 'std::string("")',
-                }.get(ctype)
-                if ctype.startswith("std::vector<"):
-                    lines.append(f"                _req_sec_{sec_id}_{i}.clear();")
-                else:
-                    lines.append(f"                _req_sec_{sec_id}_{i} = "
-                                 f"{value or self._default_for_type(ctype)};")
-        elif returns_tuple and tuple_size and tuple_size > 0:
-            site = self._get_ta_site(expr_node)
-            ta_name = self._ta_name_from_site(site) if site is not None else ""
-            ctype = {
-                "macd": "ta::MACDResult",
-                "supertrend": "ta::SupertrendResult",
-                "dmi": "ta::DMIResult",
-                "bb": "ta::BBResult",
-                "kc": "ta::KCResult",
-                "vwap_bands": "ta::VWAPBandsResult",
-            }.get(
-                ta_name,
-                self._security_helper_tuple_cpp_type(
-                    tuple_size, item.get("tuple_element_types", ())),
-            )
-            default = self._security_tuple_result_default(
-                ctype, tuple_size, item.get("tuple_element_types", ()))
-            lines.append(f"                _req_sec_{sec_id} = {default};")
         else:
             na_cpp = "na<std::string>()" if item.get("string_result") else "na<double>()"
             lines.append(f"                _req_sec_{sec_id} = {na_cpp};")
@@ -12677,8 +12647,10 @@ class SecurityEmitter:
                     security_mutable_names, helper_binding_stack, emitted_lines))
             if staged is not None:
                 return staged
+            integers = self._security_eval_info[sec_id].get(
+                "tuple_integer_positions", {}).get(id(expr_node.annotations), ())
             elements = []
-            for element in expr_node.elements:
+            for index, element in enumerate(expr_node.elements):
                 value = self._build_security_expr(
                     sec_id,
                     element,
@@ -12689,11 +12661,17 @@ class SecurityEmitter:
                     helper_binding_stack,
                     emitted_lines,
                 )
-                # Here ``?:`` joins the tuples of the arms: they have one type.
-                elements.append(
-                    self._index_int_in_slot(element, value)
-                    if self._index_int_place(element) is None
-                    else self._coerce_double_slot(value, None))
+                keeps_infinity = self._index_int_place(element) is not None
+                if not keeps_infinity:
+                    value = self._index_int_in_slot(element, value)
+                if keeps_infinity or index in integers:
+                    # Convert before make_tuple loses the original sentinel
+                    # width. Even a literal must agree with a double in the
+                    # other arm of a tuple-valued conditional.
+                    value = self._coerce_double_slot(value, None)
+                    if index in integers and self._INTEGRAL_CPP_TEXT.match(value):
+                        value = f"static_cast<double>({value})"
+                elements.append(value)
             return f"std::make_tuple({', '.join(elements)})"
 
         if (

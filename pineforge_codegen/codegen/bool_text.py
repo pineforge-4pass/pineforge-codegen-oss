@@ -9,12 +9,13 @@ from ..analyzer.value_bindings import ValueBindings
 from ..ast_nodes import (
     Assignment, BinOp, BoolLiteral, ExprStmt, FuncCall, FuncDef, Identifier,
     IfStmt, MemberAccess, MethodDef, NumberLiteral, StringLiteral, Subscript,
-    SwitchStmt, Ternary, UnaryOp, VarDecl,
+    SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl,
 )
 from ..drawing_all import drawing_all_result_spec
 from ..errors import Phase
 from ..limits import iter_ast_nodes, syntax_children
 from ..symbols import PineType, TypeSpec
+from ..unread_results import _last_values
 
 
 _BOOL = TypeSpec.primitive("bool")
@@ -154,6 +155,8 @@ class BoolTextTypes:
             binding = self._binding_of(value)
             if binding is not None:
                 declaration = self.nodes.get(binding[0])
+                if isinstance(declaration, TupleAssign):
+                    return spec(declaration.value, env, declaration.names.index(binding[1]))
                 if not isinstance(declaration, VarDecl):
                     return None
                 if declaration.type_hint:
@@ -174,14 +177,14 @@ class BoolTextTypes:
                     return symbol.type_spec or _PRIMITIVES.get(symbol.pine_type)
             return None
 
-        def call_type(value, env):
+        def call_type(value, env, position=None):
             user = self.user_calls.get(id(value))
             if user is not None:
                 info, args = user
                 bound = dict(env)
                 for param, arg in zip(info.node.params, args):
                     bound[(info.name, param)] = spec(arg, env)
-                return spec(self._terminal(info.node.body), bound)
+                return spec(self._terminal(info.node.body), bound, position)
 
             callee = value.callee
             namespace = None
@@ -201,6 +204,11 @@ class BoolTextTypes:
                 return None
             method_receiver = receiver
             full_name = f"{namespace}.{member}" if namespace else member
+            if position is not None:
+                if full_name == "request.security":
+                    payload = value.args[2] if len(value.args) > 2 else value.kwargs.get("expression")
+                    return spec(payload, env, position)
+                return None
             template = (callee.annotations or {}).get("template_args", ())
             if namespace in ("array", "matrix") and (
                     member == "new" or (namespace == "array" and member.startswith("new_"))):
@@ -286,10 +294,25 @@ class BoolTextTypes:
                 return call_type(value, env)
             return None
 
-        def spec(value, env):
+        def tuple_part(value, env, position):
+            # Join only the selected position: the other parts need not
+            # have the same type in every arm. Keep each call's arguments
+            # bound until we reach the expression that supplies this part.
+            if isinstance(value, TupleLiteral):
+                if position < len(value.elements):
+                    return spec(value.elements[position], env)
+            elif isinstance(value, TupleAssign):
+                return spec(value.value, env, position)
+            elif isinstance(value, FuncCall):
+                return call_type(value, env, position)
+            elif isinstance(value, (IfStmt, SwitchStmt)):
+                return join(spec(arm, env, position) for arm in _last_values(value))
+            return None
+
+        def spec(value, env, position=None):
             if value is None:
                 return None
-            key = (id(value), _bindings_key(env))
+            key = (id(value), _bindings_key(env), position)
             if key in cache:
                 return cache[key]
             if key in visiting:
@@ -299,7 +322,8 @@ class BoolTextTypes:
                 self.budget.check(getattr(value, "loc", None), Phase.CODEGEN)
             visiting.add(key)
             try:
-                result = infer(value, env)
+                result = (infer(value, env) if position is None
+                          else tuple_part(value, env, position))
                 cache[key] = result
                 return result
             finally:

@@ -1771,6 +1771,13 @@ class StmtVisitor:
                     # A later write can widen the member beyond the returned
                     # element. Translate the sentinel before changing widths.
                     value = na_preserving_int_cast(value, destination)
+                elif (destination in NA_PRESERVING_INT_TYPES
+                      and element_type == "double"
+                      and self._security_tuple_is_integer(
+                          self._requested_tuple_source(node.value), idx)):
+                    # The chart may keep integer history even though the
+                    # request publishes a missing integer as floating na.
+                    value = na_preserving_int_cast(value, destination)
                 elif (destination == "double" and element_type in NA_PRESERVING_INT_TYPES
                         and (self._requested_tuple_epoch_value(node.value, idx)
                              or source is None

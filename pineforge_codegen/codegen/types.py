@@ -7096,24 +7096,46 @@ class TypeInferer:
             return self._expr_returns_wide_int(
                 payload.elements[index], owner, set(), item.get("callsite_idx"))
 
-    def _requested_tuple_epoch_value(self, value, index: int, depth: int = 0) -> bool:
+    @staticmethod
+    def _security_tuple_is_integer(item: dict | None, index: int) -> bool:
+        """A Pine integer, distinct from a color held in the same C++ width."""
+        families = item.get("tuple_element_types", ()) if item else ()
+        return index < len(families) and families[index] == PineType.INT
+
+    def _security_tuple_member(self, item: dict, index: int) -> tuple[str, str]:
+        """Storage and missing value of a literal request tuple position."""
+        if self._security_tuple_epoch_element(item, index):
+            return "int64_t", "na<int64_t>()"
+        cpp = self._infer_cpp_type_for_security_elem(item["expr_node"].elements[index])
+        # A request can be missing even when its expression always has a
+        # value. Publish ordinary integers like prices, on either symbol.
+        if cpp in ("int", "double") or (
+                cpp == "int64_t" and self._security_tuple_is_integer(item, index)):
+            return "double", "na<double>()"
+        return cpp, self._default_for_type(cpp)
+
+    def _requested_tuple_epoch_value(self, value, index: int) -> bool:
         """Whether a tuple position forwards an epoch from a literal request."""
+        item = self._requested_tuple_source(value)
+        return item is not None and self._security_tuple_epoch_element(item, index)
+
+    def _requested_tuple_source(self, value, depth: int = 0) -> dict | None:
+        """The request supplying a tuple, including through a wrapper."""
         if isinstance(value, ExprStmt):
             value = value.expr
         elif isinstance(value, TupleAssign):
             value = value.value
         if depth > 32 or not isinstance(value, FuncCall):
-            return False
+            return None
         func_name, namespace = self._resolve_callee(value.callee)
         if namespace == "request" and func_name == "security":
-            item = self._security_call_for_request(value)
-            return item is not None and self._security_tuple_epoch_element(item, index)
+            return self._security_call_for_request(value)
         info = self._func_info_map.get(func_name) if namespace is None else None
         node = getattr(info, "node", None)
         if (node is None or not node.body
                 or not getattr(info, "returns_tuple", False)):
-            return False
-        return self._requested_tuple_epoch_value(node.body[-1], index, depth + 1)
+            return None
+        return self._requested_tuple_source(node.body[-1], depth + 1)
 
     def _infer_cpp_type_for_security_elem(self, node) -> str:
         """C++ type for one element of the ``request.security(..., expr, ...)`` payload.
@@ -7828,11 +7850,8 @@ class TypeInferer:
                 payload = item["expr_node"]
                 if isinstance(payload, TupleLiteral):
                     return [
-                        "int64_t" if self._security_tuple_epoch_element(item, index)
-                        else "double" if item.get("foreign") and cpp_t == "int"
-                        else cpp_t
-                        for index, cpp_t in enumerate(map(
-                            self._infer_cpp_type_for_security_elem, payload.elements))
+                        self._security_tuple_member(item, index)[0]
+                        for index in range(len(payload.elements))
                     ]
                 return self._security_tuple_element_cpp_types(
                     count, item.get("tuple_element_types", ()))
