@@ -53,16 +53,19 @@ def _assert_series_warning(left, right):
     assert "records under" in left
 
 
+# Recorded on TradingView: an own method ``abs`` called on a variable ``math`` is
+# refused, "math.abs() constructs cannot shadow existing built-in functions". The
+# methods with an argument below have names that no namespace has.
 def test_tainted_math_method_argument():
     def diagnostic(receiver):
         return _financial_diagnostic(f"""\
-method abs(float base, float change) =>
+method above(float base, float change) =>
     if change > base
         runtime.error("high")
     base - change
 float {receiver} = close
 other = {FINANCIAL}
-plot({receiver}.abs(other))
+plot({receiver}.above(other))
 """)
 
     _assert_series_warning(diagnostic("math"), diagnostic("price"))
@@ -85,13 +88,13 @@ plot({receiver}.length())
 def test_tainted_str_method_keyword():
     def diagnostic(receiver):
         return _financial_diagnostic(f"""\
-method contains(float limit, float sample) =>
+method holds(float limit, float sample) =>
     if sample > limit
         runtime.error("outside")
     sample <= limit
 float {receiver} = high
 other = {FINANCIAL}
-plot({receiver}.contains(sample = other) ? 1 : 0)
+plot({receiver}.holds(sample = other) ? 1 : 0)
 """)
 
     _assert_series_warning(diagnostic("str"), diagnostic("bound"))
