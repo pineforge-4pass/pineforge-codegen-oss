@@ -7,7 +7,6 @@ AnalyzerContext for the code generator.
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import replace
 from typing import Any
 
@@ -226,7 +225,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._series_var_members: set[str] = set()
         self._series_decl_nodes: set[int] = set()
         self._series_decl_bindings: set[tuple[int, str]] = set()
-        self._primitive_history_declarations: set[tuple[int, str]] = set()
+        # Every declaration whose history is read, parameters and loop
+        # variables included, by (declaration id, name); and those among them
+        # whose name the script gives a map as well.
+        self._history_declarations: set[tuple[int, str]] = set()
+        self._histories_over_maps: set[tuple[int, str]] = set()
         self._series_bar_fields: set[str] = set()
         self._var_members: list[tuple[str, PineType, str]] = []
         self._func_infos: list[FuncInfo] = []
@@ -783,10 +786,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._register_resolved_direct_terminal_array_forward_calls()
         self._refresh_direct_terminal_array_temporary_returns()
         self._check_forward_tuple_helper_wrappers()
-        self._check_top_level_block_shadow_boundaries()
-        self._qualify_colliding_func_var_members()
-        self._check_cross_callable_series_collection_collisions()
-        if self._check_declaration_exact_series_storage_boundaries():
+        from .callable_history_names import separate_shared_histories
+        if self._history_declarations and separate_shared_histories(
+            self._ast, self._value_bindings, self._history_declarations,
+            self._histories_over_maps, self._request_only_functions(),
+        ):
             # Rebuild every inventory, including call-site clones, with the
             # newly separated declarations' private storage spellings.
             return Analyzer(
@@ -795,6 +799,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 excluded_array_history_owners=self._excluded_array_history_owners,
                 excluded_string_replays=self._excluded_string_replays,
             ).analyze(trace_pragmas=trace_pragmas)
+        self._check_top_level_block_shadow_boundaries()
+        self._qualify_colliding_func_var_members()
+        self._check_cross_callable_series_collection_collisions()
+        self._record_nonpersistent_histories()
         self._check_persistent_drawing_member_collisions()
 
         # Propagate call-site counts to sub-functions called within
@@ -1751,36 +1759,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 node.loc,
             )
 
-    def _check_declaration_exact_series_storage_boundaries(self) -> bool:
-        """Reject raw Series identities that still cross lexical owners.
+    def _request_only_functions(self) -> set[str]:
+        """The functions no chart path calls.
 
-        Non-persistent history locals are currently emitted as class-level
-        ``Series`` members under their raw Pine spelling.  That is safe for a
-        single declaration, but the raw member is shared (or suppressed by a
-        persistent member) when the spelling is reused by another lexical
-        declaration.  Parameters are intentionally absent from
-        ``series_decl_bindings`` and remain legal: their history buffers are
-        routed by the existing callable parameter path.
-
-        Direct primitive FuncDef locals can be named apart by declaration
-        identity, then analyzed afresh so every clone owns its Series. Other
-        declaration shapes retain this fail-closed boundary. Already-isolated
-        requested evaluators keep their spellings unless they shadow a builtin.
-
-        A method's direct history locals are named apart the same way. Methods
-        have no such boundary: a shape that keeps its spelling there still
-        translates.
+        A helper reached exclusively through a request.security expression,
+        transitive calls included, does not use the ordinary class Series
+        member: the security emitter keys its local history by
+        evaluator/function/source identity.
         """
-        exact_series = set(self._series_decl_bindings)
-        if not exact_series:
-            return False
-
-        # A helper reached exclusively through a request.security expression
-        # does not use the ordinary raw class Series member: the security
-        # emitter keys its local history by evaluator/function/source identity.
-        # Preserve that proven isolation (including transitive helper calls)
-        # while keeping any helper also reachable on the chart path subject to
-        # the ordinary raw-storage collision checks below.
         known_func_names = set(self._func_defs)
         security_expression_ids = {
             id(sec.expression)
@@ -1839,227 +1825,27 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     pending.append(callee)
             return found
 
-        security_evaluator_only = (
-            reachable(security_roots) - reachable(ordinary_roots)
-        )
+        return reachable(security_roots) - reachable(ordinary_roots)
 
-        self._nonpersistent_series_decl_names = {
-            name
-            for node_id, name in exact_series
-            if node_id not in self._var_member_metadata_by_node
+    def _record_nonpersistent_histories(self) -> None:
+        """Keep the names of the histories no ``var`` holds, and each
+        function's own among them, for the emitter."""
+        from .value_bindings import _declared_names
+
+        histories = {
+            key for key in self._series_decl_bindings
+            if key[0] not in self._var_member_metadata_by_node
         }
-        self._func_nonpersistent_series_vars = {}
-
-        persistent_raw_names = {
-            meta[0].name
-            for meta in self._var_member_metadata_by_node.values()
-            if isinstance(meta[0], VarDecl)
-        }
-        unqualified_persistent_raw_names = {
-            meta[0].name
-            for meta in self._var_member_metadata_by_node.values()
-            if (isinstance(meta[0], VarDecl)
-                and meta[1] == meta[0].name)
-        }
-        callable_nonpersistent: dict[
-            str, list[tuple[str, ASTNode]]
-        ] = {}
-        block_nonpersistent: dict[str, list[ASTNode]] = {}
-
-        def record_bindings(
-            stmt: ASTNode,
-            names: list[str],
-            callable_owner: str | None,
-            direct_program: bool,
-        ) -> None:
-            is_persistent = id(stmt) in self._var_member_metadata_by_node
-            if is_persistent:
-                return
-            for name in names:
-                if name == "_" or (id(stmt), name) not in exact_series:
-                    continue
-                if callable_owner is not None:
-                    self._func_nonpersistent_series_vars.setdefault(
-                        callable_owner, set()
-                    ).add(name)
-                    if (callable_owner in security_evaluator_only
-                            and name not in self._ordinary_global_binding_names
-                            and name not in unqualified_persistent_raw_names
-                            and name not in BUILTIN_VARS):
-                        continue
-                    callable_nonpersistent.setdefault(name, []).append(
-                        (callable_owner, stmt)
-                    )
-                elif not direct_program:
-                    block_nonpersistent.setdefault(name, []).append(stmt)
-
-        def walk_embedded(
-            value: Any,
-            callable_owner: str | None,
-        ) -> None:
-            """Visit expression-valued if/switch branches as lexical blocks."""
-            if value is None or isinstance(value, (FuncDef, MethodDef)):
-                return
-            if isinstance(value, IfStmt):
-                walk_embedded(value.condition, callable_owner)
-                walk_statements(value.body, callable_owner, False)
-                walk_statements(
-                    value.else_body or [], callable_owner, False
-                )
-                return
-            if isinstance(value, SwitchStmt):
-                walk_embedded(value.expr, callable_owner)
-                for case_expr, body in value.cases:
-                    walk_embedded(case_expr, callable_owner)
-                    walk_statements(body, callable_owner, False)
-                walk_statements(
-                    value.default_body or [], callable_owner, False
-                )
-                return
-            if isinstance(value, (list, tuple)):
-                for item in value:
-                    walk_embedded(item, callable_owner)
-                return
-            if isinstance(value, dict):
-                for item in value.values():
-                    walk_embedded(item, callable_owner)
-                return
-            if isinstance(value, ASTNode):
-                for child in vars(value).values():
-                    walk_embedded(child, callable_owner)
-
-        def walk_statements(
-            stmts: list[ASTNode],
-            callable_owner: str | None,
-            direct_program: bool,
-        ) -> None:
-            for stmt in stmts:
-                if isinstance(stmt, FuncDef):
-                    walk_statements(stmt.body, stmt.name, False)
-                    continue
-                # The refusals below are for functions and script blocks. Do
-                # not misclassify a method-local declaration as either; a
-                # method's history locals are collected on their own below.
-                if isinstance(stmt, MethodDef):
-                    continue
-                if isinstance(stmt, VarDecl):
-                    walk_embedded(stmt.value, callable_owner)
-                    record_bindings(
-                        stmt, [stmt.name], callable_owner, direct_program
-                    )
-                elif isinstance(stmt, TupleAssign):
-                    walk_embedded(stmt.value, callable_owner)
-                    record_bindings(
-                        stmt, stmt.names, callable_owner, direct_program
-                    )
-                elif isinstance(stmt, Assignment):
-                    walk_embedded(stmt.target, callable_owner)
-                    walk_embedded(stmt.value, callable_owner)
-                elif isinstance(stmt, ExprStmt):
-                    walk_embedded(stmt.expr, callable_owner)
-
-                if isinstance(stmt, IfStmt):
-                    walk_embedded(stmt.condition, callable_owner)
-                    walk_statements(stmt.body, callable_owner, False)
-                    walk_statements(
-                        stmt.else_body or [], callable_owner, False
-                    )
-                elif isinstance(stmt, ForStmt):
-                    record_bindings(
-                        stmt, [stmt.var], callable_owner, False
-                    )
-                    walk_embedded(stmt.start, callable_owner)
-                    walk_embedded(stmt.end, callable_owner)
-                    walk_embedded(stmt.step, callable_owner)
-                    walk_statements(stmt.body, callable_owner, False)
-                elif isinstance(stmt, ForInStmt):
-                    record_bindings(
-                        stmt,
-                        ([stmt.var] if stmt.var else (stmt.vars or [])),
-                        callable_owner,
-                        False,
-                    )
-                    walk_embedded(stmt.iterable, callable_owner)
-                    walk_statements(stmt.body, callable_owner, False)
-                elif isinstance(stmt, WhileStmt):
-                    walk_embedded(stmt.condition, callable_owner)
-                    walk_statements(stmt.body, callable_owner, False)
-                elif isinstance(stmt, SwitchStmt):
-                    walk_embedded(stmt.expr, callable_owner)
-                    for _case, body in stmt.cases:
-                        walk_embedded(_case, callable_owner)
-                        walk_statements(body, callable_owner, False)
-                    walk_statements(
-                        stmt.default_body or [], callable_owner, False
-                    )
-
-        walk_statements(self._ast.body, None, True)
-
-        # A block-local history declaration is normally emitted as the raw
-        # class Series member.  A persistent or callable-local claimant with
-        # that spelling either suppresses the member or shares its buffer.
-        for name, bindings in block_nonpersistent.items():
-            if (name not in persistent_raw_names
-                    and name not in callable_nonpersistent
-                    and len(bindings) == 1):
+        self._nonpersistent_series_decl_names = {name for _, name in histories}
+        for func in self._ast.body:
+            if not histories or not isinstance(func, FuncDef):
                 continue
-            self._error(
-                "A top-level block history binding named "
-                f"'{name}' shares raw generated Series state with another "
-                "lexical declaration; declaration-exact block storage is not "
-                "supported yet.",
-                getattr(bindings[-1], "loc", None),
-            )
-
-        collision_names = {
-            name for name, bindings in callable_nonpersistent.items()
-            if (name in self._ordinary_global_binding_names
-                or name in persistent_raw_names or len(bindings) > 1
-                or name in BUILTIN_VARS)
-        }
-        # A method's history local collides on the same terms. Here a second
-        # claimant can be any other declaration whose history is read.
-        history_spellings = Counter(
-            name for node_id, name in exact_series
-            if node_id not in self._var_member_metadata_by_node
-        )
-        method_histories = {
-            (id(stmt), stmt.name)
-            for method in self._ast.body if isinstance(method, MethodDef)
-            for stmt in method.body
-            if isinstance(stmt, VarDecl)
-            and id(stmt) not in self._var_member_metadata_by_node
-            and (id(stmt), stmt.name) in exact_series
-            and (stmt.name in self._ordinary_global_binding_names
-                 or stmt.name in persistent_raw_names
-                 or history_spellings[stmt.name] > 1)
-        }
-        from .callable_history_names import separate_callable_histories
-        if separate_callable_histories(
-            self._ast, self._value_bindings,
-            {key for key in self._primitive_history_declarations
-             if key[1] in collision_names},
-            method_histories,
-        ):
-            return True
-
-        # A direct ordinary global reserves its class-member spelling even when
-        # it is scalar.  Persistent declarations reserve their raw spelling in
-        # legacy var inventories even after exact owner qualification.  Either
-        # conflicts with a raw non-persistent callable Series member.
-        for name, bindings in callable_nonpersistent.items():
-            if (name not in self._ordinary_global_binding_names
-                    and name not in persistent_raw_names
-                    and len(bindings) == 1):
-                continue
-            self._error(
-                "A callable history local named "
-                f"'{name}' shares raw generated Series state with another "
-                "lexical declaration; declaration-exact callable storage is "
-                "not supported yet.",
-                getattr(bindings[-1][1], "loc", None),
-            )
-        return False
+            for node, _ in iter_ast_nodes(func):
+                for name in _declared_names(node):
+                    if (id(node), name) in histories:
+                        self._func_nonpersistent_series_vars.setdefault(
+                            func.name, set()
+                        ).add(name)
 
     def _check_cross_callable_series_collection_collisions(self) -> None:
         """Fail closed when legacy raw member names cannot preserve scoping.
@@ -2136,9 +1922,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         declaration shadows, the only proven cross-type pair admitted with
         distinct types is a script-level float shadowed by a plain block-local
         string, with declared or literal types on both sides. Other cross-type
-        declaration pairs remain refused. Aggregate/UDT registries, persistent
-        members and local history Series storage remain raw-name keyed, so
-        allowing those shapes could silently retarget the member.
+        declaration pairs remain refused. Aggregate/UDT registries and
+        persistent members remain raw-name keyed, so allowing those shapes
+        could silently retarget the member. A plain local whose history is
+        read has a private name by now.
         """
         def tuple_binding_type(
             stmt: TupleAssign, name: str
@@ -7204,8 +6991,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         sym._pf_numeric_condition_type = numeric_type
         # A direct persistent primitive in an ordinary UDF can safely shadow
         # a top-level map once post-analysis owner qualification gives it exact
-        # storage.  Other scalar/map shadows still need the legacy fail-closed
-        # marker because their scoped Series identity is unresolved.
+        # storage.  The other scalar/map shadows are marked: a history read of
+        # one gets a private name, and of a ``var`` it is refused.
         if (
             not self._global_scope
             and self._type_spec_contains_map(outer_spec)
@@ -10815,6 +10602,25 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._register_history_receiver(node, object_spec)
         return obj_type
 
+    def _note_history_declaration(
+        self, read: Identifier, sym: Symbol, *, over_map: bool = False,
+    ) -> None:
+        """Keep the declaration whose history is read through ``read``.
+
+        The lexical binding decides: a callable's scope holds one symbol for
+        the declarations of a name in all its blocks. The symbol answers for a
+        read the binder has not seen.
+        """
+        key = self._value_bindings.ctor_binding(read)
+        if key is None:
+            declaration = getattr(sym, "_pf_decl_node_id", None)
+            if declaration is None:
+                return
+            key = (declaration, getattr(sym, "_pf_decl_binding_name", read.name))
+        self._history_declarations.add(key)
+        if over_map:
+            self._histories_over_maps.add(key)
+
     def _register_history_receiver(
         self, node: Subscript, object_spec: TypeSpec | None, *, script_symbol: Symbol | None = None,
     ) -> None:
@@ -10836,13 +10642,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             else:
                 if sym is not None:
                     if getattr(sym, "_pf_shadows_map_state", False):
-                        self._error(
-                            "History references on scalar local or loop "
-                            "bindings that shadow a map ID are not supported "
-                            "until PineForge can allocate a lexically scoped "
-                            "Series buffer for that binding.",
-                            node.loc,
-                        )
+                        # A ``var`` keeps the name of its member.
+                        if getattr(sym, "_pf_var_member_name", None) is not None:
+                            self._error(
+                                "History references on scalar local or loop "
+                                "bindings that shadow a map ID are not supported "
+                                "until PineForge can allocate a lexically scoped "
+                                "Series buffer for that binding.",
+                                node.loc,
+                            )
+                        self._note_history_declaration(node.object, sym, over_map=True)
                     # An array's or a matrix's history: copies kept beside
                     # the variable, not a scalar Series of it.
                     if sym.type_spec is not None and sym.type_spec.kind in ("array", "matrix"):
@@ -10850,6 +10659,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         return
                     if sym.type_spec is None or sym.type_spec.kind != "map":
                         sym.is_series = True
+                        self._note_history_declaration(node.object, sym)
                         parameter_owner = getattr(sym, "_pf_parameter_owner", None)
                         if parameter_owner is not None:
                             self._named_parameter_series.add(name)
@@ -10872,14 +10682,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                             self._series_decl_bindings.add(
                                 (decl_node_id, binding_name)
                             )
-                            # Arithmetic and scalar builtin initializers can
-                            # leave Symbol.type_spec unset. The receiver query
-                            # also resolves their inferred scalar PineType.
-                            if (object_spec is not None
-                                    and object_spec.kind == "primitive"):
-                                self._primitive_history_declarations.add(
-                                    (decl_node_id, binding_name)
-                                )
                         global_sym = self._symbols.global_scope.symbols.get(name)
                         shadows_map_state = (
                             sym.scope != "global"
@@ -10890,7 +10692,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         # not let a lexical scalar series local poison a
                         # same-named global PineMap member; the scoped series
                         # registry below is authoritative for the function.
-                        if not shadows_map_state:
+                        if shadows_map_state:
+                            self._note_history_declaration(node.object, sym, over_map=True)
+                        else:
                             self._series_vars.add(name)
                         # Track callable-scoped series vars. Method symbol
                         # scopes use ``method_Type_name`` while every later

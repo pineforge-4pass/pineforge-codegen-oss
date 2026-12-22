@@ -87,6 +87,10 @@ existing parser grammar.
   accessors and `matrix.new` in parameter order, a skipped parameter that
   declares a literal default taking it; the helper copies `security_contexts`
   made included).
+  Where a declaration whose history is read shares its name with another one,
+  `callable_history_names.separate_shared_histories` gives it, and exactly the
+  uses bound to it, a private spelling (`mark__pfhist1`), and the analysis
+  runs once more on the renamed tree.
 6. `CodeGen(ctx).generate()` → C++ source string.
 
 After visiting the body, the analyzer registers indexed built-in variables in

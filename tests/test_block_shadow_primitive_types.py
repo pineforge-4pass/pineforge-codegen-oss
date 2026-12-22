@@ -9,6 +9,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
+from tests.test_runtime_var_initialization import _compile_and_run
 
 
 PROBE = """//@version=6
@@ -202,10 +203,6 @@ def test_shadowed_string_cannot_supply_a_ta_constructor_argument(call: str):
     ("body", "code"),
     [
         (
-            "value = 1.0\nif true\n    value = 2.0\n    prior = value[1]\n",
-            "PF-E2010",
-        ),
-        (
             'value = 1.0\nprior = value[1]\nif true\n    string value = "inner"\n',
             "PF-E2010",
         ),
@@ -243,16 +240,10 @@ def test_shadowed_string_cannot_supply_a_ta_constructor_argument(call: str):
             "if true\n    value = Direction.upward\n",
             "PF-E2010",
         ),
-        (
-            "if true\n    value = 2.0\n    prior = value[1]\n"
-            "read_local() =>\n    var float value = 1.0\n    value\n"
-            "seen = read_local()\n",
-            "PF-E2007",
-        ),
     ],
     ids=[
-        "block-history", "outer-history", "array", "block-var", "outer-var",
-        "udt", "map", "matrix", "drawing", "enum", "block-callable-history",
+        "outer-history", "array", "block-var", "outer-var",
+        "udt", "map", "matrix", "drawing", "enum",
     ],
 )
 def test_unsupported_shadow_storage_keeps_its_diagnostic(body: str, code: str):
@@ -261,13 +252,38 @@ def test_unsupported_shadow_storage_keeps_its_diagnostic(body: str, code: str):
 
     diagnostic, = caught.value.diagnostics
     assert diagnostic.code == code
-    if code == "PF-E2010":
-        assert diagnostic.message == SHADOW_MESSAGE.format(name="value")
-    else:
-        assert diagnostic.message == (
-            "A top-level block history binding named 'value' shares raw generated "
-            "Series state with another lexical declaration; declaration-exact "
-            "block storage is not supported yet."
-        )
+    assert diagnostic.message == SHADOW_MESSAGE.format(name="value")
+
+
+@pytest.mark.parametrize(
+    ("body", "outputs", "values"),
+    [
+        # The script's 1, and the block's 2 of one bar back.
+        (
+            "value = 1.0\nheld = 0.0\n"
+            "if true\n    value = 2.0\n    prior = value[1]\n    held := nz(prior)\n",
+            ["value", "held"],
+            "1.0 2.0\n",
+        ),
+        # The function's 1, and the block's 2 of one bar back.
+        (
+            "held = 0.0\n"
+            "if true\n    value = 2.0\n    prior = value[1]\n    held := nz(prior)\n"
+            "read_local() =>\n    var float value = 1.0\n    value\n"
+            "seen = read_local()\n",
+            ["seen", "held"],
+            "1.0 2.0\n",
+        ),
+    ],
+    ids=["block-history", "block-callable-history"],
+)
+def test_block_history_beside_a_namesake_has_storage_of_its_own(
+    body: str, outputs: list[str], values: str,
+):
+    # Every declaration whose history is read keeps a buffer of its own
+    # (docs/PUBLIC_CONTRACT.md).
+    cpp = transpile(HEADER + body)
+    assert "Series<double> value__pfhist1;" in cpp
+    assert _compile_and_run(cpp + _driver(outputs)) == values
 
 

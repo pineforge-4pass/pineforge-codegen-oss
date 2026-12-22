@@ -317,17 +317,16 @@ def test_security_history_envelopes_ignore_memory_layout(fixture: str) -> None:
     assert len(set(outputs)) == 1
 
 
+# A parameter's history keeps the written name, so a persistent map of that
+# name in another function is still refused.
 _COLLISION_FIXTURE = """//@version=6
 strategy("Deterministic refusal")
-scalar_history() =>
-    alpha = close
-    beta = open
-    alpha[1] + beta[1]
+scalar_history(alpha, beta) => alpha[1] + beta[1]
 persistent_maps() =>
     var map<string, float> alpha = map.new<string, float>()
     var map<string, float> beta = map.new<string, float>()
     alpha.size() + beta.size()
-plot(scalar_history() + persistent_maps())
+plot(scalar_history(close, open) + persistent_maps())
 """
 
 

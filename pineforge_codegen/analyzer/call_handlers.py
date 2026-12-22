@@ -2223,6 +2223,7 @@ class CallHandlers:
                             if parameter_owner is not None:
                                 # Forward the history requirement to the caller's
                                 # parameter, including a method's receiver.
+                                self._note_history_declaration(arg, sym)
                                 self._func_series_vars.setdefault(
                                     parameter_owner, set()
                                 ).add(arg.name)
@@ -2235,6 +2236,7 @@ class CallHandlers:
                                 # promotion.  Codegen uses those identities to
                                 # distinguish the real global binding from a
                                 # same-named lexical scalar tombstone.
+                                self._note_history_declaration(arg, sym)
                                 exact_member = getattr(
                                     sym, "_pf_var_member_name", None
                                 )

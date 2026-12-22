@@ -82,7 +82,7 @@ def test_nested_array_maps_mark_udts_map_bearing(source: str) -> None:
 
 
 @pytest.mark.parametrize("persistent_first", [True, False])
-def test_cross_callable_persistent_map_and_scalar_history_fail_closed(
+def test_cross_callable_persistent_map_keeps_scalar_history_apart(
     persistent_first: bool,
 ) -> None:
     owner = '''owner() =>
@@ -100,11 +100,21 @@ def test_cross_callable_persistent_map_and_scalar_history_fail_closed(
         + body
         + 'owner_value = owner()\nprevious_value = previous()\n'
     )
-    with pytest.raises(
-        CompileError,
-        match="conflict with a persistent map local of the same name",
-    ):
-        transpile(source)
+    # Every declaration whose history is read keeps a buffer of its own
+    # (docs/PUBLIC_CONTRACT.md).
+    cpp = transpile(source)
+    assert "Series<double> slot__pfhist1;" in cpp
+    # The map holds one entry, and the close of one bar back is 14.
+    assert compile_env.run_emitted_tu(cpp, r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bars[] = {Bar{13, 15, 11, 14, 1, 0}, Bar{14, 17, 12, 16, 1, 60000}};
+    strategy.run(bars, 2);
+    if (!strategy.last_error().empty()) return 1;
+    std::cout << strategy.owner_value << ' ' << strategy.previous_value;
+}
+''', opt="-O0", label="persistent map beside a scalar history") == "1 14"
 
 
 def test_cross_callable_nonpersistent_map_keeps_scalar_history_valid() -> None:

@@ -29,7 +29,7 @@ from ..analyzer import (
     TA_PERIOD_ARG,
     TA_LENGTH_ONLY_DEFAULT_SOURCE,
 )
-from ..analyzer.value_bindings import ValueBindings
+from ..analyzer.value_bindings import ValueBindings, _declared_names
 from ..diagnostic_codes import render_diagnostic
 from ..symbols import PineType, TypeSpec
 from .. import signatures as sigs
@@ -449,10 +449,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._budget = budget
         self._budget_visit_count = 0
         self._initialise_safe_names(ctx.ast)
-        self._private_callable_history_names = {
-            node.name for node in self._walk_ast(ctx.ast)
-            if isinstance(node, VarDecl)
-            and (node.annotations or {}).get("authored_history_name")
+        from ..analyzer.callable_history_names import OWN_HISTORY_NAMES
+        self._private_history_names = {
+            _declared_names(node)[position] for node, _ in iter_ast_nodes(ctx.ast)
+            for position in (node.annotations or {}).get(OWN_HISTORY_NAMES, ())
         }
         # Lexical Pine names remain in ``ctx.func_var_members``.  This overlay
         # carries exact class-member identities only for collision-qualified

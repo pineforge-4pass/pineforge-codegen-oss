@@ -418,7 +418,8 @@ class ValueBindings(DiagnosticsHelper):
         such as ``dayofweek.monday`` keeps its spelling.
         """
         for node, _scope, _position, role in self.uses:
-            key = self.declaration_bindings.get(id(node))
+            # An argument copied into a helper keeps its caller's declaration.
+            key = self.ctor_binding(node)
             if key not in names:
                 continue
             if self.budget is not None:

@@ -4415,17 +4415,25 @@ class TypeInferer:
         if handle is not None:
             return handle
         sym = self._variable_symbol(name)
-        if self._numeric_na_global(name):
+        keeper = self._history_declaration_symbol(name)
+        if (keeper is not None and sym is not None and sym is not keeper
+                and sym.pine_type != keeper.pine_type):
+            # The script's variable of this name holds another type: it is
+            # not the variable whose history is read.
+            sym = None
+        elif self._numeric_na_global(name):
             return "int64_t" if sym is not None and sym.pine_type == PineType.INT else "double"
         local = self._callable_series_local_symbol(name)
-        if (sym is None and name in self._private_callable_history_names
-                # A method's whole numbers stay 64 bits wide, as they are
-                # under a name that nothing else shares.
-                and not (local is not None and local.pine_type == PineType.INT
-                         and local.scope.startswith("method_"))):
-            sym = local
+        if sym is None and keeper is not None:
+            private = name in self._private_history_names
+            if private or (local is None and keeper.pine_type == PineType.STRING):
+                local = keeper
+            # Whole numbers stay 64 bits wide, as a callable's are under a
+            # name that nothing else shares.
+            if private and keeper.pine_type != PineType.INT:
+                sym = keeper
         local_decl = getattr(local, "_pf_decl_node", None)
-        width_sym = sym
+        width_sym = sym if sym is not None else local
         if local is not None and local.pine_type == PineType.INT and (
                 sym is None or sym is local or not getattr(sym, "is_series", False)):
             width_sym = local
@@ -4443,13 +4451,14 @@ class TypeInferer:
         if sym is not None:
             return PINE_TYPE_TO_CPP.get(sym.pine_type, "double")
         if local is not None and local.pine_type == PineType.INT:
-            if local_decl.is_var or local_decl.is_varip:
+            if local_decl is not None and (local_decl.is_var or local_decl.is_varip):
                 return self._persistent_scalar_cpp_type(name, PineType.INT, local_decl)
             return "int64_t"
         if local is not None and local.pine_type == PineType.STRING:
-            # A function-local string whose history is read (``tag[1]``) is a
-            # string series, as a global one is: its member was a series of
-            # doubles, and every push of a string into it failed to compile.
+            # A function's or a block's string whose history is read
+            # (``tag[1]``) is a string series, as a global one is: its member
+            # was a series of doubles, and every push of a string into it
+            # failed to compile.
             return "std::string"
         return "double"
 
@@ -4459,16 +4468,17 @@ class TypeInferer:
         reference, and its history the references it held: ``(c[1]).v`` reads
         the object ``c`` held one bar back as it is now (fixtures/
         udt_history_tv; Pine v6 User Manual, "Type system": value vs.
-        reference types). A buffer is keyed by spelling across scopes, so
-        every scope's history-read variable of that spelling must hold the
-        same type; any other variable keeps the buffer it always had.
-        Cached per name."""
+        reference types). The declaration that keeps the history decides.
+        Where none does (a parameter), or several do, every scope's
+        history-read variable of that spelling must hold the same type; any
+        other variable keeps the buffer it always had. Cached per name."""
         cache = self.__dict__.setdefault("_series_handle_type_cache", {})
         if name in cache:
             return cache[name]
         found: set[str] = set()
-        for scope in self.ctx.symbols.all_scopes:
-            sym = scope.symbols.get(name)
+        keeper = self._history_declaration_symbol(name)
+        for sym in ([keeper] if keeper is not None else [
+                scope.symbols.get(name) for scope in self.ctx.symbols.all_scopes]):
             if sym is None or not getattr(sym, "is_series", False):
                 continue
             spec = getattr(sym, "type_spec", None)
@@ -4545,6 +4555,29 @@ class TypeInferer:
             if scope.name in scope_names and name in scope.symbols:
                 return scope.symbols[name]
         return sym
+
+    def _history_declaration_symbol(self, name: str):
+        """The symbol of the one declaration that keeps a history under
+        ``name``, in whatever scope it stands: the script, a block, a loop's
+        body, a callable, a tuple. None when none does, or several do (a
+        ``var`` beside the script's variable of its name). A loop's own
+        variable keeps no history."""
+        keepers = getattr(self, "_history_keepers", None)
+        if keepers is None:
+            exact = getattr(self.ctx, "series_decl_bindings", None) or ()
+            found: dict[str, dict] = {}
+            for scope in self.ctx.symbols.all_scopes:
+                for spelling, sym in scope.symbols.items():
+                    key = (getattr(sym, "_pf_decl_node_id", None),
+                           getattr(sym, "_pf_decl_binding_name", spelling))
+                    if key in exact and not isinstance(
+                            getattr(sym, "_pf_decl_node", None), (ForStmt, ForInStmt)):
+                        found.setdefault(spelling, {})[key] = sym
+            keepers = self._history_keepers = {
+                spelling: next(iter(symbols.values()))
+                for spelling, symbols in found.items() if len(symbols) == 1
+            }
+        return keepers.get(name)
 
     def _callable_series_local_symbol(self, name: str):
         """The symbol of the function-local series ``name``: the one every

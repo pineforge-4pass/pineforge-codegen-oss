@@ -177,8 +177,14 @@ plot(before + seen)
 """
 
 
+def _mark_buffers(cpp):
+    """The buffers the class keeps for a ``mark``, and what each one holds."""
+    return {name: held for held, name in re.findall(
+        r"Series<([^;]*)>\s+(mark\w*)(?:\{\d+\})?;", cpp_code_only(cpp))}
+
+
 def _mark_histories(cpp):
-    return set(re.findall(r"Series<[^;]*>\s+(mark\w*)(?:\{\d+\})?;", cpp_code_only(cpp)))
+    return set(_mark_buffers(cpp))
 
 
 @pytest.mark.parametrize("source,histories,outputs,values", [
@@ -280,3 +286,284 @@ def test_a_note_calls_a_private_history_by_its_written_name():
     program = Parser(Lexer(source).tokenize(), source=source).parse()
     Analyzer(program).analyze()
     assert authored_callable_text(program, "mark__pfhist1[1]") == "mark[1]"
+
+
+# Wherever a declaration stands, its history has a buffer of its own. In a
+# block it counts the runs of the block, not the bars
+# (docs/reference/support-contracts.md, "Array and matrix history"). This block
+# runs once a bar, so one run back is one bar back.
+@pytest.mark.parametrize("value,read,held,expected", [
+    pytest.param("bar_index", "nz(mark[1])", "int64_t", "1.0", id="whole-number"),
+    pytest.param("close", "nz(mark[1])", "double", "25.0", id="float"),
+    # 25 is below 30, and 35 is not.
+    pytest.param("close < 30", "mark[1] ? 1.0 : 0.0", "bool", "1.0", id="bool"),
+    pytest.param("str.tostring(open)", "nz(str.tonumber(mark[1]))", "std::string",
+                 "2.0", id="string"),
+    # One run back the close was 25, below 30. The red of that color is 0x19 = 25.
+    pytest.param("close < 30 ? #190000 : #230000",
+                 "na(mark[1]) ? 0.0 : color.r(mark[1])", "int64_t", "25.0",
+                 id="color"),
+    pytest.param("label.new(bar_index, close)",
+                 "na(mark[1]) ? 0.0 : label.get_y(mark[1])", "Label", "25.0",
+                 id="drawing"),
+    pytest.param("Cell.new(close)", "na(mark[1]) ? 0.0 : (mark[1]).value",
+                 "::pfudt::pf_safe_Cell", "25.0", id="object"),
+])
+def test_a_history_in_a_block_has_the_type_of_its_declaration(value, read, held, expected):
+    cpp = transpile(_CELL + f"""inner() =>
+    float kept = 0.0
+    for i = 0 to 0
+        mark = {value}
+        kept := {read}
+    kept
+other() =>
+    mark = open
+    nz(mark[1])
+one = inner()
+two = other()
+plot(one + two)
+""")
+    assert _mark_buffers(cpp) == {"mark__pfhist1": held, "mark__pfhist2": "double"}
+    assert _compile_and_run(
+        cpp + _driver(["one", "two"], split_ohlc=True)) == f"{expected} 2.0\n"
+
+
+_PAIR = """pair() => [close, open]
+left() =>
+    [mark, _] = pair()
+    mark[1]
+"""
+_RIGHT = """right() =>
+    mark = open
+    mark[1]
+"""
+
+
+# close is above open on all three bars, so a block below that condition runs
+# once a bar.
+@pytest.mark.parametrize("source,buffers,outputs,values", [
+    # 25 and 2.
+    pytest.param("""left() =>
+    float seen = na
+    if close > open
+        mark = close
+        seen := mark[1]
+    seen
+right() =>
+    float seen = na
+    if close > open
+        mark = open
+        seen := mark[1]
+    seen
+one = left()
+two = right()
+plot(one + two)
+""", {"mark__pfhist1": "double", "mark__pfhist2": "double"},
+                 ["one", "two"], "25.0 2.0\n", id="blocks-of-two-functions"),
+    # The first arm runs on the first bar and on the third: one run back is 15.
+    # The other arm runs once, so it has nothing one run back.
+    pytest.param("""var float one = 0.0
+var float two = 0.0
+if bar_index % 2 == 0
+    mark = close
+    one := nz(mark[1])
+else
+    mark = open
+    two := nz(mark[1], 7.0)
+plot(one + two)
+""", {"mark__pfhist1": "double", "mark__pfhist2": "double"},
+                 ["one", "two"], "15.0 7.0\n", id="two-arms-of-an-if"),
+    # The same two arms as a function's value.
+    pytest.param("""pick() =>
+    switch
+        bar_index % 2 == 0 =>
+            mark = close
+            nz(mark[1])
+        =>
+            mark = open
+            nz(mark[1])
+one = pick()
+plot(one)
+""", {"mark__pfhist1": "double", "mark__pfhist2": "double"},
+                 ["one"], "15.0\n", id="two-arms-of-a-switch"),
+    # 25 * 100 + 2.
+    pytest.param("""walk() =>
+    float seen = 0.0
+    for i = 0 to 0
+        mark = close
+        seen := nz(mark[1])
+    mark = open
+    seen * 100 + mark[1]
+one = walk()
+plot(one)
+""", {"mark__pfhist1": "double", "mark__pfhist2": "double"},
+                 ["one"], "2502.0\n", id="loop-body-and-below-it"),
+    pytest.param(_PAIR + _RIGHT + """one = left()
+two = right()
+plot(one + two)
+""", {"mark__pfhist1": "double", "mark__pfhist2": "double"},
+                 ["one", "two"], "25.0 2.0\n", id="tuple"),
+    # A parameter keeps the written name. 25 * 100, and the block's 2 * 2.
+    pytest.param("""blend(float mark) =>
+    float seen = 0.0
+    if close > open
+        mark = open * 2
+        seen := nz(mark[1])
+    mark[1] * 100 + seen
+one = blend(close)
+plot(one)
+""", {"mark": "double", "mark__pfhist1": "double"},
+                 ["one"], "2504.0\n", id="parameter-and-block"),
+    pytest.param("""left(float mark) => mark[1]
+""" + _RIGHT + """one = left(close)
+two = right()
+plot(one + two)
+""", {"mark": "double", "mark__pfhist1": "double"},
+                 ["one", "two"], "25.0 2.0\n", id="parameter-and-function"),
+    # Beside a method's variable the block's keeps the written name.
+    pytest.param("""method prior(Cell this) =>
+    float seen = na
+    if this.value > 0
+        mark = this.value
+        seen := mark[1]
+    seen
+cell = Cell.new(close)
+one = cell.prior()
+var float two = 0.0
+if close > open
+    mark = open
+    two := nz(mark[1])
+plot(one + two)
+""", {"mark": "double", "mark__pfhist1": "double"},
+                 ["one", "two"], "25.0 2.0\n", id="method-and-block"),
+    # The outer variable has no history: 25 * 100, and the 3 of this bar.
+    pytest.param("""walk() =>
+    mark = open
+    float seen = 0.0
+    if close > open
+        mark = close
+        seen := nz(mark[1])
+    seen * 100 + mark
+one = walk()
+plot(one)
+""", {"mark__pfhist1": "double"},
+                 ["one"], "2503.0\n", id="block-below-a-plain-variable"),
+    # The second block's has none: 25, and the 3 of this bar.
+    pytest.param("""var float one = 0.0
+var float two = 0.0
+if close > open
+    mark = close
+    one := nz(mark[1])
+if close > open
+    mark = open
+    two := mark
+plot(one + two)
+""", {"mark__pfhist1": "double"},
+                 ["one", "two"], "25.0 3.0\n", id="block-beside-a-plain-variable"),
+    # The block's text does not make the function's numbers a text.
+    pytest.param("""left() =>
+    mark = close
+    mark[1]
+one = left()
+var string note = ""
+if close > open
+    mark = str.tostring(open)
+    note := mark
+plot(one)
+""", {"mark": "double"}, ["one"], "25.0\n", id="function-beside-a-text"),
+    # Below its loop the function reads the script's variable: 35 * 2, and
+    # 25 * 2 one bar back.
+    pytest.param("""mark = close * 2
+walk() =>
+    float total = 0.0
+    for mark in array.from(close, open)
+        total += nz(mark[1])
+    mark
+one = walk()
+two = mark[1]
+plot(one + two)
+""", {"mark": "double", "mark__pfhist1": "double"},
+                 ["one", "two"], "70.0 50.0\n", id="loop-variable"),
+    # The sum of 1, 2 and 3 stays beside the loop.
+    pytest.param("""var float mark = 0.0
+mark += open
+float total = 0.0
+for mark in array.from(close, low)
+    total += nz(mark[1])
+one = mark
+plot(one + total)
+""", {"mark__pfhist1": "double"}, ["one"], "6.0\n", id="loop-variable-beside-a-var"),
+    # Two written calls have two buffers: 25 and 2, and the block's 2 * 10.
+    pytest.param("""prior(float value) =>
+    float seen = na
+    if value > 0
+        mark = value
+        seen := mark[1]
+    seen
+one = prior(close)
+two = prior(open)
+var float three = 0.0
+if close > open
+    mark = low * 10
+    three := nz(mark[1])
+plot(one + two + three)
+""", {"mark__pfhist1": "double", "mark__pfhist1_cs1": "double", "mark__pfhist2": "double"},
+                 ["one", "two", "three"], "25.0 2.0 20.0\n", id="two-written-calls"),
+    # 25, and the 3 the block's map holds.
+    pytest.param("""var float two = 0.0
+if close > open
+    mark = map.new<string, float>()
+    mark.put("now", open)
+    two := mark.get("now")
+""" + _PAIR + """one = left()
+plot(one + two)
+""", {"mark__pfhist1": "double"}, ["one", "two"], "25.0 3.0\n", id="tuple-beside-a-map"),
+    # Nothing else is named mark, so the name stays.
+    pytest.param("""var float one = 0.0
+for i = 0 to 0
+    mark = str.tostring(open)
+    one := nz(str.tonumber(mark[1]))
+plot(one)
+""", {"mark": "std::string"}, ["one"], "2.0\n", id="text-in-a-loop"),
+])
+def test_each_declaration_keeps_a_history_of_its_own(source, buffers, outputs, values):
+    cpp = transpile(_CELL + source)
+    assert _mark_buffers(cpp) == buffers
+    assert _compile_and_run(cpp + _driver(outputs, split_ohlc=True)) == values
+
+
+def test_an_input_with_a_private_history_keeps_its_written_key():
+    # TradingView gives an input without a title the name of its variable.
+    cpp = transpile(_CELL + """held() =>
+    mark = input.float(1.5)
+    mark[1]
+method scaled(Cell this) =>
+    mark = input.float(1.5)
+    this.value * mark[1]
+""" + _RIGHT + """cell = Cell.new(close)
+one = held()
+two = right()
+three = cell.scaled()
+plot(one + two + three)
+""")
+    assert _mark_histories(cpp) == {"mark__pfhist1", "mark__pfhist2", "mark__pfhist3"}
+    assert set(re.findall(r'get_input_double\("(\w+)",', cpp)) == {"mark"}
+    # 1.5, 2 and 35 * 1.5.
+    assert _compile_and_run(
+        cpp + _driver(["one", "two", "three"], split_ohlc=True)) == "1.5 2.0 52.5\n"
+
+
+def test_a_constant_of_a_namespace_stays_below_a_private_history_of_its_name():
+    cpp = transpile(_CELL + """left() =>
+    size = close
+    size[1] + str.length(size.small)
+right() =>
+    size = open
+    size[1]
+one = left()
+two = right()
+plot(one + two)
+""")
+    assert {"size__pfhist1", "size__pfhist2"} <= _history_members(cpp)
+    # 25 and the five letters of "small", and 2.
+    assert _compile_and_run(cpp + _driver(["one", "two"], split_ohlc=True)) == "30.0 2.0\n"
