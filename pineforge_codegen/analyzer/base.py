@@ -39,8 +39,8 @@ from ..builtin_constants import BUILTIN_ENUM_STORAGE, contains_builtin_enum, is_
 from ..color_constants import COLOR_CONSTANT_VALUES
 from ..input_keys import assign_input_keys
 from ..loop_types import (
-    FLOAT_REASSIGNMENT, LoopTypeSources, argument_value_spec, for_counter_type,
-    for_in_element_spec,
+    FLOAT_REASSIGNMENT, LoopTypeSources, argument_value_query, argument_value_spec,
+    for_counter_type, for_in_element_spec,
 )
 from ..security_contexts import (
     GLOBAL_ANNOTATION, PASS_WARNINGS_ANNOTATION, ResolvedTicker, context_key,
@@ -8637,14 +8637,60 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 else_type = PineType.NA
         finally:
             self._global_scope = old_global
-        self._check_bool_na_selection(node, [
+        arms = [
             (self._selection_terminal_expr(node.body), body_type),
             (self._selection_terminal_expr(node.else_body), else_type),
-        ])
+        ]
+        self._check_bool_na_selection(node, arms)
         # If used as expression (x = if ...), return last expr type
-        if self._selection_node_is_na(self._selection_terminal_expr(node.body)):
-            return unify_pine_types(PineType.NA, else_type)
-        return body_type
+        if self._selection_node_is_na(arms[0][0]):
+            body_type = unify_pine_types(PineType.NA, else_type)
+        return self._block_choice_type(node, arms, body_type)
+
+    def _block_choice_type(
+        self, node: IfStmt | SwitchStmt,
+        arms: list[tuple[ASTNode | None, PineType]], otherwise: PineType,
+    ) -> PineType:
+        """The type of an if or a switch as a value, from all of its arms.
+
+        A decimal in any arm makes the whole choice a decimal, as in ``?:``.
+        Each written arm's type stays on the node for the generator; it is
+        UNKNOWN where only a call's own arguments can tell it.
+        """
+        value_type = getattr(self, "_arm_value_type", None)
+        sources = getattr(self, "_loop_type_sources", None)
+        if value_type is None and sources is not None:
+            value_type = self._arm_value_type = argument_value_query(
+                sources, self._value_bindings.declaration_bindings, {},
+            )
+        whole = otherwise == PineType.INT
+        decimal = False
+        kinds = []
+        for arm, visited in arms:
+            if arm is None:
+                continue
+            spec = None
+            if value_type is not None and not isinstance(arm, (IfStmt, SwitchStmt)):
+                spec = value_type(arm)
+                if (spec is None and otherwise == PineType.INT
+                        and visited in (PineType.UNKNOWN, PineType.VOID)):
+                    # An element or a field that the visitor has no type for.
+                    spec = self._type_spec_from_expr(arm)
+            # A tuple has a type for each of its values, and none of its own.
+            kind = self._primitive_pine_type_from_spec(
+                spec if isinstance(spec, TypeSpec) else None)
+            known = visited if kind == PineType.UNKNOWN else kind
+            whole |= known == PineType.INT
+            decimal |= known == PineType.FLOAT
+            if kind == PineType.UNKNOWN and (
+                    visited in (PineType.INT, PineType.BOOL, PineType.STRING, PineType.COLOR)
+                    or isinstance(arm, Assignment)):
+                kind = visited
+            kinds.append(kind)
+        node.annotations = {**(node.annotations or {}), "pf_arm_types": tuple(kinds)}
+        if whole and decimal and otherwise in (PineType.INT, PineType.NA):
+            return PineType.FLOAT
+        return otherwise
 
     def _visit_ForStmt(self, node: ForStmt) -> PineType:
         # The start is outside this loop's binder. Record its lexical reads
@@ -8910,8 +8956,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 if not self._selection_node_is_na(arm)
             ]
             if concrete and all(ptype == concrete[0] for ptype in concrete):
-                return concrete[0]
-        return result_type
+                result_type = concrete[0]
+        return self._block_choice_type(node, branch_types, result_type)
 
     def _visit_BreakStmt(self, node: BreakStmt) -> PineType:
         return PineType.VOID

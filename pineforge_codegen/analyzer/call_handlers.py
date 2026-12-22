@@ -229,6 +229,12 @@ class CallHandlers:
             if PineType.FLOAT in {true_type, false_type}:
                 return PineType.FLOAT
             return PineType.UNKNOWN
+        if isinstance(expr, (IfStmt, SwitchStmt)):
+            result_type = self._callsite_body_return_type(
+                [expr], parameter_types, call_return_types=call_return_types,
+            )
+            # Integer selections keep their definition's return fallback.
+            return PineType.UNKNOWN if result_type == PineType.INT else result_type
         if isinstance(expr, FuncCall):
             callee = expr.callee
             if call_return_types is not None:

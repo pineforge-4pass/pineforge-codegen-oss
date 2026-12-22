@@ -7666,10 +7666,11 @@ class TypeInferer:
         return "double"
 
     def _selection_slot_type(self, node: IfStmt | SwitchStmt, first_body) -> str:
-        """The type of an if/switch as a value: that of its first arm.
+        """The type of an if/switch as a value: the common type of its arms.
 
-        A whole number there that can be missing shares its slot with a
-        decimal or a bare na of another arm as a double, as in ``?:``.
+        A whole number beside a decimal makes a double, as in ``?:``. One that
+        can be missing also shares its slot as a double with a bare na, or
+        with a whole number that another arm hands over as a double.
         """
         cpp_type = self._first_arm_cpp_type(first_body)
         # A value can lead back here through the name this selection sets.
@@ -7678,33 +7679,53 @@ class TypeInferer:
             return cpp_type
         active.add(id(node))
         try:
-            first, *others = self._selection_leaf_arms(node)
-            if (any(self._selection_node_is_na(arm)
-                    or (self._infer_type(arm) == "double"
-                        and self._emitted_value_is_double(arm)) for arm in others)
-                    and self._integer_na_operand(first)):
+            (first, _kind), *others = self._selection_leaf_arms(node)
+            floating = False
+            for arm, kind in others:
+                if (self._selection_node_is_na(arm)
+                        or isinstance(arm, (ForStmt, ForInStmt, WhileStmt))):
+                    floating = True
+                    continue
+                held = self._infer_type(arm)
+                double = held == "double" and self._emitted_value_is_double(arm)
+                floating |= double
+                # A name of the arm's own block has no slot yet and reads as a
+                # double here. Beside a color it is a color, no decimal.
+                if ((kind == PineType.FLOAT or (double and kind == PineType.UNKNOWN))
+                        and not self._is_color_value(first)):
+                    return "double"
+                if held == "int64_t":
+                    cpp_type = held
+            if floating and self._integer_na_operand(first):
                 return "double"
             return cpp_type
         finally:
             active.remove(id(node))
 
     @classmethod
-    def _selection_leaf_arms(cls, node: IfStmt | SwitchStmt) -> list[ASTNode]:
-        """The values an if/switch can leave, in the order of its arms."""
+    def _selection_leaf_arms(
+        cls, node: IfStmt | SwitchStmt,
+    ) -> list[tuple[ASTNode, PineType]]:
+        """The values an if/switch can leave, in the order of its arms, each
+        with the type the analyzer proved for it, else UNKNOWN."""
         leaves = []
-        pending = [node]
+        pending = [(node, PineType.UNKNOWN)]
         while pending:
-            arm = pending.pop()
+            arm, kind = pending.pop()
             if isinstance(arm, IfStmt):
                 bodies = [arm.body, arm.else_body]
             elif isinstance(arm, SwitchStmt):
                 bodies = [*(body for _case, body in arm.cases), arm.default_body]
             else:
                 # A declaration or an assignment leaves the value it stores.
-                leaves.append(arm.value if isinstance(arm, (VarDecl, Assignment)) else arm)
+                leaves.append((
+                    arm.value if isinstance(arm, (VarDecl, Assignment)) else arm, kind))
                 continue
-            pending.extend(cls._selection_terminal_expr(body)
-                           for body in reversed(bodies) if body)
+            values = [cls._selection_terminal_expr(body) for body in bodies if body]
+            kinds = (arm.annotations or {}).get("pf_arm_types", ())
+            if len(kinds) != len(values):
+                kinds = [PineType.UNKNOWN] * len(values)
+            pending.extend(reversed(list(zip(values, kinds))))
         return leaves
 
     def _first_arm_cpp_type(self, body: list[ASTNode] | None) -> str:
