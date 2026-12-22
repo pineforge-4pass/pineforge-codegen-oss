@@ -9535,7 +9535,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # apply the same deferred map-history gate as regular UDFs before
             # codegen can emit the parameter as a scalar double.
             receiver_spec = self._type_spec_from_expr(obj)
-            receiver_type_name = method_receiver_type_name(receiver_spec)
+            receiver_type_name = self._method_type_name(obj, receiver_spec, member)
             primitive_type = PineType.UNKNOWN
             if receiver_spec is None and self._method_signatures:
                 # Record exact scalar expression bindings for request payload
@@ -9553,16 +9553,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 primitive_type = self._callsite_primitive_expr_type(
                     obj, receiver_types,
                 )
-                if (primitive_type == PineType.FLOAT
-                        and f"float.{member}" not in self._method_signatures
-                        and self._is_known_int_argument(obj)):
-                    # The visitor types ``math.floor(x)`` as a float too.
-                    primitive_type = PineType.INT
                 if primitive_type in {
                     PineType.INT, PineType.FLOAT, PineType.BOOL,
                     PineType.STRING, PineType.COLOR,
                 }:
-                    method_key = f"{primitive_type.value}.{member}"
+                    type_name = self._method_type_name(
+                        obj, TypeSpec.primitive(primitive_type.value), member)
+                    method_key = f"{type_name}.{member}"
                     if method_key in self._method_signatures:
                         self._bind_typed_method_call(method_key, node)
             if (receiver_type_name is None and primitive_type == PineType.UNKNOWN
@@ -10105,8 +10102,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         it: a user type, a collection, or a primitive family.
         """
         spec = self._type_spec_from_expr(receiver)
-        type_name = method_receiver_type_name(spec)
-        if type_name is None and spec is None:
+        if spec is None:
             receiver_types: dict[str, PineType] = {}
             for child, _depth in iter_ast_nodes(receiver):
                 if isinstance(child, Identifier):
@@ -10120,11 +10116,27 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 PineType.INT, PineType.FLOAT, PineType.BOOL,
                 PineType.STRING, PineType.COLOR,
             }:
-                type_name = primitive.value
+                spec = TypeSpec.primitive(primitive.value)
+        type_name = self._method_type_name(receiver, spec, name)
         if type_name is None:
             return None
         key = f"{type_name}.{name}"
         return key if key in self._method_signatures else None
+
+    def _method_type_name(
+        self, receiver: ASTNode, spec: TypeSpec | None, name: str,
+    ) -> str | None:
+        """The type whose method ``name`` a receiver of type ``spec`` takes.
+
+        The visitor types a whole number such as ``math.floor(x)`` as a float
+        too: it takes the int method, unless the script has a float one.
+        """
+        type_name = method_receiver_type_name(spec)
+        if (type_name == "float" and f"float.{name}" not in self._method_signatures
+                and f"int.{name}" in self._method_signatures
+                and self._is_known_int_argument(receiver)):
+            return "int"
+        return type_name
 
     def _rewrite_function_syntax_method_call(self, node: FuncCall) -> bool:
         """Rewrite ``m(recv, ...)`` / ``m(self=recv, ...)`` to ``recv.m(...)``.

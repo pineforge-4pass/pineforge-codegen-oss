@@ -307,6 +307,8 @@ def _signs(number):
     pytest.param(f"judge(n) => {_signs('n')}\nseen = judge({SIZE})\n", id="parameter"),
     pytest.param(f"method judge(int n) => {_signs('n')}\nshares = {SIZE}\nseen = shares.judge()\n",
                  id="method"),
+    pytest.param(f"method judge(int n) => {_signs('n')}\nshares = {SIZE}\nseen = judge(shares)\n",
+                 id="method-as-a-function"),
     pytest.param(f"n = close > 0 ? {SIZE} : 0\nseen = {_signs('n')}\n", id="selected-arm"),
     pytest.param(f"shares = {SIZE}\nn = shares\nseen = {_signs('n')}\n", id="copy"),
 ])
