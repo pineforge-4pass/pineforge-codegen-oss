@@ -47,9 +47,8 @@ TIMEZONE_STOP_SHIM_CPP = r"""#ifdef PINEFORGE_HAS_TIMEZONE_STOP_V1
 """
 
 
-# The most entries a list may have, and TradingView's words for one more.
+# The most entries a list may have on an engine that has no setting for it.
 ARRAY_ELEMENT_LIMIT = 100_000
-ARRAY_LIMIT_WORDS = "Array is too large. Maximum size is 100000."
 
 # The lines around everything the program says about the memory of its lists.
 LIST_MEMORY_BEGIN = "// list memory: begin"
@@ -58,19 +57,33 @@ LIST_MEMORY_END = "// list memory: end"
 # ``_PF_LIST_ROOM(size, more)`` stands in front of a value on its way into a
 # list. An assignment works out its right side first, so the size is read after
 # the value, and the check runs before the list takes memory for it.
+# ``_PF_LIST_MOST`` is the most entries a list may have, a number that the run
+# keeps in the strategy. A function outside the strategy takes it as an argument.
+# The words of the stop are TradingView's.
 LIST_ROOM_CPP = f"""{LIST_MEMORY_BEGIN}
 struct _PFListRoom {{
+    static constexpr std::size_t usual = {ARRAY_ELEMENT_LIMIT};
     std::size_t size;
     std::size_t more;
-    _PFListRoom(std::size_t size_, std::size_t more_) : size(size_), more(more_) {{}}
+    std::size_t most;
+    _PFListRoom(std::size_t size_, std::size_t more_, std::size_t most_)
+        : size(size_), more(more_), most(most_) {{}}
     template <typename T>
     T&& operator=(T&& value) const {{
-        if (size > {ARRAY_ELEMENT_LIMIT} || more > {ARRAY_ELEMENT_LIMIT} - size)
-            _PF_LIMIT_STOP("array_elements", {ARRAY_ELEMENT_LIMIT}LL, "{ARRAY_LIMIT_WORDS}");
+        if (size > most || more > most - size) stop(most);
         return static_cast<T&&>(value);
     }}
+    [[noreturn]] static void stop(std::size_t limit) {{
+        _PF_LIMIT_STOP("array_elements", static_cast<int64_t>(limit),
+                       ("Array is too large. Maximum size is " + std::to_string(limit) + ".").c_str());
+    }}
 }};
-#define _PF_LIST_ROOM(...) ::_PFListRoom(__VA_ARGS__) =
+#ifdef PINEFORGE_HAS_LIST_LIMITS_V1
+#define _PF_LIST_MOST this->pineforge::source::PineStrategyHost::array_elements_limit()
+#else
+#define _PF_LIST_MOST ::_PFListRoom::usual
+#endif
+#define _PF_LIST_ROOM(...) ::_PFListRoom(__VA_ARGS__, _PF_LIST_MOST) =
 {LIST_MEMORY_END}
 """
 
@@ -82,7 +95,7 @@ def list_room(size: str, more: str = "1") -> str:
 
 def define_list_room(cpp: str) -> str:
     """Define the check in a program that uses it; leave any other as it is."""
-    if "_PF_LIST_ROOM(" not in cpp:
+    if "_PF_LIST_ROOM(" not in cpp and "::_PFListRoom(" not in cpp:
         return cpp
     return cpp.replace(RUN_STOP_SHIMS_CPP, RUN_STOP_SHIMS_CPP + LIST_ROOM_CPP, 1)
 

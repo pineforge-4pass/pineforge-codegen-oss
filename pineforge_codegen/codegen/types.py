@@ -3936,7 +3936,7 @@ class TypeInferer:
             if getattr(self, "_slice_concat_cpp", None) is not None:
                 return (
                     f"::{self._slice_concat_cpp}(({array_expr}), "
-                    f"[&]() -> decltype(auto) {{ return ({args[0]}); }})"
+                    f"[&]() -> decltype(auto) {{ return ({args[0]}); }}, _PF_LIST_MOST)"
                 )
         spec = spec or TypeSpec.array(TypeSpec.primitive("float"))
         arr_cpp_type = self._type_spec_to_cpp(spec)

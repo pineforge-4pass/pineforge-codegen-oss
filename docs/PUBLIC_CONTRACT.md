@@ -224,7 +224,7 @@ has no whitespace, and its keys stand in this order, not sorted:
 | `version` | 1 |
 | `recalculates` | whether the declaration sets `calc_on_order_fills = true`; the program then also writes down the changes of its lists that it may have to take back |
 | `lists_in_objects` | whether the script declares a type of its own. The run decides how many objects there are, and each stays in memory until the run ends, so they and the lists in them have no rows |
-| `longest_list` | the most elements a call gives a list when every length is a constant and no call makes a list longer; otherwise `null`, and the limit of 100000 holds |
+| `longest_list` | the most elements a call gives a list when every length is a constant and no call makes a list longer, also when a run ends its arrays before that; otherwise `null`, and [the end of the run's arrays](#optional-coded-run-failures) holds |
 | `longest_label` | bytes, in UTF-8, of the longest order id, `from_entry`, `oca_name`, comment or alert text; `null` when the run or an input decides one of them |
 | `longest_pattern` | the same for the pattern of `str.match` |
 | `session_texts_made` | whether the session handed to `time()` or `time_close()` can be a text the run makes: not a constant, not an input and not `syminfo.session` |
@@ -285,14 +285,30 @@ catches so a run stop propagates; only numeric parsing failures become `na`.
 The generated run wrappers retain inner codes. A legacy setter's first failure
 latches its English and `setting_rejected` identity for subsequent begins.
 
-An array holds at most 100000 elements, as on TradingView. The call that would
-make it longer (`array.push`, `array.unshift`, `array.insert`, `array.concat`,
-`array.new` and its typed forms, or a longer `request.security_lower_tf` result)
-stops the run with `pine_runtime_limit`, the typed arguments
-`{"limit":"array_elements","max":100000}` and TradingView's words, `Array is too
-large. Maximum size is 100000.`, also when the script would shorten the array
-right after the call. A script whose arrays stay at or under 100000 elements
-computes what it computed before.
+The arrays, matrices and maps of a script end where TradingView's end. The caller
+of a run can set another end, or none:
+
+| Kind | End | C function of the engine | Option of `pineforge-run` and `run_json.py` |
+| --- | --- | --- | --- |
+| array | 100000 elements | `pf_array_elements_limit_set_checked` | `--limit-array-elements N` |
+| matrix | 100000 cells | `pf_matrix_elements_limit_set_checked` | `--limit-matrix-elements N` |
+| map | 50000 pairs | `pf_map_pairs_limit_set_checked` | `--limit-map-pairs N` |
+
+0 takes the end away. A C host calls the function before it makes the strategy, and
+the strategy keeps the end that it was made with. The engine ends matrices and maps.
+Arrays end in the generated C++, which asks the run for the number. Compiled against
+headers without `PINEFORGE_HAS_LIST_LIMITS_V1`, it ends them at 100000 elements.
+When an end is not the one in the table, `strategy_get_effective_settings` names it
+in `list_limits`, with 0 for none.
+
+The call that would make an array longer than its end (`array.push`,
+`array.unshift`, `array.insert`, `array.concat`, `array.new` and its typed forms, or
+a longer `request.security_lower_tf` result) stops the run with
+`pine_runtime_limit`, the typed arguments `{"limit":"array_elements","max":100000}`
+and TradingView's words, `Array is too large. Maximum size is 100000.`, both with
+the end that this run has. That is also so when the script would shorten the array
+right after the call. A script whose arrays don't go beyond their end computes what
+it computes without one.
 
 The paired engine provides `strategy_get_last_error_code` and
 `strategy_get_last_error_args` beside `strategy_get_last_error`; its run harness

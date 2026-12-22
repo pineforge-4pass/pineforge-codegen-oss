@@ -109,12 +109,14 @@ def test_a_user_type_without_a_list_is_told_too():
     ("n = array.size(array.copy(kept))\n", 2, 0, [_list()]),
     ("b = kept[1]\nn = b.size()\n", 2, 2, [_list(), _list(var=True)]),
     ("n = array.size(array.new<float>(5))\n", 5, 0, [_list()]),
+    # The run ends this list or not: where a list ends is its caller's setting.
+    ("n = array.size(array.new<float>(200000))\n", 200000, 0, [_list()]),
     ('n = array.size(str.split("a,b", ","))\n', None, 0, [_list(32, text=True)]),
     ("m = map.new<string, float>()\nn = array.size(map.keys(m))\n",
      None, 0, [_list(32, text=True)]),
     ("m = matrix.new<float>(2, 3, 0.0)\nn = array.size(matrix.row(m, 0))\n",
      None, 0, [_list()]),
-], ids=["copy", "past value", "new", "split", "keys", "row"])
+], ids=["copy", "past value", "new", "new and long", "split", "keys", "row"])
 def test_a_call_that_makes_a_list_has_a_row(line, longest, kept, made):
     _check(_program(KEPT + line), longest_list=longest,
            lists=[_list(var=True, history=kept), *made])

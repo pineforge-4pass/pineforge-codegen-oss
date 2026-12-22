@@ -452,6 +452,11 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
             guard, *separator,
             f"        _pf_document += ::pineforge::checked_settings::describe(_pf_overrides[{index}], {effective});",
         )
+    # The ends of the script's lists stand first, if one of them isn't the default.
+    emit_override_row(
+        "PINEFORGE_HAS_LIST_LIMITS_V1",
+        "        _pf_document.insert(1, pineforge::source::PineStrategyHost::list_limits_receipt());",
+    )
     lines.extend(['        return _pf_document + "]}";', "    }", "#endif"])
 
 

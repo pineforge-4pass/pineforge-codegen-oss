@@ -438,22 +438,22 @@ _PFSliceArray<T, A> _pf_slice_copy(const std::vector<T, A>& source) {
 }
 
 template <typename T, typename A, typename R>
-void _pf_insert_concat_range(_PFSliceArray<T, A>& left, const R& right) {
+void _pf_insert_concat_range(_PFSliceArray<T, A>& left, const R& right, size_t most) {
     // The range insert snapshots its source before changing storage.
-    left.insert(left.end(), _PF_LIST_ROOM(left.size(), right.size())right.begin(), right.end());
+    left.insert(left.end(), ::_PFListRoom(left.size(), right.size(), most) = right.begin(), right.end());
     left.share_identity();
 }
 
 template <typename T, typename A, typename R>
-void _pf_insert_concat_range(std::vector<T, A>& left, const R& right) {
-    const std::vector<typename R::value_type> values(_PF_LIST_ROOM(left.size(), right.size())right.begin(), right.end());
+void _pf_insert_concat_range(std::vector<T, A>& left, const R& right, size_t most) {
+    const std::vector<typename R::value_type> values(::_PFListRoom(left.size(), right.size(), most) = right.begin(), right.end());
     left.insert(left.end(), values.begin(), values.end());
 }
 
 template <typename L, typename Source>
-decltype(auto) _pf_concat_arrays(L&& left, Source source) {
+decltype(auto) _pf_concat_arrays(L&& left, Source source, size_t most) {
     const auto& right = source();
-    _pf_insert_concat_range(left, right);
+    _pf_insert_concat_range(left, right, most);
     if constexpr (std::is_lvalue_reference_v<L>) return (left);
     else return std::decay_t<L>(std::move(left));
 }

@@ -287,6 +287,47 @@ int main() {
     assert setting["default"] == setting["effective_value"] == "1"
 
 
+def test_the_receipt_names_the_end_of_a_list_only_when_it_is_not_the_default():
+    driver = r'''
+#include <cassert>
+#include <iostream>
+#include <vector>
+void set_ends(const int64_t* array, const int64_t* matrix, const int64_t* map) {
+    char error[256]{};
+    assert(pf_array_elements_limit_set_checked(array, error, sizeof(error)) == PF_SETTINGS_OK);
+    assert(pf_matrix_elements_limit_set_checked(matrix, error, sizeof(error)) == PF_SETTINGS_OK);
+    assert(pf_map_pairs_limit_set_checked(map, error, sizeof(error)) == PF_SETTINGS_OK);
+}
+void print_receipt(const int64_t* array, const int64_t* matrix, const int64_t* map) {
+    set_ends(array, matrix, map);
+    void* strategy = strategy_create(nullptr);
+    set_ends(nullptr, nullptr, nullptr);
+    char error[256]{};
+    size_t required = 0;
+    assert(strategy_get_effective_settings(strategy, nullptr, 0, &required, error, sizeof(error)) == PF_SETTINGS_BUFFER_TOO_SMALL);
+    std::vector<char> receipt(required);
+    assert(strategy_get_effective_settings(strategy, receipt.data(), receipt.size(), &required, error, sizeof(error)) == PF_SETTINGS_OK);
+    std::cout << receipt.data() << '\n';
+    strategy_free(strategy);
+}
+int main() {
+    const int64_t none = 0, elements = 100000, pairs = 50000, other = 60000;
+    print_receipt(nullptr, nullptr, nullptr);
+    print_receipt(&elements, &elements, &pairs);
+    print_receipt(&other, &none, &pairs);
+    print_receipt(nullptr, nullptr, &none);
+}
+'''
+    without, usual, two, one = run_emitted_tu(
+        transpile(SOURCE), driver, opt="-O0", label="ends of lists").splitlines()
+    assert usual == without
+    settings = json.loads(without)
+    assert "list_limits" not in settings
+    assert json.loads(two) == {
+        **settings, "list_limits": {"array_elements": 60000, "matrix_elements": 0}}
+    assert json.loads(one) == {**settings, "list_limits": {"map_pairs": 0}}
+
+
 SETTINGS_MEMBER_NAMES = (
     "StreamPhase", "config_", "inputs_", "last_error", "last_error_", "override_",
     "script_bars_processed", "settings_in_use", "stream_phase_", "_pf_record_failure",
@@ -298,6 +339,7 @@ SETTINGS_MEMBER_NAMES = (
     "_pf_close_entries_rule_word", "_pf_default_qty_type_word", "_pf_commission_type_word",
     "LatchedSettingsFailure", "Error", "Setting", "require", "copy_error", "boundary",
     "number", "integer", "real", "quote", "validate", "describe", "receipt", "checked_settings",
+    "array_elements_limit", "list_limits_receipt",
 )
 
 

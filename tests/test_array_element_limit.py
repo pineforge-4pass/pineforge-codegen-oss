@@ -3,6 +3,7 @@
 TradingView stops there in the call itself, also when the script would shorten
 the list right after it: code RE10043, "Array is too large. Maximum size is
 100000." (recorded on 2026-12-22 for array.new, push, insert, unshift, concat).
+The caller of a run can set another number, or 0 for a list without an end.
 """
 
 import pytest
@@ -130,13 +131,18 @@ void operator delete(void* value) noexcept {
     std::free(block);
 }
 void operator delete(void* value, std::size_t) noexcept { operator delete(value); }
+void set_limit(const int64_t* maximum) {
+    char error[256]{};
+    assert(pf_array_elements_limit_set_checked(maximum, error, sizeof(error)) == PF_SETTINGS_OK);
+}
 // Every list here has room for its entries only, so one more would take at
-// least another 12,500 bytes, the packed bools; a stop's text takes a few hundred.
+// least another 7,500 bytes, the packed bools; a stop's text takes a few hundred.
+static size_t last_size = 100000;
 template <typename Fill, typename Grow>
 void place(const char* name, Fill fill, Grow grow) {
-    fill(99999);
+    fill(last_size - 1);
     std::cout << name << " " << static_cast<long long>(grow()) << "; ";
-    fill(100000);
+    fill(last_size);
     const size_t before = most_bytes = held_bytes;
     try {
         const auto size = static_cast<long long>(grow());
@@ -174,16 +180,50 @@ def test_every_way_to_make_a_list_longer_ends_at_the_limit(kind):
         calls += '''
     place("push_field", [&](size_t count) { strategy.fill_field(static_cast<int>(count)); },
           [&] { return strategy.push_field(1.0); });'''
+    # A strategy keeps the number it was made with: none given, 60,000, and no end.
     driver = COUNTED_MEMORY + '''
 int main() {
+  for (const int64_t maximum : {-1, 60000, 0}) {
+    set_limit(maximum < 0 ? nullptr : &maximum);
     GeneratedStrategy strategy;
+    set_limit(nullptr);
+    last_size = maximum > 0 ? maximum : 100000;
     Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
     strategy.run(&bar, 1);
-    assert(strategy.last_error().empty());''' + calls + "\n}\n"
+    assert(strategy.last_error().empty());''' + calls + "\n  }\n}\n"
     names = [function for function, _, _ in places] + ["new_numbers"]
     names += ["push_field"] if kind == "a_field" else []
     output = run_emitted_tu(cpp, driver, opt="-O0", label=kind)
-    assert output.splitlines() == [f"{name} 100000; {STOP}" for name in names]
+    assert output.splitlines() == [
+        *(f"{name} 100000; {STOP}" for name in names),
+        *(f"{name} 60000; {STOP.replace('100000', '60000')}" for name in names),
+        *(f"{name} 100000; no stop at 100001" for name in names),
+    ]
+
+
+def test_an_engine_without_the_setting_leaves_the_end_in_the_text():
+    cpp = transpile('//@version=6\nstrategy("limit")\n' + LISTS
+                    + KINDS["a_slice_and_a_joined_list"][1])
+    # Such an engine doesn't name the feature. The caller's 60,000 shows that
+    # the program doesn't ask for a number then.
+    assert cpp.count(LIST_ROOM_CPP) == 1
+    cpp = cpp.replace(LIST_ROOM_CPP, "#undef PINEFORGE_HAS_LIST_LIMITS_V1\n" + LIST_ROOM_CPP)
+    driver = COUNTED_MEMORY + '''
+int main() {
+    const int64_t maximum = 60000;
+    set_limit(&maximum);
+    GeneratedStrategy strategy;
+    set_limit(nullptr);
+    Bar bar{1.0, 1.0, 1.0, 1.0, 1.0, 0};
+    strategy.run(&bar, 1);
+    assert(strategy.last_error().empty());
+    const auto fill = [&](size_t count) { strategy.numbers.assign(count, 1.0); };
+    place("push_number", fill, [&] { return strategy.push_number(1.0); });
+    place("join_numbers", fill, [&] { return strategy.join_numbers(); });
+}
+'''
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="older engine").splitlines() == [
+        f"push_number 100000; {STOP}", f"join_numbers 100000; {STOP}"]
 
 
 def test_a_lower_timeframe_list_ends_at_the_limit():

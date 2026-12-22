@@ -177,9 +177,10 @@ tests/
 │                                   (inputs.json overrides, @pf-trace);
 │                                   reference_codegen() transpiles with
 │                                   another commit's codegen (git archive).
-├── _list_memory.py                 A program's text without its list checks
-│                                   and its strategy_memory_sites receipt,
-│                                   for tests that pin older text.
+├── _list_memory.py                 A program's text without its list checks,
+│                                   its strategy_memory_sites receipt and the
+│                                   list ends in its settings receipt, for
+│                                   tests that pin older text.
 ├── test_compile_smoke.py           Hand-picked Pine snippets that hit
 │                                   every dispatch lane; 5 regression
 │                                   tests for once-broken paths

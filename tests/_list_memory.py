@@ -1,6 +1,6 @@
-"""A program's text without its list checks and without its list document.
+"""A program's text without its list checks, its list document and its list ends.
 
-Both are additions: taken out, the text is what the converter wrote before it
+All are additions: taken out, the text is what the converter wrote before it
 knew an end of a list. Tests that pin older text compare after taking them out.
 """
 
@@ -10,6 +10,12 @@ from pineforge_codegen.codegen.run_stops import LIST_MEMORY_BEGIN, LIST_MEMORY_E
 
 _BLOCK = re.compile(
     rf"^{re.escape(LIST_MEMORY_BEGIN)}\n.*?^{re.escape(LIST_MEMORY_END)}\n", re.M | re.S)
+# The settings receipt names the ends that a caller moved.
+_RECEIPT = (
+    "    #ifdef PINEFORGE_HAS_LIST_LIMITS_V1\n"
+    "        _pf_document.insert(1, pineforge::source::PineStrategyHost::list_limits_receipt());\n"
+    "    #endif\n"
+)
 _CHECK = "_PF_LIST_ROOM("
 # A quoted text, whose brackets do not count, or one bracket.
 _PART = re.compile(r'"(?:\\.|[^"\\])*"|' + r"'(?:\\.|[^'\\])*'|[()]")
@@ -33,7 +39,7 @@ def list_checks(cpp: str) -> list[tuple[int, int]]:
 
 
 def without_list_memory(cpp: str) -> str:
-    cpp = _BLOCK.sub("", cpp)
+    cpp = _BLOCK.sub("", cpp).replace(_RECEIPT, "")
     pieces = []
     last = 0
     for start, end in list_checks(cpp):
