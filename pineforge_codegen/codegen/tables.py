@@ -297,11 +297,11 @@ ROUND_STEPS_CPP = """inline double _pf_whole_steps(double value, double step) {
     const double block = steps_per_block * step;
     const double blocks = std::floor(magnitude / block);
     const double remainder = magnitude - blocks * block;
-    // Compare the part over a whole count. Added to a count of millions the margin is
-    // lost, and the half of a very small step would go down.
+    // Add the margin to the exact distance of the part over a whole count from the half.
+    // Added to a count of millions it is lost, and the half of a very small step would go down.
     const double count = remainder / step, full = std::floor(count);
     const double steps = blocks * steps_per_block + full
-        + (count - full >= 0.5 - half_step_margin ? 1.0 : 0.0);
+        + std::ceil(count - full - 0.5 + half_step_margin);
     return std::copysign(steps, value);
 }
 

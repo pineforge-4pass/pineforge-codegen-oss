@@ -239,6 +239,28 @@ plot(pf_tick + pf_neg_tick + pf_digits)
         assert _whole_steps(price, tick) == round(wanted / tick), price
 
 
+# What lies over a whole count goes down up to the half less 1e-10, that edge included,
+# and the edge is the same on every count. The rule is recorded on TradingView, the
+# numbers are our own. These steps are powers of two, so each count is exact. The double
+# nearest to 267.4999999999 lies above the edge.
+@pytest.mark.parametrize("tick, samples", [
+    (0.5, ((0.4999999999, 0), (0.49999999991, 1), (1.4999999999, 1))),
+    (0.125, ((2.4999999999, 2), (3.4999999999, 3), (7.4999999999, 7))),
+    (0.0625, ((10.4999999999, 10), (10.49999999991, 11))),
+    (0.0009765625, ((267.4999999999, 268), (267.49999999989, 267))),
+])
+def test_edge_below_the_half(tick, samples):
+    source = _HEADER + """pf_tick = math.round_to_mintick(close)
+pf_neg_tick = math.round_to_mintick(-close)
+plot(pf_tick + pf_neg_tick)
+"""
+    rows = _native_values(source, [(count * tick,) * 3 for count, _ in samples],
+                          ("pf_tick", "pf_neg_tick"), tick=tick)
+    for row, (count, steps) in zip(rows, samples, strict=True):
+        assert row == pytest.approx((steps * tick, -steps * tick), abs=tick / 10), count
+        assert _whole_steps(count * tick, tick) == steps, count
+
+
 # The rule is recorded on TradingView 2026-12-22: the whole part of the number, plus
 # the fraction's count of ticks over 1.0 / tick. The numbers are our own: three tenths
 # of a tick beside a multiple. Many results aren't the double nearest to the multiple.
