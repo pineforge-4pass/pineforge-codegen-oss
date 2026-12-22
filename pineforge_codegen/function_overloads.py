@@ -145,6 +145,8 @@ class _CallTypes(WrittenTypes):
     _builtin_constant_info = Analyzer._builtin_constant_info
 
     def __init__(self, program: Program, budget: TimeBudget | None) -> None:
+        # The base class asks for names before the first walk has bound any.
+        self._bindings: dict[int, tuple[int, str]] = {}
         super().__init__(program, lambda read: self._bindings.get(id(read)))
         self._budget = budget
         self._visits = 0
@@ -170,7 +172,7 @@ class _CallTypes(WrittenTypes):
 
     def _walk(self, program: Program) -> None:
         self._known, self._calls = {}, {}
-        self._bindings: dict[int, tuple[int, str]] = {}
+        self._bindings = {}
         self._scopes: list[dict[str, int]] = [{}]
         # Where a call stands: its statement, the callable around it, and
         # whether it is inside of another call.
