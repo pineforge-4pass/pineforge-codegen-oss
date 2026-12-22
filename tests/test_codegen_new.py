@@ -1064,7 +1064,7 @@ def test_the_two_extremes_are_read_as_numbers():
         "b = math.max(strategy.max_runup, 1)\n"
         "c = strategy.max_drawdown[1]\n"
         "d = strategy.max_runup - strategy.max_drawdown\n")
-    reads = re.findall(r"(\w*\(?)(max_drawdown_|max_runup_)\b", cpp)
+    reads = re.findall(r'(\w*\(?)(?<!")(max_drawdown_|max_runup_)\b', cpp)  # not the names in the receipt
     assert {name for _, name in reads} == {"max_drawdown_", "max_runup_"}
     assert {before for before, _ in reads} == {"double("}, reads
 
