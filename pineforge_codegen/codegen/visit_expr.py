@@ -2323,9 +2323,14 @@ class ExprVisitor:
                 and self._arithmetic_checks_integer_na(node)):
             return self._na_arithmetic_cpp(
                 node, left, right,
-                lambda a, b: self._lower_binop(
-                    node, a, b, widened=widened, na_checked=True),
+                lambda a, b: self._lower_checked_binop(node, op, a, b, widened),
             )
+        return self._lower_checked_binop(node, op, left, right, widened)
+
+    def _lower_checked_binop(self, node: BinOp, op: str, left: str, right: str,
+                             widened: bool) -> str:
+        """The rest of ``_lower_binop``, once text and missing whole numbers
+        are dealt with; ``op`` is the C++ operator."""
         # PineScript % works on floats — use std::fmod in C++
         if node.op == "%":
             return f"std::fmod((double)({left}), (double)({right}))"

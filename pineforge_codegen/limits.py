@@ -10,6 +10,7 @@ expensive below them.
 from __future__ import annotations
 
 from dataclasses import fields
+from functools import cache
 import sys
 from time import monotonic
 
@@ -87,6 +88,17 @@ def check_source_size(source: str, filename: str) -> None:
     )
 
 
+# The values of most fields: neither a node nor something that holds nodes.
+_PLAIN_VALUES = frozenset({str, int, float, bool, type(None)})
+
+
+@cache
+def child_field_names(node_class: type) -> tuple[str, ...]:
+    """The fields of a node class that can hold syntax children."""
+    return tuple(item.name for item in fields(node_class)
+                 if item.name not in {"loc", "annotations"})
+
+
 def syntax_children(node: ASTNode):
     """Yield the AST nodes directly under ``node``, without recursion.
 
@@ -94,8 +106,8 @@ def syntax_children(node: ASTNode):
     are analysis metadata, not syntax children; excluding them also avoids
     re-walking call_arg_order aliases and any future back edges.
     """
-    stack = [getattr(node, item.name) for item in fields(node)
-             if item.name not in {"loc", "annotations"}]
+    stack = [value for name in child_field_names(type(node))
+             if type(value := getattr(node, name)) not in _PLAIN_VALUES]
     while stack:
         value = stack.pop()
         if isinstance(value, ASTNode):
@@ -114,7 +126,9 @@ def iter_ast_nodes(root: ASTNode):
     while stack:
         node, depth = stack.pop()
         yield node, depth
-        stack.extend((child, depth + 1) for child in syntax_children(node))
+        depth += 1
+        for child in syntax_children(node):
+            stack.append((child, depth))
 
 
 def check_ast_depth(root: ASTNode, filename: str) -> None:

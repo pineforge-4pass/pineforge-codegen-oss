@@ -13,14 +13,16 @@ import cProfile
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.codegen.types import TypeInferer
 from tests.test_long_operator_chains import HEAD, NAMES, ROWS, STATEMENTS
 
 
-def _calls(script: str) -> int:
-    """How many calls it takes to convert ``script``."""
+def _calls(script: str, function=None) -> int:
+    """How many calls it takes to convert ``script``, all or those of ``function``."""
     profile = cProfile.Profile(builtins=False)
     profile.runcall(transpile, script)
-    return sum(entry.callcount for entry in profile.getstats())
+    return sum(entry.callcount for entry in profile.getstats()
+               if function is None or entry.code is function.__code__)
 
 
 @pytest.mark.parametrize("before,operand,after", [
@@ -37,6 +39,19 @@ def test_a_chain_of_twice_the_length_takes_about_twice_the_work(before, operand,
         for count in (1000, 2000)
     )
     assert long < 3 * short
+
+
+@pytest.mark.parametrize("operand", [
+    pytest.param("n", id="64_bits"), pytest.param("bar_index", id="32_bits"),
+])
+def test_an_operation_asks_for_the_types_below_it_only_a_few_times(operand):
+    # In a chain of 1,000 operands an operation has 18 operands and operations
+    # below it on average, so one question about each of them at every operation
+    # takes 18 calls for each operand. There is room for six such rounds, not
+    # for asking again at every operation below.
+    chain = " + ".join([operand] * 1000)
+    script = f"{HEAD}n = int(close)\nresult = {chain}\n"
+    assert _calls(script, TypeInferer._infer_type) < 120 * 1000
 
 
 def test_a_script_of_many_long_chains_converts_within_the_time_limit():

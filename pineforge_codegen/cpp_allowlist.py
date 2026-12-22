@@ -32,6 +32,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from .cpp_allowlist_table import DEFINE_LINES, ERROR_LINES, INCLUDE_NAMES
 
@@ -176,6 +177,13 @@ _LIBC_DECAY_NAMES = frozenset(
     {"malloc", "calloc", "realloc", "free", "memcpy", "memmove", "memset"}
 )
 
+# Every name a rule looks at; no other name can be refused.
+_CHECKED_NAMES = frozenset({"extern", "_Pragma", "reinterpret_cast"}).union(
+    _ASM_NAMES, _PROCESS_NAMES, _EXEC_NAMES, _NAMESPACE_NAMES, _THREAD_NAMES,
+    _DL_NAMES, _FILE_IO_NAMES, _SOCKET_NAMES, _ENV_NAMES, _STREAM_NAMES,
+    _LIBC_ADDRESS_NAMES, _LIBC_DECAY_NAMES,
+)
+
 # The two sealed timezone statement runs (ASSESSMENT.md section 1f).  They
 # start at the non-UTC ``else`` branch and are matched token for token
 # against the strings in ``codegen/tables.py`` (``_TZ_TIME_FIELD_BODY`` and
@@ -240,9 +248,19 @@ _QUOTED_PREFIXES = (
 _TRIGRAPH_FOLLOWERS = frozenset("=/'()!<>-")
 _DIGRAPHS = ("%:%:", "<:", ":>", "<%", "%>", "%:", "##")
 
+# Blanks, and the tokens that no rule below can read any other way: ASCII
+# names, decimal numbers and single signs.  Whatever may begin a literal, a
+# comment, a directive, a digraph, a trigraph or a number of another form
+# does not match here and is read by those rules.
+_PLAIN_TOKEN = re.compile(
+    r"(?P<blank>[ \t\v\f\r]+)"
+    r"|(?P<id>[A-Za-z_][0-9A-Za-z_]*)(?![0-9A-Za-z_\"'\x80-\U0010ffff])"
+    r"|(?P<number>[0-9]+(?:\.[0-9]+)?)(?![0-9A-Za-z_.\"'\x80-\U0010ffff])"
+    r"|(?P<punct>[(){}\[\];,=>&|!+*~^-]|:(?!>)|<(?![:%])|\?(?!\?)|\.(?=[A-Za-z_]))"
+)
 
-@dataclass(frozen=True)
-class _Token:
+
+class _Token(NamedTuple):
     kind: str
     text: str
     line: int
@@ -569,6 +587,16 @@ class _Tokenizer:
         text = self.text
         while self.i < self.n:
             start_line, start_column = self.line, self.column
+            plain = _PLAIN_TOKEN.match(text, self.i)
+            if plain is not None:
+                if plain.lastgroup != "blank":
+                    self.tokens.append(_Token(
+                        plain.lastgroup, plain.group(), start_line, start_column))
+                    self.bol = False
+                self.column += plain.end() - self.i
+                self.i = plain.end()
+                continue
+
             ch = text[self.i]
 
             if ch == "\x00":
@@ -650,10 +678,10 @@ class _Tokenizer:
         texts = [token.text for token in self.tokens]
         sealed: set[int] = set()
         for pattern in _SEALED_TZ_RUNS:
-            length = len(pattern)
-            for start in range(0, len(texts) - length + 1):
-                if texts[start:start + length] == list(pattern):
-                    sealed.update(range(start, start + length))
+            run = list(pattern)
+            for start, text in enumerate(texts):
+                if text == run[0] and texts[start:start + len(run)] == run:
+                    sealed.update(range(start, start + len(run)))
         return sealed
 
     @staticmethod
@@ -672,7 +700,7 @@ class _Tokenizer:
         tokens = self.tokens
 
         for index, token in enumerate(tokens):
-            if token.kind != "id":
+            if token.kind != "id" or token.text not in _CHECKED_NAMES:
                 continue
             name = token.text
             previous = tokens[index - 1].text if index else ""

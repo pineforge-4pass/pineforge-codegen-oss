@@ -1085,7 +1085,8 @@ class TypeInferer:
     # without a declared range. This is not a bound on chart executions.
     _RUNTIME_INT_BOUND = 1 << 24
 
-    def _int_arith_leaves_int32(self, node, owner_info=None) -> bool:
+    def _int_arith_leaves_int32(self, node, owner_info=None,
+                                binding_bounds=None) -> bool:
         """Whether ``node`` is an integer ``+ - *`` the C++ would compute in
         32-bit ``int`` arithmetic -- both operands are 32-bit integers
         (``_narrow_int_bound``) -- while its magnitude can leave int32.
@@ -1098,7 +1099,7 @@ class TypeInferer:
         whose magnitude fits int32 keeps its spelling."""
         if not (isinstance(node, BinOp) and node.op in ("+", "-", "*")):
             return False
-        bound = self._int_arith_bound(node, owner_info)
+        bound = self._int_arith_bound(node, owner_info, binding_bounds)
         return bound is not None and bound > (1 << 31) - 1
 
     def _int_arith_bound(self, node: BinOp, owner_info=None,
@@ -1134,9 +1135,14 @@ class TypeInferer:
         if isinstance(node, BinOp):
             if node.op not in ("+", "-", "*"):
                 return None
-            bound = self._int_arith_bound(node, owner_info, binding_bounds)
-            # A node past int32 is computed in 64 bits: no longer 32-bit.
-            return bound if bound is not None and bound <= (1 << 31) - 1 else None
+            # One question can ask for each group of a chain again.
+            key = (id(node), id(owner_info))
+            if key not in binding_bounds:
+                bound = self._int_arith_bound(node, owner_info, binding_bounds)
+                # A node past int32 is computed in 64 bits: no longer 32-bit.
+                binding_bounds[key] = (
+                    bound if bound is not None and bound <= (1 << 31) - 1 else None)
+            return binding_bounds[key]
         if isinstance(node, Ternary):
             arms = [self._narrow_int_bound(arm, owner_info, binding_bounds)
                     for arm in (node.true_val, node.false_val)]
@@ -1479,9 +1485,8 @@ class TypeInferer:
         return (node is not None
                 # Pine bools can occupy legacy numeric storage. That storage
                 # does not give them an integer missing-value sentinel.
-                and self._text_type(node) != "bool"
+                and self._text_type(node) in ("int", "int64_t", "double")
                 and not self._emitted_value_is_double(node)
-                and self._infer_type(node) in ("int", "int64_t", "double")
                 and not self._integer_slot_value_is_present(node)
                 and self._int_operand_may_be_na(node))
 
@@ -2121,7 +2126,7 @@ class TypeInferer:
         as a double."""
         return (isinstance(node, BinOp)
                 and (self._arithmetic_has_wide_int_operand(node)
-                     or (self._int_arith_leaves_int32(node)
+                     or (self._int_arith_leaves_int32(node, binding_bounds=_memo)
                          and self._int_operand_may_be_na(node, _memo=_memo))))
 
     def _arithmetic_has_wide_int_operand(self, node) -> bool:
@@ -2132,6 +2137,9 @@ class TypeInferer:
         reads must preserve missingness and Pine's binary64 arithmetic.
         """
         if not isinstance(node, BinOp) or node.op not in {"+", "-", "*"}:
+            return False
+        if isinstance(node.left, (BinOp, UnaryOp)) or isinstance(node.right, (BinOp, UnaryOp)):
+            # The type of an operation is never an integer one (``operator_cpp_type``).
             return False
         types = (self._infer_type(node.left), self._infer_type(node.right))
         if not all(t in {"int", "int64_t"} for t in types):
@@ -7099,13 +7107,16 @@ class TypeInferer:
     ) -> str:
         """Infer the C++ type for an expression node — workhorse used everywhere.
 
-        Falls through a layered set of checks: literals first, then
+        Falls through a layered set of checks: operators first (a long chain
+        asks for each of them many times), then literals, then
         identifiers (bar fields, known-constants, function params,
         symbol-table lookup), then function calls (built-in dispatch,
-        UDT methods, TA sites, intrinsic signatures), then operators
-        and ternaries / if / switch expressions. Returns the string
+        UDT methods, TA sites, intrinsic signatures), then
+        ternaries / if / switch expressions. Returns the string
         ``"double"`` as the safe fallback when no narrower type can be
         determined."""
+        if isinstance(node, (BinOp, UnaryOp)):
+            return operator_cpp_type(node, self._infer_type)
         if (width := self._index_int_read_type(node)) is not None:
             return width
         plan = getattr(self, "_array_widths", None)
@@ -7363,8 +7374,6 @@ class TypeInferer:
             if func_name and sigs.is_intrinsic_function(namespace, func_name):
                 ret = sigs.get_return_type(namespace, func_name, len(node.args))
                 return PINE_TYPE_TO_CPP.get(ret, "double")
-        if isinstance(node, (BinOp, UnaryOp)):
-            return operator_cpp_type(node, self._infer_type)
         if isinstance(node, MemberAccess):
             owner = self._type_spec_from_expr(node.object)
             ename = ValueBindings.namespace_name(node.object, owner_spec=owner)

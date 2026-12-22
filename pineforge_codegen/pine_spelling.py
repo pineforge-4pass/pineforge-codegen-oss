@@ -21,6 +21,7 @@ from .ast_nodes import (
     MethodDef, NaLiteral, NumberLiteral, StringLiteral, Subscript, Ternary,
     TupleLiteral, UnaryOp, VarDecl,
 )
+from .limits import child_field_names
 
 _STRING_OR_IDENT = re.compile(
     r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|[A-Za-z_][A-Za-z_0-9]*'
@@ -152,11 +153,11 @@ def global_input_calls(node) -> Iterator[FuncCall]:
     if is_input_call(node):
         yield node
         return
-    for f in dataclasses.fields(node):
-        if f.name in ("loc", "annotations") or f.name in _LOCAL_SCOPE_FIELDS:
+    for name in child_field_names(type(node)):
+        if name in _LOCAL_SCOPE_FIELDS:
             continue
-        value = getattr(node, f.name)
-        if f.name == "cases":
+        value = getattr(node, name)
+        if name == "cases":
             value = [case_expr for case_expr, _stmts in value]
         elif isinstance(value, dict):
             value = list(value.values())
