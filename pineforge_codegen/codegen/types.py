@@ -66,6 +66,7 @@ from ..symbols import (
     method_receiver_type_name,
     unify_type_specs,
 )
+from ..unread_results import result_is_unread
 from .helpers import (
     NA_PRESERVING_INT_TYPES,
     evaluate_args_once,
@@ -3092,7 +3093,11 @@ class TypeInferer:
         elif isinstance(stmt.target, (Identifier, MemberAccess)):
             spec = (self._type_spec_from_expr(stmt.target)
                     or self._type_spec_from_expr(stmt.value))
-        return self._handle_spec(spec)
+        handle = self._handle_spec(spec)
+        if (handle is not None and handle.name not in DRAWING_TYPE_TO_CPP
+                and result_is_unread(stmt)):
+            return None
+        return handle
 
     def _array_selection_spec(self, node) -> TypeSpec | None:
         """The one array type every value arm of a selection returns, else None.

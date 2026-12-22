@@ -174,9 +174,16 @@ def legacy_symbol_key_cpp(cpp: str) -> str:
     return cpp.replace("feed.instrument != _pf_symbol_key", "feed.instrument != symbol")
 
 
-def with_update_sums_in_parentheses(cpp: str) -> str:
-    """Restore ``x += (a + b);`` where ``x`` now takes the parts one by one."""
-    return re.sub(r"\b(\w+) = \(\(\1 \+ (\w+)\) \+ (\w+)\);", r"\1 += (\2 + \3);", cpp)
+def with_update_sums_in_parentheses(cpp: str, source: str) -> str:
+    """Restore ``x += (a + b);`` where ``x`` now takes the parts one by one.
+
+    Only for a name the script updates so: ``x := x + a + b`` has always been
+    ``x = ((x + a) + b);``.
+    """
+    for name in set(re.findall(r"\b(\w+) \+= \w+ \+ \w+", source)):
+        cpp = re.sub(rf"\b{name} = \(\({name} \+ (\w+)\) \+ (\w+)\);",
+                     rf"{name} += (\1 + \2);", cpp)
+    return cpp
 
 
 def with_country_derivation(cpp: str) -> str:

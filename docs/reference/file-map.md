@@ -90,6 +90,9 @@ pineforge_codegen/
 ├── written_types.py                The type a script's declarations show for
 │                                   a method's receiver: a table, which has no
 │                                   C++ value, is told by it.
+├── unread_results.py               The functions whose result no call reads:
+│                                   they do not give out the object or the
+│                                   collection their last line sets.
 ├── analyzer/
 │   ├── base.py        (~6.9k loc)  Analyzer class — workhorse.
 │   ├── call_handlers.py            Per-call-namespace lowering helpers.

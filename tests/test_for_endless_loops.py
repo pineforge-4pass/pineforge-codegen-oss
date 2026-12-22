@@ -99,7 +99,7 @@ def _assert_prior_cpp(name, prior_cpp_hashes):
     cpp = without_nonfinite_float_forms(cpp)
     cpp = with_country_derivation(cpp)
     # TradingView adds the parts of ``acc += walkIndex + 1`` one by one.
-    cpp = with_update_sums_in_parentheses(cpp)
+    cpp = with_update_sums_in_parentheses(cpp, BASELINE_SOURCES[name])
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == (
         prior_cpp_hashes[name]["cpp_sha256"]
     ), f"C++ differs from the prior counted-loop lowering: {name}"

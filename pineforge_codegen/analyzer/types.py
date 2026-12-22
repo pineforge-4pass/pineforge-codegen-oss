@@ -61,6 +61,7 @@ from ..symbols import (
     method_receiver_type_name,
     unify_type_specs,
 )
+from ..unread_results import result_is_unread
 from .operators import join_value_types, reference_value_type
 from .value_bindings import ValueBindings
 
@@ -364,7 +365,8 @@ class TypeHelper:
         A body that ends in ``T x = e`` or ``x := e`` has the value of ``x``,
         and one that ends in ``obj.f := e`` the value of the field, as if the
         bare name stood below it. A scalar, a string and an enum are typed by
-        the statement's own visit and are not answered here.
+        the statement's own visit and are not answered here. Where no call
+        reads the result only a drawing is: a copy would be for nobody.
         """
         spec = None
         declaration = (
@@ -383,9 +385,11 @@ class TypeHelper:
                     or self._type_spec_from_expr(stmt.value))
         if spec is None or spec.kind not in {"array", "map", "matrix", "udt"}:
             return None
+        if spec.kind == "udt" and spec.name in _DRAWING_TYPE_NAMES:
+            return spec
         # A table, for one, is no value in the C++.
-        if (spec.kind == "udt" and spec.name not in _DRAWING_TYPE_NAMES
-                and spec.name not in self._udt_fields):
+        if (result_is_unread(stmt)
+                or (spec.kind == "udt" and spec.name not in self._udt_fields)):
             return None
         return spec
 

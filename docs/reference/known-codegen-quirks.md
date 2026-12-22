@@ -486,7 +486,12 @@ you delete or weaken the special case, the test will tell you.
     the statement, not its emitted local): a scalar in a scalar slot, a
     string, and the handle of a drawing, an object or a collection in a slot
     of its own type (`_left_value_spec` types the function and the arm with
-    it, `tests/test_declared_function_values.py`). A loop as a function's
+    it, `tests/test_declared_function_values.py`). A function whose
+    last statement declares or assigns an object or a collection gives it only
+    when some call reads the result, so nobody pays for a copy without a
+    reader: a call that stands alone as a statement reads nothing, nor does
+    one in the last line of a function whose own result nobody reads
+    (`unread_results.py`). A loop as a function's
     last statement has no such type yet: a handle it leaves is dropped. So
     is a handle in one arm of a function whose other arms return a scalar:
     the arm runs, the result keeps its default. Any other last statement

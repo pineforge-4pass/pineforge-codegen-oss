@@ -364,7 +364,7 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
     cpp = without_nonfinite_float_forms(cpp)
     cpp = with_country_derivation(cpp)
     # TradingView adds the parts of ``total += walkIndex + 1`` one by one.
-    cpp = with_update_sums_in_parentheses(cpp)
+    cpp = with_update_sums_in_parentheses(cpp, pine)
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == baseline["cpp_sha256"], (
         f"{name}: the complete C++ changed from reference {MAIN_COMMIT}"
     )

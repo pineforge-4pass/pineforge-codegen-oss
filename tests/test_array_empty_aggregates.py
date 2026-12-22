@@ -177,8 +177,9 @@ def test_temporary_receiver_is_bound_before_stateful_argument():
     receiver = "std::vector<double>(values)"
     assert assignment.count(receiver) == 1
     assert assignment.count("percentage()") == 1
-    assert assignment.index(receiver) < assignment.index("percentage()")
-    assert assignment.index("percentage()") < assignment.index(".empty()")
+    # The outer call takes the receiver, so what is worked out first stands last.
+    assert (assignment.index(".empty()") < assignment.index("}((percentage()))")
+            < assignment.index(f"}}(({receiver}))"))
 
 
 def test_empty_standardize_remains_an_empty_array_not_scalar_na():

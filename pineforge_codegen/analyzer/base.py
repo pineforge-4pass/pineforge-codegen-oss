@@ -123,6 +123,7 @@ from .operators import (
 from .callable_history_names import AUTHORED_LOCAL_NAMES
 from .value_bindings import ValueBindings
 from ..pine_spelling import AUTHORED_SCRIPT_NAMES
+from ..unread_results import mark_unread_results
 
 
 _BUILTIN_NAMESPACE_NAMES = frozenset({
@@ -682,6 +683,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             self._ast, self._value_bindings, trace_pragmas,
         )
         separate_builtin_callable_locals(self._ast, self._value_bindings)
+        mark_unread_results(
+            self._ast, [pragma.expr_node for pragma in trace_pragmas or ()],
+            ValueBindings.receiver_type, self._budget,
+        )
         self._value_bindings.bind_parameter_copy_history()
         # A later reassignment prevents an initializer from proving a
         # condition's type. Use the same spellings as the main visit.

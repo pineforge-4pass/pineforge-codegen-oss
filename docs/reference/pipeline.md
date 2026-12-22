@@ -73,6 +73,9 @@ existing parser grammar.
   another value that shares its name. `function_overloads.bind_table_methods`
   then makes a script's own method on a table a function whose first parameter
   is the table: a table has no C++ value to dispatch on.
+  Last, `unread_results.mark_unread_results` marks the last lines of the
+  functions whose result no call reads: an object or a collection set there is
+  not given out.
 5. `Analyzer.analyze()` → `AnalyzerContext` (type inference, scope
   resolution, per-call-site TA bookkeeping, security registration). Four
   AST passes run before it: `external_requests.lower_no_data_requests`

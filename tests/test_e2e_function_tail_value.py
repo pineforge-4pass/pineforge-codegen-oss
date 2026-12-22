@@ -21,9 +21,9 @@ pin every shape, and the functions now return them:
   if without else or a switch without default ending the body is ``na``
   after an iteration that ran none of its arms.
 
-The handle of a drawing, an object or a collection is returned the same way
-(``test_declared_function_values.py``); a loop that leaves one still returns
-the default.
+The handle of a drawing is returned the same way, and that of an object or a
+collection when a call reads it (``test_declared_function_values.py``); a loop
+that leaves one still returns the default.
 
 A tuple reassignment ``[p, q] := f()`` is a TradingView syntax error
 (CE10156), refused here too. Each tape is replayed on the corpus ETH 15m
@@ -150,8 +150,9 @@ def test_a_tuple_reassignment_is_refused_like_tradingview():
 
 
 # A drawing, UDT or collection handle as a function's (or arm's, or loop's)
-# last value must compile: returned into a double slot, it did not. The function
-# is typed with it, and a loop, which has no such type, runs as a statement.
+# last value must compile: returned into a double slot, it did not. No call here
+# reads an object or a collection, and a loop, which has no such type, runs as a
+# statement.
 HANDLE_TAILS = HEAD + """type Obj
     float v = 1.5
     array<float> arr

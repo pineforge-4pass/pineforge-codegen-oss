@@ -4,6 +4,8 @@
 an ``if`` or a ``switch``, gives the same value as a bare ``l`` below it.
 """
 
+import re
+
 import pytest
 
 from pineforge_codegen import transpile
@@ -108,6 +110,36 @@ def test_an_array_a_function_has_just_made_can_be_joined_and_read(body, expected
 ])
 def test_an_arm_has_the_value_its_last_line_declares(body, expected):
     assert _observe(body) == expected
+
+
+BOOK = """type Book
+    array<int> stamps
+method reset(Book self) =>
+    self.stamps := array.new<int>()
+wipe(Book book) =>
+    book.reset()
+var b = Book.new(array.from(1, 2))
+"""
+
+
+@pytest.mark.parametrize("calls, read", [
+    pytest.param("b.reset()\n", False, id="alone"),
+    pytest.param("for i = 0 to 1\n    b.reset()\n", False, id="alone in a loop"),
+    pytest.param("if close > open\n    b.reset()\n", False, id="alone in an arm"),
+    pytest.param("wipe(b)\n", False, id="wrapper alone"),
+    pytest.param("b.reset()\nx = b.reset()\n", True, id="one of two"),
+    pytest.param("x = wipe(b)\n", True, id="wrapper read"),
+    pytest.param("int[] x = if close > open\n    b.reset()\nelse\n    array.new<int>()\n",
+                 True, id="arm of a value"),
+])
+def test_an_array_is_copied_out_of_a_function_only_when_a_call_reads_it(calls, read):
+    cpp = transpile(HEADER + BOOK + calls)
+    (returned, body), = re.findall(
+        r"\n    (\S+) _udt_Book_reset\([^\n]*\) \{\n(.*?)\n    \}\n", cpp, re.S)
+    last_line = body.splitlines()[-1].strip()
+    assert (returned, last_line) == (
+        ("std::vector<int>", "return _pf_udt_Book.get(self).stamps;") if read
+        else ("double", "return 0.0;"))
 
 
 def test_an_arm_that_leaves_a_drawing_still_runs_beside_one_that_leaves_none():

@@ -225,9 +225,14 @@ class ValueBindings(DiagnosticsHelper):
         return receiver.name
 
     @staticmethod
+    def receiver_type(receiver) -> str | None:
+        """The written type of a method call's receiver, None when not known."""
+        return (getattr(receiver, "annotations", None) or {}).get(_RECEIVER_TYPE)
+
+    @staticmethod
     def is_table(receiver) -> bool:
         """Whether the receiver of a method call is a table."""
-        return (getattr(receiver, "annotations", None) or {}).get(_RECEIVER_TYPE) == "table"
+        return ValueBindings.receiver_type(receiver) == "table"
 
     @staticmethod
     def is_table_receiver(receiver) -> bool:

@@ -232,7 +232,7 @@ def _projected_cpp_sha256(probe, source):
     projected = legacy_close_sites(projected, source)
     projected = with_country_derivation(projected)
     # TradingView adds the parts of ``total += item + index`` one by one.
-    projected = with_update_sums_in_parentheses(projected)
+    projected = with_update_sums_in_parentheses(projected, source)
     return hashlib.sha256(projected.encode()).hexdigest()
 
 
