@@ -405,6 +405,60 @@ int main() {
     assert run_emitted_tu(cpp, driver, opt="-O2", label="checked string operations") == "valid operations unchanged; overflow stopped"
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_faulty_format_pattern_or_argument_stops_the_run(legacy):
+    rows = [
+        # Recorded on TradingView, word for word.
+        ('text := str.format("a {0", 7)', "stop: Unmatched braces in the pattern."),
+        ('text := str.format("{0,number,currency} {", 1234.5, "text")',
+         "stop: Unmatched braces in the pattern."),
+        ('text := str.format("{a} x", 7)', "stop: can't parse argument number: a"),
+        ('text := str.format("{9} {x} {0,unknown,style}", 1234.5, "text")',
+         "stop: can't parse argument number: x"),
+        ('text := str.format("{18446744073709551616}:{0}", 7)',
+         "stop: can't parse argument number: 18446744073709551616"),
+        ('text := str.format("{}", 7)', "stop: can't parse argument number: "),
+        ('text := str.format("{0,number,#.####} and x", "1.2345")',
+         "stop: Cannot format given Object as a Number"),
+        ('''text := str.format("'{0}' '' {1,number,percent}", 1234.5, "text")''',
+         "stop: Cannot format given Object as a Number"),
+        ('text := str.format("{0,date,short}", "text")',
+         "stop: Cannot format given Object as a Date"),
+        ('text := str.format("{9999}", 7)', "text: {9999}"),
+        ('text := str.format("{10000}", 7)',
+         "stop: 10000 exceeds the ArgumentIndex implementation limit"),
+        ('text := str.format("{00000000001}:{00000000000}", 7, 8)', "text: 8:7"),
+        ('''text := str.format("'{0}'", 7)''', "text: {0}"),
+        # Derived: the pattern is read to its end before an argument is looked at.
+        ('text := str.format("{0,number} {", "text")',
+         "stop: Unmatched braces in the pattern."),
+        # TradingView's manual: with arguments, log.*() formats as str.format()
+        # does. A message alone is no pattern.
+        ('log.error("{0} {", 7)', "stop: Unmatched braces in the pattern."),
+        ('log.error("{0} {")', "text: "),
+    ]
+    cpp = transpile(PRELUDE + 'string text = ""\n' + "".join(
+        f"if close == {row}\n    {statement}\n"
+        for row, (statement, _) in enumerate(rows, start=1)))
+    if legacy:
+        cpp = _legacy_branch(cpp)
+    driver = r'''
+#include <iostream>
+int main() {
+    for (int row = 1; row <= ROWS; ++row) {
+        GeneratedStrategy strategy;
+        const double price = row;
+        Bar bar{price, price, price, price, 1.0, row};
+        strategy.run(&bar, 1);
+        if (strategy.last_error().empty()) std::cout << "text: " << strategy.text << "\n";
+        else std::cout << "stop: " << strategy.last_error() << "\n";
+    }
+}
+'''.replace("ROWS", str(len(rows)))
+    output = run_emitted_tu(cpp, driver, opt="-O2", label="format patterns")
+    assert output.splitlines() == [expected for _, expected in rows]
+
+
 @pytest.mark.parametrize("body, english", [
     ('items = array.new_float(-1)', "cannot create std::vector larger than max_size()"),
     ('text = str.substring("abc", 5)', "basic_string::substr"),

@@ -221,13 +221,32 @@ static std::string _pf_tv_number_style(double value, const std::string& style) {
 static std::string pine_str_format_tv(
     const std::string& format_string,
     const std::vector<_PFTvFormatValue>& args) {
-    std::string result;
+    // Why the run stops: the pattern can't be read, or an argument isn't of
+    // the type its placeholder asks for.
+    const auto pattern_stop = [](const std::string& words) {
+        _PF_STRING_STOP("format_index_overflow", words.c_str());
+    };
+    const auto argument_stop = [](const std::string& words) {
+        _PF_STRING_STOP("format_index_overflow", words.c_str());
+    };
+    // First the whole pattern is read. A fault in it stops the run, whatever
+    // the arguments are.
+    struct Placeholder {
+        std::string before;   // The text in front of it.
+        std::string written;  // The placeholder as the pattern has it.
+        size_t index;
+        bool typed;
+        std::string type;
+        std::string style;
+    };
+    std::vector<Placeholder> placeholders;
+    std::string text;
     bool quoted = false;
     for (size_t i = 0; i < format_string.size();) {
         const char c = format_string[i];
         if (c == '\'') {
             if (i + 1 < format_string.size() && format_string[i + 1] == '\'') {
-                result += '\'';
+                text += '\'';
                 i += 2;
             } else {
                 quoted = !quoted;
@@ -236,23 +255,19 @@ static std::string pine_str_format_tv(
             continue;
         }
         if (c != '{' || quoted) {
-            result += c;
+            text += c;
             ++i;
             continue;
         }
         const size_t end = format_string.find('}', i + 1);
-        if (end == std::string::npos) {
-            result += format_string.substr(i);
-            break;
-        }
+        if (end == std::string::npos) pattern_stop("Unmatched braces in the pattern.");
         const std::string inside = format_string.substr(i + 1, end - i - 1);
         const size_t first_comma = inside.find(',');
-        const std::string index_text = _pf_tv_trim(inside.substr(0, first_comma));
+        const std::string number = inside.substr(0, first_comma);
+        const std::string index_text = _pf_tv_trim(number);
         if (index_text.empty() || !std::all_of(index_text.begin(), index_text.end(),
                                                [](char ch) { return ch >= '0' && ch <= '9'; })) {
-            result += format_string.substr(i, end - i + 1);
-            i = end + 1;
-            continue;
+            pattern_stop("can't parse argument number: " + number);
         }
         size_t index = 0;
         for (char _pf_digit : index_text) {
@@ -269,30 +284,41 @@ static std::string pine_str_format_tv(
                             (std::to_string(index)
                              + " exceeds the ArgumentIndex implementation limit").c_str());
         }
-        if (index >= args.size()) {
-            result += format_string.substr(i, end - i + 1);
-            i = end + 1;
-            continue;
-        }
-        const auto& arg = args[index];
-        if (arg.kind == _PFTvFormatValue::Kind::Text) {
-            result += arg.text;
-        } else if (first_comma == std::string::npos) {
-            result += _pf_tv_number_style(arg.number, "");
-        } else {
+        const bool typed = first_comma != std::string::npos;
+        std::string type;
+        std::string style;
+        if (typed) {
             const size_t second_comma = inside.find(',', first_comma + 1);
-            const std::string type = _pf_tv_trim(inside.substr(
+            type = _pf_tv_trim(inside.substr(
                 first_comma + 1, second_comma - first_comma - 1));
-            if (type == "number") {
-                const std::string style = second_comma == std::string::npos
-                    ? "" : inside.substr(second_comma + 1);
-                result += _pf_tv_number_style(arg.number, style);
-            } else {
-                result += format_string.substr(i, end - i + 1);
-            }
+            if (second_comma != std::string::npos) style = inside.substr(second_comma + 1);
         }
+        placeholders.push_back({text, format_string.substr(i, end - i + 1),
+                                index, typed, type, style});
+        text.clear();
         i = end + 1;
     }
-    return result;
+    // Then the arguments take their places, from left to right.
+    std::string result;
+    for (const auto& placeholder : placeholders) {
+        result += placeholder.before;
+        if (placeholder.index >= args.size()) {
+            result += placeholder.written;
+            continue;
+        }
+        const auto& arg = args[placeholder.index];
+        if (arg.kind == _PFTvFormatValue::Kind::Text) {
+            if (placeholder.type == "number")
+                argument_stop("Cannot format given Object as a Number");
+            if (placeholder.type == "date")
+                argument_stop("Cannot format given Object as a Date");
+            result += arg.text;
+        } else if (!placeholder.typed || placeholder.type == "number") {
+            result += _pf_tv_number_style(arg.number, placeholder.style);
+        } else {
+            result += placeholder.written;
+        }
+    }
+    return result + text;
 }
 """
