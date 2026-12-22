@@ -24,8 +24,9 @@ _CODE = "currency_conversion_rate_unavailable"
 _MESSAGE = "request.currency_rate needs currency conversion data that PineForge does not have."
 
 
-def _run(body, fields, *, install="", quote="USD"):
-    source = f'//@version=6\nstrategy("FX", currency=currency.EUR)\n{body}\n'
+def _run(body, fields, *, install="", quote="USD", currency="EUR"):
+    setting = "" if currency is None else f", currency=currency.{currency}"
+    source = f'//@version=6\nstrategy("FX"{setting})\n{body}\n'
     # Observe each bar by running a fresh strategy over each successive prefix.
     # Stream the engine's diagnostics separately from the script's numeric fields.
     outputs = "".join(f" << strategy.{field} << ' '" for field in fields.split())
@@ -131,6 +132,40 @@ seen = array.get(digits, 0)"""
 _PAIR = "syminfo.currency, strategy.account_currency"
 
 
+# On TradingView, only a direct account read against the chart gives na
+# when the account has no currency. A saved string holds the chart currency.
+@pytest.mark.parametrize("currency,direct", [
+    pytest.param(None, math.nan, id="omitted"),
+    pytest.param("NONE", math.nan, id="none"),
+    pytest.param("USD", 1, id="explicit-chart"),
+])
+def test_request_account_currency_as_written(currency, direct):
+    body = """string account = strategy.account_currency
+chartPair = request.currency_rate(syminfo.currency, syminfo.currency, true)
+toAccount = request.currency_rate(syminfo.currency, strategy.account_currency, true)
+fromAccount = request.currency_rate(strategy.account_currency, syminfo.currency, true)
+accountPair = request.currency_rate(strategy.account_currency, strategy.account_currency, true)
+viaString = request.currency_rate(syminfo.currency, account, true)"""
+    for row in _run(body, "chartPair toAccount fromAccount accountPair viaString", currency=currency):
+        values, warnings = _success(row)
+        assert values == pytest.approx([1, direct, direct, 1, 1], rel=0, abs=0, nan_ok=True)
+        assert [w["code"] for w in warnings] == ([_CODE] if math.isnan(direct) else [])
+
+
+@pytest.mark.parametrize("currency", [None, "NONE"], ids=["omitted", "none"])
+def test_request_unset_account_stops_without_ignore(currency):
+    # TradingView stops with a symbol resolution error without the ignore flag.
+    for row in _run(f"rate = request.currency_rate({_PAIR})", "rate", currency=currency):
+        assert row[:2] == ["stop", _CODE], row
+
+
+@pytest.mark.parametrize("flag", ["", ", true"], ids=["strict", "ignored"])
+def test_request_equal_codes_outside_the_chart_pair(flag):
+    # TradingView gives 1 for equal codes even when neither is the chart currency.
+    for row in _run(f'rate = request.currency_rate("USD", "USD"{flag})', "rate", quote="EUR"):
+        assert _success(row) == ([1], [])
+
+
 @pytest.mark.parametrize("call,install,quote,outcome", [
     pytest.param(_PAIR, "", "USD", _CODE,
                  id="missing-rate-coded-stop"),
@@ -138,14 +173,20 @@ _PAIR = "syminfo.currency, strategy.account_currency"
                  id="missing-rate-ignored"),
     pytest.param(_PAIR, _SCALAR, "?", _CODE, id="invalid-code-with-rate-stops"),
     pytest.param(_PAIR + ", true", _SCALAR, "?", "na", id="invalid-code-with-rate-ignored"),
-    pytest.param('"GBP", "JPY", true', _SCALAR, "USD", "no_data_request",
+    # Recorded on TradingView: with ignore_invalid_currency a pair without a rate is na.
+    pytest.param('"GBP", "JPY", true', _SCALAR, "USD", "na",
+                 id="unrelated-pair-ignored"),
+    pytest.param('"GBP", "JPY"', _SCALAR, "USD", "no_data_request",
                  id="unrelated-pair-stop"),
 ])
 def test_request_refusal(call, install, quote, outcome):
-    for row in _run(f"rate = request.currency_rate({call})", "rate", install=install, quote=quote):
+    body = f"rate = request.currency_rate({call})\nreached = bar_index + 1"
+    rows = _run(body, "rate reached", install=install, quote=quote)
+    for n, row in enumerate(rows, 1):
         if outcome == "na":
-            (value,), warnings = _success(row)
+            (value, reached), warnings = _success(row)
             assert math.isnan(value)
+            assert reached == n
             assert [w["code"] for w in warnings] == [_CODE]
         else:
             assert row[:2] == ["stop", outcome], row

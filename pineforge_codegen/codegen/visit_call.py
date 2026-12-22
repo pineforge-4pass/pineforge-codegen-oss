@@ -3154,12 +3154,25 @@ class CallVisitor:
                 # entire decision in the expression preserves lazy branches.
                 ignore = self._coerce_bool_expr(args[2], ordered[2]) if len(args) == 3 else "false"
                 account = self._strategy_account_currency_expr()
+                if account == "syminfo_.currency":
+                    # Only a direct account read names the missing currency here.
+                    # A saved value holds the chart currency, and two direct
+                    # reads still name the same currency.
+                    direct = [
+                        i for i, arg in enumerate(ordered[:2])
+                        if (isinstance(arg, MemberAccess) and arg.member == "account_currency"
+                            and ValueBindings.namespace_name(arg.object) == "strategy")
+                    ]
+                    if len(direct) == 1:
+                        args[direct[0]] = '"NONE"'
                 return (
                     f"([&]() {{ const std::string _pf_fx_from = {args[0]}; "
                     f"const std::string _pf_fx_to = {args[1]}; "
                     f"const bool _pf_fx_ignore = {ignore}; "
                     f"const auto& _pf_fx_account = {account}; "
-                    "if ((_pf_fx_from == syminfo_.currency && _pf_fx_to == _pf_fx_account) || "
+                    "if (_pf_fx_ignore || _pf_fx_from == _pf_fx_to || "
+                    '_pf_fx_from == "NONE" || _pf_fx_to == "NONE" || '
+                    "(_pf_fx_from == syminfo_.currency && _pf_fx_to == _pf_fx_account) || "
                     "(_pf_fx_to == syminfo_.currency && _pf_fx_from == _pf_fx_account)) "
                     "return request_currency_rate("
                     "_pf_fx_from, _pf_fx_to, _pf_fx_account, current_bar_.timestamp, _pf_fx_ignore); "

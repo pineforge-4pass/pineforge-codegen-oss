@@ -363,10 +363,12 @@ in effect at the bar timestamp; `strategy.convert_to_symbol` divides by it.
 Equal currency codes need no conversion. Without a usable rate the strategy
 call returns its input unchanged and the run records a warning once per call
 site. `request.currency_rate` reads the same rate for chart to account, its
-inverse for account to chart, and 1 for equal chart and account currencies.
-If that pair has no usable rate, the request stops the run, or returns `na`
-with a warning when `ignore_invalid_currency` is true. Other pairs retain
-the no-data stop. A skipped request evaluates none of its arguments.
+inverse for account to chart, and 1 for two equal codes. If `strategy()`
+names no account currency, `strategy.account_currency` written as one of the
+two arguments names no currency; a variable holds the chart's. A pair without
+a usable rate stops the run, or returns `na` with one warning a run when
+`ignore_invalid_currency` is true. A skipped request evaluates none of its
+arguments.
 
 The taxonomy:
 
