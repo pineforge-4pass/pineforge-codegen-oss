@@ -1,9 +1,8 @@
 """Give overloads distinct identities before helper lowering.
 
-Definitions of one name are told apart by the written types of their
-parameters, a call by the types its arguments are proven to have. A call means
-the definition it fits exactly, else the only one it fits when an int goes to
-a float; ``na`` fits every type.
+Definitions of one name are told apart by the types and qualifiers of their
+required parameters. Calls compare the fit of each supplied argument, in
+call order, so even a keyword that changes position compares like with like.
 
 Every later pass finds a callable by its name, so the names are told apart
 before the first of them. The parser and the library linker run earlier and
@@ -34,10 +33,10 @@ from .ast_nodes import (
 )
 from .errors import CompileError, Diagnostic, Level, Phase
 from .limits import TimeBudget, syntax_children
+from .loop_types import _INT, LoopTypeSources, _CounterQuery
 from .method_binding import (
     MethodBindError, bind_method_call, method_receiver_is_used, signature_from_method_def,
 )
-from .security_contexts import PAYLOAD_HELPER
 from .signatures import ARRAY_METHOD_PARAMETERS, BUILTIN_FUNCTIONS, get_return_type
 from .symbols import PineType, TypeSpec
 from .written_types import WrittenTypes, _results, compact_type, element_type
@@ -94,19 +93,15 @@ def _qualifier_ranks(definition: FuncDef | MethodDef) -> tuple[int, ...]:
                  for i in range(len(definition.params)))
 
 
-def _distinct_signatures(definitions: list[FuncDef | MethodDef]) -> bool:
-    signatures = [_signature(item) for item in definitions]
-    if any(None in signature for signature in signatures):
-        return False
-    if len(set(signatures)) == len(definitions):
-        return True
-    # A request that needs an argument must know which definition owns
-    # each call. Other equal-type groups keep their established lookup.
-    if not any(isinstance(item, FuncDef) and PAYLOAD_HELPER in (item.annotations or {})
-               for item in definitions):
-        return False
-    qualified = {(types, _qualifier_ranks(item)) for types, item in zip(signatures, definitions)}
-    return len(qualified) == len(definitions)
+def required_signature(definition: FuncDef | MethodDef) -> tuple[str, ...]:
+    """Only required parameters distinguish declarations, even when untyped."""
+    defaults = (definition.annotations or {}).get("param_defaults") or ()
+    qualifiers = dict(enumerate(_declared_qualifiers(definition)))
+    return tuple(
+        f"{qualifiers.get(index) or ''}:{hint or ''}"
+        for index, hint in enumerate(_signature(definition))
+        if index >= len(defaults) or defaults[index] is None
+    )
 
 
 def _arguments(call: FuncCall) -> list[ASTNode]:
@@ -139,6 +134,19 @@ def _fits(actual: str | None, declared: str | None) -> bool:
     if actual.endswith("<?>"):
         return declared.startswith(actual[:-2])
     return declared in _OPEN_TYPES.get(actual, ())
+
+
+def _match_ranks(definition, values, pairs):
+    """Compare types first, then qualifiers, for each supplied argument."""
+    qualifiers = dict(enumerate(_declared_qualifiers(definition)))
+    # _bind inserts values in call order, even for reordered keywords.
+    ranks = []
+    for index, (actual, declared) in zip(values, pairs):
+        # An exact match beats widening an int, which beats no written type.
+        conversion = 0 if actual == declared else 1 if declared is not None else 2
+        qualifier = _RANKS.get(qualifiers.get(index), _RANKS["series"])
+        ranks.append((conversion, qualifier))
+    return tuple(ranks)
 
 
 def _joined(types: Iterable[str | None]) -> str | None:
@@ -183,6 +191,7 @@ class _CallTypes(WrittenTypes):
         # The types given to a parameter without one, by function and name.
         self._given: dict[tuple[int, str], set[str]] = {}
         self._ranks: ParameterQualifiers | None = None
+        self._numeric: _CounterQuery | None = None
         for _ in range(len(self._functions) + 2):
             self._walk(program)
             given = self._given_types()
@@ -192,6 +201,8 @@ class _CallTypes(WrittenTypes):
             # A name is bound alike in every walk: the first one has them all.
             self._ranks = self._ranks or ParameterQualifiers(
                 program, self._bindings, "", budget, infer_only=True)
+            self._numeric = self._numeric or _CounterQuery(
+                LoopTypeSources(program), self._bindings, {})
 
     # -- The walk ---------------------------------------------------------
 
@@ -436,6 +447,14 @@ class _CallTypes(WrittenTypes):
 
     # -- The calls --------------------------------------------------------
 
+    def _argument_type(self, value: ASTNode) -> str | None:
+        """As in loop headers, int / int checks as int even when it has a fraction."""
+        actual = self.type_of(value)
+        if (actual == "float" and self._numeric is not None
+                and self._numeric.infer(value) == _INT):
+            return "int"
+        return actual
+
     def calls(self, receiver: str | None, name: str) -> list[FuncCall]:
         """The calls that can mean a function, or a method of that receiver."""
         calls = self._calls.get(name, ())
@@ -453,23 +472,39 @@ class _CallTypes(WrittenTypes):
         return found
 
     def _definitions(self, call: FuncCall) -> list:
-        """The definitions a call can mean: the one it fits exactly, else all it fits."""
+        """Pick the best fit, keeping an unresolved call open for its old lookup."""
         definitions = super()._definitions(call)
         if len(definitions) < 2:
             return definitions
+        argument_type = (self._argument_type if isinstance(definitions[0], FuncDef)
+                         else self.type_of)
+        actuals = [argument_type(arg) for arg in (*_arguments(call), *call.kwargs.values())]
         fitting = []
         for definition in definitions:
             values = _bind(definition, call)
             if values is not None:
                 written = _signature(definition)
-                pairs = [(self.type_of(value), written[index]) for index, value in values.items()]
-                if all(_fits(*pair) for pair in pairs):
+                pairs = [(actual, written[index]) for actual, index in zip(actuals, values)]
+                if all(_fits(*pair) for pair in pairs) and self._accepts(definition, values):
                     fitting.append((definition, values, pairs))
-        # A series goes to a simple parameter only if no other definition takes it.
-        fitting = [item for item in fitting if self._accepts(*item[:2])] or fitting
-        exact = [definition for definition, _, pairs in fitting
-                 if all(actual in ("na", declared) for actual, declared in pairs)]
-        return exact if len(exact) == 1 else [definition for definition, _, _ in fitting]
+        candidates = [definition for definition, _, _ in fitting]
+        if len(candidates) < 2:
+            return candidates
+        if any(actual in (None, "na", "number", "plain") or "?" in actual for actual in actuals):
+            # A bare na used to match any written type. Keep a unique exact
+            # match on the other arguments, but never rank an unknown value.
+            if any(declared is None for _, _, pairs in fitting for _, declared in pairs):
+                return candidates
+            exact = [definition for definition, _, pairs in fitting
+                     if all(actual in ("na", declared) for actual, declared in pairs)]
+            return exact if len(exact) == 1 else candidates
+
+        # A winner must be best on every argument and strictly better than
+        # each rival on at least one. Otherwise use the first fit in the script.
+        ranks = [_match_ranks(*item) for item in fitting]
+        best = tuple(map(min, zip(*ranks)))
+        winner = ranks.index(best) if ranks.count(best) == 1 else 0
+        return [candidates[winner]]
 
     def _accepts(self, definition: FuncDef | MethodDef, values: dict[int, ASTNode]) -> bool:
         """Whether no value is proven to exceed the qualifier of its parameter."""
@@ -737,15 +772,11 @@ def _refuse_untold(program: Program, private: str,
 
 def bind_scalar_overloads(program: Program, *,
                           budget: TimeBudget | None = None) -> Program:
-    """Resolve complete, distinct signatures before name-keyed passes.
+    """Resolve overloads before passes that look up a callable by name.
 
-    Qualifiers alone distinguish definitions when a request needs an
-    argument binding. Other equal-type groups and parameters without a
-    type keep their original lookup and duplicate-signature diagnostic.
-    So does a group with a call before the definition it means, a group
-    of plain types with any call before its final definition, and a method's
-    group with a call the types do not tell: the generated C++ picks a
-    method by its own rules.
+    Keep duplicate required signatures together for the analyzer. Leave early
+    calls to the existing source-order checks. An unresolved method group
+    keeps its names so the generated C++ can select a method.
 
     A function call the types do not tell is refused when the name's lookup
     surely fails to compile, and else keeps that lookup.
@@ -761,7 +792,7 @@ def bind_scalar_overloads(program: Program, *,
         (receiver, name): definitions for (receiver, name), definitions in groups.items()
         if len(definitions) > 1
         and (receiver is None or (None, name) not in groups)
-        and _distinct_signatures(definitions)
+        and len(set(map(required_signature, definitions))) == len(definitions)
     }
     if not groups:
         return program
@@ -778,10 +809,15 @@ def bind_scalar_overloads(program: Program, *,
         told = [(call, fitting[0]) for call, fitting in calls if len(fitting) == 1]
         untold = [(call, fitting or definitions) for call, fitting in calls if len(fitting) != 1]
         early = any(types.places[id(call)][0] <= positions[id(final)] for call, _ in calls)
+        signatures = [_signature(item) for item in definitions]
         plain = receiver is None and all(
-            written in _SCALAR_TYPES for item in definitions for written in _signature(item)
+            written is None or written in _SCALAR_TYPES
+            for signature in signatures for written in signature
         )
-        if untold and receiver is None and not plain:
+        # Only distinct, fully written types supplied a compile-time mismatch
+        # proof before. An inferred parameter has no fixed C++ storage here.
+        if (untold and receiver is None and not plain
+                and len({s for s in signatures if None not in s}) == len(definitions)):
             # An early call can leave the name to any of the definitions.
             if all(any(types.cannot_compile(call, item) for call, _ in calls)
                    for item in (definitions if early else [final])):
@@ -801,6 +837,14 @@ def bind_scalar_overloads(program: Program, *,
     for definition, identity in identities:
         definition.name = identity
     for call, definition in bound:
+        # Selection is complete. Where an int parameter took a quotient,
+        # let the existing per-call value inference carry the fraction.
+        # A written int here would reject the argument or truncate it.
+        if isinstance(definition, FuncDef):
+            hints = (definition.annotations or {}).get("param_type_hints", ())
+            for index, value in (_bind(definition, call) or {}).items():
+                if index < len(hints) and hints[index] == "int" and types.type_of(value) == "float":
+                    hints[index] = None
         if isinstance(call.callee, MemberAccess):
             call.callee.member = definition.name
         else:

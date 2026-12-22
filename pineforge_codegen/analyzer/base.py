@@ -7533,6 +7533,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         return sym.pine_type
 
     def _visit_FuncDef(self, node: FuncDef) -> PineType:
+        from ..function_overloads import required_signature
+
         self._operator_definition_scopes[id(node)] = self._symbols.current_scope
         if self._enclosing_func_names and self._is_source_form(node):
             self._error(
@@ -7544,24 +7546,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 f"Function '{node.name}' cannot be defined inside a local block.",
                 node.loc,
             )
-        hints = (node.annotations or {}).get("param_type_hints", [])
-        # Only declared parameter types prove a duplicate signature. Untyped
-        # parameters retain their existing inference and overload behavior.
-        if len(hints) == len(node.params) and all(hints):
-            qualifiers = list(
-                (node.annotations or {}).get("param_qualifiers", [])
-            )
-            signature = tuple(
-                f"{qualifier or ''}:{hint.replace(' ', '')}"
-                for hint, qualifier in zip(hints, qualifiers + [None] * len(hints))
-            )
-            signatures = self._func_definition_signatures.setdefault(
-                node.name, set(),
-            )
-            if signature in signatures and self._is_source_form(node):
+        if node.name in self._overloaded_func_names and self._is_source_form(node):
+            signature = required_signature(node)
+            signatures = self._func_definition_signatures.setdefault(node.name, set())
+            if signature in signatures:
                 self._error(
                     f"Function '{node.name}' has more than one definition "
-                    "with the same parameter types.",
+                    "with the same required parameters.",
                     node.loc,
                 )
             signatures.add(signature)

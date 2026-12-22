@@ -171,31 +171,26 @@ def test_single_definition_keeps_its_literal_emission(monkeypatch) -> None:
     assert cpp == transpile(source)
 
 
-def test_qualifier_only_overloads_keep_byte_identical_output(monkeypatch) -> None:
+def test_qualifier_only_overloads_choose_simple_for_a_literal() -> None:
     source = HEADER + """pick(simple int value) => value + 100
 pick(series int value) => value + 900
 result = pick(7)
 """
-    cpp = transpile(source)
-    # Equal base signatures retain the final series definition: 7+900=907.
-    assert "pf_overload_" not in cpp
-    monkeypatch.setattr(
-        codegen, "bind_scalar_overloads", lambda program, **_kwargs: program, raising=False,
-    )
-    assert cpp == transpile(source)
+    # Recorded on TradingView (fixtures/tail_f_tv/README.md): 7 + 100 = 107.
+    assert "result = pf_overload_pick_1(" in transpile(source)
 
 
-def test_qualifier_fixture_keeps_byte_identical_output(monkeypatch) -> None:
+def test_qualifier_fixture_selects_the_overload_for_each_argument() -> None:
     source = (
         Path(__file__).parent / "fixtures" / "tail_f_tv" / "overload_qualifiers.pine"
     ).read_text()
     cpp = transpile(source)
-    # Every pick signature is int, so all five calls retain the existing qualifier-only lookup.
-    assert "pf_overload_" not in cpp
-    monkeypatch.setattr(
-        codegen, "bind_scalar_overloads", lambda program, **_kwargs: program, raising=False,
-    )
-    assert cpp == transpile(source)
+    # First exit recorded on TradingView (fixtures/tail_f_tv/README.md):
+    # 107|103|106|900|915. Only the bar number and minute vary by bar.
+    for field in ("r1", "r2", "r3"):
+        assert f"{field} = pf_overload_pick_1(" in cpp
+    for field in ("r4", "r5"):
+        assert f"{field} = pick(" in cpp
 
 
 def test_duplicate_signature_still_has_its_original_refusal() -> None:
@@ -205,6 +200,32 @@ probe(float other) => other + 2.0
 result = probe(close)
 """
     # The first and third definitions have the same float signature; names and bodies do not distinguish it.
+    with pytest.raises(CompileError) as caught:
+        transpile(source)
+    assert caught.value.diagnostics[0].code == "PF-E2055"
+
+
+@pytest.mark.parametrize("definitions", [
+    # Recorded on TradingView: neither definition requires an argument.
+    'h(int a = 1) => a\nh(string s = "ab") => str.length(s)\n',
+    # The same rule applies when both defaults are numeric.
+    "h(float value = 1.5) => value\nh(int value = 2) => value + 1\n",
+], ids=("different-default-types", "numeric-defaults"))
+def test_overloads_with_only_optional_parameters_are_refused(definitions: str) -> None:
+    with pytest.raises(CompileError) as caught:
+        transpile(HEADER + definitions + "result = h()\n")
+    [refusal] = caught.value.diagnostics
+    # The second definition starts on the fourth line, after the two header lines.
+    assert (refusal.code, refusal.location.line) == ("PF-E2055", 4)
+    assert "same required parameters" in refusal.message
+
+
+def test_untyped_required_parameters_are_compared_without_the_defaults() -> None:
+    source = HEADER + """f(value) => value
+f(other, float extra = 1.5) => other + extra
+result = f(2)
+"""
+    # The rule recorded on TradingView compares only the one required parameter.
     with pytest.raises(CompileError) as caught:
         transpile(source)
     assert caught.value.diagnostics[0].code == "PF-E2055"
@@ -257,11 +278,6 @@ fallback = untyped(close - open)
         # A call between definitions retains the existing source-order analysis.
         "probe(float value) => value\nresult = probe(close)\n"
         "probe(int value) => value + 1\n",
-        # An untyped parameter does not establish a declared scalar signature.
-        "probe(value) => value\nprobe(int value) => value + 1\nresult = probe(close)\n",
-        # Equal base signatures with different qualifiers keep the qualifier-only path.
-        "probe(simple int value) => value + 100\n"
-        "probe(series int value) => value + 900\nresult = probe(7)\n",
         # Methods of two types are told apart by their receiver alone.
         "type Near\n    float level\ntype Far\n    float level\n"
         "method read(Near this) => this.level\nmethod read(Far this) => this.level * 2\n"
@@ -280,18 +296,24 @@ def test_unresolved_definition_groups_keep_byte_identical_output(
     assert cpp == transpile(source)
 
 
-def test_ambiguous_defaults_and_unproven_math_keep_the_final_lookup() -> None:
-    source = HEADER + """probe(float value = 1.5) => value
-probe(int value = 2) => value + 1
-ambiguous = probe()
-unknown = probe(math.abs(close - open))
+def test_unproven_math_keeps_the_final_lookup() -> None:
+    source = HEADER + DEFINITIONS + """unknown = probe(math.abs(close - open))
 exact = probe(close - open)
 """
     cpp = transpile(source)
-    # Both default-only signatures fit; math.abs has no exact scalar proof here; the float difference does.
-    assert "ambiguous = probe(" in cpp
+    # math.abs has no exact scalar proof here; the float difference does.
     assert "unknown = probe(" in cpp
     assert "exact = pf_overload_probe_1(" in cpp
+
+
+def test_unknown_argument_is_not_an_exact_match_for_an_untyped_parameter() -> None:
+    source = HEADER + """count(v) => 1
+count(array<string> v) => v.size()
+parts = str.split("ab,c", ",")
+found = count(parts)
+"""
+    # As in the split-text control below, the unresolved call keeps the final name.
+    assert "found = count(" in transpile(source)
 
 
 @pytest.mark.parametrize("defer_binding", [False, True])
@@ -468,11 +490,46 @@ show(array<float> v) => v.sum()
 """
 
 
-# "Overloaded definitions must have different parameter types" (PF-E2055), so the
-# types of a call's arguments tell which definition it means.
 @pytest.mark.parametrize(
     "body, fields, expected",
     [
+        # Recorded on TradingView: both the widened int and the float prefer float.
+        pytest.param(
+            "f(float v) => 2\nf(v) => 1\nwhole = f(2)\npart = f(2.5)\n",
+            ("whole", "part"), "2 2\n", id="typed-before-untyped"),
+        # Recorded on TradingView: the same calls with the definitions reversed.
+        pytest.param(
+            "f(v) => 1\nf(float v) => 2\nwhole = f(2)\npart = f(2.5)\n",
+            ("whole", "part"), "2 2\n", id="untyped-before-typed"),
+        # Recorded on TradingView: only the untyped parameter takes a string.
+        pytest.param(
+            'f(float v) => 2\nf(v) => 1\nletters = f("ab")\npart = f(2.5)\n',
+            ("letters", "part"), "1 2\n", id="string-and-float"),
+        # Recorded on TradingView: 7 + 100 = 107 and on bar zero, 0 % 5 + 900 = 900.
+        pytest.param(
+            "pick(series int n) => n + 900\npick(simple int n) => n + 100\n"
+            "m = bar_index % 5\nfixed = pick(7)\nmoving = pick(m)\n",
+            ("fixed", "moving"), "107 900\n", id="series-before-simple"),
+        # Recorded on TradingView: each fits one argument exactly, so the first wins.
+        pytest.param(
+            "f(int a, float b) => 1\nf(float a, int b) => 2\nresult = f(1, 2)\n",
+            ("result",), "1\n", id="one-exact-match-each"),
+        # By the same rule recorded on TradingView, both typed versions match
+        # a exactly. Only the second also has a type for b, which can widen.
+        pytest.param(
+            "f(int a, b) => 1\nf(float b, int a) => 2\nf(a, b) => 3\n"
+            "result = f(b = 2, a = 1)\n",
+            ("result",), "2\n", id="reordered-parameters"),
+        # As recorded on TradingView, the untyped parameter takes a value the typed
+        # one cannot accept. Here close is 12.5, a float, and the other parameter is int.
+        pytest.param(
+            "probe(value) => value\nprobe(int value) => value + 1\nresult = probe(close)\n",
+            ("result",), "12.5\n", id="float-does-not-fit-int"),
+        # Recorded on TradingView (fixtures/tail_f_tv/README.md): 7 + 100 = 107.
+        pytest.param(
+            "probe(simple int value) => value + 100\n"
+            "probe(series int value) => value + 900\nresult = probe(7)\n",
+            ("result",), "107\n", id="simple-before-series"),
         # The close is 12.5; the close and the open together are 12.5+10=22.5.
         pytest.param(
             SHOW + "a = show(close)\nb = show(array.from(close, open))\nplot(a + b)\n",
@@ -574,6 +631,19 @@ def test_a_call_means_the_definition_its_types_fit(body, fields, expected) -> No
     assert run_emitted_tu(
         transpile(HEADER + body), _driver(fields), opt="-O0", label="overloads of any type",
     ) == expected
+
+
+def test_integer_quotient_selects_int_and_keeps_its_fraction() -> None:
+    source = HEADER + """pick(int n) => n + 1000
+pick(float n) => n
+result = pick(bar_index / 2)
+"""
+    # Recorded on TradingView: int / int selects int but keeps the half.
+    # On the second bar the result is 1000 + 1 / 2 = 1000.5.
+    assert run_emitted_tu(
+        transpile(source), _driver(("result",), counts=(2,)),
+        opt="-O0", label="integer quotient overload",
+    ) == "1000.5\n"
 
 
 def test_a_request_evaluates_the_definition_its_types_fit() -> None:

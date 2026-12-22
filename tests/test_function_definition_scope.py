@@ -29,12 +29,13 @@ REFUSALS = [
         5, 10,
         id="expired-block-local",
     ),
-    # The second float signature starts at line 4, column 1; parameter names do not distinguish it.
+    # Recorded on TradingView: names do not distinguish the required parameters.
+    # The second float signature starts at line 4, column 1.
     pytest.param(
         "adjust(float value) => value\nadjust(float other) => other + 1.0\n"
         "result = adjust(close)\n",
         "PF-E2055",
-        "Function 'adjust' has more than one definition with the same parameter types.",
+        "Function 'adjust' has more than one definition with the same required parameters.",
         4, 1,
         id="duplicate-declared-signature",
     ),
@@ -235,7 +236,7 @@ ACCEPTED = [
         "result = adjust(close)\n",
         id="distinct-declared-types",
     ),
-    # Distinct qualifiers keep the existing overload path even with equal base types.
+    # Distinct qualifiers tell the two definitions apart even with equal base types.
     pytest.param(
         "pick(simple int value) => value + 100\n"
         "pick(series int value) => value + 900\nresult = pick(7)\n",
