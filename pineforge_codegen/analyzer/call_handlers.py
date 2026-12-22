@@ -82,6 +82,7 @@ from ..loop_types import (
     FLOAT_REASSIGNMENT, has_float_argument_value, has_fractional_int_value,
 )
 from ..diagnostic_codes import render_diagnostic
+from ..drawing_all import drawing_all_result_spec
 from ..errors import Phase, SourceLocation
 from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
@@ -2101,6 +2102,11 @@ class CallHandlers:
                 arg_specs[index] = TypeSpec.primitive("float")
             elif arg_specs[index] == TypeSpec.primitive("int"):
                 param_types[index] = PineType.INT
+        for index, arg in enumerate(bound_args):
+            live_spec = drawing_all_result_spec(arg)
+            if live_spec is not None and live_spec.kind == "array":
+                # A list of drawings is no scalar, like every other array.
+                param_types[index] = PineType.VOID
         effective_param_types = [
             (
                 self._primitive_pine_type_from_spec(declared_specs[index])

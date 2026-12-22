@@ -8,6 +8,8 @@ from .symbols import TypeSpec
 
 DRAWING_ALL_KINDS = frozenset({"line", "box", "label", "linefill", "polyline"})
 DRAWING_ALL_READS = frozenset({"size", "first", "last", "get"})
+# A search takes the snapshot, as a loop over the list does.
+DRAWING_ALL_SEARCHES = frozenset({"includes", "indexof", "lastindexof"})
 DRAWING_ALL_SNAPSHOT = "pf_drawing_all_snapshot"
 
 
@@ -57,14 +59,17 @@ def drawing_all_result_spec(node):
 
 
 def drawing_all_uses(program):
-    """Return allowed direct reads and refused alias uses, with lexical owners.
+    """Return allowed list uses and refused alias uses, with lexical owners.
 
-    Collection identity cannot escape through a helper, field, history or
+    A loop, a search and a function of the script take a snapshot. The list
+    itself cannot escape through a method, field, request, history or
     reassignment until its read-only provenance is carried through that path.
     Handle elements have no such restriction: setters/delete affect the arena.
     Annotate only snapshot bindings/reads so copied lowering subtrees retain
     the exact array type even after the analyzer has left a lexical scope.
     """
+    from .analyzer.callable_history_names import authored_callable_parameters
+    from .analyzer.value_bindings import ValueBindings
     from .ast_nodes import (
         Assignment, ExprStmt, ForInStmt, ForStmt, FuncDef, IfStmt, MethodDef,
         SwitchStmt, TupleAssign, VarDecl, WhileStmt,
@@ -87,6 +92,39 @@ def drawing_all_uses(program):
         (node.name, node.type_name)
         for node, _ in iter_ast_nodes(program) if isinstance(node, MethodDef)
     }
+    # The last definition keeps a name, as in the later passes.
+    functions = {
+        node.name: node for node in program.body if isinstance(node, FuncDef)
+    }
+    # What a name stands for: its functions and methods, or the global
+    # statements that write it.
+    definitions = {}
+    for node in program.body:
+        names = {getattr(node, "name", None), *getattr(node, "names", ())}
+        if not isinstance(node, (FuncDef, MethodDef)):
+            names.update(getattr(child.target, "name", None)
+                         for child, _ in iter_ast_nodes(node)
+                         if isinstance(child, Assignment))
+        for name in names:
+            definitions.setdefault(name, []).append(node)
+    # A request works out its expression, and all that the expression calls
+    # or reads, in a context of its own. No snapshot is handed on there.
+    requested = set()
+    pending = [
+        node for node, _ in iter_ast_nodes(program)
+        if isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+        and ValueBindings.namespace_name(node.callee.object) == "request"
+    ]
+    while pending:
+        node = pending.pop()
+        if id(node) in requested:
+            continue
+        requested.add(id(node))
+        pending.extend(syntax_children(node))
+        if isinstance(node, (Identifier, MemberAccess)):
+            # A call names its method by the member.
+            name = node.name if isinstance(node, Identifier) else node.member
+            pending.extend(definitions.pop(name, ()))
 
     allowed = set()
     refused = []
@@ -161,16 +199,20 @@ def drawing_all_uses(program):
                 receiver = node.args[0] if node.args else node.kwargs.get("id")
             receiver_kind = kind_of(receiver)
             if receiver_kind is not None:
+                search = (callee.member in DRAWING_ALL_SEARCHES
+                          and id(node) not in requested)
                 # A user method can override a builtin read name and mutate
                 # its receiver. Do not let a read spelling escape provenance.
                 overridden = (
-                    not functional and drawing_all_kind(receiver) is None
+                    not functional
+                    and (search or drawing_all_kind(receiver) is None)
                     and any((callee.member, hint) in user_methods for hint in (
                         f"array<{receiver_kind}>", f"{receiver_kind}[]",
                     ))
                 )
                 walk(receiver, collection=(
-                    callee.member in DRAWING_ALL_READS and not overridden
+                    (search or callee.member in DRAWING_ALL_READS)
+                    and not overridden
                 ))
                 for argument in node.args[1:] if functional and node.args else node.args:
                     walk(argument, value=True)
@@ -178,6 +220,25 @@ def drawing_all_uses(program):
                     if not (functional and not node.args and name == "id"):
                         walk(argument, value=True)
                 return
+        if (isinstance(node, FuncCall) and isinstance(node.callee, Identifier)
+                and node.callee.name in functions and id(node) not in requested):
+            # The list fits a parameter of its own type or one without a type.
+            definition = functions[node.callee.name]
+            hints = (definition.annotations or {}).get("param_type_hints") or ()
+            # A keyword can already carry the parameter's private name.
+            types = {
+                **dict(zip(authored_callable_parameters(definition), hints)),
+                **dict(zip(definition.params, hints)),
+            }
+            for name, argument in (*zip(definition.params, node.args),
+                                   *node.kwargs.items()):
+                walk(argument, value=True, collection=(
+                    name in types
+                    and types[name] in {None, f"array<{kind_of(argument)}>"}
+                ))
+            for argument in node.args[len(definition.params):]:
+                walk(argument, value=True)
+            return
         if isinstance(node, (FuncDef, MethodDef)):
             for default in (node.annotations or {}).get("param_defaults") or ():
                 walk(default, value=True)
@@ -193,7 +254,8 @@ def drawing_all_uses(program):
             scopes[-1].update(dict.fromkeys(node.names))
             return
         if isinstance(node, ForInStmt):
-            walk(node.iterable, collection=node.var is not None, value=True)
+            walk(node.iterable, value=True, collection=(
+                node.var is not None or len(node.vars or ()) == 2))
             block(node.body, node.vars or [node.var], value=value)
             return
         if isinstance(node, ForStmt):

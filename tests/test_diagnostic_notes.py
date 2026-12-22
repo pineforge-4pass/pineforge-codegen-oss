@@ -165,14 +165,15 @@ CATALOG_ENTRY_ADDITIONS = {
         "args": {},
         "user_message": "The engine needs a polyline handle and live drawing arena.",
     },
+    # The uses that docs/PUBLIC_CONTRACT.md names for the lists of live drawings.
     "PF-E5086": {
         "severity": "error",
         "area": "codegen",
         "message": "Drawing collection ''{kind}.all'' only supports direct size(), first(), last() and get() reads.",
         "hint": None,
-        "explanation": "Drawing collections are read-only views of live handles. Only direct reads are lowered; aliases, mutations and other uses are refused instead of exposing a stale mutable copy.",
+        "explanation": "Drawing collections are read-only views of live handles. size(), first(), last() and get() read them directly; a search, a loop, a non-var name and a function of the script take a copy of the list. Every other use, such as changing or storing the list, is refused.",
         "args": {"kind": {"kind": "identifier"}},
-        "user_message": "Use direct size(), first(), last() or get() reads on ''{kind}.all''.",
+        "user_message": "Read ''{kind}.all'' directly, search it, loop over it or pass it to a function of the script; it cannot be changed or stored.",
     },
     "PF-E5091": {
         "severity": "error",

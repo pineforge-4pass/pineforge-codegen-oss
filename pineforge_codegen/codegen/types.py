@@ -93,6 +93,8 @@ from .tables import (
     BAR_BUILTINS,
     BAR_FIELDS,
     COLOR_CONST_MAP,
+    DRAWING_ARENA,
+    DRAWING_ARRAY_SEARCHES,
     DRAWING_NS,
     DRAWING_TYPE_TO_CPP,
     MATRIX_RETURNING_METHODS,
@@ -4031,6 +4033,8 @@ class TypeInferer:
             self._array_arg_counter = counter
 
             operation = self._array_operation(method, node)
+            if spec.element is not None and spec.element.name in DRAWING_ARENA:
+                operation = DRAWING_ARRAY_SEARCHES.get(method, operation)
 
             def lower_receiver(recv: str) -> str:
                 lowered = evaluate_args_once(

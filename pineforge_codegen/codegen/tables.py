@@ -1369,16 +1369,28 @@ def _array_missing() -> str:
     )
 
 
-def _array_index_of(a: str, args: list[str], position: str = "_pf_i") -> str:
+def _array_index_of(a: str, args: list[str], same: str, position: str = "_pf_i") -> str:
     return (
         f"[&](const auto& _pf_needle){{ {_array_missing()}"
         "if(_pf_missing(_pf_needle)) return -1.0; "
         f"const size_t _pf_size={a}.size(); "
         "for(size_t _pf_i=0;_pf_i<_pf_size;++_pf_i){ "
         f"const size_t _pf_pos={position}; const auto& _pf_item={a}[_pf_pos]; "
-        "if(!_pf_missing(_pf_item) && _pf_item==_pf_needle) return (double)_pf_pos; "
+        f"if(!_pf_missing(_pf_item) && {same}) return (double)_pf_pos; "
         f"}} return -1.0; }}(({args[0]}))"
     )
+
+
+def _array_searches(same: str) -> dict:
+    return {
+        "includes":  lambda a, args: f"({_array_index_of(a, args, same)}>=0)",
+        "indexof":   lambda a, args: _array_index_of(a, args, same),
+        "lastindexof": lambda a, args: _array_index_of(a, args, same, "_pf_size-1-_pf_i"),
+    }
+
+
+# A drawing is compared by the number of its handle, never by its points.
+DRAWING_ARRAY_SEARCHES = _array_searches("_pf_item.id==_pf_needle.id")
 
 
 def _array_join(a: str, args: list[str]) -> str:
@@ -1414,9 +1426,7 @@ ARRAY_METHODS = {
     "clear":     lambda a, args: f"{a}.clear()",
     "fill":      lambda a, args: f"std::fill({a}.begin(), {a}.end(), {args[0]})" if len(args) == 1
                                  else _checked_array_fill_range(a, args + [f"(int){a}.size()"] if len(args) == 2 else args),
-    "includes":  lambda a, args: f"({_array_index_of(a, args)}>=0)",
-    "indexof":   _array_index_of,
-    "lastindexof": lambda a, args: _array_index_of(a, args, "_pf_size-1-_pf_i"),
+    **_array_searches("_pf_item==_pf_needle"),
     "sort":      _array_sort,
     "reverse":   lambda a, args: f"std::reverse({a}.begin(),{a}.end())",
     "copy":      lambda a, args: f"std::vector<double>({a})",

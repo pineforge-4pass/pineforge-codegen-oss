@@ -281,11 +281,14 @@ class DrawingVisitor:
     def _emit_drawing_all_read(self, node):
         from ..drawing_all import (
             drawing_all_call, drawing_all_refusal, DRAWING_ALL_READS,
+            DRAWING_ALL_SEARCHES,
         )
         call = drawing_all_call(node)
         if call is None:
             return None
         kind, method, _receiver, arguments = call
+        if kind in DRAWING_ARENA and method in DRAWING_ALL_SEARCHES:
+            return None  # The ordinary array search, over the snapshot.
         if kind not in DRAWING_ARENA or method not in DRAWING_ALL_READS:
             self._codegen_error(node, drawing_all_refusal(kind))
         args = self._array_method_arg_nodes(method, arguments)
@@ -296,7 +299,7 @@ class DrawingVisitor:
             self._codegen_error(node, drawing_all_refusal(kind))
         # DrawingArena::order() is a const deque of *live* ids, oldest first.
         # Each read borrows it afresh, so delete/collection is visible to the
-        # next read. Declaration aliases/iteration take a separate snapshot;
+        # next read. Every other use of the list takes a separate snapshot;
         # this existing direct-read path deliberately keeps its emitted bytes.
         order = f"{DRAWING_ARENA[kind]}.order()"
         if method == "size":

@@ -159,6 +159,7 @@ from ..ast_nodes import (
 from ..collection_history import history_annotation, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..diagnostic_codes import render_diagnostic
+from ..drawing_all import drawing_all_kind
 from ..errors import CodegenInvariantError
 from ..pine_spelling import expr_start, member_path, name_span
 from ..external_requests import (
@@ -1600,6 +1601,8 @@ class CallVisitor:
             # at a zero offset, the variable itself.
             return ("keep" if literal_offset(node) == 0 or annotation["use"] != "copy"
                     else "fresh")
+        if drawing_all_kind(node) is not None:
+            return "fresh"  # A snapshot of the live drawings.
         if isinstance(node, Ternary):
             kinds = {self._array_arg_kind(node.true_val, depth),
                      self._array_arg_kind(node.false_val, depth)}

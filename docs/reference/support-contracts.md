@@ -36,14 +36,14 @@ instead of per-variable array journal/history-cache proofs.
 Other builtin slice receivers keep the copy with warning PF-W5003 while the
 gate stays closed.
 
-`line.all`, `box.all`, `label.all` and `linefill.all` non-var declaration aliases and
-single-binder `for … in` loops take ordered snapshots of live handles at each
-collection read. Elements keep their drawing type; setters/deletion reach the
-live arena. Direct `size`, `first`, `last`, `get` keep their existing live-read
-lowering. Structural mutation, collection reassignment/escape, history and
-pair-binder iteration retain PF-E5086 pending TV evidence/provenance support;
-declaration tails yielding collections as callable/selection values are refused.
-`polyline.all` retains PF-E5085 until the engine has a Polyline handle/arena.
+`line.all`, `box.all`, `label.all` and `linefill.all` non-var aliases, `for … in`
+loops with one or two binders, `includes`/`indexof`/`lastindexof` and arguments of
+script functions (parameter untyped or `array<kind>`) take ordered snapshots of live
+handles at each collection read. Elements keep their drawing type; setters/deletion
+reach the live arena, a callee's change of its array only the snapshot. Searches of
+any array of these drawings compare handle ids, not points. Direct `size`, `first`,
+`last`, `get` keep their live-read lowering. Structural mutation, reassignment/escape
+(tails, methods, fields, requests) and history retain PF-E5086; `polyline.all` PF-E5085.
 Polyline locals, array elements and UDT fields retain opaque typed handles;
 default construction and bare `na` use a missing handle, and copies retain
 its identity. `polyline.new` and functional or method-form `delete` keep the
@@ -55,7 +55,7 @@ their lifetime semantics. Whether a later creation in the same bar is visible
 through the alias is not yet measured against TradingView.
 `tests/test_drawing_collections_alias.py` checks which forms are accepted and
 which keep their refusal, and that unrelated emitted C++ stays byte-identical
-to the base commit.
+to the base commit. `tests/test_drawing_lists_as_arrays.py` runs the forms.
 
 Map namespace calls and receiver methods share named-slot argument binding:
 positional arguments fill the leading slots, and keywords fill the parameters
