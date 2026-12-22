@@ -118,7 +118,11 @@ def test_a_timeframe_registration_cannot_replay_keeps_its_lowering_and_warns(tmp
 
     helper = '''//@version=6
 strategy("replay fallback")
-f(x) => x * 2
+f(x) =>
+    int twice = 0
+    for i = 1 to 2
+        twice += x
+    twice
 int sec = 150
 sec := f(sec)
 string ltf = str.tostring(sec / 60)

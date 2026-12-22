@@ -2042,7 +2042,7 @@ class SecurityEmitter:
     _SECURITY_TF_REPLAY_CALLS = frozenset({"nz", "na", "int", "float", "bool", "string", "input"})
     _SECURITY_TF_REPLAY_NAMESPACES = frozenset({"math", "str", "input"})
     _SECURITY_TF_REPLAY_TIMEFRAME_CALLS = frozenset({"in_seconds", "from_seconds"})
-    _SECURITY_TF_REPLAY_MEMBERS = frozenset({"timeframe", "syminfo", "math", "format"})
+    _SECURITY_TF_REPLAY_MEMBERS = frozenset({"timeframe", "syminfo", "math", "format", "color"})
     _SECURITY_TF_REPLAY_OPS = frozenset({":=", "+=", "-=", "*=", "/=", "%="})
 
     def _security_tf_replay_builtin(self, call: FuncCall) -> bool:
@@ -2065,11 +2065,12 @@ class SecurityEmitter:
         shadow the members the rendered timeframes name (a global built from
         a reassigned one is one of them, computed at its declaration), and
         are computed by the top-level declarations, reassignments and ``if``
-        blocks that give them their value, in source order, from literals,
-        inputs (their getters), ``timeframe.*`` / ``syminfo.*`` / ``format.*``
-        and pure ``math`` / ``str`` calls. A name that cannot be computed so
-        keeps the registration every earlier build emitted, with a warning
-        naming what stops it."""
+        or ``switch`` blocks that give them their value, in source order, from
+        literals, inputs (their getters), ``timeframe.*`` / ``syminfo.*`` /
+        ``format.*`` / ``color.*``, pure ``math`` / ``str`` calls and script
+        functions of those. A name that cannot be computed so keeps the
+        registration every earlier build emitted, with a warning naming what
+        stops it."""
         replayed: set[str] = set()
         for name in sorted(self._security_tf_mutable_reads):
             closure, blocker = self._security_tf_replay_closure({name})
@@ -2116,17 +2117,18 @@ class SecurityEmitter:
             return None, "is not declared at the top level"
         if (getattr(info, "is_series", False) or name in self.ctx.series_vars
                 or pine_type not in (
-                    PineType.INT, PineType.FLOAT, PineType.BOOL, PineType.STRING)):
-            return None, "is not a scalar int, float, bool or string"
+                    PineType.INT, PineType.FLOAT, PineType.BOOL, PineType.STRING,
+                    PineType.COLOR)):
+            return None, "is not a scalar int, float, bool, color or string"
         return decl, (list(info.source_stmts) if info is not None else [decl])
 
     def _security_tf_replay_closure(self, names: set[str]):
         """``(closure names, top-level statements)``, each in source order,
-        that compute ``names`` on the first bar before any request, or
-        ``(None, (name, reason))`` for the first one that cannot be."""
+        that compute ``names`` on the first bar, each before the first request
+        that reads it, or ``(None, (name, reason))`` for the first one that
+        cannot be."""
         body = list(getattr(self.ctx.ast, "body", None) or ())
         position = {id(stmt): i for i, stmt in enumerate(body)}
-        first_request = self._security_first_request_position(body)
         closure = set(names)
         while True:
             stmts: dict[int, ASTNode] = {}
@@ -2136,9 +2138,11 @@ class SecurityEmitter:
                 if decl is None:
                     return None, (name, source)
                 decls[name] = decl
+                first_request = next(
+                    (i for i, read in self._security_request_reads if name in read), len(body))
                 for stmt in source:
                     if position.get(id(stmt), first_request) >= first_request:
-                        return None, (name, "is assigned after the first request")
+                        return None, (name, "is assigned after the first request that reads it")
                     stmts[id(stmt)] = stmt
             reads: set[str] = set()
             for stmt in stmts.values():
@@ -2153,18 +2157,20 @@ class SecurityEmitter:
                 return names_in_order, sorted(stmts.values(), key=lambda s: position[id(s)])
             closure |= reads
 
-    def _security_first_request_position(self, body: list) -> int:
-        """Index of the first top-level statement that makes a request, or
-        calls a user function or method that (transitively) does; len(body)
-        if none."""
+    @cached_property
+    def _security_request_reads(self) -> list[tuple[int, set[str]]]:
+        """``(index, globals it reads)`` for each top-level statement that
+        makes a request, or calls a user function or method that
+        (transitively) does."""
         def makes_request(node) -> bool:
-            for child in self._walk_ast(node):
+            for child, _ in iter_ast_nodes(node):
                 if isinstance(child, FuncCall):
                     func_name, namespace = self._resolve_callee(child.callee)
                     if namespace == "request" or func_name in requesting:
                         return True
             return False
 
+        body = list(getattr(self.ctx.ast, "body", None) or ())
         requesting: set[str] = set()
         functions = [stmt for stmt in body if isinstance(stmt, (FuncDef, MethodDef))]
         changed = True
@@ -2176,10 +2182,35 @@ class SecurityEmitter:
                 ):
                     requesting.add(fdef.name)
                     changed = True
-        for i, stmt in enumerate(body):
-            if not isinstance(stmt, (FuncDef, MethodDef)) and makes_request(stmt):
-                return i
-        return len(body)
+        return [
+            (i, self._security_globals_read(stmt, functions))
+            for i, stmt in enumerate(body)
+            if not isinstance(stmt, (FuncDef, MethodDef)) and makes_request(stmt)
+        ]
+
+    def _security_globals_read(self, stmt, functions: list) -> set[str]:
+        """The globals that running ``stmt`` reads: itself, in the user
+        functions and methods it calls, and through the declarations of the
+        globals it reads. A name of unknown scope counts as a global."""
+        scopes = getattr(self.ctx, "identifier_binding_scopes", {}) or {}
+        declared = getattr(self.ctx, "global_expr_map", {}) or {}
+        names: set[str] = set()
+        called: set[str | None] = set()
+        pending = [stmt]
+        while pending:
+            for node, _ in iter_ast_nodes(pending.pop()):
+                if isinstance(node, FuncCall):
+                    name = self._resolve_callee(node.callee)[0]
+                    if name not in called:
+                        called.add(name)
+                        pending.extend(
+                            line for fdef in functions if fdef.name == name for line in fdef.body)
+                elif (isinstance(node, Identifier) and node.name not in names
+                        and scopes.get(id(node)) in (None, "global")):
+                    names.add(node.name)
+                    if isinstance(declared.get(node.name), ASTNode):
+                        pending.append(declared[node.name])
+        return names
 
     def _security_tf_reads_reassigned(self, node, seen: frozenset = frozenset()) -> bool:
         """Whether ``node`` reads a reassigned global, directly or through
@@ -2220,31 +2251,35 @@ class SecurityEmitter:
         """Whether registration can replay ``stmt``: a top-level declaration
         (``var`` too: its first-bar value is its initializer's) or an
         assignment of a ``closure`` name with a first-bar value, or an ``if``
-        on a first-bar condition around such assignments. A statement that
-        assigns no ``closure`` name is left out (a function cannot assign a
-        global, so a call cannot either)."""
+        or ``switch`` on first-bar conditions around such assignments. A
+        statement that assigns no ``closure`` name is left out (a function
+        cannot assign a global, so a call cannot either)."""
         if isinstance(stmt, VarDecl):
             if stmt.name not in closure:
                 # A block local: a closure value reading it is no global read.
                 return not top
             return (
                 top and stmt.value is not None
-                and not isinstance(stmt.value, (IfStmt, SwitchStmt))
-                and self._security_tf_replay_reads(stmt.value, reads)
+                and self._security_tf_replay_reads(
+                    self._security_tf_replay_value(stmt.value), reads)
             )
         if isinstance(stmt, Assignment) and isinstance(stmt.target, Identifier):
             if stmt.target.name not in closure:
                 return True
             return (
                 stmt.op in self._SECURITY_TF_REPLAY_OPS
-                and not isinstance(stmt.value, (IfStmt, SwitchStmt))
-                and self._security_tf_replay_reads(stmt.value, reads)
+                and self._security_tf_replay_reads(
+                    self._security_tf_replay_value(stmt.value), reads)
             )
         if not self._security_tf_assigns(stmt, closure):
             return True
+        if isinstance(stmt, SwitchStmt):
+            return all(self._security_tf_replay_stmt_ok(part, closure, reads, False)
+                       for part in self._security_tf_switch_as_ifs(stmt))
         if isinstance(stmt, IfStmt):
             return (
-                self._security_tf_replay_reads(stmt.condition, reads)
+                self._security_tf_replay_reads(
+                    self._security_tf_replay_value(stmt.condition), reads)
                 and all(self._security_tf_replay_stmt_ok(child, closure, reads, False)
                         for child in stmt.body)
                 and all(self._security_tf_replay_stmt_ok(child, closure, reads, False)
@@ -2477,6 +2512,120 @@ class SecurityEmitter:
             )
         return False
 
+    @staticmethod
+    def _security_tf_switch_as_ifs(stmt: SwitchStmt) -> list:
+        """``stmt`` written with ``if``. Its selector has no effects here, so
+        every case may read it again."""
+        rest = list(stmt.default_body or ())
+        for case, body in reversed(stmt.cases):
+            condition = case if stmt.expr is None else BinOp(
+                left=stmt.expr, op="==", right=case, loc=case.loc)
+            rest = [IfStmt(condition=condition, body=body, else_body=rest, loc=stmt.loc)]
+        return rest
+
+    def _security_tf_replay_value(self, node):
+        """``node`` as one expression for registration: the call of a script
+        function becomes the value of its body, with the arguments in place
+        of the parameters and a local's value in place of its name, and an
+        ``if`` or ``switch`` becomes ``? :``. Where a function does more than
+        that (a loop, a ``var``, a write of something else than its locals)
+        ``node`` stays as it is, and ``_security_tf_replay_reads`` refuses
+        it."""
+        from dataclasses import fields
+
+        refused = False
+
+        def refuse(part):
+            nonlocal refused
+            refused = True
+            return part
+
+        def value(part, env, active):
+            if isinstance(part, Identifier):
+                return env.get(part.name, part)
+            if isinstance(part, MemberAccess):
+                return part
+            if isinstance(part, (IfStmt, SwitchStmt)):
+                return block([part], env, active)
+            if isinstance(part, FuncCall):
+                name, namespace = self._resolve_callee(part.callee)
+                if namespace is None and name in self._func_names:
+                    return call(part, name, env, active)
+            if isinstance(part, ASTNode):
+                changed = {}
+                for field in fields(part):
+                    if field.name not in ("loc", "annotations", "callee"):
+                        before = getattr(part, field.name)
+                        after = value(before, env, active)
+                        if after is not before:
+                            changed[field.name] = after
+                return replace(part, **changed) if changed else part
+            if isinstance(part, list):
+                after = [value(item, env, active) for item in part]
+                return part if all(a is b for a, b in zip(after, part)) else after
+            if isinstance(part, dict):
+                after = {key: value(item, env, active) for key, item in part.items()}
+                return part if all(after[key] is part[key] for key in part) else after
+            return part
+
+        def call(node, name, env, active):
+            fdef = self._func_info_map[name].node
+            named = [stmt for stmt in self.ctx.ast.body
+                     if isinstance(stmt, (FuncDef, MethodDef)) and stmt.name == name]
+            if name in active or len(named) != 1 or not isinstance(fdef, FuncDef):
+                return refuse(node)
+            supplied = self._user_call_args_with_defaults(name, node)
+            bound = dict(zip(fdef.params, node.args if supplied is None else supplied))
+            if supplied is None:
+                bound.update(node.kwargs)
+            if set(bound) != set(fdef.params):
+                return refuse(node)
+            return block(
+                fdef.body,
+                {param: value(arg, env, active) for param, arg in bound.items()},
+                active | {name},
+            )
+
+        def block(body, env, active):
+            """The value of the last line. ``env`` holds each local's value,
+            and takes the new ones."""
+            result = NaLiteral()
+            for stmt in body:
+                if (isinstance(stmt, VarDecl) and stmt.name not in env
+                        and not (stmt.is_var or stmt.is_varip)):
+                    result = value(stmt.value, env, active)
+                    if stmt.type_hint in ("int", "float", "bool", "string"):
+                        result = FuncCall(callee=Identifier(name=stmt.type_hint, loc=stmt.loc),
+                                          args=[result], loc=stmt.loc)
+                    env[stmt.name] = result
+                elif (isinstance(stmt, Assignment) and isinstance(stmt.target, Identifier)
+                        and stmt.target.name in env):
+                    name = stmt.target.name
+                    result = value(stmt.value, env, active)
+                    if stmt.op != ":=":
+                        result = BinOp(left=env[name], op=stmt.op[:-1], right=result, loc=stmt.loc)
+                    env[name] = result
+                elif isinstance(stmt, SwitchStmt):
+                    result = block(self._security_tf_switch_as_ifs(stmt), env, active)
+                elif isinstance(stmt, IfStmt):
+                    condition = value(stmt.condition, env, active)
+                    taken, other = dict(env), dict(env)
+                    result = Ternary(
+                        condition=condition, true_val=block(stmt.body, taken, active),
+                        false_val=block(stmt.else_body or (), other, active), loc=stmt.loc)
+                    for name in env:
+                        if taken[name] is not other[name]:
+                            env[name] = Ternary(condition=condition, true_val=taken[name],
+                                                false_val=other[name], loc=stmt.loc)
+                elif isinstance(stmt, ExprStmt):
+                    result = value(stmt.expr, env, active)
+                else:
+                    return refuse(stmt)
+            return result
+
+        written = value(node, {}, frozenset())
+        return node if refused else written
+
     def _security_tf_replay_stmt(self, stmt, closure: set[str], lines: list[str],
                                  pad: str) -> None:
         """``stmt``'s replay (``_security_tf_replay_stmt_ok``), rendered as the
@@ -2487,8 +2636,12 @@ class SecurityEmitter:
                 and stmt.target.name in closure):
             self._security_tf_replay_assign(
                 stmt.target.name, stmt.op, stmt.value, lines, pad)
+        elif isinstance(stmt, SwitchStmt):
+            for part in self._security_tf_switch_as_ifs(stmt):
+                self._security_tf_replay_stmt(part, closure, lines, pad)
         elif isinstance(stmt, IfStmt) and self._security_tf_assigns(stmt, closure):
-            condition = self._substitute_tf_input_reads(stmt.condition, set())
+            condition = self._substitute_tf_input_reads(
+                self._security_tf_replay_value(stmt.condition), set())
             cond = self._coerce_bool_expr(self._visit_expr(condition), condition)
             lines.append(f"{pad}if ({cond}) {{")
             for child in stmt.body:
@@ -2504,7 +2657,7 @@ class SecurityEmitter:
         """One replayed write, coerced into its slot as ``_visit_assignment``
         writes a global scalar."""
         safe = self._safe_name(name)
-        value = self._substitute_tf_input_reads(value, set())
+        value = self._substitute_tf_input_reads(self._security_tf_replay_value(value), set())
         target_cpp_type = self._na_reassign_cpp_type(name) if self._is_na_expr(value) else None
         val_cpp = self._visit_rhs_value(value, name, target_cpp_type=target_cpp_type)
         int_slot = self._int_slot_cpp_type(name)
