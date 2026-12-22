@@ -251,6 +251,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: The conversions `int`, `float` and `bool` take their argument by its name, as in `int(x = close)`, and a missing table can be written as `table(na)`. PineForge refused both. `na()` of a table variable is true until the script has made the table; it was always false ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: A part of a tuple may be named `range`, as on TradingView: `[low, range] = f()`. PineForge refused it ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: The default of `input.string` can be a constant that is joined from other constants: `word = seed + "ward"`, then `input.string(word)`. PineForge refused it ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
+- Fixed: The length of an indicator can be a constant that is declared inside a block or a function. PineForge refused it ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 
 ## 1.16.0 — 2026-12-10
 

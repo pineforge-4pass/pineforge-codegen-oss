@@ -445,6 +445,80 @@ def _per_bar(cpp: str, members, label: str):
         len(members))
 
 
+@pytest.mark.parametrize("body,reference", [
+    pytest.param(
+        "float v = na\nif bar_index >= 0\n    m = 3\n    v := ta.ema(close, m)",
+        "ta.ema(close, 3)", id="if-ema"),
+    pytest.param(
+        "average() =>\n    m = 3\n    ta.ema(close, m)\nv = average()",
+        "ta.ema(close, 3)", id="function-ema"),
+    pytest.param(
+        "average() =>\n    float result = na\n    if bar_index >= 0\n"
+        "        m = 3\n        result := ta.ema(close, m)\n    result\nv = average()",
+        "ta.ema(close, 3)", id="function-if-ema"),
+    pytest.param(
+        "float v = na\nfor i = 1 to 3\n    m = 3\n    v := ta.sma(close, m)",
+        "ta.sma(close, 3)", id="loop-sma"),
+])
+def test_block_length_matches_literal_on_every_bar(body, reference):
+    # TradingView gives the same EMA as the literal 3 on every bar. The
+    # loop's SMA also keeps one close per bar, including the two warmup bars.
+    cpp = transpile(f'//@version=6\nstrategy("Local length")\n{body}\nexpected = {reference}\n')
+    rows = _per_bar(cpp, ("v", "expected"), "local length")
+    assert oracle.column(rows) == pytest.approx(oracle.column(rows, 1), nan_ok=True)
+
+
+@pytest.mark.parametrize("slow", [
+    pytest.param("    s = 7\n", id="all-local"),
+    pytest.param("", id="input-and-local"),
+])
+def test_block_macd_lengths_match_literal_arguments(slow):
+    # Each of the three slots takes its own value, including when the slow
+    # input makes the strategy set the lengths again on the first bar.
+    source = '//@version=6\nstrategy("Local MACD lengths")\n'
+    if not slow:
+        source += 's = input.int(7, "Slow")\n'
+    source += (
+        "float a = na\nfloat b = na\nfloat c = na\n"
+        "if bar_index >= 0\n    f = 3\n" + slow + "    g = 2\n"
+        "    [lineValue, signalValue, difference] = ta.macd(close, f, s, g)\n"
+        "    a := lineValue\n    b := signalValue\n    c := difference\n"
+        "[refLine, refSignal, refDifference] = ta.macd(close, 3, 7, 2)\n"
+    )
+    rows = _per_bar(transpile(source), ("a", "b", "c", "refLine", "refSignal", "refDifference"),
+                    "local MACD lengths")
+    for row in rows:
+        assert row[:3] == pytest.approx(row[3:], nan_ok=True)
+
+
+def test_requested_copy_uses_the_same_block_length():
+    source = """//@version=6
+strategy("Requested local length")
+float v = na
+if bar_index >= 0
+    m = 3
+    v := request.security(syminfo.tickerid, "60", ta.ema(close, m))
+"""
+    # Both copies read the same local declaration m = 3.
+    initializers = _constructor_initializers(transpile(source))
+    assert re.search(r"\b_ta_ema_\d+\(3\)", initializers)
+    assert re.search(r"_sec\d+__ta_ema_\d+\(3\)", initializers)
+
+
+def test_reassigned_block_length_is_not_its_initializer():
+    # A second assignment invalidates the proof, even when it writes a literal.
+    source = """//@version=6
+strategy("Reassigned length")
+float v = na
+if bar_index >= 0
+    m = 3
+    m := 5
+    v := ta.ema(close, m)
+"""
+    with pytest.raises(CompileError, match="Unsupported TA constructor length 'm' for ta::EMA"):
+        transpile(source)
+
+
 # What ``requested(p)`` answers under each rebinding of ``q`` below, on the
 # eighteen bars of tests/_series_sma_oracle.py: the constant-length reference
 # that shares the call's clock, its member, how its rows give the column, and

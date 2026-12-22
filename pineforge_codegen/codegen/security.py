@@ -8526,7 +8526,10 @@ class SecurityEmitter:
             site.ctor_args if fallback_args is None else fallback_args
         )
         signature = self._security_binding_stack_signature(helper_binding_stack)
-        literals = self._security_ta_literals.get((sec_id, id(site), signature), {})
+        literals = {
+            **self.__dict__.get("_ta_local_ctor_literals", {}).get(id(site), {}),
+            **self._security_ta_literals.get((sec_id, id(site), signature), {}),
+        }
         for pos, literal in literals.items():
             fallback[pos] = literal
         if not helper_binding_stack:

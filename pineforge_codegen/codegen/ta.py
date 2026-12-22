@@ -2118,7 +2118,22 @@ class TaSiteHelper:
             plan = (None if None in read.values()
                     else self._ta_plan_of_refused(site, positions, nodes, bound, read))
             return plan if plan is not None else {"kind": "refused", "refused": positions}
-        return self._ta_plan_of_refused(site, refused, nodes, bound, {})
+        plan = self._ta_plan_of_refused(site, refused, nodes, bound, {})
+        # Keep existing per-call and series implementations. Only a site
+        # they would refuse needs the constructor's lexical constant proof.
+        if plan is None or plan["kind"] != "refused" or "series_period" in plan:
+            return plan
+        literals = {}
+        for pos in refused:
+            if pos in shadowed or pos >= len(nodes):
+                return plan
+            value = self._resolve_ta_ctor_arg(site.ctor_args[pos], nodes[pos])
+            if not self._is_compile_time_value(value):
+                return plan
+            literals[pos] = value
+        # Requested copies otherwise see only the text of these arguments.
+        self.__dict__.setdefault("_ta_local_ctor_literals", {})[id(site)] = literals
+        return None
 
     def _ta_plan_of_refused(self, site: "TACallSite", refused: list, nodes: list,
                             bound: list, read: dict) -> dict | None:

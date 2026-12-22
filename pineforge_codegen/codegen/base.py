@@ -6990,7 +6990,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         ``node`` is the argument as the call reads it. A written declaration
         sizes the indicator with the value it holds at the call's line when
-        that value is known there (``_ta_ctor_arg_at_line``).
+        that value is known there (``_ta_ctor_arg_at_line``). A local length
+        can also be proven from its own declaration, outside the global map.
         """
         at_line = self._ta_ctor_arg_at_line(node)
         if at_line:
@@ -7009,6 +7010,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         folded = self._fold_inline_input_defaults(arg_str)
         if folded is not None and self._is_compile_time_value(folded):
             return folded
+        if node is not None:
+            from .constant_values import constant_number
+
+            value = constant_number(self, self.ctx.ast, node)
+            if value is not None and 1 <= value < (1 << 31) and value == int(value):
+                return str(int(value))
         return resolved
 
     def _ta_ctor_arg_at_line(self, node) -> str | None:
@@ -7742,7 +7749,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 rendered = rt
                 any_runtime = True
             else:
-                resolved = self._resolve_ta_ctor_arg(a)
+                resolved = self._resolve_ta_ctor_arg(a, nodes[arg_pos])
                 rendered = resolved if self._is_compile_time_value(resolved) else "1"
             if self._ta_ctor_arg_is_bool(site, arg_pos):
                 rendered = self._ta_ctor_bool_cpp(rendered)
