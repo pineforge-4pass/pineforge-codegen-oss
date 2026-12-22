@@ -1,0 +1,12 @@
+//@version=6
+strategy("Own timeframe (fast)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+// Two averages of the chart.
+float quick = ta.sma(close, 50)
+float calm = ta.sma(close, 200)
+
+// Hold while the short average is above the long one.
+if quick > calm
+    strategy.entry("Long", strategy.long)
+if quick < calm
+    strategy.close("Long")

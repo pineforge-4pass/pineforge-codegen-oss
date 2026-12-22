@@ -1,0 +1,9 @@
+//@version=6
+strategy("Same exit (fast)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+bool signal = ta.crossover(ta.sma(close, 50), ta.sma(close, 200))
+
+// The stop and the target are fixed at the signal and sent once, with the entry.
+if signal and strategy.position_size == 0
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit", "Long", stop = close * 0.98, limit = close * 1.03)

@@ -1,0 +1,18 @@
+//@version=6
+strategy("Label text (slow)", overlay = true, default_qty_type = strategy.fixed, default_qty_value = 1)
+
+// Hold while the short average is above the long one.
+float quick = ta.sma(close, 50)
+float calm = ta.sma(close, 200)
+if quick > calm
+    strategy.entry("Long", strategy.long)
+if quick < calm
+    strategy.close("Long")
+
+// A label with the state of the strategy, written anew on every bar.
+var label state = label.new(bar_index, high, "")
+state.set_xy(bar_index, high)
+state.set_text("Closed trades " + str.tostring(strategy.closedtrades)
+     + "\nNet profit " + str.tostring(strategy.netprofit, "#.##")
+     + "\nOpen profit " + str.tostring(strategy.openprofit, "#.##")
+     + "\nDrawdown " + str.tostring(strategy.max_drawdown, "#.##"))
