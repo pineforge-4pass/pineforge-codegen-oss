@@ -252,6 +252,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: A part of a tuple may be named `range`, as on TradingView: `[low, range] = f()`. PineForge refused it ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: The default of `input.string` can be a constant that is joined from other constants: `word = seed + "ward"`, then `input.string(word)`. PineForge refused it ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 - Fixed: The length of an indicator can be a constant that is declared inside a block or a function. PineForge refused it ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
+- Fixed: A function may hand its parameter to `request.security_lower_tf` as the value to ask for, as it can with `request.security`, and to `request.security` also a value that reads `bar_index`. PineForge called the parameter an unknown variable ([#812](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/812)).
 
 ## 1.16.0 — 2026-12-10
 

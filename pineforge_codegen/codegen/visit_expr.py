@@ -91,11 +91,12 @@ from ..analyzer.value_bindings import ValueBindings
 from ..collection_history import history_annotation
 from ..dialects import PeriodFormat
 from ..drawing_all import drawing_all_kind
-from ..errors import CodegenInvariantError, Phase
+from ..errors import CodegenInvariantError, CompileError, Phase
 from ..limits import iter_ast_nodes
 from ..operator_chains import chain_operands, is_long_chain
 from ..parser import short_circuits
 from ..pine_spelling import expr_start, member_path, name_span
+from ..security_contexts import PAYLOAD_PARAMETER
 from ..symbols import TypeSpec
 from ..builtin_constants import ENUM_CONSTANT_VALUES, constant_value
 from ..external_requests import UNPINNED_ANNOTATION
@@ -948,6 +949,14 @@ class ExprVisitor:
         return safe
 
     def _unknown_variable_error(self, node: ASTNode, name: str) -> None:
+        parameter = (node.annotations or {}).get(PAYLOAD_PARAMETER)
+        if parameter is not None:
+            helper, request_name, origin = parameter
+            error = CompileError([self._codegen_error_diagnostic(node, *render_diagnostic(
+                "PF-E3112", {"name": name, "helper": helper, "request_name": request_name},
+            ))])
+            error.unbound_request = origin
+            raise error
         hint = None
         if name in _REALTIME_ONLY_VARS:
             hint = (f"'{name}' is a realtime-only Pine v6 builtin with no "

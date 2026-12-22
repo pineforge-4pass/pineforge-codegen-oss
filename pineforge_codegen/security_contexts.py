@@ -1,4 +1,4 @@
-"""One ``request.security`` context per symbol and timeframe reaching a helper.
+"""One request context per symbol, timeframe and expression reaching a helper.
 
 A request's context -- the symbol and the timeframe it aggregates -- is fixed
 before the first bar: ``register_security_eval`` runs before ``on_bar``. When
@@ -68,6 +68,12 @@ than a bar or price series, a ``ta.*`` call, an ``input.source``, an inline
 operator expression or a global holding a numeric one or such a call, a
 global under a builtin rendered on the chart's terms.
 
+If the evaluator cannot bind a parameter read, its request's source
+position identifies the helper in the next pass. Only then do we need to
+distinguish equal-type overloads by qualifier, specialize lower-timeframe
+arrays or put the requested bar counter in an argument. A successful
+evaluator keeps its existing bindings.
+
 A request of another symbol that reads that symbol's pinned feed
 (``external_requests``: the support checker's ``feed`` lowering) is keyed by
 its symbol as well, so this pass owns every one whose symbol or timeframe
@@ -113,6 +119,11 @@ DEAD_ANNOTATION = "pf_security_dead"
 # On a payload's read of a parameter of a helper no top-level statement
 # reaches: the codegen does not warn that it reads na.
 UNREACHED_ANNOTATION = "pf_security_unreached"
+# A parameter read keeps its request and helper for a located diagnostic.
+# On a fresh tree the helper carries its authored name through overload
+# selection and copying, even if the request now proves unreachable.
+PAYLOAD_PARAMETER = "pf_request_parameter"
+PAYLOAD_HELPER = "pf_request_parameter_helper"
 # On the Program: the warnings of the passes that run between the support
 # checker and the analyzer, which the analyzer reports as its own.
 PASS_WARNINGS_ANNOTATION = "pf_pass_warnings"
@@ -1569,14 +1580,36 @@ def _rename_locals(prog: ScriptIndex, original: FuncDef, memo: dict, suffix: str
             memo[id(node)].name = fresh[prog.refs[id(node)]]
 
 
+def _request_origin(request: FuncCall) -> tuple[str, int, int] | None:
+    loc = request.loc
+    return (loc.file, loc.line, loc.col) if loc is not None else None
+
+
+def mark_payload_helpers(program: Program, origins: set[tuple[str, int, int]]) -> None:
+    """Find the original definitions before any pass renames or copies them."""
+    for stmt in program.body:
+        if isinstance(stmt, (FuncDef, MethodDef)) and any(
+                _request_name(node) and _request_origin(node) in origins
+                for node in _walk(stmt.body)):
+            stmt.annotations = {**(stmt.annotations or {}), PAYLOAD_HELPER: stmt.name}
+
+
 def _payload_params(prog: ScriptIndex, func: str, request: FuncCall) -> list[Identifier]:
-    """The reads of ``func``'s parameters in ``request``'s payload (not a
-    tuple's: a helper returning one does not compile)."""
-    if _request_name(request) != "security" or isinstance(_request_payload(request),
-                                                          TupleLiteral):
+    """The parameter reads to specialize, with their lexical origin intact."""
+    payload = _request_payload(request)
+    reads = [node for node in _walk(payload)
+             if isinstance(node, Identifier) and prog.refs.get(id(node), ())[:2] == ("param", func)]
+    helper = (prog.funcs[func].annotations or {}).get(PAYLOAD_HELPER)
+    kind = _request_name(request)
+    for read in reads:
+        read.annotations = {**(read.annotations or {}),
+                            PAYLOAD_PARAMETER: (helper or func, kind, _request_origin(request))}
+    # Tuple reads need the same diagnostic, but copying a tuple out of
+    # its helper would change the return shape. For lower timeframes keep
+    # the existing evaluator whenever it already supplies the read.
+    if isinstance(payload, TupleLiteral) or (kind == "security_lower_tf" and not helper):
         return []
-    return [node for node in _walk(_request_payload(request))
-            if isinstance(node, Identifier) and prog.refs.get(id(node), ())[:2] == ("param", func)]
+    return reads
 
 
 def _analyzer_binds_payload(prog: ScriptIndex, func: str, request: FuncCall,
@@ -1655,12 +1688,13 @@ def _payload_positions(prog: ScriptIndex, request: FuncCall) -> tuple[set[int], 
     return objects, lengths, rendered
 
 
-# The chart's own series a payload lowers on the requested bars, as a value
-# and as a history object.
-_VALUE_SERIES = frozenset({
+# Price and volume series can also stand for an input source. The requested
+# bar counter is a value in its own right, not a selectable source.
+_SOURCE_SERIES = frozenset({
     "open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4",
 })
-_HISTORY_SERIES = _VALUE_SERIES
+_VALUE_SERIES = _SOURCE_SERIES | {"bar_index"}
+_HISTORY_SERIES = _SOURCE_SERIES
 _VALUE_CALLS = frozenset({"nz", "int", "float"})
 _CONSTANT_INPUTS = frozenset({"int", "float", "bool", "string"})
 
@@ -1682,6 +1716,8 @@ class _Lowered:
 
         self.prog = prog
         self.tuple_ta = TA_TUPLE_RETURNS
+        needs_argument = PAYLOAD_HELPER in (prog.funcs[func].annotations or {})
+        self.value_series = _VALUE_SERIES if needs_argument else _SOURCE_SERIES
         # (rule, global name, globals_ok) -> verdict: a global's value is
         # judged once however many reads share it.
         self.memo: dict = {}
@@ -1720,7 +1756,7 @@ class _Lowered:
                 return (node.name not in seen and value is not None
                         and ("global", node.name) not in self.prog.unstable
                         and self._numeric(value, seen | {node.name}))
-            return node.name in _VALUE_SERIES
+            return node.name in self.value_series
         if isinstance(node, FuncCall):
             kind = self._call(node)
             if kind == "input":
@@ -1769,7 +1805,7 @@ class _Lowered:
         if (isinstance(callee, Identifier) and callee.name == "input"
                 and callee.name not in self.declared and callee.name not in self.prog.funcs
                 and node.args and isinstance(node.args[0], Identifier)
-                and node.args[0].name in _VALUE_SERIES
+                and node.args[0].name in _SOURCE_SERIES
                 and id(node.args[0]) not in self.prog.refs):
             # ``input(close)``, the source overload.
             return "source"
@@ -1851,7 +1887,7 @@ class _Lowered:
         if isinstance(node, Identifier):
             ref = self.prog.refs.get(id(node))
             if ref is None:
-                return node.name in _VALUE_SERIES
+                return node.name in self.value_series
             decl = self.prog.decls.get(ref) if ref[0] == "local" else None
             return decl is not None and self._inlined_numeric(name, decl.value, seen)
         if isinstance(node, BinOp):
@@ -1881,7 +1917,7 @@ class _Lowered:
         if isinstance(node, Identifier):
             ref = self.prog.refs.get(id(node))
             if ref is None:
-                return node.name in _VALUE_SERIES
+                return node.name in self.value_series
             if ref[0] == "param":
                 return ref[1] == func
             return ref[0] == "local" and ref not in self.prog.unstable
@@ -1917,7 +1953,7 @@ class _Lowered:
                     "value", node, seen, globals_ok,
                     lambda declared, inner: self.value(declared, inner, globals_ok)
                     or self._user_call(declared, inner, globals_ok))
-            return node.name in _VALUE_SERIES
+            return node.name in self.value_series
         if isinstance(node, FuncCall):
             # An input's arguments are constants (TradingView takes const
             # ones): its value is the same on every bar.

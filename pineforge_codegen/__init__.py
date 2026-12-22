@@ -33,7 +33,7 @@ from .pragmas import extract_pf_trace_pragmas
 from .request_discovery import discover_requests, request_sites
 from .request_feed_inventory import build_request_feed_inventory
 from .security_contexts import (
-    specialize_method_security_payloads, specialize_security_contexts,
+    mark_payload_helpers, specialize_method_security_payloads, specialize_security_contexts,
 )
 from .block_locals import rename_block_locals
 from .support_checker import check_support as _support_diagnostics
@@ -113,10 +113,13 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
     renamed: frozenset = frozenset()
     excluded_string_replays: frozenset[int] = frozenset()
     copied_types: frozenset[str] = frozenset()
+    unbound_requests: set[tuple[str, int, int]] = set()
     while True:
         ast, pragmas, budget = _parse_bounded(pine_source, filename, budget)
         ast = inline_libraries(ast, pine_source, libraries=libraries,
                                filename=filename, budget=budget)
+        if unbound_requests:
+            mark_payload_helpers(ast, unbound_requests)
         ast = bind_scalar_overloads(ast, budget=budget)
         rename_block_locals(ast, renamed)
         support_diagnostics = []
@@ -205,10 +208,17 @@ def _generate_tree(pine_source: str, check_support: bool, filename: str,
                 call.string_replay_origin for call in ctx.security_calls
                 if call.string_replay_origin is not None
             })
-            if refused <= excluded_string_replays:
-                raise
-            excluded_string_replays = excluded_string_replays.union(refused)
-            continue
+            if refused - excluded_string_replays:
+                excluded_string_replays = excluded_string_replays.union(refused)
+                continue
+            # An evaluator can already bind some parameter reads (including
+            # history indices). Only ask for additional specialization when
+            # emission actually needed a binding. Each site can ask once.
+            request = getattr(error, "unbound_request", None)
+            if request is not None and request not in unbound_requests:
+                unbound_requests.add(request)
+                continue
+            raise
         except CodegenInvariantError as error:
             node_kind = error.node_kind
             location = getattr(error.node, "loc", None)

@@ -239,6 +239,7 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E2100",  # TradingView CE10042.
                      "PF-E3102", "PF-E3103", "PF-E3104", "PF-E3105", "PF-E3110",
                      "PF-E3111",
+                     "PF-E3112",  # A declared parameter whose argument the request cannot evaluate.
                      "PF-E3106", "PF-E3107",  # A requested TA argument whose variable another line writes.
                      "PF-E5093",  # max_bars_back(): num must resolve to a positive compile-time integer.
                      "PF-E5094",  # A capacity option must be an integer of at least its minimum, or None.

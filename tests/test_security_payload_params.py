@@ -32,7 +32,8 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
-from tests._compile import compile_cpp
+from tests import _series_sma_oracle as oracle
+from tests._compile import compile_cpp, run_emitted_tu
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
 
@@ -97,6 +98,109 @@ def test_bare_reads_used_to_be_unknown_variables(payload, lowered):
         f'h(_v) => request.security(syminfo.tickerid, "60", {payload})\n'
         'x = h(hl2)\n') + TRADE))
     assert evaluators == [lowered]
+
+
+@pytest.mark.parametrize("definition, arguments, first, second", [
+    pytest.param(
+        'fetch(float expr) => request.security_lower_tf(syminfo.tickerid, "15", expr)',
+        "", "close", "open", id="fixed-context"),
+    pytest.param(
+        'fetch(sym, tf, expr) => request.security_lower_tf(sym, tf, expression = expr)',
+        'syminfo.tickerid, "15", ', "high - low", "close", id="passed-context"),
+])
+def test_lower_timeframe_arguments_match_each_inline_list(definition, arguments, first, second):
+    cpp = transpile(PRELUDE + f"""\
+{definition}
+firstList = fetch({arguments}{first})
+secondList = fetch({arguments}{second})
+firstInline = request.security_lower_tf(syminfo.tickerid, "15", {first})
+secondInline = request.security_lower_tf(syminfo.tickerid, "15", {second})
+plot(array.size(firstList) + array.size(secondList))
+plot(array.size(firstInline) + array.size(secondInline))
+""")
+    driver = r"""
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    pf_bar_t quarters[] = {
+        {10, 12,  9, 11, 1, 1704067200000LL},
+        {11, 15, 10, 13, 1, 1704068100000LL},
+        {13, 14, 12, 12, 1, 1704069000000LL},
+        {12, 17, 11, 16, 1, 1704069900000LL},
+    };
+    Bar hour{10, 17, 9, 16, 4, 1704067200000LL};
+    const int status = strategy_set_aux_security_feed(&strategy, quarters, 4, "15");
+    if (status != 0) {
+        std::cerr << "NOT COMPARED: expected feed status 0, got " << status;
+        return 1;
+    }
+    strategy.run(&hour, 1, "60", "60");
+    if (!strategy.last_error().empty()) {
+        std::cerr << "NOT COMPARED: expected a completed hour, got " << strategy.last_error();
+        return 2;
+    }
+    auto print = [](const auto& values) {
+        for (double value : values) std::cout << value << ' ';
+        std::cout << '\n';
+    };
+    print(strategy.firstList);
+    print(strategy.secondList);
+    print(strategy.firstInline);
+    print(strategy.secondInline);
+}
+"""
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="lower timeframe arguments")
+    rows = [list(map(float, line.split())) for line in output.splitlines()]
+    # Four quarters in the hour above, in order. The ranges are 12-9, 15-10, 14-12, 17-11.
+    expected = {"close": [11, 13, 12, 16], "open": [10, 11, 13, 12], "high - low": [3, 5, 2, 6]}
+    assert rows[2:] == [expected[first], expected[second]], (
+        f"NOT COMPARED: expected inline lists {[expected[first], expected[second]]}, got {rows[2:]}")
+    assert rows[:2] == rows[2:]
+
+
+def test_argument_uses_the_requested_bar_index():
+    value = "bar_index % 2 == 0 ? float(na) : close"
+    cpp = transpile(PRELUDE + (
+        'fetch(float expr) => request.security(syminfo.tickerid, "D", expr)\n'
+        f'actual = fetch({value})\n'
+        f'reference = request.security(syminfo.tickerid, "D", {value})\n'
+        'plot(actual + reference)\n'))
+    closes = oracle.CLOSES[:6]
+    driver = oracle.per_bar_driver(("actual", "reference"), closes=closes, minutes=720)
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="daily bar index argument")
+    rows = oracle.per_bar_rows(output, 2, bars=len(closes))
+    # Two chart bars per day. The first daily close has index 0, the next has index 1.
+    reference = oracle.column(rows, 1)
+    expected = [float("nan"), closes[3]]
+    assert reference[1:4:2] == pytest.approx(expected, nan_ok=True), (
+        f"NOT COMPARED: expected the first two daily closes to give {expected}, got {reference[1:4:2]}")
+    assert oracle.column(rows) == pytest.approx(reference, nan_ok=True)
+
+
+@pytest.mark.parametrize("simple_first", [True, False], ids=["simple-first", "series-first"])
+def test_series_argument_leaves_the_simple_request_unused(simple_first):
+    simple = 'fetch(simple float expr) => request.security(syminfo.tickerid, "D", expr)\n'
+    series = 'fetch(series float expr) => expr * 2.0\n'
+    cpp = transpile(PRELUDE + (simple + series if simple_first else series + simple)
+                    + 'actual = fetch(close)\nplot(actual)\n')
+    # No call reaches the request, so it has no expression to evaluate.
+    assert not _evaluators(cpp)
+    output = run_emitted_tu(cpp, oracle.per_bar_driver(("actual",)), opt="-O0",
+                            label="series overload beside a simple request")
+    # Only the series definition takes close. It doubles every chart close.
+    values = oracle.column(oracle.per_bar_rows(output, 1))
+    assert sum(values) == 2 * sum(oracle.CLOSES)
+
+
+def test_only_the_fixed_argument_selects_the_simple_request():
+    cpp = transpile(PRELUDE + (
+        'fetch(simple float expr) => request.security(syminfo.tickerid, "1", expr)\n'
+        'fetch(series float expr) => expr * 2.0\n'
+        'fixed = fetch(expr = 7.0)\nmoving = fetch(close)\nplot(fixed + moving)\n'))
+    driver = oracle.per_bar_driver(("fixed", "moving"))
+    output = run_emitted_tu(cpp, driver, opt="-O0", label="qualified request arguments")
+    # The literal fits simple and stays 7. The close needs series and is doubled.
+    assert oracle.per_bar_rows(output, 2) == [(7, 2 * close) for close in oracle.CLOSES]
 
 
 @pytest.mark.parametrize("body", [
@@ -196,21 +300,30 @@ def test_heikin_ashi_alias_declared_after_the_helper(body):
     assert registrations and all(r.endswith(", true") for r in registrations)
 
 
-@pytest.mark.parametrize("body", [
+@pytest.mark.parametrize("helper, request_name, body", [
     # A global under a builtin the builder renders on the chart's terms.
-    'gs1 = ta.sma(close, 3)\n'
-    'h(_v) => request.security(syminfo.tickerid, "60", nz(_v))\nx = h(gs1)\n',
+    ("h", "security", 'gs1 = ta.sma(close, 3)\n'
+     'h(_v) => request.security(syminfo.tickerid, "60", nz(_v))\nx = h(gs1)\n'),
     # A tuple payload: a helper returning one does not compile.
-    'h(_v) => request.security(syminfo.tickerid, "D", [_v, _v * 2])\n'
-    '[p, q] = h(close)\nx = p - q\n',
+    ("h", "security", 'h(_v) => request.security(syminfo.tickerid, "D", [_v, _v * 2])\n'
+     '[p, q] = h(close)\nx = p - q\n'),
     # A caller's local holding an if expression.
-    'g(_v) => request.security(syminfo.tickerid, "60", _v)\n'
-    'h(x) =>\n    y = if x > 0\n        close\n    else\n        open\n    g(y)\n'
-    'x = h(close - open)\n',
+    ("g", "security", 'g(_v) => request.security(syminfo.tickerid, "60", _v)\n'
+     'h(x) =>\n    y = if x > 0\n        close\n    else\n        open\n    g(y)\n'
+     'x = h(close - open)\n'),
+    # A value that changes after its declaration cannot be substituted.
+    ("pull", "security_lower_tf", 'var float level = 0.0\nlevel := close\n'
+     'pull(float _v) => request.security_lower_tf(syminfo.tickerid, "15", _v)\n'
+     'parts = pull(level)\nx = array.size(parts)\n'),
 ])
-def test_bare_reads_the_builder_cannot_lower_stay_unknown_variables(body):
-    with pytest.raises(CompileError, match="Unknown variable '_v'"):
+def test_unbound_request_argument_names_its_parameter_and_helper(helper, request_name, body):
+    with pytest.raises(CompileError) as caught:
         transpile(PRELUDE + body + TRADE)
+    # The helper declares _v. Only its argument is unavailable on the requested bars.
+    diagnostic = caught.value.diagnostics[0]
+    assert diagnostic.code == "PF-E3112"
+    assert f"parameter '_v' of '{helper}'" in diagnostic.message
+    assert f"Write the expression directly in request.{request_name}" in diagnostic.message
 
 
 def test_proven_overloaded_helper_carrying_a_context_resolves():

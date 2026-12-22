@@ -37,6 +37,7 @@ from .limits import TimeBudget, syntax_children
 from .method_binding import (
     MethodBindError, bind_method_call, method_receiver_is_used, signature_from_method_def,
 )
+from .security_contexts import PAYLOAD_HELPER
 from .signatures import ARRAY_METHOD_PARAMETERS, BUILTIN_FUNCTIONS, get_return_type
 from .symbols import PineType, TypeSpec
 from .written_types import WrittenTypes, _results, compact_type, element_type
@@ -85,6 +86,27 @@ def _signature(definition: FuncDef | MethodDef) -> tuple[str | None, ...]:
         compact_type(hints[index]) if index < len(hints) else None
         for index in range(len(definition.params))
     )
+
+
+def _qualifier_ranks(definition: FuncDef | MethodDef) -> tuple[int, ...]:
+    written = _declared_qualifiers(definition)
+    return tuple(_RANKS.get(written[i] if i < len(written) else None, _RANKS["series"])
+                 for i in range(len(definition.params)))
+
+
+def _distinct_signatures(definitions: list[FuncDef | MethodDef]) -> bool:
+    signatures = [_signature(item) for item in definitions]
+    if any(None in signature for signature in signatures):
+        return False
+    if len(set(signatures)) == len(definitions):
+        return True
+    # A request that needs an argument must know which definition owns
+    # each call. Other equal-type groups keep their established lookup.
+    if not any(isinstance(item, FuncDef) and PAYLOAD_HELPER in (item.annotations or {})
+               for item in definitions):
+        return False
+    qualified = {(types, _qualifier_ranks(item)) for types, item in zip(signatures, definitions)}
+    return len(qualified) == len(definitions)
 
 
 def _arguments(call: FuncCall) -> list[ASTNode]:
@@ -457,6 +479,20 @@ class _CallTypes(WrittenTypes):
             for index, value in values.items()
         )
 
+    def overloads_for(self, call: FuncCall) -> list:
+        """Break an equal-type tie with the weakest qualifiers the arguments fit."""
+        fitting = self._definitions(call)
+        if len(fitting) < 2 or len(set(map(_signature, fitting))) != 1:
+            return fitting
+        # _definitions has eliminated disallowed qualifiers. An unknown
+        # argument is not evidence that it fits the weaker declaration.
+        if self._ranks is None or any(self._ranks.infer(arg, {}) is None
+                                      for arg in (*call.args, *call.kwargs.values())):
+            return fitting
+        ranks = [sum(_qualifier_ranks(item)) for item in fitting]
+        best = min(ranks)
+        return [item for item, rank in zip(fitting, ranks) if rank == best]
+
     def _is_emitted(self, call: FuncCall) -> bool:
         """Whether the call is surely written as C++. One the script does not
         reach is left out; an argument of another call or a table may be."""
@@ -703,12 +739,13 @@ def bind_scalar_overloads(program: Program, *,
                           budget: TimeBudget | None = None) -> Program:
     """Resolve complete, distinct signatures before name-keyed passes.
 
-    Qualifier-only distinctions, parameters without a type and duplicate
-    signatures stay on their original path, including the existing
-    duplicate-signature diagnostic. So does a group with a call before the
-    definition it means, a group of plain types with any call before its final
-    definition, and a method's group with a call the types do not tell: the
-    generated C++ picks a method by its own rules.
+    Qualifiers alone distinguish definitions when a request needs an
+    argument binding. Other equal-type groups and parameters without a
+    type keep their original lookup and duplicate-signature diagnostic.
+    So does a group with a call before the definition it means, a group
+    of plain types with any call before its final definition, and a method's
+    group with a call the types do not tell: the generated C++ picks a
+    method by its own rules.
 
     A function call the types do not tell is refused when the name's lookup
     surely fails to compile, and else keeps that lookup.
@@ -724,8 +761,7 @@ def bind_scalar_overloads(program: Program, *,
         (receiver, name): definitions for (receiver, name), definitions in groups.items()
         if len(definitions) > 1
         and (receiver is None or (None, name) not in groups)
-        and len({signature for signature in map(_signature, definitions)
-                 if None not in signature}) == len(definitions)
+        and _distinct_signatures(definitions)
     }
     if not groups:
         return program
@@ -736,7 +772,7 @@ def bind_scalar_overloads(program: Program, *,
     bound: list[tuple[FuncCall, FuncDef | MethodDef]] = []
     for (receiver, name), definitions in groups.items():
         final = definitions[-1]
-        calls = [(call, types._definitions(call)) for call in types.calls(receiver, name)]
+        calls = [(call, types.overloads_for(call)) for call in types.calls(receiver, name)]
         if any(id(item) not in positions for _, fitting in calls for item in fitting):
             continue  # A definition inside of a block has its own refusal.
         told = [(call, fitting[0]) for call, fitting in calls if len(fitting) == 1]
