@@ -240,7 +240,8 @@ def emit_settings_members(emitter, lines: list[str], constructor: list[str]) -> 
             if declared:
                 for option in declared:
                     if namespace == "input" and getter == "get_input_string":
-                        option = emitter._string_input_argument(option, refuse_unproven=False)
+                        option = emitter._string_input_argument(
+                            option, refuse_unproven=False, default=default)
                     option_cpp = _visit_setting_arg(emitter, option)
                     if getter == "get_input_string":
                         # An input's options stay C strings: they stop at the

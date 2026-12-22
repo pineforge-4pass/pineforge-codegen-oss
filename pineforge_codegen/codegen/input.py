@@ -421,20 +421,27 @@ class InputHelper:
             color = literal_color_value(default, is_bound=binding_check)
         return cpp, color
 
-    def _string_input_argument(self, expr, *, refuse_unproven: bool = True):
-        """Carry proven strings; only an unproven default requires a refusal."""
-        if not isinstance(expr, Identifier):
-            return expr
+    def _string_input_literal(self, expr: Identifier):
+        """The existing literal or builtin for a string input name, if any."""
         lowered = self._visit_expr(expr).strip()
         if lowered.startswith(("std::string(", '"')):
             return expr
-        resolver = getattr(self, "_constant_default_resolver", None)
-        if resolver is None:
-            resolver = self._constant_default_resolver = ConstantResolver(
-                self.ctx.ast, getattr(self, "_budget", None))
-        resolved = resolver.string_input_argument(expr)
+        return ConstantResolver.for_program(self, self.ctx.ast).string_input_argument(expr)
+
+    def _string_input_argument(self, expr, *, refuse_unproven: bool = True, default=None):
+        """Carry proven strings; only an unproven default requires a refusal."""
+        if not isinstance(expr, Identifier):
+            return expr
+        resolved = self._string_input_literal(expr)
         if resolved is not None:
             return resolved
+        # An unresolved option alone already emitted an unsupported settings
+        # list. Extend the proof for options only when the default needs it too.
+        if refuse_unproven or (isinstance(default, Identifier)
+                               and self._string_input_literal(default) is None):
+            value = ConstantResolver.for_program(self, self.ctx.ast).plain_string_default(expr)
+            if value is not None:
+                return StringLiteral(value=value, loc=expr.loc)
         if not refuse_unproven:
             return expr
         self._codegen_error(

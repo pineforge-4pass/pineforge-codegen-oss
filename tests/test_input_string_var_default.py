@@ -6,6 +6,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
+from tests._compile import run_emitted_tu
 from tests._e2e import (
     Build, assert_same_runs, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
@@ -281,6 +282,72 @@ def test_other_names_and_literal_expressions_are_carried(declaration):
         "title": "Tint", "type": "string", "default": "Amber",
         "options": ["Amber", "Blue"], "supported": True,
     }]
+
+
+@pytest.mark.parametrize("declarations", [
+    'const string seed = "up"\nconst string word = seed + "ward"',
+    'seed = "up"\nword = seed + "ward"',
+    'seed = "up"\nmiddle = "wa"\nendPart = "rd"\nword = seed + middle + endPart',
+], ids=["const", "inferred", "three-parts"])
+def test_joined_string_default_reaches_value_and_settings(declarations):
+    """TradingView joins the pieces into "upward" before reading the input."""
+    full = transpile_full(
+        HEAD + declarations + '\nvalue = input.string(word, title = "Probe value")\n'
+        'plot(str.length(value))\n')
+    assert 'get_input_string("Probe value", std::string("upward"))' in full["cpp"]
+    assert full["inputs"] == [{
+        "title": "Probe value", "type": "string", "default": "upward", "supported": True,
+    }]
+    output = run_emitted_tu(full["cpp"], r'''
+#include <iostream>
+int main() {
+    GeneratedStrategy strategy;
+    Bar bar{10, 11, 9, 10, 1, 1704067200000LL};
+    strategy.run(&bar, 1);
+    if (!strategy.last_error().empty()) return 1;
+    std::cout << strategy.value;
+}
+''', opt="-O0", label="joined string default")
+    assert output == "upward"
+
+
+def test_joined_string_options_reach_settings():
+    """Each direction joins its own prefix to the same ending."""
+    full = transpile_full(
+        HEAD + 'ending = "ward"\nword = "up" + ending\nother = "down" + ending\n'
+        'value = input.string(word, "Direction", options = [word, other])\n')
+    assert ('{"Direction", "string", std::string("upward"), '
+            '{std::string("upward"), std::string("downward")}') in full["cpp"]
+    assert full["inputs"] == [{
+        "title": "Direction", "type": "string", "default": "upward",
+        "options": ["upward", "downward"], "supported": True,
+    }]
+
+
+def test_joined_option_preserves_existing_literal_default_descriptor():
+    """An option alone used to leave the list unsupported without blocking translation."""
+    full = transpile_full(
+        HEAD + 'seed = "up"\nword = seed + "ward"\n'
+        'value = input.string("down", "Direction", options = ["down", word])\n')
+    assert '{"Direction", "string", std::string("down"), {}, ' in full["cpp"]
+    assert full["inputs"] == [{
+        "title": "Direction", "type": "string", "default": "down",
+        "options": [], "supported": False,
+    }]
+
+
+@pytest.mark.parametrize("seed", [
+    'close > open ? "up" : "down"',
+    'input.string("up", "Prefix")',
+], ids=["bar", "input"])
+def test_joined_string_default_requires_constant_parts(seed):
+    """Neither a bar's direction nor an input setting is a constant."""
+    with pytest.raises(CompileError) as refused:
+        transpile(HEAD + f'seed = {seed}\nword = seed + "ward"\n'
+                  'value = input.string(word, "Direction")\n')
+    diagnostic, = refused.value.diagnostics
+    assert diagnostic.code == "PF-E5096"
+    assert diagnostic.message == MESSAGE
 
 
 def test_carried_text_uses_string_literal_escaping():
