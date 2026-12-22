@@ -34,6 +34,7 @@ import pytest
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
+from tests import _series_sma_oracle as oracle
 from tests._e2e import Build, reference_codegen, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
 
@@ -100,6 +101,48 @@ def test_requested_color_method_uses_scalar_binding():
         'v = request.security(syminfo.tickerid, "60", shade.value())\nplot(v)\n'))
     assert "bar.close" in body
     assert "_udt_color_value" not in body
+
+
+@pytest.mark.parametrize("timeframe", [None, "720", "D"], ids=["chart", "same", "daily"])
+@pytest.mark.parametrize("declarations,call,chart,daily", [
+    # The red channel is the bar number modulo 251 on the chosen timeframe.
+    pytest.param(
+        "method probeRead(color c) => color.r(c)\n"
+        "shade = color.rgb(bar_index % 251, 0, 0, 0)\n",
+        "shade.probeRead()", tuple(range(8)), (None, 0, 0, 1, 1, 2, 2, 3),
+        id="color",
+    ),
+    # Each day opens at the previous close. The four days run from 9 to
+    # 9.5, 9.5 to 9, 9 to 9 and 9 to 11. A flat day counts as down.
+    pytest.param(
+        "enum Side\n"
+        "    down\n"
+        "    up\n"
+        "method probeRead(Side s) => s == Side.up ? 1.0 : -1.0\n"
+        "side = close > open ? Side.up : Side.down\n",
+        "side.probeRead()", (1, -1, -1, 1, 1, -1, -1, 1), (None, 1, 1, -1, -1, -1, -1, 1),
+        id="enum",
+    ),
+])
+def test_method_on_a_computed_global_reads_the_selected_bars(
+    declarations, call, chart, daily, timeframe,
+):
+    # Two half-days per day, starting at midnight. With lookahead off the
+    # first daily result is missing until the second half-day closes.
+    closes = (10, 9.5, 8, 9, 12, 9, 8, 11)
+    expression = (call if timeframe is None else
+                  f'request.security(syminfo.tickerid, "{timeframe}", {call})')
+    source = ('//@version=6\nstrategy("Method on a computed value")\n'
+              + declarations + f"observed = {expression}\n")
+    cpp = transpile(source)
+    driver = oracle.per_bar_driver(("observed",), closes=closes, minutes=720)
+    output = compile_env.run_emitted_tu(cpp, driver, opt="-O0", label="computed-receiver")
+    rows = [line.split() for line in output.splitlines()]
+    expected = daily if timeframe == "D" else chart
+    assert len(rows) == len(expected) and all(len(row) == 1 for row in rows), (
+        f"NOT COMPARED: expected {len(expected)} single-value rows, got {len(rows)}: {rows!r}"
+    )
+    assert tuple(None if cell == "na" else float(cell) for cell, in rows) == expected
 
 
 def test_requested_method_can_read_the_bar_with_an_object_receiver():

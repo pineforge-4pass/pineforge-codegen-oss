@@ -14,9 +14,11 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.ast_nodes import MethodDef
+from pineforge_codegen.errors import CompileError, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
-from tests._compile import compile_cpp
+from tests import _series_sma_oracle as oracle
+from tests._compile import compile_cpp, run_emitted_tu
 from tests._list_memory import without_list_memory
 
 
@@ -52,6 +54,111 @@ result = 0
     assert methods[0].annotations["param_type_hints"] == [expected_hint]
 
 
+@pytest.mark.parametrize("qualifier", ["series", "simple", "const"])
+@pytest.mark.parametrize("hint", ["float", "array<float>", "Sample"])
+def test_qualified_receiver_keeps_its_type_and_parameter_position(qualifier, hint):
+    source = f"""//@version=6
+strategy("Receiver types")
+type Sample
+    float value
+method read({qualifier} {hint} item, simple int offset = 0) => item
+"""
+    program = Parser(Lexer(source).tokenize(), source=source).parse()
+    method, = (node for node in program.body if isinstance(node, MethodDef))
+    assert method.type_name == hint
+    assert method.params == ["item", "offset"]
+    assert method.annotations["param_type_hints"] == [hint, "int"]
+    assert method.annotations["method_param_qualifiers"] == [qualifier, "simple"]
+
+
+@pytest.mark.parametrize("word", ["series", "simple"])
+def test_receiver_type_can_itself_be_a_qualifier_word(word):
+    source = f"""//@version=6
+strategy("A type named like a qualifier")
+type {word}
+    float value
+method read({word} this) => this.value
+"""
+    program = Parser(Lexer(source).tokenize(), source=source).parse()
+    method, = (node for node in program.body if isinstance(node, MethodDef))
+    assert method.type_name == word
+    assert method.params == ["this"]
+    assert not method.annotations.get("method_param_qualifiers")
+
+
+def test_qualifier_alone_is_not_a_receiver_type():
+    with pytest.raises(CompileError) as caught:
+        transpile('//@version=6\nstrategy("Missing type")\nmethod read(series x) => x\n')
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.phase is Phase.PARSER
+    assert diagnostic.location.line == 3
+
+
+@pytest.mark.parametrize("qualifier,accepted,rejected,rank", [
+    ("simple", "input.bool(true)", "close > open", "series"),
+    ("const", "true", "input.bool(true)", "input"),
+])
+def test_receiver_qualifier_checks_the_value_before_the_dot(qualifier, accepted, rejected, rank):
+    source = f"""//@version=6
+strategy("Receiver qualifier")
+method fetch({qualifier} bool flag) => flag
+bool pick = {accepted}
+result = pick.fetch()
+"""
+    # An input is fixed for a run but is not a constant. A bar comparison
+    # can change on every bar. Neither qualifier changes the generated type.
+    assert transpile(source) == transpile(source.replace(f"{qualifier} bool", "bool"))
+    with pytest.raises(CompileError) as caught:
+        transpile(source.replace(accepted, rejected))
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E2080"
+    assert diagnostic.args == {
+        "function_name": "bool.fetch", "name": "flag",
+        "argument_qualifier": rank, "parameter_qualifier": qualifier,
+    }
+    assert (diagnostic.location.line, diagnostic.location.col) == (5, 10)
+
+
+def test_simple_receiver_checks_a_comparison_without_a_variable():
+    source = """//@version=6
+strategy("Expression receiver")
+method fetch(simple bool flag) => flag
+result = (close > open).fetch()
+"""
+    # The comparison depends on the bar even without a named intermediate.
+    with pytest.raises(CompileError) as caught:
+        transpile(source)
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E2080"
+    assert diagnostic.args["argument_qualifier"] == "series"
+    assert diagnostic.args["name"] == "flag"
+
+
+@pytest.mark.parametrize("local", ["stored", "subject"])
+def test_qualified_receiver_and_inner_variable_keep_separate_values(local):
+    source = f"""//@version=6
+strategy("Receiver and local history")
+method displace(series float subject) =>
+    float carried = subject
+    if bar_index % 3 == 0
+        var float {local} = carried
+        {local} := nz({local}[1], carried) + 2.75
+        carried += {local}
+    carried + subject
+float value = 10.0 + float(bar_index % 11) / 4.0
+float observed = value.displace()
+"""
+    cpp = transpile(source)
+    assert cpp == transpile(source.replace("series float subject", "float subject"))
+    output = run_emitted_tu(cpp, oracle.per_bar_driver(("observed",)),
+                            opt="-O0", label=f"receiver-history-{local}")
+    values = oracle.column(oracle.per_bar_rows(output, 1))
+    # TradingView order quantities for both spellings. The local starts at
+    # 10 and gains 2.75 every third bar. Bar 16 uses just twice the receiver.
+    expected = {0: 32.75, 3: 37, 6: 41.25, 9: 45.5, 12: 44.25, 16: 22.5}
+    assert {bar: values[bar] for bar in expected} == expected
+
+
 def test_primitive_receiver_method_emits_authored_body() -> None:
     source = '''//@version=6
 strategy("primitive receiver method")
@@ -64,6 +171,29 @@ result = 1.add(4)
     assert "_udt_int_add(1, 4)" in cpp
     assert "None()" not in cpp
     compile_cpp(cpp, label="primitive-method-receiver")
+
+
+@pytest.mark.parametrize("receiver,owner", [("First.off", "First"), ("aliasValue", "Second")])
+def test_enum_value_selects_its_own_method(receiver, owner):
+    source = f"""//@version=6
+strategy("Enum receiver")
+enum First
+    off
+    on
+enum Second
+    off
+    on
+method score(First item) => item == First.on ? 1.0 : 0.0
+method score(Second item) => item == Second.on ? 2.0 : 0.0
+picked = close > open ? Second.on : Second.off
+aliasValue = picked
+observed = {receiver}.score()
+"""
+    # The two enums have identical ordinals. The member or the two arms
+    # behind the alias identify which enum supplies the method.
+    cpp = transpile(source)
+    assert re.search(rf"\bobserved = [^;]*\b_udt_{owner}_score(?:_cs\d+)?\(", cpp)
+    compile_cpp(cpp, label="enum-receiver-alias")
 
 
 def test_primitive_history_receiver_uses_series_boundary() -> None:

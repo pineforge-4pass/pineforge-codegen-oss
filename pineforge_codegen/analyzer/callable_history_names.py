@@ -551,8 +551,9 @@ def separate_shared_histories(
     * has a member of its own: a variable of the script or a ``var``; or
     * has its history read as well.
 
-    The script's variables, each ``var`` and the parameters keep the written
-    name. Where a parameter or a ``var`` keeps a history in a callable, the
+    The script's variables and the parameters keep the written name. A
+    ``var`` keeps it too unless its history would hide a parameter in the
+    same callable. Where a parameter or a ``var`` keeps a history, the
     other declarations of its name in that callable take a private name
     instead: the emitter knows a callable's names, not their declarations.
     ``over_maps`` lists the histories whose name the script gives a map too.
@@ -633,7 +634,13 @@ def separate_shared_histories(
     # Source order determines allocation, never id().
     for key, (node, body) in declared.items():
         node_id, name = key
-        if node is body or node_id in own_member:
+        # A persistent local normally has its own member. If it shadows a
+        # parameter, its history would also turn that parameter into a
+        # read-only Series and direct the local's writes to the parameter.
+        if node is body:
+            continue
+        if node_id in own_member and (
+                key not in histories or (id(body), name) not in declared):
             continue
         if key in histories:
             rivals = every_history if isinstance(body, MethodDef) else member_histories

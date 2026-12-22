@@ -8030,7 +8030,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # bool/int history call silently coerce through Series<double>.
             ptype = self._type_hint_to_pine(hint) if hint else PineType.UNKNOWN
             pspec = declared_param_specs[i]
-            if is_builtin_enum(pspec):
+            if i == 0 and hint in self._enum_defs:
+                # An enum receiver passes its ordinal by value. Keep the
+                # enum's own name for dispatch, not a C++ object reference.
+                pspec = TypeSpec("enum", name=hint)
+                ptype = PineType.INT
+            elif is_builtin_enum(pspec):
                 ptype = BUILTIN_ENUM_STORAGE[pspec.name]
             udt_self = (
                 node.type_name
@@ -9407,6 +9412,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 expr_start(value).loc or value.loc,
             )
 
+    def _scalar_method_receiver(self, receiver: ASTNode) -> TypeSpec | None:
+        """Recover a value's Pine type when its numeric storage lost it."""
+        sym = self._identifier_symbol(receiver) if isinstance(receiver, Identifier) else None
+        # A direct member or input has an enum symbol. For a selection or
+        # an alias, follow the declaration bound to this particular read.
+        owner = getattr(sym, "enum_type_name", None) or ValueBindings.receiver_type(receiver)
+        if owner in self._enum_defs:
+            return TypeSpec("enum", name=owner)
+        # The operator checker already knows the type of a color builder.
+        spec = self._operator_types_by_node.get(getattr(sym, "_pf_decl_node_id", None))
+        return spec if spec == TypeSpec.primitive("color") else None
+
     def _visit_FuncCall(self, node: FuncCall) -> PineType:
         if self._is_source_form(node):
             self._parameter_qualifiers.check_builtin(node)
@@ -9549,9 +9566,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # codegen can emit the parameter as a scalar double.
             receiver_spec = self._type_spec_from_expr(obj)
             receiver_type_name = self._method_type_name(obj, receiver_spec, member)
-            primitive_type = PineType.UNKNOWN
             # ``color.rgb(1, 2, 3)`` beside ``float color`` has no receiver.
             has_receiver = not ValueBindings.names_namespace(obj)
+            if (has_receiver and self._method_signatures
+                    and f"{receiver_type_name}.{member}" not in self._method_signatures):
+                exact = self._scalar_method_receiver(obj)
+                if exact is not None and f"{exact.name}.{member}" in self._method_signatures:
+                    # Carry the lexical proof through request copies. The
+                    # chart and the requested bars must call the same method.
+                    obj.annotations = {**(obj.annotations or {}), "scalar_method_receiver": exact}
+                    receiver_spec = exact
+                    receiver_type_name = exact.name
+            primitive_type = PineType.UNKNOWN
             if has_receiver and receiver_spec is None and self._method_signatures:
                 # Record exact scalar expression bindings for request payload
                 # substitution without changing ordinary method return/state
@@ -9576,7 +9602,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         obj, TypeSpec.primitive(primitive_type.value), member)
                     method_key = f"{type_name}.{member}"
                     if method_key in self._method_signatures:
-                        self._bind_typed_method_call(method_key, node)
+                        binding = self._bind_typed_method_call(method_key, node)
+                        declaration = self._method_signatures[method_key].declaration
+                        notes = declaration.annotations if declaration is not None else None
+                        qualifiers = (notes or {}).get("method_param_qualifiers")
+                        if qualifiers and qualifiers[0] and self._is_source_form(node):
+                            self._parameter_qualifiers.check(
+                                declaration, [obj, *binding.args_by_param], method_key,
+                            )
             if (has_receiver and receiver_type_name is None
                     and primitive_type == PineType.UNKNOWN
                     and not (isinstance(obj, Identifier)

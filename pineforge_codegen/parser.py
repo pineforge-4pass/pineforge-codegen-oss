@@ -96,6 +96,7 @@ class Parser:
         # The functions defined so far: ``strategy(...)`` calls the script's
         # own function of that name, if it has one.
         self._functions: set[str] = set()
+        self._declared_types: set[str] = set()
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1096,9 +1097,10 @@ class Parser:
         """Parse type or enum block declarations."""
         start_tok = self._current()
         kind = self._advance().value  # 'type' or 'enum'
-        if kind == "enum":
-            return self._parse_enum_decl(start_tok)
-        return self._parse_type_decl(start_tok)
+        node = (self._parse_enum_decl(start_tok) if kind == "enum"
+                else self._parse_type_decl(start_tok))
+        self._declared_types.add(node.name)
+        return node
 
     def _parse_type_decl(self, start_tok):
         """Parse: type Name\\n    float field = default"""
@@ -1153,16 +1155,17 @@ class Parser:
         name_tok = self._consume_name()
         name = name_tok.value
         self._consume(TokenType.LPAREN)
-        # First param is the required receiver type + self name.  Receiver
-        # types use the same complete Pine hint grammar as ordinary typed
-        # parameters: primitives lex as TYPE_* tokens, while collections may
-        # carry nested ``<...>`` arguments or postfix ``[]``.  Consuming only
-        # IDENT here silently dropped valid declarations such as
-        # ``method id(int self)`` and ``method push(array<int> self, ...)``
-        # through the parser's top-level recovery path.
-        if self._current().type not in TYPE_KEYWORDS | {TokenType.IDENT}:
-            self._consume(TokenType.IDENT)  # raises a located ParseError
         receiver_loc = self._loc(self._current())
+        # The receiver always needs a type. In ``series this`` the word
+        # can only be a declared type; in ``series T this`` it qualifies T.
+        # A suffix such as ``[]`` belongs to the type it follows.
+        qualifier = self._param_qualifier_ahead()
+        if (qualifier is not None and self._peek().type in NAME_TOKENS
+                and (qualifier not in self._declared_types
+                     or self._peek(2).type not in (TokenType.COMMA, TokenType.RPAREN))):
+            self._advance()
+        else:
+            qualifier = None
         type_name = self._parse_type_hint_string()
         params = [self._consume_name().value]  # 'self' or user's name
         param_type_hints = [type_name]
@@ -1170,7 +1173,7 @@ class Parser:
         # them at the UDT-method call site when a caller omits trailing
         # args. See data/validation/udt-method-probe-04-default-param.
         param_defaults: list = [None]
-        param_qualifiers: list = [None]
+        param_qualifiers: list = [qualifier]
         while self._match(TokenType.COMMA):
             # Optional ``series``/``simple``/``const`` qualifiers and type
             # annotation: ``line ln`` / ``float[] arr`` / ``array<float> xs``

@@ -471,7 +471,10 @@ class CallVisitor:
         """Resolve an exact typed user method before any builtin method."""
         if ValueBindings.names_namespace(receiver):
             return None, None
-        receiver_spec = self._type_spec_from_expr(receiver)
+        # An analyzed scalar call can have a more precise Pine type than
+        # its slot (a packed color or a particular enum's ordinal).
+        notes = getattr(receiver, "annotations", None) or {}
+        receiver_spec = notes.get("scalar_method_receiver") or self._type_spec_from_expr(receiver)
         if receiver_spec is None and isinstance(receiver, Identifier):
             receiver_spec = self._scalar_receiver_spec(receiver, member)
         if receiver_spec is None:

@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 
 from .ast_nodes import (
-    Assignment, ASTNode, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef,
+    Assignment, ASTNode, EnumDecl, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, Program, Subscript, SwitchStmt,
     Ternary, TupleAssign, TupleLiteral, TypeDecl, VarDecl, WhileStmt,
 )
@@ -96,6 +96,7 @@ class WrittenTypes:
         self._functions: dict[str, list[FuncDef]] = {}
         self._methods: dict[tuple[str | None, str], list[MethodDef]] = {}
         self._fields: dict[str, dict[str, str | None]] = {}
+        self._enum_members: dict[str, set[str]] = {}
         # Calls by the name they spell: ``f(x)`` and ``x.f()``.
         self._calls: dict[str, list[FuncCall]] = {}
         # The names declared as a table or a drawing, with their type.
@@ -116,6 +117,8 @@ class WrittenTypes:
                 self._fields[node.name] = {
                     item.name: compact_type(item.type_name) for item in node.fields
                 }
+            elif isinstance(node, EnumDecl):
+                self._enum_members[node.name] = set(node.members)
             elif isinstance(node, FuncCall):
                 if isinstance(node.callee, Identifier):
                     self._calls.setdefault(node.callee.name, []).append(node)
@@ -232,6 +235,8 @@ class WrittenTypes:
             return self.type_of(node.object)  # An earlier value has the same type.
         if isinstance(node, MemberAccess):
             namespace = self._namespace(node.object)
+            if node.member in self._enum_members.get(namespace, ()):
+                return namespace
             if namespace in DRAWN_TYPES and node.member == "all":
                 return f"array<{namespace}>"
             return self._fields.get(self.type_of(node.object), {}).get(node.member)
