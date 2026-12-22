@@ -109,6 +109,15 @@ def test_unknown_array_function_is_refused() -> None:
                     {"name": "nonexistent"}, 4, 21)
 
 
+@pytest.mark.parametrize("name", ["median", "nonexistent"])
+def test_matrix_function_without_a_lowering_is_refused(name: str) -> None:
+    """matrix.median() in a switch arm was lowered to 0.0: the script read
+    zero where TradingView gives the median."""
+    source = _script("m = matrix.new<float>(2, 2, 1.0)", "x = switch",
+                     f"    close > open => matrix.{name}(m)", "    => 0.0", "plot(x)")
+    _assert_refused(source, "PF-E1063", {"name": name}, 5, 21)
+
+
 def test_array_function_without_its_array_is_refused() -> None:
     """The emitter names the missing id argument at the array.size() call."""
     _assert_refused(_script("array.size()"), "PF-E2025",

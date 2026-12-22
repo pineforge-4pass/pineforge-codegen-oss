@@ -3417,7 +3417,8 @@ class CallVisitor:
                         f"matrix.{func_name}: wrong number of arguments",
                         hint="Check Pine v6 matrix method signature (positional vs keyword).",
                     )
-            return "0.0"
+            self._codegen_error(expr_start(node), *render_diagnostic(
+                "PF-E1063", {"name": func_name}))
 
         # log.* calls (log.error, log.warning, log.info). TradingView: "The
         # second overloads of all log.*() functions have the same parameter
