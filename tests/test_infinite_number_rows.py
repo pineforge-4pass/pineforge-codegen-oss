@@ -264,6 +264,17 @@ atRead = bar_index
 float observed = values.get(relay(bar_index > 0 ? j : 0))""", True)
 
 
+# Derived from the direct index recorded on TradingView (2026-12-13): the arm taken keeps its value.
+# No variable holds the index here, so only the selection can keep the infinity.
+@pytest.mark.parametrize("arm, stop, last", [
+    ("int(x)", True, -7), ("math.floor(x)", True, -7), ("math.ceil(x)", True, -7),
+    ("int(close)", False, 20), ("int(float(na))", False, -7),
+])
+def test_selection_written_as_the_index(arm, stop, last):
+    _stored_read(f"""atRead = bar_index
+float observed = nz(array.get(values, bar_index >= 2 ? {arm} : 0), -7.0)""", stop, last)
+
+
 def test_requested_local_index_stops_at_read():
     _stored_read("""readIndex(float src) =>
     i = int(src)

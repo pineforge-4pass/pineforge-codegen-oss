@@ -5969,8 +5969,6 @@ class TypeInferer:
                 outputs.setdefault(value, set()).add(target)
         live = needed & reach(sources, outputs)
         bindings = {k for k in live if isinstance(k, tuple)}
-        if not bindings:
-            return
         self._index_int_reads = {read: key for read, key in reads.items() if key in bindings}
         self._index_int_calls = {call: key for call, key in calls.items() if key in bindings}
         self._index_int_widths = dict.fromkeys(bindings, "int64_t")
