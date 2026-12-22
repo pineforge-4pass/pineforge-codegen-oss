@@ -5943,6 +5943,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     foreign=sec.foreign,
                     ignore_invalid=sec.ignore_invalid,
                     currency=sec.currency,
+                    calc_bars_count=sec.calc_bars_count,
                     loc=sec.loc,
                     string_replay_origin=sec.string_replay_origin,
                     string_history_reads=sec.string_history_reads,

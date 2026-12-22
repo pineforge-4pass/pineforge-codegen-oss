@@ -2209,6 +2209,11 @@ private:
                             f"        {RUNTIME_REGISTER_SECURITY_EVAL_FN}"
                             f"({sec_id}, {tf_expr}, "
                             f"input_tf_, {la}, {go}{ha_arg});")
+                    if info["count_expr"] is not None:
+                        # In full: a script may use the member's name.
+                        lines.append(
+                            "        pineforge::source::PineStrategyHost::limit_security_bars"
+                            f"({sec_id}, {info['count_expr']});")
                     if info.get("series_selected_timeframe"):
                         mark = SECURITY_SERIES_MARK
                         if mark in self._qualified_engine_calls:

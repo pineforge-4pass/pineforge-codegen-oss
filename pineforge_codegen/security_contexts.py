@@ -361,11 +361,18 @@ def _request_currency(node: FuncCall):
     return None
 
 
+def request_count(node: FuncCall):
+    """The calc_bars_count a request states: request.security takes it by its
+    name only, request.security_lower_tf as its seventh argument, too."""
+    seventh = _request_name(node) == "security_lower_tf" and len(node.args) > 6
+    return node.kwargs.get("calc_bars_count", node.args[6] if seventh else None)
+
+
 def _context_arguments(node: FuncCall):
     symbol, timeframe = _request_args(node)
-    parts = (("symbol", symbol), ("timeframe", timeframe))
-    currency = _request_currency(node)
-    return parts if currency is None else (*parts, ("currency", currency))
+    stated = (("currency", _request_currency(node)), ("calc_bars_count", request_count(node)))
+    return (("symbol", symbol), ("timeframe", timeframe),
+            *(part for part in stated if part[1] is not None))
 
 
 def _request_payload(node: FuncCall):
@@ -1241,9 +1248,9 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None = 
         for request in requests:
             symbol, tf = _request_args(request)
             reads = _payload_params(prog, owner, request)
-            currency = _request_currency(request)
-            if (currency is not None and owner not in prog.methods
-                    and prog.depends_on_scope(currency)):
+            if owner not in prog.methods and any(
+                    value is not None and prog.depends_on_scope(value)
+                    for value in (_request_currency(request), request_count(request))):
                 context_owned.add(id(request))
             local_selection = (
                 not _is_feed(request) and not prog.depends_on_scope(symbol)
@@ -1332,11 +1339,9 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None = 
         info = detail[signature]
         mapped = (lambda node: node) if memo is None else (lambda node, m=memo: m[id(node)])
         for request, values, payload in info["contexts"]:
-            symbol, tf, *currency = values
             target = mapped(request)
-            context = {"symbol": _alias_value(prog, symbol), "timeframe": tf}
-            if currency:
-                context["currency"] = _alias_value(prog, currency[0])
+            context = {what: _alias_value(prog, value) if what in ("symbol", "currency") else value
+                       for (what, _), value in zip(_context_arguments(request), values)}
             target.annotations = {
                 **(target.annotations or {}), CONTEXT_ANNOTATION: context}
             if payload:
@@ -2095,8 +2100,9 @@ def _type_context_params(prog: ScriptIndex, owned: dict, leads: set[str]) -> Non
 
     for func, requests in owned.items():
         for request in requests:
-            for _, arg in _context_arguments(request):
-                carriers.setdefault(func, set()).update(carried_params(arg, func))
+            for what, arg in _context_arguments(request):
+                if what != "calc_bars_count":  # a number
+                    carriers.setdefault(func, set()).update(carried_params(arg, func))
     changed = True
     while changed:
         changed = False

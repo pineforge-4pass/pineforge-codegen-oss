@@ -89,7 +89,9 @@ from ..errors import Phase, SourceLocation
 from ..limits import MAX_NESTING_DEPTH, limit_error, syntax_children
 from ..external_requests import FEED_LOWERING, LOWERING_ANNOTATION
 from ..pine_spelling import expr_start
-from ..security_contexts import CONTEXT_ANNOTATION, DEAD_ANNOTATION, security_arguments
+from ..security_contexts import (
+    CONTEXT_ANNOTATION, DEAD_ANNOTATION, request_count, security_arguments,
+)
 from ..symbols import PineType, TypeSpec, unify_pine_types
 from .. import signatures as sigs
 from .. import tv_input_choices as tv_in
@@ -1156,6 +1158,7 @@ class CallHandlers:
                 string_result=string_result,
                 symbol=symbol_node,
                 currency=currency,
+                calc_bars_count=(context or {}).get("calc_bars_count", request_count(node)),
                 context_resolved=context is not None,
                 dead=bool(notes.get(DEAD_ANNOTATION)),
                 foreign=notes.get(LOWERING_ANNOTATION) == FEED_LOWERING,
@@ -1297,6 +1300,7 @@ class CallHandlers:
             symbol=symbol,
             foreign=notes.get(LOWERING_ANNOTATION) == FEED_LOWERING,
             ignore_invalid=all_args[3] if len(all_args) > 3 else None,
+            calc_bars_count=(context or {}).get("calc_bars_count", request_count(node)),
             context_resolved=context is not None,
             dead=bool(notes.get(DEAD_ANNOTATION)),
             loc=node.loc,

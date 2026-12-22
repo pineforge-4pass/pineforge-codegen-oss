@@ -1464,6 +1464,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "symbol_node": item.get("symbol_node"),
                 "currency_node": None if item.get("dead") else item.get("currency_node"),
                 "ignore_invalid_node": item.get("ignore_invalid_node"),
+                "count_expr": self._security_count_expr(item),
                 "series_tf_invalid": item.get("series_tf_invalid"),
                 "runtime_context": bool(item.get("runtime_context")),
                 "series_selected_timeframe": item.get("series_selected_timeframe", False),

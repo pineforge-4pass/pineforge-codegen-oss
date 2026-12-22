@@ -100,8 +100,11 @@ you delete or weaken the special case, the test will tell you.
    free-function `anchor=true, developing=false` route. Other forms use the
    TA1 anchored-period class.
 6. **`request.security` is strict.** Only `symbol`, `timeframe`,
-  `expression`, `gaps`, `lookahead`, and `ignore_invalid_symbol` are
-   allowed. Another symbol reads its pinned feed, `ignore_invalid_symbol`
+  `expression`, `gaps`, `lookahead`, `ignore_invalid_symbol`, and
+   `calc_bars_count` (by name) are allowed. With `calc_bars_count` a request
+   reads only the last bars of its series; the count is a literal, an input
+   or another value fixed before the first bar, and `request.security_lower_tf`
+   takes it, too. Another symbol reads its pinned feed, `ignore_invalid_symbol`
    honoured ("Requests of other symbols" above), or lowers to na or a
    deferred refusal ("Requests with no data").
    Chart-symbol aliases resolve by lexical

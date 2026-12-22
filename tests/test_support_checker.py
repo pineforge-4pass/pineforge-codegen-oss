@@ -932,10 +932,12 @@ def test_security_allowed_params_locked():
     using those request.security kwargs compile instead of being hard-rejected.
     Codegen silently drops them (engine uses fixed unadjusted data).
     ignore_invalid_symbol added: a guaranteed no-op on the forced chart symbol.
+    calc_bars_count added: a request reads only its last bars, as recorded on
+    TradingView (tests/test_request_last_bars.py).
     """
     assert SECURITY_ALLOWED_PARAMS == frozenset(
         {"symbol", "timeframe", "expression", "gaps", "lookahead",
-         "ignore_invalid_symbol",
+         "ignore_invalid_symbol", "calc_bars_count",
          "backadjustment", "settlement_as_close", "adjustment"}
     )
 

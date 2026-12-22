@@ -430,10 +430,11 @@ UNSUPPORTED_NAMESPACE_VARS: dict[str, str] = {
 # conversion, which codegen drops — silently wrong). `ignore_invalid_symbol`
 # is registered with a request of another symbol that reads its pinned feed
 # (na for a symbol its facts say is invalid); the chart's own symbol is always
-# valid, where the flag changes nothing.
+# valid, where the flag changes nothing. The engine cuts the series to the last
+# `calc_bars_count` bars, told with the registration.
 SECURITY_ALLOWED_PARAMS: frozenset[str] = frozenset(
     {"symbol", "timeframe", "expression", "gaps", "lookahead",
-     "ignore_invalid_symbol",
+     "ignore_invalid_symbol", "calc_bars_count",
      # Data-adjustment constants — silently accepted and ignored by codegen;
      # the underlying engine uses a fixed unadjusted data source.
      "backadjustment", "settlement_as_close", "adjustment"}

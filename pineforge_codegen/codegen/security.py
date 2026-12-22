@@ -889,14 +889,18 @@ class SecurityEmitter:
             ))
             for name in names:
                 lines.append(f"        decltype(GeneratedStrategy::{name}) {name};")
+            # Only a request that states calc_bars_count hands one on.
+            counted = self._security_eval_info[sec_id]["count_expr"] is not None
             initializers = ["owner(owner_value)",
-                            "cursor(owner_value->make_runtime_security_cursor(tf, lookahead, gaps, lower, heikinashi))"]
+                            "cursor(owner_value->make_runtime_security_cursor(tf, lookahead, gaps, lower, heikinashi"
+                            + (", count))" if counted else "))")]
             initializers.extend(
                 f"{name}(owner_value->{name})"
                 for name in names if not name.startswith("_security_helper_series"))
             lines.append(
                 f"        _RuntimeSec{sec_id}(GeneratedStrategy* owner_value, const std::string& tf, "
-                "bool lookahead, bool gaps, bool lower, bool heikinashi)")
+                "bool lookahead, bool gaps, bool lower, bool heikinashi"
+                + (", double count)" if counted else ")"))
             initializer = "            : " + ", ".join(initializers)
             if item.get("series_selected_timeframe"):
                 lines.extend((
@@ -1013,7 +1017,9 @@ class SecurityEmitter:
             f"        const pineforge::RuntimeContextKey key{{{sec_id}, arguments, service.active_context()}};",
             "        const auto handle = service.get_or_create(key, [&]() {",
         ))
-        factory = f"std::make_unique<_RuntimeSec{sec_id}>(this, tf, lookahead, gaps, {lower}, {ha})"
+        count = self._security_eval_info[sec_id]["count_expr"]
+        factory = (f"std::make_unique<_RuntimeSec{sec_id}>(this, tf, lookahead, gaps, {lower}, {ha}"
+                   + (")" if count is None else f", {count})"))
         if instance_resets:
             # The new cursor exists here, before any events are replayed.
             # Input getters still resolve on the strategy that owns the factory.
@@ -1302,6 +1308,21 @@ class SecurityEmitter:
         if selection is None or isinstance(selection, MemberAccess):
             return None
         return f"static_cast<bool>({self._security_tf_runtime_expr(selection)})"
+
+    def _security_count_expr(self, item) -> str | None:
+        """The request's calc_bars_count as registration computes it, None without one."""
+        node = item.get("count_node")
+        if node is None or item.get("dead"):
+            return None
+        index = self._security_tf_inventory().index
+        value = index.immutable_source(node)
+        if value is None or not index.registers_timeframe(value):
+            from ..diagnostic_codes import render_diagnostic
+            self._codegen_error(node, *render_diagnostic("PF-E3079", {
+                "request_name": "security_lower_tf" if item.get("is_lower_tf_array") else "security",
+                "expr": "calc_bars_count",
+            }))
+        return self._security_tf_runtime_expr(value)
 
     def _security_tf_unresolved(self, tf_node, what: str) -> None:
         """Refuse a request.security timeframe registration cannot compute."""
@@ -2579,6 +2600,7 @@ class SecurityEmitter:
                 "symbol_node": getattr(item, "symbol", None),
                 "currency_node": currency,
                 "ignore_invalid_node": ignore,
+                "count_node": getattr(item, "calc_bars_count", None),
             }
         return {
             "sec_id": item[0],

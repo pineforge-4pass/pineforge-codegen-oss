@@ -225,6 +225,8 @@ class SecurityCallInfo:
     string_history_reads: dict = field(default_factory=dict)
     # Optional target currency of request.security, distinct from the symbol's quote.
     currency: Any = None
+    # How many of the last requested bars the request reads (the node, or None for all).
+    calc_bars_count: Any = None
 
 
 @dataclass
