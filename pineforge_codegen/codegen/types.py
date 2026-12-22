@@ -67,7 +67,7 @@ from ..symbols import (
     method_receiver_type_name,
     unify_type_specs,
 )
-from ..unread_results import result_is_unread
+from ..unread_results import _last_values, result_is_unread
 from .helpers import (
     NA_PRESERVING_INT_TYPES,
     evaluate_args_once,
@@ -5749,7 +5749,7 @@ class TypeInferer:
                     or name in self._current_func_param_types):
                 declared = self._slot_scalar_cpp_type(name)
                 if declared is not None:
-                    return declared == "double"
+                    return declared == "double" and not self._reads_whole_int(node)
         if isinstance(node, FuncCall):
             func_name, namespace = self._resolve_callee(node.callee)
             if isinstance(node.callee, MemberAccess) and node.callee.member == "get":
@@ -5940,12 +5940,26 @@ class TypeInferer:
         key = self._index_int_reads.get(id(node)) or self._index_int_calls.get(id(node))
         if key is None:
             return None
-        return "double" if id(node) in self._index_int_values else self._index_int_widths[key]
+        if (id(node) in self._index_int_values
+                or id(node) in self._nonfinite_int_reads.get(key, ())):
+            return "double"
+        return self._index_int_widths[key]
 
     def _index_int_read(self, node, cpp):
         """Project the stored number back to the old slot on ordinary reads."""
         width = self._index_int_read_type(node)
-        return na_preserving_int_cast(cpp, width) if width in NA_PRESERVING_INT_TYPES else cpp
+        if width not in NA_PRESERVING_INT_TYPES:
+            return cpp
+        if self._reads_whole_int(node):
+            cpp = self._finite_or_na_cpp(cpp)
+        return na_preserving_int_cast(cpp, width)
+
+    @staticmethod
+    def _finite_or_na_cpp(cpp):
+        """The stored number for a reader that gets na for an infinity."""
+        return evaluate_args_once(
+            [cpp], {0}, lambda args: f"(std::isfinite({args[0]}) ? {args[0]} : na<double>())",
+            "_pf_round_a")
 
     def _index_int_expr(self, node, render, ordinary, emits_double=None):
         """Convert a selected write, preserving laziness and the original NA width."""
@@ -6147,6 +6161,9 @@ class TypeInferer:
         ``strategy.order``. Its reads keep the int's old answers:
         an infinity reads na, except as the operand
         of an ordering comparison, which reads it as the number.
+
+        A binding left out here keeps an infinity all the same when one can
+        be written to it (``_holds_infinity``).
         """
         ordered: dict[tuple[int, str], set[int]] = {}
         rejected: set[tuple[int, str]] = set()
@@ -6204,6 +6221,114 @@ class TypeInferer:
         for key in rejected:
             ordered.pop(key, None)
         return ordered
+
+    # Functions that can leave the finite range on finite arguments, and calls
+    # that hand an infinity on. Any other built-in counts as finite: ``nz``,
+    # ``math.min``, ``math.max`` and a one-argument ``math.round`` replace an
+    # infinity or read it as na.
+    _INFINITE_MATH = frozenset({"exp", "log", "log10", "pow"})
+    _INFINITY_KEEPING_CALLS = frozenset({
+        (None, "float"), ("request", "security"), ("math", "abs"), ("math", "avg"),
+        ("math", "ceil"), ("math", "floor"), ("math", "round_to_mintick"),
+        ("math", "sqrt"), ("math", "todegrees"), ("math", "toradians"),
+    })
+
+    def _holds_infinity(self, key, finite) -> bool:
+        """Whether a value written to this whole number can be infinite.
+
+        What is written decides, not who reads the number. The value has to
+        reach the slot as the ``double`` it was computed as: ``int(...)``, a
+        function's result and a ``?:`` without ``na`` are whole numbers before
+        that, while an ``if`` or a ``switch`` writes each of its values itself.
+        ``finite`` collects the expressions shown to be finite.
+        """
+        return any(self._may_be_infinite(part, owner, finite)
+                   and self._emitted_value_is_double(part)
+                   for value, owner in self._int_binding_inventory()[0].get(key, ())
+                   for part in _last_values(value))
+
+    def _may_be_infinite(self, value, owner, finite) -> bool:
+        """Whether an infinity can reach this value.
+
+        It starts at a division by anything but a fixed number other than
+        zero, or in ``_INFINITE_MATH`` of an argument that is not fixed.
+        Signs, sums, products, selected arms, history reads, names through
+        all their writes, parameters through all their arguments, results of
+        script functions and ``_INFINITY_KEEPING_CALLS`` hand it on.
+        """
+        from .constant_values import constant_number
+
+        pending = [(value, owner)]
+        seen = set()
+        while pending:
+            value, owner = pending.pop()
+            key = (id(value), id(owner))
+            if value is None or key in seen or key in finite:
+                continue
+            seen.add(key)
+            if self._budget is not None:
+                self._budget.check(getattr(value, "loc", None), Phase.CODEGEN)
+            if isinstance(value, BinOp):
+                if value.op == "/" and not constant_number(self, self.ctx.ast, value.right):
+                    return True
+                if value.op in ("+", "-", "*", "/"):
+                    pending.extend(((value.left, owner), (value.right, owner)))
+            elif isinstance(value, UnaryOp):
+                pending.append((value.operand, owner))
+            elif isinstance(value, Ternary):
+                pending.extend(((value.true_val, owner), (value.false_val, owner)))
+            elif isinstance(value, (IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt)):
+                pending.extend((part, owner) for part in _last_values(value))
+            elif isinstance(value, (Assignment, VarDecl)):
+                pending.append((value.value, owner))
+            elif isinstance(value, Subscript):
+                pending.append((value.object, owner))
+            elif isinstance(value, Identifier):
+                binding = self._int_value_binding(value, owner)
+                if binding is not None:
+                    pending.extend(binding[1])
+                elif owner is not None and value.name in owner.node.params:
+                    index = owner.node.params.index(value.name)
+                    pending.extend(
+                        (argument, caller) for argument, caller, _written
+                        in self._int_boundary_inputs()[0].get((owner.name, index), ()))
+            elif isinstance(value, FuncCall):
+                name, namespace = self._resolve_callee(value.callee)
+                if namespace == "math" and name in self._INFINITE_MATH:
+                    if constant_number(self, self.ctx.ast, value) is None:
+                        return True
+                elif (namespace, name) in self._INFINITY_KEEPING_CALLS:
+                    pending.extend((argument, owner)
+                                   for argument in (*value.args, *value.kwargs.values()))
+                else:
+                    pending.extend((part, info)
+                                   for info, _bound in self._wide_callable_args(value)
+                                   for part in _last_values(info.node))
+        finite |= seen
+        return False
+
+    def _plan_infinite_int_reads(self) -> None:
+        """Find the reads that take such a number as it is stored."""
+        if not self._infinite_ints:
+            return
+        for key in self._infinite_ints:
+            self._nonfinite_int_reads.setdefault(key, set())
+        roots = [self.ctx.ast,
+                 *(info.node for info in self.ctx.func_infos if info.node is not None),
+                 *(pragma.expr_node for pragma in self.ctx.pf_trace_pragmas or ())]
+        for node in (part for root in roots for part, _ in iter_ast_nodes(root)):
+            if isinstance(node, BinOp) and node.op in self.NONFINITE_INT_ORDERING_OPS:
+                for side in (node.left, node.right):
+                    key = self.ctx.identifier_decl_bindings.get(id(side))
+                    if key in self._infinite_ints:
+                        self._nonfinite_int_reads[key].add(id(side))
+
+    def _reads_whole_int(self, node) -> bool:
+        """Whether this name is such a number and its reader gets a whole
+        number: every reader but an ordering comparison."""
+        key = self.ctx.identifier_decl_bindings.get(id(node))
+        return (key in getattr(self, "_infinite_ints", ())
+                and id(node) not in self._nonfinite_int_reads.get(key, ()))
 
     def _global_hint_names(self) -> dict[str, str]:
         """Index direct declarations once; a block hint belongs only to its binding."""

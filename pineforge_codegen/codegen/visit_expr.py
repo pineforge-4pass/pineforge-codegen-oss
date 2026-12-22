@@ -928,7 +928,9 @@ class ExprVisitor:
             # Only an ordering comparison reads infinity as a number.
             if id(node) in ordered:
                 return safe
-            return f"(std::isfinite({safe}) ? {safe} : na<double>())"
+            finite = self._finite_or_na_cpp(safe)
+            return (f"({na_preserving_int_cast(finite, 'int64_t')})"
+                    if self._reads_whole_int(node) else finite)
         # Safety net: by here the name resolved to none of the builtins,
         # constants, parameters, or declared variables handled above, so
         # ``return safe`` would emit a bare identifier that is an *undeclared

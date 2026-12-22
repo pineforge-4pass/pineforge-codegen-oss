@@ -445,6 +445,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # (None, name) the corresponding class member.
         self._plain_member_types: dict[tuple[int | None, str], str] = {}
         self._nonfinite_int_reads: dict[tuple[int, str], set[int]] = {}
+        # Plain whole numbers stored as a ``double`` because an infinity can
+        # be written to them (``_holds_infinity``).
+        self._infinite_ints: set[tuple[int, str]] = set()
         self._index_int_widths = {}
         self._index_int_values = set()
         self._index_int_stores = set()
@@ -5115,6 +5118,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             families.setdefault(name, set()).add(ptype)
         needing = set(persistent_plain_block_keys(self.ctx.ast.body))
         shared_writers = set()
+        finite: set = set()
         for name, bindings in members.items():
             # Name-only analyzer metadata is usable only when unambiguous.
             kinds = families[name]
@@ -5125,6 +5129,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     self._budget.check(decl.loc, Phase.CODEGEN)
                 if self._writes_plain_member(key, name):
                     cpp = self._plain_binding_cpp_type(name, decl, ptype)
+                    if ((cpp == "int64_t" or (key, name) in self._index_int_widths)
+                            and isinstance(decl, VarDecl)
+                            and not self._decl_binding_is_series(key, name)
+                            and self._holds_infinity((key, name), finite)):
+                        cpp = "double"
+                        self._infinite_ints.add((key, name))
                     self._plain_member_types[key, name] = cpp
                 else:
                     # A lexical shadow is emitted as a local declaration.
@@ -5148,6 +5158,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     needing.add(movable[key])
                 elif len(bindings) > 1 and (key, name) in self._plain_member_types:
                     shared_writers.add(key)
+        self._plan_infinite_int_reads()
         if shared_writers:
             needing.update(overlapping_member_keys(self.ctx.ast.body, shared_writers))
         return frozenset(needing)
