@@ -164,6 +164,20 @@ def test_unknown_strategy_risk_function_is_refused() -> None:
                     "PF-E1045", {"name": "risk.nonexistent"}, 4, 21)
 
 
+def test_a_call_of_the_risk_namespace_itself_is_refused() -> None:
+    """strategy.risk holds functions and is no function itself."""
+    _assert_refused(_in_switch_arm("strategy.risk(5)"),
+                    "PF-E1045", {"name": "risk"}, 4, 21)
+
+
+def test_a_constant_called_in_a_requested_expression_is_refused() -> None:
+    """The expression of a request has a lowering of its own for math calls. It
+    refuses the call of a constant as the chart's lowering does."""
+    call = 'x = request.security(syminfo.tickerid, "60", close * math.pi())'
+    _assert_refused(_script(call), "PF-E5108", {"name": "math.pi"},
+                    3, call.index("math.") + 1)
+
+
 @pytest.mark.parametrize("name", [
     "exit_price", "exit_time", "exit_bar_index", "exit_comment", "exit_id",
 ])

@@ -29,7 +29,7 @@ Buckets:
 * Method receiver use is checked by the analyzer (PF-E5087), including when
   this support pass is disabled.
 * Unknown ``ta.X`` / ``math.X`` / ``str.X`` / ``input.X`` calls (codegen would
-  silently emit ``na`` / ``0`` / ``""`` stubs).
+  silently emit ``na`` / ``0`` / ``""`` stubs), in every ``switch`` arm too.
 * Consumed if/switch values - mixed value and void arms are refused by
   ``check_selection_value_arms`` after analysis, using codegen's shared
   requested-value classifier; statement selections keep their existing policy.
@@ -644,7 +644,7 @@ class SupportChecker:
         # Track whether we are inside an if/ternary condition expression.
         self._in_conditional_depth: int = 0
         # Inside a switch's non-default arm, which the checker used to skip:
-        # its findings warn (``_err``).
+        # its findings warn, except a name Pine does not have (``_err``).
         self._switch_arm_depth: int = 0
         # Track whether we are inside an argument subtree that legitimately
         # consumes constant-namespace members: parse-and-skip visual calls
@@ -1130,10 +1130,26 @@ class SupportChecker:
                 and callee.object.name in SKIP_NAMESPACES
                 and id(callee.object) not in self._security_symbol_refs)
 
+    def _starts_at_script_name(self, callee: ASTNode | None) -> bool:
+        """The callee starts at a value or a type of the script, which hides
+        the built-in namespace of the same name (``log.twice()`` with
+        ``log = close``)."""
+        while isinstance(callee, MemberAccess):
+            callee = callee.object
+        return isinstance(callee, Identifier) and (
+            id(callee) in self._security_symbol_refs
+            or callee.name in self._user_types or callee.name in self._user_enums)
+
     def _calls_visual_container(self, callee: ASTNode) -> bool:
-        """``panel.cell`` and the like: a method of a table or a drawing."""
-        return (isinstance(callee, MemberAccess)
-                and self._written_types.type_of(callee.object) in _VISUAL_CONTAINER_TYPES)
+        """``panel.cell`` and the like: a method of a table or a drawing, whose
+        arguments may be visual constants. So may those of a method on another
+        value with the name of one, or of a visual namespace."""
+        if not isinstance(callee, MemberAccess):
+            return False
+        receiver, types = callee.object, self._written_types
+        return (types.type_of(receiver) in _VISUAL_CONTAINER_TYPES
+                or isinstance(receiver, Identifier)
+                and (receiver.name in types.drawn_names or receiver.name in SKIP_NAMESPACES))
 
     def _visual_name_binds_user_function(self, callee: ASTNode) -> bool:
         # Analyzer._visit_FuncCall handles SKIP_FUNCS before looking up a
@@ -1219,8 +1235,9 @@ class SupportChecker:
         self._diagnostics.append(Diagnostic(
             # The checker never visited a switch's non-default arms: what it
             # finds there warns, and the arm keeps the lowering it compiled
-            # to (``_visit_SwitchStmt``). Calls without a value lowering must
-            # still fail before codegen.
+            # to (``_visit_SwitchStmt``). A call without a value lowering, or
+            # of a function Pine does not have, must still fail before
+            # codegen puts a stand-in value in its place.
             level=(Level.WARNING
                    if self._switch_arm_depth and allow_switch_warning
                    else Level.ERROR),
@@ -1655,6 +1672,11 @@ class SupportChecker:
                 self._visit(arg)
             return
 
+        # A namespace has a fixed set of functions. A call of any other name is
+        # refused in a switch arm too, unless it is a method of the script's
+        # own value (or type) of the namespace's name.
+        own_name = self._starts_at_script_name(node.callee)
+
         # Hard rejects by full name.
         if full in HARD_REJECT_FUNC:
             self._err(node, f"{full}(...) is not supported.", hint=HARD_REJECT_FUNC[full])
@@ -1783,7 +1805,7 @@ class SupportChecker:
             self._err(
                 node,
                 "ta.sum is not a PineScript v6 function.",
-                hint="Use math.sum(...) instead.",
+                hint="Use math.sum(...) instead.", allow_switch_warning=own_name,
             )
             self._visit_children(node)
             return
@@ -1792,7 +1814,7 @@ class SupportChecker:
             self._err(
                 node,
                 f"ta.{name} is a PineScript v6 variable, not a function.",
-                hint=f"Use ta.{name} without parentheses.",
+                hint=f"Use ta.{name} without parentheses.", allow_switch_warning=own_name,
             )
             self._visit_children(node)
             return
@@ -1896,9 +1918,12 @@ class SupportChecker:
                         f"strategy.{name} parameter '{param_name}' is not supported by PineForge and is ignored.",
                     )
 
-        # Unknown ta.* / math.* / str.* / input.* - codegen emits silent stubs.
+        # Unknown ta.* / math.* / str.* / input.* - codegen emits silent stubs,
+        # as for the unknown runtime.*, log.* and drawing functions below.
+        # Codegen refuses an unknown function of the other namespaces itself.
         if ns == "ta" and name not in SUPPORTED_TA:
-            self._err(node, f"ta.{name}(...) is not implemented in PineForge runtime.")
+            self._err(node, f"ta.{name}(...) is not implemented in PineForge runtime.",
+                      allow_switch_warning=own_name)
             self._visit_children(node)
             return
         if ns == "ta":
@@ -1910,15 +1935,18 @@ class SupportChecker:
                     hint="The first-value seed matches TradingView when its chart had history before your range, and the difference has decayed by then. If your TradingView reference starts at your range start, declare it: set series_origin_ms to the open time of its first bar (a run option, passed through syminfo). The indicator is then na for the first length-1 bars and starts from the SMA of the first length bars, as TradingView does. The same holds for ta.macd and ta.tsi; ta.kc and ta.kcw already start that way in every run. Declaring it also starts request.security series at the first whole higher-timeframe bucket at or after that time, and a plain security expression stays na until the first higher-timeframe bar completes.",
                 )
         if ns == "math" and name not in SUPPORTED_MATH:
-            self._err(node, f"math.{name}(...) is not implemented in PineForge runtime.")
+            self._err(node, f"math.{name}(...) is not implemented in PineForge runtime.",
+                      allow_switch_warning=own_name)
             self._visit_children(node)
             return
         if ns == "str" and name not in SUPPORTED_STR:
-            self._err(node, f"str.{name}(...) is not implemented in PineForge runtime.")
+            self._err(node, f"str.{name}(...) is not implemented in PineForge runtime.",
+                      allow_switch_warning=own_name)
             self._visit_children(node)
             return
         if ns == "input" and name not in SUPPORTED_INPUT:
-            self._err(node, f"input.{name}(...) is not implemented in PineForge runtime.")
+            self._err(node, f"input.{name}(...) is not implemented in PineForge runtime.",
+                      allow_switch_warning=own_name)
             self._visit_children(node)
             return
         if ns == "input" and name == "color":
@@ -1943,11 +1971,13 @@ class SupportChecker:
             self._visit_children(node)
             return
         if ns == "runtime" and name not in SUPPORTED_RUNTIME_FUNC:
-            self._err(node, f"runtime.{name}(...) is not implemented in PineForge runtime.")
+            self._err(node, f"runtime.{name}(...) is not implemented in PineForge runtime.",
+                      allow_switch_warning=own_name)
             self._visit_children(node)
             return
         if ns == "log" and name not in SUPPORTED_LOG:
-            self._err(node, f"log.{name}(...) is not implemented in PineForge runtime.")
+            self._err(node, f"log.{name}(...) is not implemented in PineForge runtime.",
+                      allow_switch_warning=own_name)
             self._visit_children(node)
             return
         if ns == "array" and name not in SUPPORTED_ARRAY:
@@ -2024,7 +2054,8 @@ class SupportChecker:
         # so they are never gated here.
         if ns in _DRAWING_SUPPORTED_BY_NS:
             if name not in _DRAWING_SUPPORTED_BY_NS[ns]:
-                self._err(node, f"{ns}.{name}(...) is not implemented in PineForge runtime.")
+                self._err(node, f"{ns}.{name}(...) is not implemented in PineForge runtime.",
+                          allow_switch_warning=own_name)
                 self._visit_children(node)
                 return
             if name in _DRAWING_NOOP_BY_NS[ns]:
@@ -2037,7 +2068,8 @@ class SupportChecker:
             return
         if ns == "chart.point":
             if name not in SUPPORTED_CHART_POINT:
-                self._err(node, f"chart.point.{name}(...) is not implemented in PineForge runtime.")
+                self._err(node, f"chart.point.{name}(...) is not implemented in PineForge runtime.",
+                          allow_switch_warning=own_name)
                 self._visit_children(node)
                 return
             self._visit_children_const_ok(node)
@@ -2122,7 +2154,8 @@ class SupportChecker:
         lowering (``TradingView/Request/3``'s ``cryptoDerivativeMetric``).
         Such an arm gets its lowerings now; existing arm lowerings retain
         warnings so a script that compiled keeps compiling. Calls listed
-        in NOT_YET_FUNC remain errors."""
+        in NOT_YET_FUNC and calls of a function Pine does not have remain
+        errors."""
         self._visit(node.expr)
         self._switch_arm_depth += 1
         try:
@@ -2269,7 +2302,9 @@ class SupportChecker:
         if (isinstance(node.object, Identifier) and node.object.name == "syminfo"
                 and id(node.object) not in self._security_symbol_refs):
             if node.member not in SUPPORTED_SYMINFO:
-                self._err(node, f"syminfo.{node.member} is not implemented in PineForge runtime.")
+                # Codegen refuses the plain read itself; the call would get na.
+                self._err(node, f"syminfo.{node.member} is not implemented in PineForge runtime.",
+                          allow_switch_warning=id(node) not in self._callee_node_ids)
             elif node.member in self._SYMINFO_RUN_FACT_FIELDS:
                 self._warn(
                     node,

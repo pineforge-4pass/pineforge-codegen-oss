@@ -878,7 +878,8 @@ Every `Diagnostic` (in `transpile_full(...)["diagnostics"]`, in a
   analysis, `3` `request.security`, `4` libraries and imports, `5` code
   generation, `6` array and matrix history, `7` `ta.*`. The support checker
   reports what it refuses inside a `switch` arm as a warning: `PF-W1nnn` with
-  `nnn` below 500 is `PF-E1nnn` there.
+  `nnn` below 500 is `PF-E1nnn` there. A call of a function that Pine does not
+  have is an error in every arm.
 - Severity (`Diagnostic.level`, the `severity` of a glue diagnostic and of a
   catalog entry): `"error"`, `"warning"` or, since 1.5.0, `"note"`. An error is
   fatal and raises `CompileError`. A warning and a note are nonfatal: a script

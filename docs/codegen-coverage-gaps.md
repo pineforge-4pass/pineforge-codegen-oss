@@ -22,6 +22,7 @@ and compile while implementing their semantics, as the invariant requires.
 Visitor and table locations are in `pineforge_codegen/codegen/`. They describe what
 happens **if the expression reaches emission**. The support checker can
 refuse a construct earlier, warn in a switch arm, or omit a visual statement.
+A name that is no Pine function is refused in a switch arm too.
 For example, the checker refuses an unknown color with PF-E5036, while the
 emitter reports PF-E5105 if the support pass is bypassed.
 
@@ -36,6 +37,8 @@ direct literal returns and bare `ValueError` raises in both visitors.
 | `visit_expr.py:972,1415,1425` | Unknown field of `dayofweek`, `strategy.opentrades` or `strategy.closedtrades` | PF-E5106, `Object has no field` with just the field name. |
 | `visit_call.py:2616,4296,4390` | An empty array keyword binding or a trade getter missing `trade_num` | PF-E5107 names the first missing parameter and the function. The getter and direct text comparison share the same check. |
 | `visit_call.py:2683,2831,3418,4386` | Unknown function on a visual namespace without remaining methods, `request` or `timeframe` | PF-E5108, `Could not find function or function reference` with the dotted name. Table methods remain open. |
+| `visit_call.py:4885,4916`, `drawing.py:532,593,605` | A `str`, drawing or `chart.point.copy` call without a required argument | PF-E5107 names the first missing parameter and the function. |
+| `visit_call.py:4709`, `security.py:5849` | A `math` constant or a `syminfo` variable called as a function | PF-E5108, in a requested expression too. |
 
 ### Values and earlier guards
 
@@ -83,8 +86,8 @@ is missing `id1`, while `array.covariance(id1 = a)` is missing `id2`.
 | A table field in a user-defined record (`visit_expr.py:1001`) | The backing record omits the field and a read emits zero. It needs a storable table handle. |
 | Malformed color literal | The color literal helper returns zero when it cannot decode the digits. A TradingView compile result, and the value if accepted, are needed. |
 | One-argument `color.new(c)` in an imported v5 library (`visit_call.py:4490`) | The older overload needs a confirmed transparency rule. |
-| `ta.*` function with no lowering | The fallback emits `na` with a comment. Bind the declared function to its calculation or diagnose a call the reference excludes. |
-| `syminfo.*` function with no lowering | The fallback emits `na` with a comment. A declaration and metadata source, or evidence for a located refusal, are needed. |
+| `ta.*` function with no lowering | The support checker refuses the name in every position. Without that check the fallback emits `na` with a comment. |
+| `syminfo.*` function with no lowering | The support checker refuses the name in every position. Without that check the fallback emits `na` with a comment, except for a variable called as a function, which PF-E5108 refuses. |
 | Declared requests without feed data (`visit_call.py:2830`) | Each needs its own data source and result contract. |
 
 ## Fall-through sites after real lowering (2026-12-11)

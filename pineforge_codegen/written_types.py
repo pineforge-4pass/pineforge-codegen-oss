@@ -3,11 +3,12 @@
 A method call is told apart by the type of its receiver. A table has no value
 in the generated C++ and so no type in the analyzer, and the support checker
 runs before anything is typed: both ask here whether a receiver is a table.
-The answer follows the declaration a read is bound to, never its name, so
+The answer follows the declaration a read is bound to, not its name, so
 another value that shares a table's name keeps its own methods.
 
 A type is its written text without spaces (``table``, ``array<line>``, the
-name of a user type). None says that the declarations show no type.
+name of a user type). None says that the declarations show no type, and
+``NEVER_PASSED`` that a parameter gets no value from any call that runs.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from .limits import iter_ast_nodes
 
 # Types whose values the function ``<type>.new`` draws.
 DRAWN_TYPES = frozenset({"table", "line", "box", "label", "linefill", "polyline"})
+NEVER_PASSED = ""
 _COLLECTIONS = frozenset({"array", "map", "matrix"})
 _ELEMENT_READS = frozenset({
     "first", "get", "last", "pop", "put", "remove", "shift",
@@ -76,7 +78,7 @@ def _results(value) -> Iterable[ASTNode]:
 
 def _agreed(types: Iterable[str | None]) -> str | None:
     """The one type the known types agree on."""
-    known = {text for text in types if text is not None}
+    known = {text for text in types if text}
     return known.pop() if len(known) == 1 else None
 
 
@@ -96,6 +98,8 @@ class WrittenTypes:
         self._fields: dict[str, dict[str, str | None]] = {}
         # Calls by the name they spell: ``f(x)`` and ``x.f()``.
         self._calls: dict[str, list[FuncCall]] = {}
+        # The names declared as a table or a drawing, with their type.
+        self.drawn_names: dict[str, str] = {}
         # The types found, by expression and by declared value.
         self._known: dict[object, str | None] = {}
         for node, _ in iter_ast_nodes(program):
@@ -117,6 +121,9 @@ class WrittenTypes:
                     self._calls.setdefault(node.callee.name, []).append(node)
                 elif isinstance(node.callee, MemberAccess):
                     self._calls.setdefault(node.callee.member, []).append(node)
+        for node in self._declarations.values():
+            for name, kind in self._drawn_declarations(node):
+                self.drawn_names.setdefault(name, kind)
 
     def type_of(self, node: ASTNode | None) -> str | None:
         """The type of an expression's value."""
@@ -172,12 +179,38 @@ class WrittenTypes:
         for call in self._calls.get(node.name, ()):
             position = index
             if isinstance(call.callee, MemberAccess):
-                if owner is None or self.type_of(call.callee.object) != owner:
+                if owner is None:
+                    continue  # ``x.f()`` calls a method, never a function.
+                receiver = self.type_of(call.callee.object)
+                if receiver is None:
+                    passed.append(None)  # Perhaps this method.
+                if receiver != owner:
                     continue
                 position -= 1
             passed.append(call.args[position] if position < len(call.args)
                           else call.kwargs.get(node.params[index]))
-        return _agreed(map(self.type_of, passed))
+        types = [self.type_of(value) for value in passed]
+        if all(text == NEVER_PASSED for text in types):
+            # Nothing runs the body, so no value depends on this type. A
+            # table's or a drawing's name keeps such a body accepted.
+            return self.drawn_names.get(node.params[index], NEVER_PASSED)
+        return _agreed(types)
+
+    def _drawn_declarations(self, node: ASTNode) -> Iterable[tuple[str, str]]:
+        """``("t", "table")`` for ``table t = ...``, for ``t = table.new(...)``
+        and for a parameter ``table t``; the drawings likewise."""
+        if isinstance(node, VarDecl):
+            kind = compact_type(node.type_hint)
+            made = node.value.callee if isinstance(node.value, FuncCall) else None
+            if kind is None and isinstance(made, MemberAccess) and made.member == "new":
+                kind = self._namespace(made.object)
+            declared = [(node.name, kind)]
+        elif isinstance(node, (FuncDef, MethodDef)):
+            hints = (node.annotations or {}).get("param_type_hints") or ()
+            declared = zip(node.params, map(compact_type, hints))
+        else:
+            declared = ()
+        return [(name, kind) for name, kind in declared if kind in DRAWN_TYPES]
 
     def _item_type(self, value, index: int) -> str | None:
         """The type of one item of a tuple value."""

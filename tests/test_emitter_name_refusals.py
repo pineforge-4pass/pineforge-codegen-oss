@@ -52,6 +52,15 @@ def test_unknown_field_names_only_the_field(name):
     ("line.delete", "()", "id"),
     ("line.get_price", "(ln)", "x"),
     ("chart.point.copy", "()", "id"),
+    ("str.tostring", "()", "value"),
+    ("str.format", "()", "formatString"),
+    ("str.format_time", "()", "time"),
+    ("str.upper", "()", "source"),
+    ("str.contains", '("abc")', "str"),
+    ("str.substring", '("abc")', "begin_pos"),
+    ("str.replace", '("abc", "b")', "replacement"),
+    ("str.replace", '(source = "abc", replacement = "b")', "target"),
+    ("str.repeat", '("x")', "repeat"),
 ])
 def test_missing_argument_names_the_parameter_and_function(name, arguments, parameter):
     _assert_refusal(name, arguments, "PF-E5107",
@@ -61,6 +70,8 @@ def test_missing_argument_names_the_parameter_and_function(name, arguments, para
 @pytest.mark.parametrize("name", [
     "timeframe.foo", "request.foo", "chart.foo", "display.foo", "size.foo",
     "position.foo", "polyline.foo",
+    # Built-in values: none of them is a function.
+    "math.pi", "math.e", "math.phi", "math.rphi", "syminfo.mintick",
 ])
 def test_unknown_function_names_the_callee(name):
     _assert_refusal(name, "()", "PF-E5108",

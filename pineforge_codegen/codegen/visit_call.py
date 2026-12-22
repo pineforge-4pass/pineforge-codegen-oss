@@ -223,6 +223,7 @@ from .tables import (
     SKIP_VAR_TYPES,
     STR_ARGS_READ_REPEATEDLY,
     STR_FUNC_MAP,
+    SYMINFO_MEMBER_MAP,
     TABLE_PARAMS,
     TIME_FIELD_EXPRS,
     TIMESTAMP_CALENDAR_BODY,
@@ -3572,6 +3573,7 @@ class CallVisitor:
                     "} else { return std::string(); } "
                     f"}})({symbol_expr})"
                 )
+            self._refuse_called_variable(node, "syminfo", SYMINFO_MEMBER_MAP)
             comment_name = self._cpp_comment_escape(self._cpp_string_escape(func_name))
             return f"na<double>() /* unsupported: syminfo.{comment_name} */"
 
@@ -4475,9 +4477,6 @@ class CallVisitor:
                 return f"strategy_order({order_id}, {direction}, {qty}, {limit_arg}, {stop_arg}, {oca_name}, {oca_type}, {comment_val})"
             return f"strategy_order({order_id}, {direction}, {qty}, {limit_arg}, {stop_arg}, {oca_name}, {oca_type})"
 
-        if func_name == "risk":
-            return "/* skip */"
-
         # strategy.closedtrades.*(idx) / strategy.opentrades.*(idx)
         # These come through as func_name="profit" etc. with nested callee
         if isinstance(node.callee, MemberAccess):
@@ -4703,6 +4702,12 @@ class CallVisitor:
         self._codegen_error(name_span(node), *render_diagnostic(
             "PF-E5108", {"name": member_path(node.callee)}))
 
+    def _refuse_called_variable(self, node: FuncCall, namespace: str, variables) -> None:
+        """A built-in variable or constant is no function (``math.pi()``). A
+        method of the script's own value of the namespace's name may be."""
+        if ValueBindings.call_namespace(node) == namespace and node.callee.member in variables:
+            self._refuse_unknown_function(node)
+
     def _require_arguments(self, key: str, node: FuncCall, parameters, arguments,
                            *, code: str = "PF-E5107") -> None:
         """Report the first required parameter left empty after binding."""
@@ -4876,6 +4881,8 @@ class CallVisitor:
             node.args, node.kwargs, sigs.get_param_names("str", "format_time"),
             intrinsic=sigs.get_intrinsic("str", "format_time"),
         )
+        if ValueBindings.call_namespace(node) == "str":
+            self._require_arguments("str.format_time", node, ("time",), bound)
 
         def slot(index: int):
             return bound[index] if index < len(bound) else None
@@ -4897,6 +4904,18 @@ class CallVisitor:
             return self._visit_format_time_call(node)
         param_names = sigs.get_param_names("str", func_name)
         intrinsic = sigs.get_intrinsic("str", func_name)
+        # TradingView refuses a call that leaves a parameter without a default
+        # empty. A longer overload only adds parameters to the shortest one.
+        if intrinsic is not None and ValueBindings.call_namespace(node) == "str":
+            shortest = min(intrinsic.signatures, key=lambda sig: len(sig.params))
+            required = [param.name for param in shortest.params if param.default is None]
+            if func_name == "repeat" and not node.kwargs.keys() <= set(param_names):
+                # A name the function does not have may hold the count: the
+                # warning below reports that call.
+                required.remove("repeat")
+            self._require_arguments(
+                intrinsic.name, node, required,
+                _bind_kwargs_aligned(node.args, node.kwargs, param_names, intrinsic=intrinsic))
         # A bare ``na`` str.split separator is the string na (the empty text,
         # an empty separator), not the numeric one: ``na<double>()`` has no
         # conversion to std::string (issue #382).
@@ -5114,6 +5133,7 @@ class CallVisitor:
         return str(value) if type(value) is float else None
 
     def _visit_math_call(self, func_name: str, node: FuncCall) -> str:
+        self._refuse_called_variable(node, "math", sigs.MATH_CONSTANTS)
         intrinsic = sigs.get_intrinsic("math", func_name)
         if intrinsic is not None and (intrinsic.keyword_names_verified or intrinsic.variadic):
             bind_intrinsic_arguments(node, intrinsic, filename=self.ctx.filename)

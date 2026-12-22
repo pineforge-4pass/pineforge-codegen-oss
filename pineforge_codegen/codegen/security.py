@@ -5846,6 +5846,7 @@ class SecurityEmitter:
         helper_binding_stack: tuple[dict[str, ASTNode], ...],
         emitted_lines: list[str] | None,
     ) -> str:
+        self._refuse_called_variable(node, "math", sigs.MATH_CONSTANTS)
         staged = self._staged_parts_expr(
             node, self._call_parts(node),
             lambda: self._build_security_math_call(

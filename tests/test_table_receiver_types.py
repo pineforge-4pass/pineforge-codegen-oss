@@ -133,6 +133,41 @@ def test_a_method_call_is_the_whole_body_of_a_function(body, expected):
     assert _observe(body) == expected
 
 
+def test_a_method_on_a_shared_name_still_takes_visual_constants():
+    # ``this`` is a box as well, and ``position`` a namespace: both calls add
+    # the close (306 in three bars). The box adds the last high, 106.
+    assert _observe('''type Note
+    float total
+method topOf(box this) =>
+    na(this) ? 0.0 : this.get_top()
+method add(Note this, float v, string side) =>
+    this.total += v
+    this.total
+method addLeft(Note this, float v) =>
+    this.add(v, text.align_left)
+    this.total
+addRight(Note position, float v) =>
+    position.add(v, text.align_right)
+    position.total
+var note = Note.new(0.0)
+note.addLeft(close)
+addRight(note, close)
+area = box.new(bar_index, high, bar_index + 1, low)
+observed = note.total + area.topOf()
+''') == "718"
+
+
+def test_a_helper_that_nobody_calls_still_converts():
+    # No call that runs gives the parameters a type, and nothing runs the bodies.
+    assert _observe('''var panel = table.new(position.top_right, 1, 1)
+var line trend = na
+note(panel, txt) => panel.cell(0, 0, txt, text_halign = text.align_left)
+noteAll(board) => note(board, "x")
+extended(trend) => trend.set_extend(extend.both)
+observed = close
+''') == "103"
+
+
 def test_the_methods_of_a_table_stay_dropped():
     source = HEADER + '''method row(table this, int r) => this.cell(0, r, "x")
 show(table t) =>
