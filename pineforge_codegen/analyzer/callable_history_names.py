@@ -522,16 +522,21 @@ def restore_callable_diagnostics(program, diagnostics) -> bool:
     return changed
 
 
-def separate_callable_histories(program, bindings, primitive_histories) -> bool:
-    """Name apart declaration-owned scalar Series before rebuilding inventories.
+def separate_callable_histories(
+    program, bindings, primitive_histories, method_histories,
+) -> bool:
+    """Name apart declaration-owned Series before rebuilding inventories.
 
     Existing call-site and nested-call cloning then operate on disjoint names.
-    Only direct nonpersistent FuncDef declarations are migrated. If a history
-    group also contains a callable block/tuple/loop declaration, leave the
-    whole group to the existing declaration-exact storage diagnostic.
+    Only direct nonpersistent FuncDef and MethodDef declarations are migrated.
+    If a function's history group also contains a callable block/tuple/loop
+    declaration, leave the whole group to the existing declaration-exact
+    storage diagnostic. No such diagnostic covers a method, so each of its
+    ``method_histories`` is named apart whatever else shares the spelling.
     """
-    if not primitive_histories:
+    if not primitive_histories and not method_histories:
         return False
+    histories = primitive_histories | method_histories
     nodes = [node for node, _ in iter_ast_nodes(program)]
     declarations = defaultdict(list)
     taken = set()
@@ -561,15 +566,14 @@ def separate_callable_histories(program, bindings, primitive_histories) -> bool:
         id(node) for node in program.body if isinstance(node, VarDecl)
     }
     for func in program.body:
-        if not isinstance(func, (FuncDef, MethodDef)):
-            continue
-        if isinstance(func, FuncDef):
+        if isinstance(func, (FuncDef, MethodDef)):
             for node in func.body:
-                if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
+                if (isinstance(func, FuncDef) and isinstance(node, VarDecl)
+                        and (node.is_var or node.is_varip)):
                     other_safe_declarations.add(id(node))
                 if (isinstance(node, VarDecl)
                         and not node.is_var and not node.is_varip
-                        and (id(node), node.name) in primitive_histories
+                        and (id(node), node.name) in histories
                         # Untitled input keys still use the authored binding.
                         # Keep this shape behind the existing storage gate.
                         and not any(
@@ -594,8 +598,9 @@ def separate_callable_histories(program, bindings, primitive_histories) -> bool:
         # even when there is only one authored declaration of that spelling.
         if len(group) < 2 and node.name not in BUILTIN_VARS:
             continue
-        if any(id(other) not in other_safe_declarations and id(other) not in direct
-               for other in group):
+        if ((id(node), node.name) not in method_histories
+                and any(id(other) not in other_safe_declarations and id(other) not in direct
+                        for other in group)):
             continue
         while True:
             sequence += 1
@@ -621,4 +626,15 @@ def separate_callable_histories(program, bindings, primitive_histories) -> bool:
                 **(node.annotations or {}), "authored_history_name": node.name,
             }
             node.name = names[key]
+    authored = (program.annotations or {}).get(AUTHORED_LOCAL_NAMES, {})
+    program.annotations = {
+        **(program.annotations or {}),
+        # Diagnostics restore the authored spelling from here, also when a
+        # request copied an already renamed body.
+        AUTHORED_LOCAL_NAMES: {
+            **authored,
+            **{storage: authored.get(name, name)
+               for (_, name), storage in names.items()},
+        },
+    }
     return True

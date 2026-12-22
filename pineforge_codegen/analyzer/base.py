@@ -7,6 +7,7 @@ AnalyzerContext for the code generator.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 from typing import Any
 
@@ -1762,6 +1763,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         identity, then analyzed afresh so every clone owns its Series. Other
         declaration shapes retain this fail-closed boundary. Already-isolated
         requested evaluators keep their spellings unless they shadow a builtin.
+
+        A method's direct history locals are named apart the same way. Methods
+        have no such boundary: a shape that keeps its spelling there still
+        translates.
         """
         exact_series = set(self._series_decl_bindings)
         if not exact_series:
@@ -1929,9 +1934,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 if isinstance(stmt, FuncDef):
                     walk_statements(stmt.body, stmt.name, False)
                     continue
-                # Method state still uses a separate legacy ownership path.
-                # Do not misclassify a method-local declaration as a script
-                # block while this guard is deliberately scoped to FuncDef.
+                # The refusals below are for functions and script blocks. Do
+                # not misclassify a method-local declaration as either; a
+                # method's history locals are collected on their own below.
                 if isinstance(stmt, MethodDef):
                     continue
                 if isinstance(stmt, VarDecl):
@@ -2009,11 +2014,29 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 or name in persistent_raw_names or len(bindings) > 1
                 or name in BUILTIN_VARS)
         }
+        # A method's history local collides on the same terms. Here a second
+        # claimant can be any other declaration whose history is read.
+        history_spellings = Counter(
+            name for node_id, name in exact_series
+            if node_id not in self._var_member_metadata_by_node
+        )
+        method_histories = {
+            (id(stmt), stmt.name)
+            for method in self._ast.body if isinstance(method, MethodDef)
+            for stmt in method.body
+            if isinstance(stmt, VarDecl)
+            and id(stmt) not in self._var_member_metadata_by_node
+            and (id(stmt), stmt.name) in exact_series
+            and (stmt.name in self._ordinary_global_binding_names
+                 or stmt.name in persistent_raw_names
+                 or history_spellings[stmt.name] > 1)
+        }
         from .callable_history_names import separate_callable_histories
         if separate_callable_histories(
             self._ast, self._value_bindings,
             {key for key in self._primitive_history_declarations
              if key[1] in collision_names},
+            method_histories,
         ):
             return True
 

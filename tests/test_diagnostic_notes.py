@@ -252,6 +252,7 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E5107",  # A function call omits a required parameter.
                      "PF-E5108",  # The named function does not exist.
                      "PF-E5109",  # An array store needs 64 bits but its elements hold 32.
+                     "PF-E5111",  # A loop counter has no history values (TradingView CE10070).
                      "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553",
                      "PF-W1554",  # strategy() calc_on_every_history_tick = true is not emulated.
                      } | set(CATALOG_ENTRY_ADDITIONS)

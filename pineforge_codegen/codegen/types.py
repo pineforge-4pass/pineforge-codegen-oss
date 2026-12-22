@@ -4411,7 +4411,11 @@ class TypeInferer:
         if self._numeric_na_global(name):
             return "int64_t" if sym is not None and sym.pine_type == PineType.INT else "double"
         local = self._callable_series_local_symbol(name)
-        if sym is None and name in self._private_callable_history_names:
+        if (sym is None and name in self._private_callable_history_names
+                # A method's whole numbers stay 64 bits wide, as they are
+                # under a name that nothing else shares.
+                and not (local is not None and local.pine_type == PineType.INT
+                         and local.scope.startswith("method_"))):
             sym = local
         local_decl = getattr(local, "_pf_decl_node", None)
         width_sym = sym

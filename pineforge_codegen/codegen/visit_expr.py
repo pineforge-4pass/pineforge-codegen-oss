@@ -2614,12 +2614,37 @@ class ExprVisitor:
             idx_int = f"({idx_int})"
         return idx_int
 
+    # What a history read does for each ``ValueBindings.history_kind``.
+    # TradingView refuses a "refused" one (CE10070). What it does with the
+    # others is not recorded: a "noted" one reads the current value and is
+    # reported, and a "kept" one has a lowering of its own.
+    _HISTORY_KINDS = {
+        "counter": "refused",  # i[1] in ``for i = 0 to 5``
+        "element": "noted",  # x[1] in ``for x in values``
+        "pair": "noted",  # i[1] and x[1] in ``for [i, x] in values``
+        "operation": "kept",  # (i * 2)[1]
+        "loop local": "kept",  # v[1], where a loop's body declares v
+        "parameter": "kept",  # p[1], where p is a parameter
+    }
+
+    def _refuse_missing_history(self, node: Subscript) -> None:
+        """A history read where TradingView holds no history values. ``i[0]``
+        is the value itself and stays."""
+        kind, name = ValueBindings.history_kind(node) or (None, None)
+        if (self._HISTORY_KINDS.get(kind) != "refused"
+                or constant_number(self, self.ctx.ast, node.index) == 0):
+            return
+        self._codegen_error(
+            expr_start(node), f"Variable {name} doesn't have history values")
+
     def _warn_untracked_reference_history(self, node: Subscript) -> None:
         """A history read of an object or drawing reference that lowers to
         the current reference, which keeps the lowering it compiled to: the
         analyzer registered no history for it here, while TradingView reads
         the reference the variable held k bars back (fixtures/
-        udt_history_tv)."""
+        udt_history_tv). The variable of a ``for ... in`` loop has no history
+        either, so it is noted whatever it holds; TradingView's value for it
+        is not recorded."""
         if constant_number(self, self.ctx.ast, node.index) == 0:
             return
         spec = self._type_spec_from_expr(node.object)
@@ -2632,7 +2657,12 @@ class ExprVisitor:
                 "PineForge because the parameter has no stored history.",
             )
             return
-        if (spec is None or spec.kind != "udt"
+        if spec is None:
+            return
+        if node.object.name in self._current_loop_vars:
+            if spec == TypeSpec.primitive("int64"):
+                spec = TypeSpec.primitive("int")  # Pine has one int type.
+        elif (spec.kind != "udt"
                 or not (spec.name in DRAWING_TYPE_TO_CPP
                         or spec.name in self._udt_defs)):
             return
@@ -2725,6 +2755,7 @@ class ExprVisitor:
         return name
 
     def _visit_subscript(self, node: Subscript) -> str:
+        self._refuse_missing_history(node)
         # An array's or a matrix's history (collection_history.py).
         collection_history = self._lower_collection_history(node)
         if collection_history is not None:
