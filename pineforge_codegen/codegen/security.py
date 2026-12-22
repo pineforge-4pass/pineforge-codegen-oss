@@ -2772,8 +2772,7 @@ class SecurityEmitter:
         helper_binding_stack: tuple[dict[str, ASTNode], ...] | None = None,
     ) -> str:
         if TIME_TRADINGDAY_CPP in cpp and self._security_foreign(sec_id):
-            # Another symbol's bar: the run's calendar is the chart symbol's,
-            # so time_tradingday keeps the session string's reading there.
+            # The host scopes the requested input day for the free function.
             cpp = cpp.replace(TIME_TRADINGDAY_CPP,
                               TIME_TRADINGDAY_FREE.format(t="current_bar_.timestamp"))
         # The names below are C++ tokens of the rendered text: a string
@@ -2828,7 +2827,12 @@ class SecurityEmitter:
             # not reinterpret as Pine value reads.
             protect_references()
 
+        # Bind the whole clock to the bar being evaluated. Several requested
+        # opens can share a chart bar, so its previous open cannot stand in
+        # for the previous print in the active feed.
         sub(r"\bcurrent_bar_\.", "bar.")
+        sub(r"\bprev_bar_timestamp_\b", 'pine_time_offset(bar.timestamp, 1, "", "", "", 0, false)')
+        sub(r"\bscript_tf_\b", "pineforge::source::PineStrategyHost::session_timeframe()")
         string_globals = getattr(getattr(self, "ctx", None), "requested_string_history_globals", {})
         for name in sorted(security_mutable_names, key=len, reverse=True):
             if name in string_globals:
