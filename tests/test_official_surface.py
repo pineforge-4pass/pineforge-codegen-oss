@@ -381,8 +381,8 @@ INTENTIONALLY_REJECTED = [
     'x = strategy.opentrades.direction(0)',
     # external request feeds PineForge has no ingestion path for.
     'x = request.seed("seed_crypto_santiment", "BTC_SENTIMENT_POSITIVE_TOTAL", close)',
-    # ticker.* construction is meaningless in PineForge.
-    't = ticker.new(syminfo.prefix, syminfo.ticker)',
+    # Each constructor slot binds once.
+    't = ticker.new("X", "ABC", ticker="DEF")',
     # matrix.median has no runtime backing.
     'm = matrix.new<float>(2, 2, 0.0)\nx = matrix.median(m)',
     # math.foo doesn't exist.
@@ -512,7 +512,7 @@ def test_hard_reject_namespace_covers_ticker():
     # ticker.inherit / ticker.standard are now codegen passthrough (not rejected).
     # ticker.heikinashi is contextually supported for the chart's own symbol
     # (see test_ticker_heikinashi_chart_symbol_accepted) — rejected only for a
-    # cross-symbol arg. The remaining 6 chart-type modifiers stay hard-rejected.
+    # cross-symbol arg. The remaining chart-type modifiers stay hard-rejected.
     assert "ticker" not in HARD_REJECT_NAMESPACE, (
         "ticker blanket-reject was intentionally converted to per-function entries (G2 sprint)"
     )
@@ -520,9 +520,10 @@ def test_hard_reject_namespace_covers_ticker():
         "ticker.heikinashi is contextually supported for the chart's own symbol, "
         "not blanket hard-rejected"
     )
+    assert "ticker.new" not in HARD_REJECT_FUNC
     for fn in (
         "ticker.renko", "ticker.kagi", "ticker.linebreak",
-        "ticker.pointfigure", "ticker.new", "ticker.modify",
+        "ticker.pointfigure", "ticker.modify",
     ):
         assert fn in HARD_REJECT_FUNC, f"{fn} should be per-function hard-rejected"
 

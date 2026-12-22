@@ -11,6 +11,7 @@ from .symbols import PineType, TypeSpec
 
 
 STRING_CONSTANT_VALUES = {
+    "adjustment": {name: name for name in ("none", "splits", "dividends")},
     # Drawing options travel as strings until the arena call, including
     # through aliases, function parameters and conditional expressions.
     "xloc": {name: name for name in ("bar_index", "bar_time")},

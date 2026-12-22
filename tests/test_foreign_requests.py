@@ -145,14 +145,16 @@ def test_chart_test_asks_the_engine_before_a_bare_ticker_reads_the_chart():
     assert legacy_symbol_key_cpp(chart_only) == without_max_unfilled_orders(chart_only)
 
 
-def test_currency_and_ticker_constructors_stay_refused():
+def test_ticker_new_uses_plain_feed_but_currency_and_modify_stay_refused():
     for body, needle in (
             ('c = request.security("PF:A", "60", close, currency = currency.EUR)\n',
              "request.security parameter 'currency' is not allowed"),
-            ('c = request.security(ticker.new("PF", "A"), "60", close)\n', "ticker.new(...)"),
             ('c = request.security(ticker.modify("PF:A"), "60", close)\n', "ticker.modify(...)")):
         with pytest.raises(CompileError, match=re.escape(needle)):
             transpile(HEAD + body + TRADE)
+    body = 'c = request.security(ticker.new("X", "ABC", adjustment=adjustment.none), "60", close)\n'
+    request, = transpile_full(HEAD + body + TRADE)["requests"]
+    assert request["symbol"]["value"] == "X:ABC"
 
 
 def _price_request(options="", *, symbol='"SYNTH:OTHER"'):

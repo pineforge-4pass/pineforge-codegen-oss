@@ -1414,7 +1414,7 @@ class ExprVisitor:
             self._refuse_unknown_field(node)
         if (ns in NAMESPACE_CONSTANTS or ns in ENUM_CONSTANT_VALUES
                 or ns in DRAWING_STYLE_NS or ns in SKIP_NAMESPACES
-                or ns in ("barstate", "session", "color")):
+                or ns in ("adjustment", "barstate", "session", "color")):
             self._refuse_unknown_member(node)
 
         # No record field or namespace member matched. Only chart.point

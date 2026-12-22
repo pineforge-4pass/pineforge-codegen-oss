@@ -2115,8 +2115,16 @@ private:
                     # the bare identifier in an f-string here (the editor's
                     # built-in security scanner blocks file moves whose
                     # source text contains certain keywords as substrings).
+                    from ..security_contexts import is_ticker_new
+                    source = info["symbol_node"]
+                    ticker = None
+                    if is_ticker_new(source):
+                        ticker = self._ticker_new(source, request=True)
+                        if not info.get("foreign"):
+                            lines.append(f"        (void){ticker};")
                     if info.get("foreign"):
-                        self._emit_foreign_security_registration(info, tf_expr, la, go, lines)
+                        self._emit_foreign_security_registration(
+                            info, tf_expr, la, go, lines, ticker)
                     elif info.get("is_lower_tf_array"):
                         if (info["tf_node"] is None and info["symbol_node"] is None
                                 and self._security_calls[sec_id].get("dead")):
@@ -2235,14 +2243,15 @@ private:
         lines.append("#endif")
 
     def _emit_foreign_security_registration(
-            self, info: dict, tf_expr: str, la: str, go: str, lines: list[str]) -> None:
+            self, info: dict, tf_expr: str, la: str, go: str, lines: list[str],
+            ticker: str | None = None) -> None:
         """Register a request of another symbol by its symbol string as the
         run computes it before the first bar: on the chart when the string
         is the chart's, on the symbol's installed feed otherwise, and not at
         all without one -- its reads then stop the run
         (``_pf_sec_missing_N``), never reading the chart instead."""
         sec_id = info["sec_id"]
-        symbol = self._security_tf_runtime_expr(info["symbol_node"])
+        symbol = ticker or self._security_tf_runtime_expr(info["symbol_node"])
         column = self._security_footprint_column(sec_id)
         column = f', "{self._cpp_string_escape(column)}"' if column else ""
         chart_args = f"{sec_id}, {tf_expr}, input_tf_"
@@ -2286,6 +2295,11 @@ private:
             f"        _pf_sec_missing_{sec_id} = true;",
             "#endif",
         ])
+        if ticker:
+            lines.append(
+                f"        if (_pf_sec_missing_{sec_id}) "
+                'pine_runtime_error(std::string("request.security: no data for ticker.new symbol"));'
+            )
 
     def _emit_history_series_write(
             self, lines: list[str], pad: str, member: str, value: str) -> None:

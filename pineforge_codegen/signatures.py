@@ -997,6 +997,7 @@ _DISPLAY_VARIABLE_DECLARATIONS: dict[str, _StorageOnlyType] = {
     "display.data_window": _StorageOnlyType(I),
     "display.status_line": _StorageOnlyType(I),
     "display.price_scale": _StorageOnlyType(I),
+    "display.pine_screener": _StorageOnlyType(I),
 }
 DISPLAY_VARIABLES: dict[str, PineType] = {
     name: value.storage_type
