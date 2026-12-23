@@ -1287,6 +1287,14 @@ class TopLevelEmitter:
         if journal:
             generation = self._array_journal_generation_name
             lines.append(f"        const auto {generation} = {journal}.next_generation();")
+        if self._varip_object_kinds():
+            lines.extend([
+                "        // In a live run each price of a bar takes a checkpoint. What an earlier price",
+                "        // made is still new to the bar. Its index moves on before the first of them.",
+                "        if (stream_is_realtime()",
+                "                && pineforge::source::PineStrategyHost::source_bar_index_ == bar_index_)",
+                f"            this->{self._udt_undo_coordinator_member_name}.bar_goes_on();",
+            ])
         lines.append("        _pf_script_state_checkpoint_.emplace(_PFScriptState{")
         for name in members:
             if name in journal_members:

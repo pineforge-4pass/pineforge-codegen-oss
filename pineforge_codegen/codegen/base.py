@@ -5688,7 +5688,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # stays as it is while something holds it, and only a varip can.
             varip_kinds = self._varip_object_kinds()
             new_objects_stay = bool(varip_kinds)
-            made_in = "_pf_checkpoint_generation_" if new_objects_stay else "0"
+            made_in = "0, _pf_coordinator_->opening()" if new_objects_stay else "0"
             # An older object in a varip collection can stay too. Its entry then
             # gives nothing back (object_memory.py, varip_object_marks).
             varip_collections = bool(varip_kinds & {"array", "map", "matrix"})
@@ -5704,6 +5704,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    std::vector<std::function<void()>> _pf_undo_;",
                 "    uint64_t _pf_generation_ = 0;",
                 "    bool _pf_active_ = false;",
+                *([
+                    "    uint64_t _pf_opening_ = 0;      // the checkpoint that the running bar opened with",
+                    "    bool _pf_bar_goes_on_ = false;  // the next checkpoint is one more of that bar",
+                ] if new_objects_stay else []),
                 *object_lines(
                     "    std::size_t _pf_due_ = 4096;    // objects in use at the next collection",
                     "    std::size_t _pf_visited_ = 0;   // places that the running one has passed",
@@ -5735,11 +5739,18 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 '            _PF_ENGINE_INVARIANT("UDT checkpoint generation exhausted", std::overflow_error);',
                 "        }",
                 "        ++_pf_generation_;",
+                *([
+                    "        if (!std::exchange(_pf_bar_goes_on_, false)) _pf_opening_ = _pf_generation_;",
+                ] if new_objects_stay else []),
                 "        _pf_undo_.clear();",
                 "        _pf_active_ = true;",
                 "        return Snapshot{_pf_generation_};",
                 "    }",
                 "    uint64_t generation() const { return _pf_generation_; }",
+                *([
+                    "    uint64_t opening() const { return _pf_opening_; }",
+                    "    void bar_goes_on() { _pf_bar_goes_on_ = true; }",
+                ] if new_objects_stay else []),
                 "    bool active() const { return _pf_active_; }",
                 "    bool empty() const { return _pf_undo_.empty(); }",
                 *object_lines(
@@ -5778,6 +5789,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     "        std::swap(one._pf_undo_, other._pf_undo_);",
                     "        std::swap(one._pf_generation_, other._pf_generation_);",
                     "        std::swap(one._pf_active_, other._pf_active_);",
+                    *(["        std::swap(one._pf_opening_, other._pf_opening_);"] if new_objects_stay else []),
                     *object_lines(
                         "        std::swap(one._pf_due_, other._pf_due_);",
                         "        std::swap(one._pf_visited_, other._pf_visited_);",
@@ -5793,6 +5805,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "    struct _PFSlot {",
                 "        _PFRecord value;",
                 "        uint64_t logged_generation = 0;",
+                *(["        uint64_t opening = 0;  // of the bar that made the object"] if new_objects_stay else []),
                 *(["        bool stays = false;"] if varip_collections else []),
                 *object_lines(
                     "        bool live = true;",
@@ -5835,6 +5848,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "        auto& slot = _PF_INVARIANT_AT(_pf_records_, index);",
                 "        if (slot.logged_generation",
                 "                == _pf_checkpoint_generation_) return;",
+                *([
+                    "        // Made since the bar opened, it has nothing to go back to.",
+                    "        if (slot.opening == _pf_coordinator_->opening()) return;",
+                ] if new_objects_stay else []),
                 "        auto snapshot = _PFRecordTraits::take(slot.value);",
                 "        _pf_coordinator_->record(_pf_checkpoint_generation_,",
                 "            [this, index, snapshot = std::move(snapshot)]() mutable {",
@@ -5890,7 +5907,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     "            auto& slot = _pf_records_[static_cast<std::size_t>(id)];",
                     "            slot.value = std::move(value);",
                     "            slot.live = true;",
-                    *([f"            slot.logged_generation = {made_in};"] if new_objects_stay else []),
+                    *(["            slot.opening = _pf_coordinator_->opening();"] if new_objects_stay else []),
                     "            _pf_used_.push_back(id);",
                     "            return _PFHandle{id};",
                     "        }",

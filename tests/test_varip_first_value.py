@@ -252,3 +252,46 @@ def test_an_object_made_after_the_bar_opened_stays_as_it_is(declaration, step, r
     step += "\nif not na(found)\n    found.n += 1"
     assert _seen(declaration + CALCULATIONS, step, "na(found) ? 0 : found.n") \
         == [f"|{recorded}"] * 2
+
+
+# Two bars of the past, then two live ones. With ``calc_on_every_tick = true`` each of
+# those is calculated at three prices and at its close.
+LIVE_DRIVER = r'''
+#include <cstdint>
+#include <cstdio>
+
+int main() {
+    constexpr std::int64_t minute = 60000, start = 1893456000000;
+    const Bar bars[] = {
+        Bar{10.0, 10.0, 10.0, 10.0, 1.0, start},
+        Bar{10.0, 10.0, 10.0, 10.0, 1.0, start + minute},
+    };
+    GeneratedStrategy strategy;
+    bool ok = strategy.stream_begin(bars, 2, "1", "1")
+        && strategy.stream_push_calculation(10.0, start + 2 * minute);
+    for (int trade = 0; ok && trade < 6; ++trade) {
+        const std::int64_t time = start + (2 + trade / 3) * minute + (1 + trade % 3) * 1000;
+        const double price = 11.0 + trade;
+        ok = strategy.stream_push_tick({time, static_cast<std::uint64_t>(trade + 1), price, 1.0})
+            && strategy.stream_push_calculation(price, time);
+    }
+    ok = ok && strategy.stream_advance_time(start + 4 * minute) && strategy.stream_end(false);
+    std::printf("%s|%s\n", strategy.last_error().c_str(), strategy.seen.c_str());
+}
+'''
+# By the rule of the recordings above: what a bar has made stays for all its calculations.
+LIVE = {
+    "an object that each bar makes for a varip": (
+        COUNTER + "varip Counter kept = na",
+        "if barstate.isnew\n    kept := Counter.new()\nkept.n += 1",
+        "kept.n",
+        "1 1 1 2 3 4 1 2 3 4 ",
+    ),
+}
+
+
+@pytest.mark.parametrize("declaration, step, value, expected", LIVE.values(), ids=list(LIVE))
+def test_a_live_bar_keeps_what_it_has_made(declaration, step, value, expected):
+    script = SCRIPT.replace("calc_on_every_history_tick", "calc_on_every_tick")
+    cpp = transpile(script.format(declaration=declaration, step=step, value=value))
+    assert run_emitted_tu(cpp, LIVE_DRIVER, opt="-O0") == f"|{expected}\n"
