@@ -11,6 +11,7 @@ from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import KEYWORDS
 from tests import _compile as compile_env
 from tests._compile import compile_cpp, run_emitted_tu
+from tests._series_sma_oracle import column, per_bar_driver, per_bar_rows
 
 
 _REPRO = """//@version=6
@@ -38,15 +39,20 @@ def test_trade_type_compiles(type_name):
 
 @pytest.mark.parametrize("name", ["log", "math", "runtime", "str", "syminfo", "ta"])
 def test_type_named_like_a_namespace_keeps_its_constructor(name):
-    # The support check, which refuses a type named syminfo, is off.
+    # expectation corrected: the text .create(_PFUdtRecord_log{.v = 5.0}) -> the object's value,
+    # because a type that is named like a namespace has a C++ name of its own now, as beside
+    # its namespace in tests/test_types_named_like_namespaces.py.
     cpp = transpile_full(f"""//@version=6
 strategy("User type")
 type {name}
     float v
-switch bar_index
+made = switch bar_index
     0 => {name}.new(5.0)
-""", check_support=False)["cpp"]
-    assert f".create(_PFUdtRecord_{name}{{.v = 5.0}})" in cpp
+    => {name}.new(7.0)
+seen = made.v
+""")["cpp"]
+    output = run_emitted_tu(cpp, per_bar_driver(("seen",), closes=(1, 2)), opt="-O0")
+    assert column(per_bar_rows(output, 1, 2)) == [5, 7]
 
 
 _TRADE_REPORT = r"""
