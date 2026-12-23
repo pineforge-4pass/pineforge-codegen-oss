@@ -1051,6 +1051,15 @@ class ScriptIndex:
                 if _request_name(node):
                     self.requests.setdefault(owner, []).append(node)
                     self.request_scopes[id(node)] = scopes[1:]
+                    # What it is given can stand in a function that is gone
+                    # (``mark_globals``).
+                    held = [(node.annotations or {}).get(CONTEXT_ANNOTATION)]
+                    for part in held:  # grows on the way
+                        for read in _walk(part):
+                            notes = read.annotations or {}
+                            held.extend(notes.get(TIMEFRAME_SOURCES_ANNOTATION, ()))
+                            if GLOBAL_ANNOTATION in notes:
+                                self.refs[id(read)] = ("global", read.name)
             if isinstance(node, Assignment):
                 if isinstance(node.target, Identifier):
                     binding = resolve(node.target.name, scopes)
@@ -1813,15 +1822,21 @@ class ScriptIndex:
         memo: dict = {}
         fresh = copy.deepcopy(expr, memo)
         replace_nodes(fresh, {id(memo[key]): value for key, value in swaps.items()})
-        for node in _walk(expr):
-            if (isinstance(node, Identifier)
-                    and self.refs.get(id(node), ("",))[0] == "global"):
-                read = memo[id(node)]
-                read.annotations = {**(read.annotations or {}), GLOBAL_ANNOTATION: True}
+        self.mark_globals(expr, memo)
         if sum(1 for _ in _walk(fresh)) > _MAX_PAYLOAD_NODES:
             raise _Unresolvable("its value is too large")
         self.title_inputs(expr, memo)
         return fresh
+
+    def mark_globals(self, root, memo: dict | None = None) -> None:
+        """Say of each name in ``root`` that reads a variable of the script
+        that it does, or of its copy (``memo[id(node)]``). The analyzer binds
+        no name that stands in no statement of the script."""
+        for node in _walk(root):
+            if (isinstance(node, Identifier)
+                    and self.refs.get(id(node), ("",))[0] == "global"):
+                read = node if memo is None else memo[id(node)]
+                read.annotations = {**(read.annotations or {}), GLOBAL_ANNOTATION: True}
 
     def title_inputs(self, expr, memo: dict) -> None:
         """An untitled input is keyed by the declaration holding it, which its
@@ -2113,7 +2128,10 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
     body = []
     for index, stmt in enumerate(program.body):
         body.extend(ahead.get(index, ()))
-        if id(stmt) not in idle:
+        if id(stmt) in idle:
+            # A copy's context can still hold a name that stands here.
+            prog.mark_globals(stmt)
+        else:
             body.append(stmt)
         if isinstance(stmt, (FuncDef, MethodDef)):
             body.extend(new_defs.get(prog.definition_key(stmt), ()))

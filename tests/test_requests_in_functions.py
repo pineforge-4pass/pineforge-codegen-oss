@@ -335,6 +335,63 @@ def test_a_call_works_out_its_own_argument_on_the_requested_bar(name):
                      for variable, values in expected.items()}
 
 
+# The close one requested bar before, on the twenty quarters of HOURS: a chart
+# bar shows the last requested bar that has ended by then.
+OF_HOURS = (NA,) * 7 + (7,) * 4 + (3,) * 4 + (9,) * 4 + (4,)
+OF_HALVES = (NA,) * 3 + (7,) * 4 + (3,) * 4 + (9,) * 4 + (4,) * 4 + (10,)
+OF_QUARTERS = (NA,) + (7,) * 4 + (3,) * 4 + (9,) * 4 + (4,) * 4 + (10,) * 3
+# Hours while the close is above 5, half hours below: 7, 3, 9, 4 and 10.
+IN_TURN = OF_HOURS[:4] + OF_HALVES[4:8] + OF_HOURS[8:12] + OF_HALVES[12:16] + OF_HOURS[16:]
+
+CHOICE = 'close > 5.0 ? "60" : "30"'
+CHOSEN = f"tf = {CHOICE}\n"
+BEFORE = "f(v) => request.security(syminfo.tickerid, tf, v[1])\n"
+BEFORE_ON = "f(v, t) => request.security(syminfo.tickerid, t, v[1])\n"
+CALLED = "p = f(math.abs(close))\n"
+
+# For each row the script's lines, a function that asks for the close one bar
+# before, the timeframe of the same request outside of a function, and what both
+# show.
+TIMEFRAMES = {
+    "a_choice_of_two_texts": (CHOSEN, BEFORE + CALLED, "tf", IN_TURN),
+    # Only the bar knows this text.
+    "a_text_that_the_script_builds": (
+        "tf = str.tostring(close > 5.0 ? 60 : 30 + 0 * bar_index)\n",
+        BEFORE + CALLED, "tf", IN_TURN),
+    "a_name_that_a_line_writes_again": (
+        'tf = "60"\nif close < 5.0\n    tf := "30"\n', BEFORE + CALLED, "tf", IN_TURN),
+    # The first call asks for hours on every bar, the second one for halves.
+    "a_name_written_between_two_calls": (
+        'tf = "60"\n',
+        BEFORE + 'a = f(math.abs(close))\ntf := "30"\nb = f(math.abs(close))\n'
+        "p = close > 5.0 ? a : b\n", CHOICE, IN_TURN),
+    "a_name_read_two_functions_down": (
+        CHOSEN, BEFORE + "g(w) => f(math.abs(w))\np = g(close)\n", "tf", IN_TURN),
+    "a_name_that_a_function_hands_on": (
+        CHOSEN, BEFORE_ON + "g(w) => f(math.abs(w), tf)\np = g(close)\n", "tf", IN_TURN),
+    "beside_a_name_of_the_function": (
+        CHOSEN,
+        "f() =>\n    m = close\n    m := math.abs(m)\n"
+        "    request.security(syminfo.tickerid, tf, m[1])\np = f()\n", "tf", IN_TURN),
+    "handed_over_by_the_script": (
+        CHOSEN, BEFORE_ON + "p = f(math.abs(close), tf)\n", "tf", IN_TURN),
+    "written_in_the_request": (
+        "", BEFORE.replace("tf", CHOICE) + CALLED, CHOICE, IN_TURN),
+    "a_constant": ('tf = "60"\n', BEFORE + CALLED, "tf", OF_HOURS),
+    "an_input": ('tf = input.timeframe("30")\n', BEFORE + CALLED, "tf", OF_HALVES),
+    "the_charts_own": ("tf = timeframe.period\n", BEFORE + CALLED, "tf", OF_QUARTERS),
+}
+
+
+@pytest.mark.parametrize("name", list(TIMEFRAMES))
+def test_a_function_asks_for_the_timeframe_that_the_script_has(name):
+    script, function, timeframe, expected = TIMEFRAMES[name]
+    outside = f"p = request.security(syminfo.tickerid, {timeframe}, math.abs(close)[1])\n"
+    for source in (script + function, script + outside):
+        bars = _shown(source, ["p"], HOURS, parts=4, chart="15")
+        assert [value for value, in bars] == pytest.approx(list(expected), nan_ok=True)
+
+
 def test_an_array_of_a_lower_timeframe_takes_its_own_calls_length():
     # The quarters of two hours. The averages over two quarters end at
     # (9 + 4) / 2 and (8 + 6) / 2, those over four at 23 / 4 and 26 / 4.
