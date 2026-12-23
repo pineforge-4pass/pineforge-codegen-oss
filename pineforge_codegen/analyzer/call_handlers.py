@@ -1154,9 +1154,8 @@ class CallHandlers:
         if unsupported is not None:
             element_label = unsupported.value
             self._error(
-                "request.security_lower_tf element type '" + element_label
-                + "' is not yet supported. Supported element types: float, int, bool. "
-                "UDT / color / string element types are out of scope.",
+                "request.security_lower_tf cannot collect values of the type '" + element_label
+                + "'. It collects int, float, bool, string and color values.",
                 node.loc,
             )
 

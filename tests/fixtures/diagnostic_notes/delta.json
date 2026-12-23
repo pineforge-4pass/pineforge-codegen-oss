@@ -50,7 +50,8 @@
   },
   "text_changes": {
     "PF-E2037": {
-      "explanation": "request.security_lower_tf collects int, float, bool, string and color values per intrabar; an object or a drawing cannot be collected."
+      "message": "request.security_lower_tf cannot collect values of the type ''{element_label}''. It collects int, float, bool, string and color values.",
+      "explanation":"request.security_lower_tf collects int, float, bool, string and color values per intrabar; an object or a drawing cannot be collected."
     },
     "PF-E3004": {
       "explanation": "PineForge no longer reports this error. Since 2.0.0 an na arm means the chart's own timeframe, as on TradingView, and request.security_lower_tf takes it: the array has one element, the chart bar."
