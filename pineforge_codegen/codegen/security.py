@@ -116,7 +116,7 @@ from ..security_contexts import (
     context_key, is_ticker_new, names_written_below, plan_security_rebind_stmt, request_argument,
     request_key, written_array,
 )
-from ..symbols import PineType, TypeSpec, public_cpp_type_name
+from ..symbols import PineType, SCALAR_TYPE_NAMES, TypeSpec, public_cpp_type_name
 from .tables import (
     ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS, ARRAY_JOURNAL_READ_METHODS,
     ARRAY_NEW_CTORS, MATRIX_VOID_METHODS,
@@ -4057,7 +4057,7 @@ class SecurityEmitter:
             scope is None and bool((node.annotations or {}).get(GLOBAL_ANNOTATION))
         )
 
-    def _security_warn_unbound_param(self, node: Identifier) -> None:
+    def _security_warn_unbound_param(self, node: Identifier) -> str | None:
         """Warn once that a payload reads the history of a parameter of the
         helper holding the request, which nothing binds in the evaluator (a
         class method): it reads ``na``, or a global of the parameter's name.
@@ -4065,11 +4065,12 @@ class SecurityEmitter:
         the requested bars recompute it; for every other argument the request
         needs lines of its own (``requested_lines``), and one that can't have
         them keeps this lowering. A helper no top-level statement reaches never
-        runs, and does not warn."""
+        runs, and does not warn. Gives that ``na`` in the parameter's type,
+        None where the evaluator reads something else."""
         scopes = getattr(self.ctx, "identifier_binding_scopes", {}) or {}
         scope = scopes.get(id(node))
         if not isinstance(scope, str) or not scope.startswith("func_"):
-            return
+            return None
         func_info = self._func_info_map.get(scope[5:])
         if (
             func_info is None
@@ -4077,7 +4078,18 @@ class SecurityEmitter:
             or node.name not in func_info.node.params
             or (node.annotations or {}).get(UNREACHED_ANNOTATION)
         ):
-            return
+            return None
+        # The C++ names the parameter: a global of that name is read instead.
+        is_global = node.name in (getattr(self.ctx, "global_expr_map", {}) or {}) or (
+            node.name in self._global_mutable_infos
+        )
+        index, kinds = func_info.node.params.index(node.name), func_info.param_types
+        kind = kinds[index] if index < len(kinds) else PineType.UNKNOWN
+        spec = self._call_param_spec(func_info, index, None)
+        if spec is not None and spec.name in SCALAR_TYPE_NAMES:
+            kind = PineType(spec.name)
+        missing = (None if is_global or spec is not None and spec.kind != "primitive"
+                   else requested_value(kind).missing)
         # A helper's copies (``h__pfctx1``) share the authored read: warn once.
         helper = re.sub(r"__pfctx\d+$", "", scope[5:])
         key = (helper, node.name, getattr(node.loc, "line", None), getattr(node.loc, "col", None))
@@ -4085,12 +4097,8 @@ class SecurityEmitter:
         if warned is None:
             warned = self._security_warned_params = set()
         if key in warned:
-            return
+            return missing
         warned.add(key)
-        # The C++ names the parameter: a global of that name is read instead.
-        is_global = node.name in (getattr(self.ctx, "global_expr_map", {}) or {}) or (
-            node.name in self._global_mutable_infos
-        )
         reads = f"the global '{node.name}' instead" if is_global else "na"
         self._codegen_warning(
             node,
@@ -4098,6 +4106,7 @@ class SecurityEmitter:
             f"parameter of '{helper}' whose argument PineForge does not "
             f"recompute on the requested bars: it reads {reads}",
         )
+        return missing
 
     def _security_index_param_callsite_binding(self, node: Identifier):
         """Resolve one UDF parameter index from its call sites, conservatively.
@@ -16859,8 +16868,7 @@ class SecurityEmitter:
         if binding is None:
             if read is not node and scope.startswith("func_"):
                 # The past of a function's parameter has a warning of its own.
-                self._security_warn_unbound_param(read)
-                return None
+                return self._security_warn_unbound_param(read)
             if (not (self._ident_is_resolvable(read.name)
                      or self._binding_is_series(read.name))
                     or self._security_given_its_namesake(own or read)):

@@ -357,6 +357,14 @@ def test_helper_copies_warn_once_under_the_helpers_name():
     assert len(warned) == 1 and "parameter of 'g'" in warned[0]
 
 
+def test_a_past_that_reads_na_has_the_parameters_type():
+    result = transpile_full(PRELUDE + OTHER + (
+        f'g(_e) => request.security({CANDLES}, "D", str.tonumber(_e[1]) + other)\n'
+        'x = g(str.tostring(close))\n') + TRADE)
+    assert any(d.message.endswith(UNBOUND) for d in result["diagnostics"])
+    compile_cpp(result["cpp"], label="the past of a text that reads na")
+
+
 def test_proven_overloaded_payload_helper_resolves_its_length():
     cpp = transpile(PRELUDE + (
         'g(int n) => request.security(syminfo.tickerid, "D", ta.sma(close, n))\n'
