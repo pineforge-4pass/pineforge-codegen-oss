@@ -214,10 +214,6 @@ _SECURITY_REQUESTED_NAMES = frozenset(CURRENT_BAR_BUILTINS) | frozenset(BAR_FIEL
 _SECURITY_THROUGH_GLOBAL = "@through-global"
 
 
-# The requested bar's fields a pure helper body may read
-# (``_security_pure_body``): the builder spells each from the evaluator's
-# ``bar``, the closing time from the host.
-_SECURITY_SHARED_BAR_FIELDS = frozenset(SECURITY_BAR_FIELD_EXPRS) | {"hl2", "hlc3", "ohlc4"}
 # A pure call whose inlined text reaches this length is computed once, where
 # the evaluator opens (``_security_share_pure_call``); a shorter text is
 # inlined at every reach, as every earlier build inlined it.
@@ -6497,7 +6493,7 @@ class SecurityEmitter:
         ``_sec<N>_hist_`` member, one per input); else None."""
         if requested_string_global(self.ctx, node):
             return None
-        if node.name in SECURITY_BAR_FIELDS:
+        if ValueBindings.namespace_name(node) in SECURITY_BAR_FIELDS:
             return node.name
         call = self._security_source_input_call(node)
         if call is None:
@@ -8801,7 +8797,7 @@ class SecurityEmitter:
             if isinstance(n, Identifier):
                 if self._security_identifier_is_global_binding(n):
                     # A builtin name the builder spells from ``bar``.
-                    if n.name in _SECURITY_SHARED_BAR_FIELDS:
+                    if ValueBindings.namespace_name(n) in SECURITY_BAR_FIELDS:
                         continue
                 elif n.name in params:
                     continue
@@ -9004,7 +9000,7 @@ class SecurityEmitter:
                         return None
                     value = self._security_canonical_value(bound, bound_stack)
                     return None if value is None else ("argument", self._infer_type(node), value)
-            if node.name in _SECURITY_SHARED_BAR_FIELDS:
+            if ValueBindings.namespace_name(node) in SECURITY_BAR_FIELDS:
                 return ("bar", node.name)
             return None
         if isinstance(node, BinOp):
@@ -13274,12 +13270,6 @@ class SecurityEmitter:
             return self._coerce_double_slot(cpp, None)
         return self._security_local_value(cpp, node, cpp_type, bindings)
 
-    def _security_own_in_array(self, node) -> bool:
-        """Whether an array is given a variable of the script here, whatever
-        it is called: a script's own ``time`` is not the time of the bar."""
-        return (getattr(self, "_security_array_inputs_active", False)
-                and ValueBindings.namespace_name(node) is None)
-
     def _security_chart_arrays(self) -> dict:
         """The script's arrays that only their declaration fills, each with
         that declaration and its type: made new there and only read after it.
@@ -13832,15 +13822,13 @@ class SecurityEmitter:
                     and expr_node.name in self._security_arg_global_values
                     and self._security_identifier_is_global_binding(expr_node)):
                 return self._security_arg_global_values[expr_node.name]
-            bar_fields = {
-                **SECURITY_BAR_FIELD_EXPRS,
-                "hl2": "((bar.high + bar.low) / 2.0)",
-                "hlc3": "((bar.high + bar.low + bar.close) / 3.0)",
-                "ohlc4": "((bar.open + bar.high + bar.low + bar.close) / 4.0)",
-            }
-            own = string_global or self._security_own_in_array(expr_node)
-            if expr_node.name in bar_fields and not own:
-                return bar_fields[expr_node.name]
+            # A read before a declaration can still mean the built-in, even
+            # when this evaluator also keeps a copy with the same name.
+            field = ValueBindings.namespace_name(expr_node)
+            if field in SECURITY_BAR_FIELDS and not string_global:
+                return SECURITY_BAR_FIELD_EXPRS[field]
+            if self._security_is_bar_index(expr_node) and sec_id in self._security_bar_index_secs:
+                return self._security_bar_index_member(sec_id)
 
             if expr_node.name in security_mutable_names:
                 info = self._global_mutable_infos.get(expr_node.name)
@@ -13848,9 +13836,6 @@ class SecurityEmitter:
                 if info is not None and getattr(info, "is_series", False):
                     return f"{state_name}[0]"
                 return state_name
-
-            if self._security_is_bar_index(expr_node) and sec_id in self._security_bar_index_secs:
-                return self._security_bar_index_member(sec_id)
 
             var_input = self._security_var_input_call(expr_node)
             if var_input is not None:
@@ -14251,13 +14236,6 @@ class SecurityEmitter:
                     finally:
                         self._security_history_offset_overrides = saved_offsets
                 field = self._security_bar_history_field(expr_node.object)
-                if (field == expr_node.object.name
-                        and self._security_own_in_array(expr_node.object)):
-                    # The evaluator keeps the past of the bar's field only.
-                    self._codegen_error(
-                        expr_node,
-                        f"an array is given the past of '{field}', a variable of the script "
-                        "called like a field of the bar")
                 sampled_global = getattr(self, "_security_expr_hist_by_node", {}).get(
                     (sec_id, id(expr_node.object)))
                 if field is not None or (sampled_global and sampled_global.get("bound_global")):
@@ -16588,7 +16566,7 @@ class SecurityEmitter:
         return (
             node.name in global_expr_map
             and node.name not in self._global_mutable_infos
-            and node.name not in _SECURITY_REQUESTED_NAMES
+            and ValueBindings.namespace_name(node) not in _SECURITY_REQUESTED_NAMES
             and not self._expr_is_stable(node)
         )
 
@@ -16649,8 +16627,7 @@ class SecurityEmitter:
 
     def _security_is_bar_index(self, node) -> bool:
         """The built-in ``bar_index``, where no declaration binds the name."""
-        return (isinstance(node, Identifier) and node.name == "bar_index"
-                and "bar_index" not in getattr(self, "_safe_name_bound", ()))
+        return ValueBindings.namespace_name(node) == "bar_index"
 
     def _security_is_bar_word(self, node) -> bool:
         """A flag of the session, or a word of the clock without a series of
