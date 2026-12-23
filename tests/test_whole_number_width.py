@@ -116,10 +116,12 @@ def test_a_whole_number_past_32_bits_is_exact(row: str, opt: str):
     assert out == f"{expected}\n"
 
 
-# A variable, a parameter and a function's result have 64 bits wherever 32 may not hold what they
-# are given, whoever makes it: an indicator, the sum of an array, the distance of its ends, the
-# trace of a matrix, a quotient, a tuple that is chosen, the past of a parameter. The bars open at
-# 1704067200000 and at 1704068100000, and each closes higher than it opens.
+# A variable, a parameter, a field and a function's result have 64 bits wherever 32 may not hold
+# what they are given, whoever makes it: an indicator, the sum of an array, the distance of its
+# ends, the trace of a matrix, a quotient, a tuple that is chosen, the past of a parameter. And
+# wherever it is given to them: also in a part of a tuple, in the header of a loop and in the list
+# that a loop goes through. The bars open at 1704067200000 and at 1704068100000, and each closes
+# higher than it opens.
 GIVEN = """\
 n = input.int(50000)
 var int from_indicator = 0
@@ -149,6 +151,23 @@ earlier(int t) =>
     int before = t[1]
     before
 int from_the_past = earlier(time)
+in_a_part(int x) => x
+type Held
+    int it
+parts() => [in_a_part(time), Held.new(time), array.from(time)]
+[part, held, times] = parts()
+int from_a_part = part
+int from_a_field = int(held.it / 10)
+int from_an_element = times.first()
+in_a_header(x) => x
+int from_a_header = 0
+for i = in_a_header(time) to in_a_header(time)
+    from_a_header := i
+now = time
+method in_a_list(int this) => this
+int from_a_list = 0
+for v in array.from(now.in_a_list())
+    from_a_list := v
 """
 GIVEN_VALUES = {
     "from_indicator": 5000000000,  # 50000 * 100000
@@ -159,6 +178,11 @@ GIVEN_VALUES = {
     "from_quotient": 170406810000,  # 1704068100000 / 10
     "from_tuple": 1704068100000,
     "from_the_past": 1704067200000,
+    "from_a_part": 1704068100000,
+    "from_a_field": 170406810000,  # 1704068100000 / 10
+    "from_an_element": 1704068100000,
+    "from_a_header": 1704068100000,
+    "from_a_list": 1704068100000,
 }
 
 

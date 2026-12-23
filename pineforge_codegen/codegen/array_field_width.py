@@ -6,7 +6,7 @@ from ..array_binding import array_from_element_type, element_in_every_call
 from ..ast_nodes import (
     Assignment, BinOp, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, Subscript, SwitchStmt,
-    Ternary, TupleAssign, UnaryOp, VarDecl, WhileStmt,
+    Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
 )
 from ..binding_memo import BindingMemo
 from ..collection_history import history_annotation
@@ -530,13 +530,17 @@ def _int_array(spec, include_wide=False):
 
 
 def _nodes(gen, stmt):
-    """Every node of ``stmt`` in source order, with those of a loop's header."""
+    """Every node of ``stmt`` in source order, with those of a loop's header
+    and of a tuple's parts."""
     for node in gen._walk_ast(stmt):
         yield node
         if isinstance(node, (ForStmt, ForInStmt)):
             for name in ("iterable", "start", "end", "step"):
                 if (header := getattr(node, name, None)) is not None:
                     yield from gen._walk_ast(header)
+        elif isinstance(node, TupleLiteral):
+            for part in node.elements:
+                yield from gen._walk_ast(part)
 
 
 def _first_value(gen, node):

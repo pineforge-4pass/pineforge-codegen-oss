@@ -2992,13 +2992,13 @@ class TypeInferer:
         for info in getattr(self.ctx, "func_infos", ()):
             node = getattr(info, "node", None)
             if node is not None:
-                for child in self._walk_ast_list(node.body):
+                for child in self._every_node(node.body):
                     collect(child, info)
         ast = getattr(self.ctx, "ast", None)
         for stmt in getattr(ast, "body", None) or ():
             if isinstance(stmt, (FuncDef, MethodDef)):
                 continue
-            for child in self._walk_ast(stmt):
+            for child in self._every_node((stmt,)):
                 collect(child, None)
         self._udt_int_field_writes = writes
         self._wide_udt_int_field_scanning = True
@@ -5793,13 +5793,13 @@ class TypeInferer:
             node = getattr(info, "node", None)
             if node is None:
                 continue
-            for child in self._walk_ast_list(node.body):
+            for child in self._every_node(node.body):
                 collect(child, info)
         ast = getattr(self.ctx, "ast", None)
         for stmt in getattr(ast, "body", None) or ():
             if isinstance(stmt, (FuncDef, MethodDef)):
                 continue
-            for child in self._walk_ast(stmt):
+            for child in self._every_node((stmt,)):
                 collect(child, None)
 
         changed = True
@@ -7917,6 +7917,14 @@ class TypeInferer:
         """Yield every node within a list of statements (depth-first)."""
         for s in stmts:
             yield from self._walk_ast(s)
+
+    @staticmethod
+    def _every_node(stmts):
+        """The same with those that ``_walk_ast`` passes over: the parts of a
+        tuple, the header of a ``for`` and the list of a ``for ... in``."""
+        for stmt in stmts:
+            for node, _depth in iter_ast_nodes(stmt):
+                yield node
 
     def _may_hold_fraction(self, node) -> bool:
         """Whether ``node`` can have a fraction although its kind is a whole
