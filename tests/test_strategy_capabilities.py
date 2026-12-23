@@ -363,6 +363,14 @@ def test_a_request_opened_while_the_bars_run_reads_a_feed(body, unresolved):
     assert unresolved is None or unresolved in receipt['unresolved']
 
 
+def test_the_receipt_names_the_symbol_that_a_block_gives_its_own_name():
+    receipt = emitted_receipt(
+        '//@version=6\nstrategy("own name")\nsymbol = "PF:A"\nfloat value = na\n'
+        'if true\n    symbol = "PF:B"\n    value := request.security(symbol, "D", close)\n'
+        'if not na(value)\n    strategy.entry("entry", strategy.long)')
+    assert [request['symbol'] for request in receipt['requests']] == ['PF:B']
+
+
 @pytest.mark.parametrize('body', [
     'inner() => request.security("NASDAQ:MSFT", "W", close)\nvalue = request.security(syminfo.tickerid, "D", inner())',
     'value = request.footprint(syminfo.tickerid, 100)',

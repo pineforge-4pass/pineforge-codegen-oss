@@ -1143,6 +1143,19 @@ class ScriptIndex:
         declares in one of its lines."""
         return self.scope_names(expr, ("local", "bound"))
 
+    def own_value(self, node: Identifier) -> tuple[bool, ASTNode | None]:
+        """Whether a function or a block declares the name ``node``, and what
+        the declaration gives it.
+
+        Such a name is none of the script's variables, whatever they are
+        called. It has no value here where only the run knows it: a call, a
+        loop or a tuple gives it, or another line writes it."""
+        binding = self.refs.get(id(node), ("global",))
+        if binding[0] == "global" or GLOBAL_ANNOTATION in (node.annotations or {}):
+            return False, None
+        declaration = None if binding in self.unstable else self.decls.get(binding)
+        return True, None if declaration is None else declaration.value
+
     def declared(self, node) -> set[tuple]:
         """The bindings of the names that ``node`` itself declares."""
         return {self.decl_binding.get((id(node), name), ("bound", id(node), name))

@@ -287,8 +287,7 @@ def capabilities_documents(emitter) -> tuple[str, str]:
             if lowering["gaps_on"] is None:
                 gaps = _authored(emitter, _spell(site["gaps_node"]))
         if isinstance(symbol_node, Identifier) and symbol_node.name not in emitter._global_mutable_infos:
-            symbol_node = (getattr(emitter.ctx, "global_expr_map", {}) or {}).get(
-                symbol_node.name, symbol_node)
+            symbol_node = emitter._security_declared_value(symbol_node) or symbol_node
             symbol = _expression(symbol_node)
         feed = ("auxiliary" if lowering.get("foreign") and not lowering.get("chart_only")
                 else "chart")

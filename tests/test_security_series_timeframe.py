@@ -332,6 +332,19 @@ def test_local_alias_registers_exact_declaration_arms(selection, scope, lower_tf
     )
 
 
+@pytest.mark.parametrize("lower_tf", (False, True))
+def test_fixed_local_name_registers_what_its_block_gives_it(lower_tf):
+    # The global of the same name asks for two days.
+    request_name = "security_lower_tf" if lower_tf else "security"
+    result = "array.size(got_local)" if lower_tf else "got_local"
+    cpp = transpile(HEADER + 'chosen_local = "2D"\nif bar_index > 0\n'
+                    '    chosen_local = "75"\n'
+                    f'    got_local = request.{request_name}(syminfo.tickerid, chosen_local, close)\n'
+                    f'    strategy.entry("Long", strategy.long, qty = {result})\n')
+    row, = re.findall(rf"^\s*register_{request_name}_eval\((.*)\);$", cpp, re.MULTILINE)
+    assert '"75"' in row and "2D" not in row
+
+
 def test_sibling_local_aliases_keep_distinct_arm_sets():
     pine = (HEADER
             + 'if close > open\n'

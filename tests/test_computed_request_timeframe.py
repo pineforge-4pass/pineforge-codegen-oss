@@ -133,6 +133,72 @@ by_argument = fetch(repeated)
     })
 
 
+def test_a_block_asks_for_the_timeframe_that_it_gives_its_own_name():
+    # Recorded on TradingView for by_text and by_choice, on a chart of 15 minutes:
+    # the hour. The script's variables of these names hold 15 and 30 minutes.
+    # Two blocks declare a variable wanted, and the script has none.
+    _assert_rows(HEADER + """frame = timeframe.period
+choice = input.bool(true, "Choice") ? "30" : "15"
+given = "30"
+float by_text = na
+float by_choice = na
+float by_name = na
+float by_first = na
+float by_second = na
+if bar_index >= 0
+    string frame = "60"
+    string choice = "60"
+    string given = "60"
+    by_text := request.security(syminfo.tickerid, frame + "", close)
+    by_choice := request.security(syminfo.tickerid, choice + "", close)
+    by_name := request.security(syminfo.tickerid, given, close)
+if bar_index >= 0
+    string wanted = "60"
+    by_first := request.security(syminfo.tickerid, wanted, close)
+if bar_index >= 0
+    string wanted = "30"
+    by_second := request.security(syminfo.tickerid, wanted, close)
+""", {"by_text": HOUR, "by_choice": HOUR, "by_name": HOUR, "by_first": HOUR, "by_second": HALF})
+
+
+def test_a_block_can_work_the_timeframe_of_its_own_name_out():
+    # A write, a tuple and a choice give the hour where the block runs. The
+    # script's variables ask for 15 minutes, and its hourly is false.
+    _assert_rows(HEADER + """periods() => ["60", "30"]
+written = "15"
+longer = "15"
+hourly = false
+float by_write = na
+float by_pair = na
+float by_choice = na
+if bar_index >= 0
+    string written = "15"
+    written := "60"
+    [longer, shorter] = periods()
+    hourly = timeframe.isintraday
+    string chosen = if hourly
+        "60"
+    else
+        "30"
+    by_write := request.security(syminfo.tickerid, written + "", close)
+    by_pair := request.security(syminfo.tickerid, longer + "", close)
+    by_choice := request.security(syminfo.tickerid, chosen + "", close)
+""", {"by_write": HOUR, "by_pair": HOUR, "by_choice": HOUR})
+
+
+def test_without_dynamic_requests_only_the_line_knows_what_a_block_writes():
+    # The request is set up before the first bar. The 15 minutes of the script's
+    # variable are no answer: it is another one of the same name.
+    with pytest.raises(CompileError, match="timeframe 'asked' cannot be resolved before the first"):
+        transpile_full(HEADER.replace('")', '", dynamic_requests = false)') + """asked = "15"
+float got = na
+if bar_index >= 0
+    string asked = "30"
+    asked := "60"
+    got := request.security(syminfo.tickerid, asked + "", close)
+""")
+
+
 def test_each_turn_of_a_loop_asks_for_its_own_timeframe():
     # The last finished half hour and the last finished hour, added up.
     both = (NA, NA, NA, 80, 80, 100, 100, 160, 160, 180, 180, 240)

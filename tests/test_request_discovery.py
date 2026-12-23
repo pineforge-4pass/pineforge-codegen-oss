@@ -170,6 +170,13 @@ def test_timeframe_that_changes_by_bar_is_listed_once_per_timeframe_the_script_n
         for tf in ("60", "240")]
 
 
+def test_a_block_lists_the_timeframe_that_it_gives_its_own_name():
+    """The script has a variable of the same name, which asks for four hours."""
+    entry = _only('tf = "240"\nfloat c = na\nif close > open\n    string tf = "60"\n'
+                  '    c := request.security("PF:OTHER", tf + "", close)\n' + TRADE)
+    assert entry["timeframe"] == {"kind": "computed", "expr": 'tf + ""', "value": "60"}
+
+
 def test_currency_that_changes_by_bar_is_listed_once_per_currency_the_script_names():
     """The chart's own symbol needs no bars, but the run needs a rate for each
     currency. The key is the one of the request in that currency."""

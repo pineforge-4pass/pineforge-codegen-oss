@@ -510,6 +510,13 @@ class SecurityEmitter:
             return binding
         return None
 
+    def _security_declared_value(self, node: Identifier):
+        """What the declaration that ``node`` reads gives it, None where a
+        later line writes the name too. Two blocks that declare one name each
+        share an entry of ``global_expr_map``."""
+        own, value = self._security_tf_inventory().index.own_value(node)
+        return value if own else (getattr(self.ctx, "global_expr_map", {}) or {}).get(node.name)
+
     def _security_series_tf_sources(self, node, seen=None):
         """Follow exact declaration aliases of the authored timeframe selection.
 
@@ -777,11 +784,50 @@ class SecurityEmitter:
         expression that produced the tuple. Inspect each request separately:
         two calls can read the same name on opposite sides of a write.
         """
+        index = self._security_tf_inventory().index
+        # With what the names of functions and blocks in it are given.
+        given, seen = [timeframe], set()
+        for part in given:  # grows on the way
+            for name in index.scope_names(part):
+                value = index.own_value(name)[1]
+                if value is not None and id(value) not in seen:
+                    seen.add(id(value))
+                    given.append(value)
         return any(
             self._security_tf_replay_closure({name})[0] is None
-            for name in sorted(self._security_referenced_globals(timeframe))
+            for name in sorted(self._security_referenced_globals(given))
             if name in self._global_mutable_infos or name in self._direct_program_tuple_bindings
         )
+
+    def _security_tf_locals(self, timeframe) -> list[Identifier]:
+        """The names of functions and blocks in ``timeframe``, registration's
+        expression for one: those that it could not replace by a value."""
+        index = self._security_tf_inventory().index
+        found: list[Identifier] = []
+        seen: set[int] = set()
+        pending = [timeframe]
+        while pending:
+            node = pending.pop()
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            if isinstance(node, Identifier) and index.own_value(node)[0]:
+                found.append(node)
+            pending.extend(syntax_children(node))
+        return found
+
+    def _security_tf_waits_for_its_line(self, timeframe) -> bool:
+        """Whether the text ``timeframe`` reads a name of a function or a block
+        whose value registration can't work out. The request's line knows it."""
+        index = self._security_tf_inventory().index
+        if not index.depends_on_scope(timeframe) or not (
+                index.is_text(timeframe) or self._infer_type(timeframe) == "std::string"):
+            return False
+        try:
+            return bool(self._security_tf_locals(
+                self._substitute_tf_input_reads(timeframe, set())))
+        except CompileError:
+            return True
 
     def _expand_security_series_timeframes(self) -> None:
         """Give every closed arm its own continuously evaluated request state."""
@@ -815,7 +861,9 @@ class SecurityEmitter:
                         # The variable of a loop, or of a tuple in a block, is
                         # known only there.
                         or any(values.index.refs.get(id(leaf), ("",))[0] == "bound"
-                               and values.index.is_text(leaf) for leaf in leaves)):
+                               and values.index.is_text(leaf) for leaf in leaves)
+                        or not series
+                        and self._security_tf_waits_for_its_line(item["tf_node"])):
                     item["opened"] = True
             else:
                 # dynamic_requests = false registers every timeframe before
@@ -1785,30 +1833,28 @@ class SecurityEmitter:
                 # A local initializer is not available at registration time,
                 # but its condition still owns a chart-dependency diagnostic.
                 self._check_security_tf_if_conditions(binding.value)
-            if name in self._timeframe_period_vars:
-                return None, "script_tf_"
-            if (name in self._known_vars and name not in self._input_backed_vars
-                    and not self._known_var_is_lexically_shadowed(name)
-                    and isinstance(self._known_vars[name], str)):
-                self._refuse_invalid_security_tf(self._known_vars[name], tf_node)
-                return self._known_vars[name], None
-            if (name in self._input_backed_vars
-                    and name in self._input_var_to_call
-                    and not self._known_var_is_lexically_shadowed(name)):
-                return None, self._visit_expr(self._input_var_to_call[name])
-            global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
-            if name in global_expr_map:
-                self._check_fixed_security_tf(global_expr_map[name], {name})
-                expanded = self._security_tf_runtime_expr(
-                    global_expr_map[name], resolving={name}
-                )
+            own, value = self._security_tf_inventory().index.own_value(tf_node)
+            if not own:
+                if name in self._timeframe_period_vars:
+                    return None, "script_tf_"
+                if (name in self._known_vars and name not in self._input_backed_vars
+                        and isinstance(self._known_vars[name], str)):
+                    self._refuse_invalid_security_tf(self._known_vars[name], tf_node)
+                    return self._known_vars[name], None
+                if name in self._input_backed_vars and name in self._input_var_to_call:
+                    return None, self._visit_expr(self._input_var_to_call[name])
+                value = (getattr(self.ctx, "global_expr_map", {}) or {}).get(name)
+            if value is not None:
+                resolving = {id(value) if own else name}
+                self._check_fixed_security_tf(value, resolving)
+                expanded = self._security_tf_runtime_expr(value, resolving=resolving)
                 if expanded is not None:
                     return None, expanded
-            if (name in self._global_mutable_infos
-                    and self._security_identifier_is_global_binding(tf_node)):
+            in_script = self._security_identifier_is_global_binding(tf_node)
+            if name in self._global_mutable_infos and in_script:
                 self._security_tf_mutable_reads.add(name)
             # class-scope resolvable (global / input member)?
-            if self._ident_is_resolvable(name):
+            if (in_script or not own) and self._ident_is_resolvable(name):
                 try:
                     return None, self._visit_expr(tf_node)
                 except Exception:
@@ -2013,6 +2059,10 @@ class SecurityEmitter:
         if isinstance(node, IfStmt):
             self._check_security_tf_if_conditions(node)
         substituted = self._substitute_tf_input_reads(node, resolving or set())
+        for n in self._security_tf_locals(substituted):
+            if not self._security_identifier_is_global_binding(n):
+                # Written out, it would be the script's variable of its name.
+                self._security_tf_unresolved(n, f"timeframe '{n.name}'")
         return setup_cpp(self, substituted)
 
     def _check_security_tf_if_conditions(self, node: IfStmt) -> None:
@@ -2177,7 +2227,9 @@ class SecurityEmitter:
         * an input-backed var -> its ``input.*()`` source call (``get_input_*``);
         * a ``timeframe.period`` alias var -> ``timeframe.period`` (``script_tf_``);
         * a known compile-time string var -> that string literal;
-        * a global alias -> its defining expression, expanded recursively.
+        * a global alias -> its defining expression, expanded recursively;
+        * a name that a function or a block declares -> what its own
+          declaration gives it, never the global of the same name.
 
         The walk descends through Ternary / BinOp / UnaryOp / FuncCall /
         Subscript, so an input-backed identifier nested inside e.g. a ternary
@@ -2200,44 +2252,44 @@ class SecurityEmitter:
             return self._substitute_tf_selection_reads(node, resolving)
         if isinstance(node, Identifier):
             name = node.name
-            if name in self._timeframe_period_vars:
-                return MemberAccess(
-                    object=Identifier(name="timeframe", loc=node.loc),
-                    member="period",
-                    loc=node.loc,
-                    annotations=self._timeframe_period_vars[name].annotations,
-                )
-            if (name in self._input_backed_vars
-                    and name in self._input_var_to_call
-                    and not self._known_var_is_lexically_shadowed(name)):
-                return self._input_var_to_call[name]
-            if (name in self._known_vars and name not in self._input_backed_vars
-                    and not self._known_var_is_lexically_shadowed(name)
-                    and isinstance(self._known_vars[name], str)):
-                return StringLiteral(
-                    value=self._known_vars[name],
-                    loc=node.loc,
-                    annotations=node.annotations,
-                )
-            global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
+            own, value = self._security_tf_inventory().index.own_value(node)
+            if not own:
+                if name in self._timeframe_period_vars:
+                    return MemberAccess(
+                        object=Identifier(name="timeframe", loc=node.loc),
+                        member="period",
+                        loc=node.loc,
+                        annotations=self._timeframe_period_vars[name].annotations,
+                    )
+                if name in self._input_backed_vars and name in self._input_var_to_call:
+                    return self._input_var_to_call[name]
+                if (name in self._known_vars and name not in self._input_backed_vars
+                        and isinstance(self._known_vars[name], str)):
+                    return StringLiteral(
+                        value=self._known_vars[name],
+                        loc=node.loc,
+                        annotations=node.annotations,
+                    )
+                value = (getattr(self.ctx, "global_expr_map", {}) or {}).get(name)
+            # Two blocks can each declare a variable of one name.
+            key = id(value) if own else name
             global_binding = self._security_identifier_is_global_binding(node)
-            if name in global_expr_map and name not in resolving:
+            if value is not None and key not in resolving:
                 def source():
                     if (global_binding
-                            and self._security_tf_reads_reassigned(global_expr_map[name])
+                            and self._security_tf_reads_reassigned(value)
                             and self._security_tf_replay_closure({name})[0]):
                         # The first bar computes it at the declaration, before
                         # the reassignments after it. Keep each authored read.
                         return None
-                    return self._substitute_tf_input_reads(
-                        global_expr_map[name], resolving | {name}, memo)
+                    return self._substitute_tf_input_reads(value, resolving | {key}, memo)
 
-                value = memo.read((name, global_binding), source)
-                if value is None:
+                expanded = memo.read((key, global_binding), source)
+                if expanded is None:
                     self._security_tf_mutable_reads.add(name)
                     return node
-                return value
-            if name in resolving:
+                return expanded
+            if key in resolving:
                 memo.cuts += 1
             if name in self._global_mutable_infos and global_binding:
                 # Reassigned: its member holds its initial value before the
@@ -2467,7 +2519,8 @@ class SecurityEmitter:
                 expanded = self._substitute_tf_input_reads(value, resolving)
                 if expanded is not value:
                     return expression(expanded, {})
-                known = self._known_vars.get(value.name)
+                known = (None if self._security_tf_inventory().index.own_value(value)[0]
+                         else self._known_vars.get(value.name))
                 if isinstance(known, (int, float, bool)):
                     literal = BoolLiteral if isinstance(known, bool) else NumberLiteral
                     return literal(value=known, loc=value.loc)
@@ -2826,7 +2879,6 @@ class SecurityEmitter:
         function or method that (transitively) does: its index and the globals
         those requests can be registered with. Of a request's arguments only
         the payload waits for the bars."""
-        expressions = getattr(self.ctx, "global_expr_map", {}) or {}
         scopes = getattr(self.ctx, "identifier_binding_scopes", {}) or {}
 
         def reads(nodes) -> tuple[set[str], bool]:
@@ -2834,6 +2886,7 @@ class SecurityEmitter:
             whether they read a parameter or a local too."""
             names: set[str] = set()
             local = False
+            followed: set[int] = set()
             pending = [node for node in nodes if isinstance(node, ASTNode)]
             while pending:
                 for part, _depth in iter_ast_nodes(pending.pop()):
@@ -2841,10 +2894,12 @@ class SecurityEmitter:
                         continue
                     if not self._security_identifier_is_global_binding(part):
                         local = local or scopes.get(id(part)) is not None
-                    elif part.name not in names:
-                        names.add(part.name)
-                        if part.name in expressions:
-                            pending.append(expressions[part.name])
+                        continue
+                    names.add(part.name)
+                    value = self._security_declared_value(part)
+                    if value is not None and id(value) not in followed:
+                        followed.add(id(value))
+                        pending.append(value)
             return names, local
 
         def registered(statements) -> set[str] | None:
@@ -2942,16 +2997,16 @@ class SecurityEmitter:
         the declarations of the globals it reads."""
         if seen is None:
             seen = set()
-        global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
         for child in self._walk_ast(node):
             if (not isinstance(child, Identifier)
                     or not self._security_identifier_is_global_binding(child)):
                 continue
             if child.name in self._global_mutable_infos:
                 return True
-            if child.name in global_expr_map and child.name not in seen:
-                seen.add(child.name)
-                if self._security_tf_reads_reassigned(global_expr_map[child.name], seen):
+            value = self._security_declared_value(child)
+            if value is not None and id(value) not in seen:
+                seen.add(id(value))
+                if self._security_tf_reads_reassigned(value, seen):
                     return True
         return False
 
@@ -3052,7 +3107,6 @@ class SecurityEmitter:
         """
         from .visit_expr import _BUILTIN_NAMESPACE_NAMES
 
-        expressions = getattr(self.ctx, "global_expr_map", {}) or {}
         memo = BindingMemo()
 
         def reads(value, local=frozenset(), active=frozenset()):
@@ -3126,9 +3180,8 @@ class SecurityEmitter:
                         writes = [stmt for stmt in writes
                                   if self._security_tf_assigns(stmt, {name})]
                     return per_bar(writes, frozenset(), active | {key})
-                if name in expressions:
-                    return per_bar(expressions[name], frozenset(), active | {key})
-                return False
+                given = self._security_declared_value(value)
+                return given is not None and per_bar(given, frozenset(), active | {key})
             if isinstance(value, Subscript):
                 return True
             if isinstance(value, MemberAccess):
@@ -3235,10 +3288,10 @@ class SecurityEmitter:
             if name in self._global_mutable_infos:
                 reads.add(name)
                 return True
-            value = (getattr(self.ctx, "global_expr_map", {}) or {}).get(name)
-            if value is None or name in seen:
+            value = self._security_declared_value(node)
+            if value is None or id(value) in seen:
                 return value is not None
-            seen.add(name)
+            seen.add(id(value))
             if self._security_tf_reads_reassigned(value):
                 reads.add(name)
                 return True
