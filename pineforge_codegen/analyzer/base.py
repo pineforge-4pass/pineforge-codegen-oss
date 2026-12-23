@@ -6891,7 +6891,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         )
 
     def _check_object_name(
-        self, node: VarDecl | ForInStmt, name: str, spec: TypeSpec | None,
+        self, node: VarDecl | ForInStmt, stored: str, spec: TypeSpec | None,
         constructor: str | None = None,
     ) -> None:
         """An object can't have the name of a namespace the script uses."""
@@ -6899,15 +6899,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         if object_type not in self._udt_fields or not self._is_source_form(node):
             return
         notes = node.annotations or {}
-        authored = notes.get(AUTHORED_LOCAL_NAMES, {}).get(name, name)
-        authored = notes.get(AUTHORED_SCRIPT_NAMES, {}).get(name, authored)
+        name = notes.get(AUTHORED_LOCAL_NAMES, {}).get(stored, stored)
+        name = notes.get(AUTHORED_SCRIPT_NAMES, {}).get(stored, name)
         # Every script that trades uses ``strategy``.
-        if authored == "strategy" or authored in self._value_bindings.used_namespaces:
+        if name == "strategy" or name in self._value_bindings.used_namespaces:
             location = node.loc
             if isinstance(node, ForInStmt):
-                location = dict(notes.get("declaration_names", ())).get(authored, location)
+                location = dict(notes.get("declaration_names", ())).get(name, location)
             self._error(
-                f"Invalid object name: {authored}. "
+                f"Invalid object name: {name}. "
                 "Namespaces of built-ins cannot be used.",
                 location,
             )
