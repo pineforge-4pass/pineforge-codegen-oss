@@ -5568,44 +5568,24 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         *,
         symbol_scope: str | None = None,
     ) -> None:
-        """Record collection metadata without erasing another callable's local.
+        """Only a script binding can update the script's type table.
 
-        ``symbol_scope`` is supplied for reassignments so a UDF that mutates a
-        top-level collection keeps updating the top-level binding.  A VarDecl
-        inside an active callable is necessarily lexical to that callable.
-        UDT TypeSpecs retain their established registry path; this overlay is
-        intentionally limited to array/map/matrix dispatch.
+        A reassignment inside a function follows the scope of its target.
+        Local objects keep their type on the symbol and in callable_name_types.
+        Like a scalar, an object hides an outer collection in its own block.
         """
-        callable_key = (
-            self._collection_scope_stack[-1]
-            if self._collection_scope_stack
-            else None
-        )
-        if (callable_key is not None
-                and symbol_scope != "global"
-                and self._block_node_stack):
-            owner_id = id(self._block_node_stack[-1])
-            self._block_collection_owners[owner_id] = callable_key
-            self._block_collection_types.setdefault(owner_id, {})[name] = (
-                spec if spec.kind in {"array", "map", "matrix"} else None
-            )
-            if spec.kind in {"array", "map", "matrix"}:
-                return
-        if spec.kind not in {"array", "map", "matrix"}:
-            # Primitive locals have no collection metadata to export and must
-            # not overwrite a same-named top-level collection.  Preserve the
-            # established UDT registry path until UDT identity gets its own
-            # lexical migration.
-            if (callable_key is not None
-                    and symbol_scope != "global"
-                    and spec.kind == "primitive"):
-                return
+        if not self._collection_scope_stack or symbol_scope == "global":
             self._collection_types[name] = spec
             return
-        if callable_key is not None and symbol_scope != "global":
-            self._func_collection_types.setdefault(callable_key, {})[name] = spec
-            return
-        self._collection_types[name] = spec
+
+        owner = self._collection_scope_stack[-1]
+        collection = spec if spec.kind in {"array", "map", "matrix"} else None
+        if self._block_node_stack:
+            owner_id = id(self._block_node_stack[-1])
+            self._block_collection_owners[owner_id] = owner
+            self._block_collection_types.setdefault(owner_id, {})[name] = collection
+        elif collection is not None:
+            self._func_collection_types.setdefault(owner, {})[name] = collection
 
     def _only_na(self, expr: ASTNode | None, choices: bool = False) -> NaLiteral | None:
         """The first written ``na`` of a value that is nothing else: the word

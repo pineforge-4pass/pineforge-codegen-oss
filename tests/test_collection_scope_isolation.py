@@ -13,7 +13,11 @@ import pytest
 from tests._legacy_cpp import legacy_cpp, legacy_tickerid_cpp
 from tests._list_memory import without_list_memory
 from pineforge_codegen import transpile
+from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.errors import CompileError
+from pineforge_codegen.lexer import Lexer
+from pineforge_codegen.parser import Parser
+from pineforge_codegen.symbols import TypeSpec
 from tests._compile import compile_cpp
 
 
@@ -711,6 +715,140 @@ def test_nonpersistent_local_collection_cannot_retype_global_scalar_member() -> 
     assert 'std::vector<std::string> slot = std::vector<std::string>' in cpp
     assert "slot = current_bar_.close;" in cpp
     compile_cpp(cpp, label="collection_scope_global_scalar_local_collection")
+
+
+@pytest.mark.parametrize("function, call", [
+    pytest.param("""last() =>
+    lines = array.from(line.new(bar_index, close, bar_index, close))
+    {local} = lines.get(0)
+    {local}.get_y1()""", "last()", id="line"),
+    pytest.param("""type Sample
+    float value
+last() =>
+    samples = array.from(Sample.new(close))
+    {local} = samples.get(0)
+    {local}.value""", "last()", id="user-type"),
+    pytest.param("""last() =>
+    labels = map.new<string, label>()
+    labels.put("a", label.new(bar_index, close))
+    if labels.contains("a")
+        {local} = labels.get("a")
+        {local}.get_y()
+    else
+        close""", "last()", id="map-in-block"),
+    pytest.param("""last() =>
+    lines = array.from(line.new(bar_index, close, bar_index, close))
+    result = 0.0
+    for {local} in lines
+        result := {local}.get_y1()
+    result""", "last()", id="loop"),
+    pytest.param("last(line {local}) => {local}.get_y1()",
+                 "last(line.new(bar_index, close, bar_index, close))", id="parameter"),
+])
+@pytest.mark.parametrize("reverse", [False, True], ids=["var-first", "function-first"])
+def test_script_var_keeps_its_initializer_beside_a_local_object(
+    function: str, call: str, reverse: bool,
+) -> None:
+    def emit(local: str) -> str:
+        return transpile(_ordered_source(
+            "Two names x", "var x = close", function.format(local=local),
+            f'if x > 0\n    strategy.entry("L", strategy.long, comment = str.tostring({call}))\n',
+            reverse,
+        ))
+
+    # Pine evaluates `var x = close` once at first reach. Renaming a local
+    # cannot change the script's assignment or the condition that reads it.
+    twin = emit("item")
+    expected = _body(twin, "void on_source_bar(")
+    assert expected.count("x = current_bar_.close;") == 1
+    assert (expected.index("if (!_pf_var_init_x) {") < expected.index("x = current_bar_.close;")
+            < expected.index("_pf_var_init_x = true;"))
+    actual = emit("x")
+    assert _body(actual, "void on_source_bar(") == expected
+    for cpp in (twin, actual):
+        assert "double x = na<double>();" in cpp
+
+
+def _analyze(source: str):
+    return Analyzer(Parser(Lexer(source).tokenize(), source=source).parse()).analyze()
+
+
+@pytest.mark.parametrize("collection", ["array<float>", "map<string,float>", "matrix<float>"])
+def test_local_object_leaves_the_script_collection_type_intact(collection: str) -> None:
+    context = _analyze(f'''//@version=6
+strategy("Two types")
+var {collection} x = na
+read() =>
+    lines = array.from(line.new(bar_index, close, bar_index, close))
+    x = lines.get(0)
+    x.get_y1()
+value = read()
+''')
+    # The script declares the collection explicitly. Only the local takes
+    # the element type of `lines`, even after the function scope closes.
+    assert str(context.collection_types["x"]) == collection
+    local = context.func_infos[0].node.body[1]
+    assert context.callable_name_types[id(local)][1] == TypeSpec.udt("line")
+
+
+def test_a_map_in_a_separate_function_does_not_rename_a_local_history() -> None:
+    context = _analyze('''//@version=6
+strategy("Two locals")
+type Bag
+    map<string, float> values
+count_items() =>
+    x = Bag.new(map.new<string, float>())
+    x.values.size()
+previous() =>
+    x = close
+    x[1]
+items = count_items()
+prior = previous()
+''')
+    # Only `previous` keeps a history. There is no script map whose
+    # storage would require a private name for this local.
+    assert "x" not in context.collection_types
+    assert "x" in context.func_series_vars["previous"]
+
+
+@pytest.mark.parametrize("owner", ["script", "function"])
+def test_persistent_map_keeps_its_type_beside_a_local_object(owner: str) -> None:
+    declaration = "var x = map.new<string, string>()"
+    start = (f"{declaration}\nread_map() =>" if owner == "script"
+             else f"read_map() =>\n    {declaration}")
+    cpp = transpile(f'''//@version=6
+strategy("Map beside a line")
+{start}
+    x.put("a", "text")
+    x.remove("a")
+height() =>
+    lines = array.from(line.new(bar_index, close, bar_index, close))
+    x = lines.get(0)
+    x.get_y1()
+message = read_map()
+level = height()
+''')
+    # Both declarations of the persistent map take string keys and values.
+    # The other function's line has no persistent storage.
+    assert "PineMap<std::string, std::string> x;" in cpp
+    assert ".remove(" in _body(cpp, "std::string read_map")
+    compile_cpp(cpp, label=f"map_beside_line_{owner}")
+
+
+def test_inferred_array_keeps_its_nullable_id_beside_a_local_object() -> None:
+    cpp = transpile('''//@version=6
+strategy("Array beside a line")
+items = array.from(close)
+x = bar_index == 0 ? items : na
+height() =>
+    lines = array.from(line.new(bar_index, close, bar_index, close))
+    x = lines.get(0)
+    x.get_y1()
+value = na(x) ? height() : x.get(0)
+''')
+    # The selection can give `x` a missing array ID as well as a live one.
+    assert any(line.startswith("    _PFArrayHistoryValue<") and line.endswith("> x;")
+               for line in cpp.splitlines())
 
 
 _LOOP_SHADOW_SOURCE = '''//@version=6
