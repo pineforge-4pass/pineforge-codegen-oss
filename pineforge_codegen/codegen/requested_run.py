@@ -849,7 +849,7 @@ class RequestedRunEmitter:
         members = [(index, name) for index, name in members if name != self._requested_streams]
         observed = "".join(f", _pf_value_{index}" for index, _name in members)
         traits = None
-        if (self._uses_map or self._uses_matrix or self._udt_defs
+        if (self._array_ids or self._uses_map or self._uses_matrix or self._udt_defs
                 or self._uses_array_slice_views or self._retained_alias_plan
                 or self._points_have_names):
             traits = self._checkpoint_traits_cpp_type()

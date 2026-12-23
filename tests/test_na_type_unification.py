@@ -167,8 +167,8 @@ _SELECTION_ROWS = [
             "value",
             True,
         ),
-        "std::vector<std::string> choose_array_string_na_first(",
-        # Hand-derived: an array<string> value and na produce array<string>.
+        "_PFArrayHistoryValue<std::vector<std::string>> choose_array_string_na_first(",
+        # Pine: na and a string array give a nullable string array ID.
     ),
     (
         "array-string-na-second",
@@ -178,8 +178,8 @@ _SELECTION_ROWS = [
             "value",
             False,
         ),
-        "std::vector<std::string> choose_array_string_na_second(",
-        # Hand-derived: an array<string> value and na produce array<string>.
+        "_PFArrayHistoryValue<std::vector<std::string>> choose_array_string_na_second(",
+        # Pine: a string array and na give a nullable string array ID.
     ),
     (
         "array-float-na-first",
@@ -189,8 +189,8 @@ _SELECTION_ROWS = [
             "value",
             True,
         ),
-        "std::vector<double> choose_array_float_na_first(",
-        # Hand-derived: an array<float> value and na produce array<float>.
+        "_PFArrayHistoryValue<std::vector<double>> choose_array_float_na_first(",
+        # Pine: na and a float array give a nullable float array ID.
     ),
     (
         "array-float-na-second",
@@ -200,8 +200,8 @@ _SELECTION_ROWS = [
             "value",
             False,
         ),
-        "std::vector<double> choose_array_float_na_second(",
-        # Hand-derived: an array<float> value and na produce array<float>.
+        "_PFArrayHistoryValue<std::vector<double>> choose_array_float_na_second(",
+        # Pine: a float array and na give a nullable float array ID.
     ),
     (
         "map-na-first",
@@ -660,8 +660,8 @@ else
     na
 """
     cpp = transpile(_script(source))
-    # Hand-derived: missing is vector<string>; the global string has an empty initial slot.
-    assert "std::vector<std::string> missing;" in cpp
+    # Pine: the string array has a missing ID; the string has an empty initial slot.
+    assert "_PFArrayHistoryValue<std::vector<std::string>> missing;" in cpp
     assert 'std::string selected = std::string("");' in cpp
     compile_cpp(cpp, label="if-expression-target-types")
 
@@ -728,7 +728,8 @@ export tint(color value) => value == na
     )
     # Hand-derived: typed parameters and comparison operands keep their authored types.
     assert "std::string take_text(" in cpp
-    assert "std::vector<std::string> take_array(" in cpp
+    # Pine: the function returns the missing ID it was passed.
+    assert "_PFArrayHistoryValue<std::vector<std::string>> take_array(" in cpp
     assert "double take_box(" in cpp
     # A string comparison returns bool and keeps its string parameter.
     assert "bool NaComparisons_v1__text(std::string " in cpp

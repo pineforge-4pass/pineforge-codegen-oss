@@ -1197,6 +1197,7 @@ class SecurityEmitter:
         for variants in (info.get("ta_variants") or {}).values():
             owned.update(variant["member_name"] for variant in variants)
         names = [saved for _ran, saved in self._security_loop_states.get(sec_id, {}).values()]
+        names.extend(self._security_array_vars.get(sec_id, ()))
         for declaration in self._runtime_security_declarations:
             name = self._script_state_member_name(declaration)
             if name in owned:
@@ -3327,7 +3328,7 @@ class SecurityEmitter:
             return "double"
         array = self._security_copied_array(name)
         if array is not None:
-            return self._type_spec_to_cpp(array)
+            return self._array_history_value_cpp_type(name) or self._type_spec_to_cpp(array)
         if getattr(info, "is_series", False):
             return self._series_type_for(name)
         return self._persistent_scalar_cpp_type(name, getattr(info, "pine_type", PineType.FLOAT))
@@ -7233,6 +7234,9 @@ class SecurityEmitter:
         locals -- ``na<double>()`` in a ``bool`` is true, in an ``int``
         undefined. Use the evaluator's storage width when it differs from the
         chart's, including a helper's integer history read."""
+        if (cpp_type and cpp_type.startswith("_PFArrayHistoryValue<")
+                and self._selection_node_is_na(value)):
+            return f"{cpp_type}{{}}"
         if cpp_type not in _SECURITY_SCALAR_CPP:
             return expr_cpp
         if value is None or isinstance(value, NaLiteral):
@@ -7718,7 +7722,8 @@ class SecurityEmitter:
             self._security_names = runtime_stack_local
 
             def activate_decl() -> None:
-                spec = self._callable_collection_bindings.get(id(stmt))
+                spec = (self._array_ids.bindings.get((id(stmt), stmt.name))
+                        or self._callable_collection_bindings.get(id(stmt)))
                 if spec is None:
                     inferred = self._type_spec_from_expr(stmt.value)
                     if (inferred is not None
@@ -7733,6 +7738,37 @@ class SecurityEmitter:
                     self._security_check_helper_varip(
                         stmt, plan["call_node"], sec_id=sec_id)
                 is_persistent_var = stmt.is_var or stmt.is_varip
+                array_spec = self._array_ids.bindings.get((id(stmt), stmt.name))
+                if array_spec is not None:
+                    cpp_type = self._nullable_local_array_type(stmt)
+                    func = plan["func_info"].name
+                    local = self._security_next_inline_name(sec_id, func, stmt.name)
+                    with self._security_array_typed(stmt, array_spec):
+                        initial = self._build_security_expr(
+                            sec_id, stmt.value, None, ta_results, resolving,
+                            security_mutable_names, runtime_stack_local, lines,
+                            expected_type=cpp_type)
+                    if is_persistent_var:
+                        self._security_series_tf_emitted_state.add((sec_id, id(stmt)))
+                        site = self._security_local_series_name(
+                            sec_id, func, stmt, stmt.name, plan["binding_stack"])
+                        saved = f"_pf_closed{site}"
+                        self._security_array_vars[sec_id][saved] = cpp_type
+                        # Repeated reaches on one bar share the live slot. A
+                        # recomputation starts again from the last closed bar.
+                        lines.extend((
+                            f"{pad}if (!{saved}_now) {{",
+                            f"{pad}    if ({saved}) {saved}_now.emplace({saved}->detached());",
+                            f"{pad}    else {saved}_now.emplace({initial});",
+                            f"{pad}}}",
+                            f"{pad}auto& {local} = *{saved}_now;",
+                        ))
+                    else:
+                        lines.append(f"{pad}{cpp_type} {local} = {initial};")
+                    active_bindings[stmt.name] = local
+                    self._security_local_cpp_types[local] = cpp_type
+                    activate_decl()
+                    return
                 if stmt.name in local_series_names or is_persistent_var:
                     # A local further out with this name is another variable.
                     binding = self._security_series_binding(
@@ -7887,17 +7923,21 @@ class SecurityEmitter:
                 series_name = self._security_series_binding_target(binding)
                 series_type = (self._security_series_types.get(series_name, "double")
                                if series_name is not None else None)
-                expr_cpp = self._build_security_expr(
-                    sec_id,
-                    stmt.value,
-                    None,
-                    ta_results,
-                    resolving,
-                    security_mutable_names,
-                    runtime_stack_local,
-                    lines,
-                    expected_type=series_type if stmt.op == ":=" else None,
-                )
+                array_spec = self._array_ids.bindings.get(self._history_declaration(stmt.target))
+                expected = (self._security_local_cpp_types.get(binding)
+                            if array_spec is not None else series_type)
+                with self._security_array_typed(stmt, array_spec) if array_spec else nullcontext():
+                    expr_cpp = self._build_security_expr(
+                        sec_id,
+                        stmt.value,
+                        None,
+                        ta_results,
+                        resolving,
+                        security_mutable_names,
+                        runtime_stack_local,
+                        lines,
+                        expected_type=expected if stmt.op == ":=" else None,
+                    )
                 if stmt.op != ":=" and self._index_int_width(stmt.target) is not None:
                     current = binding if series_name is None else _series_expr(series_name, "0")
                     rhs = self._index_int_update(
@@ -8134,7 +8174,8 @@ class SecurityEmitter:
 
             if isinstance(stmt, ExprStmt) and id(stmt) in own_writes:
                 made = own_writes[id(stmt)]
-                spec = self._callable_collection_bindings[id(made)]
+                spec = (self._array_ids.bindings.get((id(made), made.name))
+                        or self._callable_collection_bindings[id(made)])
                 values = {}
                 for operand, slot in self._security_stored_operands(stmt.expr, spec):
                     double = self._element_is_double(slot)
@@ -9177,6 +9218,11 @@ class SecurityEmitter:
             and (call := self._security_collection_call(stmt.value)) is not None
             and call[0] not in ("slice", "concat")
         }
+        # A nullable declaration has request-local storage even when the
+        # constructor is a later assignment, or the only value so far is na.
+        ids = {(id(stmt), stmt.name): stmt for stmt in statements
+               if isinstance(stmt, VarDecl) and (id(stmt), stmt.name) in self._array_ids.bindings}
+        id_writes = {}
         writes = {id(stmt.expr): stmt for stmt in statements if isinstance(stmt, ExprStmt)}
         takes = {
             id(stmt.value) for stmt in (*statements, *func.body[-1:])
@@ -9197,6 +9243,9 @@ class SecurityEmitter:
             elif isinstance(receiver, Identifier):
                 if id(node) in writes:
                     written[id(writes[id(node)])] = receiver.name
+                    declaration = self._history_declaration(receiver)
+                    if declaration in ids:
+                        id_writes[id(writes[id(node)])] = ids[declaration]
                     allowed.add(id(receiver))
                 elif id(node) in takes and method in _SECURITY_TAKING_METHODS:
                     allowed.add(id(receiver))
@@ -9214,6 +9263,7 @@ class SecurityEmitter:
             write: made[name] for write, name in written.items()
             if name in made and name not in shared and declared[name] == 1
         }
+        found.update(id_writes)
         return found
 
     def _security_lowers_writes(self, sec_id) -> bool:
@@ -10989,7 +11039,8 @@ class SecurityEmitter:
             if array is not None:
                 # A bar that is still open is worked out again, from the array
                 # as the last closed bar left it.
-                closed = self._own_arrays(f"*{init_flag}")
+                closed = (f"{init_flag}->detached()" if node.name in self._array_ids.members
+                          else self._own_arrays(f"*{init_flag}"))
                 lines.append(f"{pad}if ({init_flag}) {state_name} = {closed};")
                 lines.append(f"{pad}else {state_name} = {expr_cpp};")
             elif getattr(info, "is_series", False):
@@ -11442,10 +11493,11 @@ class SecurityEmitter:
                     and self._security_copied_array(name) is not None):
                 # Its elements: after a concat, a copied array can be the same array.
                 state = self._security_state_name(sec_id, name)
+                saved = (f"{state}.detached()" if name in self._array_ids.members
+                         else f"{state}.begin(), {state}.end()")
                 lines.append(
                     f"{'    ' * indent}if ({self._security_history_complete(sec_id)}) "
-                    f"{self._security_init_flag_name(sec_id, name)}.emplace("
-                    f"{state}.begin(), {state}.end());")
+                    f"{self._security_init_flag_name(sec_id, name)}.emplace({saved});")
         return followed
 
     def _collect_security_ta_indices(self, expr_node, resolving: set[str] | None = None) -> set[int]:
@@ -12233,6 +12285,7 @@ class SecurityEmitter:
             return
         start = len(lines)
         self._security_loop_states[item["sec_id"]] = loops = {}
+        self._security_array_vars[item["sec_id"]] = array_vars = {}
         outer = (getattr(self, "_security_shared_calls", None),
                  getattr(self, "_security_shared_definitions", None),
                  getattr(self, "_security_shared_globals", None),
@@ -12343,6 +12396,16 @@ class SecurityEmitter:
             commits.append(f"        if ({member}_sample) {member}_open = !{complete};")
         commits.extend(f"        if ({ran} && {complete}) {saved}.reset();"
                        for ran, saved in loops.values())
+        if array_vars:
+            # The optional records first reach, distinct from a reached na ID.
+            # Keep the final value only when this requested bar closes.
+            definitions = [
+                f"        std::optional<{cpp_type}> {saved}_now;"
+                for saved, cpp_type in array_vars.items()
+            ] + definitions
+            commits.extend(
+                f"        if ({complete} && {saved}_now) {saved}.emplace({saved}_now->detached());"
+                for saved in array_vars)
         if pushes:
             # Commit after all reads have seen the previous requested bar.
             commits.extend(
@@ -13563,6 +13626,11 @@ class SecurityEmitter:
         argument_values: dict[int, _SecurityArgumentSample] | None = None,
     ) -> str:
         """Build C++ expression for a security evaluator."""
+        if expected_type is None and isinstance(expr_node, (IfStmt, SwitchStmt, Ternary)):
+            expected_type = self._array_history_value_expr_cpp_type(expr_node)
+        if (expected_type and expected_type.startswith("_PFArrayHistoryValue<")
+                and self._selection_node_is_na(expr_node)):
+            return f"{expected_type}{{}}"
         if expected_type in ("std::string", "int64_t") and self._selection_node_is_na(expr_node):
             return f"na<{expected_type}>()"
         if expr_node is None:
@@ -14432,6 +14500,9 @@ class SecurityEmitter:
                     sec_id, expr_node.false_val, ta_range, ta_results, resolving, security_mutable_names,
                     helper_binding_stack, emitted_lines, expected_type=expected_type,
                 )
+            if expected_type and expected_type.startswith("_PFArrayHistoryValue<"):
+                cond = self._coerce_bool_expr(cond, expr_node.condition)
+                return f"(({cond}) ? {expected_type}({tv}) : {expected_type}({fv}))"
             if expected_type in ("std::string", "int64_t"):
                 if expected_type == "int64_t":
                     tv = self._security_local_value(
@@ -14459,11 +14530,13 @@ class SecurityEmitter:
             cond = self._coerce_bool_expr(cond, expr_node.condition)
             return f"(({cond}) ? ({tv}) : ({fv}))"
 
-        if isinstance(expr_node, IfStmt):
+        if isinstance(expr_node, IfStmt) or (
+                isinstance(expr_node, SwitchStmt) and expected_type
+                and expected_type.startswith("_PFArrayHistoryValue<")):
             return self._security_requested_if_expr(expr_node, (
                 sec_id, ta_range, ta_results, resolving, security_mutable_names,
                 helper_binding_stack, emitted_lines,
-            ))
+            ), expected_type)
 
         if isinstance(expr_node, SwitchStmt):
             # Pure lets retain substitution. Writes to an enclosing binding
@@ -15101,7 +15174,8 @@ class SecurityEmitter:
             part if index % 2 else self._rewrite_security_cpp(part, sec_id, mutable_names, stack)
             for index, part in enumerate(re.split(f"({written})", result)))
 
-    def _security_requested_if_expr(self, node: IfStmt | SwitchStmt, args: tuple) -> str:
+    def _security_requested_if_expr(self, node: IfStmt | SwitchStmt, args: tuple,
+                                    expected_type: str | None = None) -> str:
         """Keep the statement emitter, with requested reads and lexical storage.
 
         Bind reads by AST identity, not by spelling: expanding a global's
@@ -15227,8 +15301,10 @@ class SecurityEmitter:
             "types": types, "args": args,
         }
         try:
+            array_id = (expected_type if expected_type
+                        and expected_type.startswith("_PFArrayHistoryValue<") else None)
             return self._security_render_fallback(
-                node, args, set(), render=lambda: self._selection_value_expr(node))
+                node, args, set(), render=lambda: self._selection_value_expr(node, array_id))
         finally:
             self._security_selection_context = saved
 

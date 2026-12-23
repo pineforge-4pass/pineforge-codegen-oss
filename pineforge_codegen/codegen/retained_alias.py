@@ -60,7 +60,7 @@ def _select(cg, plan):
         return
     nodes = [node for node, _ in iter_ast_nodes(cg.ctx.ast)]
     top = {id(node) for node in cg.ctx.ast.body}
-    stable = cg._stable_var_array_names()
+    stable = cg._stable_var_array_names() - cg._array_ids.members.keys()
     shadowed = set()
     for node in nodes:
         if isinstance(node, (FuncDef, MethodDef)):
@@ -232,7 +232,13 @@ def _select(cg, plan):
 def prepare(cg):
     plan = cg._retained_alias_plan = RetainedAliasPlan()
     used_sources = _select(cg, plan) or ()
-    plan.types |= cg._copied_types
+    # A nullable field already has a name of its own. Only the other
+    # array fields of a copied record need a retained field manager.
+    plan.types.update(
+        record for record in cg._copied_types
+        if any(spec is not None and spec.kind == "array"
+               and (record, name) not in cg._array_ids.fields
+               for name, spec in cg._udt_field_type_specs[record].items()))
     if not plan:
         return
     used = set(cg._all_member_names)
@@ -251,6 +257,8 @@ def prepare(cg):
         cg._all_member_names.add(name)
     for type_name in sorted(cg._copied_types):
         for _field, field_cpp in cg._udt_array_fields(type_name):
+            if (type_name, _field) in cg._array_ids.fields:
+                continue
             if field_cpp not in plan.copies:
                 name = cg._allocate_generated_cpp_name("_pf_retained_copies", used)
                 plan.copies[field_cpp] = name

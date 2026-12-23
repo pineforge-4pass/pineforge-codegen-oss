@@ -216,6 +216,8 @@ class _Walk:
         """Whether the C++ of the declaration ``line`` refers to the array of a
         name instead of copying it."""
         gen = self.gen
+        if (id(line), line.name) in gen._array_ids.bindings:
+            return False
         if line.is_var or line.is_varip:
             return (id(line) in gen._direct_program_var_decl_nodes
                     and line.name in gen._retained_alias_plan.aliases)
@@ -229,7 +231,8 @@ class _Walk:
             return
         gen = self.gen
         refers = gen._reads_lasting_array(node) and all(
-            gen._udt_array_field_cpp(specs[field], type_name) is not None
+            (type_name, field) not in gen._array_ids.fields
+            and gen._udt_array_field_cpp(specs[field], type_name, field) is not None
             for type_name, specs in gen._udt_field_type_specs.items()
             if specs.get(field) is not None and specs[field].kind == "array")
         self._bind((_FIELD, field), value, keeps=True, reference=refers)
@@ -476,7 +479,7 @@ class _Walk:
             # An array parameter is a C++ reference, unless the function reads
             # its past or it can be missing.
             refers = (names[index][1] not in series
-                      and (info.name, index) not in gen.ctx.nullable_array_parameters)
+                      and (info.name, index) not in gen._array_ids.parameters)
             if refers:
                 self.references |= {(names[index], name) for name, kind in _parts(value)
                                     if kind is PLACE and name[0] == _FIELD}
@@ -554,6 +557,10 @@ def _changes_array(node, fields) -> bool:
 def arrays_have_names(gen) -> bool:
     """Whether a copy of an array has to be one more name of it in the C++ of
     this script, because a change of the array would miss the copy."""
+    # A copied object gives each nullable field a second name. These fields
+    # use the array's own bar boundary instead of the retained field manager.
+    if any(record in gen._copied_types for record, _ in gen._array_ids.fields):
+        return True
     walk = _Walk(gen)
     if not any(_changes_array(node, walk.fields) for node, _ in iter_ast_nodes(gen.ctx.ast)):
         return False

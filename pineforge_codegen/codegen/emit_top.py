@@ -1046,6 +1046,28 @@ class TopLevelEmitter:
             from .array_slice import checkpoint_traits as slice_checkpoint_traits
             lines[vector_traits_start:] = [slice_checkpoint_traits(checkpoint_traits)]
 
+        if self._array_ids:
+            # The vector traits save both the binding and the elements of
+            # a named array. A missing ID needs neither.
+            lines.extend([
+                "template <typename _PFVector>",
+                f"struct {checkpoint_traits}<_PFArrayHistoryValue<_PFVector>> {{",
+                "    using handle = _PFArrayHistoryValue<_PFVector>;",
+                f"    using vector_traits = {checkpoint_traits}<_PFVector>;",
+                "    using snapshot_type = std::optional<typename vector_traits::snapshot_type>;",
+                "    static snapshot_type take(const handle& value) {",
+                "        if (value.is_na()) return std::nullopt;",
+                "        return vector_traits::take(value.get());",
+                "    }",
+                "    static void restore(handle& value, const snapshot_type& snapshot) {",
+                "        if (!snapshot) { value = handle{}; return; }",
+                "        if (value.is_na()) value = handle(_PFVector{});",
+                "        vector_traits::restore(value.get(), *snapshot);",
+                "    }",
+                "};",
+                "",
+            ])
+
         if self._udt_has_array_fields():
             # A UDT array field: its binding, and the contents of an array it
             # owns (an aliased script array is checkpointed as itself).
@@ -1172,6 +1194,7 @@ class TopLevelEmitter:
             names.update(self._security_owned_ta_clock_members(sec_id))
             names.update(self._security_period_members(sec_id))
             names.update(self._security_loop_copies(sec_id, cells=False))
+            names.update(self._security_array_vars.get(sec_id, ()))
             names.update(
                 self._security_ohlc_hist_series_cpp(sec_id, field)
                 for field in self._security_ohlc_hist_fields_by_sec.get(sec_id, ())
@@ -1220,6 +1243,7 @@ class TopLevelEmitter:
             or getattr(self, "_udt_defs", {})
             or getattr(self, "_uses_array_slice_views", False)
             or getattr(self, "_retained_alias_plan", None)
+            or self._array_ids
             or self._points_have_names
         )
         journal_members = getattr(self, "_array_journal_members", {})
@@ -3127,11 +3151,17 @@ class TopLevelEmitter:
                     fi, i, PINE_TYPE_TO_CPP.get(pt, "double"))
             else:
                 cpp_t = "double"
+            nullable = self._array_ids.parameters.get((fi.name, i))
+            if (nullable is not None and spec is None and p not in self._current_func_series_params
+                    and (i >= len(variant_param_types) or variant_param_types[i] in (
+                        PineType.NA, PineType.UNKNOWN))):
+                spec = nullable
+                cpp_t = self._type_spec_to_cpp(spec)
             if spec is not None and spec.kind == "array" and p not in self._current_func_series_params:
                 # A nullable ID can be passed without materializing the vector
                 # before the callee has had a chance to test na().
                 cpp_t = (f"_PFArrayHistoryValue<{cpp_t}>"
-                         if (fi.name, i) in self.ctx.nullable_array_parameters
+                         if nullable is not None
                          else f"{cpp_t}&")
                 if not cpp_t.endswith("&"):  # handed over as a list of its own
                     note_list(self, node, cpp_t, 0, ("parameter", i))
@@ -3198,6 +3228,11 @@ class TopLevelEmitter:
             ret_type = self._type_spec_to_cpp(self._array_return_spec(fi))
         else:
             ret_type = PINE_TYPE_TO_CPP.get(fi.return_type, "double")
+        if fi.name in self._array_ids.returns and (
+                own_return is None or own_return.kind == "array"):
+            spec = own_return or self._array_ids.returns[fi.name]
+            spec = self._array_widths.widen(spec, {("return", fi.name)})
+            ret_type = f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
         ret_type = self._index_int_type(ret_type, (id(node), None))
         if (ret_type in self._udt_names_by_cpp_type
                 or self._is_nullable_collection_cpp_type(ret_type)

@@ -179,15 +179,6 @@ for element, value, expected in (
     ), 1)
 
 
-for helper_name, binding, argument in (
-    ("array_helper", "b = a[1]\n", "b"),
-    ("array_direct_helper", "", "a[1]"),
-):
-    SUCCESS[helper_name] = (witness(
-        "read(array<float> x) => x.size()\na = array.from(close)\n"
-        + binding + f"r = read({argument})\nvalid = r == (bar_index == 0 ? 0 : 1)\n"), 1)
-
-
 ERRORS = {
     "array_direct_method": (HEADER + "var a = array.new<float>()\nr = (a[1]).size()\n", NA_ARRAY_MESSAGE),
     "array_bound_method": (HEADER + "var a = array.new<float>()\nb = a[1]\nr = b.size()\n", NA_ARRAY_MESSAGE),
@@ -204,6 +195,16 @@ ERRORS = {
     "udt_field": (HEADER + "type Cell\n    int value\na = Cell.new(bar_index)\nb = a[20]\nr = b.value\n", "UDT access on na"),
     "legacy_assignment_missing": (HEADER + "a = array.new<float>()\na[20] := 3.0\n", "Array history element index is out of bounds."),
 }
+# On the first bar a[1] is na. Passing that ID on is safe, but TradingView
+# stops at x.size() inside the function, just as it does at the call site.
+for helper_name, binding, argument in (
+    ("array_helper", "b = a[1]\n", "b"),
+    ("array_direct_helper", "", "a[1]"),
+):
+    ERRORS[helper_name] = (
+        HEADER + "read(array<float> x) => x.size()\na = array.from(close)\n"
+        + binding + f"r = read({argument})\n", NA_ARRAY_MESSAGE)
+
 # The engine failure code each case stops with (read off a run against a built
 # library): the run ends with the engine's own code, it does not crash.
 FAILURE_CODES = {
@@ -212,6 +213,9 @@ FAILURE_CODES = {
     "array_bound_namespace": "pine_na_reference",
     "array_bound_far": "pine_na_reference",
     "array_bound_na_branch": "pine_na_reference",
+    # The helper makes the same call on the same missing ID.
+    "array_helper": "pine_na_reference",
+    "array_direct_helper": "pine_na_reference",
     "matrix_direct": "pine_na_reference",
     "matrix_bound": "pine_na_reference",
     "map_direct": "pine_na_reference",
@@ -225,12 +229,7 @@ FAILURE_CODES = {
 @pytest.mark.parametrize("name", sorted(SUCCESS))
 def test_success_shapes_transpile_and_compile(name):
     cpp = transpile(SUCCESS[name][0])
-    if name in ("array_helper", "array_direct_helper"):
-        # A history that reaches a user function's parameter stays the copy
-        # it was (a ``std::vector&`` holds no na array).
-        assert "_pf_collection_hist_a.value(1)" in cpp
-        assert "_pf_collection_hist_a.reference(1)" not in cpp
-    elif name.startswith("array") or name in ("probe", "empty_array"):
+    if name.startswith("array") or name in ("probe", "empty_array"):
         assert "_PFArrayHistoryValue<std::vector<" in cpp
         assert "b = a[1];" not in cpp
     compile_cpp(cpp, label=name)
@@ -238,7 +237,12 @@ def test_success_shapes_transpile_and_compile(name):
 
 @pytest.mark.parametrize("name", sorted(ERRORS))
 def test_runtime_error_shapes_transpile_and_compile(name):
-    compile_cpp(transpile(ERRORS[name][0]), label=name)
+    cpp = transpile(ERRORS[name][0])
+    if name in ("array_helper", "array_direct_helper"):
+        # The prior array's ID, including na, reaches the parameter.
+        assert "_pf_collection_hist_a.reference(1)" in cpp
+        assert "_pf_collection_hist_a.value(1)" not in cpp
+    compile_cpp(cpp, label=name)
 
 
 def test_success_witnesses_run_without_signals(tmp_path):

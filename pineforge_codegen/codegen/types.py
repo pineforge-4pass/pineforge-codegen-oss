@@ -425,7 +425,7 @@ class TypeInferer:
         )
 
     def _udt_array_field_cpp(self, spec: TypeSpec | None,
-                             type_name: str | None = None) -> str | None:
+                             type_name: str, name: str) -> str | None:
         """The record storage type of a UDT array field.
 
         Bar-local types keep ``_PFArrayField<T>``. Proven direct retained
@@ -433,6 +433,9 @@ class TypeInferer:
         creation-bar handle; other fields retain vectors."""
         if spec is None or spec.kind != "array" or spec.element is None:
             return None
+        if (type_name, name) in self._array_ids.fields:
+            spec = self._array_widths.widen(spec, {("field", type_name, name)})
+            return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
         retained = getattr(self, "_retained_alias_plan", None)
         if retained is not None and type_name in retained.types:
             return retained.field_cpp(self, spec)
@@ -450,13 +453,14 @@ class TypeInferer:
             if name not in omitted
             and (field_cpp := self._udt_array_field_cpp(
                 self._array_widths.widen(spec, {("field", type_name, name)}),
-                type_name)) is not None
+                type_name, name)) is not None
         ]
 
     def _udt_has_array_fields(self) -> bool:
         """Whether any emitted UDT record holds a ``_PFArrayField``."""
         return any(
-            self._udt_array_field_cpp(spec, type_name) is not None
+            (type_name, name) not in self._array_ids.fields
+            and self._udt_array_field_cpp(spec, type_name, name) is not None
             for type_name, specs in self._udt_field_type_specs.items()
             if type_name in self._udt_defs
             and type_name in self._udt_bar_local_types()
@@ -475,7 +479,7 @@ class TypeInferer:
             return None
         return self._udt_array_field_cpp(
             self._type_spec_from_expr(node),
-            owner_spec.name)
+            owner_spec.name, node.member)
 
     # Builtin namespaces whose calls never return a user object.
     _NO_USER_OBJECT_NAMESPACES = frozenset({
@@ -652,6 +656,8 @@ class TypeInferer:
         # value_cpp. Preserve the authored missing ID before wrapping a value.
         if isinstance(value_node, NaLiteral) or value_cpp == "na<double>()":
             return f"{field_cpp}()"
+        if field_cpp.startswith("_PFArrayHistoryValue<"):
+            return f"{field_cpp}({value_cpp})"
         name = value_node.name if isinstance(value_node, Identifier) else None
         alias = f"{field_cpp}::alias"
         retained = getattr(self, "_retained_alias_plan", None)
@@ -690,7 +696,8 @@ class TypeInferer:
                 type_name, {}
             ).items()
             if spec is not None and spec.kind == "array"
-            and (self._udt_array_field_cpp(spec, type_name) is None
+            and ((type_name, field_name) in self._array_ids.fields
+                 or self._udt_array_field_cpp(spec, type_name, field_name) is None
                  or (retained is not None and type_name in retained.types))
         )
 
@@ -4653,10 +4660,6 @@ class TypeInferer:
                     and spec.name in {"int", "int64"}
                     and self._selection_contains_bare_na(node.value)):
                 return self._selection_result_cpp_type(node.value, spec)
-        history_value_cpp = (self._array_history_value_cpp_type(node.name)
-                             if not getattr(self, "_active_func_name", None) else None)
-        if history_value_cpp is not None:
-            return history_value_cpp
         plan = getattr(self, "_array_widths", None)
         if plan is not None:
             spec = plan.specs.get(id(node)) or (
@@ -8261,6 +8264,9 @@ class TypeInferer:
     ) -> str:
         """An analyzed tuple element, preserving local and variant storage."""
         expr = literal.elements[index]
+        array_id = self._array_history_value_expr_cpp_type(expr)
+        if array_id is not None:
+            return array_id
         binding = self._assignment_binding(expr) if isinstance(expr, Identifier) else None
         if binding in local_types:
             cpp_type = local_types[binding]

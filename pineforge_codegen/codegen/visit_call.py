@@ -733,6 +733,9 @@ class CallVisitor:
                 field_spec = self._array_widths.widen(
                     field_spec, {("field", type_name, f.name)})
                 f_cpp_type = self._type_spec_to_cpp(field_spec)
+                array_field = self._udt_array_field_cpp(field_spec, type_name, f.name)
+                if (type_name, f.name) in self._array_ids.fields:
+                    f_cpp_type = array_field
                 if f_cpp_type == "int":
                     f_cpp_type = "int64_t"
                 f_cpp_type = self._index_int_type(f_cpp_type, (type_name, f.name))
@@ -764,8 +767,6 @@ class CallVisitor:
                 elif (self._is_nullable_collection_cpp_type(f_cpp_type)
                       and val == "na<double>()"):
                     val = f"{f_cpp_type}{{}}"
-                array_field = self._udt_array_field_cpp(
-                    field_spec, type_name)
                 if array_field is not None:
                     val = (f"{array_field}()" if val == "na<double>()"
                            else self._udt_array_field_value(
@@ -1699,7 +1700,6 @@ class CallVisitor:
                 continue
             if (self._is_na_expr(arg) or self._array_arg_kind(arg) != "keep"
                     or self._selection_contains_na(arg)
-                    and (func_info.name, index) not in self.ctx.nullable_array_parameters
                     or self._arrays_have_names and not isinstance(arg, Identifier)):
                 return True
         return False
@@ -1709,6 +1709,8 @@ class CallVisitor:
         ``index`` of ``func_info``. A parameter without a type takes an array
         in one call and may take a number in the next."""
         params = list(getattr(getattr(func_info, "node", None), "params", None) or ())
+        if (func_info.name, index) in self._array_ids.parameters:
+            return False
         if (index < len(params)
                 and params[index] in self.ctx.func_series_vars.get(func_info.name, ())):
             return False
@@ -1728,7 +1730,6 @@ class CallVisitor:
         variable is one more name of its array: a field that the callee gives
         another array does not take the parameter with it."""
         if (not self._arrays_have_names or isinstance(arg, Identifier)
-                or (func_info.name, index) in self.ctx.nullable_array_parameters
                 or not self._hands_on_array(func_info, index, arg, call)):
             return cpp
         return f"{self._name_array_cpp}({cpp})"
@@ -2040,6 +2041,11 @@ class CallVisitor:
             func_info, param_index,
             self._call_param_spec(
                 func_info, param_index, site, self._called_param_specs(call_node)))
+        nullable = self._array_ids.parameters.get((func_info.name, param_index))
+        if nullable is not None and (param_spec is None or param_spec.kind == "array"):
+            vector = self._type_spec_to_cpp(param_spec or nullable)
+            return self._visit_rhs_value(
+                arg_node, target_cpp_type=f"_PFArrayHistoryValue<{vector}>")
         number_cpp = self._func_param_int_cpp_type(func_info, param_index, site)
         params = getattr(func_info.node, "params", None) or ()
         key = (id(func_info.node), params[param_index]) if param_index < len(params) else None

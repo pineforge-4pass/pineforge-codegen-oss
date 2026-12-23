@@ -245,7 +245,7 @@ class StmtVisitor:
             if is_callable_binding:
                 self._activate_callable_collection_binding(
                     node.name,
-                    activation_spec,
+                    self._array_ids.bindings.get((id(node), node.name), activation_spec),
                 )
             metadata = getattr(
                 self.ctx, "var_member_metadata_by_node", {}
@@ -321,6 +321,9 @@ class StmtVisitor:
             note_tuple_lists(self, node, tuple_cpp_types, lines[written_from:], pad)
             tuple_array_specs = {}
             for name, cpp_type in zip(node.names, tuple_cpp_types):
+                if (spec := self._array_ids.bindings.get((id(node), name))) is not None:
+                    tuple_array_specs[name] = spec
+                    continue
                 if cpp_type.startswith("std::vector<") and cpp_type.endswith(">"):
                     element = cpp_type[len("std::vector<"):-1]
                     hint = {"double": "float", "std::string": "string"}.get(
@@ -498,9 +501,11 @@ class StmtVisitor:
         Declarations need the explicit hint before their lexical collection
         binding is activated; reassignments can use the active name registry,
         while UDT fields are resolved from the target expression itself.
-        Arrays use their value representation here, so a typed ``na`` arm
-        becomes the vector's default value.
         """
+        if isinstance(target_node, MemberAccess) and self._array_ids.fields:
+            field = self._udt_array_field_target(target_node)
+            if field and field.startswith("_PFArrayHistoryValue<"):
+                return field
         spec = self._type_spec_from_hint_name(type_hint) if type_hint else None
         if spec is None and target_node is not None:
             spec = self._type_spec_from_expr(target_node)
@@ -576,6 +581,8 @@ class StmtVisitor:
                             self._widen_array_spec_for_name(node.name, type_spec),
                         )
                     target_cpp_type = info.get("drawing_cpp")
+                    if member_name in self._array_ids.members:
+                        target_cpp_type = self._array_history_value_cpp_type(member_name)
                     if (
                         target_cpp_type is None
                         and type_spec is not None
@@ -588,7 +595,7 @@ class StmtVisitor:
                     if (
                         target_cpp_type is not None
                         and type_spec is not None
-                        and type_spec.kind in {"map", "matrix"}
+                        and type_spec.kind in {"map", "matrix", "array"}
                         and isinstance(node.value, (IfStmt, SwitchStmt))
                     ):
                         lines.append(f"{pad}if (!{flag_expr}) {{")
@@ -990,7 +997,7 @@ class StmtVisitor:
         # would let ``zones.unshift(zone)`` change the copy alone and leave the
         # member arrays empty. Emit a non-rebinding C++
         # reference instead.
-        if not is_global_member:
+        if not is_global_member and (id(node), node.name) not in self._array_ids.bindings:
             coll_spec = self._collection_lvalue_selection_spec(node.value)
             if coll_spec is not None and self._collection_local_must_alias(node):
                 cpp_type = self._type_spec_to_cpp(coll_spec)
@@ -1020,7 +1027,7 @@ class StmtVisitor:
         target_cpp_type = self._nullable_collection_target_cpp_type(
             name=node.name,
             type_hint=node.type_hint,
-        ) if is_global_member else cpp_type
+        ) if is_global_member and (id(node), node.name) not in self._array_ids.bindings else cpp_type
         if target_cpp_type is None:
             target_cpp_type = self._udt_target_cpp_type(
                 target_name=node.name,
@@ -1217,7 +1224,7 @@ class StmtVisitor:
         infinite = self._index_int_width(node.target) is not None
         if infinite:
             scalar_type = "double"
-        binding_cpp_type = tuple_type or self._nullable_local_array_type(node.target)
+        binding_cpp_type = self._nullable_local_array_type(node.target) or tuple_type
 
         # If/switch expression in assignment: x := if cond ...
         if isinstance(node.value, (IfStmt, SwitchStmt)) and node.op == ":=":

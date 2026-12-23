@@ -189,7 +189,8 @@ def test_table_array_switch_arm():
     ordinary = _cpp("items = array.new_table()\nobserved = items.size()\n")
     selected = _cpp("items = switch 0\n    0 => array.new_table()\nobserved = items.size()\n")
     assert "std::vector<double> items;" in ordinary
-    assert "std::vector<double> items;" in selected
+    # A switch without a default can give na. Its table elements still use doubles.
+    assert "_PFArrayHistoryValue<std::vector<double>> items;" in selected
 
 
 def test_bound_untyped_concat_receiver():

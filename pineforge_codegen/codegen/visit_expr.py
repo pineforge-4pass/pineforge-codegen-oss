@@ -336,6 +336,7 @@ class ExprVisitor:
         once. Its target supplies the same typed missing value as a declaration.
         """
         cpp_type, initial = self._selection_expression_slot(node)
+        target_cpp_type = target_cpp_type or self._array_history_value_expr_cpp_type(node)
         if target_cpp_type is not None:
             cpp_type = target_cpp_type
             initial = self._na_value_for_type(cpp_type)
@@ -670,6 +671,9 @@ class ExprVisitor:
             return self._held_part(value_node, lower)
         if self._is_na_expr(value_node) and UNPINNED_ANNOTATION in (value_node.annotations or {}):
             return self._unpinned_read(value_node, lower)
+        if (isinstance(value_node, (IfStmt, SwitchStmt)) and target_cpp_type
+                and target_cpp_type.startswith("_PFArrayHistoryValue<")):
+            return self._selection_value_expr(value_node, target_cpp_type)
         if isinstance(value_node, TupleLiteral):
             staged = self._staged_parts_expr(
                 value_node, value_node.elements, lambda: lower(value_node))
@@ -1125,7 +1129,10 @@ class ExprVisitor:
                 else "read"
             )
             field = f"{arena}.{access}({owner}).{self._safe_name(node.member)}"
-            if (self._udt_array_field_cpp(field_spec, owner_spec.name) is not None
+            if (owner_spec.name, node.member) in self._array_ids.fields:
+                # Only an array operation needs the contents of a nullable ID.
+                return field
+            if (self._udt_array_field_cpp(field_spec, owner_spec.name, node.member) is not None
                     and node is not getattr(self, "_udt_assignment_target", None)):
                 # A ``_PFArrayField<T>``: every read, element write and method
                 # call reaches the array it holds.

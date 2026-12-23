@@ -215,6 +215,78 @@ def test_the_names_part_when_the_bar_ends(body, expected):
     assert _observe(body) == expected
 
 
+@pytest.mark.parametrize("setup, name, take, release", [
+    pytest.param("var array<float> other = na", "other", "source", "na",
+                 id="variable"),
+    pytest.param("type Holder\n    array<float> items\nvar holder = Holder.new()",
+                 "holder.items", "source", "na", id="field"),
+    pytest.param("choose(array<float> a, bool keep) => keep ? a : na\n"
+                 "var array<float> other = na",
+                 "other", "choose(source, true)", "choose(source, false)",
+                 id="function result"),
+])
+def test_a_missing_name_can_share_an_array_then_let_it_go(setup, name, take, release):
+    cpp = transpile(HEADER + f"""{setup}
+var source = array.from(1.0)
+missing_before = na({name})
+if bar_index == 0
+    {name} := {take}
+    source.push(2.0)
+if bar_index == 4
+    source.push(3.0)
+    {name}.push(4.0)
+    {name}.push(5.0)
+source_size = source.size()
+source_last = source.last()
+other_size = {name}.size()
+other_last = {name}.last()
+if bar_index == 4
+    {name} := {release}
+missing_after = na({name})
+observed = source.size()
+""")
+    driver = r"""
+#include <iostream>
+int main() {
+    pineforge::Bar bars[5];
+    for (int i = 0; i < 5; ++i)
+        bars[i] = {100.0, 104.0, 99.0, 103.0, 10.0, i * 900000LL};
+    for (int n : {1, 5}) {
+        GeneratedStrategy s;
+        s.run(bars, n, "15", "15");
+        if (!s.last_error().empty()) {
+            std::cerr << s.last_error();
+            return 2;
+        }
+        std::cout << s.missing_before << ' '
+                  << s.source_size << ' ' << s.source_last << ' '
+                  << s.other_size << ' ' << s.other_last << ' '
+                  << s.missing_after << ' ' << s.observed << '\n';
+    }
+}
+"""
+    # TradingView: the first push reaches both names. Four bars later each
+    # has its own tail, and releasing the second leaves the first intact.
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="nullable names").splitlines() == [
+        "1 2 2 2 2 0 2",
+        "0 3 3 4 5 1 3",
+    ]
+
+
+def test_two_nullable_names_part_even_when_the_write_precedes_the_binding():
+    # The second name keeps the one element present when it was bound on
+    # the first bar. Only the source sees the next two pushes.
+    assert _observe("""var array<int> source = na
+if na(source)
+    source := array.new<int>()
+source.push(1)
+var array<int> other = na
+if bar_index == 0
+    other := source
+observed = source.size() * 10 + other.size()
+""") == "31"
+
+
 def test_a_requested_function_has_names_too():
     # One element and one push on the hour's bar.
     assert _observe('''same(array<int> x) => x

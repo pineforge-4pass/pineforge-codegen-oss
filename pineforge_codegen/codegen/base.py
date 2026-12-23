@@ -44,6 +44,7 @@ from ..operator_chains import as_written, chain_operands
 from ..reference_casts import na_reference_cast_kind
 from ..request_objects import NOT_GIVEN_ANNOTATION
 from . import graph_journal
+from .array_ids import ArrayIDs, plan_array_ids
 from .capacities import CapacityPolicy, validate_codegen_options
 from ..session_reads import (
     builtin_variable, emitted_builtin_histories, emitted_session_reads, is_builtin_history,
@@ -464,6 +465,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                  points_have_names: bool = False) -> None:
         validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, ctx.filename)
         self.ctx = ctx
+        self._array_ids = ArrayIDs()
         self._points_have_names = points_have_names
         # User types whose objects are copied with their arrays, and the types
         # a copy was met for that are not among them (codegen/retained_alias.py).
@@ -1856,6 +1858,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 and not self._is_numeric_table(spec)
                 else None
             )
+        with self._int_width_scan():
+            self._array_ids = plan_array_ids(self)
+        self._array_vars.update(self._array_ids.members)
+        self._collection_types.update(self._array_ids.members)
+        # Request discovery can have asked about writes before the array
+        # declarations had types. Resolve them again with the completed plan.
+        if self._array_ids:
+            self._security_own_write_stmts.clear()
         self._runtime_var_init_flags: dict[tuple[int, str], str] = {}
 
         used_names = set(self._all_member_names)
@@ -2040,7 +2050,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._budget.check(stmt.loc, Phase.CODEGEN)
             if not isinstance(stmt, VarDecl) or not (stmt.is_var or stmt.is_varip):
                 continue
-            stmt_spec = type_specs_by_node.get(node_id)
+            array_id = self._array_ids.bindings.get((node_id, stmt.name))
+            stmt_spec = array_id or type_specs_by_node.get(node_id)
             if stmt_spec is None:
                 stmt_spec = (
                     self._type_spec_from_hint_name(stmt.type_hint)
@@ -2087,16 +2098,17 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # Aggregate initializers used to bypass declaration-site guards
             # even when they read a value only the body computes (#226).
             # Preserve the existing preamble for independent constructors and
-            # aliases, and leave callable-scoped lowering unchanged.
+            # aliases. A nullable array takes its first ID at its declaration,
+            # including when the declaration is inside a function.
             statement_ordered_aggregate = (
                 (stmt.is_var or stmt.is_varip)
-                and not is_callable_scoped
+                and (not is_callable_scoped or array_id is not None)
                 and stmt_spec is not None
                 and (
                     stmt_spec.kind in {"array", "map", "matrix"}
                     or (stmt_spec.kind == "udt" and stmt_spec.name in self._udt_defs)
                 )
-                and needs_statement_order(stmt)
+                and (array_id is not None or needs_statement_order(stmt))
             )
             established_decl_site = (
                 (not is_callable_scoped or drawing_cpp is not None)
@@ -2839,6 +2851,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         context-sensitive instance loop."""
         for vname, ptype, _init_str in self.ctx.var_members:
             if self._safe_name(vname) == orig_safe:
+                if vname in self._array_ids.members:
+                    lines.append(f"    {self._array_history_value_cpp_type(vname)} {cloned_safe};")
+                    return
                 series_suffix = self._series_decl_suffix(vname)
                 cpp_type = self._persistent_scalar_cpp_type(vname, ptype)
                 collection_spec = self._callable_var_collection_spec(
@@ -5228,6 +5243,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self, name: str, decl: VarDecl | TupleAssign, ptype: PineType,
     ) -> str:
         """Apply the member storage rules to this declaration's own source."""
+        array_id = self._array_ids.bindings.get((id(decl), name))
+        if array_id is not None:
+            return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(array_id)}>"
         with self._ordinary_int_reads():
             cpp = self._ordinary_plain_type(name, decl, ptype)
         return self._index_int_type(cpp, (id(decl), name))
@@ -5409,10 +5427,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             pending_owners.extend(call_graph.get(owner, ()))
 
         history_names = {value.name for value in self.ctx.collection_history.values()}
-        # Sharing may reject every owner; discovery must not register unrelated
-        # history bindings earlier than the original emission path would.
-        history_values = (self._array_history_value_names(register=False)
-                          if sharing is not None else None)
         metadata = self.ctx.var_member_metadata_by_node
         candidates: dict[str, VarDecl] = {}
         for declaration in self.ctx.ast.body:
@@ -5436,7 +5450,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     or spec.element.kind != "primitive"
                     or spec.element.name not in {"int", "int64", "float", "bool", "string", "color"}
                     or ("value", name) in requested
-                    or name in (self._array_history_value_names() if sharing is None else history_values)):
+                    or name in self._array_ids.members):
                 continue
             candidates[name] = declaration
         if not candidates:
@@ -5502,7 +5516,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if not admitted:
             return
         if sharing is not None:
-            self._array_history_value_names()
             sharing.admit(self, candidates, admitted, calls, bindings)
             return
         self._array_journal_members = {
@@ -5640,6 +5653,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._security_double_hist_nodes: set[int] = set()
         # request.security ids whose payload reads the requested bar_index.
         self._security_bar_index_secs: set[int] = set()
+        # Requested helper arrays, keyed by the request and written call.
+        self._security_array_vars: dict[int, dict[str, str]] = {}
         self._prepare_history_capacities()
 
         from .order_shapes import HostReadLines
@@ -6005,6 +6020,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # the same map.  Authored field defaults are evaluated by ``Type.new``
         # at the call site; record declarations use only inert typed defaults so
         # bar/TA expressions never leak into namespace-scope C++ initializers.
+        if self._array_ids:
+            # Both record layouts and the rollback traits can use the ID.
+            self._emit_collection_history_helper(lines)
         if self._udt_has_array_fields():
             lines.append(UDT_ARRAY_FIELD_CPP)
         if self._retained_alias_plan:
@@ -6025,7 +6043,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 spec = field_specs.get(f.name) or self._type_spec_from_hint_name(f.type_name)
                 if (type_name, f.name) in timestamp_fields:
                     spec = TypeSpec.array(TypeSpec.primitive("int64"))
-                array_field = self._udt_array_field_cpp(spec, type_name)
+                array_field = self._udt_array_field_cpp(spec, type_name, f.name)
                 if array_field is not None:
                     lines.append(f"    {array_field} {self._safe_name(f.name)} = {array_field}();")
                     record_fields.append((self._safe_name(f.name), array_field))
@@ -6046,7 +6064,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lines.append("};")
             lines.append("")
 
-        if (self._uses_map or self._uses_matrix or self._udt_defs
+        if (self._array_ids or self._uses_map or self._uses_matrix or self._udt_defs
                 or self._uses_array_slice_views or self._retained_alias_plan
                 or self._points_have_names):
             self._emit_handle_checkpoint_traits(lines)
@@ -6069,7 +6087,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # The history of an array or a matrix variable: its support types
         # (pineforge_codegen/collection_history.py), emitted only for a script
         # that reads one.
-        self._emit_collection_history_helper(lines)
+        if not self._array_ids:
+            self._emit_collection_history_helper(lines)
 
         # 2. Open class
         lines.append("class GeneratedStrategy : public pineforge::source::PineStrategyHost {")
@@ -6840,6 +6859,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # met the last timeframe.change. The state types of requests name
         # these members, so they come first.
         _period_declarations: list[str] = []
+        for variables in self._security_array_vars.values():
+            for saved, cpp_type in variables.items():
+                declaration = f"    std::optional<{cpp_type}> {saved};"
+                _period_declarations.append(declaration)
+                self._list_declarations.append(declaration)
+                _script_state_members.append(saved)
+                lines.insert(watchdog_reset_at, f"        this->{saved}.reset();")
         for states in self._security_loop_states.values():
             for state, (_ran, saved) in states.items():
                 _period_declarations.append(
@@ -7884,6 +7910,7 @@ class DeclarationReads(CodeGen):
 
     def __init__(self, ctx: AnalyzerContext, bindings, budget: TimeBudget | None = None):
         self.ctx = replace(ctx, identifier_decl_bindings=bindings)
+        self._array_ids = ArrayIDs()
         self._budget = budget
         self._init_scalar_reads()
         self._var_names = set()

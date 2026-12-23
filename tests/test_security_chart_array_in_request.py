@@ -117,6 +117,25 @@ ROWS = {
         "var array<float> samples = array.new<float>()\n"
         "if close > 5.0\n    samples.push(close)\n",
         "samples.size()", (1, 1, 2, 2, 3)),
+    # Pine var holds na until hour 1, then one push per requested bar.
+    "a_missing_var_array": (
+        "var array<float> samples = na\n"
+        "if bar_index == 1\n    samples := array.new<float>()\n"
+        "if bar_index > 0\n    samples.push(close)\n",
+        "na(samples) ? -1 : samples.size()", (-1, 1, 2, 3, 4)),
+    # The second requested bar closes at 3. The function keeps that array
+    # through all later hours, including updates of the open hour.
+    "a_missing_array_in_a_function": (
+        "saved() =>\n    var array<float> x = na\n"
+        "    if bar_index == 1\n        x := array.from(close)\n"
+        "    na(x) ? -1.0 : x.get(0)\n",
+        "saved()", (-1, 3, 3, 3, 3)),
+    # Without var the declaration runs every hour. Only hour 1 has an array.
+    "a_fresh_missing_array_in_a_function": (
+        "sample() =>\n    array<float> x = na\n"
+        "    if bar_index == 1\n        x := array.from(close)\n"
+        "    na(x) ? -1.0 : x.get(0)\n",
+        "sample()", (-1, 3, -1, -1, -1)),
     # The means of the first row.
     "an_indicator_in_a_var_array": (
         "var array<float> samples = array.new<float>()\nsamples.push(ta.sma(close, 2))\n",

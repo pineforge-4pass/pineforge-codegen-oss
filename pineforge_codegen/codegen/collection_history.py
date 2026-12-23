@@ -89,6 +89,25 @@ public:
     }
 """
 
+# Copy the underlying storage: a new name where a change would be missed,
+# an independent vector otherwise. Sharing the outer pointer instead would
+# pin both names to a single slot across bars.
+_ARRAY_ID_MEMBERS = r"""
+    _PFArrayHistoryValue(T&& value) : value_(std::make_shared<T>(std::move(value))) {}
+    _PFArrayHistoryValue(const _PFArrayHistoryValue& other)
+        : @ORIGIN@value_(other.value_ ? std::make_shared<T>(*other.value_) : nullptr) {}
+    _PFArrayHistoryValue& operator=(const _PFArrayHistoryValue& other) {
+        if (this != &other) *this = _PFArrayHistoryValue(other);
+        return *this;
+    }
+    _PFArrayHistoryValue(_PFArrayHistoryValue&&) = default;
+    _PFArrayHistoryValue& operator=(_PFArrayHistoryValue&&) = default;
+    _PFArrayHistoryValue detached() const {
+        if (!value_) return {};
+        return _PFCollectionTraits<T>::copy(*value_);
+    }
+"""
+
 
 _LOCAL_ARRAY_HISTORY_CPP = r"""
 // The history of an array that a block or a function declares, or that a
@@ -180,6 +199,8 @@ class CollectionHistoryEmitter:
         return plan is not None and name == plan.clock_member
 
     def _emit_history_sharing_includes(self, lines: list[str]) -> None:
+        if self._array_ids and not self._uses_array_slice_views:
+            lines.append("#include <utility>")
         if self._callable_histories or self._block_histories:
             lines.append("#include <exception>")
         if self._marked_histories:
@@ -278,81 +299,22 @@ class CollectionHistoryEmitter:
                     f'return {receiver}; }}())')
         return receiver
 
-    def _array_history_value_names(self, *, register: bool = True) -> dict[str, TypeSpec]:
-        """Return history bindings, deferring registration for ownership probes."""
-        cached = getattr(self, "_array_history_value_specs", None)
-        if cached is not None:
-            return cached
-        bindings = {}
-        specs = {}
-        callable_depth = None
-        for node, depth in iter_ast_nodes(self.ctx.ast):
-            if callable_depth is not None:
-                if depth > callable_depth:
-                    continue
-                callable_depth = None
-            if isinstance(node, (FuncDef, MethodDef)):
-                callable_depth = depth
-                continue
-            if isinstance(node, VarDecl):
-                name, value = node.name, node.value
-            elif isinstance(node, Assignment) and isinstance(node.target, Identifier):
-                name, value = node.target.name, node.value
-            else:
-                continue
-            for source in history_sources(value):
-                annotation = history_annotation(source)
-                if annotation is not None and annotation["use"] == "reference":
-                    specs[name] = annotation["spec"]
-                elif isinstance(source, Identifier):
-                    bindings.setdefault(source.name, []).append(name)
-        pending = list(specs)
-        while pending:
-            source = pending.pop()
-            for name in bindings.get(source, ()):
-                if name not in specs:
-                    specs[name] = specs[source]
-                    pending.append(name)
-        if register:
-            for name, spec in specs.items():
-                self._array_vars.add(name)
-                self._collection_types[name] = spec
-            self._array_history_value_specs = specs
-        return specs
-
     def _uses_nullable_array_ids(self) -> bool:
-        return bool(self._array_history_value_names() or self._nullable_local_arrays
-                    or self.ctx.nullable_array_parameters or self._reads_array_references)
-
-    @cached_property
-    def _reads_array_references(self) -> bool:
-        """Whether a read gives an array that can be na, bound to a name or not."""
-        return any((history_annotation(node) or {}).get("use") == "reference"
-                   for node, _ in iter_ast_nodes(self.ctx.ast))
+        return bool(self._array_ids or self._array_ids.references)
 
     def _array_history_value_cpp_type(self, name: str) -> str | None:
-        spec = self._array_history_value_names().get(name)
+        spec = self._array_ids.members.get(name)
         if spec is None:
             return None
         spec = self._widen_array_spec_for_name(name, spec)
         return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
 
     def _array_history_value_expr_cpp_type(self, value) -> str | None:
-        for source in history_sources(value):
-            annotation = history_annotation(source)
-            if annotation is not None and annotation["use"] == "reference":
-                return self._history_reference_cpp_type(source, annotation)
-            if isinstance(source, Identifier):
-                local_type = self._nullable_local_array_type(source)
-                if local_type:
-                    return local_type
-                if (self._collection_name_is_lexically_shadowed(source.name)
-                        or source.name in self._current_func_param_types):
-                    continue
-                cpp_type = self._array_history_value_cpp_type(source.name)
-                if cpp_type is not None:
-                    return cpp_type
-        return None
+        spec = self._array_ids.expressions.get(id(value))
+        if spec is None:
+            return None
+        spec = self._array_widths.widen(spec, self._array_widths.nodes.get(id(value), ()))
+        return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
 
     def _legacy_array_history_element(self, receiver: str, spec: TypeSpec,
                                       offset: str, mutable: bool = False,
@@ -469,61 +431,6 @@ class CollectionHistoryEmitter:
                     or ValueBindings.write_declaration(node))
         return None
 
-    def _history_declaration_id(self, node):
-        declaration = self._history_declaration(node)
-        return declaration[0] if declaration else None
-
-    @cached_property
-    def _nullable_local_arrays(self):
-        nullable = {}
-        if not self._callable_histories:
-            return nullable
-        aliases = {}
-        marked = {v.decl_node_id: v for v in self._callable_histories if v.marked is not None}
-        given = [((key, v.name), v.marked.object) for key, v in marked.items()]
-        for node, _ in iter_ast_nodes(self.ctx.ast):
-            if isinstance(node, (VarDecl, Assignment)):
-                given.append((self._history_declaration(
-                    node if isinstance(node, VarDecl) else node.target), node.value))
-        for declaration, value in given:
-            key = declaration[0] if declaration else None
-            if key not in self._callable_collection_bindings:
-                continue
-            spec = self._callable_collection_bindings[key]
-            if (spec is not None and spec.kind == "array"
-                    and declaration in self._local_array_histories
-                    # A ``var`` is a member of the class and holds no na array.
-                    and key not in self.ctx.var_member_metadata_by_node
-                    and self._selection_contains_na(value)):
-                nullable[key] = spec
-            for source in history_sources(value):
-                annotation = history_annotation(source)
-                if annotation and annotation["use"] == "reference":
-                    # An untyped formal may be resolved after the local's
-                    # declaration scope closed.
-                    nullable[key] = spec or annotation["spec"]
-                elif isinstance(source, Identifier):
-                    if key in marked and self._names_nullable_array(source, marked[key].owner):
-                        nullable[key] = spec
-                    aliases.setdefault(self._history_declaration_id(source), []).append(key)
-        pending = list(nullable)
-        while pending:
-            source = pending.pop()
-            for key in aliases.get(source, ()):
-                if key not in nullable:
-                    nullable[key] = nullable[source]
-                    pending.append(key)
-        return nullable
-
-    def _names_nullable_array(self, source, owner) -> bool:
-        """Whether ``source``, a script variable or a parameter of ``owner``,
-        can hold a na array."""
-        if ValueBindings.is_ctor_parameter(source):
-            index = self._func_info_map[owner].node.params.index(source.name)
-            return (owner, index) in self.ctx.nullable_array_parameters
-        return (self._history_declaration_id(source) not in self._callable_collection_bindings
-                and source.name in self._array_history_value_names(register=False))
-
     def _is_class_member(self, variable) -> bool:
         """Whether a declared variable is a member of the class, not a C++ local."""
         key = variable.decl_node_id
@@ -544,7 +451,9 @@ class CollectionHistoryEmitter:
         elif self._is_class_member(variable):
             return self._collection_history_cpp_type(variable)
         elif key in self._tuple_decl_nodes:
-            return self._tuple_history_cpp_type(variable, context)
+            cpp = self._tuple_history_cpp_type(variable, context)
+            if cpp.startswith("_PFArrayHistoryValue<"):
+                return cpp
         else:
             # The array width pass already specializes the declaration binding.
             spec = self._callable_collection_bindings.get(key) or variable.spec
@@ -569,19 +478,18 @@ class CollectionHistoryEmitter:
         if variable.decl_node_id is None:
             info = self._func_info_map[variable.owner]
             index = info.node.params.index(variable.name)
-            return (variable.owner, index) in self.ctx.nullable_array_parameters
-        if self._is_class_member(variable):
-            metadata = self.ctx.var_member_metadata_by_node.get(variable.decl_node_id)
-            return ((metadata[1] if metadata is not None else variable.name)
-                    in self._array_history_value_names())
-        return variable.decl_node_id in self._nullable_local_arrays
+            return (variable.owner, index) in self._array_ids.parameters
+        return (variable.decl_node_id, variable.name) in self._array_ids.bindings
 
     def _nullable_local_array_type(self, node):
-        if self._nullable_local_arrays:
-            key = self._history_declaration_id(node)
-            if key in self._nullable_local_arrays:
-                spec = self._nullable_local_arrays[key]
-                return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
+        key = self._history_declaration(node)
+        spec = self._array_ids.bindings.get(key)
+        if spec is not None:
+            return f"_PFArrayHistoryValue<{self._type_spec_to_cpp(spec)}>"
+        if key is None and isinstance(node, Identifier):
+            param = self._current_func_param_types.get(node.name, "")
+            if param.startswith("_PFArrayHistoryValue<"):
+                return param
         return None
 
     def _local_array_member(self, variable, context):
@@ -781,6 +689,9 @@ class CollectionHistoryEmitter:
             concat_members = (_CONCAT_HISTORY_MEMBERS.replace("@ARRAY@", self._slice_array_cpp)
                               .replace("@NA_STOP@", message(CONCAT_NA_PREFIX, CONCAT_NA_SUFFIX))
                               .replace("@HISTORY_STOP@", message(CONCAT_HISTORY_PREFIX, CONCAT_HISTORY_SUFFIX)))
+        if self._array_ids:
+            origin = "_pf_from_history(other._pf_from_history), " if concat_history else ""
+            concat_members += _ARRAY_ID_MEMBERS.replace("@ORIGIN@", origin)
         lines.append(array_value.replace("@CONCAT_MEMBERS@", concat_members)
                      .replace("@FROZEN_ARRAY_CONTENTS@", frozen_contents).strip("\n"))
         if "PineMatrix" in matrices:
@@ -965,7 +876,7 @@ class CollectionHistoryEmitter:
             if annotation["kind"] != "array":
                 return f"is_na({current})"
             nullable = (self._nullable_history_binding(variable) if variable is not None
-                        else annotation["var"] in self._array_history_value_names())
+                        else annotation["var"] in self._array_ids.members)
             if nullable:
                 return f"is_na({current})"
             return "false" if isinstance(node.object, Identifier) else f"((void)({current}), false)"

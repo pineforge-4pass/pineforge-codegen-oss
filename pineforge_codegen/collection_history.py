@@ -527,9 +527,6 @@ class NameUses:
     reject: Use | None = None
     other: Use | None = None
     crosses_parameter: bool = False
-    # A function's result, a tuple's place or a field holds it by value.
-    crosses_value: bool = False
-    nullable_array_parameters: set[tuple[str, int]] = field(default_factory=set)
     consumers: set[str] = field(default_factory=set)
     concat_calls: set[int] = field(default_factory=set)
     other_write: bool = False
@@ -538,8 +535,6 @@ class NameUses:
         if other is None:
             return
         self.crosses_parameter |= other.crosses_parameter
-        self.crosses_value |= other.crosses_value
-        self.nullable_array_parameters.update(other.nullable_array_parameters)
         self.concat_calls.update(other.concat_calls)
         self.other_write |= other.other_write
         for key in ("collection", "element", "change", "reject", "other"):
@@ -575,7 +570,6 @@ class NameUses:
                     self.merge(NameUses(other=use.names.element or use.names.other))
         elif how in ("copy", "flow"):
             self.crosses_parameter |= use.crosses_callable
-            self.crosses_value |= use.form in ("result", "tuple", "field")
             self.merge(use.names)
             if how == "flow" and use.form != "selection" and use.names is not None:
                 self.other_write |= use.names.change is not None
@@ -714,7 +708,6 @@ class CollectionHistoryChecker:
         self._emitted = self._emitted_callables()
         self._decisions: dict[int, Decision] = {}
         self.concat_calls: set[int] = set()
-        self.nullable_array_parameters: set[tuple[str, int]] = set()
         self._uses: dict[tuple, Use] = {}
         self._name_uses: dict[tuple, NameUses] = {}
         self._in_progress: set[tuple] = set()
@@ -1398,11 +1391,6 @@ class CollectionHistoryChecker:
                 lambda d=definition, p=params[position]: self._region_reads(p, d.body, 0, False),
                 kind)
             names.merge(uses)
-            if kind == "array" and "na" in uses.consumers:
-                # Include forwarding parameters, not just the final na() operand.
-                owner = (f"{definition.type_name}.{definition.name}"
-                         if isinstance(definition, MethodDef) else definition.name)
-                names.nullable_array_parameters.add((owner, position))
         return names
 
     def _declaration_uses(self, decl: VarDecl, kind: str) -> NameUses:
@@ -1550,7 +1538,6 @@ class CollectionHistoryChecker:
             # for an array alone: a matrix and a map have no scalar reading.
             if (nullable and uses.other is None
                     and (kind != "array" or not uses.crosses_parameter or uses.needs_collection())):
-                self.nullable_array_parameters.update(uses.nullable_array_parameters)
                 return Decision(SUPPORTED, "reference" if kind == "array" else "copy")
             # An unused binding of a matrix, or of an array of objects or
             # drawings, has no scalar representation. An untyped alias of
@@ -1570,8 +1557,9 @@ class CollectionHistoryChecker:
                     return Decision(REFUSED, node=uses.other.node or read.node,
                                     message=uses.other.message or
                                     f"{label} is not supported in PineForge here.")
-                reference = kind == "array" and not uses.crosses_parameter
-                return Decision(SUPPORTED, "reference" if reference else "copy")
+                # A missing array stays missing across a call, including
+                # when the first operation in the callee is an access.
+                return Decision(SUPPORTED, "reference" if kind == "array" else "copy")
             return None
         if use.how == "flow":
             if uses.change is not None:
@@ -1580,13 +1568,13 @@ class CollectionHistoryChecker:
                 return None
             if kind != "array":
                 return Decision(SUPPORTED, "copy")
-            if use.form == "selection" and not uses.crosses_parameter and not uses.crosses_value:
+            if (use.form is not None
+                    and (uses.needs_collection() or "na" in uses.consumers
+                         or use.form == "selection" and not uses.crosses_parameter)):
                 return Decision(SUPPORTED, "reference")
-            # A result, a tuple's place and a field hold an array by value:
-            # they hold no na array.
-            if uses.crosses_parameter or "na" in uses.consumers or not uses.needs_collection():
-                return None
-            return Decision(SUPPORTED, "copy")
+            if uses.needs_collection() and not uses.crosses_parameter:
+                return Decision(SUPPORTED, "copy")
+            return None
         if kind != "array" and use.how == "discard":
             return Decision(SUPPORTED, "copy")
         return None
