@@ -7,7 +7,8 @@ chart's bars. Which of the two a function works with is the business of its clas
 in the engine, so the C++ names the same class and takes the same step at every
 place. The place decides one thing only: a call that a bar can skip isn't worked
 out before the run. A variable such as ``ta.obv`` is no call. It moves on every
-bar, wherever the script reads it.
+bar, wherever the script reads it. Only ``ta.accdist`` and ``ta.vwap`` go on with
+the calls of a function that reads them.
 
 The scripts in ``fixtures/call_memory`` asked TradingView for 15 functions in 18
 places and for 54 values of calls that some bars skip, each beside references in
@@ -159,12 +160,14 @@ AT_THE_START = re.compile(
     ("if gate\n    x := ta.obv\n", ("obv",)),
     # Each of the two calls has a variable of its own.
     ("f() => ta.obv\nif gate\n    x := f()\nelse\n    x := f() + 1\n", ("obv", "obv")),
+    # The function's own calls move these two.
+    ("f() => ta.accdist + ta.vwap + ta.pvt\nif gate\n    x := f()\n", ("pvt",)),
     # Every bar reaches these where they stand.
     ("x := ta.obv\n", ()),
     ("f() => ta.obv\nx := f()\n", ()),
     # A request works it out on its own bars.
     ('x := request.security(syminfo.tickerid, "60", ta.obv)\n', ()),
-], ids=["arms", "and", "block", "function", "alone", "function_on_every_bar", "request"])
+], ids=["arms", "and", "block", "function", "sums_of_a_function", "alone", "function_on_every_bar", "request"])
 def test_the_start_of_a_bar_moves_a_variable_that_the_bar_can_skip(script, moved):
     bar = transpile(HEADER + script).split("void on_source_bar(", 1)[1]
     before_the_script = bar.split("gate = ", 1)[0]
@@ -224,3 +227,29 @@ def test_a_variable_has_the_same_value_wherever_it_is_read():
             value if bar % 3 == 1 else None for bar, value in enumerate(values[f"every_{name}"])]
         assert at_the_gate.count(None) == 6, name
         assert values[f"some_{name}"] == at_the_gate, name
+
+
+def test_a_function_adds_up_its_own_calls():
+    """``ta.vwap`` and ``ta.accdist`` in a function that some bars call: the
+    first begins anew with the first call of a day. ``ta.obv`` is the chart's.
+    The rules were recorded on TradingView, the bars here are made up.
+
+    A bar has four hours and a volume of 1, and six bars make a day. The calls
+    come on bars 1, 4, 7 and 10, so the second day's first bar has none.
+    """
+    names = ("vwap", "accdist", "obv")
+    closes = (10, 12, 11, 13, 11, 14, 15, 13, 16, 17, 14)
+    script = HEADER + "".join(
+        f"read_{name}() => ta.{name}\ncalled_{name} = gate ? read_{name}() : na\n" for name in names)
+    output = run_emitted_tu(
+        transpile(script),
+        oracle.per_bar_driver([f"called_{name}" for name in names], closes=closes, minutes=240),
+        opt="-O0", label="variables that a function reads")
+    calls = oracle.per_bar_rows(output, len(names), bars=len(closes))[1::3]
+    # The high, the low and the close of these bars add up to 34, 35, 41 and 45.
+    assert [vwap for vwap, *_ in calls] == pytest.approx(
+        [34 / 3, (34 + 35) / 6, 41 / 3, (41 + 45) / 6])
+    # The first of them closes at its high and adds 1, the others close at their low.
+    assert [accdist for _, accdist, _ in calls] == [1, 0, -1, -2]
+    # The chart's bars rise, but for bars 2, 4, 7 and 10.
+    assert [obv for *_, obv in calls] == [1, 0, 1, 2]

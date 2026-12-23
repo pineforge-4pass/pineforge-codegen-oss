@@ -343,7 +343,8 @@ class TaSiteHelper:
     # out.
     #
     # A variable such as ``ta.obv`` is no call: it moves on every bar,
-    # wherever the script reads it (``_emit_ta_variables``).
+    # wherever the script reads it (``_emit_ta_variables``). Only ``ta.accdist``
+    # and ``ta.vwap`` go on with the calls of a function that reads them.
 
     @cached_property
     def _live_ta_initializers(self) -> set[int]:

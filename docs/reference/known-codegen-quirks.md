@@ -448,7 +448,9 @@ you delete or weaken the special case, the test will tell you.
     `ta.iii` and the variable `ta.vwap` are no calls. They move on every bar,
     wherever the script reads them: one that a bar can skip is moved at the
     start of the bar, and the read in its place gives the same value
-    (`_emit_ta_variables`).
+    (`_emit_ta_variables`). Read in a function, `ta.accdist` and `ta.vwap` go on
+    with the function's own calls instead, and `ta.vwap` begins anew with the
+    first call of a day.
 16. **Every call argument is evaluated once.** Pine evaluates each argument
     of a call exactly once per execution; only `and` / `or` and the `?:` arms
     are lazy (a TradingView counting-probe tape, `fixtures/w2_trio_tv/eval_counts`,

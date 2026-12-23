@@ -41,6 +41,11 @@ from ..security_contexts import _request_name, _request_payload
 
 _DECLARATIONS = (FuncDef, MethodDef, TypeDecl, EnumDecl, StrategyDecl, ImportStmt)
 
+# Read in a function, these two add up the bars of the function's own calls.
+# Every other variable of ``ta`` is the chart's there, too. Both are recorded on
+# TradingView.
+_SUMS_OF_A_FUNCTION = frozenset({"accdist", "vwap"})
+
 # Every name in the C++: a history is read as ``name[...]`` or ``name.at(...)``.
 _NAME = re.compile(r"\w+")
 
@@ -284,7 +289,8 @@ class MarkedCallEmitter:
         """Whether ``site`` is a variable of the chart such as ``ta.obv`` that
         a bar can leave out, or read more than once."""
         if (not isinstance(site.node, MemberAccess)
-                or id(site.node) in self._requested_context_inline_node_ids):
+                or id(site.node) in self._requested_context_inline_node_ids
+                or (site.owner_func is not None and site.node.member in _SUMS_OF_A_FUNCTION)):
             return False
         copies = [None] if site.owner_func is None else [
             name for name, copy in self._func_instances.items()
