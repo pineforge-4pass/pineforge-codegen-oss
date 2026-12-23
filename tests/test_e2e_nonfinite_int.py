@@ -332,10 +332,47 @@ THREE_PASSES = "    seen += 1\n    if seen == 3\n        break\n"
                  "seen = request.security(syminfo.tickerid, timeframe.period, passes())\n",
                  id="in-a-request"),
 ])
-def test_a_loop_to_an_infinite_end_makes_no_pass(body):
-    # The ends are infinity, 50 and 100. The last two reach the break at the third
-    # pass. Version 1.16.0 makes no pass to infinity; TradingView's answer is not recorded.
-    assert _answers(body, ("seen",)) == [(0,), (3,), (3,)]
+def test_a_loop_to_an_infinite_end_goes_on_until_it_is_left(body):
+    # The ends are infinity, 50 and 100, and each loop is left at its third pass.
+    # expectation corrected: 0 passes to infinity -> 3, because TradingView's recording
+    # (the rows below) goes on to the break, up and down.
+    assert _answers(body, ("seen",)) == [(3,), (3,), (3,)]
+
+
+# Recorded on TradingView with a = math.floor(100 / (close - close)), which is infinite,
+# and u = int(na): how many passes a loop makes that is left at its sixth, and its counter
+# in the last one as a text.
+@pytest.mark.parametrize("header, passes, counter", [
+    ("0 to a", 6, "5"), ("0 to math.max(0, a)", 6, "5"), ("0 to -a", 6, "-5"),
+    ("a to 5", 6, "NaN"), ("0 to 5 by a", 1, "0"), ("0 to a by a", 1, "0"),
+    ("a to a", 0, ""), ("0 to u", 0, ""),
+])
+def test_an_infinite_number_in_a_loops_head_makes_the_recorded_passes(header, passes, counter):
+    assert _answers(f"""int a = math.floor(100 / (close - close))
+int u = int(na)
+int seen = 0
+string last = ""
+for i = {header}
+    seen += 1
+    last := str.tostring(i)
+    if seen >= 6
+        break
+bool as_recorded = last == "{counter}"
+""", ("seen", "as_recorded")) == [(passes, 1)] * 3
+
+
+@pytest.mark.parametrize("end", ["100 / (close - close)", "-100 / (close - close)"],
+                         ids=["up", "down"])
+def test_a_loop_to_an_infinite_end_that_nothing_leaves_runs_out_of_time(end):
+    # Three lines stand before ``seen``, so the loop is line 5. The limit stops it there.
+    cpp = transpile(f"""{HEAD}seen = 0
+for i = 0 to {end}
+    seen += 1
+plot(seen)
+""", loop_timeout_ms=5)
+    with pytest.raises(AssertionError, match=r"Error on bar 0: Pine line 5: .*\b5 ms\b"):
+        run_emitted_tu(cpp, per_bar_driver(("seen",), closes=(10,)), opt="-O2",
+                       label="a loop without an end")
 
 
 # Recorded on TradingView: such a number calculates like a float. The infinity

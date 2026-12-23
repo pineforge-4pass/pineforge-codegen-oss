@@ -2136,9 +2136,9 @@ class StmtVisitor:
 
         The signed distance comparison rejects NaN, including inf - inf, and a
         NaN step only reaches the counter after the first pass. Whole numbers
-        ask for their sentinel to do the same, and for an end in a double: an
-        infinite one is missing there, too, and the loop makes no pass, as in
-        version 1.16.0. What TradingView does with it is not recorded.
+        ask for their sentinel to do the same. An end in a double isn't asked:
+        ``is_na`` would call an infinite one missing, but such a loop goes on
+        until something in it leaves it.
         """
         start, end, step, down = names
         if end_type == "double":
@@ -2152,9 +2152,8 @@ class StmtVisitor:
                     and not self._INTEGRAL_CPP_TEXT.match(step_cpp)):
                 missing = var
                 advance = f"{var} = !is_na({step}) ? {var} + ({down} ? -{step} : {step}) : {step}"
-            test = f"!is_na({start}) && !is_na({end}) && !is_na({missing}) && {test}"
-        elif operation.whole and end_type == "double":
-            test = f"!is_na({end}) && {test}"
+            asked = (start, missing) if end_type == "double" else (start, end, missing)
+            test = "".join(f"!is_na({name}) && " for name in asked) + test
         return f"{test}; {advance}{refresh}"
 
     def _for_header_reads_new_counter(self, node: ForStmt) -> bool:

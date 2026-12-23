@@ -224,8 +224,9 @@ A start whose value has positive int evidence
 keeps an int counter and its existing step narrowing. The end of a v6 loop is
 never cut, whatever the counter holds: `4 / 2 to 0.5` counts 2 and 1, as recorded
 on TradingView for a `simple` and a `const` 2. An end whose C++ is a double is held
-in one and tested like that of a float counter (below). With an infinite end a
-counter that holds whole numbers makes no pass. A v6 loop whose start
+in one and tested like that of a float counter (below). A loop to an infinite end,
+up or down, goes on until something in it leaves it; the loop time limit stops one
+that nothing leaves. A v6 loop whose start
 has positive int check evidence refuses a float-typed step at the step
 expression (`PF-E2079`), with the hint "Use an int step or a float counter."
 Without float evidence, counters keep their existing int route, unless the start

@@ -236,9 +236,9 @@ you weaken one of these rules, its test will tell you.
    entry quantity of it trades the default quantity (the engine's rule;
    `tests/test_e2e_nonfinite_int.py`, `fixtures/nonfinite_int_tv`). As an
    index, a row or a column of an array's or a matrix's call it stops the
-   script. An infinite end of a loop that counts whole numbers is missing: the
-   loop makes no pass, as in version 1.16.0. How many TradingView makes is not
-   recorded. The size of a new array and the count of `str.repeat` read na.
+   script. A loop to an infinite end, up or down, goes on until something in it
+   leaves it (`visit_stmt._for_test_and_advance`). The size of a new array and
+   the count of `str.repeat` read na.
    Among the elements of an array,
    `array.sort`, `array.sort_indices`, `array.mode`, `array.median`, the two
    percentiles, `array.min` and `array.max` with a rank, the binary searches and

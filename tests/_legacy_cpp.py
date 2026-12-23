@@ -601,7 +601,8 @@ def with_whole_loop_ends(cpp: str) -> str:
         cpp = cpp.replace(f"if ({step} < 0)", f"if (!is_na({step}) && {step} < 0)")
         cpp = cpp.replace(f"{down} = !({start} <= {end});", f"{down} = ({start} > {end});")
         cpp = re.sub(
-            rf"!is_na\({end}\) && \({down} \? \(\({end} - (\w+)\) <= ::kTvFloatStepEnd\)"
+            rf"(?:!is_na\({start}\) && !is_na\({step}\) && )?"
+            rf"\({down} \? \(\({end} - (\w+)\) <= ::kTvFloatStepEnd\)"
             rf" : \(\(\1 - {end}\) <= ::kTvFloatStepEnd\)\)",
             rf"!is_na({start}) && !is_na({end}) && !is_na({step}) && "
             rf"({down} ? (\1 >= {end}) : (\1 <= {end}))", cpp)
