@@ -86,7 +86,7 @@ instead of per-variable array journal/history-cache proofs.
 Other builtin slice receivers keep the copy with warning PF-W5003 while the
 gate stays closed.
 
-`line.all`, `box.all`, `label.all`, `linefill.all` and `polyline.all`
+`line.all`, `box.all`, `label.all`, `linefill.all`, `polyline.all` and `table.all`
 (`drawing_all.py`) are new arrays of the live handles, oldest first, made at each
 reading, as `a.copy()` makes one; every road of an array takes them. Elements keep
 their drawing type: setters/deletion reach the live arena, a change of the array
@@ -101,6 +101,14 @@ parameter order.
 `tests/test_drawing_collections_alias.py` checks which forms are accepted and
 that unrelated emitted C++ stays byte-identical to the base commit.
 `tests/test_drawing_lists_as_arrays.py` runs the forms.
+
+Each of the nine chart positions holds at most one table. `table.new` and
+`table.set_position` displace the table already there. Moving a table keeps
+its identity and its place in creation order. `table.clear` clears cells,
+while `table.delete` removes the table. A saved handle to a deleted or
+displaced table tests `na`, even in a snapshot. A request that determines
+which tables stand can affect a later count or presence test. A script that
+only displays cells needs no table storage. See `tests/test_table_list.py`.
 
 Map namespace calls and receiver methods share named-slot argument binding:
 positional arguments fill the leading slots, and keywords fill the parameters

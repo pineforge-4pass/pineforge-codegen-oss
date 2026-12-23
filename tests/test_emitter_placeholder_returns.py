@@ -66,9 +66,6 @@ OPEN_GAPS = {
         "ns is None and self._is_omitted_udt_field(node)"),
     "malformed color literal": (
         "color_constants.py", "color_literal_to_int64", "not (digits is not None)"),
-    "table.all has no stored snapshot of live tables": (
-        "visit_expr.py", "_visit_member_access",
-        "ns == 'table' and node.member == 'all'"),
     "ta call with no lowering": (
         "visit_call.py", "_visit_func_call", "namespace == 'ta'"),
     "syminfo call with no lowering": (

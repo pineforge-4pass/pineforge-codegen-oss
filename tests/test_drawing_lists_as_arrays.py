@@ -17,11 +17,18 @@ from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 
 HEADER = '//@version=6\nstrategy("drawing lists", overlay = true)\n'
-KINDS = ("line", "box", "label", "linefill", "polyline")
+KINDS = ("line", "box", "label", "linefill", "polyline", "table")
 
 
-def new(kind, *names):
-    """Declare one drawing per name, all of them with the same points."""
+def new(kind, *names, start=0):
+    """Make alike drawings. Tables need distinct places, also across bars."""
+    if kind == "table":
+        places = ", ".join(f"position.{row}_{column}"
+                           for row in ("top", "middle", "bottom")
+                           for column in ("left", "center", "right"))
+        return "".join(
+            f"{name} = table.new(array.from({places}).get(bar_index + {i}), 1, 1)\n"
+            for i, name in enumerate(names, start))
     text = {
         "line": "{0} = line.new(0, 1.0, 1, 2.0)\n",
         "box": "{0} = box.new(0, 2.0, 1, 1.0)\n",
@@ -93,7 +100,7 @@ def test_a_function_gets_the_list_as_it_is_at_the_call(kind):
     # One drawing lives at the first call of the bar and two at the second.
     check(f"count(array<{kind}> xs) => xs.size()\n"
           + new(kind, "one") + f"before = count({kind}.all)\n"
-          + new(kind, "two") + f"after = count({kind}.all)\n",
+          + new(kind, "two", start=1) + f"after = count({kind}.all)\n",
           {"before": 1, "after": 2})
 
 
@@ -153,6 +160,21 @@ tally(xs) =>
 """ + new("line", "one") + "before = tally(line.all)\n"
         + new("line", "two") + "saved = line.all\nafter = tally(saved)\n",
         {"before": 11, "after": 21}, id="parameter-without-a-type"),
+    # Clearing a separate copy leaves the two lines standing.
+    pytest.param(new("line", "one", "two") + """
+copied = array.copy(line.all)
+before = copied.size()
+copied.clear()
+after = copied.size()
+alive = line.all.size()
+""", {"before": 2, "after": 0, "alive": 2}, id="copied-and-emptied"),
+    # A persistent copy is made after two lines and before the third.
+    pytest.param(new("line", "one", "two") + """
+var kept = line.all.copy()
+line.new(0, 1.0, 1, 2.0)
+held = kept.size()
+alive = line.all.size()
+""", {"held": 2, "alive": 3}, id="a-lasting-copy"),
     # Two names of one list: what one of them empties is empty for the other,
     # and the 2 lines stand.
     pytest.param(new("line", "one", "two") + """

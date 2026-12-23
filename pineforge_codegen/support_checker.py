@@ -78,6 +78,7 @@ from .session_reads import exit_alert_texts
 from .builtin_constants import constant_value
 from . import signatures as sigs
 from .namespace_calls import NamespaceCalls
+from .drawing_all import TABLE_CHANGES
 from .tv_input_choices import INPUT_SOURCE_SERIES_IDS
 from .written_types import WrittenTypes
 from .analyzer import SKIP_FUNCS, TA_CLASS_MAP
@@ -990,9 +991,15 @@ class SupportChecker:
     def _calls_visual_namespace(self, callee: ASTNode) -> bool:
         """``table.cell`` and the like: a function of a visual namespace, not
         a method of the script's own value of that name."""
-        return (isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier)
+        if not (isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier)
                 and callee.object.name in SKIP_NAMESPACES
-                and id(callee.object) not in self._security_symbol_refs)
+                and id(callee.object) not in self._security_symbol_refs):
+            return False
+        if callee.object.name == "table" and callee.member in TABLE_CHANGES:
+            if self._trade_slice is None:
+                self._trade_slice = TradeSlice(self._ast)
+            return not self._trade_slice.observes_tables
+        return True
 
     def _starts_at_script_name(self, callee: ASTNode | None) -> bool:
         """The callee starts at a value or a type of the script, which hides

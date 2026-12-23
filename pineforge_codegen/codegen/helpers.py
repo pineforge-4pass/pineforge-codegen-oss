@@ -582,6 +582,7 @@ CPP_EMITTER_NAMES = frozenset("""
     _pf_lines_ _pf_boxes_ _pf_labels_ _pf_linefills_
     _PFPolyline _PFPolylineRec _pf_polylines_ _pf_collect_polylines_
     _PFPoint _PFPoints _pf_points_
+    _PFTables _pf_tables_
     _pf_script_state_checkpoint_ _PFScriptState _PFForeignEmaSeeding
     _PFKC _PFKCW _PFAnchoredVWAP _PFAnchoredVWAPBands _PFSeriesSma
     _PFPivotPointLevels _PFArrayField _PFTvFormatValue

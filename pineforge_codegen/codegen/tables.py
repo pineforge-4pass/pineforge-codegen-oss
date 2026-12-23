@@ -503,8 +503,7 @@ DRAWING_ARENA = {
 # is the typed alias of ``array.new<line>(...)`` (and likewise for box/label/
 # linefill/table). Maps the constructor name to the drawing element type name,
 # so the element TypeSpec resolves to the C++ handle struct (Line/Box/Label/
-# Linefill). A table has no C++ value: its element is a number, and the array
-# keeps only its size and order.
+# Linefill). A table uses a numeric handle, also in an array.
 ARRAY_DRAWING_NEW_CTORS = {
     "new_line": "line", "new_box": "box",
     "new_label": "label", "new_linefill": "linefill",
@@ -527,9 +526,8 @@ SKIP_FUNC_NAMES = {
     "fill", "hline", "barcolor", "bgcolor", "alert", "alertcondition",
 }
 # line / box / label / linefill REMOVED — they now route to real drawing
-# codegen (gated on _uses_drawing). table / chart stay visual-only. The
-# creation and deletion of a polyline are intercepted before the generic skip:
-# its handle, its count and its argument evaluations are real, its looks not.
+# codegen (gated on _uses_drawing). Changes to observable tables and to
+# polylines are intercepted before the generic skip.
 SKIP_NAMESPACES = {"table", "polyline", "chart"}
 SKIP_VAR_TYPES = {"table"}
 # The parameters of the ``table.*`` functions (Pine v6), in one order that

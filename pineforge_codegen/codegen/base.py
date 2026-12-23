@@ -35,7 +35,7 @@ from ..diagnostic_codes import render_diagnostic
 from ..symbols import PineType, TypeSpec, public_type_name
 from .. import signatures as sigs
 from ..dialects import DEFAULT_OPERATIONS, unit_period_source
-from ..drawing_all import drawing_all_kind
+from ..drawing_all import drawing_all_kind, observed_table_types
 from ..errors import CodegenInvariantError, CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import TimeBudget, check_function_copies, iter_ast_nodes, syntax_children
 from ..loop_types import FLOAT_REASSIGNMENT
@@ -405,7 +405,7 @@ from .settled_texts import settle_date_texts, settle_trimmed_texts
 # DrawingVisitor owns the drawing-objects-as-data dispatch (line/box/label/
 # linefill/chart.point lowering onto the per-type arenas) plus _uses_drawing
 # detection and arena-cap computation. See codegen/drawing.py.
-from .drawing import DrawingVisitor, lower_points
+from .drawing import TABLES_CPP, DrawingVisitor, lower_points
 
 # MarkedCallEmitter owns the place of a call with a history mark and the
 # history of a variable on the chart's bars. See codegen/marked_calls.py.
@@ -1331,7 +1331,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             getattr(ctx, "udt_field_type_specs", None) or {}
         )
         # Constructors, reads and writes must agree on which table fields
-        # have a slot. Only a script that asks na() needs to keep them.
+        # have a slot. Keep them wherever the script observes table identities.
         self._udt_omitted_fields: dict[str, set[str]] = {}
         for type_name, fields in self._udt_defs.items():
             table_fields = [field.name for field in fields if field.type_name == "table"]
@@ -1710,25 +1710,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
     @cached_property
     def _observed_table_types(self) -> WrittenTypes | None:
-        """Keep table values only when a call to na() can observe one.
-
-        A table and a float both occupy a double. Resolve the argument from
-        its Pine binding, including aliases, parameters and function results.
-        """
-        types = None
-        for call, _ in iter_ast_nodes(self.ctx.ast):
-            if not (isinstance(call, FuncCall) and isinstance(call.callee, Identifier)
-                    and call.callee.name == "na" and len(call.args) == 1):
-                continue
-            if types is None:
-                bindings = self.ctx.written_decl_bindings
-                types = WrittenTypes(self.ctx.ast, lambda read: bindings.get(id(read)))
-            if types.type_of(call.args[0]) == "table":
-                return types
-        return None
+        """Include drawings in parameter defaults and trace expressions."""
+        bindings = self.ctx.written_decl_bindings
+        return observed_table_types(
+            self.ctx.ast, self._drawing_nodes(), lambda read: bindings.get(id(read)))
 
     def _declares_inert_table(self, stmt: VarDecl) -> bool:
-        """A table that no ``na()`` observes only needs code for effects on the
+        """An unobserved table only needs code for effects on the
         right side. An ``if`` or a ``switch`` there is always written out."""
         if (self._observed_table_types is not None
                 or isinstance(stmt.value, (IfStmt, SwitchStmt))):
@@ -6090,6 +6078,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         if not self._array_ids:
             self._emit_collection_history_helper(lines)
 
+        if self._observed_table_types is not None:
+            lines.extend([*TABLES_CPP.splitlines(), ""])
+
         # 2. Open class
         lines.append("class GeneratedStrategy : public pineforge::source::PineStrategyHost {")
         lines.append("public:")
@@ -6581,7 +6572,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 udt_t = self._member_udt_type(name)
                 # Drawing handle global (L-N6 / U): map line/box/label/linefill
                 # to the C++ handle struct (the default is na, id=-1). A table
-                # has no value in the C++: it is a number, as in an array.
+                # uses a numeric handle, as in an array.
                 udt_cpp = self._type_spec_to_cpp(TypeSpec.udt(udt_t))
                 lines.append(f"    {udt_cpp} {safe} = {udt_cpp}{{}};")
             else:
@@ -6645,6 +6636,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             lines.append("    int _pf_filled_line_ = -1;")
         if self._uses_polyline:
             lines.append("    DrawingArena<_PFPolylineRec> _pf_polylines_{_PF_DRAWING_UNBOUNDED};")
+        if self._observed_table_types is not None:
+            lines.append("    _PFTables _pf_tables_;")
 
         # 8e. The copies an array or a matrix variable's executions left
         #     (pineforge_codegen/collection_history.py).
@@ -7335,11 +7328,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 return ("bound_user_function" not in (node.annotations or {})
                         and not self._visual_effect_args(node))
             if isinstance(node.callee, MemberAccess):
-                # Keep the finite result of table.new when a script observes
-                # table presence. Visual calls still run any receiver or
-                # argument that changes something (``make().cell(...)``).
+                # A change in which tables stand is itself an effect. For
+                # visual calls only the receiver and arguments can have one.
                 if self._is_table_call(node):
-                    return self._is_void_table_call(node) and not self._visual_effect_args(node)
+                    return not (self._changes_tables(node) or self._visual_effect_args(node))
                 root = node.callee.object
                 # A list of drawings is an array, no member of a namespace.
                 while isinstance(root, MemberAccess) and drawing_all_kind(root) is None:

@@ -5,15 +5,54 @@ held, handed on, searched and changed like every other array: a change of it
 reaches neither the drawings nor the next reading.
 """
 
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 
-from .ast_nodes import FuncCall, Identifier, MemberAccess
+from .ast_nodes import ASTNode, FuncCall, Identifier, MemberAccess, Program
 from .symbols import TypeSpec
+from .written_types import DRAWN_TYPES, WrittenTypes
 
 
-DRAWING_ALL_KINDS = frozenset({"line", "box", "label", "linefill", "polyline"})
+DRAWING_ALL_KINDS = DRAWN_TYPES
 # These look at the drawings that stand and make no array for it.
 DRAWING_ALL_READS = frozenset({"size", "first", "last", "get"})
+# These calls can change the tables a script sees, even without drawing cells.
+TABLE_CHANGES = frozenset({"new", "delete", "set_position"})
+
+
+def observed_table_types(
+    program: Program,
+    nodes: Iterable[ASTNode],
+    declaration_of: Callable[[Identifier], tuple[int, str] | None],
+) -> WrittenTypes | None:
+    """Keep table identities for a list, a presence test or a handle search.
+
+    A table and a price both travel as numbers. Ask the Pine binding which
+    one is being tested, including parameters, aliases and function results.
+    """
+    types = None
+    for node in nodes:
+        if drawing_all_kind(node) == "table" and declaration_of(node.object) is None:
+            return types or WrittenTypes(program, declaration_of)
+        if not isinstance(node, FuncCall):
+            continue
+        callee = node.callee
+        if isinstance(callee, Identifier) and callee.name == "na":
+            arg = node.args[0] if node.args else node.kwargs.get("x")
+            wanted = "table"
+        elif (isinstance(callee, MemberAccess)
+              and callee.member in ("indexof", "lastindexof", "includes")):
+            arg = callee.object
+            if isinstance(arg, Identifier) and arg.name == "array" and declaration_of(arg) is None:
+                arg = node.args[0] if node.args else node.kwargs.get("id")
+            wanted = "array<table>"
+        else:
+            continue
+        if types is None:
+            types = WrittenTypes(program, declaration_of)
+        if types.type_of(arg) == wanted:
+            return types
+    return None
 
 
 def drawing_all_kind(node):

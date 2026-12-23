@@ -2297,6 +2297,8 @@ class CallVisitor:
         if live_read is not None:
             return live_read
         if self._is_table_call(node):
+            if self._changes_tables(node):
+                return self._emit_table_change(node)
             effects = self._visual_effect_args(node)
             if effects:
                 return self._evaluated_and_dropped(effects)

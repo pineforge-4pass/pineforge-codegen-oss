@@ -80,8 +80,7 @@ is missing `id1`, while `array.covariance(id1 = a)` is missing `id2`.
 | A record named `xloc`, `yloc` or `extend` in a drawing call | The coordinate and extension helpers select literal modes from the spelling. A TradingView example must establish which declarations are legal and the mode chosen from the record's field. |
 | A declared function named `barssince` | The checker and emitter refuse the bare call. The declaration of `ta.barssince` does not establish whether a script can declare and call its own `barssince`. A corpus example or capture of that call is needed. |
 | Visual calls used in an expression (`visit_call.py:2684,2694`) | Table calls need signatures and storable handles. Plot references need identity even without rendering. |
-| `table.all` (`visit_expr.py:1380`) | It needs a live table collection. |
-| A table field in a user-defined record (`visit_expr.py:1001`) | The backing record omits the field and a read emits zero. It needs a storable table handle. |
+| A table field in a user-defined record | When no table identity is observed, the backing record still omits the field. Reading it evaluates the receiver's effects and gives zero. |
 | Malformed color literal | The color literal helper returns zero when it cannot decode the digits. A TradingView compile result, and the value if accepted, are needed. |
 | One-argument `color.new(c)` in an imported v5 library (`visit_call.py:4829`) | The older overload needs a confirmed transparency rule. |
 | A `ta` function or `math.sum` without a call site of its own | The emitter can copy a call, for example for a length or a timeframe. The copy keeps no state: the fallback emits `na`, or zero for `math.sum`, with a comment. |
@@ -114,7 +113,7 @@ reaching one produces a diagnostic, not a placeholder.
 | E `_visit_member_access`: `display` lookup default | Members outside `DISPLAY_MAP` | G | A declared display option and value. The default is indistinguishable from `display.all`. |
 | E `_visit_member_access`: `color` miss | Members outside `COLOR_CONST_MAP` | G | A declared color and its packed channels. |
 | E `_visit_member_access`: `DRAWING_STYLE_NS` | Unlisted `line`, `box`, `label` members after known style and collection reads | G | A declared style value; the line styles used by box borders are already `line` constants. |
-| E `_visit_member_access`: `SKIP_NAMESPACES` | `table.all` and unlisted `table`, `polyline`, `size`, `position` members. `chart`, `display` and `polyline.all` dispatch earlier. | G | A live table collection for `table.all`; member declarations and values for the other reads. |
+| E `_visit_member_access`: `SKIP_NAMESPACES` | Unlisted `table`, `polyline`, `size`, `position` members. Drawing lists dispatch earlier. | G | Member declarations and values for these reads. |
 | E `_visit_member_access`: `order` lookup default | Members other than `ascending`, `descending` | G | A declared sort direction, not the string for `ascending`. |
 | E `_visit_member_access`: nested `strategy.oca` miss | Members other than `none`, `cancel`, `reduce` | G | A declared order-group constant and value. |
 | E `_visit_member_access`: nested `strategy.direction` miss | Members outside `STRATEGY_DIRECTION_VALUES` | G | A declared direction constant and value. |
@@ -190,8 +189,8 @@ over-rejected source.
 A map and a matrix hold every type that an array holds: a number, a bool, a
 string, a color, a drawing, a `chart.point`, a table, and an enum or a record
 that the script declares (`pineforge_codegen/codegen/value_types.py`). A key is
-a string, a number, a bool, a color or an enum. The C++ has no table: a
-collection of tables keeps its size and its order. A map or a matrix of
+a string, a number, a bool, a color or an enum. A collection stores a table
+as a numeric handle when the script observes table identities. A map or a matrix of
 collections stays refused.
 
 ## Map values of a user-defined type

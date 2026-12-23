@@ -91,7 +91,7 @@ from ..diagnostic_codes import render_diagnostic
 from ..analyzer.value_bindings import ValueBindings
 from ..collection_history import history_annotation
 from ..dialects import PeriodFormat
-from ..drawing_all import drawing_all_kind
+from ..drawing_all import TABLE_CHANGES, drawing_all_kind, drawing_all_result_spec
 from ..errors import CodegenInvariantError, CompileError, Phase
 from ..operator_chains import chain_operands, is_long_chain
 from ..parser import short_circuits
@@ -1094,12 +1094,11 @@ class ExprVisitor:
     def _visit_member_access(self, node: MemberAccess) -> str:
         owner_spec = self._type_spec_from_expr(node.object)
         ns = ValueBindings.namespace_name(node.object, owner_spec=owner_spec)
-        # UDT field whose type was a drawing primitive (label/line/box/
-        # linefill/polyline/table/chart.point) — the field is dropped from
-        # the emitted struct, so a raw ``recv.field`` would fail to compile.
-        # Emit a labelled zero placeholder so any read site stays well-formed.
-        # See: pineforge-codegen issue #10.
+        # An unobserved table field has no storage. Evaluating the object
+        # that supplies it can still have an effect, as in next(b).grid.cell().
         if ns is None and self._is_omitted_udt_field(node):
+            if self._expr_has_ordered_effect(node.object, tables=False):
+                return self._evaluated_and_dropped([node.object])
             return "/* drawing field omitted */ 0"
 
         # User-defined objects are numeric handles into a per-type arena.  The
@@ -1146,7 +1145,7 @@ class ExprVisitor:
         if ns is not None:
             kind = drawing_all_kind(node)
             if kind is not None:
-                note_list(self, node, f"std::vector<{DRAWING_TYPE_TO_CPP[kind]}>", None)
+                note_list(self, node, self._type_spec_to_cpp(drawing_all_result_spec(node)), None)
                 return self._emit_drawing_all_snapshot(kind)
             sizing = self._builtin_sizing_constant(node)
             if sizing is not None:
@@ -1420,9 +1419,6 @@ class ExprVisitor:
                     "PF-E1081", {"member": node.member}))
             if ns == "color" and node.member in COLOR_CONST_MAP:
                 return COLOR_CONST_MAP[node.member]
-            if ns == "table" and node.member == "all":
-                # Table handles have no snapshot storage yet.
-                return "0"
 
         # Handle nested member access: strategy.opentrades.capital_held,
         # strategy.closedtrades.profit(), etc.
@@ -1885,7 +1881,7 @@ class ExprVisitor:
         member = callee.member
         owner = callee.object
         if not tables and self._is_table_call(node):
-            return False
+            return self._changes_tables(node)
         # A script method can shadow a built-in. Its body decides whether
         # it writes, even when this walk is outside the receiver's scope.
         methods = self._wide_method_call_bindings().get(id(node))
@@ -1937,6 +1933,10 @@ class ExprVisitor:
         """Whether ``node`` is ``table.new(...)``, the one call of a table that
         gives a value in Pine."""
         return self._is_table_call(node) and node.callee.member == "new"
+
+    def _changes_tables(self, node) -> bool:
+        """For a table call, whether the script sees its effect on handles."""
+        return node.callee.member in TABLE_CHANGES and self._observed_table_types is not None
 
     def _parts_need_order(self, parts) -> bool:
         """Whether the ``parts`` of a call or a tuple must be worked out one
@@ -2020,6 +2020,12 @@ class ExprVisitor:
         if isinstance(callee, Identifier):
             if callee.name in self._func_info_map:
                 return self._callable_sees_effects(callee.name)
+            if callee.name == "na" and self._observed_table_types is not None:
+                # Another argument can displace the table without writing
+                # the variable that holds its numeric handle.
+                arg = node.args[0] if node.args else node.kwargs.get("x")
+                if self._observed_table_types.type_of(arg) == "table":
+                    return True
         elif not isinstance(callee, MemberAccess):
             return True
         else:

@@ -36,6 +36,7 @@ from .tables import (
     DRAWING_NS,
     DRAWING_TYPE_TO_CPP,
     MATRIX_VOID_METHODS as _MATRIX_VOID_METHODS,
+    TABLE_PARAMS,
 )
 
 _MAP_VOID_METHODS = frozenset({"clear", "put_all"})
@@ -54,6 +55,46 @@ struct _PFPolyline {
     }
 };
 struct _PFPolylineRec { bool alive = true; };
+"""
+
+TABLES_CPP = """\
+// Table handles are numbers. Keep only standing tables, in creation order.
+// A fresh number never revives a handle held in an earlier snapshot.
+class _PFTables {
+    struct Entry { double id; std::string place; };
+    std::vector<Entry> standing_;
+    double next_ = 0;
+
+    void vacate(const std::string& place, double keep = 0) {
+        const auto _pf_at = std::find_if(standing_.begin(), standing_.end(),
+            [&](const Entry& _pf_t) { return _pf_t.place == place && _pf_t.id != keep; });
+        if (_pf_at != standing_.end()) standing_.erase(_pf_at);
+    }
+    auto find(double id) const {
+        return std::find_if(standing_.begin(), standing_.end(),
+            [&](const Entry& _pf_t) { return _pf_t.id == id; });
+    }
+public:
+    const auto& order() const { return standing_; }
+    bool missing(double id) const { return find(id) == standing_.end(); }
+    double make(const std::string& place) {
+        vacate(place);
+        standing_.push_back({++next_, place});
+        return next_;
+    }
+    double erase(double id) {
+        const auto _pf_at = find(id);
+        if (_pf_at != standing_.end()) standing_.erase(_pf_at);
+        return 0.0;
+    }
+    double move(double id, const std::string& place) {
+        const auto _pf_at = find(id);
+        if (_pf_at == standing_.end()) return 0.0;
+        standing_[_pf_at - standing_.cbegin()].place = place;
+        vacate(place, id);
+        return 0.0;
+    }
+};
 """
 
 # A script can tell points with the same fields apart by writing a field or
@@ -392,15 +433,47 @@ ALL_DRAWING_METHODS = (
 class DrawingVisitor:
     """Drawing-objects-as-data emit helpers. Mixed into ``CodeGen``."""
 
+    def _emit_table_change(self, node: FuncCall) -> str:
+        """Bind position and handle in both namespace and method calls."""
+        member = node.callee.member
+        if member == "new":
+            place = node.args[0] if node.args else node.kwargs.get("position")
+            self._require_arguments("table.new", node, ("position",), (place,))
+            return self._call_keeping_effects(
+                node, TABLE_PARAMS,
+                [arg for arg in (*node.args, *node.kwargs.values()) if arg is not place],
+                lambda: f"_pf_tables_.make({self._visit_expr(place)})")
+
+        table, args = node.callee.object, node.args
+        if not ValueBindings.is_table(table):
+            table = args[0] if args else node.kwargs.get("table_id")
+            self._require_arguments(f"table.{member}", node, ("table_id",), (table,))
+            args = args[1:]
+        if member == "delete":
+            return f"_pf_tables_.erase({self._visit_expr(table)})"
+        place = args[0] if args else node.kwargs.get("position")
+        self._require_arguments("table.set_position", node, ("position",), (place,))
+
+        def move():
+            return f"_pf_tables_.move({self._visit_expr(table)}, {self._visit_expr(place)})"
+
+        return self._staged_parts_expr(node, [table, place], move) or move()
+
+    @staticmethod
+    def _drawing_list_storage(kind):
+        """The live order, the array's element type and the ID within a row."""
+        if kind == "table":
+            return "_pf_tables_.order()", "double", ".id"
+        return f"{DRAWING_ARENA[kind]}.order()", DRAWING_TYPE_TO_CPP[kind], ""
+
     def _emit_drawing_all_snapshot(self, kind):
         # Copy IDs, not records. Deleting a drawing cannot invalidate iteration
         # over this array, and a setter still writes through the handle.
-        handle = DRAWING_TYPE_TO_CPP[kind]
-        order = f"{DRAWING_ARENA[kind]}.order()"
+        order, handle, field = self._drawing_list_storage(kind)
         return (
             f"([&]() {{ std::vector<{handle}> __pf_snapshot; "
             f"for (auto __pf_id : {order}) "
-            f"__pf_snapshot.push_back({handle}{{__pf_id}}); "
+            f"__pf_snapshot.push_back({handle}{{__pf_id{field}}}); "
             f"return __pf_snapshot; }}())"
         )
 
@@ -414,15 +487,15 @@ class DrawingVisitor:
         if len(args) != (method == "get") or None in args or (
                 method != "get" and arguments.kwargs):
             return None  # The call of an array says what is wrong with it.
-        # DrawingArena::order() is a const deque of *live* ids, oldest first.
+        # The live order contains only drawings still standing, oldest first.
         # Each read borrows it afresh, so delete/collection is visible to the
         # next read. Every other use of the list takes a separate snapshot.
-        order = f"{DRAWING_ARENA[kind]}.order()"
+        order, handle, field = self._drawing_list_storage(kind)
         if method == "size":
             return f"static_cast<int>({order}.size())"
         operation = self._array_operation(method, node)
         read = operation(order, [self._visit_expr(arg) for arg in args])
-        return f"{DRAWING_TYPE_TO_CPP[kind]}{{{read}}}"
+        return f"{handle}{{{read}{field}}}"
 
     # ------------------------------------------------------------------
     # Enum / extend lowering helpers
@@ -1015,6 +1088,9 @@ class DrawingVisitor:
     def _drawing_na_expr(self, arg) -> str | None:
         """``na(<a drawing>)`` asks the arena, which knows a deleted or
         collected one; ``is_na`` sees only a na handle."""
+        tables = self._observed_table_types
+        if tables is not None and tables.type_of(arg) == "table":
+            return f"_pf_tables_.missing({self._visit_expr(arg)})"
         if not getattr(self, "_uses_drawing", False):
             return None
         spec = self._type_spec_from_expr(arg)

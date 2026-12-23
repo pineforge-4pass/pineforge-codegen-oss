@@ -15,7 +15,7 @@ from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp
 
 
-KINDS = ("line", "box", "label", "linefill", "polyline")
+KINDS = ("line", "box", "label", "linefill", "polyline", "table")
 BASE = "af22f4b7d4db86ffc0d1a78e13ef15167c95552e"
 
 

@@ -188,6 +188,41 @@ def test_a_request_without_data_is_no_na_that_the_script_wrote(body):
     assert transpile(HEAD + body)
 
 
+@pytest.mark.parametrize("action, read", [
+    ("table.new(position.top_left, 1, 1)", "table.all.size() > 1"),
+    ("table.delete(t)", "na(t)"),
+    ("t.delete()", "table.all.size() == 0"),
+    ("t.set_position(position.top_left)", "na(other_table)"),
+])
+def test_a_request_that_changes_which_tables_stand_can_reach_an_order(action, read):
+    # Each action can change the later count or displace a saved handle.
+    setup = "var table t = table.new(position.top_right, 1, 1)\n"
+    if "set_position" in action:
+        setup += "var table other_table = table.new(position.top_left, 1, 1)\n"
+    reason = _reason(setup + f"if other > close\n    {action}\n"
+                     f'if {read}\n    strategy.entry("L", strategy.long)\n')
+    assert reason == f"it reaches {action.split('(')[0]}(...)"
+
+
+@pytest.mark.parametrize("payload", ["table.all.size()", "na(t) ? 1 : 0"])
+def test_a_table_read_in_a_request_payload_reaches_the_order(payload):
+    # The first request controls deletion. The second reads the result.
+    reason = _reason("var table t = table.new(position.top_right, 1, 1)\n"
+                     "if other > close\n    table.delete(t)\n"
+                     f"n = request.security(syminfo.tickerid, timeframe.period, {payload})\n"
+                     'if n > 0\n    strategy.entry("L", strategy.long)\n')
+    assert reason == "it reaches table.delete(...)"
+
+
+def test_a_table_method_can_observe_displacement_without_a_list():
+    # The parameter of the method is the only presence test in the script.
+    assert _reason("method missing(table panel) => na(panel)\n"
+                   "var table t = table.new(position.top_left, 1, 1)\n"
+                   "if other > close\n    table.new(position.top_left, 1, 1)\n"
+                   'if t.missing()\n    strategy.entry("L", strategy.long)\n') == (
+        "it reaches table.new(...)")
+
+
 def test_methods_on_distinct_receivers_keep_their_bodies():
     first = ('method inspect(float x) =>\n'
              '    if other > x\n        runtime.error("missing")\n    x\n')

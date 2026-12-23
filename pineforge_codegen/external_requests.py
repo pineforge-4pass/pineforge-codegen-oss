@@ -31,7 +31,9 @@ may reach operators, built-in results, user functions, drawings and alerts.
 A write to a named collection carries the value to its readers. Like a
 ``var`` binding this includes reads on later bars. An index or length can
 stop the run even when the result is only drawn. Those uses, writes we
-cannot follow, and changes to loop control keep the refusal.
+cannot follow, and changes to loop control keep the refusal. So do a table's
+creation, deletion and movement where the script sees them: through its
+handle or the list of tables they can reach an order.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ from .ast_nodes import (
     SwitchStmt, Ternary, TupleAssign, TupleLiteral, TypeDecl, VarDecl, WhileStmt,
 )
 from .builtin_constants import constant_value
+from .drawing_all import TABLE_CHANGES, observed_table_types
 from .errors import CompileError, Phase
 from .parser import short_circuits
 from .security_contexts import (
@@ -494,6 +497,28 @@ class TradeSlice:
             if isinstance(stmt, MethodDef):
                 self.methods.setdefault(stmt.name, []).append(stmt)
 
+    @cached_property
+    def observes_tables(self) -> bool:
+        """Use the same handle observations as codegen, before value binding."""
+        declarations = {binding: key for key, binding in self.index.decl_binding.items()}
+        # The request index keys parameters by function name. Use the actual
+        # definition for each read, also in overloaded functions and methods.
+        parameters = {}
+        for function in self.program.body:
+            if isinstance(function, (FuncDef, MethodDef)):
+                for read in _nodes(function.body):
+                    if (isinstance(read, Identifier)
+                            and self.index.refs.get(id(read), (None,))[0] == "param"):
+                        parameters[id(read)] = (id(function), read.name)
+
+        def declaration_of(read):
+            binding = self.index.refs.get(id(read))
+            if binding and binding[0] == "bound":
+                return binding[1], binding[2]
+            return parameters.get(id(read)) or declarations.get(binding)
+
+        return observed_table_types(self.program, _nodes(self.program), declaration_of) is not None
+
     def reason(self, request: FuncCall) -> str | None:
         """None when ``request``'s value reaches no trade sink, else the use
         that may."""
@@ -795,6 +820,9 @@ class _Taint:
                                  for method in self.s.methods.get(name, ())):
                 return None, None, None  # Not known to be a built-in.
         full = f"{ns}.{name}" if ns else name
+        if ns == "table" and name in TABLE_CHANGES and self.s.observes_tables:
+            # It can reach an order through the handle or the list of tables.
+            return ns, name, None
         return ns, name, BUILTIN_EFFECTS.get(full)
 
     def _receiver_kind(self, receiver):

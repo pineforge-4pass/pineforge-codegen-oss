@@ -2742,14 +2742,10 @@ class StmtVisitor:
                 and self._handle_spec(self._type_spec_from_expr(value)) is not None)
 
     def _takes_new_table(self, value, target: str) -> bool:
-        """Whether an arm gives the variable ``target`` a table it makes.
-
-        A table has no C++ value. Any value that is not na says that there is
-        one; a function's result starts with such a value.
-        """
+        """Only a visual table can discard the constructor's actual result."""
         slot = getattr(self, "_selection_slot", None)
         return (slot is not None and slot[0] == target and not slot[2]
-                and self._makes_table(value))
+                and self._makes_table(value) and self._observed_table_types is None)
 
     def _na_value_for_type(self, cpp_type: str | None) -> str:
         """``na`` of a value slot: a numeric or string na, else its default."""
