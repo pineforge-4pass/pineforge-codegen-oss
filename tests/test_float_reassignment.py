@@ -11,8 +11,9 @@ from textwrap import dedent
 import pytest
 
 from pineforge_codegen import transpile
+from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.analyzer.value_bindings import ValueBindings
-from pineforge_codegen.ast_nodes import ForStmt, FuncDef
+from pineforge_codegen.ast_nodes import BinOp, ForStmt, FuncDef
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.limits import iter_ast_nodes
 from pineforge_codegen.loop_types import LoopTypeSources, _CounterQuery
@@ -201,6 +202,13 @@ SCOPE_SOURCES = {
             s
         observed = measure(n)
     """),
+    "method_inferred": _source("""
+        method measure(int seed) =>
+            s = seed
+            s := s / 2
+            s
+        observed = n.measure()
+    """),
     "callable_var": _source("""
         measure(int seed) =>
             var int s = seed
@@ -273,6 +281,42 @@ def test_fractional_storage_reaches_each_unambiguous_scope(name):
         assert re.search(r"\bSeries<double>\s+s\b", cpp), cpp
     if name == "write_after_loop_read":
         assert re.search(r"\bfor \(double i = ", cpp), cpp
+
+
+def _analyzed_quotient(pine):
+    ast = Parser(Lexer(pine).tokenize(), source=pine).parse()
+    ctx = Analyzer(ast).analyze()
+    [quotient] = [
+        node for node, _ in iter_ast_nodes(ast) if isinstance(node, BinOp) and node.op == "/"
+    ]
+    query = _CounterQuery(
+        LoopTypeSources(ast), ctx.identifier_decl_bindings, ctx.identifier_binding_scopes,
+    )
+    return quotient, query
+
+
+@pytest.mark.parametrize("name", ("callable_inferred", "method_inferred"))
+def test_local_inferred_from_an_int_parameter_keeps_fractional_writes(name):
+    quotient, query = _analyzed_quotient(SCOPE_SOURCES[name])
+    # s starts with the type of seed, but s := s / 2 needs room for a half.
+    assert query.infer(quotient.left) == TypeSpec.primitive("int")
+    assert query.value_spec(quotient.left) == TypeSpec.primitive("float")
+
+
+@pytest.mark.parametrize("signature,call", (
+    pytest.param("measure(float base, int seed)", "measure(close, n)", id="function"),
+    pytest.param("method measure(float base, int seed)", "close.measure(n)", id="method"),
+))
+def test_int_parameter_accepts_a_quotient_of_another_int_parameter(signature, call):
+    quotient, query = _analyzed_quotient(_source(f"""
+        add(int k) => k + 1
+        {signature} =>
+            base + add(seed / 2)
+        observed = {call}
+    """))
+    # Pine checks int / int as int for add, but an odd seed leaves a half.
+    assert query.infer(quotient) == TypeSpec.primitive("int")
+    assert query.value_spec(quotient) == TypeSpec.primitive("float")
 
 
 @pytest.mark.parametrize("qualifier", ("var", "varip"))

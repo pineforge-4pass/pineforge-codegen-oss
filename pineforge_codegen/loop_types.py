@@ -149,8 +149,8 @@ class LoopTypeSources:
         self.declarations = {}
         self.functions = {}
         self.methods = set()  # the names of the script's own methods
-        self.written_parameters = {}  # the types their parameters are written with, by binding
-        self.parameter_hints = {}
+        self.written_parameters = {}  # declared hints by parameter binding
+        self.parameter_hints = {}  # numeric types for reads with only a scope
         # Every write to a variable: its target and the value it leaves there.
         self.writes = []
         # The declarations a write is bound to, by identity.
@@ -165,27 +165,25 @@ class LoopTypeSources:
                 binding = ValueBindings.write_declaration(node.target)
                 if binding is not None:
                     self.written.add(binding[0])
-            if isinstance(node, (VarDecl, TupleAssign, ForStmt, FuncDef)):
+            if isinstance(node, (VarDecl, TupleAssign, ForStmt, FuncDef, MethodDef)):
                 self.declarations[id(node)] = node
-            if isinstance(node, MethodDef):
-                self.methods.add(node.name)
-                hints = (node.annotations or {}).get("param_type_hints", ())
-                self.written_parameters.update(
-                    ((id(node), name), hint) for name, hint in zip(node.params, hints)
-                )
             if isinstance(node, ForStmt):
                 self.loop_headers[id(node.start)] = node
                 self.bound_loops[id(node.start)] = (
                     (node.annotations or {}).get(_COUNTED_LOOP, node.rules)
                 )
-            if isinstance(node, FuncDef):
-                self.functions.setdefault(node.name, []).append(node)
+            if isinstance(node, (FuncDef, MethodDef)):
+                if isinstance(node, MethodDef):
+                    self.methods.add(node.name)
+                    scope = f"method_{node.type_name}_{node.name}"
+                else:
+                    self.functions.setdefault(node.name, []).append(node)
+                    scope = f"func_{node.name}"
                 hints = (node.annotations or {}).get("param_type_hints", ())
                 for index, name in enumerate(node.params):
                     hint = hints[index] if index < len(hints) else None
-                    self.parameter_hints.setdefault(
-                        (f"func_{node.name}", name), [],
-                    ).append(_hint_spec(hint))
+                    self.written_parameters[id(node), name] = hint
+                    self.parameter_hints.setdefault((scope, name), []).append(_hint_spec(hint))
 
     def widen_reassignments(self, bindings, *, budget=None):
         """Join fractional writes before any read or storage snapshot.
@@ -281,7 +279,7 @@ class _CounterQuery:
                 counter = self.sources.bound_loops[id(node.start)].counter_type
                 spec = (TypeSpec.primitive(counter.value)
                         if counter is not None else self.counter_spec(node.start, node.step))
-            elif isinstance(node, FuncDef):
+            elif isinstance(node, (FuncDef, MethodDef)):
                 spec = self.infer(_terminal(node.body))
             else:
                 spec = None
@@ -329,12 +327,10 @@ class _CounterQuery:
         if isinstance(node, Identifier):
             binding = self.bindings.get(id(node))
             if binding is not None:
-                declaration = self.sources.declarations.get(binding[0])
-                if isinstance(declaration, FuncDef) and binding[1] in declaration.params:
-                    index = declaration.params.index(binding[1])
-                    hints = (declaration.annotations or {}).get("param_type_hints", ())
-                    hint = hints[index] if index < len(hints) else None
+                if binding in self.sources.written_parameters:
+                    hint = self.sources.written_parameters[binding]
                     return _hint_spec(hint) if hint else self.passed.get(binding[1])
+                declaration = self.sources.declarations.get(binding[0])
                 spec = self.declaration(declaration)
                 if isinstance(declaration, TupleAssign):
                     index = declaration.names.index(binding[1])
@@ -497,7 +493,7 @@ class _PineTypeQuery(_CounterQuery):
         # another function an object of that name can have another type.
         before = self._declared, self._names
         self._names = None
-        if isinstance(node, FuncDef):
+        if isinstance(node, (FuncDef, MethodDef)):
             self._declared = None
         try:
             if isinstance(node, ForStmt) and id(node) not in self.declaration_specs:
@@ -517,8 +513,6 @@ class _PineTypeQuery(_CounterQuery):
         spec = super().infer(node)
         if spec is not None:
             return _checked_spec(spec)
-        if isinstance(node, Identifier):
-            return _hint_spec(self.sources.written_parameters.get(self.bindings.get(id(node))))
         if self._declared is not None and (
                 isinstance(node, MemberAccess)
                 or isinstance(node, FuncCall) and self._reads_a_map(node)):
