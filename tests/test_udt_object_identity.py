@@ -396,7 +396,7 @@ int main() {
     bars.reserve(2000);
     for (int index = 0; index < 2000; ++index) {
         const double value = 100.0 + static_cast<double>(index);
-        bars.push_back(Bar{value, value, value, value, 1.0, index});
+        bars.push_back(Bar{value, value, value, value, 1.0, index * 60000LL});
     }
     strategy.run(bars.data(), bars.size());
     if (!strategy.last_error().empty()) return 2;
