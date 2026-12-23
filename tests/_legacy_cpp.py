@@ -3,7 +3,6 @@ import json
 import re
 from pathlib import Path
 
-from pineforge_codegen.codegen.for_loops import TV_FLOAT_STEP_END_CPP
 from pineforge_codegen.codegen.helpers import na_preserving_int_cast
 from pineforge_codegen.codegen.helpers_syminfo import _PREFIX_CPP
 from pineforge_codegen.codegen.run_stops import (
@@ -584,13 +583,9 @@ def with_whole_loop_ends(cpp: str) -> str:
         cpp = cpp.replace(f"{end} = {kept[1]}", f"{end} = {na_preserving_int_cast(kept[1])}")
         cpp = cpp.replace(f"double {end} = ", f"int {end} = ")
         cpp = cpp.replace(f"if ({step} < 0)", f"if (!is_na({step}) && {step} < 0)")
-        cpp = re.sub(
-            rf"\({down} \? \(\({end} - (\w+)\) <= ::kTvFloatStepEnd\)"
-            rf" : \(\(\1 - {end}\) <= ::kTvFloatStepEnd\)\)",
-            rf"!is_na({start}) && !is_na({end}) && !is_na({step}) && "
-            rf"({down} ? (\1 >= {end}) : (\1 <= {end}))", cpp)
-    if "::kTvFloatStepEnd" not in cpp:
-        cpp = cpp.replace(TV_FLOAT_STEP_END_CPP + "\n", "")
+        test = f"({down} ? ("
+        cpp = cpp.replace(
+            f"; {test}", f"; !is_na({start}) && !is_na({end}) && !is_na({step}) && {test}")
     return cpp
 
 

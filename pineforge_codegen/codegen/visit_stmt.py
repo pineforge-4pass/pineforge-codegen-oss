@@ -2130,12 +2130,13 @@ class StmtVisitor:
         The signed distance comparison rejects NaN, including inf - inf, and a
         NaN step only reaches the counter after the first pass. Whole numbers
         ask for their sentinel to do the same. An end in a double doesn't ask:
-        ``is_na`` takes an infinite one for missing, and no counter reaches it.
+        a NaN fails the plain comparison, too, and ``is_na`` takes an infinite
+        end for missing, which no counter reaches.
         """
         start, end, step, down = names
-        if end_type == "double":
+        if operation.continuation is Continuation.SIGNED_DISTANCE:
             self._uses_tv_float_step_end = True
-        test = for_continuation(end_type, var, end, step, down)
+        test = for_continuation(operation.cpp_type, var, end, step, down)
         advance = f"{var} += ({down} ? -{step} : {step})"
         refresh = f", {end} = {end_cpp}" if operation.refreshes_end else ""
         if na_capable:

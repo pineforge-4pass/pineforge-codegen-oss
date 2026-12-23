@@ -221,6 +221,13 @@ PLACES = {
             up += 1
         observed = down * 10 + up
     """, 44),
+    # 1.15 * 100 is 114.99999999999999, and 115 lies past it: 0 to 114, as in
+    # version 1.16.0
+    "an_end_a_hair_below_a_whole_number": ("""
+        observed = 0
+        for i = 0 to 1.15 * 100
+            observed += 1
+    """, 115),
     # The end is 2.5 at 3, 2 at 2 and 1.5 at 1, where the loop stops: 3 and 2.
     # A loop that moves its end is left out unless something shows what it makes.
     "an_end_that_reads_its_counter": ("""
