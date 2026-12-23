@@ -13,7 +13,9 @@ is set again, an earlier bar's value, a field, an element of an array.
 
 This pass changes the tree before the analysis reads it. A constant takes the
 place of its calculation where the C++ would hold another number; everything
-else stays as it is written.
+else stays as it is written. It has to read the parentheses as they are written,
+so ``left_grouping`` comes after it: ``0.1 * (0.2 * x)`` is worked out as
+``(0.1 * 0.2) * x``, but it has no constant ``0.1 * 0.2``.
 """
 
 from __future__ import annotations

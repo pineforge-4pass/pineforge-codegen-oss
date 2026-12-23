@@ -41,11 +41,6 @@ retains written argument order and source locations.
   such as a risk rule's, is made of.
 3. `support_checker.check_support_or_raise` — rejects any Pine surface
   PineForge cannot faithfully execute (see "Support contracts" below).
-  After it, `left_grouping.LeftGrouping` groups sums and products in
-  parentheses on the right side from the left, as TradingView works them out
-  (`x + (y - z)` is `(x + y) - z`); two constants stay one value. An operation
-  that it changes keeps the one the script wrote
-  (`operator_chains.as_written`), and a refusal quotes that one.
 4. `analyzer.value_bindings.ValueBindings` resolves authored value uses through
   scopes with declaration positions before request lowering, retaining their
   exact bindings through copies. Every block and callable owns its declarations;
@@ -73,8 +68,14 @@ retains written argument order and source locations.
   running script with 16 places: `1.0 / 7.0` is 0.1428571428571428 and
   `(1.0 / 7.0) * 7.0` is 1. A number nearer to zero than 0.001 and the default of
   an input keep all digits. The constant takes the place of its calculation only
-  where the C++ would hold another number. If a later pass refuses the changed
-  tree, the pipeline runs once more on the tree as written.
+  where the C++ would hold another number. If a later pass refuses the tree with
+  its constants worked out, the pipeline runs once more on the tree as written.
+  After the constants, `left_grouping.LeftGrouping` groups sums and products in
+  parentheses on the right side from the left, as TradingView works them out
+  (`x + (y - z)` is `(x + y) - z`); two constants stay one value. The order
+  counts: `0.1 * (0.2 * x)` becomes `(0.1 * 0.2) * x`, and that product isn't
+  rounded. An operation that it changes keeps the one the script wrote
+  (`operator_chains.as_written`), and a refusal quotes that one.
   Then, before any request lowering,
   `analyzer.callable_history_names.separate_builtin_script_declarations` gives
   a declaration of the script's top level, blocks or loops that is named like a

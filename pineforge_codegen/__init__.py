@@ -225,11 +225,16 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
             if any(d.level == Level.ERROR for d in support_diagnostics):
                 raise CompileError(support_diagnostics)
         budget.check(phase=Phase.ANALYZER)
-        LeftGrouping().apply(ast, pragmas, filename, budget)
         bindings = ValueBindings(ast, filename, budget)
         bindings.resolve()
         if places is not None:
             places.apply(ast, bindings, budget)
+        # After the constants: it puts some side by side that the script keeps apart.
+        grouping = LeftGrouping()
+        grouping.apply(ast, pragmas, filename, budget)
+        if grouping.used:
+            bindings = ValueBindings(ast, filename, budget)
+            bindings.resolve()
         # Freeze declaration keys before request copies and TA argument text
         # lose the original input call's identity.
         assign_input_keys(ast, budget)

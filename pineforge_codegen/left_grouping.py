@@ -128,7 +128,10 @@ def update_parts(node: Assignment):
 
 
 class LeftGrouping:
-    """The change of one script's tree."""
+    """The change of one script's tree; ``used`` once there was one to make."""
+
+    def __init__(self):
+        self.used = False
 
     def apply(self, program, pragmas, filename, budget):
         traces = [pragma.expr_node for pragma in pragmas or ()]
@@ -140,6 +143,7 @@ class LeftGrouping:
         nodes = [node for root in roots for node, _depth in iter_ast_nodes(root)]
         if not any(map(_has_parentheses, nodes)):
             return
+        self.used = True
         self._read_script(program, traces, nodes, filename, budget)
         # Parents come before their children: walk back to work from the inside.
         for node in reversed(nodes):

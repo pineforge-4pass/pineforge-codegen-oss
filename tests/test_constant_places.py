@@ -70,6 +70,24 @@ float total = 0.0
 for k = 1 to 3
     total += 0.1
 
+float bar5 = 5.0 + zero
+float bar7 = 7.0 + zero
+float bar9 = 9.0 + zero
+float h1 = 0.1
+float h2 = 0.5
+h2 := 0.1
+float h3 = 0.5
+if close > 0
+    h3 := 0.1
+float u1 = 0.1
+u1 += 0.2 + zero
+float u2 = 0.1
+u2 *= 0.2 * bar9
+float u3 = 0.1
+u3 := u3 + (0.2 + zero)
+product(float a, float b, float c) => a * (b * c)
+balance(float a, float b, float c) => a + (b - c)
+
 dflt(float x = 0.14285714285714285) => x
 same(float x) => x
 mul(float x) => x * 7.0
@@ -329,6 +347,30 @@ ROWS = {
         "f9(one, 7)": WHOLE,
         "f10(one, 7)": WHOLE,
         "one.part(7)": WHOLE,
+    },
+    # Constants are worked out first, on the script as written. Only then a product behind a
+    # `*`, and a sum or a difference behind a `+`, lose their parentheses: what this puts side
+    # by side is no constant. 0.1 * 0.2 is 0.02, but 0.020000000000000004 in the second row.
+    "a group that loses its parentheses": {
+        "0.1 * 0.2 * bar9": "0.18",
+        "0.1 * (0.2 * bar9)": "0.18000000000000005",
+        "0.1 * (0.7 * bar7)": "0.48999999999999994",
+        "0.1 + (0.2 + zero)": "0.30000000000000004",
+        "0.1 + (0.2 - zero)": "0.30000000000000004",
+        "0.1 * 0.2 * (0.9 * bar9)": "0.16200000000000003",
+        "0.1 * (0.4 * 0.8 * bar5)": "0.1600000000000001",
+        "u1": "0.30000000000000004",
+        "u2": "0.18000000000000005",
+        "u3": "0.30000000000000004",
+        "bar9 * (0.1 * 0.2)": "0.18",
+        "bar9 * (h1 * 0.2)": "0.18",
+        "bar9 * (h2 * 0.2)": "0.18",
+        "zero + (h2 + 0.2)": "0.3",
+        "bar9 * (h3 * 0.2)": "0.18000000000000002",
+        "product(0.4, 0.6, 1.3)": "0.3120000000000001",
+        "balance(0.1, 0.4, 0.7)": "-0.1999999999999999",
+        "product(0.1, 0.2, bar9)": "0.18000000000000005",
+        "product(0.1, 0.7, bar7)": "0.48999999999999994",
     },
 }
 
