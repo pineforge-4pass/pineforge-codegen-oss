@@ -177,7 +177,7 @@ def _steps(elements: list[str]) -> list[_Piece]:
         if block is None and text in _ONCE:
             block, other, new = text, False, True
         elif block is not None and text == "        }":
-            block, new = None, True
+            block, other, new = None, False, True
         elif block is not None and text == "        } else {":
             other, new = True, True
         else:
@@ -703,7 +703,8 @@ class RequestedRunEmitter:
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the
         chart's bar, reads what the chart changes from bar to bar, repeats a
-        statement that stands below the call, or misses bars in a past."""
+        statement that stands below the call, leaves one out, or misses bars in
+        a past."""
         code = cpp_code_only("\n".join(text))
         names, _writes = _read(code)
         _functions, behind, writes = self._requested_calls(names)
@@ -720,7 +721,8 @@ class RequestedRunEmitter:
             if any(self._requested_varies(piece, name)
                    for piece in self._requested_writers.get(name, ())):
                 return True
-        return self._repeats_a_later_line(item) or self._misses_bars_in_a_past(item)
+        return (self._security_eval_info[item["sec_id"]].get("misses_a_line", False)
+                or self._repeats_a_later_line(item) or self._misses_bars_in_a_past(item))
 
     def _misses_bars_in_a_past(self, item: dict) -> bool:
         """Whether a requested bar can leave out an expression or a call with

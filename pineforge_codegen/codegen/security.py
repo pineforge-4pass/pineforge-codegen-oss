@@ -10911,6 +10911,8 @@ class SecurityEmitter:
                     "request.security mutable global rebinding does not support top-level loops",
                     hint="Move loop-driven mutable state out of request.security() expressions or rewrite it as direct assignments.",
                 )
+            # The copy misses what the line writes (``_needs_requested_lines``).
+            self._security_eval_info[sec_id]["misses_a_line"] = True
         followed: set[int] = set()
         if id(node) not in plan.active_stmt_ids:
             return followed
@@ -15284,6 +15286,11 @@ class SecurityEmitter:
                    else self._compound_assign_rhs(
                        name, node.op, value, node.target, node.value,
                        series_type=cpp_type if ref or cpp_type == "std::string" else None))
+            if rhs is None and ref is not None:
+                # What is stored is read as a copy and written as a whole.
+                if cpp_type == "double":
+                    value = self._security_float_cpp(value, node.value, args[5])
+                rhs = f"{name} {node.op[0]} {value}"
             if rhs is not None:
                 if node.op == ":=":
                     rhs = self._security_local_value(rhs, node.value, cpp_type, args[5])

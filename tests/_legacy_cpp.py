@@ -350,6 +350,22 @@ def legacy_request_clears(cpp: str, reference: str) -> str:
     return cpp
 
 
+_BAR_COUNT_QUESTION = re.compile(
+    r"\(\[&\]\(\) \{ auto _pna_l = \(([^;{]*)\); "
+    r"auto _pna_r = \((\(\[&\]\(\) -> double \{ auto _pf_bar_back = .*? \}\(\)\))\); "
+    r"using _pf_val_t = .*? : \(static_cast<_pf_val_t>\(_pna_l\) "
+    r"\+ static_cast<_pf_val_t>\(_pna_r\)\); \}\(\)\)")
+
+
+def without_bar_count_question(cpp: str) -> str:
+    """Drop the question around a sum of prices and a request's earlier ``bar_index``.
+
+    It asks whether a whole number is missing. That count is a double, as the
+    prices are, and for a double the question is ``false``.
+    """
+    return _BAR_COUNT_QUESTION.sub(r"(\1 + \2)", cpp)
+
+
 def legacy_close_sites(cpp: str, source: str) -> str:
     """Restore packed locations for the standalone closes in frozen C++ tests."""
     # These fixtures emit each written close once, in source order.

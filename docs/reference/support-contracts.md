@@ -23,8 +23,8 @@ What a request reads is ordinary code of the script that runs on the requested
 bars, and a request sees only the lines above its call. The rows below describe
 an evaluator that writes this code a second time and that doesn't know every
 statement. Where it refuses a request, takes a value from the chart's bar,
-repeats a line that stands below the call or misses bars in the past of an
-expression or of a constant, the script is translated once more,
+repeats a line that stands below the call, leaves a line out or misses bars in
+the past of an expression or of a constant, the script is translated once more,
 and the request gets lines of its own: `pf_requested1 = <payload>` stands ahead
 of the statement that makes the request (`requested_lines.py`), and the chart's
 writer writes it and every line that leads to it, whatever statements they are.

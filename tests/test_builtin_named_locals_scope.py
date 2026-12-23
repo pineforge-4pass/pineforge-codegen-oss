@@ -23,6 +23,7 @@ from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import (
     legacy_request_clears,
     legacy_tickerid_cpp,
+    without_bar_count_question,
     without_max_unfilled_orders,
 )
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
@@ -345,7 +346,7 @@ def _reference_cpp(source, reference, tmp_path):
     # against the renamed control by test_callable_local_diagnostics_match_renamed_control.
 ])
 def test_outer_bindings_and_builtin_reads_keep_complete_cpp(source, reference, tmp_path):
-    before = _reference_cpp(source, reference, tmp_path)
+    before = without_bar_count_question(_reference_cpp(source, reference, tmp_path))
     cpp = transpile(source)
     assert legacy_request_clears(legacy_tickerid_cpp(cpp), before) == before
     expected_reads = _HISTORY_READ.findall(before)

@@ -108,6 +108,10 @@ class _Walk:
             for name, spec in specs.items() if spec is not None and spec.kind == "array"}
         # Two names of one array: whether the C++ has a copy under one of them.
         self.shared = {}
+        # The definition that declares the parameters of each method. The function
+        # that the analyzer makes of a method is a node of its own.
+        self.methods = {f"{line.type_name}.{line.name}": id(line)
+                        for line in gen.ctx.ast.body if isinstance(line, MethodDef)}
         # The names that were given an array, for those whose type is not known.
         self.arrays = set()
         # The ``var`` names of functions: each call of one has an array of its own.
@@ -463,7 +467,7 @@ class _Walk:
         """The call of ``info`` with the arguments ``bound``."""
         gen, node = self.gen, info.node
         values = self._values([actual for _, actual in bound])
-        names = [(id(node), name) for name in node.params]
+        names = [(self.methods.get(info.name, id(node)), name) for name in node.params]
         series = gen.ctx.func_series_vars.get(info.name, ())
         outer = self.references, self.body
         for (index, _), value in zip(bound, values):
