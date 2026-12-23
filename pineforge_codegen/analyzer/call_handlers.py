@@ -877,8 +877,8 @@ class CallHandlers:
 
     def _kind_or_color(self, visited: PineType, value: ASTNode) -> PineType:
         """The kind that the visit of ``value`` gave. A call that makes a
-        color is visited as a float, and so is a name that holds one."""
-        if (visited == PineType.FLOAT
+        color is visited without one, and a name that holds it as a float."""
+        if (visited in (PineType.FLOAT, PineType.VOID)
                 and self._operator_operand_type(value) == TypeSpec.primitive("color")):
             return PineType.COLOR
         return visited
