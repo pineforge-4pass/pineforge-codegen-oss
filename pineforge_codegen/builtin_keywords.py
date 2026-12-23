@@ -1,16 +1,13 @@
 """Bind registered builtin keyword arguments to their parameter positions.
 
-TradingView names the parameters ``nz(source, replacement)`` and
-``fixnan(source)``, and evaluates a call's arguments in parameter order
-whatever order they are written in (TradingView probes ``kw_names`` and
-``kw_order``: ``nz(replacement = r(), source = s())`` runs ``s`` first).
-The analyzer and the codegen read these calls by position, so a keyword
-form reached them as a call without its source (``nz(source = x)`` and
-``fixnan(source = x)`` raised IndexError), with its replacement dropped
-(``nz(x, replacement = y)`` read 0) or as a plain C++ cast (``int(x = v)`` of a
-missing value). The support checker refuses a call whose arguments bind to none
-of TradingView's signatures; this pass then rewrites every call that binds with
-its arguments in parameter order.
+TradingView evaluates arguments in parameter order. In
+``nz(replacement = r(), source = s())``, ``s()`` runs first because the
+signature is ``nz(source, replacement)``. See ``kw_names.pine`` and
+``kw_order.pine`` in ``tests/fixtures/open_items_tv``.
+
+The support checker rejects calls that match no signature. This pass puts
+the arguments of valid calls in parameter order so the analyzer and code
+generator can read them by position.
 
 It takes every built-in without a namespace, the functions of ``math`` and
 ``timeframe``, the accessors of ``strategy.closedtrades`` and

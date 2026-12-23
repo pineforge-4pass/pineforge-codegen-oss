@@ -1,19 +1,17 @@
-"""``time()`` / ``time_close()`` reading another bar (a prior item).
+"""``time()`` and ``time_close()`` can read another bar.
 
 Pine v6's ``time(timeframe, bars_back, timeframe_bars_back)``,
 ``time(timeframe, session, bars_back, timeframe_bars_back)`` and ``time(timeframe,
 session, timezone, bars_back, timeframe_bars_back)`` put a bar offset where the
 longer form has a string: ``time("", "", -1)`` is the next bar's open,
 ``time("60", -1)`` the hour holding the next bar, ``time("D", 0, 1)`` the
-day before. They were refused ("the engine exposes no other chart bar's
-time"; job-2660-pinecoderstasc-tasc-2026-06-one-percent-a-week-adaptive reads
-the next bar's weekday). They now lower to the host's ``pine_time_offset``,
-which steps the chart's bars and the requested timeframe's as TradingView
-does: the engine's ``tests/test_time_bars_back_tapes.cpp`` replays the tapes
-of six charts cell by cell; here TradingView's BINANCE:ETHUSDT.P 15 tapes of
-both probes (``fixtures/tail_e_tv``) replay end to end. A call whose offsets
-are literal 0 reads the current bar through the plain lowering. In a request
-the call stands on the requested bar and steps over the request's own bars.
+day before. ``pine_time_offset`` applies the chart offset first, then the
+offset in the chosen timeframe. Inside a request it starts on the requested
+bar and counts that request's bars. Literal zero offsets read the current
+bar directly.
+
+The tests replay TradingView's results for ``te_time_bb_chart.pine`` and
+``te_time_bb_tf.pine`` in ``fixtures/tail_e_tv``.
 """
 
 from __future__ import annotations

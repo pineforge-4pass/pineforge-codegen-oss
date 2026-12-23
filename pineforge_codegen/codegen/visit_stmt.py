@@ -2608,9 +2608,8 @@ class StmtVisitor:
         target, target_cpp_type = value_target
         value_cpp = self._block_value_cpp_type(body, target_cpp_type)
         saved = getattr(self, "_unmatched_value_na", None)
-        # TradingView: an if without else (a switch without default) is na
-        # when no arm runs, so a loop whose body ends in one is na after an
-        # iteration that ran none (TradingView probe ``tail_loop_if``).
+        # If the final if or switch matches no arm, this iteration leaves na
+        # as the loop value (tests/fixtures/w2_trio_tv/tail_loop_if.pine).
         self._unmatched_value_na = (
             (target, self._na_value_for_type(value_cpp))
             if value_cpp is not None else None
@@ -2633,10 +2632,10 @@ class StmtVisitor:
     ) -> None:
         """A loop that is a function's or an if/switch arm's last statement.
 
-        TradingView makes it the value its body's last statement produced on
-        the last iteration that reached that statement -- a ``break`` or
-        ``continue`` before it keeps the previous value -- and ``na`` when
-        none did (TradingView probes ``tail_loop`` / ``tail_loop_edges``).
+        A loop returns the last value produced by its body's final statement.
+        An earlier ``break`` or ``continue`` preserves the previous value.
+        If no iteration reaches that statement, the result is ``na``. See
+        ``tail_loop.pine`` and ``tail_loop_edges.pine`` in ``tests/fixtures/w2_trio_tv``.
         """
         visit = {
             ForStmt: self._visit_for,
@@ -2678,16 +2677,15 @@ class StmtVisitor:
         """An if/switch whose value a declaration, a reassignment or a
         function's last statement (``function_result``) takes.
 
-        TradingView: an if without else, an else-if chain without a final
-        else or a switch without default is na when no arm runs -- a numeric
-        or string na, false for a bool -- as a function's last statement,
-        nested in a taken arm, and as the value a global, reassigned or local
-        variable takes, which does not keep its previous bar's value (TradingView
-        probe ``if_tail_na``). ``slot_cpp_type`` is the target's C++ type;
-        a handle or collection slot keeps its existing lowering. An ``int``
-        an epoch reaches is stored ``int64_t`` (``target_cpp_type``, the
-        slot's integer width), and its na is the 64-bit sentinel: ``na<int>()``
-        widened there is a value, not na (quirk 9).
+        If no arm runs, the result is ``na`` for numbers and strings or
+        ``false`` for a bool. This holds inside another arm and at the end
+        of a function too. An assignment replaces the previous bar's value
+        (``tests/fixtures/open_items_tv/if_tail_na.pine``).
+
+        ``slot_cpp_type`` gives the target's C++ type. Handles and collections
+        keep their own lowering. For integers, ``target_cpp_type`` determines
+        the width of the missing value. A timestamp needs ``na<int64_t>()``:
+        widening ``na<int>()`` gives an ordinary 64-bit number.
         """
         saved = getattr(self, "_unmatched_value_na", None)
         saved_slot = getattr(self, "_selection_slot", None)
@@ -2876,12 +2874,12 @@ class StmtVisitor:
     def _statement_value_node(stmt):
         """The node whose value a value-producing statement leaves, or None.
 
-        TradingView makes the last statement of a function or an if/switch
-        arm its value: ``x := e`` and ``x += e`` (every compound operator)
-        yield the target's new value, ``obj.f := e`` the field's, and a
-        declaration ``[var] [T] x = e`` the declared variable's (TradingView probes
-        ``tail_reassign`` / ``tail_decl`` / ``tail_var_decl``), as a tuple
-        declaration ``[p, q] = e`` leaves its names (``tail_tuple_decl``).
+        A function or an ``if`` or ``switch`` arm returns the value of its
+        last statement. Assignments return the updated variable or field.
+        Declarations return the declared value, or the tuple of values for
+        ``[p, q] = e``. See ``tail_reassign.pine``, ``tail_decl.pine``,
+        ``tail_var_decl.pine`` and ``tail_tuple_decl.pine`` in
+        ``tests/fixtures/w2_trio_tv``.
         """
         def read(name):
             node = Identifier(name=name)

@@ -370,11 +370,11 @@ class Kinds:
         declaration = self.declarations.get(binding[0])
         if isinstance(declaration, (FuncDef, MethodDef)):
             hint = _written_type(declaration, declaration.params.index(binding[1]))
-            # A typed parameter is series (or simple) whatever the argument
-            # (TradingView: xc_v5_lib's typedDiv(5, 5, 5) divides its int,
-            # simple int and series int parameters by 2 as 2.5); an untyped
-            # one takes its call's qualifier (a probe outside this
-            # repository: 2 for the argument 5, 0.5 for bar_index on bar 1).
+            # A typed parameter is simple or series even for a literal.
+            # In tests/fixtures/xsym_lib_tv/xc_v5_lib.pine, typedDiv(5, 5, 5)
+            # gives 2.5 for each division by 2. An untyped parameter takes
+            # its argument's qualifier. As recorded on TradingView, dividing
+            # it by 2 gives 2 for the literal 5 and 0.5 for bar_index on bar 1.
             return (_kind_of_hint(hint), N) if hint else self.passed.get(binding, ("?", U))
         if not isinstance(declaration, VarDecl):
             return "?", N

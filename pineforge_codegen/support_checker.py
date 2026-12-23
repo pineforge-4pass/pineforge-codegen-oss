@@ -136,11 +136,9 @@ _SUPPORTED_MAP_KEY_TYPES = frozenset(
     {"string", *(name for name, value in VALUE_TYPES.items() if value.key)})
 SUPPORTED_MATRIX: frozenset[str] = frozenset(set(MATRIX_METHODS) | {"new"})
 SUPPORTED_SYMINFO: frozenset[str] = frozenset(SYMINFO_MEMBER_MAP)
-# Drawing-objects-as-data (spec §4.5). Geometry methods are REAL (route to the
-# per-type arena); *_NOOP visual setters are accepted no-ops (Level.WARNING).
-# Any line/box/label/linefill method NOT in these sets rejects loudly so an
-# unknown drawing method is not silently emitted. ``table``/``polyline`` are
-# intentionally absent — they stay in SKIP_NAMESPACES (no-op, never reclassified).
+# Geometry methods read or update a drawing's stored data. Visual setters in
+# the *_NOOP sets produce a warning and have no visual effect. Reject unknown
+# methods in the line, box, label and linefill namespaces.
 SUPPORTED_LINE: frozenset[str] = frozenset(LINE_METHODS | LINE_NOOP | {"new"})
 SUPPORTED_BOX: frozenset[str] = frozenset(BOX_METHODS | BOX_NOOP | {"new"})
 SUPPORTED_LABEL: frozenset[str] = frozenset(LABEL_METHODS | LABEL_NOOP | {"new"})

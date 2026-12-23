@@ -617,11 +617,8 @@ class CallHandlers:
             all_args = [default_arg]
 
         if func_name == "vwap" and not all_args:
-            # The bare ``ta.vwap`` property is the VWAP of hlc3 (Pine v6
-            # reference: "It uses hlc3 as its source series"); TradingView's
-            # own read equals hlc3 on a daily bar (a daily US-stock probe,
-            # tapes kept outside this repository), where the engine used to
-            # read the bar's close.
+            # The Pine v6 reference gives hlc3 as the source of bare ta.vwap.
+            # On a daily bar, ta.vwap equals hlc3 as recorded on TradingView.
             default_src = Identifier(name="hlc3")
             self._visit(default_src)
             for field in ("high", "low", "close"):

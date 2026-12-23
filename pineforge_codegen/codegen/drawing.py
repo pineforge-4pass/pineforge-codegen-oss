@@ -1,16 +1,14 @@
-"""Drawing-objects-as-data dispatch for the codegen.
+"""Translate Pine drawing calls into C++ operations on drawing handles.
 
-Spec: ``docs/drawing-objects-as-data.md`` §4.3 (the 4-form call dispatch),
-§L (handle lifecycle) and §U (UDT × drawing). The support for drawings is
-emitted when ``self._uses_drawing`` is True, the handle of a polyline when that
-type is used. Non-drawing strategies need neither block.
+``line.get_y2(ln)`` and ``ln.get_y2()`` read the same drawing, even when
+the handle comes from an object field or an expression. Emit drawing
+support only when ``self._uses_drawing`` is true, and a polyline handle
+only when the script uses polylines.
 
-The geometry of a drawing object becomes REAL C++ state (per-type arena in
-``pineforge/drawing.hpp``); the value of every VISUAL kwarg/method (color /
-style / width / bgcolor / text_* / extend-as-visual / force_overlay) is
-accepted-and-DROPPED, but an argument with an effect still runs.
-No function reads the geometry of a polyline back, so its arena holds only
-whether it still stands.
+Each drawing type has its own storage for geometry the script can read.
+Visual settings such as color and width need no storage, but arguments
+with side effects still run. Pine cannot read a polyline's geometry back,
+so its storage only tracks whether it still exists.
 
 ``DrawingVisitor`` is mixed into ``CodeGen``; it owns no state of its own and
 reads only attributes established by ``CodeGen.__init__`` (``_uses_drawing``,
@@ -410,11 +408,10 @@ DRAWING_METHODS_BY_TYPE = {
     "linefill": (LINEFILL_METHODS, LINEFILL_NOOP),
 }
 
-# All method names that the §4.3 receiver dispatch recognises. ``new`` is
-# DELIBERATELY excluded (it is namespace-functional only and would otherwise
-# shadow ``Type.new(...)`` UDT constructors). Gating the receiver branch on
-# membership here enforces the L.1 precedence rule: a user method (such as
-# ``slope``) is not in this set and therefore routes to user-method dispatch.
+# Only these built-in methods can take a drawing as their receiver.
+# Constructors such as line.new use the namespace, so leave new out to
+# keep Type.new available for user-defined types. A method such as
+# ln.slope() still resolves to the script's own definition.
 ALL_DRAWING_METHODS = (
     LINE_METHODS | LINE_NOOP | BOX_METHODS | BOX_NOOP
     | LABEL_METHODS | LABEL_NOOP | LINEFILL_METHODS | LINEFILL_NOOP

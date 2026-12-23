@@ -1,4 +1,4 @@
-"""KI-71/KI-73: Pine-compatible relational lowering.
+"""Numeric comparisons with ``na`` in Pine.
 
 Pine Script relational comparisons (``==`` ``!=`` ``<`` ``>`` ``<=`` ``>=``)
 with an ``na`` operand evaluate *falsy*. The engine's na sentinels are
@@ -14,19 +14,13 @@ The codegen wraps every numeric relational involving a float in a single-
 evaluation lambda. It rejects ``na`` operands and derives all six operators
 from one magnitude-independent equality predicate:
 ``left == right or abs(left - right) <= 1e-10``. Pure integer comparisons keep
-the smaller KI-71 wrapper only when an operand can carry the integer ``na``
+the smaller wrapper only when an operand can carry the integer ``na``
 sentinel. Boolean, string, and keyed-switch equality remain native C++.
 
-Exemplar mechanism (pf-probe-concord-lockedregime-composed, event-level
-792/792 vs TV): ``trend[1] == na`` on bar 0 makes ``raw_regime`` na; the
-``barstate.isfirst`` latch ``raw_regime == 0 ? 1 : raw_regime`` takes the
-false branch (na ``==`` is falsy) and stores na into ``var int
-locked_regime`` — permanently, since every downstream ``lr == +/-1`` is
-falsy. Naive C++ ``INT_MIN != x`` is true, so the pre-fix engine *heals* the
-latch; the na-aware lowering keeps it na, matching TV.
-
-REDs contract: every assertion that pins the wrapped form fails against the
-pre-fix (aa774ff) lowering, which emits naive relationals with no ``is_na``.
+For example, if ``raw`` is ``na`` on the first bar, ``raw == 0`` is false.
+The assignment ``lr := raw == 0 ? 1 : raw`` saves ``na`` in the persistent
+``var int lr``. While ``lr`` is missing, ``lr == 1``, ``lr == -1`` and
+``raw != lr`` are all false, even if ``raw`` later has a value.
 """
 
 from __future__ import annotations
@@ -326,8 +320,7 @@ def test_security_double_ordered_uses_float_band():
 
 
 # ---------------------------------------------------------------------------
-# Concord latch shape, end-to-end: var int latched na at bar 0 via isfirst +
-# ternary, stays na, and every downstream lr comparison is falsy.
+# The first bar sets lr to na, so every later comparison with lr is false.
 # ---------------------------------------------------------------------------
 def test_concord_latch_shape_end_to_end():
     src = (

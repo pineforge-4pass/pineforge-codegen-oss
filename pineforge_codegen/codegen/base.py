@@ -402,9 +402,8 @@ from .visit_expr import ExprVisitor, _BUILTIN_NAMESPACE_NAMES, _MemberFallback
 from .visit_call import CallVisitor
 from .settled_texts import settle_date_texts, settle_trimmed_texts
 
-# DrawingVisitor owns the drawing-objects-as-data dispatch (line/box/label/
-# linefill/chart.point lowering onto the per-type arenas) plus _uses_drawing
-# detection and arena-cap computation. See codegen/drawing.py.
+# DrawingVisitor detects which drawings the script uses, computes their
+# storage limits and translates drawing calls. See codegen/drawing.py.
 from .drawing import TABLES_CPP, DrawingVisitor, lower_points
 
 # MarkedCallEmitter owns the place of a call with a history mark and the
@@ -2289,12 +2288,10 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if node is not None and getattr(node, "body", None):
                 func_bodies.setdefault(fi.name, node.body)
 
-        # Pine forbids recursive callable execution. Most scalar-only cycles
-        # never enter this state-instance pass (and some legacy dead-branch
-        # typing probes intentionally retain them), but a cycle carrying TA,
-        # var, series, fixnan, or transitive state would otherwise mint a new
-        # fresh path instance forever. Reject exactly that stateful subgraph
-        # before expanding any members or dispatch records.
+        # Pine forbids recursive calls. This pass visits only calls that
+        # carry state, directly or through another function. Reject cycles
+        # among them before allocating members: each trip around a cycle
+        # would otherwise create another copy of the same state.
         stateful_edges: dict[str, list[tuple[str, FuncCall]]] = {
             name: [] for name in stateful
         }

@@ -1,12 +1,9 @@
 """Regression tests for TA constructor lengths derived from arithmetic over
 inputs and from function-local / parameter expressions.
 
-Bug history: when a ``ta.*`` length argument was not a literal or a direct
-input alias — i.e. arithmetic over an input/const (``wilderLen = rsiLen*2-1``)
-or a function-local / parameter-derived length (``wp = sf*2-1``; a helper
-``f(src,_len) => ta.sma(src,_len)``) — the transpiler silently emitted a TA
-constructor period of 1 with no overwriting runtime reset. The smoother then
-degenerated to a no-op, producing a wrong indicator and wrong signals.
+An expression such as ``wilderLen = rsiLen * 2 - 1`` can set a smoother's
+period, even through a helper parameter. Leaving the period at 1 would
+pass the source through without smoothing it.
 
 These tests pin the three faithful behaviors:
   1. class-scope arithmetic over an input folds the ctor-init to the literal
@@ -141,7 +138,7 @@ plot(out)
 # ---------------------------------------------------------------------------
 # 2c. Length threaded through TWO levels of nested user functions whose
 #     call site passes an INLINE input() call (no intermediate var name).
-#     Mirrors the quantbyboji DMI/ADX pattern:
+#     Both moving averages take their lengths from the outer call:
 #       dirmov(len) => ta.rma(ta.tr, len)
 #       adx(dilen, adxlen) => dirmov(dilen); ta.rma(x, adxlen)
 #       sig = adx(input(15), input(15))
@@ -495,26 +492,17 @@ plot(x)
 
 
 # ---------------------------------------------------------------------------
-# 7. Cloned no-ctor TA sites (ta.change) referenced by a cloned function
-#    variant MUST be declared + initialized even when the clone is minted
-#    while visiting a DEAD user function's body.
+# 7. A helper called from two functions needs both sets of TA members,
+#    even if the script calls only one of those functions.
 #
-#    Shape (mirrors quantbyboji-nq-hma-midday DMI):
 #      dirmov(len) => uses ta.change (no-ctor) + ta.rma(len) (ctor)
 #      adx(dilen, adxlen) => calls dirmov(dilen); ta.rma(adxlen)
 #      adx_dead(dilen, adxlen) => calls dirmov(dilen); ta.rma(adxlen)
 #      sig = adx(input(15), input(15))   # adx_dead is NEVER called
 #
-#    The analyzer registers dirmov's cs0 clones while visiting adx's body,
-#    and dirmov's cs1 clones while visiting adx_dead's body. adx_dead's
-#    TA range therefore INCLUDES dirmov's cs1 clones; when adx_dead is
-#    classified dead (zero call sites), the dead-code pass must NOT mark
-#    those clones dead -- they belong to dirmov (a LIVE callee), and
-#    dirmov_cs1's emitted body references them by name
-#    (``_ta_change_<n>_cs1``, ``_ta_rma_<n>_cs1``).  Previously the pass
-#    keyed dead-ness off the dead function's TA-range slice and dropped
-#    the clone declarations, producing
-#    ``error: use of undeclared identifier '_ta_change_<n>_cs1'``.
+#    The analyzer registers dirmov's second set while visiting adx_dead.
+#    They belong to dirmov: the generated dirmov_cs1 still reads
+#    ``_ta_change_<n>_cs1`` and ``_ta_rma_<n>_cs1`` by name.
 # ---------------------------------------------------------------------------
 
 def test_cloned_no_ctor_ta_sites_declared_through_dead_caller():
@@ -601,9 +589,6 @@ plot(sig)
 # expression visitor the statement path uses. Two Pine semantics MUST survive:
 #   (1) operator grouping (a parenthesized +/- subexpression under a division),
 #   (2) float division of two int operands (Pine `/` never truncates).
-# Both used to be destroyed by the old lossy AST->infix serializer +
-# token-substitution renderer (grouping flattened, int/int stayed integer
-# division), collapsing a derived TA length to 1 and trading zero times.
 # ---------------------------------------------------------------------------
 
 def test_reset_preserves_grouping_across_division():
@@ -640,8 +625,7 @@ plot(ta.ema(close, lenv))
 def test_reset_uses_float_division_for_two_int_operands():
     # 2 / poles must be FLOAT division (Pine semantics): 2/4 = 0.5, so
     # pow(2, 0.5) = 1.414…, *10 → 14.1 → round 14. Integer division would give
-    # 2/4 = 0 → pow(2, 0) = 1 → *10 → round 10 — the discriminant/length
-    # collapse behind the adxae zero-trades bug.
+    # 2/4 = 0 → pow(2, 0) = 1 → *10 → round 10, the wrong EMA length.
     src = """//@version=6
 strategy("fdiv")
 poles = input.int(4, "Poles")

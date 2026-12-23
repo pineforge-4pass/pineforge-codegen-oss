@@ -312,10 +312,8 @@ class TypeInferer:
                 return TypeSpec.map(key, val)
         if name in self._udt_defs:
             return TypeSpec.udt(name)
-        # Drawing-objects-as-data (spec §4.1 / P3): scalar ``line``/``box``/
-        # ``label``/``linefill``/``chart.point`` hints carry the handle identity
-        # via a udt TypeSpec. (``array<line>`` already resolves via the array
-        # fallback above.) Drawing names are NOT in _udt_defs.
+        # A drawing type such as line is built in, so it has no entry in
+        # _udt_defs. Keep its name in the type so reads use the right handle.
         if name in DRAWING_TYPE_TO_CPP:
             return TypeSpec.udt(name)
         return None
@@ -536,14 +534,12 @@ class TypeInferer:
     def _udt_bar_local_types(self) -> set[str]:
         """User types none of whose objects outlives the bar that creates it.
 
-        TradingView keeps a ``var`` array's value per bar: an object kept from
-        an earlier bar reads the array as it was then, while one built this
-        bar holds the array itself (TradingView probe ``cgs2_udt_array_fields``: a push
-        through ``h.xs`` reaches ``a``; a record kept from the first bar reads
-        one element forever). An object nothing keeps past its bar can alias
-        the array it is built from, which is exact and copies nothing; any
-        other object needs a separate retained-lifetime decision (unproved
-        bindings keep the copy every earlier build stored). A type escapes
+        In ``tests/fixtures/silent2_tv/cgs2_udt_array_fields.pine``, a push
+        through ``h.xs`` on the current bar changes ``a``. On TradingView,
+        an object saved on the first bar still sees just that bar's one
+        element. An object used only on its creation bar can therefore
+        share the array. For other objects, keep a copy unless the binding
+        is known to allow sharing across bars. A type escapes
         its bar when a ``var`` / ``varip`` declaration can hold one, a
         collection's element type or another type's field is it, a history
         read reads one, or a ``var`` declaration of a type this cannot tell
@@ -858,20 +854,15 @@ class TypeInferer:
         int constants ``_visit_ident`` inlines as literals (``names``), and
         ``+ - *`` / unary minus, else ``None``.
 
-        Pine ``int`` is wider than C++'s: ``90 * 24 * 60 * 60 * 1000`` (three months in
-        milliseconds) is 7 776 000 000 on TradingView. Emitted as C++ ``int``
-        literal arithmetic the same product overflows (wraps to -813 934 592),
-        so a ``(time - t0) > threeMonths`` expiry fires on every bar (found
-        by comparing the trades of a script with such an expiry with
-        TradingView's). ``400 * MS`` over
-        ``const int MS = 7200000`` is 2 880 000 000 too (TradingView probe
-        ``cgs_int64_const``, 2026-09-28): the constant is emitted as its
-        literal, so the product was the same C++ ``int`` overflow. Folding
-        the subtree in Python keeps the value; the caller emits it as a
-        64-bit literal, or a double where the tree is one, only when it does
-        not fit ``int32`` so every in-range
-        expression is byte-identical to before. ``global_scope`` reads names
-        as the script's top level binds them, whatever is being emitted.
+        A product of small literals can overflow a 32-bit C++ ``int``.
+        For example, 90 days in milliseconds is 7 776 000 000. Named
+        constants count too: with ``const int MS = 7200000``, TradingView
+        gives 2 880 000 000 for ``400 * MS``
+        (``tests/fixtures/silent_tv/cgs_int64_const.pine``).
+
+        Evaluate the expression in Python so the caller can emit a 64-bit
+        literal or a double when the value exceeds the 32-bit range.
+        ``global_scope`` resolves names at the script's top level.
         """
         if isinstance(node, NumberLiteral):
             return node.value if isinstance(node.value, int) and not isinstance(node.value, bool) else None
@@ -1190,12 +1181,12 @@ class TypeInferer:
         This is the one question behind the C++ type of a whole number. Pine's
         ``int`` is wider than C++'s: ``days * 86400000`` over
         ``days = input.int(30)`` is 2592000000 on TradingView, and
-        ``bar_index * 7200000`` passes 32 bits at bar 299 (TradingView probe
-        ``cgs2_int64_products``). A C++ ``int`` is enough where every value is
-        known to fit in one, and an ``int64_t`` below 2 to the 53rd. From
-        there on a whole number is a double, as on TradingView
-        (``_leaves_exact_range``). ``_INT64_RANGE`` stands for all that may
-        lie outside 64 bits, too.
+        ``bar_index * 7200000`` exceeds the signed 32-bit range at index 299
+        (``tests/fixtures/silent2_tv/cgs2_int64_products.pine``).
+        Use a C++ ``int`` if every possible value fits. Otherwise use
+        ``int64_t`` for magnitudes below 2^53 and a double beyond that,
+        as on TradingView (``_leaves_exact_range``). ``_INT64_RANGE``
+        also covers values that might exceed 64 bits.
 
         What the engine hands over in an ``int`` can be any number of 32 bits,
         and a time counts with ``_TIME_RANGE``. All else of 64 bits counts
@@ -3822,8 +3813,8 @@ class TypeInferer:
             if namespace == "ticker":
                 return TypeSpec.primitive("string")
             targs = self._template_args_from_call(node)
-            # Drawing-objects-as-data return typing (spec §4.5 DRAWING_RETURN_SPECS):
-            # *.new / *.copy -> handle of the self-type; linefill.get_line* -> line.
+            # Creating or copying a drawing returns a handle of its own type.
+            # linefill.get_line1 and linefill.get_line2 return line handles.
             if (func_name not in getattr(self, "_func_info_map", {})
                     and (cast_kind := na_reference_cast_kind(node))):
                 return TypeSpec.udt(cast_kind)
@@ -5598,11 +5589,12 @@ class TypeInferer:
         the width travels through copies: ``int sel = switch k => E2`` over
         ``const int E2 = timestamp(...)``, ``copy := first`` over
         ``first := time``, and ``f(int t)`` called as ``f(time)``. Pine
-        ``int`` keeps the whole epoch in each (TradingView probe ``int64_provenance``,
-        2026-09-26: 1743468300000 where 32-bit slots read -288422176); the
-        runtime stores it, and the na sentinel, in 64 bits, so each slot is
-        ``int64_t``. Iterated to a fixpoint and cached. The name set contains
-        script storage and generated persistent members; authored reads
+        ``int`` keeps the whole timestamp in each case, as TradingView shows
+        in ``tests/fixtures/krunerr_tv/int64_provenance.pine``. Use ``int64_t``
+        for both the timestamp and its ``na`` sentinel. Repeat until no more
+        names or parameters need widening, then cache the result.
+
+        The set includes script names and generated persistent members. Reads
         resolve declarations through ``_int_value_binding`` so another
         callable's local cannot widen this slot.
         """

@@ -2403,14 +2403,10 @@ class CallVisitor:
                             fi_u, rest_nodes, node, first_param=1),
                     )
 
-        # Drawing method dispatch (spec §4.3 / L.1). A KNOWN drawing method on a
-        # receiver that resolves to a drawing udt — gated on the METHOD NAME
-        # FIRST so a user method (``ln.slope()``, already routed by the
-        # block above) is never captured here. This single check covers all
-        # receiver shapes (identifier ``ln.set_x2(v)``, obj.field
-        # ``d.fld.set_y2(v)``, and arbitrary-expr ``d.upln.get(0).delete()``), so
-        # it precedes the obj.field.method / identifier branches below AND the
-        # generic ``delete`` -> ``_delete_`` rewrites + _resolve_callee.
+        # User methods such as ln.slope() take precedence above. For a known
+        # drawing method, check the receiver's type before rewriting names
+        # such as delete. The handle can come from a variable, a field or
+        # another call, as in d.upln.get(0).delete().
         if has_receiver and callee.member in ALL_DRAWING_METHODS:
             recv_spec = self._type_spec_from_expr(callee.object)
             if (recv_spec is not None and recv_spec.kind == "udt"
@@ -3075,11 +3071,9 @@ class CallVisitor:
             self._codegen_error(expr_start(node), *render_diagnostic(
                 "PF-E2025", {"key": "color", "name": "x"}))
 
-        # Drawing-objects-as-data namespace-functional form (spec §4.3 form 1):
-        # line.new(...) / line.get_y2(ln) / box.set_top(b, v) / linefill.new(...)
-        # MUST precede the SKIP_NAMESPACES early-return (these namespaces were
-        # removed from SKIP_NAMESPACES). chart.point.* resolves to namespace
-        # "chart", so it is matched by callee shape instead.
+        # Calls such as line.new(...) and line.get_y2(ln) name the drawing
+        # namespace directly. For chart.point.* the namespace is just chart,
+        # so check the full callee to distinguish points from other chart calls.
         if namespace in DRAWING_NS:
             return self._emit_drawing_namespace_call(namespace, func_name, node)
         if self._is_chart_point_callee(callee):

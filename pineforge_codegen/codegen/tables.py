@@ -152,17 +152,9 @@ CURRENT_BAR_BUILTINS = {
     # Pine gives the quote on single ticks alone. A bar has none.
     "ask": "na<double>()",
     "bid": "na<double>()",
-    # Time/date extraction from the bar timestamp. Pine v6 specifies the
-    # EXCHANGE timezone (syminfo.timezone) for the bare variable forms, so
-    # they route through the same timezone-aware lambda as the function
-    # forms ``hour(time[, tz])`` instead of the engine's UTC-only
-    # ``_bar_hour()`` helpers. For UTC-exchange data (the crypto corpus,
-    # SymInfo's constructor default) the lambda takes the gmtime_r fast
-    # path and is value-identical to the old emission.
-    # Route through the engine's cached pine_hour/pine_minute/... (session_time.hpp)
-    # instead of an inline per-call setenv+tzset lambda — the lambda's TZ churn
-    # caused a macOS tzset()->notifyd IPC storm (KI-35). The engine helpers are
-    # value-identical (same tm fields + Pine offsets) but tzset-churn-free.
+    # Bare names such as hour and dayofweek read the current bar's opening
+    # time in the exchange time zone (syminfo.timezone). They use the same
+    # calendar helpers as calls such as hour(time).
     **{
         name: f"pine_{name}(current_bar_.timestamp, syminfo_.timezone)"
         for name in ("hour", "minute", "second", "dayofmonth", "dayofweek",
@@ -480,7 +472,7 @@ PINE_TYPE_TO_CPP = {
 }
 
 # ---------------------------------------------------------------------------
-# Drawing-objects-as-data (spec §4.1)
+# Drawing handles and chart points
 # ---------------------------------------------------------------------------
 # Pine drawing type name -> C++ value type. The handle of a polyline is
 # generated (codegen/drawing.py); nothing is kept of its points and its looks.

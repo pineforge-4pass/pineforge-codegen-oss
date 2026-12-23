@@ -4,12 +4,9 @@ TradingView keeps +Infinity in an ``int`` a ``math.floor``/``math.ceil``/
 ``math.round`` of a division by zero fills: ``>``/``>=`` against any number
 hold and ``<``/``<=`` do not, while ``==`` and ``!=`` are both false,
 ``str.tostring`` prints NaN, ``na()`` is true, ``nz(v, -1)`` replaces it, and
-``strategy.entry(qty = v)`` trades the default quantity -- as na does. The
-codegen narrowed the value into a C++ ``int`` at the assignment, where the
-infinity became ``na<int>()`` and ordered as na: ``if shares > 0`` never held
-where TradingView entered at the default quantity (the job-2545 MR VWAP SVP
-TDV strategy's VWAP reset bars, ``shares = math.floor(riskPerTrade /
-riskDiff)``; the nonfinite-int case).
+``strategy.entry(qty = v)`` trades the default quantity. For example, when
+``shares = math.floor(100 / 0)``, ``shares > 0`` still allows an entry.
+Converting infinity to the C++ integer ``na`` sentinel would block it.
 
 What is written to an int decides whether it can hold an infinity, not where it
 stands or who reads it: such a number is stored as a ``double``. Every read

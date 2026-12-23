@@ -1,23 +1,15 @@
-"""A Pine ``int`` holding an epoch a ``request.security`` reads keeps 64 bits.
+"""A timestamp from ``request.security`` keeps all 64 bits.
 
-The wide-integer provenance (``types._wide_int_provenance``) followed
-``time``, copies, casts and user-function returns, but not a
-``request.security`` value or the tuple element it binds: ``var int last :=
-request.security(t, "60", time)`` and ``f_ok(int t)`` fed ``t2`` of ``[t0, t1,
-t2] = request.security(t, "60", f_get())`` stayed 32-bit and reached them
-through ``(int)<double>``. That conversion is undefined for an epoch:
-x86-64 (Cloud Run) gives ``INT_MIN``, the ``na`` sentinel, arm64 saturates
-to ``INT_MAX``. job-2868-mithrill35-oink-test's FVG latch read ``na`` after
-its first write and drjproduction's zones were never created: ten probes
-booked no trade on Cloud Run. A floating value outside ``int`` now narrows to
-``na<int>()`` on every platform (x86-64's answer).
+A ``var int`` can save the requested bar's ``time``. A function can also
+take a timestamp from a requested tuple as an ``int`` argument. Both need
+``int64_t``: casting a millisecond timestamp from ``double`` to a 32-bit
+``int`` is undefined in C++ and can turn a valid time into ``na``.
 
-TradingView's tapes (``fixtures/security_epoch_tv``, BINANCE:ETHUSDT.P 15):
-``w9sec_epoch_security`` spells the latched epoch, its change count, ``f_ok``
-of a tuple element and an ``int``-parameter age on 265 closes; the draft's
-two witness scripts (``w9sec_epoch_var_int_daily``, a ``var int`` counted per
-UTC day; ``w9sec_epoch_int_param_tuple``, a typed ``int`` parameter fed a
-security-tuple epoch) book 7 and 18 trades.
+The TradingView recordings in ``fixtures/security_epoch_tv`` cover both
+paths. ``w9sec_epoch_security.pine`` reports the saved time, its change
+count, and the presence and age of earlier bars. ``w9sec_epoch_var_int_daily.pine``
+counts hourly changes per UTC day. ``w9sec_epoch_int_param_tuple.pine``
+checks that the previous hour's time is present before allowing an entry.
 """
 
 from __future__ import annotations

@@ -1614,9 +1614,9 @@ class ExprVisitor:
             return self._emit_float_relational(op, left_cpp, right_cpp, ordered_na)
         return self._emit_na_relational(op, left_cpp, right_cpp, ordered_na)
 
-    # The reference types TradingView compares with == and != (TradingView
-    # probe ``udth_line_eq``: by identity, a na reference included); every other
-    # object or drawing type is CE10123 there.
+    # TradingView compares line and label references by identity with == and
+    # !=, including na references (tests/fixtures/udt_history_tv/udth_line_eq.pine).
+    # Other drawing and user-defined object types give CE10123.
     _IDENTITY_COMPARED_REFERENCES = frozenset({"line", "label"})
 
     def _reference_operand_kind(self, operand) -> str | None:
@@ -2230,16 +2230,15 @@ class ExprVisitor:
         return self._lower_relational(op, node.left, node.right, left, right)
 
     def _check_bool_observer(self, node, what: str, operands) -> None:
-        """A v5 bool can be na (a comparison with na, an na literal, a bool's
-        history before the first bar); PineForge's bool cannot. It reads as
-        false wherever v5 casts it to a bool (TradingView's tape of
-        ``xc_v5_lib``), but ``na()``, ``nz()``, ``fixnan()``,
-        ``str.tostring``/``str.format`` and ``==``/``!=`` of a bool tell the
-        third state apart (a v5 probe's tape outside this repository:
-        ``na(b)`` true, ``b == false`` na). A variable, a parameter, a result,
-        an item of a tuple and a field of an object keep the third state as a
-        number (``library_v5.carry_missing_bools``); the bool that is still
-        one here is an element of a collection."""
+        """A missing v5 bool acts like false in a condition
+        (``tests/fixtures/xsym_lib_tv/xc_v5_lib.pine``). Other operations
+        can tell the two apart. As recorded on TradingView, for a missing
+        bool ``b``, ``na(b)`` is true and ``b == false`` is ``na``.
+
+        ``library_v5.carry_missing_bools`` preserves that third state as a
+        number for variables, parameters, results, tuple elements and object
+        fields. A native bool here is a collection element, which cannot
+        distinguish ``na`` from false."""
         if self._operations_of(node).boolean == "two_state":
             return
         if any(self._infer_type(o) == "bool" for o in operands if o is not None):

@@ -1,4 +1,4 @@
-"""Regression tests for codegen bugs found by pinescript-scrapper validation.
+"""Regression tests for translating Pine declarations, calls and expressions to C++.
 
 Covers ten fix families:
   1. drawing-handle ``na`` reset/assignment (Box{}/Line{}/... not na<double>()),
@@ -7,7 +7,7 @@ Covers ten fix families:
   3. ``request.security`` whose timeframe is a UDF parameter (resolved from the
      function's call sites; dead-code UDFs fall back to the chart timeframe).
   4. parser handling of ``T[]`` array-typed function parameters (``float[] arr``,
-     ``line[] ln``) — previously the whole function was dropped.
+     ``line[] ln``).
   5. typed drawing array constructors ``array.new_line/box/label/linefill``.
   6. Pine v6 bool casts that must treat ``na`` as ``false`` instead of C++'s
      truthy NaN conversion.
@@ -695,9 +695,10 @@ def test_counted_loop_dynamic_end_counter_shadows_outer_same_named_series():
         "    total += i\n"
         "plot(prior + total)"
     )
-    # TV probes a1/a2/a3 show that the counter shadows an outer binding in
-    # both end and step. The outer series remains available outside the loop.
-    # The decreasing end keeps this shadowing probe finite.
+    # The counter shadows the outer i in the end and step expressions.
+    # See a1_shadow_end_outer_int.pine, a2_shadow_step_outer_int.pine and
+    # a3_shadow_step_parameter.pine in fixtures/for_counter_headers.
+    # As i increases, 10 - i decreases, so the loop terminates.
     assert "int i = 0;" in cpp
     assert "int _for_end_0 = ((10 - i));" in cpp
     assert ", _for_end_0 = ((10 - i))) {" in cpp
@@ -864,10 +865,9 @@ def test_ta_precalc_skips_short_circuit_and_rhs_call_sites():
 
 
 def test_nested_ta_below_and_rhs_moves_inner_and_outer_call_together():
-    """``ta.change(ta.sma(...))`` under an ``and`` RHS: both calls move on the
-    bars that reach them, in their place, so neither is worked out before the
-    run (a daily US-stock probe, tapes kept outside this repository: matched
-    every TradingView trade; length 1 == previous execution)."""
+    """On the right of ``and``, ``ta.change(ta.sma(...))`` runs only when
+    the left side is true. With length 1, ``ta.change`` compares the SMA
+    with its previous execution, as recorded on TradingView."""
     cpp = _cpp(
         "base = ta.mom(close, 20) > 0 and ta.change(ta.sma(close, 50)) > 0\n"
         "plot(base ? 1 : 0)"
@@ -1196,13 +1196,12 @@ def test_text_align_wrapper_param_infers_string():
 
 
 # ---------------------------------------------------------------------------
-# Round 2: tuple-element type retention + UDF param/return type inference
+# Tuple element types and function parameter and return types
 # (jevondijefferson / thulashimohanr blockers)
 # ---------------------------------------------------------------------------
 def test_tuple_return_infers_local_string_var_from_hint():
-    # jevon's wyckoff_displayStructure: ``string bullTag = na`` then the tuple
-    # ``[..., bullTag, bearTag]``. The tuple element must infer std::string
-    # (not double) from the explicit ``string`` hint on the local decl.
+    # Both tuple elements take their string type from the local declarations,
+    # even though both variables start as na.
     cpp = _cpp(
         "f() =>\n"
         "    string bullTag = na\n"
@@ -1331,9 +1330,7 @@ def test_input_string_unresolvable_default_is_safe():
 
 
 def test_per_call_site_clone_of_drawing_var_is_handle_not_double():
-    # jevon's ``var line topLine`` inside a multi-call-site function: the
-    # per-call-site clones must be ``Line`` (not ``double``) so they can hold a
-    # real handle id.
+    # Each call site needs its own Line handle for the function's var line ln.
     cpp = _cpp(
         "type pivot\n"
         "    float lvl\n"
@@ -1353,7 +1350,7 @@ def test_per_call_site_clone_of_drawing_var_is_handle_not_double():
 
 
 # ---------------------------------------------------------------------------
-# Round 3: function-scoped ``var`` exact declaration-site semantics
+# A function initializes each ``var`` when it reaches the declaration.
 # (jevondijefferson "drawing access on na handle" + counter root cause)
 # ---------------------------------------------------------------------------
 def test_function_scoped_var_numeric_init_runs_once():

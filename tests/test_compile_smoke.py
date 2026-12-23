@@ -9,9 +9,7 @@ and more useful for the transpiler-only repo:
     "Every code path the codegen can take produces structurally valid
      C++ against the runtime ABI we ship for."
 
-Each test is one Pine fixture sized so the whole file runs in <2s on a
-modern laptop. The fixtures collectively exercise every dispatch lane
-that the codegen has:
+The Pine fixtures exercise these parts of the code generator:
 
 * TA classes — moving averages, oscillators, tuple-returning, volume
   variables, pivot levels.
@@ -545,11 +543,8 @@ e = na(close)
 
 
 def test_time_helpers_compile():
-    # Both the variable form (``year`` / ``month`` / ...) and the function
-    # form (``year(time)``, ``hour(time, "UTC")``, ...) are exercised. The
-    # variable form maps to the engine's ``_bar_year()`` accessors; the
-    # function form inlines a ``gmtime_r``-based extraction lambda matching
-    # ``BacktestEngine::_decompose_bar_time()``.
+    # Bare year and year(time) use the exchange time zone. A call such as
+    # hour(time, "UTC") can specify a different zone.
     _check("time_helpers", """
 t  = time("D", "0930-1600", "America/New_York")
 tc = time_close("D")
@@ -636,22 +631,12 @@ if strategy.position_size > 0 and ta.crossunder(close, basis)
 
 
 # ---------------------------------------------------------------------------
-# Regression tests for previously-broken codegen paths.
-#
-# Each of the three tests below pins a specific Pine v6 idiom that used
-# to transpile happily but emit C++ that did NOT compile against the
-# pineforge-engine headers. The transpiler accepted them, the support
-# checker did not reject them, but the resulting C++ was malformed.
-# These regressions never showed up in the 162-strategy corpus, which is
-# why they survived for so long.
-#
-# Asserting them as plain compile checks (instead of xfail markers) keeps
-# the codegen honest: any future change that re-breaks one of these
-# paths fails the suite at PR time.
+# Compile calls to calendar helpers, matrix methods and str.format against
+# the engine headers to check the generated argument and result types.
 # ---------------------------------------------------------------------------
 
 def test_regression_year_function_call_form_compiles():
-    """Used to emit raw ``year(timestamp)``; now inlines gmtime_r."""
+    """Calendar functions read the timestamp through the engine's helpers."""
     skip_if_no_compile_env()
     src = """//@version=6
 strategy("T")
@@ -665,12 +650,7 @@ sc = second(time)
 wk = weekofyear(time)
 """
     cpp = transpile(src)
-    # Spot-check the lowering shape so anyone deleting the special case
-    # in visit_call.py learns about it from the assertion, not from a
-    # mysterious clang error. The bar-time builtins now lower to the engine's
-    # cached pine_<field>() helpers (session_time.cpp) instead of an inline
-    # gmtime_r/localtime_r lambda — the per-call tzset churn caused a macOS
-    # notifyd storm (KI-35). The UTC/tz decode lives inside the helper now.
+    # Check both the default exchange time zone and an explicit zone.
     assert "pine_year(" in cpp and "pine_hour(" in cpp, (
         "year(time)/hour(time) etc. should lower to the engine pine_<field>() "
         "helpers; if you intentionally changed the emission, update this "
@@ -780,15 +760,12 @@ m.concat(other)
 
 
 # ---------------------------------------------------------------------------
-# Regression: cloned no-ctor TA sites (ta.change) + ctor TA sites (ta.rma)
-# referenced by a cloned function variant MUST be declared when the clone
-# is minted inside a DEAD caller's body. Mirrors the quantbyboji DMI shape:
+# Two functions call the same helper. Each call needs its own TA members:
 #   dirmov(len) => ta.change(high); ta.rma(ta.tr, len)   // no-ctor + ctor mix
 #   adx()      => dirmov(diLen); ta.rma(...)             // live caller
 #   adx_dead() => dirmov(diLen); ta.rma(...)             // dead caller (never called)
-# The dead caller's body visit mints dirmov's cs1 clones; the dead-code pass
-# must NOT drop them (they belong to live dirmov). Previously the emitted
-# dirmov_cs1 body referenced undeclared _ta_change_*_cs1 / _ta_rma_*_cs1.
+# Even though adx_dead never runs, the generated dirmov_cs1 still refers
+# to its own ta.change and ta.rma members. Both must be declared.
 # ---------------------------------------------------------------------------
 
 def test_regression_cloned_no_ctor_ta_through_dead_caller_compiles():

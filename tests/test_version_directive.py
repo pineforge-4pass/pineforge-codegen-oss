@@ -29,18 +29,13 @@ around ``=`` and at the end; TradingView ends a line at ``\\r\\n``, ``\\r`` or
   ``//@version\\r=\\r6``;
 * ``//@version=5`` followed by ``//@version=6`` compiles as v5: the first wins.
 
-One divergence is PineForge's lexer, not its directive rule, and predates it.
-The lexer refuses a form feed outside a comment or string, so the probe with
-one before ``//`` reads as v6 and is refused as "Unexpected character".
+The lexer rejects a form feed outside a comment or string. A form feed
+before ``//`` therefore selects v6 but then raises "Unexpected character".
 Code/comment CRLF and CR line endings are normalized to LF before lexing.
 
-PineForge used to search the raw source for ``//@version=N`` anywhere: it
-refused the space and ``=``-spacing spellings (job-2614-andrewwieiw-frosty-alerts
-starts ``// @version=6``) and every form feed but a trailing one, and took
-``///@version``, trailing text or blanks TradingView rejects, an inline
-comment, other comment text, a one-line string, ``6.0``, ``6;`` or a non-ASCII
-digit as the directive. Each probe's verdict must now equal TradingView's, and
-every accepted spelling must transpile to exactly the canonical probe's C++.
+The directive must occupy a whole line. Each spelling must match the
+recorded TradingView verdict. Accepted v6 spellings such as ``// @version=6``
+must produce the same C++ as ``//@version=6``.
 """
 
 from __future__ import annotations

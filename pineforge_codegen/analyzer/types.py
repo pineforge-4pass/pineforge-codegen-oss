@@ -67,9 +67,8 @@ from ..unread_results import result_is_unread
 from .operators import join_value_types, reference_value_type
 from .value_bindings import ValueBindings
 
-# Drawing-objects-as-data type names (spec §4.1). Defined locally — the
-# analyzer must not import from ``codegen`` (codegen imports analyzer, so the
-# reverse would be a cycle). Mirrors codegen.tables.DRAWING_TYPE_TO_CPP keys.
+# These Pine drawing types match the keys of codegen.tables.DRAWING_TYPE_TO_CPP.
+# Keep the names here because importing codegen would create an import cycle.
 _DRAWING_TYPE_NAMES = frozenset({
     "line", "box", "label", "linefill", "chart.point", "polyline",
 })
