@@ -135,6 +135,13 @@ m = matrix.new<float>(1, 1, close)
 """, {
         "bar_index > 0 ? matrix.get(m[1], 0, 0) : -1.0": (-1, 7, 3, 9, 4),
         "bar_index > 0 ? (m[1]).rows() : 0": (0, 1, 1, 1, 1)}),
+    # The map as the hour before left it, with one key for each hour until then.
+    "a_map_a_bar_before": ("""
+var m = map.new<int, float>()
+m.put(bar_index, close)
+""", {
+        "bar_index > 0 ? map.get(m[1], bar_index - 1) : -1.0": (-1, 7, 3, 9, 4),
+        "bar_index > 0 ? (m[1]).size() : 0": (0, 1, 2, 3, 4)}),
     # The object that the name held an hour before, not the object as it is now.
     "an_object_a_bar_before": ("""
 type Cell
