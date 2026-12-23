@@ -240,6 +240,7 @@ class CallHandlers:
             if call_return_types is not None:
                 if id(expr) in call_return_types:
                     return call_return_types[id(expr)]
+                builtin = None
                 if (
                     isinstance(callee, MemberAccess)
                     and isinstance(callee.object, Identifier)
@@ -248,9 +249,37 @@ class CallHandlers:
                         id(callee.object)
                     ) is None
                 ):
-                    return self._primitive_pine_type_from_spec(builtin_result(
-                        sigs.get_intrinsic(callee.object.name, callee.member), expr,
-                    ))
+                    builtin = sigs.get_intrinsic(callee.object.name, callee.member)
+                elif (
+                    isinstance(callee, Identifier)
+                    and (plain := sigs.get_intrinsic(None, callee.name)) is not None
+                    and plain.primary.type_of
+                    and callee.name not in self._func_defs
+                    and callee.name not in parameter_types
+                    and self._symbols.resolve(callee.name) is None
+                    and not any(name == callee.name for _, name in local_types or ())
+                ):
+                    # In nz(x), the two-argument form's missing replacement
+                    # must not leave the type of the one-argument form open.
+                    form = sigs.resolve_overload(plain, len(expr.args) + len(expr.kwargs))
+                    builtin = replace(plain, signatures=[form])
+                if builtin is not None:
+                    # Overloads can ask about the same nested expression.
+                    # Infer it once with this call's parameter and local types.
+                    arguments = {}
+
+                    def type_of(value: ASTNode) -> TypeSpec | None:
+                        if id(value) not in arguments:
+                            kind = infer(value)
+                            arguments[id(value)] = (
+                                TypeSpec.primitive(kind.value)
+                                if kind in self._ARGUMENT_FAMILIES else None
+                            )
+                        return arguments[id(value)]
+
+                    return self._primitive_pine_type_from_spec(
+                        builtin_result(builtin, expr, type_of=type_of)
+                    )
             if isinstance(callee, Identifier):
                 if callee.name == "int":
                     return PineType.INT

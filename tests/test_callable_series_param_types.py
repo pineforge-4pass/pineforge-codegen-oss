@@ -472,21 +472,31 @@ int main() {
     assert _compile_and_run(cpp + driver) == "19.75\n"
 
 
-def test_unresolved_transformed_untyped_history_profile_fails_closed() -> None:
+def test_history_reads_the_previous_absolute_value() -> None:
     source = '''//@version=6
-strategy("unresolved transformed profile")
+strategy("previous absolute value")
 inner(x) => x[1]
 outer(y) => inner(math.abs(y))
-out = outer(close)
+out = outer(close - 20)
 '''
-    with pytest.raises(
-        CompileError,
-        match=(
-            "Cannot infer the per-callsite primitive type of history "
-            "parameter 'x'"
-        ),
-    ):
-        transpile(source)
+    driver = r'''
+#include <iostream>
+int main() {
+    Bar bars[] = {
+        Bar{10.0, 12.0, 9.0, 11.25, 1.0, 1700000000000LL},
+        Bar{20.0, 21.0, 18.0, 19.75, 1.0, 1700000060000LL},
+        Bar{30.0, 32.0, 29.0, 31.50, 1.0, 1700000120000LL},
+    };
+    GeneratedStrategy strategy;
+    strategy.run(bars, 3);
+    std::cout << strategy.out << "\n";
+}
+'''
+    # The old refusal was an inference gap. In Pine, x[1] on the third
+    # bar reads the second bar's float: abs(19.75 - 20) = 0.25.
+    cpp = transpile(source)
+    assert re.search(r"\bdouble inner_\w+\(const Series<double>& x\)", cpp)
+    assert _compile_and_run(cpp + driver) == "0.25\n"
 
 
 def test_multi_wrapper_history_keeps_the_float_and_timestamp_separate() -> None:
