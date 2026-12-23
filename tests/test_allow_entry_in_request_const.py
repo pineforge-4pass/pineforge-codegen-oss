@@ -205,8 +205,8 @@ def test_a_constant_from_any_request_holds_from_the_first_order_on(declarations,
     other symbol has no bars at all."""
     cpp = transpile(
         HEADER + declarations + f"chosen = {request_call}\n{CALL}(chosen)\n"
-        'if bar_index == 0\n    strategy.entry("S", strategy.short)\n'
-        'if bar_index == 2\n    strategy.entry("L", strategy.long)\n'
+        'if bar_index == 0\n    strategy.entry("S", strategy.short, qty = 1)\n'
+        'if bar_index == 2\n    strategy.entry("L", strategy.long, qty = 1)\n'
         "held = strategy.position_size\n"
     )
     driver = per_bar_driver(("held",), closes=(10, 11, 12, 13, 14), minutes=60)
