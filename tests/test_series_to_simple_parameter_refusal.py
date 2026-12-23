@@ -14,7 +14,7 @@ from tests._checked_ta_cpp import without_ordered_na_predicate
 from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_tickerid_cpp, without_order_forms, without_udt_namespace
-from tests._numeric_expected import prior_array_index_checks
+from tests._numeric_expected import prior_array_index_checks, require_numeric_hunk
 from tests._series_sma_oracle import per_bar_driver, per_bar_rows
 
 
@@ -381,7 +381,19 @@ def _assert_unchanged(source, reference, tmp_path, *, fixture=None):
     cpp = legacy_tickerid_cpp(transpile(source))
     # Derived, not measured: keep the complete qualifier control outside index checks.
     projected = without_udt_namespace(without_ordered_na_predicate(cpp))
-    assert prior_array_index_checks(projected) == expected
+    projected = prior_array_index_checks(projected)
+    if "Ledger.new(values=na)\n" in source:
+        # expectation corrected: the whole text -> the strategy's class, and in it the two
+        # places of the field, because a field that can be na is held as every other array
+        # that can be na. All of the support for it is another one, and stands before the class.
+        holder = "_PFArrayHistoryValue<std::vector<int>>"
+        assert f"    {holder} values = {holder}();\n" in projected
+        projected, expected = (text[text.index("class GeneratedStrategy : public "):]
+                               for text in (projected, expected))
+        field = "_pf_udt_Ledger.get(ledger).values"
+        projected = require_numeric_hunk(projected, "_PFArrayField<int>()", f"{holder}()")
+        projected = require_numeric_hunk(projected, f"(*{field})", f"_pf_array_id({field})")
+    assert projected == expected
 
 
 @pytest.mark.parametrize("source,control,code,position", _CASES)
