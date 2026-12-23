@@ -572,6 +572,16 @@ def test_read_before_a_later_write_takes_the_value_of_its_line():
     assert formed == "true" or re.search(r"\b(300|n)\b", formed), formed
 
 
+def test_numeric_truth_conversion_before_a_fixed_write():
+    # Test the conversion itself: Pine v6 does not allow an implicit
+    # conversion in a bool declaration. A missing number converts to false.
+    gen = _generator("int level = na\nint current = level\nlevel := 3\n")
+    read = gen.ctx.ast.body[-2].value
+    converted = gen._coerce_bool_expr("level", read)
+    assert "auto _pf_bool_v = (level);" in converted
+    assert "is_na(_pf_bool_v) ? false : (_pf_bool_v != 0)" in converted
+
+
 def test_unstable_initializer_reads_the_member_after_its_write():
     formed = _bar_store(transpile(
         '//@version=6\nstrategy("unstable initializer")\n'

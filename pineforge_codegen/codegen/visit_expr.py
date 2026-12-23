@@ -1522,11 +1522,7 @@ class ExprVisitor:
         # A bare ``na`` lowers to ``na<double>()`` — a real NaN, i.e. it IS na.
         if self._is_na_expr(node):
             return "float"
-        # Inlined compile-time constants (non-input known vars) never hold na.
-        if (isinstance(node, Identifier)
-                and node.name in self._known_vars
-                and node.name not in self._input_backed_vars
-                and not self._known_var_is_lexically_shadowed(node.name)):
+        if self._is_fixed_number(node):
             return None
         return "int" if cpp_type in ("int", "int64_t") else "float"
 

@@ -3443,6 +3443,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         }
         # Build known_vars for constant propagation
         self._known_vars: dict[str, int | float | bool | str] = {}
+        # Follow declarations as they arrive, including in DeclarationReads.
+        self._known_declarations = self._known_vars.keys()
         # Source-ordered lexical declarations can shadow a same-named direct
         # compile-time global.  Constant folding is raw-name keyed, so every
         # fold path must consult this COW tombstone set before substituting a
@@ -3491,6 +3493,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for stmt in self.ctx.ast.body:
             if isinstance(stmt, VarDecl) and (id(stmt), stmt.name) not in self._writes_by_decl:
                 self._collect_known_var(stmt)
+        # Freeze the names before adding final values for indicator sizing.
+        # A later write says nothing about whether an earlier read is missing.
+        self._known_declarations = frozenset(self._known_vars)
         # A final value can be stable even when the initializer it replaces
         # was not. Resolve writes after registering the immutable bindings.
         self._collect_reassigned_stable_scalars()

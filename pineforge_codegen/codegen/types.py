@@ -334,6 +334,9 @@ class TypeInferer:
         finally:
             self._ternary_query = previous
 
+    # A type query without a script has no known global declarations.
+    _known_declarations = frozenset()
+
     # ------------------------------------------------------------------
     # Hint-name + spec helpers
     # ------------------------------------------------------------------
@@ -1797,6 +1800,13 @@ class TypeInferer:
         self.__dict__.update(saved)
         self._int_ranges, self._int_range_users = {}, {}
 
+    def _is_fixed_number(self, node) -> bool:
+        """A read of a constant, not an input default or a later assignment."""
+        return (isinstance(node, Identifier)
+                and node.name in self._known_declarations
+                and node.name not in self._input_backed_vars
+                and not self._known_var_is_lexically_shadowed(node.name))
+
     def _int_name_may_be_na(self, name: str, owner_info=None) -> bool:
         """Whether a bare name can hold a missing whole number. A counted
         loop's variable, the position in ``for [index, value] in <array>``,
@@ -1833,7 +1843,7 @@ class TypeInferer:
                 or owner_node is None and self._known_var_is_lexically_shadowed(name)):
             return True
         value = getattr(self, "_known_vars", {}).get(name)
-        if type(value) is not int:
+        if type(value) is not int or name not in self._known_declarations:
             return True
         if name in getattr(self, "_input_backed_vars", ()):
             call = getattr(self, "_input_var_to_call", {}).get(name)
@@ -6084,7 +6094,7 @@ class TypeInferer:
             # emits, and that can be a double where the Pine type is an int
             # (a hoisted global is declared from its initializer).
             if not (name in BAR_FIELDS or name in BAR_BUILTINS
-                    or name in self._known_vars
+                    or name in self._known_declarations
                     or name in getattr(
                         self, "_current_func_series_param_types", {})
                     or name in self._current_func_param_types):
@@ -7664,10 +7674,7 @@ class TypeInferer:
             return cpp_val
         if isinstance(node, (NumberLiteral, BoolLiteral, ColorLiteral)):
             return cpp_val
-        if (isinstance(node, Identifier)
-                and node.name in self._known_vars
-                and node.name not in self._input_backed_vars
-                and not self._known_var_is_lexically_shadowed(node.name)):
+        if self._is_fixed_number(node):
             return cpp_val
         return pine_truth_cast(cpp_val)
 
@@ -8126,7 +8133,7 @@ class TypeInferer:
                 own = self._own_cpp_type(node, self._variable_symbol(name))
                 if own is not None:
                     return own
-            if (name in self._known_vars
+            if (name in self._known_declarations
                     and not self._known_var_is_lexically_shadowed(name)):
                 known_type = known_scalar_cpp_type(self._known_vars[name])
                 if known_type is not None:
