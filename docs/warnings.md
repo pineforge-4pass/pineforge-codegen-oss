@@ -13,9 +13,9 @@ your script. Messages that stop a script are on the page
 
 - [What PineForge does not support](#what-pineforge-does-not-support): 52
 - [Names and types](#names-and-types): 13
-- [Other symbols and timeframes](#other-symbols-and-timeframes): 12
+- [Other symbols and timeframes](#other-symbols-and-timeframes): 11
 - [The conversion itself](#the-conversion-itself): 5
-- [Codes of earlier versions](#codes-of-earlier-versions): 119
+- [Codes of earlier versions](#codes-of-earlier-versions): 120
 
 ## What PineForge does not support
 
@@ -625,14 +625,6 @@ One strategy.exit ID refers both to a specific entry and to all entries. Passing
 
 ## Other symbols and timeframes
 
-### PF-W3001
-
-```text
-request.security timeframe reads '<name>', which the script reassigns: PineForge registers every request before the first bar, where it holds its initial value, and cannot compute it there ('<where>' <reason>)
-```
-
-With dynamic\_requests = false, PineForge must register requests before the first bar. If it cannot compute a reassigned variable then, it uses its initial value. With dynamic requests on, the request reads the timeframe when it runs.
-
 ### PF-W3002
 
 ```text
@@ -786,5 +778,5 @@ PF-W1066, PF-W1073, PF-W1074, PF-W1075, PF-W1076, PF-W1077, PF-W1078, PF-W1079, 
 PF-W1082, PF-W1083, PF-W1084, PF-W1085, PF-W1086, PF-W1087, PF-W1088, PF-W1089, PF-W1090, PF-W1091,
 PF-W1092, PF-W1093, PF-W1094, PF-W1095, PF-W1096, PF-W1097, PF-W1098, PF-W1099, PF-W1500, PF-W1501,
 PF-W1502, PF-W1505, PF-W1506, PF-W1521, PF-W1522, PF-W1545, PF-W1546, PF-W1547, PF-W1548, PF-W1549,
-PF-W1550, PF-W1551, PF-W1552, PF-W1554, PF-W1556, PF-W2001, PF-W2002, PF-W3004, PF-W3005, PF-W3007,
-PF-W3008, PF-W3011, PF-W5001, PF-W5004, PF-W5005, PF-W5006, PF-W5007, PF-W5008, PF-W5009.
+PF-W1550, PF-W1551, PF-W1552, PF-W1554, PF-W1556, PF-W2001, PF-W2002, PF-W3001, PF-W3004, PF-W3005,
+PF-W3007, PF-W3008, PF-W3011, PF-W5001, PF-W5004, PF-W5005, PF-W5006, PF-W5007, PF-W5008, PF-W5009.
