@@ -119,22 +119,24 @@ def test_a_call_of_a_library(definitions, body, fields, expected) -> None:
     assert _observe(IMPORT + body, fields, _libraries(definitions)) == expected
 
 
+# expectation corrected: the parameter of the last definition -> of the first, because
+# of several definitions that are as near the first in the script is meant.
 @pytest.mark.parametrize("body, definitions, line, message", [
     pytest.param(
         SHOW + 'x = show("abcd")\n', "", 5,
-        "Cannot call 'show' with an argument of type string for array<float> parameter 'v'.",
+        "Cannot call 'show' with an argument of type string for float parameter 'v'.",
         id="function"),
     pytest.param(
         ACCOUNT + "method add(Account this, float x) => this.base + x\n"
         "method add(Account this, array<float> xs) => this.base + xs.sum()\n"
         'account = Account.new(close)\nx = account.add("abcd")\n', "", 8,
-        "Cannot call 'add' with an argument of type string for array<float> parameter 'xs'.",
+        "Cannot call 'add' with an argument of type string for float parameter 'x'.",
         id="method"),
     # The refusal names the function and its parameter as the library does.
     pytest.param(
         IMPORT + "x = kinds.f(true)\n",
         "export f(int n) => n + 1\nexport f(string s) => str.length(s)\n", 4,
-        "Cannot call 'f' with an argument of type bool for string parameter 's'.",
+        "Cannot call 'f' with an argument of type bool for int parameter 'n'.",
         id="library-function"),
     # The definition that takes a text is the library's own.
     pytest.param(

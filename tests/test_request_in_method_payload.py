@@ -297,6 +297,22 @@ def test_uncalled_method_does_not_hide_a_direct_request():
     assert 'register_security_eval(0, "60", input_tf_, false, false);' in cpp
 
 
+def test_a_method_that_only_a_trace_calls_makes_its_request():
+    cpp = transpile(_PRELUDE + (
+        'method pull(float v) => v * 0 + request.security(syminfo.tickerid, "60", close)\n'
+        "// @pf-trace hourly=close.pull()\n"))
+    assert 'register_security_eval(0, "60", input_tf_, false, false);' in cpp
+
+
+def test_a_trace_can_call_a_method_whose_line_calls_a_copy():
+    # The payload reads a name of the method, so the line has a copy of its own.
+    cpp = transpile(_PRELUDE + (
+        "method pull(float v) =>\n    m = v\n    m := m + 1\n"
+        '    request.security(syminfo.tickerid, "60", m)\n'
+        "x = close.pull()\n// @pf-trace hourly=close.pull()\n"))
+    assert 'trace(std::string("hourly"), ' in cpp
+
+
 def test_method_passes_each_symbol_to_the_requested_feed():
     cpp = transpile(_PRELUDE + (
         'pull(string id) => request.security(id, "60", close)\n'

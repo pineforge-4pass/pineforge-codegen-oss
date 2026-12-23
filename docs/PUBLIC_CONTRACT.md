@@ -561,8 +561,10 @@ a `value`: only the run knows its key. Releases up to 1.16.0 list a request
 whose symbol or timeframe changes in this way once, as `unresolvable`.
 
 A request whose value reaches only plots, alerts, tables or logs is lowered to
-`na` and reads no feed; a request in a helper nothing calls never runs. Neither
-is listed. Nor are requests that read no other symbol's bars: the chart's own
+`na` and reads no feed; a request in a function or a method that no line of the
+script reaches never runs. Neither is listed. Releases up to 1.16.0 list the
+request of such a method.
+Nor are requests listed that read no other symbol's bars: the chart's own
 symbol (`syminfo.tickerid`, `syminfo.ticker`, the empty string `""` and
 `ticker.*` of them), and `request.earnings` / `dividends` / `splits` /
 `financial` (recorded series, not bars). A request of the chart's own symbol is

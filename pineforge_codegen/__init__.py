@@ -241,7 +241,7 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
         # Freeze declaration keys before request copies and TA argument text
         # lose the original input call's identity.
         assign_input_keys(ast, budget)
-        sites = request_sites(ast)
+        sites = request_sites(ast, payloads.traced)
         # Name a script-scope declaration apart from the built-in variable it
         # is spelled like while every read is still where the script wrote
         # it: the lowerings below copy reads into other scopes.
@@ -286,9 +286,8 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
         if specialized:
             # Only now can a method argument turn out to vary from bar to bar.
             opened.read(ast)
-        if ctx.method_call_bindings:
-            # The requests that methods lead to can have lines of their own now.
-            specialized |= write_requested_lines(ast, payloads, ctx.method_call_bindings)
+        # The requests that methods lead to can have lines of their own now.
+        specialized |= write_requested_lines(ast, payloads, ctx.method_call_bindings)
         if specialized:
             del ctx
             ast = bind_builtin_keywords(ast)

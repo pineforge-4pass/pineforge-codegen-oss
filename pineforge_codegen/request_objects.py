@@ -38,7 +38,7 @@ from .ast_nodes import (
 from .block_locals import _names
 from .security_contexts import (
     OBJECT_PARTS_ANNOTATION, ScriptIndex, _LITERALS, _reached, _request_name,
-    _request_payload, _walk, replace_nodes,
+    _request_payload, replace_nodes,
 )
 
 # On the constructor that stands for the object of a request that has given
@@ -66,11 +66,12 @@ def lower_requested_objects(program: Program) -> None:
         taken.add(new)
         return new
 
-    runs = _running(program)
+    index = ScriptIndex(program)
+    reached = _reached(index)
     objects: dict[int, ASTNode] = {}
     declarations = []
     for body, stmt, request in found:
-        if not runs(request):
+        if (owner := index.owner.get(id(request))) is not None and owner not in reached:
             continue
         payload, loc = _request_payload(request), request.loc
         parts = _Parts(types, fresh)
@@ -187,21 +188,3 @@ def _held(value, body: list, stmt):
                     yield from _requests(arm)
             elif key not in ("loc", "annotations"):
                 yield from _held(item, body, stmt)
-
-
-def _running(program: Program):
-    """Whether the script can reach a request. Which method a call means is
-    known only after the analysis, so every method of a called name counts."""
-    index = ScriptIndex(program)
-    reached = _reached(index)
-    called = {node.callee.member if isinstance(node.callee, MemberAccess)
-              else getattr(node.callee, "name", None)
-              for node in _walk(program.body) if isinstance(node, FuncCall)}
-
-    def runs(request: FuncCall) -> bool:
-        owner = index.owner.get(id(request))
-        if owner is None or owner in reached:
-            return True
-        return owner not in index.funcs and owner.removeprefix("method ") in called
-
-    return runs

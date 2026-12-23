@@ -523,8 +523,8 @@ int main() {
         assert receipt['calls'][0]['call'] == 'entry'
 
 
-# A request inside a function nothing calls is registered inert but never evaluated, so it is
-# not an execution requirement: the receipts must describe only the requests that can run.
+# A request inside a function or a method nothing calls is registered inert but never evaluated, so
+# it is not an execution requirement: the receipts must describe only the requests that can run.
 REQUEST_HEADER = '//@version=6\nstrategy("dead request receipt")\n'
 LIVE_REQUEST = 'h = request.security(syminfo.tickerid, "60", close)\n'
 ENTRY = 'if h > close\n    strategy.entry("L", strategy.long)'
@@ -532,6 +532,7 @@ UNCALLED_WRAPPERS = {
     'formals': 'wrapper(sym, tf, expr) =>\n    request.security(sym, tf, expr)\n',
     'timeframe-formal': 'unused(tf) =>\n    request.security(syminfo.tickerid, tf, close)\n',
     'literal': 'unused() =>\n    request.security(syminfo.tickerid, "15", close)\n',
+    'method': 'method unused(float this) =>\n    this + request.security(syminfo.tickerid, "15", close)\n',
 }
 
 

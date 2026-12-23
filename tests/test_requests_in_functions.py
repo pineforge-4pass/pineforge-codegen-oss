@@ -156,6 +156,20 @@ ROWS = {
         "method g(float v) =>\n    m = v * 2\n    m := m + 1\n"
         '    request.security(syminfo.tickerid, "60", m)\np = close.g()\n',
         {"p": (15, 7, 19, 9, 21)}),
+    # The close, and its average over two hours as above. A method that no line
+    # calls names the function too.
+    "beside_a_method_that_no_line_calls": (
+        'g(len) => request.security(syminfo.tickerid, "60", ta.sma(close, len))\n'
+        "method never(int len) => g(len)\np = g(1)\nq = g(2)\n",
+        {"p": (7, 3, 9, 4, 10), "q": (NA, 5, 6, 6.5, 7)}),
+    # Only the call of f tells whose method its line means.
+    "a_method_of_a_parameter_without_a_type": (
+        "type T\n    float zero\n"
+        "method pull(T this) =>\n"
+        '    this.zero + request.security(syminfo.tickerid, "60", close)\n'
+        'method other(float v) => request.security(syminfo.tickerid, "60", v * 2)\n'
+        "f(x) => x.pull()\nt = T.new(0.0)\np = f(t)\nq = close.other()\n",
+        {"p": (7, 3, 9, 4, 10), "q": (14, 6, 18, 8, 20)}),
     # The list has one close more each hour: ten times its size and that close.
     "a_list_that_the_function_fills": (
         "var array<float> seen = array.new<float>()\n"

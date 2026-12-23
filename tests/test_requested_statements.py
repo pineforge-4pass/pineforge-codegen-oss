@@ -358,16 +358,21 @@ array.set(last, 0, -1.0)
         "r": pytest.approx(HOURS)}
 
 
-def test_a_request_in_a_function_reads_the_scripts_own_lines():
+@pytest.mark.parametrize("beside", ["", """
+method never(float this) =>
+    [a, b] = g()
+    this + a + b
+"""], ids=["alone", "beside-a-method-that-no-line-calls"])
+def test_a_request_in_a_function_reads_the_scripts_own_lines(beside):
     # A tuple with the sum and with the number of closes in it.
-    source = """
+    source = f"""
 s = 0.0
 n = 0
 for v in array.from(close, close[1])
     s := s + v
     n := n + 1
 g() => request.security(syminfo.tickerid, "60", [s, n])
-[p, q] = g()
+{beside}[p, q] = g()
 """
     assert _at_the_hours_ends(source, ["p", "q"]) == {
         "p": pytest.approx(list(SUMS), nan_ok=True), "q": pytest.approx([2] * 5)}

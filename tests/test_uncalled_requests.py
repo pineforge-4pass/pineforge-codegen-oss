@@ -1,7 +1,7 @@
 """A request needs data only where a trade reads its value.
 
-A function that the script never calls reads nothing, so a request in it never
-stops the script. The call still has to be valid Pine.
+A function or a method that the script never calls reads nothing, so a request
+in it never stops the script. The call still has to be valid Pine.
 """
 
 import math
@@ -10,6 +10,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError, Level
+from tests._compile import compile_cpp
 from tests._e2e import build_strategy_library, chart_feed_head, skip_unless_e2e_env
 from tests._requests import run, same
 
@@ -84,6 +85,15 @@ def test_invalid_call_in_an_uncalled_caller_is_not_hidden():
     with pytest.raises(CompileError) as caught:
         transpile(HEAD + f"a() => {QUANDL}\nb() => a() + request.foo(1)\n" + PLOT)
     assert any(d.code == "PF-E1047" and d.location.line == 4 for d in caught.value.diagnostics)
+
+
+def test_a_method_that_no_line_calls_refuses_nothing():
+    # A request that ran would need the object of the hour before.
+    cpp = transpile(
+        HEAD + "type T\n    float v\nT last = T.new(close)\n"
+        'method never(float this) => this + request.security(syminfo.tickerid, "60", (last[1]).v)\n'
+        + LIVE)
+    compile_cpp(cpp, label="request in an uncalled method")
 
 
 @pytest.fixture(scope="module")

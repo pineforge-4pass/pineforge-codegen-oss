@@ -31,8 +31,8 @@ expressions of globals, inputs and built-ins that registration can evaluate:
   then (below).
 
 Each copy has its own payload, so the evaluator for a read is known from
-the payload alone. A helper no top-level statement reaches is marked dead:
-its requests never run and keep the chart timeframe.
+the payload alone. A function or method that no line of the script reaches is
+marked dead: its requests never run and keep the chart timeframe.
 
 The helper's parameters a request's payload reads are part of its context
 too: the payload is evaluated on the requested bars, where the argument a
@@ -277,9 +277,9 @@ class PayloadNames:
         # all that the evaluator, a method of the class, knows by it.
         self.requests: set[tuple] = set()
         self.hiding: set[tuple] = set()
-        # The functions that a trace names, whose definitions stay.
-        self.traced = {node.callee.name for trace in traces for node in _walk(trace)
-                       if isinstance(node, FuncCall) and isinstance(node.callee, Identifier)}
+        # The functions and methods that a trace names, whose definitions stay.
+        self.traced = {_callee_name(node) for trace in traces for node in _walk(trace)
+                       if isinstance(node, FuncCall)}
 
 
 def request_key(request) -> tuple:
@@ -323,6 +323,12 @@ def _fixed_input(member: str) -> bool:
     intrinsic = INPUT_FUNCTIONS.get(member)
     contract = intrinsic.default_contract if intrinsic is not None else None
     return contract is not None and contract.qualifier == "const"
+
+
+def _callee_name(call: FuncCall) -> str | None:
+    """The function or the method that ``call`` names."""
+    callee = call.callee
+    return callee.member if isinstance(callee, MemberAccess) else getattr(callee, "name", None)
 
 
 def _request_name(node) -> str | None:
@@ -1625,6 +1631,8 @@ def specialize_method_security_payloads(
     payloads = payloads or PayloadNames()
     prog = ScriptIndex(program, method_bindings)
     prog.made = _RequestFunctions(prog, payloads.runs) if payloads.made else None
+    # Now it is known which method a call means.
+    marked = _mark_unreached(prog, _reached(prog, payloads.traced))
     placed = _placed_requests(prog)
     leads = {owner for owner, requests in prog.requests.items() if owner in prog.funcs
              and any(_parameter_reads(prog, owner, request)
@@ -1639,7 +1647,7 @@ def specialize_method_security_payloads(
         changed = bool(added)
         leads.update(added)
     if prog.methods.isdisjoint(leads):
-        return False
+        return marked
     specialize_security_contexts(program, filename, method_bindings=method_bindings,
                                  offsets_by_value=offsets_by_value, payloads=payloads)
     return True
@@ -1680,7 +1688,7 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
             prog = ScriptIndex(program, method_bindings)
             prog.made = _RequestFunctions(prog, payloads.runs)
     prog.offsets_by_value = offsets_by_value
-    reached = _reached(prog)
+    reached = _reached(prog, payloads.traced)
     payloads.hiding.update(
         request_key(request) for owner, held in prog.requests.items()
         if owner is None or owner in reached for request in held
@@ -1720,7 +1728,7 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
             return program
         try:
             leads, instances, detail, top = _plan(
-                prog, owned, context_owned, payload_reads, placed, filename)
+                prog, reached, owned, context_owned, payload_reads, placed, filename)
             break
         except _AwaitMethods as exc:
             # Only the typed pass can compare arguments across method calls.
@@ -1742,15 +1750,12 @@ def _specialize(program: Program, filename: str, method_bindings: dict | None,
                  if (still := [r for r in requests if id(r) in kept])}
     _type_context_params(prog, owned, leads)
 
-    # A request no top-level statement reaches never runs: one owned for its
-    # context keeps the chart timeframe, and no read of a parameter of its
-    # helper warns.
+    # A request that no call can be followed to keeps the chart timeframe and
+    # has no value, and no read of a parameter of its helper warns.
     for func, requests in owned.items():
         if func not in instances:
             for request in requests:
-                if id(request) in context_owned:
-                    request.annotations = {**(request.annotations or {}),
-                                           DEAD_ANNOTATION: True}
+                request.annotations = {**(request.annotations or {}), DEAD_ANNOTATION: True}
 
     # Name every instance and build its definition: a helper's first
     # signature keeps its own, every other one is a copy of it. One that calls
@@ -1847,7 +1852,7 @@ def _idle_originals(prog: ScriptIndex, instances: dict, homes: dict,
     requests never run."""
     unused = {func for func, sigs in instances.items() if all(sig in homes for sig in sigs)}
     copied = set(instances) - unused
-    idle = unused - traced
+    idle = {func for func in unused if func.rsplit(".", 1)[-1] not in traced}
     while still := {func for func in idle for call in prog.calls[func]
                     if (owner := prog.owner.get(id(call))) is not None
                     and owner not in copied and owner not in idle}:
@@ -1983,7 +1988,7 @@ def _worked_out_from(prog: ScriptIndex, request: FuncCall, path: tuple) -> list:
     return [*roots, *values]
 
 
-def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
+def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[int],
           payload_reads: dict[int, list], placed: set[int], filename: str):
     """The helpers leading to ``owned``, their instances, each instance's
     contexts and child calls, and the top-level calls' instances. Defers paths
@@ -2010,7 +2015,7 @@ def _plan(prog: ScriptIndex, owned: dict, context_owned: set[int],
         else:
             problem = next((f"is called from {owner}, whose calls this pass does not follow"
                             for call in prog.calls[func]
-                            if (owner := prog.owner.get(id(call))) is not None
+                            if (owner := prog.owner.get(id(call))) in reached
                             and owner not in prog.funcs), None)
         if problem is None:
             continue
@@ -3112,35 +3117,54 @@ def _alias_value(prog: ScriptIndex, value):
     return value
 
 
-def _reached(prog: ScriptIndex) -> set[str]:
-    """The helpers a top-level statement, or a method, calls, transitively."""
+def _reached(prog: ScriptIndex, traced=frozenset()) -> set[str]:
+    """The functions and methods that a line of the script calls, itself or
+    through another one, by the names ``ScriptIndex.owner`` has for them.
+    Where nothing tells which method a call means, every method of that name
+    counts, and so does one that a trace names (``traced``)."""
+    methods: dict[str, set[str]] = {}
+    for stmt in prog.program.body:
+        if isinstance(stmt, MethodDef):
+            key = prog.definition_key(stmt)
+            methods.setdefault(stmt.name, set()).add(
+                key if key in prog.funcs else f"method {stmt.name}")
+    bound: dict[int, set[str]] = {}
+    for call_id, key in prog.method_bindings:
+        bound.setdefault(call_id, set()).add(key)
+    called = {None: {key for name in traced for key in methods.get(name, ())}}
+    for call in _walk(prog.program.body):
+        if isinstance(call, FuncCall):
+            inside = called.setdefault(prog.owner.get(id(call)), set())
+            inside |= bound.get(id(call)) or methods.get(_callee_name(call), set())
+            if id(call) in prog.call_ids:
+                inside.add(prog.call_target(call))
     out: set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for name, calls in prog.calls.items():
-            if name not in out and any(
-                    (owner := prog.owner.get(id(call))) is None or owner in out
-                    or owner not in prog.funcs for call in calls):
-                out.add(name)
-                changed = True
+    pending = [None]
+    while pending:
+        new = called.get(pending.pop(), set()) - out
+        out |= new
+        pending.extend(new)
     return out
 
 
-def _mark_unreached(prog: ScriptIndex, reached: set[str]) -> None:
-    """Mark requests in helpers nothing reaches, and their parameter reads.
+def _mark_unreached(prog: ScriptIndex, reached: set[str]) -> bool:
+    """Mark the requests that no line reaches, and their parameter reads.
+    Whether there was one without the mark.
 
     Their evaluators never run and must not lower a payload whose arguments
     have no call-site bindings.
     """
+    marked = False
     for owner, requests in prog.requests.items():
-        if owner in prog.funcs and owner not in reached:
+        if owner is not None and owner not in reached:
             for request in requests:
+                marked = marked or DEAD_ANNOTATION not in (request.annotations or {})
                 request.annotations = {**(request.annotations or {}),
                                        DEAD_ANNOTATION: True}
                 for read in _payload_params(prog, owner, request):
                     read.annotations = {**(read.annotations or {}),
                                         UNREACHED_ANNOTATION: True}
+    return marked
 
 
 def _type_context_params(prog: ScriptIndex, owned: dict, leads: set[str]) -> None:

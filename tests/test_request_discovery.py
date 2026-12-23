@@ -201,7 +201,7 @@ def test_requests_no_feed_can_serve_are_unresolvable():
 
 def test_site_lowered_to_na_and_unreached_helper_are_not_listed():
     """A value that reaches plots only is lowered to na (no feed read), and a
-    helper nothing calls never runs."""
+    function or a method that nothing calls never runs."""
     plots_only = ('c = request.security("BINANCE:ETHUSDT", "60", close)\nplot(c)\n'
                   'if close > open\n    strategy.entry("L", strategy.long)\n')
     full = transpile_full(HEAD + plots_only)
@@ -210,12 +210,13 @@ def test_site_lowered_to_na_and_unreached_helper_are_not_listed():
     assert _requests('f(s) => request.security(s, "60", close)\nc = close\n' + TRADE) == []
     # Its value reaches an order in the helper, but nothing reads it there,
     # whether registration or only the run could know the symbol.
-    for symbol in ('"BINANCE:ETHUSDT"', 's'):
-        assert _requests(
-            'f() =>\n    var string s = "A:B"\n    s := close > open ? "A:B" : "C:D"\n'
-            f'    v = request.security({symbol}, "60", close)\n'
-            '    if v > 0\n        strategy.entry("L", strategy.long)\n    v\n'
-            'c = close\n' + TRADE) == []
+    for head, value in (('f()', 'v'), ('method f(float this)', 'this + v')):
+        for symbol in ('"BINANCE:ETHUSDT"', 's'):
+            assert _requests(
+                f'{head} =>\n    var string s = "A:B"\n    s := close > open ? "A:B" : "C:D"\n'
+                f'    v = request.security({symbol}, "60", close)\n'
+                f'    if v > 0\n        strategy.entry("L", strategy.long)\n    {value}\n'
+                'c = close\n' + TRADE) == []
 
 
 @pytest.mark.parametrize("body", [

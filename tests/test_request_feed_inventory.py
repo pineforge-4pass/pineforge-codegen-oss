@@ -170,12 +170,32 @@ def test_lower_timeframe_request_is_listed():
     assert entries == [_token("1")]
 
 
-def test_a_request_lowered_to_na_is_not_a_request():
+@pytest.mark.parametrize("value", [
+    'request.security("BINANCE:ETHUSDT", "60", close)',
+    'array.size(request.security_lower_tf("BINANCE:ETHUSDT", "1", close))',
+])
+def test_a_request_lowered_to_na_is_not_a_request(value):
     """Its value reaches plots only: the C++ makes no request, so a complete
     empty list is true of it."""
-    source = ('c = request.security("BINANCE:ETHUSDT", "60", close)\nplot(c)\n'
+    source = (f'c = {value}\nplot(c)\n'
               'if close > open\n    strategy.entry("L", strategy.long)\n')
     assert _entries(source) == []
+
+
+@pytest.mark.parametrize("definitions", [
+    'method never(float v) => v + request.security(syminfo.tickerid, "60", close)\n',
+    # Only this method names the function with the request.
+    'g(n) => request.security(syminfo.tickerid, "60", ta.sma(close, n))\n'
+    'method never(float v, int n) => v + g(n)\n',
+    # The line calls the method of A, the request is in the one of B.
+    'type A\n    float v\ntype B\n    float v\n'
+    'method pull(A this) => this.v\n'
+    'method pull(B this) => this.v + request.security(syminfo.tickerid, "60", close)\n'
+    'a = A.new(close)\nplot(a.pull())\n',
+], ids=["a-method", "a-function-that-only-a-method-names", "a-method-of-another-type"])
+def test_a_request_that_no_line_reaches_is_not_a_request(definitions):
+    """The run never comes to it."""
+    assert _entries(definitions + "c = close\n" + TRADE) == []
 
 
 # ---------------------------------------------------------------------------

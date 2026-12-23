@@ -85,11 +85,11 @@ _PRECEDENCE = {"or": 1, "and": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4, ">=
                "+": 5, "-": 5, "*": 6, "/": 6, "%": 6}
 
 
-def request_sites(program) -> list[FuncCall]:
+def request_sites(program, traced=frozenset()) -> list[FuncCall]:
     """The scalar and array requests the support checker lowered onto
     another symbol's feed or to a deferred refusal, outside the helpers
-    nothing reaches: taken before the pass that replaces a refusal by its
-    ``na`` (``lower_no_data_requests``)."""
+    nothing reaches (``security_contexts._reached``): taken before the pass
+    that replaces a refusal by its ``na`` (``lower_no_data_requests``)."""
     sites = [node for node in _nodes(program)
              if isinstance(node, FuncCall) and _call_name(node) in (
                  ("request", "security"), ("request", "security_lower_tf"))
@@ -98,9 +98,9 @@ def request_sites(program) -> list[FuncCall]:
     if not sites:
         return sites
     index = ScriptIndex(program)
-    reached = _reached(index)
+    reached = _reached(index, traced)
     return [site for site in sites
-            if (owner := index.owner.get(id(site))) not in index.funcs or owner in reached]
+            if (owner := index.owner.get(id(site))) is None or owner in reached]
 
 
 def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
@@ -123,20 +123,9 @@ def discover_requests(gen, ctx, sites: list[FuncCall]) -> list[dict]:
                  and info.get("series_tf_invalid") is None
                  and not info.get("beside_plain")]
     opened = {item["sec_id"] for item in gen._security_calls if item.get("opened")}
-    helpers: set[str] = set()
-    unreached: set[str] = set()
-    index = None
-    if opened or any(
-            getattr(calls.get(info["sec_id"]), "containing_func", "") for info in requested):
-        # A helper nothing reaches never runs: its registration is never read.
-        index = ScriptIndex(ctx.ast)
-        helpers = set(index.funcs)
-        unreached = helpers - _reached(index)
+    index = ScriptIndex(ctx.ast) if opened else None
     try:
         for info in requested:
-            helper = getattr(calls.get(info["sec_id"]), "containing_func", "")
-            if helper in helpers and helper in unreached:
-                continue
             # Past the time budget the rest are listed as written, unexpanded:
             # discovery never fails a script that transpiled.
             expand = _within(budget)
