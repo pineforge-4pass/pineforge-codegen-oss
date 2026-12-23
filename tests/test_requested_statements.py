@@ -17,9 +17,12 @@ for each requested bar, and a call that a bar skips keeps what it had
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen.codegen.requested_run import _function_name
 from tests.test_requested_loop_state import HOUR_MS, _closed_and_open_runs
 from tests.test_requests_in_functions import HEAD, HOURS, NA, _shown
 
@@ -512,3 +515,53 @@ p = request.security(syminfo.tickerid, "60", ta.sma(close, 2) + v + f(close))
 plot(p)
 """)
     assert "_pf_requested_" not in cpp
+
+
+@pytest.mark.parametrize("stop", [
+    'runtime.error("No bar of the chart has this volume.")', "a.set(5, close)",
+], ids=["an-error-of-the-script", "an-index-out-of-bounds"])
+def test_a_request_does_not_run_the_lines_of_a_list_that_it_does_not_read(stop):
+    # The script reads the past of its list. The request only counts its own bars, so
+    # it needs none of the lines above it. An hour, whose volume is 4, would come to the
+    # stop there; a quarter has a volume of 1.
+    source = f"""
+var a = array.new_float(1, 0.0)
+a.set(0, close)
+if volume > 1.0
+    a.clear()
+    {stop}
+before = na(a[1]) ? -1.0 : (a[1]).get(0)
+plot(before)
+counts() =>
+    var int n = 0
+    n += 1
+    n
+p = request.security(syminfo.tickerid, "60", counts())
+"""
+    assert "_pf_requested_lines_" not in transpile(HEAD + source + "plot(p)\n")
+    assert _at_the_hours_ends(source, ["p"]) == {"p": pytest.approx([1, 2, 3, 4, 5])}
+
+
+@pytest.mark.parametrize("line, name", [
+    ("    double own(double x) {", "own"),
+    ("    static decltype(auto) own(int x) {", "own"),
+    ("    std::vector<decltype(a)> own() const { return b; }", "own"),
+    ("    decltype(std::make_tuple(std::declval<A&>().x, std::declval<A&>().y)) own() {", "own"),
+    ("    std::function<double(int)> own(int x) {", "own"),
+    ("    _PFCollectionHistory<decltype(a)> kept{4};", None),
+], ids=["a-plain-type", "a-type-with-a-bracket", "on-one-line", "brackets-in-brackets",
+        "the-type-of-a-function", "a-member"])
+def test_a_function_of_the_class_goes_by_its_own_name(line, name):
+    # The first bracket can belong to the type. A member is no function.
+    assert _function_name(line) == name
+
+
+def test_the_function_of_a_request_that_the_script_picks_goes_by_its_own_name():
+    # The type of this function is written out, with every value of the request.
+    cpp = transpile(HEAD + """
+chosen = close > open ? str.tostring(75) : str.tostring(bar_index)
+[first, last] = request.security(syminfo.tickerid, chosen, [open, close])
+plot(first + last)
+""")
+    heads = re.findall(r"^ {4}\S.* _runtime_request_\d+\(.*\{$", cpp, re.MULTILINE)
+    assert [_function_name(head) for head in heads] == ["_runtime_request_0"]

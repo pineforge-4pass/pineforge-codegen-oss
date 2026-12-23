@@ -39,6 +39,7 @@ from ..ast_nodes import (
 from ..errors import CompileError, Diagnostic, Phase
 from ..external_requests import request_place
 from ..limits import iter_ast_nodes
+from ..pine_spelling import _matching_paren
 from ..requested_lines import request_places
 from ..security_contexts import REQUESTED_LINE_ANNOTATION
 from .drawing import DRAWING_COLLECTED
@@ -83,7 +84,8 @@ _LOCALS = re.compile(
     r"^( +)(?!(?:return|else|case|throw|goto|delete)\b)(?:const )?[A-Za-z_][\w:]*(?:<[^;=()]*>)?"
     r"(?: const)?[&*]* +[&*]*([A-Za-z_]\w*) *(?:=(?!=)|;|\{|\()", re.MULTILINE)
 _LOCAL_PARTS = re.compile(r"^( +)(?:const )?auto&?&? *\[([^\]]*)\]", re.MULTILINE)
-_FUNCTION = re.compile(r" {4}(?=[A-Za-z_])[^(){}=;]*?\b([A-Za-z_]\w*)\(.*\{")
+# A name with a bracket, and what stands before it in the first line of a function.
+_NAMED_BRACKET = re.compile(r"([^(){}=;]*?)\b([A-Za-z_]\w*)\(")
 # Where a loop says which bar it stops the run on: no value of the script.
 _LOOP_PLACE = re.compile(r"\{bar_index_, \d+\}|\bstd::to_string\(bar_index_\)")
 # The fixed text of a calendar call. It has locals of its own and calls the C library: a name
@@ -138,6 +140,20 @@ def _declared(code: str, indent: int | None = None) -> set[str]:
         if indent in (None, len(match[1])):
             names.update(name.strip() for name in match[2].split(","))
     return names
+
+
+def _function_name(line: str) -> str | None:
+    """The name of the function that ``line`` of the class opens, if it opens
+    one: the first name with a bracket that is no part of the type. A type has
+    brackets of its own in ``decltype(...)`` and between ``<`` and ``>``."""
+    at = 4 if re.match(r" {4}[A-Za-z_]", line) else None
+    outside = ""
+    while at is not None and (found := _NAMED_BRACKET.match(line, at)):
+        outside += found[1]
+        if found[2] != "decltype" and outside.count("<") == outside.count(">"):
+            return found[2] if "{" in line[found.end():] else None
+        at = _matching_paren(line, found.end() - 1)
+    return None
 
 
 class _Piece:
@@ -290,7 +306,8 @@ class RequestedRunEmitter:
             lines[start:] = kept + closing
 
     def _read_requested_functions(self, lines: list[str]) -> None:
-        """Read the functions of the class that stand in ``lines``."""
+        """Read the functions of the class that stand in ``lines``. Those that
+        ask a request (``_runtime_request_N``) are written after them."""
         functions: dict[str, list[_Function]] = {}
         opened = next(index for index, text in enumerate(lines)
                       if text.startswith("class GeneratedStrategy"))
@@ -298,10 +315,9 @@ class RequestedRunEmitter:
         for index in range(opened, len(lines)):
             for line in lines[index].split("\n"):
                 if name is None:
-                    head = _FUNCTION.match(line)
-                    if head is None:
+                    name, first, body = _function_name(line), index, [line]
+                    if name is None:
                         continue
-                    name, first, body = head[1], index, [line]
                     closed = line.count("{") <= line.count("}")
                 else:
                     body.append(line)
