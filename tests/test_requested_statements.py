@@ -415,6 +415,21 @@ r = strategy.opentrades
         "q": pytest.approx([14, 6, 18, 8, 20]), "r": pytest.approx([0] * 5)}
 
 
+def test_a_list_that_a_requested_function_takes_from_stays_whole_on_the_chart():
+    # Each hour takes the next value from the list of the requested bars. The chart's
+    # list keeps its five, with 5 as the last one.
+    source = """
+var hist = array.from(1.0, 2.0, 3.0, 4.0, 5.0)
+f() =>
+    x = array.pop(hist)
+    x
+p = request.security(syminfo.tickerid, "60", f())
+q = array.size(hist) + array.last(hist) / 10.0
+"""
+    assert _at_the_hours_ends(source, ["p", "q"]) == {
+        "p": pytest.approx([5, 4, 3, 2, 1]), "q": pytest.approx([5.5] * 5)}
+
+
 # For each row lines of the script, the expression, and its value on each
 # quarter of the five hours of ``tests/test_requested_loop_state.py``.
 OPEN_HOURS = {
