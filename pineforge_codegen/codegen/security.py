@@ -14893,7 +14893,11 @@ class SecurityEmitter:
                 # C++ converts an arm to the wider type of all of them, and
                 # would take a missing whole number for an ordinary one.
                 common = None
-                if self._security_emits_double(chosen, helper_binding_stack):
+                if (expected_type == "std::string"
+                        or self._security_value_is_string(chosen, helper_binding_stack, ())):
+                    # The missing arm of a choice between texts is a text too.
+                    common = "std::string"
+                elif self._security_emits_double(chosen, helper_binding_stack):
                     common = "double"
                 elif len({self._security_int_type(arm, helper_binding_stack)
                           for arm in self._chosen_values(chosen)}) > 1:
@@ -14906,7 +14910,8 @@ class SecurityEmitter:
 
                 def arm_value(value):
                     text = render(value)
-                    if common is None or not self._security_missing_int(value, helper_binding_stack):
+                    if common is None or common != "std::string" and not self._security_missing_int(
+                            value, helper_binding_stack):
                         return text
                     return self._security_local_value(text, value, common, helper_binding_stack)
 
