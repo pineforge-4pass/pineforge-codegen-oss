@@ -35,11 +35,13 @@ from ..ast_nodes import (
 )
 from ..analyzer.qualifiers import fixed_value_parts, parameter_qualifier
 from ..analyzer.value_bindings import ValueBindings
+from ..binding_memo import BindingMemo
 from ..errors import CompileError, Phase
 from ..limits import iter_ast_nodes, syntax_children
 from ..security_contexts import GLOBAL_ANNOTATION
 from ..symbols import PineType
 from .helpers import checked_int_length, cpp_code_only
+from .setup_values import setup_cpp
 from .tables import (
     TA_IMPLICIT_APPEND,
     TA_IMPLICIT_COMPUTE_FULL,
@@ -2210,7 +2212,7 @@ class TaSiteHelper:
         return (id(decl) in self._direct_program_var_decl_nodes
                 or id(decl) in self._direct_program_tuple_decl_nodes)
 
-    def _simple_ta_arg_ast(self, node, seen: frozenset = frozenset(), depth: int = 0):
+    def _simple_ta_arg_ast(self, node, memo=None, depth: int = 0):
         """A context-free copy of ``node`` whose leaves are literals, inputs,
         ``syminfo.*`` / ``timeframe.*`` metadata and ``math`` constants
         combined by operators, ternaries, casts and pure ``math.*`` /
@@ -2220,6 +2222,12 @@ class TaSiteHelper:
         top-level declaration (``_ta_identifier_reads_top_level``)."""
         if node is None or depth > 64:
             return None
+        if memo is None:
+            memo = BindingMemo()
+
+        def part(child):
+            return self._simple_ta_arg_ast(child, memo, depth + 1)
+
         if isinstance(node, (NumberLiteral, StringLiteral, BoolLiteral, NaLiteral)):
             return copy.deepcopy(node)
         if isinstance(node, Identifier):
@@ -2235,10 +2243,11 @@ class TaSiteHelper:
                     name in self._known_vars and name not in self._input_backed_vars):
                 return copy.deepcopy(node)
             decl = self._simple_ta_top_level_decls().get(name)
-            if decl is None or name in seen:
+            if decl is None:
                 return None
-            # The declaration's own nodes carry the analyzer's scope.
-            return self._simple_ta_arg_ast(decl.value, seen | {name}, depth + 1)
+            # A deeper read has less room left for expansion. A cycle
+            # gives no simple argument at any remaining depth.
+            return memo.read((id(decl), depth), lambda: part(decl.value), binding=id(decl))
         if isinstance(node, MemberAccess):
             if not isinstance(node.object, Identifier):
                 return None
@@ -2249,23 +2258,22 @@ class TaSiteHelper:
                 return copy.deepcopy(node)
             return None
         if isinstance(node, BinOp):
-            left = self._simple_ta_arg_ast(node.left, seen, depth + 1)
-            right = self._simple_ta_arg_ast(node.right, seen, depth + 1)
+            left = part(node.left)
+            right = part(node.right)
             if left is None or right is None:
                 return None
             out = copy.copy(node)
             out.left, out.right = left, right
             return out
         if isinstance(node, UnaryOp):
-            operand = self._simple_ta_arg_ast(node.operand, seen, depth + 1)
+            operand = part(node.operand)
             if operand is None:
                 return None
             out = copy.copy(node)
             out.operand = operand
             return out
         if isinstance(node, Ternary):
-            parts = [self._simple_ta_arg_ast(child, seen, depth + 1)
-                     for child in (node.condition, node.true_val, node.false_val)]
+            parts = [part(child) for child in (node.condition, node.true_val, node.false_val)]
             if any(part is None for part in parts):
                 return None
             out = copy.copy(node)
@@ -2283,9 +2291,8 @@ class TaSiteHelper:
             )
             if not pure:
                 return None
-            args = [self._simple_ta_arg_ast(arg, seen, depth + 1) for arg in node.args]
-            kwargs = {key: self._simple_ta_arg_ast(value, seen, depth + 1)
-                      for key, value in (node.kwargs or {}).items()}
+            args = [part(arg) for arg in node.args]
+            kwargs = {key: part(value) for key, value in (node.kwargs or {}).items()}
             if any(arg is None for arg in args) or any(v is None for v in kwargs.values()):
                 return None
             out = copy.copy(node)
@@ -2303,7 +2310,7 @@ class TaSiteHelper:
         previous = self._reset_input_getter_mode
         self._reset_input_getter_mode = True
         try:
-            rendered = self._visit_expr(expanded)
+            rendered = setup_cpp(self, expanded)
         except Exception:
             rendered = None
         finally:

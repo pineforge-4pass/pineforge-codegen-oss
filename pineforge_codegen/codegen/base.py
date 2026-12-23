@@ -3249,30 +3249,23 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if return_spec is not None:
                 roots.append(return_spec)
 
-        def walk(spec: TypeSpec | None, visiting_udts: frozenset[str]):
+        # Every record field is already a root, including the fields of
+        # other records it names. Only anonymous containers need opening.
+        def walk(spec: TypeSpec | None):
             if spec is None:
                 return
             if spec.kind == "matrix":
                 yield spec
                 return
             if spec.kind == "array":
-                yield from walk(spec.element, visiting_udts)
+                yield from walk(spec.element)
                 return
             if spec.kind == "map":
-                yield from walk(spec.key, visiting_udts)
-                yield from walk(spec.value, visiting_udts)
-                return
-            if spec.kind == "udt" and spec.name:
-                if spec.name in visiting_udts:
-                    return
-                nested_visiting = visiting_udts | {spec.name}
-                for field_spec in self._udt_field_type_specs.get(
-                    spec.name, {}
-                ).values():
-                    yield from walk(field_spec, nested_visiting)
+                yield from walk(spec.key)
+                yield from walk(spec.value)
 
         for root in roots:
-            yield from walk(root, frozenset())
+            yield from walk(root)
 
     def _detect_matrix_usage(self) -> bool:
         """True if emitted C++ will need a matrix runtime header."""
@@ -3370,26 +3363,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         execute a map call, so their declarations still receive map.hpp and
         map-aware COOF checkpoint support.
         """
-        def contains_map(
-            spec: TypeSpec | None, visiting_udts: frozenset[str] = frozenset()
-        ) -> bool:
-            if spec is None:
-                return False
-            if spec.kind == "map":
-                return True
-            if spec.kind in {"array", "matrix"}:
-                return contains_map(spec.element, visiting_udts)
-            if spec.kind == "udt" and spec.name:
-                if spec.name in visiting_udts:
-                    return False
-                nested_visiting = visiting_udts | {spec.name}
-                return any(
-                    contains_map(field_spec, nested_visiting)
-                    for field_spec in self._udt_field_type_specs.get(
-                        spec.name, {}
-                    ).values()
-                )
-            return False
+        def contains_map(spec: TypeSpec | None) -> bool:
+            # The loop below visits every record's fields in their own right.
+            while spec is not None and spec.kind in {"array", "matrix"}:
+                spec = spec.element
+            return spec is not None and spec.kind == "map"
 
         if self._map_vars:
             return True

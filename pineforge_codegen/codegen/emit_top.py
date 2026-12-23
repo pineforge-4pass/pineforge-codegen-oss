@@ -2012,7 +2012,7 @@ class TopLevelEmitter:
             "    }",
         ])
 
-    def _security_symbol_may_be_empty(self, node) -> bool:
+    def _security_symbol_may_be_empty(self, node, seen=None) -> bool:
         """Whether the symbol string the run computes for ``node`` can be empty:
         the literal ``""`` or an input that starts empty, read through names,
         ``?:`` arms and the ``ticker.*`` passthroughs."""
@@ -2021,6 +2021,11 @@ class TopLevelEmitter:
         node = self._security_tf_inventory().index.immutable_source(node)
         if isinstance(node, StringLiteral):
             return node.value == ""
+        if seen is None:
+            seen = set()
+        if id(node) in seen:
+            return False
+        seen.add(id(node))
         if isinstance(node, Ternary):
             parts = (node.true_val, node.false_val)
         elif is_input_call(node):
@@ -2031,7 +2036,7 @@ class TopLevelEmitter:
             parts = (ticker_symbol_arg(node),)
         else:
             return False
-        return any(part is not None and self._security_symbol_may_be_empty(part)
+        return any(part is not None and self._security_symbol_may_be_empty(part, seen)
                    for part in parts)
 
     def _emit_foreign_security_registration(

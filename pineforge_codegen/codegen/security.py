@@ -89,6 +89,7 @@ from ..external_requests import (
     UNPINNED_ANNOTATION, request_place,
 )
 from ..external_requests import _nodes as walk_request_nodes
+from ..binding_memo import BindingMemo
 from ..limits import iter_ast_nodes, syntax_children
 from ..loop_types import FLOAT_REASSIGNMENT, counted_loop
 from ..operator_chains import is_long_chain
@@ -107,6 +108,7 @@ from .marked_calls import StatementWalk, _led_to
 from .memory_sites import note_list
 from .request_sources import RequestSources
 from .run_stops import list_room
+from .setup_values import setup_cpp, setup_text
 from ..session_reads import emitted_session_reads, is_builtin_history
 from ..security_contexts import (
     GLOBAL_ANNOTATION, OBJECT_PARTS_ANNOTATION, ScriptIndex, TIMEFRAME_SOURCES_ANNOTATION,
@@ -486,12 +488,14 @@ class SecurityEmitter:
             return binding
         return None
 
-    def _security_series_tf_sources(self, node, seen=frozenset()):
+    def _security_series_tf_sources(self, node, seen=None):
         """Follow exact declaration aliases of the authored timeframe selection.
 
         This walk does not render C++ or allocate emission counters. A request
         which passes the setup proof therefore retains its original emitter.
         """
+        if seen is None:
+            seen = set()
         sources = (getattr(node, "annotations", None) or {}).get(
             TIMEFRAME_SOURCES_ANNOTATION)
         if sources is not None:
@@ -520,8 +524,8 @@ class SecurityEmitter:
                 key = ("local", id(binding))
                 if (isinstance(binding, VarDecl) and binding.value is not None
                         and key not in seen):
-                    return self._security_series_tf_sources(
-                        binding.value, seen | {key})
+                    seen.add(key)
+                    return self._security_series_tf_sources(binding.value, seen)
                 return [node]
             if name in seen:
                 return [node]
@@ -531,8 +535,8 @@ class SecurityEmitter:
                     return [node]
                 value = (getattr(self.ctx, "global_expr_map", {}) or {}).get(name)
                 if value is not None:
-                    return self._security_series_tf_sources(
-                        value, seen | {name})
+                    seen.add(name)
+                    return self._security_series_tf_sources(value, seen)
         return [node]
 
     def _security_series_tf_choices(self, item):
@@ -544,7 +548,7 @@ class SecurityEmitter:
         has_series_condition = False
         block_selection = False
         normalization_failed = False
-        active_sources = set()
+        visited_sources = set()
         notes = getattr(node, "annotations", None) or {}
         local_selection = (
             self._security_series_tf_local_binding(node) is not None
@@ -582,17 +586,14 @@ class SecurityEmitter:
                 binding = (self._security_tf_values._binding(value)
                            if isinstance(value, Identifier) else None)
                 key = ("binding", binding) if binding is not None else ("node", id(value))
-                if key in active_sources:
+                if key in visited_sources:
                     # A copy cycle adds no values beyond the participating
                     # cells' seeds and other stores. Operators remain leaves
                     # and must pass the ordinary bounded value proof.
                     return
-                active_sources.add(key)
-                try:
-                    for source in sources:
-                        walk(source)
-                finally:
-                    active_sources.remove(key)
+                visited_sources.add(key)
+                for source in sources:
+                    walk(source)
                 return
             if isinstance(value, Ternary):
                 condition(value.condition)
@@ -1792,7 +1793,7 @@ class SecurityEmitter:
                and value.callee.name == "string" and len(value.args) == 1):
             # bind_builtin_keywords puts string(x=...) in the same slot.
             value = value.args[0]
-        self._refuse_invalid_security_tf(self._visual_constants().held_text(value), value)
+        self._refuse_invalid_security_tf(setup_text(self, value), value)
 
     def _security_tf_literal(self, tf: str) -> str:
         """A timeframe string as the C++ string literal registration and the
@@ -1909,7 +1910,7 @@ class SecurityEmitter:
         if isinstance(node, IfStmt):
             self._check_security_tf_if_conditions(node)
         substituted = self._substitute_tf_input_reads(node, resolving or set())
-        return self._visit_expr(substituted)
+        return setup_cpp(self, substituted)
 
     def _check_security_tf_if_conditions(self, node: IfStmt) -> None:
         from ..diagnostic_codes import render_diagnostic
@@ -2065,7 +2066,7 @@ class SecurityEmitter:
             result = f"(({condition}) ? ({value}) : ({result}))"
         return result
 
-    def _substitute_tf_input_reads(self, node, resolving: set[str]):
+    def _substitute_tf_input_reads(self, node, resolving: set[str], memo=None):
         """Return ``node`` with input-derived leaves rewritten to expressions
         that are valid at security-registration time (before ``on_bar()``
         assigns members from their inputs):
@@ -2086,6 +2087,12 @@ class SecurityEmitter:
         """
         if not isinstance(node, ASTNode):
             return node
+        if memo is None:
+            memo = BindingMemo()
+
+        def expand(value):
+            return self._substitute_tf_input_reads(value, resolving, memo)
+
         if isinstance(node, (IfStmt, SwitchStmt)):
             return self._substitute_tf_selection_reads(node, resolving)
         if isinstance(node, Identifier):
@@ -2112,16 +2119,23 @@ class SecurityEmitter:
             global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
             global_binding = self._security_identifier_is_global_binding(node)
             if name in global_expr_map and name not in resolving:
-                if (global_binding
-                        and self._security_tf_reads_reassigned(global_expr_map[name])
-                        and self._security_tf_replay_closure({name})[0]):
-                    # Built from a reassigned global: the first bar computes it
-                    # at its declaration (``_security_tf_replay_prologue``),
-                    # before the reassignments after it.
+                def source():
+                    if (global_binding
+                            and self._security_tf_reads_reassigned(global_expr_map[name])
+                            and self._security_tf_replay_closure({name})[0]):
+                        # The first bar computes it at the declaration, before
+                        # the reassignments after it. Keep each authored read.
+                        return None
+                    return self._substitute_tf_input_reads(
+                        global_expr_map[name], resolving | {name}, memo)
+
+                value = memo.read((name, global_binding), source)
+                if value is None:
                     self._security_tf_mutable_reads.add(name)
                     return node
-                return self._substitute_tf_input_reads(
-                    global_expr_map[name], resolving | {name})
+                return value
+            if name in resolving:
+                memo.cuts += 1
             if name in self._global_mutable_infos and global_binding:
                 # Reassigned: its member holds its initial value before the
                 # first bar; registration replays what that bar computes
@@ -2129,20 +2143,20 @@ class SecurityEmitter:
                 self._security_tf_mutable_reads.add(name)
             return node
         if isinstance(node, Ternary):
-            cond = self._substitute_tf_input_reads(node.condition, resolving)
-            tv = self._substitute_tf_input_reads(node.true_val, resolving)
-            fv = self._substitute_tf_input_reads(node.false_val, resolving)
+            cond = expand(node.condition)
+            tv = expand(node.true_val)
+            fv = expand(node.false_val)
             if cond is node.condition and tv is node.true_val and fv is node.false_val:
                 return node
             return replace(node, condition=cond, true_val=tv, false_val=fv)
         if isinstance(node, BinOp):
-            left = self._substitute_tf_input_reads(node.left, resolving)
-            right = self._substitute_tf_input_reads(node.right, resolving)
+            left = expand(node.left)
+            right = expand(node.right)
             if left is node.left and right is node.right:
                 return node
             return replace(node, left=left, right=right)
         if isinstance(node, UnaryOp):
-            operand = self._substitute_tf_input_reads(node.operand, resolving)
+            operand = expand(node.operand)
             if operand is node.operand:
                 return node
             return replace(node, operand=operand)
@@ -2154,7 +2168,7 @@ class SecurityEmitter:
                 # Only its default needs setup substitution; titles/options
                 # are descriptors and keep their authored binding provenance.
                 default = self._get_input_default(node)
-                substituted = self._substitute_tf_input_reads(default, resolving)
+                substituted = expand(default)
                 if substituted is default:
                     return node
                 if node.args:
@@ -2164,9 +2178,9 @@ class SecurityEmitter:
             if members and self._security_tf_replay_closure(members)[0]:
                 # The function reads members that the first bar fills.
                 self._security_tf_mutable_reads |= members
-            new_args = [self._substitute_tf_input_reads(a, resolving) for a in node.args]
+            new_args = [expand(a) for a in node.args]
             new_kwargs = {
-                k: (self._substitute_tf_input_reads(v, resolving)
+                k: (expand(v)
                     if isinstance(v, ASTNode) else v)
                 for k, v in node.kwargs.items()
             }
@@ -2184,8 +2198,8 @@ class SecurityEmitter:
             # capture this earlier built-in ``map.get(...)``.
             return replace(node, args=new_args, kwargs=new_kwargs)
         if isinstance(node, Subscript):
-            obj = self._substitute_tf_input_reads(node.object, resolving)
-            idx = self._substitute_tf_input_reads(node.index, resolving)
+            obj = expand(node.object)
+            idx = expand(node.index)
             if obj is node.object and idx is node.index:
                 return node
             return replace(node, object=obj, index=idx)
@@ -2819,9 +2833,11 @@ class SecurityEmitter:
             body = [IfStmt(condition=condition, body=arm, else_body=body, loc=node.loc)]
         return body
 
-    def _security_tf_reads_reassigned(self, node, seen: frozenset = frozenset()) -> bool:
+    def _security_tf_reads_reassigned(self, node, seen=None) -> bool:
         """Whether ``node`` reads a reassigned global, directly or through
         the declarations of the globals it reads."""
+        if seen is None:
+            seen = set()
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
         for child in self._walk_ast(node):
             if (not isinstance(child, Identifier)
@@ -2829,10 +2845,10 @@ class SecurityEmitter:
                 continue
             if child.name in self._global_mutable_infos:
                 return True
-            if (child.name in global_expr_map and child.name not in seen
-                    and self._security_tf_reads_reassigned(
-                        global_expr_map[child.name], seen | {child.name})):
-                return True
+            if child.name in global_expr_map and child.name not in seen:
+                seen.add(child.name)
+                if self._security_tf_reads_reassigned(global_expr_map[child.name], seen):
+                    return True
         return False
 
     def _security_tf_assigns(self, stmt, closure: set[str]) -> bool:
@@ -2933,6 +2949,7 @@ class SecurityEmitter:
         from .visit_expr import _BUILTIN_NAMESPACE_NAMES
 
         expressions = getattr(self.ctx, "global_expr_map", {}) or {}
+        memo = BindingMemo()
 
         def reads(value, local=frozenset(), active=frozenset()):
             if isinstance(value, (list, tuple)):
@@ -2954,6 +2971,7 @@ class SecurityEmitter:
                 if isinstance(binding, VarDecl) and not global_binding:
                     key = ("declaration", id(binding))
                     if key in active:
+                        memo.cuts += 1
                         return binding.is_var or binding.is_varip
                     inventory = self._security_tf_inventory()
                     writes = inventory.writes.get(inventory._binding(value), ())
@@ -2992,6 +3010,7 @@ class SecurityEmitter:
                 info = self._global_mutable_infos.get(name)
                 key = ("global", name)
                 if key in active:
+                    memo.cuts += 1
                     # Ordinary declarations reset before each bar's writes;
                     # persistent self-dependence carries the previous bar.
                     return info is None or info.is_var
@@ -3040,6 +3059,7 @@ class SecurityEmitter:
                 if info is not None and info.node is not None:
                     key = ("function", name)
                     if key in active:
+                        memo.cuts += 1
                         return True
                     defaults = self._user_call_args_with_defaults(name, value)
                     if defaults is not None and per_bar(defaults, local, active):
@@ -3073,24 +3093,20 @@ class SecurityEmitter:
                 if field not in ("loc", "annotations")
             )
 
-        per_bar = reads
-        if helper_bindings is not None:
-            # One helper seed can reach the same definition through both
-            # sides of a diamond. Reuse completed answers for this stack.
-            memo = {}
-
-            def per_bar(value, local=frozenset(), active=frozenset()):
-                if not isinstance(value, ASTNode):
-                    return reads(value, local, active)
-                key = (id(value), local)
-                if key not in memo:
-                    memo[key] = reads(value, local, active)
-                return memo[key]
+        def per_bar(value, local=frozenset(), active=frozenset()):
+            if not isinstance(value, ASTNode):
+                return reads(value, local, active)
+            # The call stack and both modes are fixed for this query. A
+            # local or persistent cycle has its own answer in reads().
+            key = (id(value), local)
+            if key in memo.active:
+                return reads(value, local, active)
+            return memo.read(key, lambda: reads(value, local, active))
 
         return per_bar(node)
 
     def _security_tf_replay_reads(
-        self, node, reads: set[str], seen: frozenset = frozenset()
+        self, node, reads: set[str], seen=None
     ) -> bool:
         """Whether ``node``'s first-bar value is computed from literals,
         inputs, ``timeframe.*`` / ``syminfo.*`` / ``format.*`` / ``color.*``,
@@ -3098,6 +3114,8 @@ class SecurityEmitter:
         functions and globals built from them; collects into ``reads`` the
         reassigned globals it reads, the globals built from one and those a
         function reads (all computed where they are declared)."""
+        if seen is None:
+            seen = set()
         if node is None or isinstance(
             node, (NumberLiteral, StringLiteral, BoolLiteral, NaLiteral, ColorLiteral)
         ):
@@ -3116,10 +3134,11 @@ class SecurityEmitter:
             value = (getattr(self.ctx, "global_expr_map", {}) or {}).get(name)
             if value is None or name in seen:
                 return value is not None
+            seen.add(name)
             if self._security_tf_reads_reassigned(value):
                 reads.add(name)
                 return True
-            return self._security_tf_replay_reads(value, reads, seen | {name})
+            return self._security_tf_replay_reads(value, reads, seen)
         if isinstance(node, MemberAccess):
             return ValueBindings.namespace_name(node.object) in self._SECURITY_TF_REPLAY_MEMBERS
         if isinstance(node, FuncCall):
@@ -3741,24 +3760,24 @@ class SecurityEmitter:
         self,
         node,
         helper_binding_stack: tuple[dict[str, ASTNode], ...] | None = None,
-        resolving: set[str] | None = None,
+        memo=None,
     ) -> bool | None:
         """Fold boolean literals and operations on them through their bindings."""
-        if resolving is None:
-            resolving = set()
+        if memo is None:
+            memo = BindingMemo()
         if isinstance(node, BoolLiteral):
             return bool(node.value)
         if isinstance(node, UnaryOp) and node.op == "not":
             inner = self._fold_security_const_bool(
-                node.operand, helper_binding_stack, resolving
+                node.operand, helper_binding_stack, memo
             )
             return None if inner is None else (not inner)
         if isinstance(node, BinOp) and node.op in ("and", "or"):
             left = self._fold_security_const_bool(
-                node.left, helper_binding_stack, resolving
+                node.left, helper_binding_stack, memo
             )
             right = self._fold_security_const_bool(
-                node.right, helper_binding_stack, resolving
+                node.right, helper_binding_stack, memo
             )
             if left is None or right is None:
                 return None
@@ -3773,28 +3792,22 @@ class SecurityEmitter:
                 bound, bound_stack = binding
                 if isinstance(bound, str):
                     return None
-                return self._fold_security_const_bool(
-                    bound, bound_stack, resolving
-                )
-            param_key = f"param:{id(node)}"
+                # A parameter reads its argument in the caller's stack.
+                key = ("bound", id(bound), tuple(map(id, bound_stack or ())))
+                return memo.read(key, lambda: self._fold_security_const_bool(
+                    bound, bound_stack, memo))
             param_binding = self._security_index_param_callsite_binding(node)
-            if param_binding is not None and param_key not in resolving:
-                return self._fold_security_const_bool(
-                    param_binding, (), resolving | {param_key}
-                )
+            if param_binding is not None:
+                return memo.read(("param", id(param_binding)),
+                                 lambda: self._fold_security_const_bool(param_binding, (), memo))
             global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
             if (
                 self._security_identifier_is_global_binding(node)
                 and node.name in global_expr_map
                 and node.name not in self._global_mutable_infos
-                and node.name not in resolving
             ):
-                resolving.add(node.name)
-                out = self._fold_security_const_bool(
-                    global_expr_map[node.name], (), resolving
-                )
-                resolving.remove(node.name)
-                return out
+                return memo.read(("global", node.name), lambda: self._fold_security_const_bool(
+                    global_expr_map[node.name], (), memo))
         return None
 
     def _resolve_security_index_literal(
@@ -6410,9 +6423,11 @@ class SecurityEmitter:
                 return self._security_source_input_expr(call)
         return SECURITY_BAR_FIELD_EXPRS.get(field, f"bar.{field}")
 
-    def _security_source_input_call(self, node, seen: frozenset = frozenset()):
+    def _security_source_input_call(self, node, seen=None):
         """The ``input.source(<native series>)`` call (or bare ``input(close)``)
         ``node`` is, or a global name bound to one reads, else None."""
+        if seen is None:
+            seen = set()
         if isinstance(node, FuncCall):
             default = self._get_input_default(node) if self._is_source_input(node) else None
             if (isinstance(default, Identifier) and default.name in self._NATIVE_SOURCE_SERIES
@@ -6428,7 +6443,8 @@ class SecurityEmitter:
         ):
             value = (getattr(self.ctx, "global_expr_map", {}) or {}).get(node.name)
             if value is not None:
-                return self._security_source_input_call(value, seen | {node.name})
+                seen.add(node.name)
+                return self._security_source_input_call(value, seen)
         return None
 
     def _security_source_input_expr(self, call: FuncCall) -> str:
@@ -6551,6 +6567,7 @@ class SecurityEmitter:
                     seen = set()
                 if id(obj) in seen:
                     return None
+                seen.add(id(obj))
                 binding = None
                 if not self._security_identifier_is_global_binding(obj):
                     binding = self._security_lookup_helper_binding_context(
@@ -6559,9 +6576,7 @@ class SecurityEmitter:
                 if binding is not None:
                     bound, bound_stack = binding
                     if not isinstance(bound, str):
-                        return resolve_ta_site(
-                            bound, bound_stack, seen | {id(obj)}
-                        )
+                        return resolve_ta_site(bound, bound_stack, seen)
                 if (
                     self._security_identifier_is_global_binding(obj)
                     and obj.name in global_expr_map
@@ -6569,7 +6584,7 @@ class SecurityEmitter:
                     return resolve_ta_site(
                         global_expr_map[obj.name],
                         (),
-                        seen | {id(obj)},
+                        seen,
                     )
             return None
 
@@ -10540,10 +10555,11 @@ class SecurityEmitter:
         member reads, operators, ternaries and calls."""
         import dataclasses
 
+        memo = BindingMemo()
+
         def resolve(
             current,
             stack: tuple[dict[str, ASTNode], ...] | None,
-            seen: frozenset[tuple[str, int]] = frozenset(),
             depth: int = 0,
         ):
             if current is None or depth > 32:
@@ -10560,40 +10576,35 @@ class SecurityEmitter:
                 bound, bound_stack = binding
                 if isinstance(bound, str):
                     return None
-                key = (current.name, id(bound))
-                if key in seen:
-                    return None
-                return resolve(
-                    bound,
-                    bound_stack,
-                    seen | {key},
-                    depth + 1,
-                )
+                binding_key = current.name, id(bound)
+                key = binding_key, tuple(map(id, bound_stack or ())), depth
+                return memo.read(key, lambda: resolve(bound, bound_stack, depth + 1),
+                                 binding=binding_key)
             if isinstance(
                 current,
                 (NumberLiteral, StringLiteral, BoolLiteral, NaLiteral),
             ):
                 return current
             if isinstance(current, MemberAccess):
-                obj = resolve(current.object, stack, seen, depth + 1)
+                obj = resolve(current.object, stack, depth + 1)
                 if obj is None:
                     return None
                 return dataclasses.replace(current, object=obj)
             if isinstance(current, BinOp):
-                left = resolve(current.left, stack, seen, depth + 1)
-                right = resolve(current.right, stack, seen, depth + 1)
+                left = resolve(current.left, stack, depth + 1)
+                right = resolve(current.right, stack, depth + 1)
                 if left is None or right is None:
                     return None
                 return dataclasses.replace(current, left=left, right=right)
             if isinstance(current, UnaryOp):
-                operand = resolve(current.operand, stack, seen, depth + 1)
+                operand = resolve(current.operand, stack, depth + 1)
                 if operand is None:
                     return None
                 return dataclasses.replace(current, operand=operand)
             if isinstance(current, Ternary):
-                condition = resolve(current.condition, stack, seen, depth + 1)
-                true_val = resolve(current.true_val, stack, seen, depth + 1)
-                false_val = resolve(current.false_val, stack, seen, depth + 1)
+                condition = resolve(current.condition, stack, depth + 1)
+                true_val = resolve(current.true_val, stack, depth + 1)
+                false_val = resolve(current.false_val, stack, depth + 1)
                 if condition is None or true_val is None or false_val is None:
                     return None
                 return dataclasses.replace(
@@ -10603,9 +10614,9 @@ class SecurityEmitter:
                     false_val=false_val,
                 )
             if isinstance(current, FuncCall):
-                args = [resolve(arg, stack, seen, depth + 1) for arg in current.args]
+                args = [resolve(arg, stack, depth + 1) for arg in current.args]
                 kwargs = {
-                    name: resolve(arg, stack, seen, depth + 1)
+                    name: resolve(arg, stack, depth + 1)
                     for name, arg in current.kwargs.items()
                 }
                 if any(arg is None for arg in args) or any(
@@ -11677,6 +11688,10 @@ class SecurityEmitter:
         replayed = self._security_active_replayed_mutables()
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
         occurrences: dict[tuple[int, tuple], list[_SecurityTAReach | None]] = {}
+        # Only the distinction between one reach and several survives.
+        # A global is always read with the same clock and an empty stack.
+        globals_seen = BindingMemo()
+        global_visits = Counter()
         guaranteed: set[int] = set()
         repeated: set[int] = set()
         local_declarations: set[int] = set()
@@ -11713,8 +11728,14 @@ class SecurityEmitter:
                 if self._security_identifier_is_global_binding(node):
                     if node.name in self._global_mutable_infos:
                         return node.name in replayed
-                    if node.name in global_expr_map and node.name not in resolving:
-                        return walk(global_expr_map[node.name], once, (), resolving | {node.name})
+                    if node.name in global_expr_map:
+                        def visit_global():
+                            proof = walk(global_expr_map[node.name], once, (), resolving)
+                            global_visits[node.name] += 1
+                            return proof
+
+                        key = node.name, min(1, global_visits[node.name])
+                        return globals_seen.read(key, visit_global, binding=node.name, cycle=True)
                 else:
                     # Only expression helpers enter this walk. Follow each
                     # argument back to its caller, including a same-named
@@ -11733,6 +11754,7 @@ class SecurityEmitter:
                     # different written call of the helper we are visiting.
                     call_key = f"func:{func_name}:{id(node)}"
                     if call_key in resolving:
+                        globals_seen.cuts += 1
                         return True  # Stop this path without vetoing the enclosing TA's guard.
                     plan = self._security_helper_call_plan(node, binding_stack)
                     if plan["mode"] != "expr":
@@ -15473,21 +15495,26 @@ class SecurityEmitter:
         request can't give one.
         """
         expressions = getattr(self.ctx, "global_expr_map", {}) or {}
-        functions = {}
+        memo = BindingMemo()
 
         def block(body, bindings, active):
             if not body:
                 return True
-            local = dict(bindings)
+            local = dict(bindings[0])
             for stmt in body[:-1]:
                 if isinstance(stmt, VarDecl):
                     local[stmt.name] = stmt.value
                 elif isinstance(stmt, Assignment) and isinstance(stmt.target, Identifier):
                     local[stmt.target.name] = stmt.value
-            return void(body[-1], local, active)
+            # The token belongs to this block, even after its temporary
+            # dictionary goes out of scope. Two arms may shadow the same name.
+            return void(body[-1], (local, object()), active)
 
         def void(value, bindings, active):
-            if value is None or id(value) in active:
+            if value is None:
+                return False
+            if id(value) in active:
+                memo.cuts += 1
                 return False
             active = active | {id(value)}
             if isinstance(value, ExprStmt):
@@ -15495,10 +15522,14 @@ class SecurityEmitter:
             if isinstance(value, (VarDecl, Assignment)):
                 return void(value.value, bindings, active)
             if isinstance(value, Identifier):
-                bound = bindings.get(value.name)
+                names, scope = bindings
+                bound = names.get(value.name)
                 if bound is None and self._security_identifier_is_global_binding(value):
                     bound = expressions.get(value.name)
-                return void(bound, bindings, active) if bound is not None else False
+                if bound is None:
+                    return False
+                return memo.read((scope, value.name, id(bound)),
+                                 lambda: void(bound, bindings, active), cycle=False)
             if isinstance(value, (IfStmt, SwitchStmt)):
                 arms = ([value.body, value.else_body] if isinstance(value, IfStmt)
                         else [body for _, body in value.cases] + [value.default_body])
@@ -15520,9 +15551,9 @@ class SecurityEmitter:
                 if key is not None:
                     info = self._func_info_map[key]
                     if info.node is not None:
-                        if key not in functions:
-                            functions[key] = block(info.node.body, {}, active)
-                        return functions[key]
+                        return memo.read(("function", key),
+                                         lambda: block(info.node.body, ({}, None), active),
+                                         cycle=False)
                 if tables and self._makes_table(value):
                     return False
                 name, namespace = self._resolve_callee(value.callee)
@@ -15531,7 +15562,7 @@ class SecurityEmitter:
                         or sigs.get_return_type(namespace, name, len(value.args)) == PineType.VOID)
             return False
 
-        local = {} if bindings is None else bindings
+        local = ({} if bindings is None else bindings, object())
         return (block(node, local, set()) if isinstance(node, list)
                 else void(node, local, set()))
 

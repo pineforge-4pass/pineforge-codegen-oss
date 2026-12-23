@@ -8,6 +8,7 @@ from ..ast_nodes import (
     Identifier, IfStmt, MemberAccess, MethodDef, Subscript, SwitchStmt,
     Ternary, TupleAssign, UnaryOp, VarDecl, WhileStmt,
 )
+from ..binding_memo import BindingMemo
 from ..collection_history import history_annotation
 from ..symbols import PineType, TypeSpec
 
@@ -149,50 +150,27 @@ def prepare_array_widths(gen):
             return declarations[(scope, expr.name)], owner
         return declarations.get(("", expr.name)), None
 
-    def spec_of(expr, owner, seen=frozenset()):
+    def spec_of(expr, owner):
         if isinstance(expr, Identifier):
-            key = binding(expr.name, owner, expr)
-            if key in seen:
-                return None
-            if key in lower_tf_names:
+            name = binding(expr.name, owner, expr)
+            if name in lower_tf_names:
                 return TypeSpec.array(TypeSpec.primitive("int64"))
             decl, lexical_owner = declaration(expr, owner)
             if owner and decl is None and expr.name in owner.node.params:
                 index = owner.node.params.index(expr.name)
                 specs = owner.param_type_specs
                 return specs[index] if index < len(specs) else None
-            if isinstance(decl, tuple):
-                value, lexical_owner = decl
-                return spec_of(value, lexical_owner, seen | {key})
-            if isinstance(decl, ForStmt):
-                family = gen.ctx.for_counter_types.get(id(decl.start))
-                return TypeSpec.primitive("float" if family == PineType.FLOAT else "int")
-            if isinstance(decl, ForInStmt):
-                iterable = spec_of(decl.iterable, lexical_owner, seen | {key})
-                if iterable is not None and iterable.kind == "array":
-                    return (TypeSpec.primitive("int")
-                            if decl.vars and expr.name == decl.vars[0]
-                            else iterable.element)
-                if iterable is not None and iterable.kind == "map" and decl.vars:
-                    return (iterable.key if expr.name == decl.vars[0]
-                            else gen._held_type_spec(iterable))
-                if iterable is not None and iterable.kind == "matrix":
-                    return (TypeSpec.primitive("int")
-                            if decl.vars and expr.name == decl.vars[0]
-                            else TypeSpec.array(gen._held_type_spec(iterable)))
-                return None
             if decl is not None:
-                hint = gen._type_spec_from_hint_name(decl.type_hint)
-                if hint is not None:
-                    return hint
-                return spec_of(decl.value, lexical_owner, seen | {key})
+                key = name, id(lexical_owner)
+                return specs_by_binding.read(
+                    key, lambda: declared_spec(decl, lexical_owner, expr.name))
         if isinstance(expr, UnaryOp):
             return (TypeSpec.primitive("bool") if expr.op == "not"
-                    else spec_of(expr.operand, owner, seen))
+                    else spec_of(expr.operand, owner))
         if isinstance(expr, BinOp):
             if expr.op in {"==", "!=", "<", ">", "<=", ">=", "and", "or"}:
                 return TypeSpec.primitive("bool")
-            operands = [spec_of(arg, owner, seen) for arg in (expr.left, expr.right)]
+            operands = [spec_of(arg, owner) for arg in (expr.left, expr.right)]
             if all(spec is not None and spec.kind == "primitive" for spec in operands):
                 names = {spec.name for spec in operands}
                 if names <= {"int", "int64", "float"}:
@@ -205,12 +183,12 @@ def prepare_array_widths(gen):
         if isinstance(expr, MemberAccess):
             if gen._expr_is_int64_builtin(expr):
                 return TypeSpec.primitive("int")
-            record = spec_of(expr.object, owner, seen)
+            record = spec_of(expr.object, owner)
             if record is not None and record.kind == "udt":
                 return gen._udt_field_type_specs.get(record.name, {}).get(expr.member)
             return None
         if isinstance(expr, Subscript):
-            return spec_of(expr.object, owner, seen)
+            return spec_of(expr.object, owner)
         if isinstance(expr, FuncCall):
             fn, ns = gen._resolve_callee(expr.callee)
             if _integer_lower_tf_array(expr):
@@ -225,7 +203,7 @@ def prepare_array_widths(gen):
                 # Width planning can see only part of a lexical scope. Keep
                 # the known elements so a later wide integer still seeds it.
                 known = [(arg, spec) for arg in expr.args
-                         if (spec := spec_of(arg, owner, seen)
+                         if (spec := spec_of(arg, owner)
                              or gen._array_from_element_spec(arg)) is not None]
                 if known:
                     return TypeSpec.array(element_in_every_call(
@@ -244,16 +222,35 @@ def prepare_array_widths(gen):
                     receiver = expr.args[0] if expr.args else expr.kwargs.get(key)
                 elif isinstance(expr.callee, MemberAccess):
                     receiver = expr.callee.object
-                receiver_spec = spec_of(receiver, owner, seen)
+                receiver_spec = spec_of(receiver, owner)
                 if _int_array(receiver_spec, include_wide=True):
                     return (receiver_spec.element if fn in gen._WIDE_ARRAY_ELEMENT_READS
                             else receiver_spec)
         spec = gen._type_spec_from_expr(expr) if expr is not None else None
         if spec is None and isinstance(expr, (Ternary, IfStmt, SwitchStmt)):
             # Every value of a selection is an array when one is.
-            arm = spec_of(_first_value(gen, expr), owner, seen)
+            arm = spec_of(_first_value(gen, expr), owner)
             return arm if _int_array(arm, include_wide=True) else None
         return spec
+
+    def declared_spec(decl, owner, name):
+        if isinstance(decl, tuple):
+            return spec_of(*decl)
+        if isinstance(decl, ForStmt):
+            family = gen.ctx.for_counter_types.get(id(decl.start))
+            return TypeSpec.primitive("float" if family == PineType.FLOAT else "int")
+        if isinstance(decl, ForInStmt):
+            iterable = spec_of(decl.iterable, owner)
+            if iterable is not None and iterable.kind == "array":
+                return (TypeSpec.primitive("int")
+                        if decl.vars and name == decl.vars[0] else iterable.element)
+            if iterable is not None and iterable.kind == "map" and decl.vars:
+                return iterable.key if name == decl.vars[0] else gen._held_type_spec(iterable)
+            if iterable is not None and iterable.kind == "matrix":
+                return (TypeSpec.primitive("int") if name == decl.vars[0]
+                        else TypeSpec.array(gen._held_type_spec(iterable)))
+            return None
+        return gen._type_spec_from_hint_name(decl.type_hint) or spec_of(decl.value, owner)
 
     def slots(expr, owner):
         if isinstance(expr, ExprStmt):
@@ -315,11 +312,17 @@ def prepare_array_widths(gen):
                     storage.add(adjacent)
                     pending.append(adjacent)
 
+    # The declarations and their lexical owners belong to this scan. Width
+    # propagation below can change the types a later scan would see.
+    specs_by_binding = BindingMemo()
     with gen._int_width_scan():
         for node, owner in nodes:
             node_slots = slots(node, owner)
             result.nodes[id(node)] = node_slots
             if node_slots:
+                # A newly identified array can expose a wider element to
+                # the fallback type query. Scalar reads add no such facts.
+                specs_by_binding.answers.clear()
                 spec = (gen._type_spec_from_hint_name(node.type_hint)
                         or spec_of(node.value, owner)
                         if isinstance(node, VarDecl) else spec_of(node, owner))
@@ -330,6 +333,7 @@ def prepare_array_widths(gen):
                         # matrix have 64 bits, whatever is in them.
                         wide.update(node_slots)
                         integer_targets.update(node_slots)
+                        specs_by_binding.answers.clear()
             if isinstance(node, VarDecl):
                 if node.type_hint:
                     integer_targets.update(node_slots)
@@ -407,6 +411,7 @@ def prepare_array_widths(gen):
                 receiver = node.callee.object
             if fn in gen._WIDE_ARRAY_ELEMENT_READS:
                 result.elements[id(node)] = slots(receiver, owner)
+                specs_by_binding.answers.clear()
             if fn in gen._ARRAY_ELEMENT_WRITERS:
                 functional, method = gen._ARRAY_ELEMENT_WRITERS[fn]
                 index = functional if ns == "array" else method

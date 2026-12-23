@@ -141,6 +141,7 @@ from .ast_nodes import (
     MethodDef, NaLiteral, NumberLiteral, Program, StrategyDecl, StringLiteral, Subscript,
     SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
 )
+from .binding_memo import BindingMemo
 from .builtin_constants import constant_value
 from .errors import (
     CompileError, Diagnostic, Level, Phase, SourceLocation, _reduce_exception,
@@ -875,6 +876,7 @@ class ScriptIndex:
         # and callables have none.
         self.refs: dict[int, tuple] = {}
         self.decls: dict[tuple, VarDecl] = {}
+        self._registration = BindingMemo()
         # Declaration (VarDecl, or TupleAssign and name) id -> the binding
         # its name's reads resolve to in its block.
         self.decl_binding: dict[tuple, tuple] = {}
@@ -1124,7 +1126,9 @@ class ScriptIndex:
         if not seen:
             return False
 
-        def needs_parameters(value, active=frozenset()):
+        inspected = set()
+
+        def needs_parameters(value):
             for node in _walk(value):
                 if not isinstance(node, Identifier):
                     continue
@@ -1133,17 +1137,17 @@ class ScriptIndex:
                     continue
                 if binding[0] == "param":
                     return True
-                if binding[0] == "local" and binding not in active:
-                    if needs_parameters(self.decls[binding].value, active | {binding}):
+                if binding[0] == "local" and binding not in inspected:
+                    inspected.add(binding)
+                    if needs_parameters(self.decls[binding].value):
                         return True
                     for write in self.writes.get(binding, ()):
-                        if needs_parameters(write.value, active | {binding}):
+                        if needs_parameters(write.value):
                             return True
                         # A parameter can select the write without appearing
                         # in the text on its right side.
                         for condition, _ in self._local_writes[1].get(id(write), ()):
-                            if condition is not None and needs_parameters(
-                                    condition, active | {binding}):
+                            if condition is not None and needs_parameters(condition):
                                 return True
             return False
 
@@ -1515,7 +1519,7 @@ class ScriptIndex:
         return None
 
     def resolve(self, expr, env: dict | None, seen: frozenset = frozenset(), *,
-                per_bar_timeframe: bool = False):
+                per_bar_timeframe: bool = False, memo=None):
         """``expr``, read in a scope whose parameters ``env`` binds, as an
         expression of globals, inputs, literals and built-ins.
 
@@ -1524,6 +1528,12 @@ class ScriptIndex:
         """
         if isinstance(expr, _LITERALS):
             return expr
+        if memo is None:
+            memo = {}
+
+        def part(value):
+            return self.resolve(value, env, seen, per_bar_timeframe=per_bar_timeframe, memo=memo)
+
         if isinstance(expr, Identifier):
             binding = self.refs.get(id(expr))
             if (not per_bar_timeframe and binding is None
@@ -1531,19 +1541,26 @@ class ScriptIndex:
                 raise _Unresolvable(f"it reads '{expr.name}', a series")
             if binding is None or binding[0] == "global":
                 return expr
+            # All caller environments stay in the chain rooted at this
+            # query. Failed expansions raise and leave no partial entry.
+            key = binding, id(env), per_bar_timeframe
+            if binding not in seen and key in memo:
+                return memo[key]
             if binding[0] == "param":
                 if env is None or binding[2] not in env:
                     raise _Unresolvable(f"parameter '{binding[2]}' has no argument")
                 arg, caller_env = env[binding[2]]
                 if arg is None:
                     raise _Unresolvable(f"parameter '{binding[2]}' has no argument")
-                return self.resolve(arg, caller_env, seen,
-                                    per_bar_timeframe=per_bar_timeframe)
+                memo[key] = self.resolve(arg, caller_env, seen,
+                                         per_bar_timeframe=per_bar_timeframe, memo=memo)
+                return memo[key]
             if binding[0] == "local" and binding not in self.unstable and binding not in seen:
                 decl = self.decls[binding]
                 if decl.value is not None:
-                    return self.resolve(decl.value, env, seen | {binding},
-                                        per_bar_timeframe=per_bar_timeframe)
+                    memo[key] = self.resolve(decl.value, env, seen | {binding},
+                                             per_bar_timeframe=per_bar_timeframe, memo=memo)
+                    return memo[key]
             if binding[0] == "local" and binding in self.writes and binding not in seen:
                 try:
                     return self._written_value(expr, binding, env, seen)
@@ -1557,7 +1574,7 @@ class ScriptIndex:
                     sources = [self.decls[binding].value,
                                *(write.value for write in writes)]
                     resolved = tuple(self.resolve(
-                        source, env, seen | {binding}, per_bar_timeframe=True)
+                        source, env, seen | {binding}, per_bar_timeframe=True, memo=memo)
                         for source in sources)
                     return replace(expr, annotations={
                         **(expr.annotations or {}),
@@ -1577,55 +1594,64 @@ class ScriptIndex:
                     and isinstance(expr.callee.object, Identifier)
                     and id(expr.callee.object) not in self.refs)):
                 raise _Unresolvable(f"the method call {_spell(expr)}")
-            args = [self.resolve(a, env, seen, per_bar_timeframe=per_bar_timeframe)
-                    for a in expr.args]
-            kwargs = {k: self.resolve(v, env, seen, per_bar_timeframe=per_bar_timeframe)
-                      for k, v in expr.kwargs.items()}
+            args = [part(a) for a in expr.args]
+            kwargs = {k: part(v) for k, v in expr.kwargs.items()}
             if all(a is b for a, b in zip(args, expr.args)) and all(
                     kwargs[k] is expr.kwargs[k] for k in kwargs):
                 return expr
             return replace(expr, args=args, kwargs=kwargs)
         if isinstance(expr, Ternary):
-            parts = [self.resolve(p, env, seen, per_bar_timeframe=per_bar_timeframe)
-                     for p in (expr.condition, expr.true_val, expr.false_val)]
+            parts = [part(p) for p in (expr.condition, expr.true_val, expr.false_val)]
             if all(a is b for a, b in zip(parts, (expr.condition, expr.true_val,
                                                   expr.false_val))):
                 return expr
             return replace(expr, condition=parts[0], true_val=parts[1], false_val=parts[2])
         if isinstance(expr, BinOp):
-            left = self.resolve(expr.left, env, seen, per_bar_timeframe=per_bar_timeframe)
-            right = self.resolve(expr.right, env, seen, per_bar_timeframe=per_bar_timeframe)
+            left = part(expr.left)
+            right = part(expr.right)
             if left is expr.left and right is expr.right:
                 return expr
             return replace(expr, left=left, right=right)
         if isinstance(expr, UnaryOp):
-            operand = self.resolve(expr.operand, env, seen,
-                                   per_bar_timeframe=per_bar_timeframe)
+            operand = part(expr.operand)
             return expr if operand is expr.operand else replace(expr, operand=operand)
         if per_bar_timeframe and isinstance(
                 expr, (IfStmt, SwitchStmt, ExprStmt, VarDecl, Subscript)):
             # Preserve statement-valued selections and history as authored
             # syntax. Only parameter/local reads are substituted here; value
             # discovery and emission remain codegen's responsibility.
-            def part(value):
+            def field(value):
                 if isinstance(value, ASTNode):
-                    return self.resolve(value, env, seen, per_bar_timeframe=True)
+                    return part(value)
                 if isinstance(value, list):
-                    return [part(item) for item in value]
+                    return [field(item) for item in value]
                 if isinstance(value, tuple):
-                    return tuple(part(item) for item in value)
+                    return tuple(field(item) for item in value)
                 return value
 
-            fields = {key: part(value) for key, value in vars(expr).items()
+            fields = {key: field(value) for key, value in vars(expr).items()
                       if key not in ("loc", "annotations")}
             return replace(expr, **fields)
         raise _Unresolvable(f"a {type(expr).__name__} is not a value fixed before the first bar")
 
-    def resolve_payload(self, expr, env: dict | None, seen: frozenset = frozenset()):
+    def resolve_payload(self, expr, env: dict | None, seen: frozenset = frozenset(),
+                        resolved=None):
         """A fresh copy of ``expr``, read in a scope whose parameters ``env``
         binds, with each parameter and local replaced by its value: an
         expression of globals, literals and built-ins, bar series and user
         calls included, which a payload recomputes on the requested bars."""
+        if resolved is None:
+            resolved = {}
+
+        def substitute(value, scope, path):
+            key = id(value), id(scope)
+            if key in resolved:
+                # Each written call owns its history. Share the proof but
+                # keep the copies as distinct as the original substitutions.
+                return copy.deepcopy(resolved[key])
+            resolved[key] = self.resolve_payload(value, scope, path, resolved)
+            return resolved[key]
+
         swaps = {}
         for node in _walk(expr):
             if isinstance(node, FuncCall) and _request_name(node):
@@ -1643,10 +1669,10 @@ class ScriptIndex:
                 arg, caller_env = (env or {}).get(binding[2], (None, None))
                 if arg is None:
                     raise _Unresolvable(f"parameter '{binding[2]}' has no argument")
-                swaps[id(node)] = self.resolve_payload(arg, caller_env, seen)
+                swaps[id(node)] = substitute(arg, caller_env, seen)
             elif (binding[0] == "local" and binding not in seen
                     and self.decls[binding].value is not None):
-                swaps[id(node)] = self.resolve_payload(
+                swaps[id(node)] = substitute(
                     self.decls[binding].value, env, seen | {binding})
             else:
                 raise _Unresolvable(f"'{node.name}' is not a value the requested bars recompute")
@@ -1680,7 +1706,7 @@ class ScriptIndex:
                 call.annotations = {**call.annotations,
                                     "call_arg_order": ArgOrder([*order, title])}
 
-    def registers_timeframe(self, expr, seen: frozenset = frozenset()) -> bool:
+    def registers_timeframe(self, expr) -> bool:
         """``expr``, a request's timeframe, has the run's value where
         registration reads it, before the first bar: it reads no bar series,
         and no name the script reassigns or declares ``var`` (there it holds
@@ -1691,17 +1717,18 @@ class ScriptIndex:
             binding = self.refs.get(id(node))
             if binding is None and BUILTIN_VARIABLES.get(node.name, PineType.NA) != PineType.NA:
                 return False
-            if binding is None or binding in seen:
+            if binding is None:
                 continue
             if binding[0] != "global" or binding in self.unstable:
                 return False
             decl = self.decls.get(binding)
-            if decl is not None and decl.value is not None and not self.registers_timeframe(
-                    decl.value, seen | {binding}):
+            if decl is not None and decl.value is not None and not self._registration.read(
+                    ("timeframe", binding), lambda: self.registers_timeframe(decl.value),
+                    cycle=True):
                 return False
         return True
 
-    def registration_value(self, expr, seen: frozenset = frozenset()) -> bool:
+    def registration_value(self, expr) -> bool:
         """``expr`` is a value registration computes before the first bar:
         literals, builtin constants, inputs (TradingView takes constant
         arguments), the chart's own symbol strings, and operators and ternaries
@@ -1712,12 +1739,13 @@ class ScriptIndex:
             return True
         if isinstance(expr, Identifier):
             binding = self.refs.get(id(expr))
-            if (binding is None or binding[0] != "global" or binding in self.unstable
-                    or binding in seen):
+            if binding is None or binding[0] != "global" or binding in self.unstable:
                 return False
             decl = self.decls.get(binding)
             return (decl is not None and decl.value is not None
-                    and self.registration_value(decl.value, seen | {binding}))
+                    and self._registration.read(
+                        ("value", binding), lambda: self.registration_value(decl.value),
+                        cycle=False))
         if isinstance(expr, MemberAccess):
             return (isinstance(expr.object, Identifier) and id(expr.object) not in self.refs
                     and ((expr.object.name, expr.member) in _REGISTRATION_MEMBERS
@@ -1725,7 +1753,7 @@ class ScriptIndex:
                          or is_chart_symbol(expr)))
         if isinstance(expr, FuncCall):
             if is_ticker_new(expr):
-                return all(self.registration_value(arg, seen)
+                return all(self.registration_value(arg)
                            for arg in (*expr.args, *expr.kwargs.values()))
             callee = expr.callee
             if isinstance(callee, Identifier):
@@ -1738,19 +1766,18 @@ class ScriptIndex:
             if (callee.object.name == "str" and callee.member == "tostring"
                     and len(expr.args) + len(expr.kwargs) == 1):
                 arg = expr.args[0] if expr.args else expr.kwargs.get("value")
-                return (self.registration_value(arg, seen)
+                return (self.registration_value(arg)
                         and self._argument_type(arg) == TypeSpec.primitive("int"))
             if callee.object.name == "ticker" and callee.member in ("inherit", "standard"):
                 symbol = ticker_symbol_arg(expr)
-                return symbol is not None and self.registration_value(symbol, seen)
+                return symbol is not None and self.registration_value(symbol)
             return False
         if isinstance(expr, BinOp):
-            return (self.registration_value(expr.left, seen)
-                    and self.registration_value(expr.right, seen))
+            return self.registration_value(expr.left) and self.registration_value(expr.right)
         if isinstance(expr, UnaryOp):
-            return self.registration_value(expr.operand, seen)
+            return self.registration_value(expr.operand)
         if isinstance(expr, Ternary):
-            return all(self.registration_value(part, seen)
+            return all(self.registration_value(part)
                        for part in (expr.condition, expr.true_val, expr.false_val))
         return False
 
@@ -2658,9 +2685,15 @@ class _Lowered:
         if isinstance(node, Identifier):
             if node.name in self.prog.program_names:
                 value = self.declared.get(node.name)
-                return (node.name not in seen and value is not None
-                        and ("global", node.name) not in self.prog.unstable
-                        and self._numeric(value, seen | {node.name}))
+                if (node.name in seen or value is None
+                        or ("global", node.name) in self.prog.unstable):
+                    return False
+                key = ("numeric", node.name)
+                if key not in self.memo:
+                    if not self._numeric(value, seen | {node.name}):
+                        return False  # an ancestor can have stopped the proof
+                    self.memo[key] = True
+                return True
             return node.name in _VALUE_SERIES
         if isinstance(node, FuncCall):
             kind = self._call(node)
@@ -2774,19 +2807,25 @@ class _Lowered:
             self.memo[key] = ok
         return self.memo[key]
 
-    def _inlined_numeric(self, name: str, node=None, seen: frozenset = frozenset()) -> bool:
+    def _inlined_numeric(self, name: str, node=None) -> bool:
         """The result of ``_inlined_function`` ``name`` (or ``node`` in its
         body) is a number or a bool: numeric literals, bar series, ``ta.*``,
         ``math.*``, ``int`` / ``float``, comparisons and logic, arithmetic
         and ternaries over them, its numeric locals and such calls. A
         parameter or a string is not."""
         if node is None:
-            if name in seen:
-                return False
             last = self.prog.funcs[name].body[-1]
             node = (last.value if isinstance(last, VarDecl)
                     else last.expr if isinstance(last, ExprStmt) else last)
-            seen = seen | {name}
+        # This proof follows only functions already proved nonrecursive by
+        # _inlined_function. Each local has its own declaration in the index.
+        key = ("inlined number", name, id(node))
+        if key not in self.memo:
+            self.memo[key] = False
+            self.memo[key] = self._numeric_result(name, node)
+        return self.memo[key]
+
+    def _numeric_result(self, name, node):
         if isinstance(node, (NumberLiteral, BoolLiteral, NaLiteral)):
             return True
         if isinstance(node, Identifier):
@@ -2794,17 +2833,17 @@ class _Lowered:
             if ref is None:
                 return node.name in _VALUE_SERIES
             decl = self.prog.decls.get(ref) if ref[0] == "local" else None
-            return decl is not None and self._inlined_numeric(name, decl.value, seen)
+            return decl is not None and self._inlined_numeric(name, decl.value)
         if isinstance(node, BinOp):
             if node.op in ("==", "!=", "<", ">", "<=", ">=", "and", "or"):
                 return True
-            return (self._inlined_numeric(name, node.left, seen)
-                    and self._inlined_numeric(name, node.right, seen))
+            return (self._inlined_numeric(name, node.left)
+                    and self._inlined_numeric(name, node.right))
         if isinstance(node, UnaryOp):
-            return node.op == "not" or self._inlined_numeric(name, node.operand, seen)
+            return node.op == "not" or self._inlined_numeric(name, node.operand)
         if isinstance(node, Ternary):
-            return (self._inlined_numeric(name, node.true_val, seen)
-                    and self._inlined_numeric(name, node.false_val, seen))
+            return (self._inlined_numeric(name, node.true_val)
+                    and self._inlined_numeric(name, node.false_val))
         if isinstance(node, FuncCall):
             callee = node.callee
             if isinstance(callee, MemberAccess):
@@ -2812,8 +2851,8 @@ class _Lowered:
             if callee.name in ("int", "float"):
                 return True
             if callee.name == "nz":
-                return bool(node.args) and self._inlined_numeric(name, node.args[0], seen)
-            return self._inlined_numeric(callee.name, None, seen)
+                return bool(node.args) and self._inlined_numeric(name, node.args[0])
+            return self._inlined_numeric(callee.name)
         return False
 
     def _inlined_expr(self, func: str, node, seen: frozenset) -> bool:
@@ -3324,17 +3363,21 @@ def _type_context_params(prog: ScriptIndex, owned: dict, leads: set[str]) -> Non
     caller passes a string, which does not compile."""
     carriers: dict[str, set[str]] = {}
 
-    def carried_params(arg, func: str, seen=frozenset()) -> set[str]:
+    def carried_params(arg, func: str, seen=None) -> set[str]:
+        # Each query forms a union over all reachable declarations.
+        if seen is None:
+            seen = set()
         if isinstance(arg, ExprStmt):
             return carried_params(arg.expr, func, seen)
         binding = prog.refs.get(id(arg)) if isinstance(arg, Identifier) else None
         if binding is not None and binding[0] == "param" and binding[1] == func:
             return {binding[2]}
         if binding is not None and binding[0] == "local" and binding not in seen:
+            seen.add(binding)
             sources = [prog.decls[binding].value]
             sources.extend(write.value for write in prog.writes.get(binding, ())
                            if write.op == ":=")
-            return set().union(*(carried_params(source, func, seen | {binding})
+            return set().union(*(carried_params(source, func, seen)
                                  for source in sources))
         if isinstance(arg, Ternary):
             return (carried_params(arg.true_val, func, seen)

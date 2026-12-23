@@ -51,6 +51,7 @@ from .builtin_constants import CONSTANT_GROUPS
 from .codegen.constant_fold import fold_constant_expression
 from .errors import CompileError, Phase
 from .external_requests import FEED_LOWERING, LOWERING_ANNOTATION, _nodes, security_request_key
+from .limits import syntax_children
 from .pine_spelling import is_input_call, pine_string_literal
 from .requested_lines import authored_payload
 from .security_contexts import (
@@ -394,16 +395,23 @@ def _input_calls(gen, node) -> list[FuncCall]:
     expands (a ``switch``'s too), in source order."""
     found: dict[int, FuncCall] = {}
     seen: set[str] = set()
+    visited = {}
     pending = [node]
     while pending:
-        for item in _nodes(pending.pop()):
-            if is_input_call(item):
-                found.setdefault(id(item), item)
-            elif isinstance(item, Identifier) and item.name not in seen:
-                seen.add(item.name)
-                expanded = _expand(gen, item)
-                if expanded is not item:
-                    pending.append(expanded)
+        item = pending.pop()
+        if item is None or id(item) in visited:
+            continue
+        # Expansions can share a whole declaration. Keep the nodes alive
+        # across additional expansions of names in switch arms.
+        visited[id(item)] = item
+        if is_input_call(item):
+            found.setdefault(id(item), item)
+        elif isinstance(item, Identifier) and item.name not in seen:
+            seen.add(item.name)
+            expanded = _expand(gen, item)
+            if expanded is not item:
+                pending.append(expanded)
+        pending.extend(syntax_children(item))
     return sorted(found.values(), key=lambda call: (call.loc.line, call.loc.col)
                   if call.loc is not None else (0, 0))
 

@@ -53,6 +53,7 @@ from .ast_nodes import (
 )
 from .errors import SourceLocation, Diagnostic, CompileError, Level, Phase
 from .array_binding import bind_array_constructor_arguments
+from .binding_memo import BindingMemo
 from .intrinsic_binding import (
     intrinsic_keyword_diagnostics, signature_problem, signature_refusal,
 )
@@ -631,6 +632,7 @@ class SupportChecker:
         self._security_symbol_refs: dict[int, object] = {}
         self._security_symbol_defs: dict[object, ASTNode] = {}
         self._security_symbol_rebinds: dict[object, list[ASTNode]] = {}
+        self._symbol_answers = BindingMemo()
         self._namespace_calls = NamespaceCalls(ast)
         # User functions by node id, and every call of each by name, so a
         # request.security symbol that is a helper parameter resolves through
@@ -2322,8 +2324,7 @@ class SupportChecker:
         return False if False in values else True if True in values else None
 
     def _is_current_symbol_expr(
-        self, node: ASTNode, _seen: frozenset[object] = frozenset(),
-        *, require_all_paths: bool = False,
+        self, node: ASTNode, *, require_all_paths: bool = False,
     ) -> bool | None:
         if is_chart_symbol(node) and (
                 isinstance(node, StringLiteral)
@@ -2350,21 +2351,21 @@ class SupportChecker:
                 symbol = ticker_symbol_arg(node)
                 if symbol is not None:
                     return self._is_current_symbol_expr(
-                        symbol, _seen, require_all_paths=require_all_paths)
+                        symbol, require_all_paths=require_all_paths)
             if chart_ticker_new(self._request_value_index(), node):
                 # A data setting can ask for other bars than the chart's.
                 return not require_all_paths or len(node.args) + len(node.kwargs) == 2
         # Preserve admission for a working script with an unreachable alternate
         # branch; the all-paths pass diagnoses a possibly wrong feed.
         if isinstance(node, Ternary):
-            safe = [self._is_current_symbol_expr(arm, _seen, require_all_paths=require_all_paths)
+            safe = [self._is_current_symbol_expr(arm, require_all_paths=require_all_paths)
                     for arm in (node.true_val, node.false_val)]
             return True if True in safe and not require_all_paths else self._all_name_the_chart(safe)
         # ``if`` and ``switch`` name the chart's symbol when every arm does.
         if isinstance(node, (IfStmt, SwitchStmt)):
             return self._all_name_the_chart(
                 value is not None and self._is_current_symbol_expr(
-                    value, _seen, require_all_paths=require_all_paths)
+                    value, require_all_paths=require_all_paths)
                 for value in selection_values(node))
         # Def-use: resolve a bare identifier through its declaration value so an
         # aliased symbol is accepted (``haTicker = ticker.heikinashi(...)`` then
@@ -2373,24 +2374,24 @@ class SupportChecker:
         # pin the value the call actually receives. Binding-cycle-guarded.
         if isinstance(node, Identifier):
             binding = self._security_symbol_refs.get(id(node))
-            if (isinstance(binding, tuple) and binding[0] == "param"
-                    and binding not in _seen):
-                return self._param_is_current_symbol(
-                    binding, _seen | {binding}, require_all_paths)
-            if binding is not None and binding in _seen:
-                return None
-            if binding is not None:
+            if binding is None:
+                return False
+
+            def current():
+                if isinstance(binding, tuple) and binding[0] == "param":
+                    return self._param_is_current_symbol(binding, require_all_paths)
                 definition = self._security_symbol_defs.get(binding)
                 if definition is None:
                     return False
                 return self._all_name_the_chart(
-                    self._is_current_symbol_expr(
-                        value, _seen | {binding}, require_all_paths=require_all_paths)
+                    self._is_current_symbol_expr(value, require_all_paths=require_all_paths)
                     for value in (definition, *self._security_symbol_rebinds.get(binding, ())))
+
+            return self._symbol_answers.read((binding, require_all_paths), current)
         return False
 
     def _param_is_current_symbol(
-        self, binding: tuple, seen: frozenset, require_all_paths: bool,
+        self, binding: tuple, require_all_paths: bool,
     ) -> bool | None:
         """A helper parameter is the chart's symbol when the argument every
         call of the helper binds to it is, read in the caller's scope --
@@ -2414,7 +2415,7 @@ class SupportChecker:
                 arg = defaults[index]
             if arg is None:
                 return False
-            current = self._is_current_symbol_expr(arg, seen, require_all_paths=require_all_paths)
+            current = self._is_current_symbol_expr(arg, require_all_paths=require_all_paths)
             if current is False:
                 return False
             if current is None:

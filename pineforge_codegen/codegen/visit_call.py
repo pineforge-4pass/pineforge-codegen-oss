@@ -162,6 +162,7 @@ from ..ast_nodes import (
 )
 from ..collection_history import history_annotation, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
+from ..binding_memo import BindingMemo
 from ..builtin_constants import CONSTANT_GROUPS
 from ..diagnostic_codes import render_diagnostic
 from ..drawing_all import drawing_all_kind
@@ -1419,8 +1420,8 @@ class CallVisitor:
     def _expr_contains_map_operation(
         self,
         node,
-        visiting_callables: frozenset[str] = frozenset(),
         lexical_specs: dict[str, TypeSpec | None] | None = None,
+        memo=None,
     ) -> bool:
         """Whether an expression directly or transitively operates on a map.
 
@@ -1431,6 +1432,8 @@ class CallVisitor:
         """
         if not isinstance(node, ASTNode):
             return False
+        if memo is None:
+            memo = BindingMemo()
         lexical_specs = lexical_specs or {}
         if isinstance(node, FuncCall):
             callee = node.callee
@@ -1454,37 +1457,27 @@ class CallVisitor:
             info_key, func_info = self._map_effect_callable_info(
                 node, lexical_specs
             )
-            if (
-                func_info is not None
-                and getattr(func_info, "node", None) is not None
-                and info_key not in visiting_callables
-            ):
-                next_visiting = visiting_callables | {info_key}
-                child_specs = self._map_effect_callable_specs(
-                    func_info,
-                    node,
-                    lexical_specs,
-                )
-                if any(
-                    self._expr_contains_map_operation(
-                        child,
-                        next_visiting,
-                        child_specs,
-                    )
-                    for child in func_info.node.body
-                ):
+            if func_info is not None and getattr(func_info, "node", None) is not None:
+                child_specs = self._map_effect_callable_specs(func_info, node, lexical_specs)
+                key = info_key, tuple(child_specs.items())
+
+                def body_uses_map():
+                    return any(self._expr_contains_map_operation(child, child_specs, memo)
+                               for child in func_info.node.body)
+
+                if memo.read(key, body_uses_map, binding=info_key, cycle=False):
                     return True
 
         for value in vars(node).values():
             if isinstance(value, ASTNode):
                 if self._expr_contains_map_operation(
-                    value, visiting_callables, lexical_specs
+                    value, lexical_specs, memo
                 ):
                     return True
             elif isinstance(value, list):
                 if any(
                     self._expr_contains_map_operation(
-                        item, visiting_callables, lexical_specs
+                        item, lexical_specs, memo
                     )
                     for item in value
                     if isinstance(item, ASTNode)
@@ -1493,7 +1486,7 @@ class CallVisitor:
             elif isinstance(value, dict):
                 if any(
                     self._expr_contains_map_operation(
-                        item, visiting_callables, lexical_specs
+                        item, lexical_specs, memo
                     )
                     for item in value.values()
                     if isinstance(item, ASTNode)

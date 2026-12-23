@@ -54,6 +54,7 @@ from ..cpp_names import cpp_identifier_fragment
 from ..diagnostic_codes import render_diagnostic
 from ..errors import CodegenInvariantError, Phase
 from ..external_requests import UNPINNED_ANNOTATION
+from ..binding_memo import BindingMemo
 from ..intrinsic_binding import deciding_arguments
 from ..limits import iter_ast_nodes
 from ..builtin_constants import (
@@ -497,7 +498,7 @@ class TypeInferer:
         PineType.COLOR,
     })
 
-    def _may_hold_user_object(self, expr, seen: frozenset = frozenset()) -> bool:
+    def _may_hold_user_object(self, expr, memo=None) -> bool:
         """Whether ``expr`` can evaluate to a user-defined object: not a
         literal, an operator's result, a builtin that returns a primitive or
         a drawing, or a user function whose result is one of those (its UDT
@@ -507,6 +508,8 @@ class TypeInferer:
                 NumberLiteral, StringLiteral, BoolLiteral, ColorLiteral,
                 NaLiteral, UnaryOp, BinOp)):
             return False
+        if memo is None:
+            memo = BindingMemo()
         if isinstance(expr, FuncCall):
             func_name, namespace = self._resolve_callee(expr.callee)
             if namespace is None and func_name in self._func_info_map:
@@ -517,16 +520,17 @@ class TypeInferer:
                 if getattr(info, "return_type", None) in self._PRIMITIVE_RESULTS:
                     return False
                 body = getattr(getattr(info, "node", None), "body", None) or ()
-                if not body or func_name in seen:
+                if not body:
                     return True
                 terminal = body[-1]
                 if isinstance(terminal, ExprStmt):
                     terminal = terminal.expr
-                return self._may_hold_user_object(terminal, seen | {func_name})
+                return memo.read(func_name, lambda: self._may_hold_user_object(terminal, memo),
+                                 cycle=True)
             return namespace not in self._NO_USER_OBJECT_NAMESPACES
         if isinstance(expr, Ternary):
-            return (self._may_hold_user_object(expr.true_val, seen)
-                    or self._may_hold_user_object(expr.false_val, seen))
+            return (self._may_hold_user_object(expr.true_val, memo)
+                    or self._may_hold_user_object(expr.false_val, memo))
         return True
 
     def _udt_bar_local_types(self) -> set[str]:

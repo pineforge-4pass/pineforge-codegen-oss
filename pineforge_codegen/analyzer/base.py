@@ -9085,32 +9085,25 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             self._visit(val)
         return PineType.VOID
 
-    def _type_spec_contains_map(
-        self,
-        spec: TypeSpec | None,
-        visiting_udts: frozenset[str] = frozenset(),
-    ) -> bool:
+    def _type_spec_contains_map(self, spec: TypeSpec | None) -> bool:
         """Whether a lexical TypeSpec recursively owns a PineMap handle.
 
         A name that hides a script variable which holds a map gets a C++ name
         of its own, so that it cannot be taken for the map.
         """
-        if spec is None:
-            return False
-        if spec.kind == "map":
-            return True
-        if spec.kind in {"array", "matrix"}:
-            return self._type_spec_contains_map(spec.element, visiting_udts)
-        if spec.kind == "udt" and spec.name:
-            if spec.name in visiting_udts:
-                return False
-            nested_visiting = visiting_udts | {spec.name}
-            return any(
-                self._type_spec_contains_map(field_spec, nested_visiting)
-                for field_spec in self._udt_field_type_specs.get(
-                    spec.name, {}
-                ).values()
-            )
+        pending = [spec]
+        visited = set()
+        while pending:
+            current = pending.pop()
+            if current is None:
+                continue
+            if current.kind == "map":
+                return True
+            if current.kind in {"array", "matrix"}:
+                pending.append(current.element)
+            elif current.kind == "udt" and current.name and current.name not in visited:
+                visited.add(current.name)
+                pending.extend(self._udt_field_type_specs.get(current.name, {}).values())
         return False
 
     def _history_receiver_type_spec(
@@ -9417,22 +9410,19 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         owner: str,
         parameter_specs: dict[str, TypeSpec | None],
         visiting: frozenset[str] = frozenset(),
-    ) -> None:
+        validated=None,
+    ) -> bool:
         """Decide the history of a collection after untyped callable args are known."""
         if owner in visiting:
-            return
-        # The same owner, specs and path check the same nodes again, so a
-        # helper that a diamond of callers reaches (``f1(x) => f0(x) +
-        # f0(x)``, ...) is validated once, not once per path. A failed check
-        # raises, so only a passed validation is remembered.
-        key = (
-            owner, visiting, tuple(sorted(parameter_specs.items())),
-            len(self._deferred_param_history_refs.get(owner, [])),
-            len(self._deferred_param_call_edges.get(owner, [])),
-        )
-        validated = self.__dict__.setdefault("_deferred_param_history_validated", set())
+            return False
+        # The definition pass can add edges between calls. Within one
+        # validation, different callers can reach the same signature.
+        if validated is None:
+            validated = set()
+        key = owner, tuple(sorted(parameter_specs.items()))
         if key in validated:
-            return
+            return True
+        complete = True
         next_visiting = visiting | {owner}
         first_specs = self.__dict__.setdefault("_deferred_param_history_first", {})
         for node, parameter_nodes in self._deferred_param_history_refs.get(
@@ -9497,12 +9487,15 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 callee_specs[param_name] = self._history_receiver_type_spec(
                     arg, overrides
                 )
-            self._validate_deferred_param_history_refs(
+            complete &= self._validate_deferred_param_history_refs(
                 callee_owner,
                 callee_specs,
                 next_visiting,
+                validated,
             )
-        validated.add(key)
+        if complete:
+            validated.add(key)
+        return complete
 
     @staticmethod
     def _hands_over_another_kind(func_info, specs) -> bool:

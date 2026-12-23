@@ -31,6 +31,7 @@ from ..ast_nodes import (
 )
 from .. import signatures as sigs
 from ..analyzer.value_bindings import ValueBindings
+from ..binding_memo import BindingMemo
 from ..input_defaults import input_param_names, plain_input_type, resolved_plain_input_default
 from ..pine_spelling import expr_start, global_input_calls, input_binding_names
 from ..symbols import PineType
@@ -210,22 +211,23 @@ class InputHelper:
         from ..analyzer.callable_history_names import authored_callable_text
         return authored_callable_text(self.ctx.ast, var_name) if var_name else ""
 
-    def _input_title_value(self, node, _seen: frozenset = frozenset()) -> str | None:
+    def _input_title_value(self, node, memo=None) -> str | None:
         """A title expression's compile-time string value, or None. TradingView
         takes ``title (const string)``: a string literal, a ``+`` of constant
         strings, or a name bound once at global scope, never reassigned and not
         ``var``, to one (``ctx.global_expr_map``)."""
         if isinstance(node, StringLiteral):
             return node.value
+        if memo is None:
+            memo = BindingMemo()
         if isinstance(node, BinOp) and node.op == "+":
-            left = self._input_title_value(node.left, _seen)
-            right = self._input_title_value(node.right, _seen)
+            left = self._input_title_value(node.left, memo)
+            right = self._input_title_value(node.right, memo)
             return None if left is None or right is None else left + right
-        if (isinstance(node, Identifier) and node.name not in _seen
-                and not self._known_var_is_lexically_shadowed(node.name)):
+        if isinstance(node, Identifier) and not self._known_var_is_lexically_shadowed(node.name):
             value = (getattr(self.ctx, "global_expr_map", None) or {}).get(node.name)
             if value is not None:
-                return self._input_title_value(value, _seen | {node.name})
+                return memo.read(node.name, lambda: self._input_title_value(value, memo))
         return None
 
     def _refuse_input_title(self, title_node) -> None:

@@ -17,6 +17,7 @@ from ..ast_nodes import (
     MethodDef, NaLiteral, NumberLiteral, StringLiteral, Subscript, SwitchStmt,
     Ternary, TupleAssign, TupleLiteral, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
+from ..binding_memo import BindingMemo
 from ..diagnostic_codes import render_diagnostic
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..intrinsic_binding import bound_parameters
@@ -626,11 +627,12 @@ class ParameterQualifiers(DiagnosticsHelper):
             self.index = ScriptIndex(self.program)
         return asks_for_chart_bars(self.index, node)
 
-    def _receiver_hint(self, node, seen=frozenset()):
+    def _receiver_hint(self, node, memo=None):
         """Only source-proven receiver types; unresolved methods stay unknown."""
-        if node is None or id(node) in seen:
+        if node is None:
             return None
-        seen = seen | {id(node)}
+        if memo is None:
+            memo = BindingMemo()
         if isinstance(node, Identifier):
             binding = self.bindings.get(id(node))
             if binding is None:
@@ -642,9 +644,10 @@ class ParameterQualifiers(DiagnosticsHelper):
                 index = declaration.params.index(binding[1])
                 return hints[index] if index < len(hints) else None
             if isinstance(declaration, VarDecl):
-                return declaration.type_hint or self._receiver_hint(declaration.value, seen)
+                return declaration.type_hint or memo.read(
+                    binding, lambda: self._receiver_hint(declaration.value, memo))
         if isinstance(node, MemberAccess):
-            owner = self._receiver_hint(node.object, seen)
+            owner = self._receiver_hint(node.object, memo)
             return self.types.get(owner, {}).get(node.member)
         if isinstance(node, NumberLiteral):
             return "float" if isinstance(node.value, float) else "int"
@@ -664,7 +667,7 @@ class ParameterQualifiers(DiagnosticsHelper):
                     hints = (callee.annotations or {}).get("template_args", ())
                     if hints:
                         return f"array<{hints[0]}>"
-                    elements = {self._receiver_hint(arg, seen) for arg in node.args}
+                    elements = {self._receiver_hint(arg, memo) for arg in node.args}
                     element = (
                         next(iter(elements)) if len(elements) == 1
                         else "float" if elements <= {"int", "float"} else None
