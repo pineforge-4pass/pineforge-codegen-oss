@@ -27,9 +27,11 @@ CONSTRUCTORS = {
     "label": "label.new(bar_index, close)",
     "line": "line.new(bar_index, close, bar_index + 1, close)",
     "box": "box.new(bar_index, high, bar_index + 1, low)",
+    # expectation corrected: no color -> a color, because linefill.new needs one: without it
+    # the script is refused for that (PF-E1088).
     "linefill": (
         "linefill.new(line.new(bar_index, close, bar_index + 1, close), "
-        "line.new(bar_index, open, bar_index + 1, open))"
+        "line.new(bar_index, open, bar_index + 1, open), color.red)"
     ),
 }
 
