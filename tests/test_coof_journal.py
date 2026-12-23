@@ -318,6 +318,8 @@ MUTATIONS = [
     ("pop", "2, 5, 7", "", "a.pop()", "", 7, [2, 5], "", 7, [2, 5]),
     # Insert at 1 shifts 5 right; insert at 0 shifts both original elements.
     ("insert", "2, 5", "int index, int value", "a.insert(index, value)\na.size()", "1, 7", 3, [2, 7, 5], "0, 9", 3, [9, 2, 5]),
+    # Recorded on TradingView (2026-12-23): insert puts its value at the end when the index is missing.
+    ("insert_missing", "2, 5", "int value", "a.insert(int(na), value)\na.size()", "7", 3, [2, 5, 7], "9", 3, [2, 5, 9]),
     # Removing 1 returns 5; removing 0 returns 2 and keeps the suffix order.
     ("remove", "2, 5, 7", "int index", "a.remove(index)", "1", 5, [2, 7], "0", 2, [5, 7]),
     # Clear loses the whole seed, then the new append becomes the sole element.
@@ -909,14 +911,12 @@ int main() {
     ("a.insert(3, 9)", "array.from(2, 5)", [2, 5], "Index 3 is out of bounds. Array size is 2"),
     # End-relative -3 normalizes to -1 for size 2 and fails before an insertion record.
     ("a.insert(-3, 9)", "array.from(2, 5)", [2, 5], "Index -3 is out of bounds. Array size is 2"),
-    # An na insertion index stops before the journal receives any edit.
-    ("a.insert(int(na), 9)", "array.from(2, 5)", [2, 5], "Index na is out of bounds. Array size is 2"),
     # Removal needs an existing slot, so index 2 is outside [2,5].
     ("a.remove(2)", "array.from(2, 5)", [2, 5], "Index 2 is out of bounds. Array size is 2"),
     # End-relative -3 again normalizes below zero and preserves both elements.
     ("a.remove(-3)", "array.from(2, 5)", [2, 5], "Index -3 is out of bounds. Array size is 2"),
-    # An na removal index stops before saving or erasing either element.
-    ("a.remove(int(na))", "array.from(2, 5)", [2, 5], "Index na is out of bounds. Array size is 2"),
+    # Recorded on TradingView (2026-12-23): remove at a missing index takes nothing, and the run goes on.
+    ("a.remove(int(na))", "array.from(2, 5)", [2, 5], ""),
 ])
 def test_rejected_mutations_leave_no_undo_record(operation, seed, content, message):
     source = (HEADER + f"var a = {seed}\nmutate() =>\n    {operation}\n    0\n"

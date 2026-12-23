@@ -304,7 +304,6 @@ plot(observed)
 
 DIVISION_WORDS = "Division by zero encountered in the '{}' parameter of the '{}' function."
 BOUNDS_WORDS = "In 'array.{}()' function. Index {} is out of bounds, array size is 3."
-MISSING_WORDS = "Index na is out of bounds. Array size is 3"
 
 PLACE_DRIVER = r"""
 #include <iostream>
@@ -345,8 +344,8 @@ plot(close)
     assert observed == {call: f"0 {words}" for call, words in rows}
 
 
-# Recorded on TradingView (2026-12-22): array.set and matrix.get name the infinite parameter. The other
-# four take it as the greatest whole number, and their bounds speak.
+# Recorded on TradingView (2026-12-22, array.percentrank 2026-12-23): array.set and matrix.get name the
+# infinite parameter. The others take it as the greatest whole number, and their bounds speak.
 @pytest.mark.parametrize("element", ["float", "int"])
 def test_infinite_place_stops_the_call(element):
     _assert_each_call_stops([
@@ -358,6 +357,7 @@ def test_infinite_place_stops_the_call(element):
             ("array.remove(values, {})", BOUNDS_WORDS.format("remove", 2147483647)),
             ("array.fill(values, 7, {}, 3)", BOUNDS_WORDS.format("fill", 2147483647)),
             ("part = array.slice(values, 0, {})", BOUNDS_WORDS.format("slice", 2147483647)),
+            ("rank = array.percentrank(values, {})", BOUNDS_WORDS.format("percentrank", 2147483647)),
         )
         for place in ("int(x)", "math.floor(x)", "held", "floored")
     ], element)
@@ -365,21 +365,24 @@ def test_infinite_place_stops_the_call(element):
 
 def test_infinite_place_of_the_neighbouring_calls():
     _assert_each_call_stops([
-        # Derived from the recorded calls: the sign, the column, a write and a whole line go the same way.
-        ("array.set(values, int(-x), 7)", DIVISION_WORDS.format("index", "array.set")),
+        # Recorded on TradingView (2026-12-23): minus infinity, a list of one element, and a column, whose
+        # words name the rows.
         ("values.insert(index = int(-x), value = 7)", BOUNDS_WORDS.format("insert", -2147483648)),
+        ("rank = array.percentrank(array.from(5.0), held)",
+         "In 'array.percentrank()' function. Index 2147483647 is out of bounds, array size is 1."),
+        ("read = grid.get(row = 0, column = held)", DIVISION_WORDS.format("rows", "matrix.get")),
+        # Derived from the recorded calls: the sign, the other end of a range, a write and a whole line go
+        # the same way.
+        ("array.set(values, int(-x), 7)", DIVISION_WORDS.format("index", "array.set")),
+        ("rank = values.percentrank(index = int(-x))", BOUNDS_WORDS.format("percentrank", -2147483648)),
         ("array.fill(values, 7, 0, held)", BOUNDS_WORDS.format("fill", 2147483647)),
         ("part = values.slice(index_from = held, index_to = 3)", BOUNDS_WORDS.format("slice", 2147483647)),
         ("read = cellAt(held)", DIVISION_WORDS.format("rows", "matrix.get")),
-        ("read = grid.get(row = 0, column = held)", DIVISION_WORDS.format("columns", "matrix.get")),
         ("matrix.set(grid, held, 0, 7)", DIVISION_WORDS.format("rows", "matrix.set")),
-        ("grid.set(0, int(x), 7)", DIVISION_WORDS.format("columns", "matrix.set")),
+        ("grid.set(0, int(x), 7)", DIVISION_WORDS.format("rows", "matrix.set")),
         ("cells = matrix.row(grid, held)", DIVISION_WORDS.format("rows", "matrix.row")),
-        ("cells = grid.col(math.floor(x))", DIVISION_WORDS.format("columns", "matrix.col")),
+        ("cells = grid.col(math.floor(x))", DIVISION_WORDS.format("rows", "matrix.col")),
         ("matrix.remove_row(grid, held)", DIVISION_WORDS.format("rows", "matrix.remove_row")),
-        # A missing place in these two still stops the run in the earlier words.
-        ("array.fill(values, 7, int(na), 3)", MISSING_WORDS),
-        ("part = array.slice(values, 0, int(na))", MISSING_WORDS),
     ])
 
 
@@ -425,6 +428,32 @@ observed = (na(first) ? "a" : "-") + (na(second) ? "b" : "-") + (na(third) ? "c"
     pytest.param("""grid.set(int(close + 0.9), math.floor(close / 2), 9.0)
 observed = str.tostring(matrix.get(grid, int(close + 0.9), 0)) + " " + str.tostring(board.cells.get(0, 0))
 """, "9 4", id="finite"),
+    # Recorded on TradingView (2026-12-23) with this list: insert appends, remove gives na and takes nothing.
+    pytest.param("""array.insert(whole, int(na), 99)
+gone = array.remove(more, int(na))
+observed = array.join(whole, "/") + " " + array.join(more, "/") + (na(gone) ? " na" : " taken")
+""", "11/12/13/99 11/12/13 na", id="insert-remove"),
+    # Recorded on TradingView (2026-12-23): a missing start is the first element, a missing end the last.
+    pytest.param("""array.fill(whole, 99, int(na))
+more.fill(99, 1, i)
+observed = array.join(whole, "/") + " " + array.join(more, "/")
+""", "99/99/99 11/99/99", id="fill"),
+    pytest.param("""head = array.slice(whole, int(na), 2)
+rest = whole.slice(0, i)
+observed = array.join(head, "/") + " " + array.join(rest, "/")
+""", "11/12 11/12/13", id="slice"),
+    # Recorded on TradingView (2026-12-23): 0 for 11 in 11, 12, 13, which is what index 0 gives.
+    # Derived from it: 13 as the first of three has the other two below it, 2 / 2 * 100 = 100.
+    pytest.param("""observed = str.tostring(array.percentrank(whole, int(na))) + " " + str.tostring(array.from(13, 11, 12).percentrank(i))
+""", "0 100", id="percentrank"),
+    # Derived: a text and an object that remove or get doesn't find are missing, too.
+    pytest.param("""word = words.remove(i)
+boards = array.from(board)
+lost = boards.remove(index = int(na))
+shelf = matrix.new<Board>(1, 1, board)
+none = shelf.get(i, 0)
+observed = array.join(words, "/") + " " + str.tostring(boards.size()) + (na(word) ? "a" : "-") + (na(lost) ? "b" : "-") + (na(none) ? "c" : "-") + (na(shelf.get(0, 0)) ? "-" : "d")
+""", "a/b/c 1abcd", id="text-and-object"),
 ])
 def test_missing_place_goes_on(body, expected):
     source = f"""//@version=6
@@ -434,6 +463,8 @@ type Board
 numbers = array.from(10.0, 20.0, 30.0)
 counts = array.from(1, 2, 3)
 words = array.from("a", "b", "c")
+whole = array.from(11, 12, 13)
+more = array.from(11, 12, 13)
 grid = matrix.new<float>(2, 2, 4.0)
 steps = matrix.new<int>(2, 2, 4)
 board = Board.new(grid)

@@ -229,12 +229,13 @@ def prior_array_index_checks(cpp: str, *, require_all: bool = False) -> str:
             f"if constexpr(!std::is_same_v<{raw}_type,bool>) {{ "
             f"if(is_na({raw}_value)) "
         )
-        # Recorded on TradingView (2026-12-22): these four take an infinite index as the greatest whole number.
+        # Recorded on TradingView (2026-12-22, percentrank 2026-12-23): these take an infinite index as the
+        # greatest whole number.
         words = (
             f"std::string(\"In 'array.{method}()' function. Index \")+"
             f'({raw}_value>0?"2147483647":"-2147483648")+'
             '" is out of bounds, array size is "+std::to_string((int64_t)__pf_array.size())+"."); '
-            if method in ("insert", "remove", "fill", "slice") else
+            if method in ("insert", "remove", "fill", "slice", "percentrank") else
             f"\"Division by zero encountered in the '{name}' parameter of the 'array.{method}' function.\"); "
         )
         current_error = f"if(std::isinf({raw}_value)) {stop}{words}"

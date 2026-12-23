@@ -433,6 +433,22 @@ Numeric `matrix.sum(id1, id2)` returns a detached matrix for either a matrix or 
 
 Keyword arguments of the matrix methods and of the checked array methods (`get`, `set`, `insert`, `remove`, `fill`, `slice`, `percentrank`, `first`, `last`, `pop`, `shift`, `sort`, `sort_indices`, `indexof`, `unshift`) bind to their own parameter slot (`CallVisitor._collection_arg_nodes`; the slots are `MATRIX_METHOD_KWARGS` and `CHECKED_ARRAY_METHOD_KWARGS`), never shifted left over a gap: a gap before a later argument takes the omitted optional parameter's default in place (`matrix.sort(m, order = order.descending)` sorts column 0 descending, `m.submatrix(to_column = 1)` keeps every row, `a.fill(7.0, index_to = 1)` fills from 0). A keyword that names no parameter, a parameter given twice (by position and by keyword) and a gap before a required parameter are refused with the diagnostics the namespace already reports for a call that does not bind (`matrix.<method>: wrong number of arguments`; for an array method its `unknown keyword argument`, `passed both positionally and by keyword` and `missing required argument`, the typed-method templates). A call without keywords, and an array method outside the checked table, keep their arguments as written. `tests/test_arrseg_review_fixes.py` pins each keyword form against its positional twin and runs the defaulted ones. `matrix.fill` with a range (`from_row`, `to_row`, `from_column`, `to_column`) fills the cells from its first row and column up to, but not including, its last ones, as on TradingView; an end that the call leaves out is the matrix's own. A row outside the matrix and a range without a row stop the run with TradingView's words (RE10075, RE10079). For columns the same words are derived from them, and so is the stop on a missing end (`tests/test_matrix_fill_range.py`). A defaulted `submatrix` evaluates its receiver once. An index-only `add_row` / `add_col` takes any numeric index (an input, a function's result, `math.min(...)`); an argument whose type the analysis cannot resolve is told from an array by its C++ type. A bound result of `array.concat` -- `c = array.concat(a, b)`, `c = a.concat(b)` on a variable declared an array and bound once, and the `:=` reassignments of both -- keeps the unsupported-function refusal; the statement form, `matrix.concat` and a user method named `concat` are unchanged. A matrix bound to a missing history (`b = m[20]`, then `b.get(0, 0)`) raises the recorded na-matrix text (RE10053), as the history itself does; one passed on to a function still raises the engine's text. Follow-ups, unverified (hold): a `for ... in` over a bound na array ID, and keywords on an array method outside the checked table, on `matrix.new` and on a UDT field's matrix.
 
+One table, `codegen/tables.py::_INDEX_RULES`, says what an array's call does
+with an index that is missing or infinite, as recorded on TradingView. A
+missing index starts the range of `fill` and `slice` at the first element or
+ends it after the last one, and `insert` puts its value there. `remove` takes
+nothing away and gives `na`, `set` writes nothing, `percentrank` reads the
+first element, and `get` gives `na` for a number. An infinite index stops the
+run: in `get` and `set` with "Division by zero encountered in the 'index'
+parameter of the 'array.get' function.", in the others with "In
+'array.insert()' function. Index 2147483647 is out of bounds, array size is
+3." An infinite row or column stops a matrix's call with the first of the two
+sentences, which names `rows` for a column too, and `matrix.get` gives `na` at
+a missing one. `tests/test_infinite_number_rows.py` runs each of these calls.
+Without a recording, and as before: `get` of a text, a bool, a color, a drawing
+or an object stops the run at a missing index, and `percentrank` of an empty
+array gives `na` whatever its index is.
+
 `pineforge_codegen.support_checker` is the gate. Its job is to fail
 loudly **before** codegen so users never get a silently miscompiled
 strategy. An error raises `CompileError` (carrying every diagnostic); the

@@ -1053,7 +1053,7 @@ class CallVisitor:
                 args.append(self._collection_element_expr(self._held_type_spec(spec), node))
             elif parameter is not None and is_place("matrix", method, parameter):
                 args.append(self._index_expr(node, partial(
-                    _integer_get_index, stop=infinite_line_stop(method, parameter))))
+                    _integer_get_index, stop=infinite_line_stop(method))))
             else:
                 args.append(self._visit_expr(node))
         return args

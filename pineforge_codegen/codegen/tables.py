@@ -20,6 +20,7 @@ import re
 from collections.abc import Callable
 from enum import Enum
 from functools import partial
+from typing import NamedTuple
 
 from .. import signatures as sigs
 from ..array_binding import ARRAY_SCALAR_CTORS
@@ -632,43 +633,92 @@ def _end_relative_index(raw: str, size: str) -> str:
     return f"{raw}<0?{raw}+{size}:{raw}"
 
 
-# Recorded on TradingView: these take an infinite index as the greatest whole number, and their
-# bounds speak. get and set name the parameter instead.
-_INFINITE_INDEX_BY_BOUNDS = frozenset({"insert", "remove", "fill", "slice"})
+# The words of a stop at an infinite index. The calls with the second ones take it as the greatest
+# whole number, and their bounds speak.
+_BY_DIVISION = "\"Division by zero encountered in the '{name}' parameter of the '{call}' function.\""
+_BY_BOUNDS = (
+    "std::string(\"In '{call}()' function. Index \")+"
+    '(__pf_raw_{name}_value>0?"2147483647":"-2147483648")+'
+    '" is out of bounds, array size is "+std::to_string((int64_t)__pf_array.size())+"."'
+)
 
 
-def _infinite_index_stop(method: str, name: str) -> str:
-    stop = f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", '
-    if method in _INFINITE_INDEX_BY_BOUNDS:
-        return (
-            f"{stop}std::string(\"In 'array.{method}()' function. Index \")+"
-            f'(__pf_raw_{name}_value>0?"2147483647":"-2147483648")+'
-            '" is out of bounds, array size is "+std::to_string((int64_t)__pf_array.size())+"."); '
-        )
+class _IndexRule(NamedTuple):
+    """What a call does with an index that is no whole number.
+
+    ``infinite`` are the words that stop the run. A missing index counts as ``missing_is``, or
+    ``missing_ends`` is the C++ that ends the call there.
+    """
+
+    infinite: str
+    missing_is: str = ""
+    missing_ends: str = ""
+
+
+def _index_stop(method: str, words: str) -> str:
+    return f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", {words}); '
+
+
+def _missing_index_stop(method: str) -> str:
+    return _index_stop(method, 'std::string("Index na is out of bounds. Array size is ")+ '
+                               "std::to_string((int64_t)__pf_array.size())")
+
+
+def _return_missing(cpp_type: str) -> str:
+    """End a generic lambda with the missing value of a type; an object's or a drawing's is empty."""
     return (
-        f"{stop}\"Division by zero encountered in the '{name}' parameter of the 'array.{method}' function.\"); "
+        f"if constexpr(std::is_arithmetic_v<{cpp_type}>||std::is_same_v<{cpp_type},std::string>) "
+        f"return na<{cpp_type}>(); else return {cpp_type}{{}}; "
     )
 
 
-def infinite_line_stop(method: str, parameter: str) -> str:
+# ``array.get`` returns these by value, so it can also return a missing one. A packed color uses
+# a wider integer than an ordinary int and keeps its missing-index stop.
+_READ_BY_VALUE = (
+    "std::is_floating_point_v<__pf_array_value_type> || "
+    "std::is_same_v<__pf_array_value_type,int>"
+)
+
+# Every index of an array's call. Recorded on TradingView: a missing one starts a range at the
+# first element and ends it after the last, where ``insert`` puts its value, too; ``remove`` takes
+# nothing away and ``set`` writes nothing.
+_START, _END = "0", "(int64_t)__pf_array.size()"
+_INDEX_RULES = {
+    ("get", "index"): _IndexRule(_BY_DIVISION, missing_ends=(
+        f"if constexpr({_READ_BY_VALUE}) return na<__pf_array_value_type>(); else "
+        + _missing_index_stop("get"))),
+    ("set", "index"): _IndexRule(_BY_DIVISION, missing_ends="return; "),
+    ("insert", "index"): _IndexRule(_BY_BOUNDS, missing_is=_END),
+    ("remove", "index"): _IndexRule(_BY_BOUNDS, missing_ends=(
+        "using __pf_array_value_type=typename std::decay_t<decltype(__pf_array)>::value_type; "
+        + _return_missing("__pf_array_value_type"))),
+    ("fill", "index_from"): _IndexRule(_BY_BOUNDS, missing_is=_START),
+    ("fill", "index_to"): _IndexRule(_BY_BOUNDS, missing_is=_END),
+    ("slice", "index_from"): _IndexRule(_BY_BOUNDS, missing_is=_START),
+    ("slice", "index_to"): _IndexRule(_BY_BOUNDS, missing_is=_END),
+    ("percentrank", "index"): _IndexRule(_BY_BOUNDS, missing_is=_START),
+}
+
+
+def _infinite_index_stop(method: str, name: str = "index") -> str:
+    words = _INDEX_RULES[method, name].infinite.format(call=f"array.{method}", name=name)
+    return _index_stop(method, words)
+
+
+def infinite_line_stop(method: str) -> str:
     """Stop a matrix's call on an infinite row or column.
 
-    Only the row of ``matrix.get`` is recorded; the other rows and columns are derived from it.
+    Recorded on TradingView for ``matrix.get``: the words name the rows for a column, too. The
+    other calls are derived from it.
     """
-    name = "rows" if "row" in parameter else "columns"
-    return (
-        f"pine_runtime_error(std::string(\"Division by zero encountered in the '{name}' "
-        f"parameter of the 'matrix.{method}' function.\")); "
-    )
+    words = _BY_DIVISION.format(call=f"matrix.{method}", name="rows")
+    return f"pine_runtime_error(std::string({words})); "
 
 
 def is_place(kind: str | None, method: str, parameter: str) -> bool:
-    """Whether a parameter of an array's or a matrix's call is an index, a row or a column.
-
-    ``array.percentrank`` answers a short array before it reads its index and keeps its own check.
-    """
+    """Whether a parameter of an array's or a matrix's call is an index, a row or a column."""
     if kind == "array":
-        return parameter.startswith("index") and method != "percentrank"
+        return (method, parameter) in _INDEX_RULES
     return kind == "matrix" and ("row" in parameter or "column" in parameter)
 
 
@@ -676,7 +726,7 @@ def _integer_get_index(value: str, stop: str | None = None) -> str:
     """At the read, report infinity before capping finite integer overflow."""
     return (
         "([](auto _pf_v) { "
-        f"if (std::isinf(_pf_v)) {stop or _infinite_index_stop('get', 'index')}"
+        f"if (std::isinf(_pf_v)) {stop or _infinite_index_stop('get')}"
         f"{_int_cast_body('_pf_v', 'int64_t')}}})({value})"
     )
 
@@ -696,12 +746,15 @@ def index_with_infinity(value: str) -> str:
 def _checked_array_index_prelude(
     *,
     method: str,
+    value: str,
     index: _IndexOperation = _absolute_index,
     allow_size: bool = False,
     name: str = "index",
-    on_missing: str = "",
 ) -> str:
     """C++ body shared by checked single-index operations.
+
+    ``value`` is the C++ of the index. One that can be missing or infinite is
+    answered as ``_INDEX_RULES`` says.
 
     Apply the resolved operation after narrowing, retaining the original
     index for diagnostics. ``percentrank`` and ``fill``/``slice`` endpoints
@@ -714,7 +767,6 @@ def _checked_array_index_prelude(
     ``array.slice`` legally end at ``size``.
 
     ``name`` identifies the parameter and its locals for range endpoints.
-    ``on_missing`` supplies the typed return for a missing scalar read.
     """
     raw_value = f"__pf_raw_{name}_value"
     raw_type = f"__pf_raw_{name}_type"
@@ -724,15 +776,24 @@ def _checked_array_index_prelude(
     size = "__pf_array_size" if name == "index" else f"__pf_array_size_{name}"
     checked_index = index(raw, size)
     upper = ">" if allow_size else ">="
-    return (
-        f"using {raw_type}=std::decay_t<decltype({raw_value})>; "
-        f"if([&](){{ if constexpr(std::is_floating_point_v<{raw_type}>) "
+    rule = _INDEX_RULES[method, name]
+    is_missing = (
+        f"[&](){{ if constexpr(std::is_floating_point_v<{raw_type}>) "
         f"return std::isnan({raw_value}); "
         f"else if constexpr(std::is_same_v<{raw_type},bool>) return false; "
-        f"else return is_na({raw_value}); }}()) {{ "
-        f"{on_missing}"
-        f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", std::string("Index na is out of bounds. Array size is ")+ '
-        "std::to_string((int64_t)__pf_array.size())); } "
+        f"else return is_na({raw_value}); }}()"
+    )
+    whole = f"(int64_t){raw_value}"
+    if _array_index_is_proven_finite(value):
+        missing = f"if({is_missing}) {{ {_missing_index_stop(method)}}} "
+    elif rule.missing_is:
+        missing = f"const bool {raw}_missing={is_missing}; "
+        whole = f"{raw}_missing?{rule.missing_is}:{whole}"
+    else:
+        missing = f"if({is_missing}) {{ {rule.missing_ends}}} "
+    return (
+        f"using {raw_type}=std::decay_t<decltype({raw_value})>; "
+        f"{missing}"
         f"if constexpr(std::is_floating_point_v<{raw_type}>) {{ "
         f"if(std::isinf({raw_value})) {_infinite_index_stop(method, name)}"
         f"long double {raw_wide}=(long double){raw_value}; "
@@ -742,7 +803,7 @@ def _checked_array_index_prelude(
         f"std::to_string((double){raw_value})+"
         "\" is out of bounds. Array size is \"+"
         "std::to_string((int64_t)__pf_array.size())); } "
-        f"int64_t {raw}=(int64_t){raw_value}; "
+        f"int64_t {raw}={whole}; "
         f"int64_t {size}=(int64_t)__pf_array.size(); "
         f"int64_t {checked}={checked_index}; "
         f"if({checked}<0||{checked}{upper}{size}) "
@@ -751,7 +812,9 @@ def _checked_array_index_prelude(
     )
 
 
-def _checked_array_range_prelude(*, method: str, reject_inverted: bool = True) -> str:
+def _checked_array_range_prelude(
+    *, method: str, start: str, end: str, reject_inverted: bool = True,
+) -> str:
     """Validate the half-open ``[index_from, index_to)`` range of fill/slice.
 
     Both endpoints are checked with ``allow_size`` (``index_to`` is exclusive,
@@ -762,10 +825,10 @@ def _checked_array_range_prelude(*, method: str, reject_inverted: bool = True) -
     """
     return (
         _checked_array_index_prelude(
-            method=method, allow_size=True, name="index_from"
+            method=method, value=start, allow_size=True, name="index_from"
         )
         + _checked_array_index_prelude(
-            method=method, allow_size=True, name="index_to"
+            method=method, value=end, allow_size=True, name="index_to"
         )
         + (
             "if(__pf_array_index_from>__pf_array_index_to) "
@@ -781,7 +844,8 @@ def _checked_array_insert(a: str, args: list[str], *, index: _IndexOperation,
 
     ``index == size`` appends, so the bound is ``index <= size``.
     """
-    check = _checked_array_index_prelude(method="insert", allow_size=True, index=index)
+    check = _checked_array_index_prelude(
+        method="insert", value=args[0], allow_size=True, index=index)
     value = f"{list_room('__pf_array.size()')}__pf_array_value"
     write = (
         f"{journal}.insert(__pf_array, __pf_array.begin()+(size_t)__pf_array_index, "
@@ -802,7 +866,8 @@ def _checked_array_insert(a: str, args: list[str], *, index: _IndexOperation,
 
 def _checked_array_fill_range(a: str, args: list[str], journal: str | None = None) -> str:
     """``array.fill(id, value, index_from, index_to)`` — bounded range fill."""
-    check = _checked_array_range_prelude(method="fill", reject_inverted=False)
+    check = _checked_array_range_prelude(
+        method="fill", start=args[1], end=args[2], reject_inverted=False)
     fill = f"{journal}.fill(__pf_array, " if journal else "std::fill("
     return (
         "[&](auto&& __pf_array){ "
@@ -826,7 +891,7 @@ def checked_array_slice(
     supplies its lifetime-owning window helper; standalone table consumers
     retain the historical range materialization.
     """
-    check = _checked_array_range_prelude(method="slice")
+    check = _checked_array_range_prelude(method="slice", start=args[0], end=args[1])
     result = (
         f"{view_function}<{result_type}>(__pf_array, "
         "(size_t)__pf_array_index_from, (size_t)__pf_array_index_to)"
@@ -904,7 +969,7 @@ def _checked_array_get(a: str, args: list[str], *, index: _IndexOperation) -> st
     if _array_index_is_proven_finite(args[0]):
         # Keep the original checked getter, including its reference/value
         # lifetime split, when no missing-index value return is needed.
-        check = _checked_array_index_prelude(method="get", index=index)
+        check = _checked_array_index_prelude(method="get", value=args[0], index=index)
         return (
             "[&](auto&& __pf_array)->decltype(auto){ "
             "return [&](auto&& __pf_raw_index_value)->decltype(auto){ "
@@ -916,23 +981,14 @@ def _checked_array_get(a: str, args: list[str], *, index: _IndexOperation) -> st
             "return __pf_array_value_type(__pf_array[(size_t)__pf_array_index]); } "
             f"}}(({args[0]})); }}(({a}))"
         )
-    # Both numeric returns must be values. A packed color uses a wider
-    # integer than an ordinary int and keeps its missing-index stop.
-    numeric = (
-        "std::is_floating_point_v<__pf_array_value_type> || "
-        "std::is_same_v<__pf_array_value_type,int>"
-    )
-    check = _checked_array_index_prelude(
-        method="get", index=index,
-        on_missing=f"if constexpr({numeric}) return na<__pf_array_value_type>(); else ",
-    )
+    check = _checked_array_index_prelude(method="get", value=args[0], index=index)
     return (
         "[&](auto&& __pf_array)->decltype(auto){ "
         "return [&](auto&& __pf_raw_index_value)->decltype(auto){ "
         "using __pf_array_value_type=typename "
         "std::decay_t<decltype(__pf_array)>::value_type; "
         f"{check}"
-        f"if constexpr(!({numeric}) && std::is_lvalue_reference_v<decltype(__pf_array)>) "
+        f"if constexpr(!({_READ_BY_VALUE}) && std::is_lvalue_reference_v<decltype(__pf_array)>) "
         "return (__pf_array[(size_t)__pf_array_index]); "
         "else return __pf_array_value_type(__pf_array[(size_t)__pf_array_index]); "
         f"}}(({args[0]})); }}(({a}))"
@@ -941,25 +997,13 @@ def _checked_array_get(a: str, args: list[str], *, index: _IndexOperation) -> st
 
 def _checked_array_set(a: str, args: list[str], *, index: _IndexOperation,
                        journal: str | None = None) -> str:
-    check = _checked_array_index_prelude(method="set", index=index)
+    # The value has already run when the index is checked, including a nested get.
+    check = _checked_array_index_prelude(method="set", value=args[0], index=index)
     capture = f"{journal}.save_set(__pf_array, (size_t)__pf_array_index); " if journal else ""
-    missing = ""
-    if not _array_index_is_proven_finite(args[0]):
-        # Recorded on TradingView: a missing index writes nothing, and the run goes on.
-        # The value has already run, including a nested get; there is no address to
-        # journal/write. An infinite index is not a missing one and stops below.
-        missing = (
-            "using _pf_array_index_type=std::decay_t<decltype(__pf_raw_index_value)>; "
-            "if constexpr(std::is_floating_point_v<_pf_array_index_type>) { "
-            "if(std::isnan(__pf_raw_index_value)) return; } "
-            "else if constexpr(!std::is_same_v<_pf_array_index_type,bool>) { "
-            "if(is_na(__pf_raw_index_value)) return; } "
-        )
     return (
         "[&](auto&& __pf_array){ "
         "return [&](auto&& __pf_raw_index_value){ "
         "return [&](auto&& __pf_array_value){ "
-        f"{missing}"
         f"{check}"
         f"{capture}"
         "__pf_array[(size_t)__pf_array_index]=__pf_array_value; "
@@ -969,7 +1013,7 @@ def _checked_array_set(a: str, args: list[str], *, index: _IndexOperation,
 
 def _checked_array_remove(a: str, args: list[str], *, index: _IndexOperation,
                           journal: str | None = None) -> str:
-    check = _checked_array_index_prelude(method="remove", index=index)
+    check = _checked_array_index_prelude(method="remove", value=args[0], index=index)
     capture = f"{journal}.save_remove(__pf_array, (size_t)__pf_array_index); " if journal else ""
     return (
         "[&](auto&& __pf_array){ "
@@ -1023,13 +1067,18 @@ def _checked_array_end_remove(a: str, method: str, journal: str | None = None) -
 
 
 def _checked_array_percentrank(a: str, args: list[str]) -> str:
-    """Preserve degenerate results, then reject invalid PercentRank indices."""
-    check = _checked_array_index_prelude(method="percentrank")
+    """The rank of one element; an empty array has none, whatever the index.
+
+    Recorded on TradingView: the index is checked for an array of one element too, whose rank
+    is missing.
+    """
+    check = _checked_array_index_prelude(method="percentrank", value=args[0])
     return (
         "[&](auto&& __pf_array){ "
         "return [&](auto&& __pf_raw_index_value){ "
-        "if(__pf_array.size()<=1) return na<double>(); "
+        "if(__pf_array.empty()) return na<double>(); "
         f"{check}"
+        "if(__pf_array.size()<=1) return na<double>(); "
         "auto _pf_ranked=__pf_array[(size_t)__pf_array_index]; "
         "if(is_na(_pf_ranked)) return na<double>(); "
         "double v=_pf_ranked; "
@@ -1823,8 +1872,12 @@ def matrix_get_or_na(receiver: str, arguments: list[str]) -> str:
     """Recorded on TradingView: ``matrix.get`` at a missing row gives na, and the run goes on."""
     return evaluate_args_once(
         [receiver, _matrix_int_arg(arguments[0]), _matrix_int_arg(arguments[1])], (0, 1, 2),
-        lambda a: (f"(is_na({a[1]}) || is_na({a[2]}) ? na<decltype({a[0]}.get(0, 0))>() "
-                   f": {a[0]}.get({a[1]}, {a[2]}))"),
+        lambda a: (
+            "([](auto&& _pf_matrix, int _pf_row, int _pf_col) { "
+            "using _pf_cell=std::decay_t<decltype(_pf_matrix.get(0, 0))>; "
+            f"if(is_na(_pf_row)||is_na(_pf_col)) {{ {_return_missing('_pf_cell')}}} "
+            "return _pf_cell(_pf_matrix.get(_pf_row, _pf_col)); "
+            f"}}({a[0]}, {a[1]}, {a[2]}))"),
         "_pf_array_a",
     )
 
