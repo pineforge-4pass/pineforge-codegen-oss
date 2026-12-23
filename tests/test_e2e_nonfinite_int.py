@@ -315,6 +315,15 @@ def test_every_place_keeps_the_infinity(body):
     assert _answers(body, ("seen",)) == [(100111,), (1100000,), (100000,)]
 
 
+def test_no_counter_reaches_an_infinite_end():
+    # The ends are infinity, 50 and 100, then the same below zero: each loop
+    # runs until its break at 3 and at -3.
+    assert _answers(
+        f"up = 0\nfor i = 0 to {SIZE}\n    up := i\n    if i == 3\n        break\n"
+        f"down = 0\nfor i = 0 to -{SIZE}\n    down := i\n    if i == -3\n        break\n",
+        ("up", "down")) == [(3, -3)] * 3
+
+
 # Recorded on TradingView: such a number calculates like a float. The infinity
 # plus 1, times 2 or divided by 2 stays, its negative is minus infinity, and
 # nothing is left of it when it is subtracted from itself, divided for the rest
@@ -719,15 +728,15 @@ def test_a_choice_beside_nz_keeps_a_missing_number(body, expected):
                  ("corner", "doubled", "product", "heads"), [(7, 14, 76, 8)] * 3, id="matrix"),
     # Up from floor(100 / close) = 10, 8 and 9 to 12: 10 + 11 + 12 = 33, then 50
     # and 42. Down from 12 by floor(50 / close) = 5, 4 and 4: 12 + 7 + 2 = 21,
-    # then 12 + 8 + 4 + 0 = 24. Down from 5, 3 and 4 to 2.5, which counts as 2
-    # like in every loop of whole numbers: 5 + 4 + 3 + 2 = 14, then 5 and 9.
-    # The numbers of an array from place 2, 1 and 1 down.
+    # then 12 + 8 + 4 + 0 = 24. Down from 5, 3 and 4 to 2.5: 5 + 4 + 3 = 12, then
+    # 3 and 4 + 3 = 7. The end isn't cut: recorded on TradingView, a loop from
+    # 4 / 2 to 0.5 counts 2 and 1. The numbers of an array from place 2, 1 and 1 down.
     pytest.param("numbers = array.from(1, 2, 3)\nup = 0\nfor i = math.floor(100 / close) to 12\n"
                  "    up += i\ndown = 0\nfor i = 12 to 0 by math.floor(50 / close)\n    down += i\n"
                  "cut = 0\nfor i = math.floor(100 / close) - 5 to 2.5\n    cut += i\n"
                  "digits = 0\nfor i = math.floor(30 / close) - 1 to 0\n"
                  "    digits := digits * 10 + numbers.get(i)\n", ("up", "down", "cut", "digits"),
-                 [(33, 21, 14, 321), (50, 24, 5, 21), (42, 24, 9, 21)], id="loop"),
+                 [(33, 21, 12, 321), (50, 24, 3, 21), (42, 24, 7, 21)], id="loop"),
 ])
 def test_finite_numbers_keep_their_values(body, members, expected):
     assert _answers(body, members) == expected

@@ -8732,6 +8732,8 @@ class SecurityEmitter:
                             names=names, render=render_bound, emit_body=emit_body,
                             coerce_float=lambda cpp, expr: self._security_float_cpp(
                                 cpp, expr, header_stack),
+                            is_double=lambda expr: self._security_emits_double(
+                                expr, header_stack),
                             guard_na=True, timer=timer,
                         )
                 return
@@ -8740,7 +8742,13 @@ class SecurityEmitter:
             end_cpp = build(stmt.end)
             step_cpp = build(stmt.step) if stmt.step is not None else "1"
             start_cpp = self._coerce_int_slot(f"({start_cpp})", stmt.start, counter_cpp_type)
-            end_cpp = self._coerce_int_slot(f"({end_cpp})", stmt.end, end_cpp_type)
+            end_cpp_type = self._loop_end_cpp_type(
+                stmt, end_cpp_type,
+                lambda expr: self._security_emits_double(expr, runtime_stack_local))
+            end_cpp = (
+                self._security_float_cpp(f"({end_cpp})", stmt.end, runtime_stack_local)
+                if end_cpp_type == "double"
+                else self._coerce_int_slot(f"({end_cpp})", stmt.end, end_cpp_type))
             step_cpp = self._coerce_int_slot(f"({step_cpp})", stmt.step, counter_cpp_type)
             base = self._security_next_inline_name(sec_id, name_prefix, "for")
             names = tuple(f"{base}_{part}" for part in ("start", "end", "step", "down"))
@@ -8748,7 +8756,7 @@ class SecurityEmitter:
                 sec_id, name_prefix, stmt.var or "i")
             self._emit_plain_for_header(
                 operation, lines, indent, var, names, start_cpp, end_cpp, step_cpp,
-                True, types,
+                True, (counter_cpp_type, end_cpp_type),
             )
             if stmt.var:
                 body_bindings[stmt.var] = var

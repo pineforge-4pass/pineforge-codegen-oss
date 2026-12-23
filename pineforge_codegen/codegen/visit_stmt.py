@@ -2045,7 +2045,7 @@ class StmtVisitor:
             self._visit_counter_bound_for(node, lines, indent, value_target)
             return
         pad = "    " * indent
-        types = counter_cpp_type, end_cpp_type = self._counted_loop_cpp_types(node)
+        counter_cpp_type, end_cpp_type = self._counted_loop_cpp_types(node)
         start = self._visit_expr(node.start)
         end = self._visit_expr(node.end)
         step = self._visit_expr(node.step) if node.step is not None else "1"
@@ -2054,14 +2054,16 @@ class StmtVisitor:
         fid = self._for_counter
         self._for_counter += 1
         names = tuple(f"_for_{part}_{fid}" for part in ("start", "end", "step", "down"))
-        # The dedicated counter query selects every header slot. Float counters
-        # keep their raw step; integer counters retain the existing na-safe narrowing.
+        # The counter's type goes for its start and its step: a float counter
+        # keeps its raw step, a whole one the na-safe narrowing. The end has its own.
         if counter_cpp_type == "double":
             start_cpp = self._coerce_double_slot(f"({start})", node.start)
             end_cpp = self._coerce_double_slot(f"({end})", node.end)
             step_cpp = self._coerce_double_slot(f"({step})", node.step)
             na_capable = False
         else:
+            end_cpp_type = self._loop_end_cpp_type(
+                node, end_cpp_type, self._emitted_value_is_double)
             start_cpp = self._coerce_int_slot(f"({start})", node.start, counter_cpp_type)
             end_cpp = self._coerce_int_slot(f"({end})", node.end, end_cpp_type)
             step_cpp = self._coerce_int_slot(f"({step})", node.step, counter_cpp_type)
@@ -2075,7 +2077,8 @@ class StmtVisitor:
             )
         timer = self._start_loop_watchdog(node, lines, indent)
         self._emit_plain_for_header(
-            operation, lines, indent, var, names, start_cpp, end_cpp, step_cpp, na_capable, types,
+            operation, lines, indent, var, names, start_cpp, end_cpp, step_cpp, na_capable,
+            (counter_cpp_type, end_cpp_type),
         )
         timer.tick(lines, indent + 1)
         self._emit_counted_loop_body(node, lines, indent + 1, value_target)
@@ -2107,7 +2110,7 @@ class StmtVisitor:
         start_cpp, end_cpp, step_cpp, na_capable, types,
     ) -> None:
         """A counter whose declaration can stay inside the for statement.
-        ``types`` are ``_counted_loop_cpp_types``."""
+        ``types`` are that of the counter and that of the end."""
         start, end, step, _down = names
         pad = "    " * indent
         counter_type, end_type = types
@@ -2116,22 +2119,23 @@ class StmtVisitor:
         lines.append(f"{pad}{counter_type} {step} = {step_cpp};")
         self._emit_for_direction(operation, lines, indent, names, na_capable)
         tail = self._for_test_and_advance(
-            operation, var, names, end_cpp, step_cpp, na_capable)
+            operation, end_type, var, names, end_cpp, step_cpp, na_capable)
         lines.append(f"{pad}for ({counter_type} {var} = {start}; {tail}) {{")
 
     def _for_test_and_advance(
-        self, operation: CountedLoop, var, names, end_cpp, step_cpp, na_capable,
+        self, operation: CountedLoop, end_type, var, names, end_cpp, step_cpp, na_capable,
     ) -> str:
         """A continue advances and re-tests; a break evaluates neither operand.
 
         The signed distance comparison rejects NaN, including inf - inf, and a
         NaN step only reaches the counter after the first pass. Whole numbers
-        ask for their sentinel to do the same.
+        ask for their sentinel to do the same. An end in a double doesn't ask:
+        ``is_na`` takes an infinite one for missing, and no counter reaches it.
         """
         start, end, step, down = names
-        if operation.continuation is Continuation.SIGNED_DISTANCE:
+        if end_type == "double":
             self._uses_tv_float_step_end = True
-        test = for_continuation(operation.cpp_type, var, end, step, down)
+        test = for_continuation(end_type, var, end, step, down)
         advance = f"{var} += ({down} ? -{step} : {step})"
         refresh = f", {end} = {end_cpp}" if operation.refreshes_end else ""
         if na_capable:
@@ -2140,7 +2144,8 @@ class StmtVisitor:
                     and not self._INTEGRAL_CPP_TEXT.match(step_cpp)):
                 missing = var
                 advance = f"{var} = !is_na({step}) ? {var} + ({down} ? -{step} : {step}) : {step}"
-            test = f"!is_na({start}) && !is_na({end}) && !is_na({missing}) && {test}"
+            present = "" if end_type == "double" else f"!is_na({end}) && "
+            test = f"!is_na({start}) && {present}!is_na({missing}) && {test}"
         return f"{test}; {advance}{refresh}"
 
     def _for_header_reads_new_counter(self, node: ForStmt) -> bool:
@@ -2192,7 +2197,7 @@ class StmtVisitor:
             self._emit_counter_bound_loop(
                 node, lines, indent, types, start=start, var=self._safe_name(node.var),
                 start_cpp=start_cpp, names=names, render=self._visit_expr,
-                coerce_float=self._coerce_double_slot,
+                coerce_float=self._coerce_double_slot, is_double=self._emitted_value_is_double,
                 emit_body=lambda body_indent: self._emit_loop_body(
                     node.body, lines, body_indent, value_target,
                 ),
@@ -2201,14 +2206,15 @@ class StmtVisitor:
     def _emit_counter_bound_loop(
         self, node: ForStmt, lines: list[str], indent: int, types: tuple[str, str], *,
         start: str, start_cpp: str, var: str, names: tuple[str, str, str, str],
-        render, coerce_float, emit_body, guard_na: bool = False, timer: _LoopWatchdog | None = None,
+        render, coerce_float, is_double, emit_body, guard_na: bool = False,
+        timer: _LoopWatchdog | None = None,
     ) -> None:
         """Shared chart/security lowering; callers supply lexical renderers.
 
         ``start`` has already been rendered outside the counter's binding.
         Header expressions and the body are rendered with that binding active.
-        The same scope tells us which whole numbers can be missing.
-        ``types`` are ``_counted_loop_cpp_types``.
+        The same scope tells us which whole numbers can be missing and whether
+        the end is a double. ``types`` are ``_counted_loop_cpp_types``.
         """
         operation = self._counted_loop(node)
         counter_cpp_type, end_cpp_type = types
@@ -2228,7 +2234,9 @@ class StmtVisitor:
             step_cpp = coerce_float(f"({step})", node.step)
             na_capable = False
         else:
-            end_cpp = self._coerce_int_slot(f"({end})", node.end, end_cpp_type)
+            end_cpp_type = self._loop_end_cpp_type(node, end_cpp_type, is_double)
+            end_cpp = (coerce_float(f"({end})", node.end) if end_cpp_type == "double"
+                       else self._coerce_int_slot(f"({end})", node.end, end_cpp_type))
             step_cpp = self._coerce_int_slot(f"({step})", node.step, counter_cpp_type)
             na_capable = (
                 guard_na or start_cpp != f"({start})"
@@ -2245,7 +2253,7 @@ class StmtVisitor:
             if operation.header_use is HeaderUse.END:
                 lines.append(f"{inner}{e_var} = {end_cpp};")
         tail = self._for_test_and_advance(
-            operation, var, names, end_cpp, step_cpp, na_capable)
+            operation, end_cpp_type, var, names, end_cpp, step_cpp, na_capable)
         lines.append(f"{inner}for (; {tail}) {{")
         timer.tick(lines, indent + 2)
         emit_body(indent + 2)

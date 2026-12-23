@@ -106,6 +106,51 @@ def test_translated_counter_keeps_fractional_continuation():
     assert header.count("<= ::kTvFloatStepEnd") == 2
 
 
+@pytest.mark.parametrize("requested", [False, True], ids=["chart", "request"])
+@pytest.mark.parametrize("header", ["4 / 2 to 0.5", "3 to i / 2 + 1"], ids=["plain", "reads-i"])
+def test_a_whole_number_loop_keeps_the_fraction_of_its_end(header, requested):
+    # Recorded on TradingView: 4 / 2 to 0.5 counts 2 and 1. Cut to 0, it counted 0, too.
+    call = "walk()"
+    if requested:
+        call = f"request.security(syminfo.tickerid, timeframe.period, {call})"
+    cpp = transpile(f"""//@version=6
+strategy("Kept end")
+walk() =>
+    int n = 0
+    for i = {header}
+        n += 1
+    n
+plot({call})
+""")
+    # The chart's function has a loop of its own beside the requested one.
+    starts = re.findall(
+        r"\bint (\w+_for_start) = " if requested else r"\bint (_for_start_\d+) = ", cpp)
+    assert starts, cpp
+    for start in starts:
+        end = start.replace("_for_start", "_for_end")
+        assert re.search(rf"\bdouble {end} = ", cpp), cpp
+        test, = [line for line in cpp.splitlines() if "for (" in line and f"{end} " in line]
+        assert test.count("<= ::kTvFloatStepEnd") == 2, test
+    assert cpp.count("constexpr double kTvFloatStepEnd = ") == 1
+
+
+def test_a_version_5_librarys_loop_cuts_its_end():
+    # What its body counts from, by and to are whole numbers (support contracts).
+    library = """//@version=5
+library("Walk")
+export count() =>
+    int visits = 0
+    for i = 4 to 0.5
+        visits += 1
+    visits
+"""
+    cpp = transpile(
+        '//@version=6\nstrategy("Cut end")\nimport examples/Walk/1 as W\nplot(W.count())\n',
+        libraries={"examples/Walk/1": library})
+    assert re.search(r"\bint _for_end_\d+ = ", cpp), cpp
+    assert "kTvFloatStepEnd" not in cpp
+
+
 @pytest.mark.parametrize("owner", ["loop", "program"])
 def test_endless_proof_uses_the_translated_bound(owner):
     # A typed chart loop can outlive either source version tag.

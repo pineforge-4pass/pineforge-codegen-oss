@@ -416,8 +416,10 @@ def test_division_tape_fixture_keeps_its_counter_family_and_twin(runs, name):
     cpp = transpile(pine)
     family = "int" if name == "division_end_only" else "double"
     assert re.search(rf"\bfor \({family} i = ", cpp), cpp
-    for slot in ("start", "end", "step"):
-        assert re.search(rf"\b{family} _for_{slot}_\d+ = ", cpp), cpp
+    # An end with a fraction keeps it whatever the counter holds. Recorded on
+    # TradingView: 4 / 2 to 0.5 counts 2 and 1.
+    for slot, held in (("start", family), ("end", "double"), ("step", family)):
+        assert re.search(rf"\b{held} _for_{slot}_\d+ = ", cpp), cpp
     # Scalar tape quantities are checked by test_tradingview_entry_quantities;
     # the series tape's ordered quantities are checked separately below.
     assert_same_runs(ok(runs, name), ok(runs, name + "_twin"))

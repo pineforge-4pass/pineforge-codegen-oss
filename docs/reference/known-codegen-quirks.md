@@ -236,9 +236,9 @@ you delete or weaken the special case, the test will tell you.
    entry quantity of it trades the default quantity (the engine's rule;
    `tests/test_e2e_nonfinite_int.py`, `fixtures/nonfinite_int_tv`). As an
    index, a row or a column of an array's or a matrix's call it stops the
-   script. As the end of a loop whose start and step are finite it takes the
-   cast above, and the size of a new array and the count of `str.repeat` read
-   na. Among the elements of an array,
+   script. The end of a loop stays infinite, and only a `break` or the time
+   limit ends such a loop. The size of a new array and the count of `str.repeat`
+   read na. Among the elements of an array,
    `array.sort`, `array.sort_indices`, `array.mode`, `array.median`, the two
    percentiles, `array.min` and `array.max` with a rank, the binary searches and
    `array.abs` take an infinity as a number: minus infinity is the first and

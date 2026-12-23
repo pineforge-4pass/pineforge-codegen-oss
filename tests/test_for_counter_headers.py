@@ -15,7 +15,8 @@ from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered
 from tests._e2e import build_strategy_library
 from tests._legacy_cpp import (
     with_country_derivation, with_order_forms, with_range_loops,
-    with_update_sums_in_parentheses, without_loop_watchdog, without_map_key_checks,
+    with_update_sums_in_parentheses, with_whole_loop_ends, without_loop_watchdog,
+    without_map_key_checks,
 )
 from tests._for_counter_header_cases import (
     BASELINE_SOURCES, INT_START_SOURCES, MAIN_COMMIT, prior_counter_widths,
@@ -352,7 +353,9 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
     assert hashlib.sha256(pine.encode("utf-8")).hexdigest() == baseline["source_sha256"], (
         f"{name}: the source inventory differs from its reference"
     )
-    cpp = prior_counter_widths(transpile(pine), name)
+    # expectation corrected: an end with a fraction isn't cut any more. Recorded on
+    # TradingView: 4 / 2 to 0.5 counts 2 and 1.
+    cpp = prior_counter_widths(with_whole_loop_ends(transpile(pine)), name)
     # Project away #440's watchdog and RE10021's nonpositive-step stop.
     cpp = without_loop_watchdog(cpp)
     cpp = re.sub(

@@ -1567,7 +1567,7 @@ class TypeInferer:
 
     def _counted_loop_cpp_types(self, loop: ForStmt) -> tuple[str, str]:
         """The C++ type of a counted loop's variable, with its start and its
-        step, and that of its end."""
+        step, and that of an end that is a whole number."""
         counter = self._counted_loop(loop).cpp_type
         if counter == "double":
             return counter, counter
@@ -1576,6 +1576,16 @@ class TypeInferer:
             return "int64_t", "int64_t"
         end = self._int_range_or_held(loop.end, owner, self._INT32_RANGE)
         return counter, counter if self._fits_int32(end) else "int64_t"
+
+    @staticmethod
+    def _loop_end_cpp_type(loop: ForStmt, whole: str, is_double) -> str:
+        """The C++ type of a counted loop's end, ``whole`` for a whole number.
+
+        The end keeps its fraction whatever the counter holds: ``4 / 2 to 0.5``
+        counts 2 and 1. A version 5 library cuts it. ``is_double`` answers for
+        the end's C++ and is asked where the counter is bound, which the end
+        can read."""
+        return "double" if loop.rules.counter_type is None and is_double(loop.end) else whole
 
     def _int_range_of_type(self, cpp_type: str | None) -> tuple[int, int] | None:
         """What a whole number of this C++ type counts with, None for other types."""
@@ -7032,9 +7042,10 @@ class TypeInferer:
         widths = {key: width(key) for key in places}
         self._index_int_stores = stores = {
             id(value): key for key in places for value, _owner in written.get(key, ())}
-        # The end of such a loop loses its fraction, as in every loop that
-        # counts whole numbers, unless the counter has one itself.
-        stores.update((id(declarations[key].end), key) for key in counters & places)
+        # The end of a version 5 library's loop loses its fraction, whatever its
+        # counter holds. In version 6 no loop's end does (``_loop_end_cpp_type``).
+        stores.update((id(declarations[key].end), key) for key in counters & places
+                      if declarations[key].rules.counter_type == PineType.INT)
         self._index_int_reads = {read: key for read, key in reads.items() if key in places}
         self._index_int_calls = {callee for callee, key in calls.items() if key in places}
         self._index_int_fields = {key[1] for key in fields if widths.get(key)}

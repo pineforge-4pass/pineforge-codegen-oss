@@ -8,7 +8,7 @@ from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests._e2e import reference_codegen, transpile_json
-from tests._legacy_cpp import legacy_tickerid_cpp, without_loop_watchdog
+from tests._legacy_cpp import legacy_tickerid_cpp, with_whole_loop_ends, without_loop_watchdog
 from tests._for_counter_header_cases import MAIN_COMMIT as LOOP_CPP_REFERENCE
 from tests._for_float_step import (
     DIVISION_STARTS, DIVISION_VALUE_STARTS,
@@ -400,7 +400,9 @@ _STARTS_OF_64_BITS = {"math.floor(n / 2)": (), "math.round(n / 2)": (), "n * 2":
 ])
 def test_integer_counter_keeps_frozen_cpp(prefix, start, end, tmp_path):
     source = loop_step_source(start, prefix=prefix, end=end, step=None)
-    cpp = transpile(source)
+    # expectation corrected: an end with a fraction isn't cut any more. Recorded on
+    # TradingView: 4 / 2 to 0.5 counts 2 and 1.
+    cpp = with_whole_loop_ends(transpile(source))
     if start in _STARTS_OF_64_BITS:
         cpp = prior_int_widths(cpp, *_STARTS_OF_64_BITS[start],
                                names=("i", *(rf"_for_{slot}_\d+" for slot in ("start", "end", "step"))))

@@ -3,6 +3,8 @@ import json
 import re
 from pathlib import Path
 
+from pineforge_codegen.codegen.for_loops import TV_FLOAT_STEP_END_CPP
+from pineforge_codegen.codegen.helpers import na_preserving_int_cast
 from pineforge_codegen.codegen.helpers_syminfo import _PREFIX_CPP
 from pineforge_codegen.codegen.run_stops import (
     RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP,
@@ -564,6 +566,32 @@ def with_range_loops(cpp: str) -> str:
     cpp = _ELEMENT_LOOP.sub(r"\g<pad>for (auto \g<name> : \g<array>) {\n", cpp)
     return _LOOP_NUMBER.sub(
         lambda name: name[1] + str(int(name[2]) - sum(n < int(name[2]) for n in numbers)), cpp)
+
+
+def with_whole_loop_ends(cpp: str) -> str:
+    """The C++ from before a loop that counts whole numbers kept its end's fraction.
+
+    Such an end was cut wherever it was read. The counter was compared with
+    the whole number, once none of the three was missing. A loop with a float
+    counter reads the same today, and text without a kept end is returned as it is.
+    """
+    for number in re.findall(r"^ *int _for_start_(\d+) = ", cpp, re.M):
+        start, end, step, down = (
+            f"_for_{part}_{number}" for part in ("start", "end", "step", "down"))
+        kept = re.search(rf"^ *double {end} = (\(.+\));$", cpp, re.M)
+        if kept is None:
+            continue
+        cpp = cpp.replace(f"{end} = {kept[1]}", f"{end} = {na_preserving_int_cast(kept[1])}")
+        cpp = cpp.replace(f"double {end} = ", f"int {end} = ")
+        cpp = cpp.replace(f"if ({step} < 0)", f"if (!is_na({step}) && {step} < 0)")
+        cpp = re.sub(
+            rf"\({down} \? \(\({end} - (\w+)\) <= ::kTvFloatStepEnd\)"
+            rf" : \(\(\1 - {end}\) <= ::kTvFloatStepEnd\)\)",
+            rf"!is_na({start}) && !is_na({end}) && !is_na({step}) && "
+            rf"({down} ? (\1 >= {end}) : (\1 <= {end}))", cpp)
+    if "::kTvFloatStepEnd" not in cpp:
+        cpp = cpp.replace(TV_FLOAT_STEP_END_CPP + "\n", "")
+    return cpp
 
 
 # Exact source-bearing spellings emitted by base.py (host base),

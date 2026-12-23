@@ -199,17 +199,22 @@ counter. A division in a loop start keeps its fraction unless it is a constant
 division with an exact integer result, which keeps the int route. The float-step
 refusal follows TradingView's check type (a division of two ints is int).
 A start whose value has positive int evidence
-keeps an int counter and its existing end/step narrowing. A v6 loop whose start
+keeps an int counter and its existing step narrowing. The end of a v6 loop is
+never cut, whatever the counter holds: `4 / 2 to 0.5` counts 2 and 1, as recorded
+on TradingView for a `simple` and a `const` 2. An end whose C++ is a double is held
+in one and tested like that of a float counter (below); another one is compared as
+the whole number it is. A v6 loop whose start
 has positive int check evidence refuses a float-typed step at the step
 expression (`PF-E2079`), with the hint "Use an int step or a float counter."
 Without float evidence, counters keep their existing int route, unless the start
 or the step can be infinite: then the counter is held in a double and counts by
-the float route, with its end cut to a whole number. A finite loop makes the
+the float route. A finite loop makes the
 same passes on both routes, and an infinite one those of a float counter. A start
 that holds the fraction of a whole number, as a field, an element or a parameter
-can, takes the float route, too, and keeps its end: `helper_param` is 10.5. What
+can, takes the float route, too: `helper_param` is 10.5. What
 a fraction of the step alone does is not recorded; there it is cut.
-v5 library bodies keep their int counters and existing step handling. The counter
+v5 library bodies keep their int counters, their existing step handling and an end
+that is cut to a whole number. The counter
 now wins over an outer same-named variable. A chart loop that can move its own
 end is left out, as on TradingView, when nothing shown or traded reads what it
 makes, through any chain of names, calls and collections, and a loop that is read
@@ -224,7 +229,9 @@ A float-counter loop accumulates its counter by repeated double addition.
 TradingView's measured loop-end rule admits a counter whose excess beyond
 the end, computed as one double subtraction in the loop's direction, is
 at most `1e-10`. The named value `kTvFloatStepEnd` is emitted only
-when a loop takes the float route. Measured on TradingView: `1.0 to 1e-10 by
+when a loop takes the float route or holds its end in a double. The band is
+measured with float counters. A counter that holds whole numbers has it because
+TradingView's comparison operators have the same one. Measured: `1.0 to 1e-10 by
 0.25` counts five iterations, `1.0 to 1.0001e-10 by 0.25` counts four. Also
 measured at the 0.3 scale and at counter magnitudes of about 1, 1e3, 1e6 and
 1e9; no magnitude-independent constant is claimed; not a constant TradingView

@@ -15,7 +15,8 @@ from pineforge_codegen.parser import Parser
 from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered_na_predicate
 from tests._legacy_cpp import (
     ENTRY_AND_CLOSE_FORMS, with_country_derivation, with_order_forms,
-    with_update_sums_in_parentheses, without_loop_watchdog, without_max_unfilled_orders,
+    with_update_sums_in_parentheses, with_whole_loop_ends, without_loop_watchdog,
+    without_max_unfilled_orders,
 )
 from tests._endless_for_cases import (
     BASELINE, BASELINE_SOURCES, CONTROLS, FIXTURES, FUNCTION_RUNS,
@@ -113,7 +114,9 @@ def prior_cpp_hashes():
 
 
 def _assert_prior_cpp(name, prior_cpp_hashes):
-    cpp = without_loop_watchdog(transpile(BASELINE_SOURCES[name]))
+    # expectation corrected: an end with a fraction isn't cut any more. Recorded on
+    # TradingView: 4 / 2 to 0.5 counts 2 and 1.
+    cpp = without_loop_watchdog(with_whole_loop_ends(transpile(BASELINE_SOURCES[name])))
     cpp = without_ordered_na_predicate(cpp)
     cpp = without_nonfinite_float_forms(cpp)
     cpp = with_country_derivation(cpp)

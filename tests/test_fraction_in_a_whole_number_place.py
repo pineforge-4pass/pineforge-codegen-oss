@@ -5,7 +5,8 @@ Recorded there with 5 / 2: an element of an ``array<int>``, of a ``map`` and of
 a ``matrix<int>``, an ``int`` field and an ``int`` parameter hold 2.5, and the
 sum of such an array counts the halves. Every other row follows from the same
 rule: a whole number that is handed on keeps what it holds. ``n`` is 5 on every
-bar and is no constant, and the sum of each row stands beside it.
+bar and is no constant, and the sum of each row stands beside it. The end of a
+loop is such a place, too, though its counter holds whole numbers.
 """
 
 from __future__ import annotations
@@ -200,6 +201,47 @@ PLACES = {
         for i = plan.size to plan.size + 2
             observed += i
     """, 10.5),
+    # Recorded for both: 4 / 2 down to 0.5 counts 2 and 1. Two passes and two more
+    "the_end_of_a_loop": ("""
+        simple int given = 2
+        const int written = 2
+        observed = 0
+        for i = 4 / given to 0.5
+            observed += 1
+        for i = 4 / written to 0.5
+            observed += 1
+    """, 4),
+    # 4, 3, 2 and 1, then -4, -3, -2 and -1: 4 * 10 + 4
+    "the_end_of_a_loop_in_both_directions": ("""
+        down = 0
+        for i = 4 to 0.5
+            down += 1
+        up = 0
+        for i = -4 to -0.5
+            up += 1
+        observed = down * 10 + up
+    """, 44),
+    # The end is 2.5 at 3, 2 at 2 and 1.5 at 1, where the loop stops: 3 and 2.
+    # A loop that moves its end is left out unless something shows what it makes.
+    "an_end_that_reads_its_counter": ("""
+        observed = 0
+        for i = 3 to i / 2 + 1
+            observed += 1
+        plot(observed)
+    """, 2),
+    # The same two loops: 2 * 10 + 2
+    "the_end_of_a_loop_in_a_request": ("""
+        passes() =>
+            plain = 0
+            for i = 4 / 2 to 0.5
+                plain += 1
+            reading = 0
+            for i = 3 to i / 2 + 1
+                reading += 1
+            plain * 10 + reading
+        value = request.security(syminfo.tickerid, timeframe.period, passes())
+        observed = value
+    """, 22),
     # int() alone cuts: the second element is 2
     "an_int_beside_it": ("""
         sizes = array.new<int>()
