@@ -2213,6 +2213,16 @@ class SupportChecker:
             return
         if (node.annotations or {}).get(HISTORY_MEMBER_ANNOTATION):
             self._refuse_history_member(node)
+        # A field of a script object is not a namespace member. A scalar or
+        # drawing of the same name can still sit beside the built-in values.
+        if (isinstance(node.object, Identifier)
+                and id(node) not in self._callee_node_ids
+                and id(node.object) in self._security_symbol_refs
+                and node.member in self._udt_field_type_names.get(
+                    self._written_types.type_of(node.object), ()
+                )):
+            self._visit_children(node)
+            return
         chain = _resolve_member_chain(node)
         if (
             chain is not None

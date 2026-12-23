@@ -15,6 +15,7 @@ from ..ast_nodes import (
     Identifier, IfStmt, MemberAccess, MethodDef, Program, StrategyDecl, Subscript, SwitchStmt,
     Ternary, TupleAssign, TypeDecl, UnaryOp, VarDecl, WhileStmt,
 )
+from ..builtin_constants import is_namespace_value
 from ..errors import Phase
 from ..library_inline import is_source_form
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
@@ -29,6 +30,7 @@ _VALUE_USE = "pf_authored_value_use"
 _WRITE_DECL = "pf_write_declaration"
 _RECEIVER_TYPE = "pf_receiver_type"
 _NAMESPACE_CALL = "pf_namespace_call"
+_USED_NAMESPACES = "pf_used_namespaces"
 # The risk rules of a strategy are written in global scope only.
 _GLOBAL_ONLY_CALLS = frozenset({
     "strategy.risk.allow_entry_in",
@@ -161,6 +163,8 @@ class ValueBindings(DiagnosticsHelper):
         self.receivers: list[ASTNode] = []
         # The calls by the qualifier they start with: ``math`` of ``math.abs(x)``.
         self._qualified_calls: dict[int, FuncCall] = {}
+        # The members by the same qualifier: ``pi`` of ``math.pi``.
+        self._qualified_members: dict[int, str] = {}
         # The values whose method would be read as a namespace's function:
         # ``math`` of ``math.twice()``.
         self.namespace_like_receivers: dict[int, str] = {}
@@ -205,6 +209,14 @@ class ValueBindings(DiagnosticsHelper):
         return isinstance(use, _ValueUse) and use.binding is not None
 
     @staticmethod
+    def receiver_name(node: Identifier) -> str:
+        """The bound value's storage name, including a renamed loop element."""
+        use = (node.annotations or {}).get(_VALUE_USE)
+        if isinstance(use, _ValueUse) and use.binding is not None:
+            return use.binding.name
+        return node.name
+
+    @staticmethod
     def unbound_qualifier(callee) -> str | None:
         """A qualifier proven to have no value at the written call site.
 
@@ -245,6 +257,41 @@ class ValueBindings(DiagnosticsHelper):
         if binding is not None or (receiver.annotations or {}).get(GLOBAL_ANNOTATION):
             return None
         return ValueBindings.namespace_name(receiver)
+
+    @property
+    def used_namespaces(self) -> frozenset[str]:
+        """The namespaces the script uses although it has a value of their name."""
+        return (self.program.annotations or {}).get(_USED_NAMESPACES, frozenset())
+
+    def _find_used_namespaces(self, calls: NamespaceCalls, values: set[str]) -> frozenset[str]:
+        """The namespaces with a function that is called or a constant or variable
+        that is read, anywhere in the script. A library's own uses don't count."""
+        used = set()
+        for node, scope, position, role in self.uses:
+            if (role != "qualifier" or node.name not in values
+                    or scope.enclosing("global") is not self.global_scope):
+                continue
+            call = self._qualified_calls.get(id(node))
+            if call is not None:
+                found = calls.uses_namespace(call)
+            else:
+                # ``size.small`` of a parameter ``size`` is a field of its value.
+                binding = scope.resolve(node.name, position)
+                found = ((binding is None or binding.kind != "parameter")
+                         and is_namespace_value(node.name, self._qualified_members[id(node)]))
+            if found:
+                used.add(node.name)
+        # The walk leaves out the settings of strategy().
+        for statement in self.program.body:
+            if not isinstance(statement, StrategyDecl):
+                continue
+            for node, _ in iter_ast_nodes(statement):
+                if isinstance(node, FuncCall) and calls.uses_namespace(node):
+                    used.add(node.callee.object.name)
+                elif (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+                        and is_namespace_value(node.object.name, node.member)):
+                    used.add(node.object.name)
+        return frozenset(used)
 
     @staticmethod
     def namespace_name(receiver, *, symbol=None, owner_spec=None) -> str | None:
@@ -517,6 +564,14 @@ class ValueBindings(DiagnosticsHelper):
         calls = NamespaceCalls(self.program)
         values = {name for scope in self.scopes if scope.kind not in ("builtin", "fields")
                   for name in scope.declarations}
+        if (not values.isdisjoint(_BUILTIN_NAMESPACE_NAMES)
+                and _USED_NAMESPACES not in (self.program.annotations or {})):
+            # Read from the tree as written: later passes add calls and private
+            # names of their own.
+            self.program.annotations = {
+                **(self.program.annotations or {}),
+                _USED_NAMESPACES: self._find_used_namespaces(calls, values),
+            }
         for node, scope, position, role in self.uses:
             if self.budget is not None:
                 self.budget.check(node.loc, Phase.ANALYZER)
@@ -717,6 +772,7 @@ class ValueBindings(DiagnosticsHelper):
             if (isinstance(node.object, Identifier)
                     and node.object.name in self.namespaces):
                 self.position += 1
+                self._qualified_members[id(node.object)] = node.member
                 self.uses.append((node.object, scope, self.position, "qualifier"))
             else:
                 self._visit(node.object, scope)

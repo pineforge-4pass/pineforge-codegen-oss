@@ -35,7 +35,10 @@ from ..symbols import (
 from ..errors import SourceLocation, Diagnostic, CompileError, Level, Phase
 from ..library_inline import SourceForms, require_main_script
 from ..limits import TimeBudget, iter_ast_nodes, syntax_children
-from ..builtin_constants import BUILTIN_ENUM_STORAGE, contains_builtin_enum, is_builtin_enum
+from ..builtin_constants import (
+    BUILTIN_ENUM_STORAGE, TA_PROPERTY_INDICATORS, contains_builtin_enum,
+    is_builtin_enum, is_namespace_value,
+)
 from ..color_constants import COLOR_CONSTANT_VALUES
 from ..input_keys import assign_input_keys
 from ..loop_types import (
@@ -128,7 +131,7 @@ from .callable_history_names import AUTHORED_LOCAL_NAMES
 from .value_bindings import ValueBindings
 from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 from ..unread_results import mark_unread_results
-from ..written_types import DRAWN_TYPES, _results
+from ..written_types import _results
 
 
 _BUILTIN_NAMESPACE_NAMES = frozenset({
@@ -6887,6 +6890,28 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             (node.annotations or {}).get("qualifier_loc", node.loc),
         )
 
+    def _check_object_name(
+        self, node: VarDecl | ForInStmt, name: str, spec: TypeSpec | None,
+        constructor: str | None = None,
+    ) -> None:
+        """An object can't have the name of a namespace the script uses."""
+        object_type = constructor or (spec.name if spec and spec.kind == "udt" else None)
+        if object_type not in self._udt_fields or not self._is_source_form(node):
+            return
+        notes = node.annotations or {}
+        authored = notes.get(AUTHORED_LOCAL_NAMES, {}).get(name, name)
+        authored = notes.get(AUTHORED_SCRIPT_NAMES, {}).get(name, authored)
+        # Every script that trades uses ``strategy``.
+        if authored == "strategy" or authored in self._value_bindings.used_namespaces:
+            location = node.loc
+            if isinstance(node, ForInStmt):
+                location = dict(notes.get("declaration_names", ())).get(authored, location)
+            self._error(
+                f"Invalid object name: {authored}. "
+                "Namespaces of built-ins cannot be used.",
+                location,
+            )
+
     def _visit_VarDecl(self, node: VarDecl) -> PineType:
         if (not node.is_var and not node.is_varip and node.type_hint is None
                 and isinstance(node.value, NaLiteral)
@@ -6994,27 +7019,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 if udt_ctor is not None and type_spec is None:
                     type_spec = TypeSpec.udt(udt_ctor)
 
-        authored_name = (node.annotations or {}).get(
-            AUTHORED_LOCAL_NAMES, {}
-        ).get(node.name, node.name)
-        authored_name = (node.annotations or {}).get(
-            AUTHORED_SCRIPT_NAMES, {}
-        ).get(node.name, authored_name)
-        object_type = udt_ctor or (
-            type_spec.name if type_spec is not None and type_spec.kind == "udt" else None
-        )
-        if (
-            authored_name in _BUILTIN_NAMESPACE_NAMES
-            and self._is_source_form(node)
-            and object_type is not None
-            # A drawing may be named like its type: ``box box = na``.
-            and object_type not in DRAWN_TYPES
-        ):
-            self._error(
-                f"Invalid object name: {node.name}. "
-                "Namespaces of built-ins cannot be used.",
-                node.loc,
-            )
+        self._check_object_name(node, node.name, type_spec, udt_ctor)
 
         # Establish storage before any reader, member or history snapshot.
         # A later quotient write can keep a fraction even with an int hint.
@@ -8778,6 +8783,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 tuple_specs = [TypeSpec.primitive("int"), element_spec]
             self._symbols.enter_scope("for_in")
             if node.var:
+                self._check_object_name(node, node.var, element_spec)
                 loc = node.loc or SourceLocation(file=self._filename, line=1, col=1, end_col=1)
                 pine_type = self._element_pine_type(element_spec)
                 if pine_type == PineType.VOID:
@@ -8808,6 +8814,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                         if idx < len(tuple_specs)
                         else None
                     )
+                    self._check_object_name(node, v, binder_spec)
                     pine_type = self._element_pine_type(binder_spec)
                     if pine_type == PineType.VOID:
                         pine_type = PineType.FLOAT
@@ -11208,12 +11215,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # A declaration named apart from a builtin may have kept a
             # qualifier in its original spelling. Once its returned type
             # is known to be a record, this read needs its actual storage.
-            binding = ValueBindings.declaration_of(node.object)
-            if binding is not None and binding[1] != node.object.name:
-                bound = self._symbols.resolve(binding[1])
+            binding = ValueBindings.receiver_name(node.object)
+            if binding != node.object.name:
+                bound = self._symbols.resolve(binding)
                 spec = getattr(bound, "type_spec", None)
-                if spec is not None and spec.kind == "udt" and spec.name in self._udt_fields:
-                    node.object.name = binding[1]
+                if (spec is not None and spec.kind == "udt"
+                        and node.member in self._udt_fields.get(spec.name, ())):
+                    node.object.name = binding
             sym = self._symbols.resolve(node.object.name)
             if ValueBindings.namespace_name(node.object, symbol=sym) is None:
                 # Record this read while its lexical scope is still active.
@@ -11222,9 +11230,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 spec = getattr(sym, "type_spec", None) or self._type_spec_from_expr(node.object)
                 if udt_name is None and spec is not None and spec.kind == "udt":
                     udt_name = spec.name
-                if udt_name in self._udt_fields:
+                # A parameter's field wins even over a constant. A built-in
+                # value the record doesn't declare still belongs to its namespace.
+                if (udt_name in self._udt_fields
+                        and (node.member in self._udt_fields[udt_name]
+                             or not is_namespace_value(node.object.name, node.member))):
                     self._field_receiver_types.setdefault(id(node), udt_name)
-                    return self._udt_fields.get(udt_name, {}).get(node.member, PineType.UNKNOWN)
+                    return self._udt_fields[udt_name].get(node.member, PineType.UNKNOWN)
                 if spec is None:
                     return PineType.UNKNOWN
                 ValueBindings.bind_fieldless_receiver(node.object, spec)
@@ -11288,10 +11300,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     self._series_bar_fields.add("low")
                     return PineType.FLOAT
                 # No-arg TA indicators used as properties (ta.obv, ta.accdist, etc.)
-                _TA_PROPERTY_INDICATORS = {
-                    "obv", "accdist", "nvi", "pvi", "pvt", "wad", "wvad", "iii", "vwap",
-                }
-                if node.member in _TA_PROPERTY_INDICATORS and node.member in TA_CLASS_MAP:
+                if node.member in TA_PROPERTY_INDICATORS and node.member in TA_CLASS_MAP:
                     # Create a synthetic FuncCall node for the analyzer
                     synthetic_call = FuncCall(
                         callee=MemberAccess(object=Identifier(name="ta"), member=node.member),

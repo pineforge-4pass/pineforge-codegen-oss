@@ -19,6 +19,88 @@ def rows(source, *members):
     return oracle.per_bar_rows(output, len(members))
 
 
+def test_objects_named_like_namespaces_read_their_own_fields():
+    # Recorded on TradingView: each object reads its own pf_part. A different
+    # value for each one also catches a field read from the wrong object.
+    names = (
+        "adjustment", "alert", "array", "backadjustment", "barmerge", "barstate",
+        "box", "chart", "color", "currency", "dayofweek", "display", "dividends", "earnings",
+        "extend", "font", "footprint", "format", "hline", "input", "label", "line",
+        "linefill", "location", "log", "map", "math", "matrix", "order", "plot",
+        "polyline", "position", "request", "runtime", "scale", "session",
+        "settlement_as_close", "shape", "size", "splits", "str", "syminfo", "ta",
+        "table", "ticker", "time", "timeframe", "timenow", "volume_row", "xloc", "yloc",
+    )
+    members = [f"part{i}" for i in range(1, len(names) + 1)]
+    source = (
+        '//@version=6\nstrategy("Object fields")\ntype Cell\n    int pf_part\n'
+        + "".join(f"{name} = Cell.new({i})\n" for i, name in enumerate(names, 1))
+        + "".join(f"int {member} = {name}.pf_part\n" for member, name in zip(members, names))
+        + 'strategy.entry("L", strategy.long, qty = ' + " + ".join(members) + ")\n"
+    )
+    assert rows(source, *members) == [tuple(range(1, len(names) + 1))] * oracle.BARS
+
+
+def test_object_method_is_not_a_namespace_function():
+    # Recorded on TradingView: twice belongs to Cell, so math.twice() gives 2.
+    source = """//@version=6
+strategy("Object method")
+type Cell
+    int value
+method twice(Cell self) => self.value * 2
+math = Cell.new(1)
+int units = math.twice()
+strategy.entry("L", strategy.long, qty = units)
+"""
+    assert rows(source, "units") == [(2,)] * oracle.BARS
+
+
+def test_an_object_may_be_named_like_its_type_and_a_namespace():
+    # Recorded on TradingView: neither namespace has a function new, so
+    # order.new and math.new are the types' own.
+    source = """//@version=6
+strategy("Objects named like their types")
+type order
+    float price
+type math
+    float part
+order order = order.new(2.5)
+math = math.new(3.5)
+float first = order.price
+float second = math.part
+"""
+    assert rows(source, "first", "second") == [(2.5, 3.5)] * oracle.BARS
+
+
+def test_a_constant_is_read_beside_a_parameter_of_the_same_name():
+    # Recorded on TradingView: 2.5/small. The object has no field small, so
+    # size.small is the constant.
+    source = """//@version=6
+strategy("A constant beside a parameter")
+type tag
+    float factor
+read(tag size) => str.tostring(size.factor) + "/" + size.small
+int same = read(tag.new(2.5)) == "2.5/small" ? 1 : 0
+"""
+    assert rows(source, "same") == [(1,)] * oracle.BARS
+
+
+def test_loop_element_keeps_its_field_beside_a_namespace_constant():
+    # The two elements supply 2 and 3. The loop variable shares its name
+    # with the day of the week, but value is not a day constant.
+    source = """//@version=6
+strategy("Object loop")
+type Cell
+    int value
+cells = array.from(Cell.new(2), Cell.new(3))
+int total = 0
+for dayofweek in cells
+    total += dayofweek.value
+strategy.entry("L", strategy.long, qty = total)
+"""
+    assert rows(source, "total") == [(5,)] * oracle.BARS
+
+
 def test_the_functions_of_the_namespace_are_still_meant():
     """Recorded on TradingView: numbers and a text named like a namespace, each
     read beside a function of that namespace."""
@@ -143,11 +225,14 @@ def test_a_parameter_may_be_named_like_a_namespace():
 strategy("parameters named like namespaces")
 type cell
     float price
+type Measure
+    int small
 plus(float math) => math.abs(-3) + math
 first(array<float> array) => array.get(array, 0)
 top(line line) => line.get_y2(line)
 count(string str) => str.length(str)
 field(cell math) => math.abs(-1.0) * math.price
+units(Measure size) => size.small
 kept = array.from(2.5, 4.0)
 drawn = line.new(bar_index, low, bar_index + 1, high)
 float added = plus(7.0)
@@ -155,10 +240,14 @@ float opening = first(kept)
 float peak = top(drawn)
 int letters = count("abc")
 float given = field(cell.new(close))
+int amount = units(Measure.new(5))
+strategy.entry("L", strategy.long, qty = amount, comment = str.tostring(given))
 """
 
-    assert rows(source, "added", "opening", "peak", "letters", "given") == [
-        (10, 2.5, max(open_, close), 3, close)
+    # Recorded on TradingView: a parameter can share the namespace's name
+    # even beside math.abs or when size.small names the parameter's field.
+    assert rows(source, "added", "opening", "peak", "letters", "given", "amount") == [
+        (10, 2.5, max(open_, close), 3, close, 5)
         for open_, close in zip(oracle.OPENS, oracle.CLOSES)
     ]
 

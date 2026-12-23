@@ -1291,10 +1291,11 @@ class Parser:
         # Check for for...in: for [a, b] in arr (destructured)
         if self._check(TokenType.LBRACKET):
             self._advance()  # [
-            vars_list = []
+            name_tokens = []
             while not self._check(TokenType.RBRACKET):
-                vars_list.append(self._consume_name().value)
+                name_tokens.append(self._consume_name())
                 self._match(TokenType.COMMA)
+            vars_list = [token.value for token in name_tokens]
             self._consume(TokenType.RBRACKET)
             self._consume(TokenType.IN)
             iterable = self._parse_expression()
@@ -1303,9 +1304,11 @@ class Parser:
             body = self._parse_block(*vars_list)
             self._consume(TokenType.DEDENT)
             node = ForInStmt(vars=vars_list, iterable=iterable, body=body)
+            self._retain_declaration_names(node, *name_tokens)
             return self._set_loc(node, start_tok)
 
-        var_name = self._consume_name().value
+        var_token = self._consume_name()
+        var_name = var_token.value
 
         # for x in arr
         if self._check(TokenType.IN):
@@ -1316,6 +1319,7 @@ class Parser:
             body = self._parse_block(var_name)
             self._consume(TokenType.DEDENT)
             node = ForInStmt(var=var_name, iterable=iterable, body=body)
+            self._retain_declaration_names(node, var_token)
             return self._set_loc(node, start_tok)
 
         # Traditional: for var = start to end [by step]

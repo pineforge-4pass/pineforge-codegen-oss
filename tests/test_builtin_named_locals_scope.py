@@ -19,6 +19,7 @@ from pineforge_codegen.codegen.visit_expr import _REALTIME_ONLY_VARS
 from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import KEYWORDS
 from pineforge_codegen.signatures import BUILTIN_VARIABLES
+from tests import _series_sma_oracle as oracle
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import (
     legacy_request_clears,
@@ -27,6 +28,7 @@ from tests._legacy_cpp import (
 )
 from tests.test_helper_builtin_named_locals import CPP_REFERENCE
 from tests.test_helper_series_words import _REFERENCE
+from tests.test_variables_named_like_namespaces import rows
 
 
 _BARE_BUILTINS = (
@@ -434,17 +436,19 @@ def test_object_local_namespace_rows_cover_the_builtin_intersection():
     assert "second" not in _BUILTIN_NAMESPACE_NAMES
 
 
-@pytest.mark.parametrize("name", _OBJECT_NAMESPACE_LOCAL_NAMES)
-def test_builtin_named_object_local_preserves_namespace_refusal(name):
-    with pytest.raises(CompileError) as caught:
-        transpile(_object_local_source(name))
-    assert len(caught.value.diagnostics) == 1
-    diagnostic = caught.value.diagnostics[0]
-    assert diagnostic.message == (
-        f"Invalid object name: {name}. Namespaces of built-ins cannot be used."
+def test_builtin_named_object_locals_read_their_own_fields():
+    # Recorded on TradingView: each function reads its own object, even
+    # when its name is also a built-in time or date.
+    source = _program(
+        "first() =>\n    Holder dayofweek = Holder.new(1.5)\n    dayofweek.value\n"
+        "secondValue() =>\n    Holder time = Holder.new(2.5)\n    time.value\n"
+        "third() =>\n    Holder timenow = Holder.new(3.5)\n    timenow.value\n",
+        "float a = first()\nfloat b = secondValue()\nfloat c = third()\n"
+        'strategy.entry("L", strategy.long, comment = str.tostring(a) + "/" + '
+        'str.tostring(b) + "/" + str.tostring(c))\n',
+        prelude="type Holder\n    float value\n",
     )
-    assert "__pfhist" not in diagnostic.message
-    assert "__pfhist" not in str(caught.value)
+    assert rows(source, "a", "b", "c") == [(1.5, 2.5, 3.5)] * oracle.BARS
 
 
 def test_non_namespace_builtin_named_object_local_matches_renamed_control():
@@ -1046,15 +1050,12 @@ def _object_history_source(name, shape):
     )
 
 
-# An object-typed local (a drawing or a user-defined-type instance) spelled like
-# a built-in namespace is refused by name (see the object-local namespace rows)
-# while its neutral control is accepted, so those names have nothing to compare
-# in these rows.
+# A local object's history belongs to the declaration, including when
+# its name also starts a built-in namespace.
 _OBJECT_HISTORY_CASES = [
     pytest.param(name, shape, id=f"{shape}-{name}")
     for shape in ("drawing", "udt")
     for name in _LOCAL_NAMES
-    if name not in _OBJECT_NAMESPACE_LOCAL_NAMES
 ]
 
 

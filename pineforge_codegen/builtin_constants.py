@@ -134,6 +134,39 @@ def builtin_constant(namespace: str, member: str) -> BuiltinConstant | None:
     return None
 
 
+# Indicators read as variables, without a call.
+TA_PROPERTY_INDICATORS = frozenset({
+    "obv", "accdist", "nvi", "pvi", "pvt", "wad", "wvad", "iii", "vwap",
+})
+
+
+def is_namespace_value(namespace: str, member: str) -> bool:
+    """Does the namespace declare this name as a constant or a variable, or
+    as a namespace below it, as ``chart.point``?"""
+    from . import signatures as sigs
+    from .codegen.constant_values import _STRING_INPUT_CONSTANT_MEMBERS
+    from .codegen.strategy_declaration import _NAMED_CONSTANTS
+    from .codegen.tables import NAMESPACE_CONSTANTS
+    from .color_constants import COLOR_CONSTANT_VALUES
+    from .drawing_all import DRAWING_ALL_KINDS
+    from .support_checker import COSMETIC_MEMBERS
+
+    # constant_value also handles open-ended spellings such as format.*.
+    # Only an actual member, such as format.price, can hide an object field.
+    return (
+        sigs.is_intrinsic_variable(namespace, member)
+        or (namespace, member) == ("chart", "point")
+        or (namespace, member) in COSMETIC_MEMBERS  # chart.bg_color
+        or builtin_constant(namespace, member) is not None
+        or member in NAMESPACE_CONSTANTS.get(namespace, ())
+        or member in _STRING_INPUT_CONSTANT_MEMBERS.get(namespace, ())
+        or f"{namespace}.{member}" in _NAMED_CONSTANTS
+        or namespace == "ta" and member in TA_PROPERTY_INDICATORS
+        or namespace == "color" and member in COLOR_CONSTANT_VALUES
+        or member == "all" and (namespace in DRAWING_ALL_KINDS or namespace == "table")
+    )
+
+
 def constant_value(namespace: str, member: str) -> BuiltinConstant | None:
     """Type and payload of a constant where the support checker admits it."""
     if namespace in {"currency", "format"}:
