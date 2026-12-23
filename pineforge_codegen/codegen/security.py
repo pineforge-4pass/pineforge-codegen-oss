@@ -124,7 +124,7 @@ from .tables import (
     MAP_METHOD_KWARGS, MAP_METHODS, MATH_FUNC_MAP, MATRIX_METHOD_KWARGS, MATRIX_METHODS,
     PINE_TYPE_TO_CPP, SECURITY_BAR_FIELDS,
     SECURITY_BAR_FIELD_EXPRS, SECURITY_BAR_FIELD_TYPES, STREAM_MEMBERS,
-    TA_TUPLE_FIELDS, TIMEZONE_LAMBDA_BODIES,
+    TA_TUPLE_FIELDS, TIME_FIELD_EXPRS, TIMEZONE_LAMBDA_BODIES,
     _math_arguments, _math_minmax_na_expr, _math_round_digits_expr,
     _matrix_functional_receiver, _merge_kwargs,
 )
@@ -3079,7 +3079,11 @@ class SecurityEmitter:
         if isinstance(call.callee, MemberAccess) and isinstance(call.callee.object, MemberAccess):
             # strategy.closedtrades.profit(0)
             namespace = ValueBindings.namespace_name(call.callee.object.object)
-        moves = (name in sigs.BUILTIN_FUNCTIONS and name not in _SECURITY_PURE_CALLS
+        # time() reads the bar whatever it is given, and hour() where it is given no time.
+        reads_the_bar = (name in {"time", "time_close"} or name in TIME_FIELD_EXPRS
+                         and not call.args and "time" not in call.kwargs)
+        moves = (reads_the_bar
+                 or name in sigs.BUILTIN_FUNCTIONS and name not in _SECURITY_PURE_CALLS
                  if namespace is None else
                  namespace in {"ta", "math", "timeframe", "request", "strategy"})
         if moves:
