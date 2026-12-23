@@ -296,28 +296,19 @@ DRAWING_COLLECTED = {
 DRAWING_COLLECTION_SLACK = 6
 
 # ---------------------------------------------------------------------------
-# Canonical Pine v6 constructor param-name lists (positional order).
+# The constructors' parameters in their places, from the table of signatures.
 # Only the GEOMETRY names are consumed downstream; every other (visual) name is
-# merged-and-dropped. Two overloads each: scalar coords vs chart.point.
+# merged-and-dropped. Two overloads each: scalar coords, then chart.point.
 # ---------------------------------------------------------------------------
-_LINE_CTOR = ["x1", "y1", "x2", "y2", "xloc", "extend", "color", "style",
-              "width", "force_overlay"]
-_LINE_CTOR_PTS = ["first_point", "second_point", "xloc", "color", "style",
-                  "width", "extend", "force_overlay"]
-_BOX_CTOR = ["left", "top", "right", "bottom", "border_color", "border_width",
-             "border_style", "extend", "xloc", "bgcolor", "text", "text_size",
-             "text_color", "text_halign", "text_valign", "text_wrap",
-             "text_font_family", "force_overlay"]
-_BOX_CTOR_PTS = ["top_left", "bottom_right", "border_color", "border_width",
-                 "border_style", "extend", "xloc", "bgcolor", "text",
-                 "text_size", "text_color", "text_halign", "text_valign",
-                 "text_wrap", "text_font_family", "force_overlay"]
-_LABEL_CTOR = ["x", "y", "text", "xloc", "yloc", "color", "style", "textcolor",
-               "size", "textalign", "tooltip", "text_font_family",
-               "force_overlay"]
-_LABEL_CTOR_PTS = ["point", "text", "xloc", "yloc", "color", "style",
-                   "textcolor", "size", "textalign", "tooltip",
-                   "text_font_family", "force_overlay"]
+def _constructor_forms(name: str) -> list[list[str]]:
+    return [[parameter.name for parameter in form.params]
+            for form in sigs.DISPLAY_FUNCTIONS[name].signatures]
+
+
+_LINE_CTOR, _LINE_CTOR_PTS = _constructor_forms("line.new")
+_BOX_CTOR, _BOX_CTOR_PTS = _constructor_forms("box.new")
+_LABEL_CTOR, _LABEL_CTOR_PTS = _constructor_forms("label.new")
+_LINEFILL_CTOR, = _constructor_forms("linefill.new")
 # Each overload, keyed by (type, built from chart points): its parameters and
 # those whose value reaches the arena.
 _DRAWING_CTORS = {
@@ -327,7 +318,7 @@ _DRAWING_CTORS = {
     ("box", True): (_BOX_CTOR_PTS, {"top_left", "bottom_right", "xloc"}),
     ("label", False): (_LABEL_CTOR, {"x", "y", "text", "xloc", "yloc"}),
     ("label", True): (_LABEL_CTOR_PTS, {"point", "text", "xloc", "yloc"}),
-    ("linefill", False): (["line1", "line2", "color"], {"line1", "line2"}),
+    ("linefill", False): (_LINEFILL_CTOR, {"line1", "line2"}),
 }
 
 
@@ -594,7 +585,7 @@ class DrawingVisitor:
     def _drawing_ctor_parameters(self, dtype: str, node: FuncCall) -> list[str]:
         """The parameter list of the ``<dtype>.new`` overload ``node`` calls."""
         if dtype == "linefill":
-            return ["line1", "line2", "color"]
+            return _LINEFILL_CTOR
         scalar, points = {
             "line": (_LINE_CTOR, _LINE_CTOR_PTS),
             "box": (_BOX_CTOR, _BOX_CTOR_PTS),
@@ -649,7 +640,7 @@ class DrawingVisitor:
     def _emit_drawing_alloc(self, dtype: str, node: FuncCall) -> str:
         arena = DRAWING_ARENA[dtype]
         if dtype == "linefill":
-            vals = self._merge_drawing_args(node, ["line1", "line2", "color"])
+            vals = self._merge_drawing_args(node, _LINEFILL_CTOR)
             l1 = self._visit_expr(vals["line1"]) if vals.get("line1") is not None else "Line{}"
             l2 = self._visit_expr(vals["line2"]) if vals.get("line2") is not None else "Line{}"
             return f"pf_linefill_new({arena}, {l1}, {l2})"

@@ -27,6 +27,19 @@ _ROWS = (
     ("drawn", "trend = line.new(next(), next(), next(), next(), width = next())",
      "1000 * line.get_x1(trend) + 100 * line.get_y1(trend)"
      " + 10 * line.get_x2(trend) + line.get_y2(trend)", "1234", 5),
+    # Between two points a line takes its extension before its looks, too.
+    ("drawn_by_name", '''var ran = array.new_string()
+told(string s) =>
+    ran.push(s)
+    ran.size()
+ray = line.new(first_point = chart.point.from_index(0, 1.0),
+     second_point = chart.point.from_index(1, 2.0), width = told("width"),
+     extend = told("extend") > 0 ? extend.right : extend.none)''',
+     'array.join(ran, " ")', "extend width", 0),
+    # The format of its text has the last place of a label.
+    ("formatted", '''plain = label.new(0, 5, "", xloc.bar_index, yloc.price, color.red,
+     label.style_none, color.red, size.normal, text.align_left, "", font.family_default, false,
+     next() == 1 ? text.format_bold : text.format_none)''', "label.get_y(plain)", "5", 1),
     # An object keeps no value for a field that holds a table.
     ("table_first", '''type Board
     table grid
