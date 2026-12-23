@@ -1560,10 +1560,21 @@ class TypeInferer:
             [(part, owner_info) for part in (loop.start, loop.end, loop.step)
              if part is not None], held)
         far = self._MOST_COUNTED
-        if (-far <= start[0] and start[1] <= far
-                and (loop.step is None or self._int_range(loop.step, owner_info) == (1, 1))):
+        if -far <= start[0] and start[1] <= far and self._goes_by_one(loop, owner_info):
             return max(found[0], start[0] - far), min(found[1], start[1] + far)
         return found
+
+    def _goes_by_one(self, loop: ForStmt, owner_info) -> bool:
+        """Whether each pass of ``loop`` moves its variable by one. A step made
+        of that variable asks this again while it is worked out: it isn't known."""
+        asked = "step", id(loop)
+        if loop.step is None or asked in self._open_int_ranges:
+            return loop.step is None
+        self._open_int_ranges.add(asked)
+        try:
+            return self._int_range(loop.step, owner_info) == (1, 1)
+        finally:
+            self._open_int_ranges.remove(asked)
 
     def _counted_loop_cpp_types(self, loop: ForStmt) -> tuple[str, str]:
         """The C++ type of a counted loop's variable, with its start and its
