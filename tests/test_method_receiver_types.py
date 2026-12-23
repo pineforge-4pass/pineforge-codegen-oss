@@ -181,7 +181,9 @@ result = 1.add(4)
     pytest.param("(-close)", "float", "item", -12, id="negative"),  # -12
     pytest.param("(close > open ? 1 : 2)", "int", "item", 1, id="choice"),  # 12 > 10
     pytest.param("(close > open)", "bool", "item ? 1 : 0", 1, id="comparison"),  # true
-    pytest.param("close[1]", "float", "item", 10, id="history"),  # first close
+    # expectation corrected: close[1].wrap() -> (close[1]).wrap(), because TradingView refuses
+    # a method call straight after the brackets of the past (CE10010).
+    pytest.param("(close[1])", "float", "item", 10, id="history"),  # first close
     pytest.param('("a" + "b")', "string", "str.length(item)", 2, id="text"),  # "ab"
     pytest.param("math.abs(open - close)", "float", "item", 2, id="call"),  # abs(-2)
 ])
