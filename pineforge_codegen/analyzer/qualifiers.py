@@ -338,6 +338,9 @@ def assignment_controls(body):
         for node in statements:
             if isinstance(node, Assignment):
                 result[id(node)] = controls
+            if isinstance(node, (VarDecl, TupleAssign, Assignment)):
+                # A block that gives a value runs its lines like any other block.
+                visit((node.value,), controls)
             elif isinstance(node, IfStmt):
                 branch = (*controls, node.condition)
                 visit(node.body, branch)
