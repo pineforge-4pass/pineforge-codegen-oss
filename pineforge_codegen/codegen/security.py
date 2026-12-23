@@ -15508,7 +15508,11 @@ class SecurityEmitter:
             expr_node, args, chart - names, parts=names, values=argument_values)
         if looks_up and self._security_waits_for_lines(expr_node, names, security_mutable_names):
             # An empty name, or a function that reads one, can stand for another symbol.
-            return f"(_inputs_initialized_ ? {value} : na<double>())"
+            unasked = "na<double>()"
+            if RECORDED_KEY_ANNOTATION in (expr_node.annotations or {}):
+                # Nothing is looked up on such a bar, so no data is missing there either.
+                unasked = f"(_pf_rec_missing_{self._recorded_site(expr_node)} = false, {unasked})"
+            return f"(_inputs_initialized_ ? {value} : {unasked})"
         return value
 
     def _security_check_tuple_element_history(
