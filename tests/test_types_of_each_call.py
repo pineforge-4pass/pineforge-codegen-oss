@@ -206,3 +206,54 @@ def test_a_function_reads_each_kind_of_list_that_its_calls_hand_over(order):
     decimals, counts = zip(*(shown for _holder, _body, *shown in READINGS.values()))
     assert dict(zip((*names, "once_more"), seen, strict=True)) == dict(zip(
         (*names, "once_more"), (*decimals, "3.5", "5.5", *counts, "8", "10", "43.5"), strict=True))
+
+
+# Four bars make 4 and 8 of the counted list, whose numbers have 64 bits.
+TWO_LISTS = """pair(l) => [l.copy(), l.size()]
+decimals = array.from(3.5, 2.5)
+var counted = array.new<int>(2, 0)
+counted.set(0, counted.get(0) + 1)
+counted.set(1, counted.get(1) + 2)
+"""
+ORDERS = pytest.mark.parametrize(
+    "order", [("decimals", "counted"), ("counted", "decimals")], ids="-".join)
+# How two blocks can stand, and how deep the lines of each. Both make a list
+# under the same name, one of decimals and one of whole numbers.
+TWO_BLOCKS = {
+    "two_ifs": ("if close > 0\n{}if close > 0\n{}", 1, 1),
+    "if_and_else": ("for i = 0 to 1\n    if i == 0\n{}    else\n{}", 2, 2),
+    "two_loops": ("for i = 1 to 1\n{}for i = 1 to 1\n{}", 1, 1),
+    "two_arms": ("for i = 0 to 1\n    switch i\n        0 =>\n{}        =>\n{}", 3, 3),
+    "one_in_the_other": ("if close > 0\n{}    if close > 0\n{}", 1, 2),
+    "below_the_script": ("{}if close > 0\n{}", 0, 1),
+}
+# The ways to make the list and its size.
+MADE = {
+    "tuple": ("[tuple_y, tuple_n] = pair({})",),
+    "copy": ("copy_y = {}.copy()", "copy_n = copy_y.size()"),
+}
+MADE_NAMES = [f"{way}_{given}" for given in ("decimals", "counted") for way in MADE]
+
+
+def _block(given: str, depth: int) -> str:
+    lines = [line for way, made in MADE.items() for line in (
+        *(line.format(given) for line in made),
+        f"{way}_x = {way}_y.get(1)",
+        f"{way}_{given} := ({way}_x + {way}_y.last()) / 2 + {way}_n")]
+    return "".join("    " * depth + line + "\n" for line in lines)
+
+
+@ORDERS
+@pytest.mark.parametrize("blocks, first, second", TWO_BLOCKS.values(), ids=TWO_BLOCKS)
+def test_a_name_in_two_blocks_is_the_list_of_its_own_block(blocks, first, second, order):
+    zeros = "".join(f"{name} = 0.0\n" for name in MADE_NAMES)
+    lines = blocks.format(_block(order[0], first), _block(order[1], second))
+    seen = ' + " " + '.join(f"str.tostring({name})" for name in MADE_NAMES)
+    # The second number of each list and its size, which is 2.
+    assert _run(TWO_LISTS + zeros + lines + f"seen = {seen}\n") == ["4.5", "4.5", "10", "10"]
+
+
+def test_two_blocks_with_one_kind_of_list_keep_the_name():
+    zeros = "".join(f"{name} = 0.0\n" for name in MADE_NAMES)
+    lines = TWO_BLOCKS["two_ifs"][0].format(_block("decimals", 1), _block("decimals", 1))
+    assert "__pfblk" not in transpile(HEADER + TWO_LISTS + zeros + lines)

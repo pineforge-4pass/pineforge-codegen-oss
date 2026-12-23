@@ -448,6 +448,9 @@ class AnalyzerContext:
     udt_var_types: dict[str, str] = field(default_factory=dict)
     # var_name -> structured collection/UDT type metadata
     collection_types: dict[str, TypeSpec] = field(default_factory=dict)
+    # (id(declaration), name) -> the type of a collection that the script
+    # declares outside a function. By the name alone the last one counts.
+    script_collections: dict[tuple[int, str], TypeSpec] = field(default_factory=dict)
     # Stable callable key -> raw local name -> collection TypeSpec.  Function
     # and method locals are lexical: two callables may both declare ``values``
     # with unrelated collection kinds/element types, so they cannot share the

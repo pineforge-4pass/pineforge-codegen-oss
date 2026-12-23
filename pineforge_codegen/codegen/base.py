@@ -5178,6 +5178,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
 
         members: dict[str, dict[int, VarDecl | TupleAssign]] = {}
         movable: dict[int, tuple] = {}
+        # The name of a collection -> what each declaration of it holds, and
+        # where one stands that can take another name.
+        collections: dict[str, list[tuple[TypeSpec | None, tuple | None]]] = {}
         for root in self.ctx.ast.body:
             if isinstance(root, (FuncDef, MethodDef)):
                 continue
@@ -5186,6 +5189,14 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     if name != "_" and name in self._global_member_vars:
                         members.setdefault(name, {})[id(root)] = root
             for decl, _ in iter_ast_nodes(root):
+                if isinstance(decl, (VarDecl, TupleAssign)):
+                    stays = (decl is root or getattr(decl, "is_var", False)
+                             or getattr(decl, "is_varip", False))
+                    for name in _declared_names(decl):
+                        if name in self._collection_types:
+                            spec = self.ctx.script_collections.get((id(decl), name))
+                            collections.setdefault(name, []).append(
+                                (self._in_64_bits(spec), None if stays else decl_key(decl)))
                 if (not isinstance(decl, VarDecl) or decl.is_var or decl.is_varip
                         or decl.name not in self._global_member_vars):
                     continue
@@ -5230,6 +5241,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # spelling-based analyses on the next pass.
             needing.update(movable[key] for key, cpp in types.items()
                            if key in movable and cpp != keep)
+        for held in collections.values():
+            # What reads a list, a map or a matrix asks for its type by the
+            # name, and that is the type of the last declaration. So one in a
+            # block shares the name with no declaration of another type, also
+            # where both have one C++ type or each is a C++ local.
+            keep = next((spec for spec, place in held if place is None), held[0][0])
+            needing.update(place for spec, place in held if place is not None and spec != keep)
         return frozenset(needing)
 
     def _plain_binding_cpp_type(

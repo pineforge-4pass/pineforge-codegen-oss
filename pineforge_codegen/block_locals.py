@@ -8,7 +8,10 @@ blocks may declare one name with types one member cannot hold: a counter
 one of its name has a name of its own already (``separate_namesakes``).
 A block's ``var`` / ``varip`` also needs separate storage from a plain
 declaration in a sibling block,
-which would overwrite its persistent value. The codegen selects declarations
+which would overwrite its persistent value. The type of a list, a map or a
+matrix is asked for by its name, also where the C++ has a local for each, so
+one in a block shares its name with no declaration of another type; of a tuple
+all names change. The codegen selects declarations
 that need their own member
 (``CodeGen.block_locals_needing_names``, by ``decl_key``); ``transpile()``
 gives each of them, and every read of it in its block, a name of its own
@@ -28,7 +31,7 @@ from .namespace_calls import NamespaceCalls
 _BLOCKS = (IfStmt, ForStmt, ForInStmt, WhileStmt, SwitchStmt)
 
 
-def decl_key(node: VarDecl) -> tuple | None:
+def decl_key(node: VarDecl | TupleAssign) -> tuple | None:
     """A declaration's identity across the passes of one transpile: where
     it is written."""
     loc = node.loc
@@ -128,13 +131,9 @@ class _BlockWalk:
             self.stmt(stmt, names)
 
     def stmt(self, stmt, names: dict) -> None:
-        if isinstance(stmt, VarDecl):
+        if isinstance(stmt, (VarDecl, TupleAssign)):
             self.expr(stmt.value, names)
             self.declare(stmt, names)
-        elif isinstance(stmt, TupleAssign):
-            self.expr(stmt.value, names)
-            for bound in stmt.names:
-                self.hide(bound, names)
         elif isinstance(stmt, Assignment):
             self.expr(stmt.target, names)
             self.expr(stmt.value, names)
@@ -214,12 +213,17 @@ class _Renamer(_BlockWalk):
                 return new
 
     def declare(self, stmt, names):
-        if decl_key(stmt) in self._keys:
-            new = self._alloc(stmt.name)
-            names[stmt.name] = new
-            stmt.name = new
+        written = [stmt.name] if isinstance(stmt, VarDecl) else stmt.names
+        if decl_key(stmt) not in self._keys:
+            for name in written:
+                self.hide(name, names)
+            return
+        own = [name if name == "_" else self._alloc(name) for name in written]
+        names.update(zip(written, own))
+        if isinstance(stmt, VarDecl):
+            stmt.name = own[0]
         else:
-            self.hide(stmt.name, names)
+            stmt.names = own
 
     def hide(self, name, names):
         names.pop(name, None)

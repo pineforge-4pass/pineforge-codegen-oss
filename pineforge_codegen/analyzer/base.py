@@ -531,6 +531,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         # var_name -> UDT type for variables holding UDT instances
         self._udt_var_types: dict[str, str] = {}
         self._collection_types: dict[str, TypeSpec] = {}
+        # (id(declaration), name) -> the same for each collection the script
+        # declares outside a function: above, the last one of a name counts.
+        self._script_collections: dict[tuple[int, str], TypeSpec] = {}
         # Collection metadata for callable locals must retain lexical identity.
         # Keys match FuncInfo.name: ``func`` for ordinary UDFs and
         # ``Type.method`` for UDT methods.  ``_collection_types`` remains the
@@ -978,6 +981,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             func_return_type_specs=dict(self._func_return_type_specs),
             udt_var_types=dict(self._udt_var_types),
             collection_types=dict(self._collection_types),
+            script_collections=dict(self._script_collections),
             func_collection_types={
                 name: dict(specs)
                 for name, specs in self._func_collection_types.items()
@@ -5575,19 +5579,23 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         spec: TypeSpec,
         *,
         symbol_scope: str | None = None,
+        decl: ASTNode | None = None,
     ) -> None:
         """Only a script binding can update the script's type table.
 
         A reassignment inside a function follows the scope of its target.
         Local objects keep their type on the symbol and in callable_name_types.
         Like a scalar, an object hides an outer collection in its own block.
+        ``decl`` is given where the name is declared.
         """
+        collection = spec if spec.kind in {"array", "map", "matrix"} else None
         if not self._collection_scope_stack or symbol_scope == "global":
             self._collection_types[name] = spec
+            if decl is not None and collection is not None:
+                self._script_collections[id(decl), name] = collection
             return
 
         owner = self._collection_scope_stack[-1]
-        collection = spec if spec.kind in {"array", "map", "matrix"} else None
         if self._block_node_stack:
             owner_id = id(self._block_node_stack[-1])
             self._block_collection_owners[owner_id] = owner
@@ -6449,6 +6457,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 node.name,
                 type_spec,
                 symbol_scope=self._symbols.current_scope.name,
+                decl=node,
             )
             if type_spec.kind == "udt" and type_spec.name:
                 self._udt_var_types[node.name] = type_spec.name
@@ -6858,7 +6867,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     and (spec.kind != "primitive" or spec.name in ("string", "color"))):
                 sym.type_spec = spec
                 self._record_collection_type(
-                    name, spec, symbol_scope=sym.scope,
+                    name, spec, symbol_scope=sym.scope, decl=node,
                 )
             self._record_script_block_binding(sym, outer_symbol)
             self._note_member_writer(sym, name, node)
@@ -6867,7 +6876,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 # An array variable like every other: ``ts[1]`` is its array
                 # of the bar before, and no number stands for it.
                 sym.pine_type, sym.type_spec = PineType.UNKNOWN, spec
-                self._record_collection_type(name, spec)
+                self._record_collection_type(name, spec, decl=node)
             elif spec is not None and spec.kind in ("array", "map", "matrix"):
                 pass  # recorded above, for the block it stands in
             elif (self._collection_scope_stack
