@@ -30,6 +30,7 @@ from ..symbols import PineType, method_receiver_type_name
 from .helpers import _CPP_COMMENT_OR_LITERAL, evaluate_args_once
 from .tables import (
     ARRAY_VOID_METHODS as _ARRAY_VOID_METHODS,
+    CHART_POINT_FIELDS,
     DRAWING_ARENA,
     DRAWING_NS,
     DRAWING_TYPE_TO_CPP,
@@ -731,10 +732,17 @@ class DrawingVisitor:
         written = getattr(self, "_udt_assignment_target", None) is node
         if not self._points_have_names:
             self.needs_point_names |= written
-            return f"{point}.{node.member}"
-        if written:
-            return f"this->_pf_points_.change({point}).{node.member}"
-        return f"{point}.now().{node.member}"
+            field = f"{point}.{node.member}"
+        elif written:
+            field = f"this->_pf_points_.change({point}).{node.member}"
+        else:
+            field = f"{point}.now().{node.member}"
+        if written or CHART_POINT_FIELDS[node.member] == "double":
+            return field
+        # A point can lack its bar or its time. Both are kept in 64 bits and
+        # read as a double, so the missing one has to be a double's na.
+        return (f"[&](){{ const int64_t _pf_field = {field}; "
+                "return is_na(_pf_field) ? na<double>() : (double)_pf_field; }()")
 
     def _emit_chart_point(self, func_name: str, node: FuncCall) -> str:
         if func_name == "copy":

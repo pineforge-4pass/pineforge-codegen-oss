@@ -87,6 +87,28 @@ def test_a_change_shows_under_every_name(body, expected):
     assert per_bar_rows(output, len(expected), len(CLOSES)) == list(zip(*expected.values()))
 
 
+@pytest.mark.parametrize("change", ["", "p.price += 1\n"], ids=["only read", "with names"])
+def test_the_bar_or_the_time_that_a_point_lacks_is_missing(change):
+    # A point made from a time has no bar, and one made from a bar has no time.
+    source = f'''{HEADER}p = chart.point.from_time(time, close)
+{change}there = chart.point.from_index(bar_index, close)
+bar_of(chart.point given) => given.index
+int kept = p.index
+noVariable = na(kept)
+noResult = na(bar_of(p))
+noHalf = na(p.index / 2)
+below = p.index < 5
+noTime = na(there.time + 1)
+half = there.index / 2
+'''
+    expected = {"noVariable": (1, 1, 1), "noResult": (1, 1, 1), "noHalf": (1, 1, 1),
+                "below": (0, 0, 0), "noTime": (1, 1, 1), "half": (0, 0.5, 1)}
+    output = run_emitted_tu(
+        transpile(source), per_bar_driver(tuple(expected), closes=CLOSES), opt="-O1",
+        label="a point without its bar")
+    assert per_bar_rows(output, len(expected), len(CLOSES)) == list(zip(*expected.values()))
+
+
 def test_a_calculation_that_is_taken_back_changed_no_point():
     # The point has the price 1. Each calculation makes it 50 and puts it into
     # the list a second time. Taken back, it has 1 again and stands there once,
