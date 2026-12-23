@@ -808,7 +808,11 @@ def test_ta_stdev_biased_arg_goes_to_constructor_not_compute():
         "x = ta.stdev(close, 3, false)\n"
         "plot(x)"
     )
-    assert "pineforge::source::PineFixedStdev(3, false)" in cpp
+    # expectation corrected: pineforge::source::PineFixedStdev(3, false) -> the same arguments
+    # behind the member's name, because the reset takes the type from the member now.
+    assert "pineforge::source::PineFixedStdev _ta_stdev_1;" in cpp
+    assert "GeneratedStrategy() : _ta_stdev_1(3, false) {" in cpp
+    assert "this->_ta_stdev_1 = decltype(this->_ta_stdev_1)(3, false);" in cpp
     assert ".compute(current_bar_.close, false)" not in cpp
     assert ".recompute(current_bar_.close, false)" not in cpp
 

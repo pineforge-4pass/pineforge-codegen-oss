@@ -8,6 +8,8 @@ from pineforge_codegen.symbols import TypeSpec
 def _make_codegen():
     cg = CodeGen.__new__(CodeGen)
     cg._udt_defs = {"Pivot": {}}
+    # A call asks for a method of the script before a built-in one. Here there is none.
+    cg._func_info_map = {}
     return cg
 
 

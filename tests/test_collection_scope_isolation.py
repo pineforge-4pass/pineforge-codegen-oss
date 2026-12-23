@@ -7,11 +7,13 @@ scaffold or exception wrappers; test_checked_settings tests actual emissions.
 from __future__ import annotations
 
 from hashlib import sha256
+import re
 
 import pytest
 
 from tests._legacy_cpp import legacy_cpp, legacy_tickerid_cpp
 from tests._list_memory import without_list_memory
+from tests._numeric_expected import require_numeric_hunk
 from pineforge_codegen import transpile
 from pineforge_codegen.analyzer import Analyzer
 from pineforge_codegen.errors import CompileError
@@ -41,6 +43,14 @@ def _body(cpp: str, signature: str) -> str:
     start = cpp.index(signature)
     end = cpp.index("\n    }", start) + len("\n    }")
     return without_list_memory(cpp[start:end])
+
+
+def _asks_the_outer_map(body: str) -> bool:
+    """Whether ``slot.contains("k")`` asks the script's map, not the new local."""
+    # expectation corrected: slot.contains( -> .contains( behind the receiver (slot), because
+    # each method of a map takes the map and then its key once, as put and remove do.
+    return re.search(
+        r'\.contains\(\w+\); \}\(\(std::string\("k"\)\)\); \}\(\(slot\)\)', body) is not None
 
 
 def _pair_source(family: str, reverse: bool) -> str:
@@ -325,7 +335,10 @@ def test_top_level_collection_alias_keeps_live_registry_inference() -> None:
     assert "_PFSliceArray<int> seed;" in cpp
     assert "_PFSliceArray<int> alias;" in cpp
     assert "alias = seed;" in cpp
-    assert "alias.push_back(2);" in without_list_memory(cpp)
+    # expectation corrected: alias.push_back(2); -> the push on the receiver (alias), because
+    # an array that two names share is taken once, before the method's arguments.
+    assert ("auto&& __pf_array_receiver_0 = (alias); return __pf_array_receiver_0.push_back(2);"
+            in without_list_memory(cpp))
     compile_cpp(cpp, label="collection_scope_top_level_alias")
 
 
@@ -402,7 +415,7 @@ def test_callable_binding_activates_after_declaration_rhs() -> None:
     assert "slot.push_back(2)" in arrayed
     assert ".put(" in matrixed
     # A local whose own value reads its namesake has a name of its own.
-    assert "slot.contains(" in matrixed
+    assert _asks_the_outer_map(matrixed)
     assert "PineGenericMatrix<int64_t> slot__pfhist1 = " in matrixed
     compile_cpp(cpp, label="collection_scope_temporal_activation")
 
@@ -575,7 +588,7 @@ def test_the_name_of_a_local_avoids_a_parameter_name() -> None:
     body = _body(cpp, "int64_t param_name(")
     assert "int slot__pfhist1" in body
     assert "PineGenericMatrix<int64_t> slot__pfhist2 = " in body
-    assert "slot.contains(" in body
+    assert _asks_the_outer_map(body)
     compile_cpp(cpp, label="collection_scope_param_name_collision")
 
 
@@ -946,9 +959,11 @@ def test_loop_binder_specs_match_array_from_declaration(case: str) -> None:
     else:
         # A local whose own value reads its namesake has a name of its own.
         name = "slot" if case == "for-in-int-direct" else "slot__pfhist1"
-        # So has an array that holds the sum of two elements. Nothing bounds that
-        # sum, and TradingView works it out with 53 bits, like a double.
-        width = "double" if case in ("for-in-int-outer", "map-pair") else "int"
+        # So has an array that holds the sum of two elements.
+        # expectation corrected: double -> int64_t in the loop over an array, because both
+        # numbers stand in arrays of 32 bits, and 64 hold their sum exactly. A map keeps 64
+        # bits: nothing bounds that sum, and TradingView works it out with 53, like a double.
+        width = {"for-in-int-outer": "int64_t", "map-pair": "double"}.get(case, "int")
         assert f"std::vector<{width}> {name} = std::vector<{width}>" in cpp
     if case == "map-pair":
         assert "auto __pf_map_iter_0 = pairs;" in cpp
@@ -1010,6 +1025,14 @@ def test_unique_local_collection_output_hash_is_stable() -> None:
     # probe's strategy() declares no capital or quantity, so its constructor
     # now carries TradingView's three Pine v6 defaults and nothing else moved.
     cpp = legacy_cpp(legacy_tickerid_cpp(transpile(_IDENTITY_SOURCE)))
+    # expectation corrected: double -> int for the size of a map, because TradingView's
+    # reference gives map.size() as an int. The rest is the text that was pinned.
+    for older, today in (
+        ("    double map_result = 0.0;", "    int map_result = 0;"),
+        ("        this->map_result = 0.0;", "        this->map_result = 0;"),
+        ("    double map_probe() {", "    int map_probe() {"),
+    ):
+        cpp = require_numeric_hunk(cpp, older, today)
     assert len(cpp) == 14356
     assert sha256(cpp.encode()).hexdigest() == (
         "db0f5383d1d03c10a06ff8bb164777e9a98e48dc0777a2dac02839d4f70ac488"

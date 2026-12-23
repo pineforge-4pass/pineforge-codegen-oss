@@ -195,18 +195,12 @@ size = na(previous) ? count : previous.size()
     prepare = CodeGen._prepare_array_journal
 
     def plan(self):
-        calls = []
-        history_names = self._array_history_value_names
-
-        def counted_history_names():
-            calls.append(True)
-            return history_names()
-
-        with monkeypatch.context() as patch:
-            patch.setattr(self, "_array_history_value_names", counted_history_names)
-            prepare(self)
+        before = set(self._array_vars), dict(self._collection_types)
+        prepare(self)
         # The only persistent declaration is scalar, so no array candidate needs registration.
-        assert calls == []
+        # expectation corrected: the calls of a method -> the two lists it wrote, because the
+        # arrays that can be na are known before the plan and that method is gone.
+        assert (self._array_vars, self._collection_types) == before
 
     monkeypatch.setattr(CodeGen, "_prepare_array_journal", plan)
     cpp = transpile(source)

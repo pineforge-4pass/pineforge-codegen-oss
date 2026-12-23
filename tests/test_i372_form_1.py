@@ -14,7 +14,7 @@ from tests._e2e import (
 )
 from tests._legacy_cpp import with_country_derivation
 from tests._number_format_cpp import with_number_formatter
-from tests._reference_hunks import COVARIANCE_AA, with_hunk
+from tests._reference_hunks import COVARIANCE_AA, with_hunk, with_the_engines_session_flag
 
 
 LOCAL_SCRIPT = """//@version=6
@@ -615,6 +615,9 @@ def test_one_forwarded_family_keeps_complete_cpp(first, second, direct, tmp_path
     # TradingView. Derived, not measured: covariance over complete pairs in the
     # three copies of the helper.
     expected = with_hunk(with_number_formatter(before["cpp"], base), COVARIANCE_AA, 3)
+    # expectation corrected: the script's own session test -> the engine's flag, because the
+    # engine answers for every bar. Two flags, pushed or updated in each copy of the helper.
+    expected = with_the_engines_session_flag(expected, 12)
     assert with_country_derivation(transpile(source)) == expected
 
 

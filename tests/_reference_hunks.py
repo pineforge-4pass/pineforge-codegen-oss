@@ -75,6 +75,29 @@ def with_hunk(reference: str, hunk: tuple[str, str], count: int) -> str:
     return reference.replace(old, new)
 
 
+def with_the_engines_session_flag(reference: str, reads: int) -> str:
+    """Take out the session test that the earlier text had for a run without a timeframe,
+    with its ``reads`` uses.
+
+    The engine answers for every bar now, in such a run too
+    (tests/test_e2e_session_ismarket.py, one bar without a timeframe).
+    """
+    reference, found = re.subn(
+        r"\nstruct _PFSessionMarket \{\n.*?\n\};\n\n", "", reference, flags=re.S)
+    assert found == 1, f"NOT COMPARED: expected 1 earlier session test, found {found}"
+    for part, count, today in (
+        ("    mutable _PFSessionMarket _pf_session_market_;\n", 1, ""),
+        ("(script_tf_.empty() ? _pf_session_market_(syminfo_.session, syminfo_.timezone, "
+         "script_tf_, current_bar_.timestamp) : session_ismarket_)", reads, "session_ismarket_"),
+        ('\\"pine_session_ismarket\\",', 1, ""),
+        ('\\"script_tf_\\",', 1, ""),
+    ):
+        found = reference.count(part)
+        assert found == count, f"NOT COMPARED: expected {count} earlier fragments, found {found}: {part}"
+        reference = reference.replace(part, today)
+    return reference
+
+
 def with_host_read(reference: str, name: str) -> str:
     """Name one more host member in the receipt's sorted list."""
     lists = re.findall(r'\\"host_reads\\":\[([^\]]*)\]', reference)

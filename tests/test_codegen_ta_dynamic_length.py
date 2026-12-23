@@ -49,7 +49,6 @@ from tests._legacy_cpp import (
     legacy_tickerid_cpp,
     without_loop_watchdog, without_restore_script_state, without_trade_history_policy,
 )
-from tests._numeric_expected import prior_int_widths
 
 
 # Accepted scaffold for whole-C++ noninterference only; historical semantic
@@ -1093,8 +1092,6 @@ plot(a + b + c)
 def test_two_lengths_for_one_timeframe_have_an_evaluator_each() -> None:
     # Each takes the lowering of the length that its call passes, as two requests
     # written out do (test_helper_bound_security_copies_are_planned_per_call).
-    # The text of the simple one moved from the reset to its first call, its
-    # value did not.
     src = """//@version=6
 strategy("an evaluator for each call")
 lenA = syminfo.type == "crypto" ? 9 : 14
@@ -1104,11 +1101,13 @@ b = g(bar_index % 5 + 1)
 plot(a + b)
 """
     cpp = transpile(src)
-    assert _member_type(cpp, "_sec0__ta_highest_1") == \
-        "pineforge::source::FirstCallBound<pineforge::source::PineFixedHighest>"
-    assert '"crypto"' in _first_call(cpp, "_sec0__ta_highest_1")
-    assert _member_type(cpp, "_sec1__ta_highest_1") == "pineforge::source::SeriesHighest"
-    assert "_sec1_bar_index_" in _compute_line(cpp, "_sec1__ta_highest_1")
+    # expectation corrected: _sec0__ta_highest_1 and _sec1__ta_highest_1 -> _ta_highest_1 and
+    # _ta_highest_1_cs1, because the function's own lines run on the requested bars, a copy for
+    # each call. The set-up of the run works the simple length out; its value did not move.
+    assert _member_type(cpp, "_ta_highest_1") == "pineforge::source::PineFixedHighest"
+    assert '"crypto"))) ? (9) : (14)' in _set_up(cpp)
+    assert _member_type(cpp, "_ta_highest_1_cs1") == "pineforge::source::SeriesHighest"
+    assert "pineforge::source::ta_number(len)" in _compute_line(cpp, "_ta_highest_1_cs1")
     compile_cpp(cpp, label="an_evaluator_for_each_call")
 
 
@@ -1254,11 +1253,11 @@ def test_constant_and_input_lengths_keep_their_cpp(tmp_path: Path) -> None:
     # ta.sma, ta.lowest, ta.highest and ta.rsi are built from the checked
     # fixed-length types, whose feature guard follows the Supertrend one.
     expected = with_pine_source_ta(expected)
-    # ``fast`` is a product 32 bits may not hold.
-    cpp = prior_int_widths(ours["cpp"], "len", 'get_input_int("Length", 14)', names=("fast",))
+    # expectation corrected: ``fast`` in 64 bits -> in a double, as in the reference, because
+    # a double holds this product exactly. The two products above are the whole change.
     # The rollback hook leaves requested-evaluation state alone since the
     # fill-restore fix; everything else must stay identical.
     assert without_restore_script_state(
-        without_trade_history_policy(without_ordered_na_predicate(legacy_tickerid_cpp(cpp)))
+        without_trade_history_policy(without_ordered_na_predicate(legacy_tickerid_cpp(ours["cpp"])))
     ) == without_restore_script_state(without_trade_history_policy(expected))
     assert "#include <pineforge/source/pine_ta_length.hpp>" in ours["cpp"]

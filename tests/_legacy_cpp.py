@@ -570,7 +570,8 @@ def with_range_loops(cpp: str) -> str:
 # emit_top.py (its includes, host/config/override uses), checked_settings.py
 # (config), security.py (host time_close), and ta.py (length adapters and
 # every Pine-layer type of ``_TA_PINE_LAYER_CLASSES`` and
-# ``_TA_SERIES_LENGTH_CLASSES``).
+# ``_TA_SERIES_LENGTH_CLASSES``), and by helpers_syminfo.py (the parts of a
+# ticker ID).
 # Do not allow arbitrary namespaces, paths, or source-qualified members:
 # they could hide an unrenamed script identifier.
 _EMITTER_SOURCE_SPELLINGS = (
@@ -581,6 +582,8 @@ _EMITTER_SOURCE_SPELLINGS = (
     "#include <pineforge/source/pine_ta_series_ma.hpp>",
     "#include <pineforge/source/pine_ta_series_stats.hpp>",
     "#include <pineforge/source/pine_ta_series_osc.hpp>",
+    "::pineforge::source::ticker_id_prefix",
+    "::pineforge::source::ticker_id_ticker",
     "pineforge::source::PineStrategyHost",
     "pineforge::source::ExitAlertTexts",
     "pineforge::source::PineStrategyConfig",
