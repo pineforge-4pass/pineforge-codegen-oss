@@ -1357,11 +1357,14 @@ class SecurityEmitter:
 
     def _request_part_given(self, sec_id: int, index: int, value: str) -> str:
         """``value`` as a request gives it to the chart for part ``index`` of a
-        written tuple. The requested bars keep a point of their own, which
-        nothing that the chart writes reaches."""
-        if self._points_have_names and (
-                self._request_part_cpp_types.get((sec_id, index)) == "ChartPoint"):
+        written tuple. The requested bars keep a point, a map or a matrix of
+        their own, which nothing that the chart writes reaches."""
+        cpp_type = self._request_part_cpp_types.get((sec_id, index))
+        if self._points_have_names and cpp_type == "ChartPoint":
             return f"this->_pf_points_.copy({value})"
+        if self._is_nullable_collection_cpp_type(cpp_type):
+            return ("[](auto _pf_v) { return _pf_v.is_na() ? _pf_v : _pf_v.copy(); }"
+                    f"({value})")
         return value
 
     def _emit_runtime_security_evaluator(self, item: dict, lines: list[str]) -> None:

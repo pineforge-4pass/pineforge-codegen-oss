@@ -287,10 +287,11 @@ int main() {
 """
 
 
-def _shown(source: str, names, closes, *, parts: int, chart: str) -> list[list[float]]:
+def _shown(source: str, names, closes, *, parts: int, chart: str,
+           head: str = HEAD) -> list[list[float]]:
     """What the script's variables ``names`` hold on each bar of the chart."""
     output = run_emitted_tu(
-        transpile(HEAD + source + "".join(f"plot({name})\n" for name in names)),
+        transpile(head + source + "".join(f"plot({name})\n" for name in names)),
         DRIVER
         .replace("@NAMES@", " << ' ' << ".join(names))
         .replace("@CLOSES@", ", ".join(map(str, closes)))

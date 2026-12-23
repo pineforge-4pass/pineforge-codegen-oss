@@ -6,6 +6,10 @@ meets, and empties the slots it did not come by. It runs before a calculation
 starts, and never while a checkpoint can still be gone back to, so neither a
 local nor a checkpoint holds a number that it frees.
 
+A request whose lines run on its own bars has objects of its own
+(codegen/requested_run.py). It frees them the same way as its next bar opens,
+while its members and its stores stand in the place of the chart's.
+
 Which holders a script has is read from the C++ types of its members and of its
 objects' fields. A type that names an object in a form that is not listed here
 gives the script no collection: its program loses every line between the marks,
@@ -173,6 +177,11 @@ def object_lines(*lines: str) -> list[str]:
     return [pad + OBJECT_MEMORY_BEGIN, *lines, pad + OBJECT_MEMORY_END]
 
 
+def requested_collector(sec_id: int) -> str:
+    """The function that frees the objects of a request's own lines."""
+    return f"_pf_requested_collect_{sec_id}_"
+
+
 def without_object_memory(cpp: str) -> str:
     """The same program with nothing about the memory of its objects."""
     return _BLOCK.sub("", cpp)
@@ -238,17 +247,18 @@ def object_memory(cg, declarations: list[str]) -> str | None:
     if not all(_can_walk(cpp, forms) for cpp in (
             *holders.values(), *(cpp for held in fields.values() for _, cpp in held))):
         return None
-    # The copies that the lines of a request have (codegen/requested_run.py).
-    requested = {sec_id: held for sec_id, run in cg._requested_runs.items()
-                 if (held := [(index, name) for index, name in enumerate(run.members)
-                              if name in holders])}
     # The engine keeps the copies of a request whose timeframe only the run
     # knows, so the class does not reach what they hold.
-    if any(item.get("runtime_context")
-           and (item["sec_id"] in requested or not holders.keys().isdisjoint(
-               cg._runtime_security_member_names(item["sec_id"])))
+    if any(item.get("runtime_context") and not holders.keys().isdisjoint(
+               cg._runtime_security_member_names(item["sec_id"]))
            for item in cg._security_calls):
         return None
+    # Each collection, and the members it starts from.
+    collections = {cg._object_collect_cpp_name: list(holders)}
+    for sec_id, run in cg._requested_runs.items():
+        if run.objects:
+            collections[requested_collector(sec_id)] = [
+                name for name in run.members if name in holders]
 
     reach = cg._object_walk_cpp_name
     undo = f"this->{cg._udt_undo_coordinator_member_name}"
@@ -277,35 +287,31 @@ def object_memory(cg, declarations: list[str]) -> str | None:
         lines.append(one_type(record, *(
             f"{reach}<decltype({record}::{field})>::walk(value.{field}, script);"
             for field, _ in held)))
-    lines.extend([
-        f"inline void GeneratedStrategy::{cg._object_collect_cpp_name}() {{",
-        f"    if (!{undo}.collection_due({every_store('used')})) return;",
-        # An open bar of a request can still go back to them.
-        *(f"    if (this->_pf_requested_kept_{sec_id}_) return;" for sec_id in requested),
-        *(f"    {reach}<decltype(GeneratedStrategy::{name})>::walk(this->{name}, *this);"
-          for name in holders),
-        *(f"    if (this->_pf_requested_now_{sec_id}_) {reach}<decltype(GeneratedStrategy::{name})>"
-          f"::walk(this->_pf_requested_now_{sec_id}_->_pf_value_{index}, *this);"
-          for sec_id, held in requested.items() for index, name in held),
-    ])
-    if fields:
+    for function, members in collections.items():
         lines.extend([
-            "    // An object keeps what its fields hold. Each one is looked into once,",
-            "    // so objects that point at each other come to an end.",
-            "    for (bool more = true; more;) {",
-            "        more = false;",
+            f"inline void GeneratedStrategy::{function}() {{",
+            f"    if (!{undo}.collection_due({every_store('used')})) return;",
+            *(f"    {reach}<decltype(GeneratedStrategy::{name})>::walk(this->{name}, *this);"
+              for name in members),
         ])
-        for name in fields:
+        if fields:
             lines.extend([
-                f"        while (const auto* record = this->{stores[name]}.next_reached()) {{",
-                f"            {reach}<{cg._udt_record_cpp_type(name)}>::walk(*record, *this);",
-                "            more = true;",
-                "        }",
+                "    // An object keeps what its fields hold. Each one is looked into once,",
+                "    // so objects that point at each other come to an end.",
+                "    for (bool more = true; more;) {",
+                "        more = false;",
             ])
-        lines.append("    }")
-    lines.extend([
-        f"    {undo}.collected({every_store('free_unreached')});",
-        "}",
-        OBJECT_MEMORY_END,
-    ])
+            for name in fields:
+                lines.extend([
+                    f"        while (const auto* record = this->{stores[name]}.next_reached()) {{",
+                    f"            {reach}<{cg._udt_record_cpp_type(name)}>::walk(*record, *this);",
+                    "            more = true;",
+                    "        }",
+                ])
+            lines.append("    }")
+        lines.extend([
+            f"    {undo}.collected({every_store('free_unreached')});",
+            "}",
+        ])
+    lines.append(OBJECT_MEMORY_END)
     return "\n".join(lines)

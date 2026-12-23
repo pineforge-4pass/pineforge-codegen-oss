@@ -36,6 +36,12 @@ passes() =>
     for i = 1 to 3
         s := adds(i)
     s
+type Sum
+    float total = 0.0
+gathers() =>
+    var o = Sum.new()
+    o.total += close
+    o.total
 chosen = bar_index >= 0 ? "60" : str.tostring(bar_index)
 walks() =>
     s = 0.0
@@ -63,6 +69,8 @@ ROWS = {
     "an_indicator": ("close > 5.0 ? mean() : -1.0", (NA, -1, 8, -1, 9.5, -1, 9, 7)),
     # 1 + 2 + 3 for each bar.
     "a_loop": ("passes()", (6, 12, 18, 24, 30, 36, 42, 48)),
+    # 7, then 9, 10, 8 and 6 more.
+    "an_object": ("close > 5.0 ? gathers() : -1.0", (7, -1, 16, -1, 26, -1, 34, 40)),
     # The close and the one before it, in a function and in a line of the script.
     "a_walk_over_a_list": ("walks()", (NA, 10, 12, 13, 14, 12, 10, 14)),
     "a_line_that_walks_over_a_list": ("walked", (NA, 10, 12, 13, 14, 12, 10, 14)),

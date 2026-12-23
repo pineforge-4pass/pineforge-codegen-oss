@@ -703,7 +703,7 @@ _CPP_TEMPORARY_PATTERN = re.compile(
     r"|_req_sec_(?:lower_tf_)?\d+(?:_\d+)?|_precalc_\w+|(?:_pf_closed)?_sec\d+_\w+"
     r"|_pf_(?:sec|rec)_missing_\d+|_pf_sec_(?:missed|currency|rate)_\d+|_eval_security_\d+"
     r"|_RuntimeSec\d+|_runtime_(?:feed|request)_\d+"
-    r"|_PFRequested(?:State|Kept)_\d+|_pf_requested_(?:now|kept|at|result|lines)_\d+_"
+    r"|_PFRequested(?:State|Kept)_\d+|_pf_requested_(?:now|kept|at|result|lines|collect)_\d+_"
     r"|_ta_\w+_\d+(?:(?:_cs|__ni|_u)\d+)*"
     r"|_prev_fixnan_\d+(?:(?:_cs|__ni|_u)\d+)*|_result__ta_\w+"
     r"|_(?:hist_call|series_arg|udf_series_arg|fn_global_hist)_\d+"

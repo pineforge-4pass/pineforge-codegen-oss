@@ -11,6 +11,7 @@ The same text runs for the chart and for a request. What differs is what it
 finds: while the lines run, the request's own copies of the variables, the
 indicators and the histories they name change places with the members of the
 strategy, and the requested bar stands for the chart's (``_PFRequestedRun``).
+So do the stores of the script's objects, if the lines use any.
 A function that both of them call needs no second text either. The copies are
 made as a run starts, ahead of the first bar.
 
@@ -42,7 +43,7 @@ from .graph_journal import MAP_READ, MATRIX_READ
 from .helpers import cpp_code_only
 from .host_members import HOST_MEMBER_NAMES
 from .memory_sites import _REQUEST_CONTEXTS
-from .object_memory import _member_types
+from .object_memory import _member_types, object_lines, requested_collector
 from .run_stops import list_room
 from .tables import ARRAY_JOURNAL_READ_METHODS, DRAWING_ARENA, SECURITY_BAR_FIELD_EXPRS
 
@@ -163,7 +164,8 @@ class _Run:
     before: list      # the pieces that lead to the lines
     lines: list       # the lines the request asks for
     after: list       # what the end of a bar does for the pieces
-    members: list     # what the request has a copy of
+    members: list     # what the request has for itself
+    objects: bool     # whether the stores of the script's objects are among them
     types: list       # the C++ types of the parts of its value
     values: list      # the C++ that gives them
     silent: list      # the functions its text names that only the chart runs
@@ -325,16 +327,13 @@ class RequestedRunEmitter:
 
     @cached_property
     def _requested_members(self) -> dict[str, str]:
-        """The members a request can have a copy of, or, for the stores of
-        objects, that its lines use, in the order of their declarations, each
-        with its C++ type."""
-        shared = {
-            getattr(self, "_udt_undo_coordinator_member_name", None),
-            getattr(self, "_array_journal_member_name", None)}
+        """The members a request can have for itself, in the order of their
+        declarations, each with its C++ type."""
+        journal = getattr(self, "_array_journal_member_name", None)
         members = {
             name: cpp for name, cpp in _member_types(
                 self, self._runtime_security_declarations).items()
-            if name not in shared and not self._history_version_clock_member(name)}
+            if name != journal and not self._history_version_clock_member(name)}
         members.update((member, "std::pair") for member, _node in self._period_members.values())
         if self._requested_streams is not None:
             members[self._requested_streams] = "std::array"
@@ -347,8 +346,11 @@ class RequestedRunEmitter:
 
     @cached_property
     def _requested_stores(self) -> frozenset:
-        """The stores of the script's objects, which the chart and its requests share."""
-        return frozenset(self._udt_arena_member_name(name) for name in self._udt_defs)
+        """The stores of the script's objects, and what undoes a change of one."""
+        if not self._udt_defs:
+            return frozenset()
+        return frozenset((self._udt_undo_coordinator_member_name,
+                          *map(self._udt_arena_member_name, self._udt_defs)))
 
     @cached_property
     def _requested_kinds(self) -> tuple[dict, dict]:
@@ -511,7 +513,8 @@ class RequestedRunEmitter:
     def _requested_run(self, item: dict) -> _Run | None:
         """How the lines of ``item`` run on the requested bars. None where
         they can't: they read the value of another request, or what they give
-        can't be held, or an object would have to be put back."""
+        can't be held, or holds an object, which the chart can't look into:
+        it stands in the request's own store."""
         payload = item["expr_node"]
         parts = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         types = self._requested_types(item)
@@ -539,27 +542,22 @@ class RequestedRunEmitter:
             return None
         own = [lines[place] for place in sorted(lines)]
         pieces, named, functions = self._requested_choice(own)
-        copies = [name for name in members if name in named and name not in self._requested_stores]
         plan = self._retained_alias_plan
         if (any(_RESULTS.match(name) for name in named)
                 or not named.isdisjoint(getattr(self, "_array_journal_members", {}))
-                or not named.isdisjoint((*plan.sources.values(), *plan.copies.values()))):
+                or not named.isdisjoint((*plan.sources.values(), *plan.copies.values()))
+                or any("::pfudt::" in cpp_type for cpp_type in types)):
             return None
-        if (not named.isdisjoint(self._requested_stores)
-                or any("::pfudt::" in members[name] for name in copies)):
-            # An object is not put back with the variables that hold it.
-            info = self._security_eval_info[item["sec_id"]]
-            if (item.get("is_lower_tf_array") or info.get("lookahead_on")
-                    or info.get("lookahead_expr") or any(
-                        self.ctx.strategy_params.get(setting) is True for setting in (
-                            "calc_on_order_fills", "calc_on_every_tick",
-                            "calc_on_every_history_tick"))):
-                return None
+        objects = not named.isdisjoint(self._requested_stores)
+        if objects:
+            # An object can lead to one of any other type.
+            named |= self._requested_stores
         self._requested_retimed |= functions
         return _Run(
             before=[piece for piece in pieces if piece.place < own[0].place], lines=own,
             after=[piece for piece in pieces if piece.place > own[0].place],
-            members=copies, types=types, values=values,
+            members=[name for name in members if name in named], objects=objects,
+            types=types, values=values,
             silent=[name for name in named if _LOGS.fullmatch(name)
                     or _ORDERS.fullmatch(name) and name in HOST_MEMBER_NAMES])
 
@@ -597,10 +595,6 @@ class RequestedRunEmitter:
             "        if (_pf_new) {",
             f"            {count}",
             f"            {at}._pf_timeframe = {self._security_timeframe_expr(sec_id)};",
-            f"            {kept}.reset();",
-            f"            if (!_pf_finished) {kept}.emplace(*{now});",
-            f"        }} else if ({kept}) {{",
-            f"            {kept}->_pf_put_back(*{now});",
             "        }",
         ))
         if self._script_has_input_source():
@@ -613,9 +607,18 @@ class RequestedRunEmitter:
                 f"            else {at}._pf_sources[_pf_i].update(_pf_fields[_pf_i]);",
                 "        }",
             ))
+        # What puts an object back goes to the store it was taken from, so both
+        # happen while the request's own stand in the place of the chart's.
         lines.extend((
             f"        if (_pf_new || {kept}) {{",
             f"            _PFRequestedRun<_PFRequestedState_{sec_id}> _pf_run(*this, *{now}, {at}, bar);",
+            "            if (_pf_new) {",
+            *(object_lines(f"                {requested_collector(sec_id)}();")
+              if run.objects else ()),
+            f"                if (!_pf_finished) {kept}.emplace(*this);",
+            "            } else {",
+            f"                {kept}->_pf_put_back(*this);",
+            "            }",
             f"            {result} = _pf_requested_lines_{sec_id}_();",
             "        }",
             f"        if (_pf_finished) {kept}.reset();",
@@ -711,8 +714,8 @@ class RequestedRunEmitter:
         if (not _BAR_NAMES.isdisjoint(names) or not _BAR_NAMES.isdisjoint(behind)
                 or not behind.isdisjoint(("pine_bar_index", "get_input_source"))):
             return True
-        # A store holds the objects of the chart and of the requests alike, and
-        # what a request gives is its own.
+        # An object that an evaluator makes changes none of the chart's, and what
+        # a request gives is its own.
         own = {name for name in self._requested_members.keys() - self._requested_stores
                if _RESULTS.match(name) is None}
         if not writes.isdisjoint(own):
@@ -828,13 +831,28 @@ class RequestedRunEmitter:
         members = list(enumerate(run.members))
         state, kept = f"_PFRequestedState_{sec_id}", f"_PFRequestedKept_{sec_id}"
         observed = "".join(f", _pf_value_{index}" for index, _name in members)
+        values = {index: f"_pf_script.{name}" for index, name in members}
+        copies = {index: f"_pf_other._pf_value_{index}" for index in values}
+        if run.objects:
+            # A request begins without objects: its stores are new ones.
+            undo = run.members.index(self._udt_undo_coordinator_member_name)
+            for index, name in members:
+                if name in self._requested_stores:
+                    values[index] = copies[index] = f"&_pf_value_{undo}"
+            del values[undo], copies[undo]
+
+        def first(values: dict[int, str]) -> str:
+            return ", ".join(f"_pf_value_{index}({value})" for index, value in values.items())
+
         lines.append(f"    struct {state} {{")
         lines.extend(f"        decltype(GeneratedStrategy::{name}) _pf_value_{index};"
                      for index, name in members)
-        copied = ", ".join(f"_pf_value_{index}(_pf_script.{name})" for index, name in members)
-        lines.extend((
+        lines.append(
             f"        explicit {state}(const GeneratedStrategy& _pf_script)"
-            + (f" : {copied} {{}}" if copied else " { (void)_pf_script; }"),
+            + (f" : {first(values)} {{}}" if values else " { (void)_pf_script; }"))
+        if run.objects:
+            lines.append(f"        {state}(const {state}& _pf_other) : {first(copies)} {{}}")
+        lines.extend((
             "        void _pf_exchange(GeneratedStrategy& _pf_script) {",
             "            using std::swap;",
             *(f"            swap(_pf_value_{index}, _pf_script.{name});" for index, name in members),
@@ -861,17 +879,16 @@ class RequestedRunEmitter:
         lines.extend(
             f"        {f'typename {of(name)}::snapshot_type' if traits else f'decltype(GeneratedStrategy::{name})'}"
             f" _pf_value_{index};" for index, name in members)
-        copied = ", ".join(
-            f"_pf_value_{index}({of(name)}::take(_pf_state._pf_value_{index}))" if traits
-            else f"_pf_value_{index}(_pf_state._pf_value_{index})" for index, name in members)
+        values = {index: f"{of(name)}::take(_pf_script.{name})" if traits else f"_pf_script.{name}"
+                  for index, name in members}
         lines.extend((
-            f"        explicit {kept}({state}& _pf_state)"
-            + (f" : {copied} {{}}" if copied else " { (void)_pf_state; }"),
-            f"        void _pf_put_back({state}& _pf_state) const {{",
-            *(f"            {of(name)}::restore(_pf_state._pf_value_{index}, _pf_value_{index});"
-              if traits else f"            _pf_state._pf_value_{index} = _pf_value_{index};"
+            f"        explicit {kept}(GeneratedStrategy& _pf_script)"
+            + (f" : {first(values)} {{}}" if values else " { (void)_pf_script; }"),
+            "        void _pf_put_back(GeneratedStrategy& _pf_script) const {",
+            *(f"            {of(name)}::restore(_pf_script.{name}, _pf_value_{index});"
+              if traits else f"            _pf_script.{name} = _pf_value_{index};"
               for index, name in members),
-            "            (void)_pf_state;",
+            "            (void)_pf_script;",
             "        }",
             "        void observe_owned_storage(pineforge::OwnedStorage& _pf_out) const noexcept {",
             f"            pineforge::observe_owned_members(_pf_out{observed});",
@@ -882,6 +899,8 @@ class RequestedRunEmitter:
             f"    _PFRequestedBar _pf_requested_at_{sec_id}_;",
             f"    std::optional<std::tuple<{', '.join(run.types)}>> _pf_requested_result_{sec_id}_;",
         ))
+        if run.objects:
+            lines.extend(object_lines(f"    void {requested_collector(sec_id)}();"))
 
     def _requested_run_member_names(self, sec_id: int) -> list[str]:
         """The members of a request's calculation, of which each context of a

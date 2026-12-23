@@ -5669,6 +5669,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             # stays as it is while something holds it, and only a varip can.
             new_objects_stay = self._varip_can_hold_object()
             made_in = "_pf_checkpoint_generation_" if new_objects_stay else "0"
+            # A request that has lines of its own has objects of its own too.
+            change_places = any(
+                item.get("own_lines") is not None for item in self._security_calls)
             lines.extend([
                 "template <typename _PFValue>",
                 f"struct {self._checkpoint_traits_cpp_name};",
@@ -5743,6 +5746,20 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 "                entry != _pf_undo_.rend(); ++entry) (*entry)();",
                 "        _pf_undo_.clear();",
                 "    }",
+                *([
+                    "    // While the lines of a request run, its objects and the chart's have",
+                    "    // changed places.",
+                    f"    friend void swap({self._udt_undo_coordinator_cpp_name}& one,",
+                    f"                     {self._udt_undo_coordinator_cpp_name}& other) noexcept {{",
+                    "        std::swap(one._pf_undo_, other._pf_undo_);",
+                    "        std::swap(one._pf_generation_, other._pf_generation_);",
+                    "        std::swap(one._pf_active_, other._pf_active_);",
+                    *object_lines(
+                        "        std::swap(one._pf_due_, other._pf_due_);",
+                        "        std::swap(one._pf_visited_, other._pf_visited_);",
+                    ),
+                    "    }",
+                ] if change_places else ()),
                 "};",
                 "",
                 "template <typename _PFHandle, typename _PFRecord>",
@@ -5977,6 +5994,23 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     "        _pf_records_.resize(snapshot.size);",
                 ]),
                 "    }",
+                *([
+                    "    // Each arena stays attached to its own coordinator, whose contents",
+                    "    // change places too.",
+                    f"    friend void swap({self._udt_arena_template_cpp_name}& one,",
+                    f"                     {self._udt_arena_template_cpp_name}& other) noexcept {{",
+                    "        std::swap(one._pf_records_, other._pf_records_);",
+                    "        std::swap(one._pf_checkpoint_size_, other._pf_checkpoint_size_);",
+                    "        std::swap(one._pf_checkpoint_generation_, other._pf_checkpoint_generation_);",
+                    "        std::swap(one._pf_checkpoint_active_, other._pf_checkpoint_active_);",
+                    *object_lines(
+                        "        std::swap(one._pf_used_, other._pf_used_);",
+                        "        std::swap(one._pf_checkpoint_used_, other._pf_checkpoint_used_);",
+                        "        std::swap(one._pf_free_, other._pf_free_);",
+                        "        std::swap(one._pf_pending_, other._pf_pending_);",
+                    ),
+                    "    }",
+                ] if change_places else ()),
                 "};",
                 "",
             ])
