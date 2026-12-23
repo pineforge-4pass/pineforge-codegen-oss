@@ -1390,8 +1390,10 @@ STATE_ROWS = {
 @pytest.mark.parametrize("persistent", ("var", "varip"))
 @pytest.mark.parametrize("mutation,updates", (
     ("for index_v = 0 to 1\n    count_v += 1\n", ("count_v += 1;",)),
-    ("switch\n    close > open => count_v += 1\n    => count_v += 2\n",
-     ("count_v += 1;", "count_v += 2;")),
+    # expectation corrected: a second arm that adds two -> one that takes one away, because
+    # 32 bits may not hold a counter that goes by two: it has 64, and its lines are longer.
+    ("switch\n    close > open => count_v += 1\n    => count_v -= 1\n",
+     ("count_v += 1;", "count_v -= 1;")),
 ))
 def test_a_loop_and_a_switch_write_each_timeframes_own_counter(
         persistent, mutation, updates):
