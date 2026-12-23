@@ -10,6 +10,7 @@ from ..ast_nodes import (
 )
 from ..binding_memo import BindingMemo
 from ..collection_history import history_annotation
+from ..signatures import method_result
 from ..symbols import PineType, TypeSpec
 
 
@@ -150,6 +151,12 @@ def prepare_array_widths(gen):
             return declarations[(scope, expr.name)], owner
         return declarations.get(("", expr.name)), None
 
+    def called(callee):
+        """The function and its namespace. The member names a method, also on
+        a receiver that is itself a call, a selection or a history read."""
+        fn, ns = gen._resolve_callee(callee)
+        return fn or getattr(callee, "member", None), ns
+
     def spec_of(expr, owner):
         if isinstance(expr, Identifier):
             name = binding(expr.name, owner, expr)
@@ -190,12 +197,12 @@ def prepare_array_widths(gen):
         if isinstance(expr, Subscript):
             return spec_of(expr.object, owner)
         if isinstance(expr, FuncCall):
-            fn, ns = gen._resolve_callee(expr.callee)
+            fn, ns = called(expr.callee)
             if _integer_lower_tf_array(expr):
                 return TypeSpec.array(TypeSpec.primitive("int"))
             if ns in gen._udt_defs and fn == "new":
                 return TypeSpec.udt(ns)
-            if ns is None and fn in {"int", "float", "bool", "string"}:
+            if isinstance(expr.callee, Identifier) and fn in {"int", "float", "bool", "string"}:
                 return TypeSpec.primitive(fn)
             if gen._expr_is_int64_builtin(expr):
                 return TypeSpec.primitive("int")
@@ -215,6 +222,10 @@ def prepare_array_widths(gen):
                     return info.return_type_spec
                 if info.udt_return_type:
                     return TypeSpec.udt(info.udt_return_type)
+            elif _int_array(places := method_result("array", fn)):
+                # The places of a sorted array are whole numbers, whatever the
+                # array holds. Its own type can be unknown to a scan.
+                return places
             if fn in {"copy", "slice", "concat"} | gen._WIDE_ARRAY_ELEMENT_READS:
                 receiver = None
                 if ns == "array":
@@ -374,7 +385,7 @@ def prepare_array_widths(gen):
                                 result.name_specs[key] = spec
             if not isinstance(node, FuncCall):
                 continue
-            fn, ns = gen._resolve_callee(node.callee)
+            fn, ns = called(node.callee)
             callees = gen._wide_callable_args(node)
             for info, bound in callees:
                 for index, actual in bound:
