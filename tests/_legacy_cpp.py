@@ -517,7 +517,7 @@ def without_loop_watchdog(cpp: str) -> str:
         cpp, checks = re.subn(rf"(?m)^ *{timer}\.finish\({count}\);\n", "", cpp)
         assert polls and checks, f"incomplete watchdog {timer}: {polls} polls, {checks} exits"
     if "::kLoopTimeLimitMs" not in cpp:  # An immediate stop still needs the limit.
-        cpp = cpp.replace("inline constexpr int kLoopTimeLimitMs = 2000;\n\n", "", 1)
+        cpp = cpp.replace("inline constexpr int kLoopTimeLimitMs = 60000;\n\n", "", 1)
     # The receipt lists actual host reads. A script that already read bar_index_
     # keeps its entry; only the read contributed by the timer disappears.
     if not re.search(r"\bbar_index_\b", code_only(cpp)):

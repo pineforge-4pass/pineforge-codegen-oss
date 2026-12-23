@@ -631,10 +631,11 @@ Booleans, floating values, strings and smaller integers raise `PF-E5094`
 with `option` and `minimum` arguments.
 
 `loop_timeout_ms` is the wall time available each time a generated Pine
-`for`, `for … in` or `while` is entered. `None` selects **2000 ms**; an
-override is an exact integer from 1 through 2147483647. It is compiled into the strategy;
-it is not a Pine `input`. Invalid types and nonpositive values raise
-`PF-E5094`; integers above the native range raise `PF-E0036`.
+`for`, `for … in` or `while` is entered. `None` selects **60000 ms** (2000 ms in
+1.15.0 and 1.16.0); an override is an exact integer from 1 through 2147483647.
+It is compiled into the strategy; it is not a Pine `input`. Invalid types and
+nonpositive values raise `PF-E5094`; integers above the native range raise
+`PF-E0036`.
 
 Each entry starts a fresh `std::chrono::steady_clock` timer, including loops
 in called functions and requested evaluators. If a helper runs the same loop
@@ -659,8 +660,8 @@ incurs no exit clock read: a loop that executes three iterations per call
 first checks its deadline on the 86th call on that bar. A long-running
 iteration cannot be interrupted, and a loop that never completes 256
 iterations on a bar has no elapsed-time check on that bar.
-An expired timer stops the run through `runtime.error`'s path:
-for example, `Error on bar 17: Pine line 6: loop time limit exceeded (2000 ms)`.
+An expired timer stops the run through `runtime.error`'s path: for example,
+`Error on bar 17: Pine line 6: loop time limit exceeded (60000 ms); loop_timeout_ms sets it`.
 The bar is the zero-based chart bar being processed; the line is the
 one-based Pine loop header. Proven-endless counted loops that already stop
 immediately retain their TradingView stop and report the configured limit.

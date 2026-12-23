@@ -52,11 +52,21 @@ if bar_index == 1
 """
 
 
-def test_default_watchdog_stops_an_endless_while():
+def test_a_loop_has_a_minute_by_default():
+    # The default of docs/PUBLIC_CONTRACT.md. Only the text is compared: the loop
+    # below never ends, so a run would take the whole minute.
+    assert transpile(ENDLESS) == transpile(ENDLESS, loop_timeout_ms=60_000)
+
+
+def test_an_endless_while_stops_at_its_limit_and_names_the_setting():
     skip_if_no_engine_lib()
-    output = run_emitted_tu(transpile(ENDLESS), DRIVER, opt="-O0", label="default loop limit")
-    assert re.search(r"Error on bar 1:.*Pine line 5\b.*\b2000 ms\b", output), output
-    assert int(output.rsplit("|", 1)[1]) >= 2000, output
+    cpp = transpile(ENDLESS, loop_timeout_ms=100)
+    output = run_emitted_tu(cpp, DRIVER, opt="-O0", label="endless while")
+    message, _total, elapsed = output.split("|")
+    assert message == (
+        "Error on bar 1: Pine line 5: loop time limit exceeded (100 ms); loop_timeout_ms sets it"
+    ), output
+    assert int(elapsed) >= 100, output
 
 
 @pytest.mark.parametrize("inner", ["while true", "for i = 0 to i + slack"])
@@ -223,7 +233,9 @@ total += c
     output = _run_with_counting_clock(source, label="later same-bar helper timeout")
     # Each short entry samples at 1 ms. The third entry samples at 1 and 2 ms
     # and stops before its result can be added to total.
-    assert output == "Error on bar 0: Pine line 5: loop time limit exceeded (2 ms)|600|7", output
+    assert output == (
+        "Error on bar 0: Pine line 5: loop time limit exceeded (2 ms); loop_timeout_ms sets it|600|7"
+    ), output
 
 
 def test_short_inner_entries_leave_the_outer_deadline_running():
@@ -235,7 +247,9 @@ for outer = 1 to 256
 """
     output = _run_with_counting_clock(source, label="nested loop entry deadlines")
     message, completed, reads = output.split("|")
-    assert message == "Error on bar 0: Pine line 4: loop time limit exceeded (2 ms)", output
+    assert message == (
+        "Error on bar 0: Pine line 4: loop time limit exceeded (2 ms); loop_timeout_ms sets it"
+    ), output
     assert int(completed) == 256 * (1000 + 4), output
     # The four inner exit samples see 1 ms each; the outer exit sees the whole nest.
     assert int(reads) == 1 + 256 + 4 + 1, output

@@ -190,7 +190,7 @@ transpile(
     libraries: Mapping[str, str] | None = None,   # imported Pine libraries (new in 1.0.0)
     history_capacity: int | None = None,
     drawing_capacity: int | None = None,
-    loop_timeout_ms: int | None = None,   # 2000 ms per loop entry
+    loop_timeout_ms: int | None = None,   # 60000 ms per loop entry
 ) -> str
 ```
 
@@ -201,14 +201,16 @@ and has no input limits). It does not return nonfatal diagnostics (warnings and,
 since 1.5.0, notes); use `transpile_full()` to inspect them.
 
 Each generated `for`, `for … in` and `while` has a wall-time limit of
-**2000 ms per entry**. This default is four times TradingView's 500 ms loop
-limit. To change it, pass e.g.
-`transpile(pine, loop_timeout_ms=100)`, then rebuild the strategy. The
+**60000 ms per entry**, one minute. It stops a loop that never ends.
+TradingView stops a loop after 500 ms. The default here is much longer because
+the clock runs on while a slow or busy machine is held up: the 2000 ms of
+1.15.0 and 1.16.0 also stopped loops that would have ended. To change it, pass
+e.g. `transpile(pine, loop_timeout_ms=100)`, then rebuild the strategy. The
 timer restarts each time the loop is reached, even on the same bar. The
 iteration count carries forward on that bar: after each 256 iterations the
 watchdog checks the current entry's deadline. Exits with a partial count add
 no clock read. An overrun detected at a sample stops the run with the chart
-bar index and the loop's Pine line.
+bar index, the loop's Pine line, the limit and the name of this option.
 
 An inner loop can use a full budget each time it runs, so the total time
 of nested loops can exceed a single limit. Lower `loop_timeout_ms` to

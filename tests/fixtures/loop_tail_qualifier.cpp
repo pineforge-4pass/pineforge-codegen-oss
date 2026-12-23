@@ -134,7 +134,7 @@ static inline std::string _pf_derive_country(const std::string& tickerid) {
 }
 // --- end syminfo derivation helpers ---
 
-inline constexpr int kLoopTimeLimitMs = 2000;
+inline constexpr int kLoopTimeLimitMs = 60000;
 
 struct _pf_LoopWatchdog {
     static constexpr unsigned interval = 256;
@@ -162,7 +162,7 @@ struct _pf_LoopWatchdog {
         if (std::chrono::steady_clock::now() >= deadline)
             pine_runtime_error(std::string("Error on bar ") + std::to_string(bar)
                 + ": Pine line " + std::to_string(line) + ": loop time limit exceeded ("
-                + std::to_string(::kLoopTimeLimitMs) + " ms)");
+                + std::to_string(::kLoopTimeLimitMs) + " ms); loop_timeout_ms sets it");
         return interval;
     }
 

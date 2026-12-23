@@ -29,7 +29,8 @@ def _assert_stop(cpp):
     assert '"Error on bar "' in cpp
     assert '": Loop takes too long to execute (> "' in cpp
     assert '" ms)"' in cpp
-    assert re.search(r"constexpr int kLoopTimeLimitMs = 2000;", cpp)
+    # The default of docs/PUBLIC_CONTRACT.md.
+    assert re.search(r"constexpr int kLoopTimeLimitMs = 60000;", cpp)
     assert "std::to_string(::kLoopTimeLimitMs)" in cpp
     assert "pine_runtime_error(" in cpp
     assert "_for_start_" not in cpp
@@ -418,7 +419,7 @@ def test_nested_chart_loop_is_classified_at_its_own_position():
                     acc += 1
     """))
     assert "Loop takes too long" in cpp
-    assert cpp.count("constexpr int kLoopTimeLimitMs = 2000;") == 1
+    assert cpp.count("constexpr int kLoopTimeLimitMs = 60000;") == 1
     assert re.search(r"for \(int outerIndex =", cpp)
     assert "int walkIndex =" not in cpp
 
@@ -481,7 +482,7 @@ def test_multiple_live_loops_share_the_named_message_limit():
         for secondIndex = 0 to secondIndex + 1
             acc += 1
     """))
-    assert cpp.count("constexpr int kLoopTimeLimitMs = 2000;") == 1
+    assert cpp.count("constexpr int kLoopTimeLimitMs = 60000;") == 1
     assert cpp.count('": Loop takes too long to execute (> "') == 2
 
 

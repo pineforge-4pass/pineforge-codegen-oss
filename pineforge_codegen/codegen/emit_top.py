@@ -163,7 +163,7 @@ LOOP_WATCHDOG_CPP = """struct @TYPE@ {
         if (std::chrono::steady_clock::now() >= deadline)
             pine_runtime_error(std::string("Error on bar ") + std::to_string(bar)
                 + ": Pine line " + std::to_string(line) + ": loop time limit exceeded ("
-                + std::to_string(::kLoopTimeLimitMs) + " ms)");
+                + std::to_string(::kLoopTimeLimitMs) + " ms); loop_timeout_ms sets it");
         return interval;
     }
 

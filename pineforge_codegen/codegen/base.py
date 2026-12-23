@@ -501,7 +501,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._body_ops = ctx.ast.dialect.grammar.operations
         self._history_capacity = history_capacity
         self._drawing_capacity = drawing_capacity
-        self._loop_timeout_ms = 2000 if loop_timeout_ms is None else loop_timeout_ms
+        self._loop_timeout_ms = 60_000 if loop_timeout_ms is None else loop_timeout_ms
         self._loop_watchdog_count = 0
         self._max_bars_back_cap = None
         # How many bars the script asks for of each series, and of the one it
