@@ -12,11 +12,12 @@ import re
 
 import pytest
 
-from pineforge_codegen import transpile
+from pineforge_codegen import _generate, transpile
 from pineforge_codegen.ast_nodes import MethodDef
 from pineforge_codegen.errors import CompileError, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
+from pineforge_codegen.symbols import PineType
 from tests import _series_sma_oracle as oracle
 from tests._compile import compile_cpp, run_emitted_tu
 from tests._list_memory import without_list_memory
@@ -171,6 +172,68 @@ result = 1.add(4)
     assert "_udt_int_add(1, 4)" in cpp
     assert "None()" not in cpp
     compile_cpp(cpp, label="primitive-method-receiver")
+
+
+@pytest.mark.parametrize("result", ["object", "array"])
+@pytest.mark.parametrize("receiver,kind,number,expected", [
+    # On the second bar open is 10 and close is 12.
+    pytest.param("(close + open)", "float", "item", 22, id="sum"),  # 12 + 10
+    pytest.param("(-close)", "float", "item", -12, id="negative"),  # -12
+    pytest.param("(close > open ? 1 : 2)", "int", "item", 1, id="choice"),  # 12 > 10
+    pytest.param("(close > open)", "bool", "item ? 1 : 0", 1, id="comparison"),  # true
+    pytest.param("close[1]", "float", "item", 10, id="history"),  # first close
+    pytest.param('("a" + "b")', "string", "str.length(item)", 2, id="text"),  # "ab"
+    pytest.param("math.abs(open - close)", "float", "item", 2, id="call"),  # abs(-2)
+])
+def test_expression_receiver_keeps_the_method_result(result, receiver, kind, number, expected):
+    if result == "object":
+        body, read = f"Sample.new({number})", "payload.value"
+    else:
+        # Both copies of the receiver count, whatever their value.
+        body, read, expected = "array.from(item, item)", "payload.size()", 2
+    source = f"""//@version=6
+strategy("Method result")
+type Sample
+    float value
+method wrap({kind} item) => {body}
+payload = {receiver}.wrap()
+observed = {read}
+"""
+    _, ctx, cpp, _, _ = _generate(source, check_support=True, filename="<input>")
+    # The declaration has no type hint. Only the method body gives it a type.
+    assert ctx.symbols.resolve("payload").type_spec.kind == (
+        "udt" if result == "object" else "array"
+    )
+    output = run_emitted_tu(
+        cpp, oracle.per_bar_driver(("observed",), closes=(10, 12)),
+        opt="-O0", label=f"method-{kind}-{result}",
+    )
+    assert oracle.per_bar_rows(output, 1, bars=2)[1] == (expected,)
+
+
+def test_numeric_method_result_matches_the_overload_of_the_sum():
+    source = """//@version=6
+strategy("Numeric methods")
+method adjust(int item) => item + 1
+method adjust(float item) => item + 0.5
+a = 2
+b = 3
+c = 3.25
+whole = (a + b).adjust()
+fraction = (a + c).adjust()
+"""
+    _, ctx, cpp, _, _ = _generate(source, check_support=True, filename="<input>")
+    # Adding two ints gives an int; adding 3.25 gives a float.
+    assert ctx.symbols.resolve("whole").pine_type is PineType.INT
+    assert ctx.symbols.resolve("fraction").pine_type is PineType.FLOAT
+    assert re.search(r"\bwhole = [^;]*\b_udt_int_adjust(?:_cs\d+)?\(", cpp)
+    assert re.search(r"\bfraction = [^;]*\b_udt_float_adjust(?:_cs\d+)?\(", cpp)
+    output = run_emitted_tu(
+        cpp, oracle.per_bar_driver(("whole", "fraction"), closes=(10,)),
+        opt="-O0", label="numeric-method-results",
+    )
+    # The int method adds 1 to 2 + 3. The float method adds 0.5 to 2 + 3.25.
+    assert oracle.per_bar_rows(output, 2, bars=1) == [(6, 5.75)]
 
 
 @pytest.mark.parametrize("receiver,owner", [("First.off", "First"), ("aliasValue", "Second")])

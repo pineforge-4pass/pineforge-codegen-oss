@@ -183,6 +183,7 @@ from ..request_objects import NOT_GIVEN_ANNOTATION
 from ..security_contexts import resolve_ticker, ticker_symbol_arg
 from ..session_reads import exit_alert_texts, ignored_order_arguments
 from ..symbols import (
+    SCALAR_TYPE_NAMES,
     PineType,
     TypeSpec,
     method_receiver_type_name,
@@ -497,6 +498,12 @@ class CallVisitor:
         # its slot (a packed color or a particular enum's ordinal).
         notes = getattr(receiver, "annotations", None) or {}
         receiver_spec = notes.get("scalar_method_receiver") or self._type_spec_from_expr(receiver)
+        if receiver_spec is None and not any(
+            f"{kind}.{member}" in self._func_info_map for kind in SCALAR_TYPE_NAMES
+        ):
+            # Only scalar methods can use the C++ fallback. Don't walk the
+            # receiver again when none of them has this name.
+            return None, None
         if receiver_spec is None and isinstance(receiver, Identifier):
             receiver_spec = self._scalar_receiver_spec(receiver, member)
         if receiver_spec is None:

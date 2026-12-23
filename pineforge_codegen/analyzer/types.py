@@ -557,7 +557,12 @@ class TypeHelper:
                 return TypeSpec.primitive("string")
             targs = self._template_args_from_call(value)
             if isinstance(cal, MemberAccess):
-                typed_receiver_spec = self._type_spec_from_expr(cal.object)
+                # The call already chose a scalar overload in its lexical
+                # scope. Reuse it without walking the receiver's operands.
+                typed_receiver_spec = (
+                    (cal.object.annotations or {}).get("scalar_method_receiver")
+                    or self._type_spec_from_expr(cal.object)
+                )
                 if (ns == "array" and func in ARRAY_TYPED_RESULTS
                         and typed_receiver_spec is None
                         and ValueBindings.has_value_binding(cal.object)):

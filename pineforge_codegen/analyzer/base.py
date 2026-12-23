@@ -8745,57 +8745,40 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             # untyped parameter history read; resolve receiver + args here and
             # apply the same deferred map-history gate as regular UDFs before
             # codegen can emit the parameter as a scalar double.
-            receiver_spec = self._type_spec_from_expr(obj)
+            receiver_spec = (
+                (obj.annotations or {}).get("scalar_method_receiver")
+                or self._type_spec_from_expr(obj)
+            )
             receiver_type_name = self._method_type_name(obj, receiver_spec, member)
             # ``color.rgb(1, 2, 3)`` beside ``float color`` has no receiver.
             has_receiver = not ValueBindings.names_namespace(obj)
+            primitive_type = PineType.UNKNOWN
             if (has_receiver and self._method_signatures
                     and f"{receiver_type_name}.{member}" not in self._method_signatures):
                 exact = self._scalar_method_receiver(obj)
+                if receiver_spec is None and exact is None:
+                    # Prefer the Pine type of the expression. The visitor
+                    # alone can give a float for an integer builtin.
+                    primitive_type = self._primitive_pine_type_from_spec(
+                        self._operator_operand_type(obj))
+                    if primitive_type == PineType.UNKNOWN:
+                        primitive_type = self._lexical_receiver_type(obj)
+                    if (primitive_type == PineType.UNKNOWN
+                            and receiver_pine_type.value in SCALAR_TYPE_NAMES):
+                        primitive_type = receiver_pine_type
+                    if primitive_type.value in SCALAR_TYPE_NAMES:
+                        name = self._method_type_name(
+                            obj, TypeSpec.primitive(primitive_type.value), member)
+                        exact = TypeSpec.primitive(name)
+                if ((exact.name if exact is not None else receiver_type_name) == "int"
+                        and f"int.{member}" not in self._method_signatures):
+                    # Without a method of its own, a whole number takes the float one.
+                    exact = TypeSpec.primitive("float")
                 if exact is not None and f"{exact.name}.{member}" in self._method_signatures:
-                    # Carry the lexical proof through request copies. The
-                    # chart and the requested bars must call the same method.
+                    # Return queries and request copies need the same method.
                     obj.annotations = {**(obj.annotations or {}), "scalar_method_receiver": exact}
                     receiver_spec = exact
                     receiver_type_name = exact.name
-            primitive_type = PineType.UNKNOWN
-            if has_receiver and receiver_spec is None and self._method_signatures:
-                # Record exact scalar expression bindings for request payload
-                # substitution without changing ordinary method return/state
-                # inference. The coarse visitor types casts such as int(x) as
-                # float, so query primitive expressions with lexical types.
-                receiver_types: dict[str, PineType] = {}
-                for child, _depth in iter_ast_nodes(obj):
-                    if isinstance(child, Identifier):
-                        sym = self._symbols.resolve(child.name)
-                        if sym is not None and (
-                            sym.type_spec is None or sym.type_spec.kind == "primitive"
-                        ):
-                            receiver_types[child.name] = sym.pine_type
-                primitive_type = self._callsite_primitive_expr_type(
-                    obj, receiver_types,
-                )
-                if primitive_type in {
-                    PineType.INT, PineType.FLOAT, PineType.BOOL,
-                    PineType.STRING, PineType.COLOR,
-                }:
-                    type_name = self._method_type_name(
-                        obj, TypeSpec.primitive(primitive_type.value), member)
-                    method_key = f"{type_name}.{member}"
-                    if method_key in self._method_signatures:
-                        binding = self._bind_typed_method_call(method_key, node)
-                        declaration = self._method_signatures[method_key].declaration
-                        notes = declaration.annotations if declaration is not None else None
-                        qualifiers = (notes or {}).get("method_param_qualifiers")
-                        if qualifiers and qualifiers[0] and self._is_source_form(node):
-                            self._parameter_qualifiers.check(
-                                declaration, [obj, *binding.args_by_param], method_key,
-                            )
-            if (has_receiver and "int" in (receiver_type_name, primitive_type.value)
-                    and f"int.{member}" not in self._method_signatures
-                    and f"float.{member}" in self._method_signatures):
-                # Without a method of its own, a whole number takes the float one.
-                self._bind_typed_method_call(f"float.{member}", node)
             if (has_receiver and receiver_type_name is None
                     and primitive_type == PineType.UNKNOWN
                     and not (isinstance(obj, Identifier)
@@ -9341,6 +9324,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             )
         return bound
 
+    def _lexical_receiver_type(self, receiver: ASTNode) -> PineType:
+        """Read a scalar receiver using the names visible at the call."""
+        receiver_types: dict[str, PineType] = {}
+        for child, _depth in iter_ast_nodes(receiver):
+            if isinstance(child, Identifier):
+                sym = self._symbols.resolve(child.name)
+                if sym is not None and (
+                    sym.type_spec is None or sym.type_spec.kind == "primitive"
+                ):
+                    receiver_types[child.name] = sym.pine_type
+        return self._callsite_primitive_expr_type(receiver, receiver_types)
+
     def _receiver_method_key(self, receiver: ASTNode, name: str) -> str | None:
         """The key of the typed method ``name`` of ``receiver``'s type, if any.
 
@@ -9349,19 +9344,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         """
         spec = self._type_spec_from_expr(receiver)
         if spec is None:
-            receiver_types: dict[str, PineType] = {}
-            for child, _depth in iter_ast_nodes(receiver):
-                if isinstance(child, Identifier):
-                    sym = self._symbols.resolve(child.name)
-                    if sym is not None and (
-                        sym.type_spec is None or sym.type_spec.kind == "primitive"
-                    ):
-                        receiver_types[child.name] = sym.pine_type
-            primitive = self._callsite_primitive_expr_type(receiver, receiver_types)
-            if primitive in {
-                PineType.INT, PineType.FLOAT, PineType.BOOL,
-                PineType.STRING, PineType.COLOR,
-            }:
+            primitive = self._lexical_receiver_type(receiver)
+            if primitive.value in SCALAR_TYPE_NAMES:
                 spec = TypeSpec.primitive(primitive.value)
         type_name = self._method_type_name(receiver, spec, name)
         if type_name is None:

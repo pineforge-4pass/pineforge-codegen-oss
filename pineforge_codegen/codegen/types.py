@@ -3769,22 +3769,11 @@ class TypeInferer:
                         or udt_return in self._udt_defs):
                     return TypeSpec.udt(udt_return)
             if isinstance(node.callee, MemberAccess):
-                receiver_spec = self._type_spec_from_expr(
-                    node.callee.object
-                )
-                receiver_name = self._method_type_name(
-                    node.callee.object, receiver_spec, node.callee.member)
-                method_info = (
-                    getattr(self, "_func_info_map", {}).get(
-                        f"{receiver_name}.{node.callee.member}"
-                    )
-                    if receiver_name is not None
-                    else None
-                )
-                if (
-                    method_info is not None
-                    and getattr(method_info, "is_udt_method", False)
-                ):
+                # Use the same overload as the call, even when the receiver
+                # has no TypeSpec of its own, as in (close - open).read().
+                recv_spec, method_info = self._typed_user_method_info(
+                    node.callee.object, node.callee.member)
+                if method_info is not None:
                     return_spec = (self._own_result_spec(method_info, node)
                                    or self._array_return_spec(method_info))
                     if return_spec is not None:
@@ -3820,12 +3809,12 @@ class TypeInferer:
                         else None
                     )
                 if (
-                    receiver_spec is not None
-                    and receiver_spec.kind == "udt"
-                    and receiver_spec.name in self._udt_defs
+                    recv_spec is not None
+                    and recv_spec.kind == "udt"
+                    and recv_spec.name in self._udt_defs
                     and node.callee.member == "copy"
                 ):
-                    return receiver_spec
+                    return recv_spec
             # ticker.* constructors (inherit/standard/heikinashi) return a symbol
             # string; without this the member-type inference defaults to double
             # and a ``haTicker = ticker.heikinashi(...)`` global mis-declares as
@@ -3895,7 +3884,6 @@ class TypeInferer:
             if namespace in self._udt_defs and func_name in {"new", "copy"}:
                 return TypeSpec.udt(namespace)
             if isinstance(node.callee, MemberAccess):
-                recv_spec = self._type_spec_from_expr(node.callee.object)
                 member_name = node.callee.member
                 if (result := array_result_spec(member_name, recv_spec)) is not None:
                     return result
@@ -3903,18 +3891,6 @@ class TypeInferer:
                     result = self._map_call_spec(member_name, recv_spec)
                     if result is not None:
                         return result
-                receiver_name = method_receiver_type_name(recv_spec)
-                if receiver_name is not None:
-                    method_info = getattr(
-                        self, "_func_info_map", {}
-                    ).get(
-                        f"{receiver_name}.{member_name}"
-                    )
-                    return_spec = getattr(
-                        method_info, "return_type_spec", None
-                    )
-                    if return_spec is not None:
-                        return return_spec
                 # The member names the method. ``_resolve_callee`` reports none
                 # when the receiver is itself a call, a selection or a history
                 # read.
@@ -5475,14 +5451,8 @@ class TypeInferer:
                             f"{receiver_name}.{expr.callee.member}"
                         )
                 if callee_info is None:
-                    receiver_spec = self._type_spec_from_expr(receiver)
-                    receiver_name = method_receiver_type_name(
-                        receiver_spec
-                    )
-                    if receiver_name is not None:
-                        callee_info = self._func_info_map.get(
-                            f"{receiver_name}.{expr.callee.member}"
-                        )
+                    _, callee_info = self._typed_user_method_info(
+                        receiver, expr.callee.member)
             if callee_info is None:
                 return False
             if callee_info.name in self.ctx.func_copies_by_type:
