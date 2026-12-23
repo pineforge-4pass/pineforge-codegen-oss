@@ -945,7 +945,10 @@ Unknown starts are not refused by this diagnostic.
 
 The matrix functions that work with numbers take a matrix of ints as they take
 one of floats, whatever gives the matrix. `PF-E2095` refuses a matrix of another
-type. `PF-E5002` and `PF-E5031` stay in the catalog and are no longer reported.
+type.
+
+`PF-E5002`, `PF-E5031` and `PF-W1505` stay in the catalog so readers can
+interpret older diagnostics. PineForge no longer reports these codes.
 
 Translator changes must follow the
 [emission invariant](../AGENTS.md#emission-invariant). Missing lowerings require
@@ -961,7 +964,8 @@ Every `Diagnostic` (in `transpile_full(...)["diagnostics"]`, in a
 
 - `code`: a stable string `PF-<S><NNNN>`. `E` and `W` are historical identity
   prefixes, not the severity: the eleven codes that became notes in 1.5.0
-  keep their `PF-W` codes. Its first digit is the area that spells the text: `0`
+  kept their `PF-W` codes, including the retired `PF-W1505`. The first digit
+  identifies the area that spells the text: `0`
   source (lexer, parser, limits), `1` support checker and requests, `2`
   analysis, `3` `request.security`, `4` libraries and imports, `5` code
   generation, `6` array and matrix history, `7` `ta.*`. The support checker
@@ -975,9 +979,8 @@ Every `Diagnostic` (in `transpile_full(...)["diagnostics"]`, in a
   envelope), and a `CompileError` can carry them beside its errors. The catalog
   declares each code's severity and the diagnostic carries it; read it, never
   infer it from the `E` / `W` prefix or from the words of a message ("visual
-  only", "display"). A note is a classification, not a statement that results
-  are unaffected: PF-W1505, a note, describes EMA seeding that can differ from
-  TradingView at the start of a run.
+  only", "display"). For example, `PF-W1508` is a note that a call such as
+  `plot(close)` has no effect in a backtest.
 - `args`: an object of named values, raw: identifiers, types, keywords and
   Pine spellings as strings, counts as JSON numbers; never quoting, backticks
   or a formatted number.
@@ -1030,17 +1033,16 @@ or markup.
 The receiver examples in `tests/fixtures/diagnostic_notes/receiver.json`
 specify this compatibility rule; they are not evidence of an app deployment.
 
-Since 1.5.0 the reviewed warning-to-note migration is exactly PF-W1505,
+In 1.5.0 eleven warnings became notes: PF-W1505,
 PF-W1508, PF-W1509, PF-W1525, PF-W1526, PF-W1527, PF-W1528, PF-W1529,
-PF-W1530, PF-W1531 and PF-W1532, each a warning in 1.4.0. All other
-severities and all stable codes are unchanged. At that migration, every existing
+PF-W1530, PF-W1531 and PF-W1532. All other severities and all stable codes
+stayed the same. At that migration, every existing
 message, hint, explanation and argument definition was unchanged, and no
 existing key of a `Diagnostic`, a JSON diagnostic, the catalog or the envelopes
 was renamed or removed: `severity` gained the value `note` and `user_message`
 was added, while `code`, `args`,
-`message`, `hint`, `line`, `col` and `endCol` kept their values. PF-W1505's
-message, hint and explanation describe both EMA seeding modes and the
-`series_origin_ms` run option (a text change only).
+`message`, `hint`, `line`, `col` and `endCol` kept their values. PineForge
+no longer reports PF-W1505, the note about how `ta.ema` starts.
 The prior catalog and pin remain explicit legacy fixtures beside the exact
 delta in `tests/fixtures/diagnostic_notes/`. PF-W1509 remains a legacy
 template alias: the existing text classifier selects PF-W1508 when those
@@ -1051,9 +1053,7 @@ says "visual only" or "display" does not make its code one. PF-W1508 and
 PF-W1509 describe a call PineForge skips as visual only (`plot(...)`,
 `table.new(...)`). PF-W1525 to PF-W1532 describe an earnings, dividends,
 splits, financial, footprint or other-symbol request whose value reaches only
-display and alert sinks and is lowered to `na`. PF-W1505 describes the
-`ta.ema` seeding caveat, a note by the explicit acceptance of the
-initialization-note foundation. Five diagnostics that also speak of
+display and alert sinks and is lowered to `na`. Five diagnostics that also speak of
 visual-only or display-only handling remain warnings: PF-W1502 (a `color(...)`
 cast), PF-W1506 (`color.from_gradient`), PF-W1507 (a drawing setter that drops
 color, style or size), PF-W1078 (a visual or style constant) and PF-W1552 (a
@@ -1063,56 +1063,19 @@ declared severity as well: executable missing feeds, partial risk support,
 ignored trading values, repainting, numerical approximations, lossy values and
 invalid arguments stay warnings or errors.
 
-PF-W1505 is a static note: the support checker emits it at each `ta.ema` call
-it visits, with no condition on the run, an input or the timeframe, and nothing
-in this revision suppresses or qualifies it per call. Its text describes
-both run modes; changing this text does not change generated C++ or seeding.
+Since engine 1.15.0, a chart's `ta.ema` returns `na` for the first
+`length - 1` bars, then starts with the average of the first `length`
+values, as on TradingView. The EMAs in `ta.macd`, `ta.tsi` and `ta.kc`
+start the same way. If TradingView's chart had earlier bars, its `ta.ema`,
+`ta.rsi`, `ta.rma` and `ta.atr` are further along. Give PineForge those
+earlier bars too.
 
-By default, `ta.ema` seeds from the first value of the data PineForge runs and
-is finite from bar 0. The same holds for `ta.macd` and `ta.tsi`, which embed
-EMA. This seed matches TradingView when its chart had history before
-your range, as a normal chart does: the seed difference has decayed by then.
-When the TradingView reference run starts where your range starts, TradingView
-instead returns `na` for the first `length-1` bars, seeds from the SMA of the
-first `length` bars at bar `length-1`, and then applies the EMA recursion.
-`ta.kc` and `ta.kcw` already start that way in every run: the generated code
-applies the warm-up to their EMA basis, so their middle band is `na` until the
-Pine length is warm, including bar 0 (`tests/test_kc_middle_band.py` pins this
-against a standalone `ta.ema`).
-
-An engine that has the run option `series_origin_ms` takes it through the run's
-`syminfo`: epoch milliseconds of the open time of the first bar of the series the
-TradingView reference ran on; an engine without it ignores the key. When that
-origin is your range start, declaring it gives `ta.ema`, `ta.macd` and `ta.tsi`
-the same `na` interval, SMA seed and subsequent recursion. It also starts
-`request.security` series at the first whole
-higher-timeframe bucket at or after the origin; plain security expressions
-stay `na` until the first completed higher-timeframe bar. A wrong declared
-origin gives wrong values. The option has no defined meaning in a live run
-and must not be set there. `ta.rsi`, `ta.rma` and `ta.atr` already seed from
-the SMA; this note does not apply to them. No migration step is required;
-undeclared runs are unchanged.
-
-For a measured TradingView reference that starts at the range start, 37 of
-336 exit comments differ by default, including 5 finite values where
-TradingView is `na`; none differ with the origin declared. Across six corpus
-cases, default runs add, drop or shift 1 to 3 trades in the first days; all six
-are exact with the declared origin.
-
-This static note does not establish startup adequacy. The selected-window
-consumer may show its startup sentence only for a known finite shortfall in
-bars of that site's evaluation-context timeframe; absence is not parity.
-No sidecar exists yet, at
-compile time or at run time: this revision emits no `call_site_id` and no
-startup fact. The subsequent startup inventory and extraction must bind a
-versioned sidecar to Pine/generated identities, and share `call_site_id` and
-the exact source range with the diagnostic rather than joining by text; until
-that work lands, the static notes remain unconditional. Input-bound lengths retain
-the input name or expression; runs/trials resolve submitted values and studies
-retain searched ranges. Recursive adequacy and seeding facts remain separate
-and may be unknown. The typed consumer fixtures (`warmup_consumer.py` and
-`warmup_handoff.json` in `tests/fixtures/diagnostic_notes/`) describe that
-later handoff; they are contract examples, not transpiler output.
+The engine run option `series_origin_ms` (epoch milliseconds) is for a
+TradingView chart that begins later than your data. The script's
+calculations, `ta.ema` included, start with the first bar that opens at or
+after that time. Requested series start at 00:00 UTC of that date, unless
+`security_range_start_ms` names another one. A wrong time gives wrong
+values, and the option has no defined meaning in a live run.
 
 A code is never removed or reused, and a changed meaning gets a new code
 (`tests/fixtures/diagnostic_codes_pin.json` pins each code's severity,

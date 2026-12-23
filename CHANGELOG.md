@@ -24,6 +24,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 
 [#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
 
+- Fixed: `ta.ema` no longer gets the note `PF-W1505`. It said an EMA starts from its first value, which the engine stopped doing by default in 1.15.0.
 - Fixed: `strategy.exit()` written by position now has `limit` in the sixth place and `loss` in the seventh, as on TradingView. They had changed places, so a limit price written there counted as a loss in ticks. The results of a script that writes its exits this way change; exits that give their levels by name stay as they were.
 - Fixed: Inside `request.security` and `request.security_lower_tf`, an argument of a script's own function that changes something is now worked out once, before the function and in the order of its parameter list, as on TradingView. In `f(q.pop(), q.pop())` the array lost one element for every place where the function read a parameter, in the order of the function's text. Arguments given by name follow the parameter list too, and an argument whose parameter the function never mentions is not worked out.
 - Fixed: A method's variable whose history is read now keeps its own storage when the script, a function or another method uses the same name. Until now a function that read the script's variable got the method's value, and two such methods shared one history ([#782](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/782)).

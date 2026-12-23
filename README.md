@@ -295,13 +295,12 @@ built from — identifiers, types, keywords and numbers, raw.
 An `E` code is an error. A `W` code can be a warning or, since 1.5.0, a note:
 read its declared `level` (`severity` in JSON entries and the catalog).
 A note is a nonfatal, informational diagnostic, and it keeps
-the `PF-W` code it had as a warning. Eleven codes are notes: PF-W1505 (the
-`ta.ema` initial-warmup approximation, reported at every `ta.ema` call as a
-general caveat, not a measured shortfall), PF-W1508 and PF-W1509 (a call such as
-`plot` or `alert` that has no effect in a backtest) and PF-W1525 to PF-W1532 (a
-request for outside data whose value reaches only display and alert sinks,
-lowered to `na`). Every other diagnostic keeps its severity, the other
-visual-only and display-only ones included; the catalog is authoritative.
+the `PF-W` code it had as a warning. PF-W1508 and its alias PF-W1509 describe
+a call such as `plot` or `alert` that has no effect in a backtest. PF-W1525
+to PF-W1532 describe requests for outside data used only for display or
+alerts, which PineForge replaces with `na`. The catalog keeps PF-W1505 for
+older diagnostics, but `ta.ema` no longer gets that note. Other visual and
+display diagnostics can still be warnings.
 
 ```python
 from pineforge_codegen import diagnostics_catalog, transpile_full

@@ -347,7 +347,7 @@ def test_binding_refuses_what_is_no_object(inventory):
 
 # Input metadata of three kinds (string, int, symbol), strategy() parameters, a
 # same-ticker daily request, a feed read by a trade, and the two diagnostics
-# this script raises: ta.ema's warmup note and bar_index's window warning.
+# this script raises: plot's visual-only note and bar_index's window warning.
 METADATA = (
     '//@version=6\n'
     'strategy("metadata", overlay = true, initial_capital = 10000, pyramiding = 2)\n'
@@ -359,6 +359,7 @@ METADATA = (
     'feed = request.security(other, "240", close)\n'
     'if mode == "fast" and e > daily and feed > 0 and bar_index > 0\n'
     '    strategy.entry("L", strategy.long)\n'
+    'plot(e)\n'
 )
 
 

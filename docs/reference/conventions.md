@@ -31,8 +31,8 @@ or not, keep their variants (`_bounded_family_polymorphism`;
 the transpiler. Carry `SourceLocation` so users can map back to the
 Pine line/col. Diagnostics inside the support checker use
 `Level.WARNING` for divergences-but-not-broken, `Level.NOTE` (`_note`)
-only for the eleven informational codes named under `support_checker`
-above, `Level.ERROR` otherwise.
+only for the calls and requests described as notes in
+[Support contracts](support-contracts.md), `Level.ERROR` otherwise.
 - **UDT array fields.** TradingView holds the array a UDT field is built
 from, and keeps a `var` array's value per bar: a push through `h.xs`
 reaches `a`, while an object kept from an earlier bar reads the array as

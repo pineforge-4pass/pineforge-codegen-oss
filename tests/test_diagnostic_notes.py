@@ -24,6 +24,15 @@ DELTA = json.loads((FIXTURES / "delta.json").read_text())
 NOTE_CODES = set(DELTA["severity_changes"])
 TEXT_DELTAS = {
     **DELTA["text_changes"],
+    # Engine 1.15.0 changed the default. Keep the historical message and hint
+    # from the frozen catalog delta, and check the new explanation just as strictly.
+    "PF-W1505": {
+        **DELTA["text_changes"]["PF-W1505"],
+        "explanation": (
+            "PineForge no longer reports this note. Since engine 1.15.0, a chart EMA "
+            "starts by default with the average of the first length values."
+        ),
+    },
     "PF-W2001": {
         "message": (
             "Untyped parameter ''{param}'' of callable ''{callee}'' receives {shared} "
@@ -40,7 +49,6 @@ TEXT_DELTAS = {
         ),
     },
 }
-EMA_SEED_TEXT_DELTA = TEXT_DELTAS["PF-W1505"]
 BEFORE = json.loads((FIXTURES / "catalog.before.json").read_text())["codes"]
 PRODUCT_BEFORE = json.loads((FIXTURES / "product.before.json").read_text())
 CATALOG_ENTRY_ADDITIONS = {
@@ -618,34 +626,6 @@ def test_receiver_compatibility_vectors():
         assert render(case["user_message"], case["args"]) == case["expected_text"]
 
 
-def test_typed_warmup_handoff_keeps_identity_range_units_and_inputs():
-    import runpy
-    types = runpy.run_path(str(FIXTURES / "warmup_consumer.py"))
-    fixture = json.loads((FIXTURES / "warmup_handoff.json").read_text())
-    sites = fixture["sites"]
-    assert {site["context"] for site in sites} == {"chart", "same_symbol_request", "other_symbol_request"}
-    assert {site["length"]["kind"] for site in sites} == {"constant", "input", "unknown"}
-    for site in sites:
-        assert set(site) == types["Site"].__required_keys__
-        assert set(site["source_range"]) == types["SourceRange"].__required_keys__
-        assert site["startup_unit"] == "bars_of_evaluation_context_timeframe"
-        assert site["required_startup_bars"] is None  # no invented convergence threshold
-        assert site["recursive_adequacy"] == "unknown" and site["has_unbounded_state"]
-        diagnostic = {"call_site_id": site["call_site_id"], "source_range": dict(site["source_range"])}
-        assert types["same_site"](diagnostic, site)
-        diagnostic["source_range"]["end_col"] += 1
-        assert not types["same_site"](diagnostic, site)
-        assert not types["same_site"]({"message": "This EMA may need more earlier bars to initialize."}, site)
-    input_site = next(site for site in sites if site["length"]["kind"] == "input")
-    assert input_site["length"]["input_name"] and input_site["length"]["expression"]
-    assert input_site["length"]["value"] is None
-    assert {row["scope"] for row in fixture["effective_inputs"]} == {"run", "trial", "study"}
-    for row in fixture["effective_inputs"]:
-        assert set(row) == types["ResolvedLength"].__required_keys__
-        assert types["same_site"](row, input_site)
-        assert row["searched_range"] if row["scope"] == "study" else row["submitted_value"]
-
-
 def _glue():
     namespace = {}
     path = Path(__file__).resolve().parents[1] / "gate" / "glue.py"
@@ -694,11 +674,43 @@ def test_math_keyword_interfaces_keep_exact_diagnostics(case):
     }
 
 
-def _restore_ema_seed_text(text):
-    """Undo only the declared message/hint literals on the live product side."""
-    for field in ("message", "hint"):
-        text = text.replace(EMA_SEED_TEXT_DELTA[field], BEFORE["PF-W1505"][field])
-    return text
+def _interface_case(case):
+    """Retire PF-W1505 on the frozen side only, keeping every other row in order."""
+    name = case["name"]
+    rows = PRODUCT_BEFORE["interfaces"][name]["python"]
+    wire = json.loads(PRODUCT_BEFORE["wire"][name])
+    text = PRODUCT_BEFORE["text"].get(name)
+    if "PF-W1505" not in case["controls"]:
+        return case, rows, wire, text
+
+    # Both snapshots start with the old EMA note. chart_ema already has a
+    # second note for plot(x), so it still exercises the note severity.
+    assert rows[0]["code"] == wire["diagnostics"][0]["code"] == "PF-W1505"
+    rows = rows[1:]
+    wire["diagnostics"] = wire["diagnostics"][1:]
+    controls = dict(case["controls"])
+    controls["PF-W1508"] = controls.pop("PF-W1505")
+    case = {**case, "controls": controls}
+    if name == "error_with_note":
+        # Use the frozen visual_only call and its two rows at the same line
+        # and column. The request.seed error stays on line 4 in every format.
+        call = "t = table.new(position.top_right, 1, 1)"
+        case["source"] = case["source"].replace("x = ta.ema(close, 20)", call)
+        visual = PRODUCT_BEFORE["interfaces"]["visual_only"]
+        rows = visual["python"] + rows
+        wire["diagnostics"] = visual["envelope"]["diagnostics"] + wire["diagnostics"]
+        # The opening parenthesis of table.new is at column 14 on line 3.
+        message = rows[0]["message"]
+        old = f'<input>:3:11: {BEFORE["PF-W1505"]["message"]}; '
+        new = f"<input>:3:14: {message}; "
+        wire["error"] = new + wire["error"].removeprefix(old)
+        text = {
+            "error": new + text["error"].removeprefix(old),
+            "format": (f"warning[ANALYZER]: {message}\n  --> <input>:3:14\n"
+                       f"    |\n 3 | {call}\n    |              ^\n\n"
+                       + text["format"].split("\n\n", 1)[1]),
+        }
+    return case, rows, wire, text
 
 
 def _without_risk_setup(cpp):
@@ -711,6 +723,7 @@ def _without_risk_setup(cpp):
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
 def test_real_interfaces_keep_notes_and_short_sentences(case):
+    case, expected_python, expected_wire, text = _interface_case(case)
     source = case["source"]
     failure = None
     try:
@@ -736,27 +749,16 @@ def test_real_interfaces_keep_notes_and_short_sentences(case):
         assert entry["user_message"] == diagnostics_catalog()["codes"][diagnostic.code]["user_message"]
         assert entry["message"] == (diagnostic.message + " — " + diagnostic.hint
                                     if diagnostic.hint else diagnostic.message)
-    baseline = PRODUCT_BEFORE["interfaces"][case["name"]]
     normalized = copy.deepcopy(envelope)
     python_rows = []
     for d, row in zip(diagnostics, normalized["diagnostics"]):
         row.pop("user_message")
         level = "warning" if d.code in NOTE_CODES else d.level.value
         row["severity"] = level
-        message, hint = d.message, d.hint
-        if d.code == "PF-W1505":
-            assert message == EMA_SEED_TEXT_DELTA["message"]
-            assert hint == EMA_SEED_TEXT_DELTA["hint"]
-            message = _restore_ema_seed_text(message)
-            hint = _restore_ema_seed_text(hint)
-            row["message"] = _restore_ema_seed_text(row["message"])
         python_rows.append({"severity": level, "phase": d.phase.value,
                             "location": asdict(d.location) if d.location else None,
-                            "message": message, "hint": hint, "code": d.code, "args": d.args})
-    assert python_rows == baseline["python"]
-    if "error" in normalized:
-        normalized["error"] = _restore_ema_seed_text(normalized["error"])
-    expected_wire = json.loads(PRODUCT_BEFORE["wire"][case["name"]])
+                            "message": d.message, "hint": d.hint, "code": d.code, "args": d.args})
+    assert python_rows == expected_python
     if "cpp" in normalized and "cpp" in expected_wire:
         normalized["cpp"] = _without_risk_setup(
             without_trade_history_policy(legacy_tickerid_cpp(normalized["cpp"])))
@@ -767,10 +769,9 @@ def test_real_interfaces_keep_notes_and_short_sentences(case):
             expected_wire["cpp"] = with_checked_ta(expected_wire["cpp"], precalc=True)
     assert json.dumps(normalized) == json.dumps(expected_wire)
     if failure:
-        text = PRODUCT_BEFORE["text"][case["name"]]
-        assert _restore_ema_seed_text(str(failure)) == text["error"]
+        assert str(failure) == text["error"]
         legacy_levels = [replace(d, level=Level.WARNING) if d.code in NOTE_CODES else d for d in diagnostics]
-        assert _restore_ema_seed_text(CompileError(legacy_levels).format(source)) == text["format"]
+        assert CompileError(legacy_levels).format(source) == text["format"]
         if any(d.level == Level.NOTE for d in diagnostics):
             assert "note[ANALYZER]:" in failure.format(source)
 
