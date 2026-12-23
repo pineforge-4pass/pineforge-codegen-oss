@@ -130,7 +130,8 @@ from .strategy_declaration import DECLARATION_CONSTANTS, NamedConstant
 from .color_constants import color_literal_to_int64 as _color_literal_to_int64
 from .drawing import ALL_DRAWING_METHODS
 from .helpers import (
-    na_preserving_int_cast, pine_index_int_cast, requested_string_global, unary_sign_cpp,
+    na_preserving_int_cast, number_cpp, pine_index_int_cast, requested_string_global,
+    unary_sign_cpp,
 )
 from .memory_sites import note_list, note_list_call
 from .period_text import PERIOD_TEXT_NAME
@@ -290,7 +291,7 @@ class ExprVisitor:
 
     def _ordinary_expr(self, node):
         if isinstance(node, NumberLiteral):
-            return str(node.value)
+            return number_cpp(node.value)
         if isinstance(node, StringLiteral):
             return self._cpp_std_string(node.value)
         if isinstance(node, BoolLiteral):
@@ -915,7 +916,7 @@ class ExprVisitor:
             if isinstance(val, bool):
                 return "true" if val else "false"
             if isinstance(val, (int, float)):
-                return str(val)
+                return number_cpp(val)
             if isinstance(val, str):
                 return self._cpp_std_string(val)
         # TA runtime-reset lowering: an input-backed var renders as its
@@ -1651,13 +1652,14 @@ class ExprVisitor:
             identity = self._reference_equality_cpp(node)
             if identity is not None:
                 return identity
-        # An int-literal-only ``+ - *`` tree whose exact value leaves int32 is
-        # a 64-bit Pine int (``90 * 24 * 60 * 60 * 1000`` = 7 776 000 000);
-        # C++ ``int`` literal arithmetic would wrap it. Fold it here and spell
-        # the value as a 64-bit literal. In-range trees are emitted as before.
+        # C++ ``int`` literal arithmetic would wrap an int-literal-only
+        # ``+ - *`` tree whose value leaves int32 (``90 * 24 * 60 * 60 * 1000``
+        # = 7 776 000 000). Fold it here and spell the value as a 64-bit
+        # literal or a double. In-range trees are emitted as before.
         folded = self._rewritten_int_literal(node)
         if folded is not None:
-            return f"static_cast<int64_t>({folded}LL)"
+            return (str(float(folded)) if self._emitted_value_is_double(node)
+                    else f"static_cast<int64_t>({folded}LL)")
         if (is_long_chain(node) and self._infer_type(node) == "double"
                 and self._emitted_value_is_double(node)):
             return self._long_chain_cpp(
@@ -1688,8 +1690,7 @@ class ExprVisitor:
 
     def _binop_cpp(self, node: BinOp, left: str, right: str) -> str:
         """The C++ of one operation over its rendered operands."""
-        if (self._arithmetic_has_wide_int_operand(node)
-                or self._int_product_is_double(node)
+        if (self._int_operation_is_double(node)
                 and not any(map(self._emitted_value_is_double, (node.left, node.right)))):
             return self._left_operand_first(
                 node, left, right,

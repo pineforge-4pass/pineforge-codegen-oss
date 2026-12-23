@@ -37,11 +37,11 @@ CALLS = {
     "by_a_default": (
         "{passed}(x, y = 2.5) => str.tostring(y)\n",
         "{passed}(1, 2)", "{passed}(1)", "2,2.5"),
-    # A decimal has no room for the last digit of the first whole number, so
-    # there both would be the same.
+    # Recorded on TradingView: a whole number has no room for the last digit of
+    # 9007199254740993 either, so it isn't greater than the one before it.
     "with_a_large_number": (
         "{passed}(x) => str.tostring(x > 9007199254740992)\n",
-        "{passed}(2.5)", "{passed}(9007199254740993)", "false,true"),
+        "{passed}(2.5)", "{passed}(9007199254740993)", "false,false"),
     # Both arms give the same, and 128 paths lead to the first helper.
     "on_many_paths": (
         "{passed}0(x) => {shown}(x)\n" + "".join(

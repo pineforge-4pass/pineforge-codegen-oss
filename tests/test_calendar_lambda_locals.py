@@ -11,7 +11,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen.codegen.helpers import NamingHelper
 from pineforge_codegen.codegen.security import SecurityEmitter
 from pineforge_codegen.codegen.visit_call import _timestamp_calendar_lambda
-from tests._numeric_expected import integer_arithmetic, integer_to_double
+from tests._numeric_expected import wide_arithmetic
 
 
 HEADER = '//@version=6\nstrategy("calendar locals")\n'
@@ -168,7 +168,7 @@ def test_calendar_locals_survive_mutable_request_names(calendar, name, read, sum
     _assert_calendar_locals(body)
     # The potentially missing integer is staged before the unchanged calendar lambda.
     left, calendar_prefix = sum_prefix[1:].split(" + ", 1)
-    operands = f"auto _pna_l = ({left}); auto _pna_r = ({calendar_prefix}"
+    operands = f"auto _pf_wide_l = ({left}); auto _pf_wide_r = ({calendar_prefix}"
     assert operands in body
     timezone = (
         'std::string("Asia/Taipei")' if '"Asia/Taipei"' in calendar
@@ -184,9 +184,9 @@ def test_calendar_locals_survive_mutable_request_names(calendar, name, read, sum
         + CALENDAR_BODY
     )
     # Pin the entire store: ordered captures, unchanged calendar bytes, both
-    # original-type guards, conditional int64 result, pre-operation casts and
-    # the final na-preserving conversion to the request's double result.
-    expected = integer_to_double(integer_arithmetic(left, "+", calendar_value))
+    # original-type guards and the sum of two doubles. Recorded on TradingView:
+    # a whole number has 53 bits, and nothing bounds int(close).
+    expected = wide_arithmetic(left, "+", calendar_value)
     assert body.count(f"_req_sec_0 = {expected};") == 1
     assert "pine_year(bar.timestamp, syminfo_.timezone)" in body  # Fields use the requested bar.
 
@@ -653,13 +653,14 @@ def test_native_type_names_preserve_distinct_authored_bindings(opt):
         for member in (safe, f"pf_safe_{name}", f"pf_safe_{name}_2", state):
             # Every one of them holds int(<float series>), which is a 64-bit int.
             assert f"Series<int64_t> {member};" in cpp
-        expected = integer_to_double(integer_arithmetic(f"{state}[1]", "+", calendar))
+        # A sum with a number that nothing bounds is one of doubles.
+        expected = wide_arithmetic(f"{state}[1]", "+", calendar)
         assert cpp.count(f"_req_sec_{2 * index} = {expected};") == 1
         other = 2 * index + 1
-        expected_escapes = integer_to_double(integer_arithmetic(
+        expected_escapes = wide_arithmetic(
             f"_sec{other}_pf_safe_{name}[1]", "+",
             f"_sec{other}_pf_safe_{name}_2[1]",
-        ))
+        )
         assert cpp.count(f"_req_sec_{other} = {expected_escapes};") == 1
 
     driver = r"""

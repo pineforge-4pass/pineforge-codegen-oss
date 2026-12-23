@@ -515,16 +515,17 @@ previous() =>
     if bar_index > 0
         stamp := na
     stamp[1]
-var int saved = bar_index == 0 ? 9007199254740993 : na
+var int saved = bar_index == 0 ? 9007199254740991 : na
 if bar_index > 0
     saved := na
 prior = saved[1]
 requested = request.security(syminfo.tickerid, "2", previous())
 plot(na(prior) ? requested : prior)
 """)
+    # The largest whole number that isn't kept as a double.
     assert "Series<int64_t> saved" in cpp
     assert "saved.push(na<int64_t>());" in cpp
-    assert "? (9007199254740993) : (na<int64_t>())" in cpp
+    assert "? (9007199254740991) : (na<int64_t>())" in cpp
     assert "saved.update(na<int64_t>());" in cpp
     assert "Series<double> saved" not in cpp
     assert "Series<int64_t>> _security_helper_series_int_;" in cpp

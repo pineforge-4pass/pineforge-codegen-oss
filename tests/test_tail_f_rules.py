@@ -285,15 +285,15 @@ def test_an_int_product_is_64_bit():
 
 
 def test_a_product_has_64_bits_whoever_reads_it():
-    """A variable takes ``n * 7200000`` and a ``/`` reads ``n * 3``: one rule
+    """A variable takes ``n * 3600000`` and a ``/`` reads ``n * 3``: one rule
     works out both in 64 bits, na-aware (TradingView's tape
     ``silent2_tv/cgs2_int64_products``; see also
     ``tests/test_e2e_cgint7_compositions.py``)."""
-    cpp = transpile(HEAD + 'var int n = 400\nn += 1\nm = n * 7200000\nq = (n * 3) / 2\n'
+    cpp = transpile(HEAD + 'var int n = 400\nn += 1\nm = n * 3600000\nq = (n * 3) / 2\n'
                     'x = m + q\n' + TAIL)
-    assert "(n * 7200000)" not in cpp
+    assert "(n * 3600000)" not in cpp
     from tests._numeric_expected import integer_arithmetic
-    assert integer_arithmetic("n", "*", "7200000") in cpp
+    assert integer_arithmetic("n", "*", "3600000") in cpp
     assert integer_arithmetic("n", "*", "3") in cpp
 
 

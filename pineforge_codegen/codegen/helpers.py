@@ -41,6 +41,20 @@ NUMERIC_OPERATOR_CPP_TYPE = "double"
 PINE_FLOAT_COMPARISON_BAND = 1e-10
 
 
+def whole_operation(op: str, left: int, right: int) -> int:
+    """``left op right`` for ``+``, ``-`` and ``*`` of whole numbers as
+    TradingView works it out: in a double, so each step is rounded to 53 bits
+    and 9007199254740992 + 1 stays 9007199254740992."""
+    left, right = float(left), float(right)
+    return int(left + right if op == "+" else left - right if op == "-" else left * right)
+
+
+def number_cpp(value: int | float) -> str:
+    """A number the script states, in C++. A whole number from 2 to the 53rd
+    on is a double there, as every number that can grow so far."""
+    return str(float(value) if type(value) is int and abs(value) >= 1 << 53 else value)
+
+
 def operator_cpp_type(node, infer_type) -> str:
     """The type used for an operator when inferring a destination."""
     if isinstance(node, BinOp):

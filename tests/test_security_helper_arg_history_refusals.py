@@ -90,10 +90,11 @@ _ROWS = [
     pytest.param(_Case(
         "f(x) => x[1]\n", "(f(close > open) ? 1 : 0)", (0, 1, 1, 1, 1),
     ), id="bool-argument"),
-    # The times are 0 to 4 hours. As a double the number would lose its last 1.
+    # The times are 0 to 4 hours. Recorded on TradingView: 9007199254740993 is
+    # equal to 9007199254740992.
     pytest.param(_Case(
         "f(x) => x[1]\n", "(f(time + 9007199254740993) - 9007199254740992) * 1.0",
-        (_NA, 1, 3600001, 7200001, 10800001),
+        (_NA, 0, 3600000, 7200000, 10800000),
     ), id="integer-beyond-a-double"),
 ]
 

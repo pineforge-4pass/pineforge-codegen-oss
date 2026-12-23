@@ -112,10 +112,8 @@ def _max_query_calls(monkeypatch, method_name, source, limit=None):
 
 
 @pytest.mark.parametrize("method_name, body", [
-    pytest.param("_crosses_wide_int_boundary", _self_reassignments,
-                 id="boundary-self-reassignments"),
-    pytest.param("_crosses_wide_int_boundary", _doubled_declarations,
-                 id="boundary-doubled-declarations"),
+    pytest.param("_int_range", _self_reassignments, id="range-self-reassignments"),
+    pytest.param("_int_range", _doubled_declarations, id="range-doubled-declarations"),
     pytest.param("_expr_returns_wide_int", _doubled_remainders,
                  id="provenance-doubled-declarations"),
     pytest.param("_func_int_return_uses_wide_history", _doubled_callable_remainders,

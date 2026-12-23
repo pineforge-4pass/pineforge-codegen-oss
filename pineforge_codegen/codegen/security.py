@@ -13193,7 +13193,7 @@ class SecurityEmitter:
         wide = (expr_node.op in ("+", "-", "*") and self._may_leave_int32(expr_node)
                 and not any(self._security_emits_double(side, helper_binding_stack)
                             for side in sides))
-        if wide and self._int_product_is_double(expr_node):
+        if wide and self._int_operation_is_double(expr_node):
             return self._left_operand_first(
                 expr_node, left, right,
                 lambda a, b: self._wide_value_arithmetic_cpp(expr_node, a, b))
@@ -15590,7 +15590,7 @@ class SecurityEmitter:
             if node.op in ("+", "-", "*"):
                 return (self._security_emits_double(node.left, helper_binding_stack, depth + 1)
                         or self._security_emits_double(node.right, helper_binding_stack, depth + 1)
-                        or self._int_product_is_double(node))
+                        or self._int_operation_is_double(node))
         if isinstance(node, UnaryOp) and node.op in ("-", "+"):
             return self._security_emits_double(node.operand, helper_binding_stack, depth + 1)
         if isinstance(node, Ternary):

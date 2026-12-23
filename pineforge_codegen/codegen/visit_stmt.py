@@ -1062,7 +1062,7 @@ class StmtVisitor:
             text = target_read if target_read.endswith("[0]") else f"std::move({target_read})"
             return self._rejoin_string_units(f"({text} + {val_cpp})")
         expression = BinOp(left=target_node, op=op[0], right=value_node)
-        if (self._int_product_is_double(expression)
+        if (self._int_operation_is_double(expression)
                 and not any(map(self._emitted_value_is_double, (target_node, value_node)))):
             return self._wide_value_arithmetic_cpp(expression, target_read, val_cpp)
         if (target_type != "std::string" and series_type != "double"

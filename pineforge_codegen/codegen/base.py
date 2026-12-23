@@ -353,7 +353,7 @@ from .ascii import ascii_cpp
 from .collection_history import CollectionHistoryEmitter
 from .helpers import (
     CPP_RESERVED, INLINE_HISTORY_KINDS, SESSION_FLAG_MEMBERS, NamingHelper,
-    checked_int_length, cpp_code_only, pine_truth_cast,
+    checked_int_length, cpp_code_only, number_cpp, pine_truth_cast,
 )
 from .constant_fold import FoldedBinding, fold_numeric_expression
 from .heikinashi import MARKED_TICKER_ID_CALLS, TICKER_ID_CALLS
@@ -1636,24 +1636,6 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # flags share the class-member namespace with those fresh members, so
         # allocating the flags here would not yet have the complete collision
         # inventory.
-
-        self._discard_wide_int_constant_folds()
-
-    def _discard_wide_int_constant_folds(self) -> None:
-        """Read widened callable values from their emitted storage.
-
-        A callable's constant result is worked out without the wide
-        parameter's binary64 boundary: an exact integer difference can
-        disagree with what the callable returns. Resolve those dependencies only
-        after the callable and collection inventories have been initialized.
-        Aliases follow their declaration bindings through the same query.
-        """
-        for stmt in self.ctx.ast.body:
-            if (isinstance(stmt, VarDecl)
-                    and stmt.name in self._known_vars
-                    and stmt.name not in self._input_backed_vars
-                    and self._crosses_wide_int_boundary(stmt.value, None, set())):
-                self._known_vars.pop(stmt.name)
 
     def _scalar_var_init_depends_on_runtime_input(self, init_ast) -> bool:
         """Whether a nominally constant initializer depends on input state.
@@ -7674,7 +7656,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 if isinstance(val, bool):
                     return "true" if val else "false"
                 if isinstance(val, (int, float)):
-                    return str(val)
+                    return number_cpp(val)
                 return f'std::string("{self._cpp_string_escape(val)}")'
             return name
 
@@ -7922,6 +7904,3 @@ class DeclarationReads(CodeGen):
         if value is not None:
             return FoldedBinding(value, known_scalar_cpp_type(value))
         return known_values[node.name]
-
-    def _arithmetic_checks_integer_na(self, node):
-        return self._chart()._arithmetic_checks_integer_na(node)

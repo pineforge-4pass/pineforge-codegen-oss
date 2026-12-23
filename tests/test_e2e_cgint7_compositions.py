@@ -111,15 +111,15 @@ def test_the_int_products_tape_replays(replays):
 
 
 def test_a_product_has_one_form_whoever_reads_it():
-    cpp = transpile(HEAD + 'var int n = 400\nn += 1\nr = (n * 7200000) % 1000000007\n'
+    cpp = transpile(HEAD + 'var int n = 400\nn += 1\nr = (n * 3600000) % 1000000007\n'
                     'var st = array.new_int(1, 42)\nv = (array.get(st, 0) * 48271) % 2147483647\n'
-                    'w = n * 7200000\nq = (n * 3) / 2\nx = r + v + w + q\n'
+                    'w = n * 3600000\nq = (n * 3) / 2\nx = r + v + w + q\n'
                     'if x > 0\n    strategy.entry("L", strategy.long)\n')
     lines = {line.strip().split(" = ", 1)[0]: line.strip() for line in cpp.splitlines()
              if line.strip()[:2] in ("r ", "v ", "w ", "q ")}
     # The na-aware 64-bit product, under the % and without one.
     for name in ("r", "w"):
-        assert integer_arithmetic("n", "*", "7200000") in lines[name]
+        assert integer_arithmetic("n", "*", "3600000") in lines[name]
     # The same for an array element, and under a division.
     product = integer_arithmetic("n", "*", "3")
     # Both products require the full result family, original-type guards

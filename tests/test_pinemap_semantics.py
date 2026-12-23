@@ -679,11 +679,11 @@ pairs.put("b", 2)
         assert "auto __pf_map_iter_0 = pairs;" not in cpp
     else:
         assert "for (auto __pf_map_key_0 :" not in cpp
-    from tests._numeric_expected import int64_store, integer_arithmetic
+    from tests._numeric_expected import integer_arithmetic
     # The scalar return retains the parameter's identity through its na guard.
-    # Nothing bounds the total, so the function gives 64 bits. Recorded on
-    # TradingView: a whole number has 64 bits.
-    expected = int64_store(integer_arithmetic("total", "+", parameter))
+    # Nothing bounds the total, so the function gives a double. Recorded on
+    # TradingView: a whole number has 53 bits, and a sum has no end.
+    expected = integer_arithmetic("total", "+", parameter)
     assert f"return {expected};" in cpp
     compile_env.compile_cpp(
         cpp,

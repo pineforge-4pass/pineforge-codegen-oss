@@ -16,9 +16,11 @@ class _AliasQuery(TypeInferer, NamingHelper):
 
 
 def _chain(depth):
+    # From 0 or 1, forty doublings stay below 2 to the 53rd, so each alias is
+    # stored as a whole number.
     return (
         '//@version=6\nstrategy("Alias missingness", currency=currency.NONE)\n'
-        'a0 = input.int(0)\n'
+        'a0 = input.int(0, minval=0, maxval=1)\n'
         + ''.join(f'a{i} = a{i - 1} + a{i - 1}\n'
                   for i in range(1, depth + 1))
         + f'float acc = 0.0\nfor walkIndex = a{depth} to 0\n'

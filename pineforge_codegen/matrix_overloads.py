@@ -8,7 +8,7 @@ from .symbols import TypeSpec
 
 
 # Sums and products: whole numbers give whole numbers.
-_ARITHMETIC = frozenset({"sum", "diff", "mult", "pow", "kron"})
+MATRIX_ARITHMETIC = frozenset({"sum", "diff", "mult", "pow", "kron"})
 
 
 def matrix_right_side(call: FuncCall, *, namespace: bool = False) -> ASTNode | None:
@@ -48,7 +48,7 @@ def matrix_result_spec(
     result = method_result("matrix", method)
     if result is not None:
         return None if result.kind == "primitive" else collection_result(matrix, method)
-    if method not in _ARITHMETIC:
+    if method not in MATRIX_ARITHMETIC:
         return None
     right = matrix_right_side(call, namespace=namespace) if method != "pow" else None
     if method == "sum" and right is None:

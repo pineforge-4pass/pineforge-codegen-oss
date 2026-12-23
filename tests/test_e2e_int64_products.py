@@ -1,6 +1,6 @@
-"""Integer products that leave int32 keep Pine's 64 bits.
+"""Integer products that leave int32 keep all their digits.
 
-Pine's ``int`` is 64-bit. ``days * 86400000`` over ``days = input.int(30)``
+Pine's ``int`` is wider than C++'s. ``days * 86400000`` over ``days = input.int(30)``
 is 2592000000 on TradingView, and ``bar_index * 7200000`` passes int32 at
 bar 299. PineForge emitted both as C++ ``int`` arithmetic, which overflows
 (``time - days * 86400000`` was a window 25 days off). A constant past int32
@@ -11,8 +11,9 @@ An integer ``+ - *`` whose operands are both 32-bit C++ ints is computed in
 constants exactly, an input by its declared range, a variable, a parameter
 and a function's result by the values they are given, any other 32-bit
 number with all that 32 bits hold), and its value is wide wherever it is
-stored; an operand that can be na makes it na. A whole number in a map or a
-matrix always has 64 bits. TradingView's tape of
+stored; an operand that can be na makes it na. One that isn't known to stay
+below 2 to the 53rd is a double, as on TradingView. A whole number in a map
+or a matrix always has 64 bits. TradingView's tape of
 ``fixtures/silent2_tv/cgs2_int64_products`` spells each value on every close.
 """
 
@@ -25,7 +26,9 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from tests._compile import compile_cpp
-from tests._numeric_expected import ROUND_WHOLE, int64_store, integer_arithmetic
+from tests._numeric_expected import (
+    ROUND_WHOLE, int64_store, integer_arithmetic, wide_arithmetic,
+)
 from tests._e2e import (
     Build, chart_feed_head, execute_all, ok, skip_unless_e2e_env,
 )
@@ -85,7 +88,7 @@ def _script(body: str) -> str:
 
 def test_a_product_that_can_leave_int32_is_computed_in_64_bits():
     cpp = transpile(_script(
-        'days = input.int(30, "days")\n'
+        'days = input.int(30, "days", minval = 1, maxval = 3650)\n'
         "a = days * 86400000\n"
         "b = bar_index * 7200000\n"
         "g(int n) =>\n"
@@ -100,6 +103,14 @@ def test_a_product_that_can_leave_int32_is_computed_in_64_bits():
     assert ("int64_t span = "
             + int64_store(integer_arithmetic("n", "*", "86400000")) + ";") in cpp
     assert "int64_t g(int n)" in cpp
+    compile_cpp(cpp)
+
+
+def test_a_product_that_can_leave_53_bits_is_computed_in_a_double():
+    # Any number of 32 bits can be typed for this setting. Recorded on
+    # TradingView: a product past 2 to the 53rd is rounded.
+    cpp = transpile(_script('days = input.int(30, "days")\na = days * 86400000\nplot(a)\n'))
+    assert wide_arithmetic("days", "*", "86400000") in cpp
     compile_cpp(cpp)
 
 
@@ -191,8 +202,8 @@ def test_an_untyped_int_parameter_widens_its_result():
     # int, and so does the width rule deciding toMs's result, which read
     # the parameter as unknown and returned int, na past int32.
     cpp = transpile(_script(
-        "toMs(x) => x * 86400000\n"
-        "b = toMs(year(time)) / 86400000\n"
+        "toMs(x) => x * 3600000\n"
+        "b = toMs(year(time)) / 3600000\n"
         "plot(b)\n"))
     assert "int64_t toMs(int x)" in cpp
     compile_cpp(cpp)
@@ -310,8 +321,8 @@ def test_an_na_operand_makes_a_64_bit_product_na(value_runs):
 
 
 def test_an_untyped_parameter_product_keeps_its_value(value_runs):
-    # toMsY(year(time)) is the year in milliseconds (an int64_t result),
-    # which read na past int32 when the result was typed int.
+    # toMsY(year(time)) is the year in milliseconds, which read na past int32
+    # when the result was typed int.
     years = _trace(value_runs, "yr")
     assert years and _trace(value_runs, "ym") == years
 

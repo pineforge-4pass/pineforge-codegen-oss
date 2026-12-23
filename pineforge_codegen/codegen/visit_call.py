@@ -4887,11 +4887,9 @@ class CallVisitor:
         ts = self._visit_expr(ts_node) if ts_node is not None else "0"
         fmt = self._visit_expr(fmt_node) if fmt_node is not None else "\"yyyy-MM-dd'T'HH:mm:ssZ\""
         tz = self._visit_expr(tz_node) if tz_node is not None else "syminfo_.timezone"
-        if (ts_node is not None and self._holds_na_aware_wide_double(ts_node)
-                and self._emitted_value_is_double(ts_node)):
-            # A double-valued product (``_wide_value_arithmetic_cpp``)
-            # narrows na-preserving into the int64_t timestamp (quirk 9).
-            ts = na_preserving_int_cast(ts, "int64_t")
+        if ts_node is not None:
+            # A time that was worked out as a double keeps its na (quirk 9).
+            ts = self._coerce_int_slot(ts, ts_node, "int64_t")
         return f'pine_str_format_time({ts}, {fmt}, {tz})'
 
     def _visit_str_call(self, func_name: str, node) -> str:

@@ -250,8 +250,14 @@ you delete or weaken the special case, the test will tell you.
    It is also na where C++ still keeps a whole number
    (`types._index_int_in_slot`): a parameter whose history its function
    reads, a number whose history a method reads, and the parameters and the
-   result of a method when one call can reach more than one. A number that
-   can never be infinite is an ordinary whole number, whoever reads it.
+   result of a method when one call can reach more than one. A finite number
+   beyond 2^63 stops there at 2^63. A whole number that isn't known to stay
+   below 2^53 (`types._leaves_exact_range`) has the same storage, by the same
+   walk: a whole number of TradingView is a double, and its sums, differences
+   and products are rounded to 53 bits ("Int products" in
+   [support contracts](support-contracts.md)). A number that can never be
+   infinite and is known to stay below 2^53 is an ordinary whole number,
+   whoever reads it.
    The other direction: a non-constant integer reaching a user-defined
    record's `float` field (`Cell.new(v = bar_index)`, an epoch) is
    converted where the designated initializer would narrow it, an

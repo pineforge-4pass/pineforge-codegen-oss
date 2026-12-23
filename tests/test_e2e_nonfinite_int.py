@@ -742,7 +742,7 @@ def test_a_fixed_divisor_leaves_every_place_as_it_is():
         "sizes = array.from(math.floor(close / 5))\nages = map.new<string, int>()\n"
         'ages.put("a", math.floor(close / 5))\ngrid = matrix.new<int>(1, 1, math.floor(close / 5))\n'
         "counts = map.new<int, int>()\ncounts.put(math.floor(close / 5), 1)\n"
-        'for size in sizes\n    kept := size + ages.get("a") + grid.get(0, 0) + counts.get(size)\n'
-        "for i = math.floor(close / 5) to 9 by int(close / 5)\n    kept += i\n"
+        'for size in sizes\n    kept := math.max(size, ages.get("a"), grid.get(0, 0), counts.get(size))\n'
+        "for i = math.floor(close / 5) to 9 by int(close / 5)\n    kept := i\n"
         "isUp = shares[1] > plan.size\n"))
     assert "std::trunc(_pf_v)" not in cpp

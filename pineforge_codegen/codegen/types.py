@@ -63,7 +63,7 @@ from ..loop_types import (
     argument_value_spec, counted_loop, for_counter_type, for_in_element_spec,
     has_float_argument_value,
 )
-from ..matrix_overloads import is_number_type, matrix_result_spec
+from ..matrix_overloads import MATRIX_ARITHMETIC, is_number_type, matrix_result_spec
 from ..pine_spelling import member_path
 from ..reference_casts import na_reference_cast_kind
 from ..security_contexts import OBJECT_PARTS_ANNOTATION
@@ -88,6 +88,7 @@ from .helpers import (
     pine_truth_cast,
     requested_string_global,
     ternary_cpp_type,
+    whole_operation,
 )
 from .. import signatures as sigs
 from ..array_binding import (
@@ -172,7 +173,7 @@ _BOOL_RESULT_BINOPS = frozenset({
 def scalar_literal_cpp_type(node):
     """C++ type of a literal, including the double used for a bare na."""
     if isinstance(node, NumberLiteral):
-        return "double" if isinstance(node.value, float) else "int"
+        return known_scalar_cpp_type(node.value)
     if isinstance(node, BoolLiteral):
         return "bool"
     if isinstance(node, ColorLiteral):
@@ -198,6 +199,9 @@ def known_scalar_pine_type(value):
 
 
 def known_scalar_cpp_type(value):
+    """The C++ type of a value the script states (``number_cpp``)."""
+    if type(value) is int and abs(value) >= 1 << 53:
+        return "double"
     return PINE_TYPE_TO_CPP.get(known_scalar_pine_type(value))
 
 
@@ -827,25 +831,18 @@ class TypeInferer:
     def _int_fits_int32(value: int) -> bool:
         return -(1 << 31) <= value < (1 << 31)
 
-    @staticmethod
-    def _int_fits_int64(value: int) -> bool:
-        return -(1 << 63) <= value < (1 << 63)
-
     def _rewritten_int_literal(self, node: BinOp) -> int | None:
         """The chart replaces a whole integer tree before visiting its operands."""
         value = self._pure_int_literal_value(node)
-        if (value is not None and not self._int_fits_int32(value)
-                and self._int_fits_int64(value)):
-            return value
-        return None
+        return None if value is None or self._int_fits_int32(value) else value
 
     def _pure_int_literal_value(self, node, names: bool = True,
                                 global_scope: bool = False) -> int | None:
-        """Exact value of an expression built only from int literals, the
+        """Value of an expression built only from int literals, the
         int constants ``_visit_ident`` inlines as literals (``names``), and
         ``+ - *`` / unary minus, else ``None``.
 
-        Pine ``int`` is 64-bit: ``90 * 24 * 60 * 60 * 1000`` (three months in
+        Pine ``int`` is wider than C++'s: ``90 * 24 * 60 * 60 * 1000`` (three months in
         milliseconds) is 7 776 000 000 on TradingView. Emitted as C++ ``int``
         literal arithmetic the same product overflows (wraps to -813 934 592),
         so a ``(time - t0) > threeMonths`` expiry fires on every bar (found
@@ -854,8 +851,9 @@ class TypeInferer:
         ``const int MS = 7200000`` is 2 880 000 000 too (TradingView probe
         ``cgs_int64_const``, 2026-09-28): the constant is emitted as its
         literal, so the product was the same C++ ``int`` overflow. Folding
-        the subtree in Python keeps the exact value; the caller emits it as a
-        64-bit literal only when it does not fit ``int32`` so every in-range
+        the subtree in Python keeps the value; the caller emits it as a
+        64-bit literal, or a double where the tree is one, only when it does
+        not fit ``int32`` so every in-range
         expression is byte-identical to before. ``global_scope`` reads names
         as the script's top level binds them, whatever is being emitted.
         """
@@ -876,11 +874,10 @@ class TypeInferer:
             right = self._pure_int_literal_value(node.right, names, global_scope)
             if right is None:
                 return None
-            if node.op == "+":
-                return left + right
-            if node.op == "-":
-                return left - right
-            return left * right
+            try:
+                return whole_operation(node.op, left, right)
+            except OverflowError:
+                return None  # No double holds it.
         return None
 
     def _scalar_read_values(self, node: Identifier):
@@ -1134,8 +1131,8 @@ class TypeInferer:
 
     def _fold_int32_overflow_cpp(self, op: str, left_cpp: str, right_cpp: str) -> str | None:
         """``left op right`` as a 64-bit literal when both sides are C++
-        ``int`` literal arithmetic whose exact result leaves int32 (Pine's
-        ``int`` is 64-bit; C++ would overflow), else None. The emitted text
+        ``int`` literal arithmetic whose result leaves int32 (Pine's
+        ``int`` is wider; C++ would overflow), else None. The emitted text
         is what decides: a name inlined as its literal, a global expanded
         into its declaration or a helper parameter bound to a literal all
         read as literals here."""
@@ -1147,16 +1144,17 @@ class TypeInferer:
         right = self._int32_literal_cpp_value(right_cpp)
         if right is None:
             return None
-        result = left + right if op == "+" else left - right if op == "-" else left * right
+        result = whole_operation(op, left, right)
         if self._int_fits_int32(result):
             return None
         return f"static_cast<int64_t>({result}LL)"
 
     # The whole numbers a C++ ``int`` holds (the smallest one means na), those
-    # TradingView keeps exactly, every time among them, and those an
-    # ``int64_t`` holds.
+    # no rounding to 53 bits ends at, and those an ``int64_t`` holds. A time
+    # in milliseconds takes 50 bits until the year 37000.
     _INT32_RANGE = 1 - (1 << 31), (1 << 31) - 1
-    _EXACT_RANGE = -(1 << 53), 1 << 53
+    _TIME_RANGE = -(1 << 50), 1 << 50
+    _EXACT_RANGE = 1 - (1 << 53), (1 << 53) - 1
     _INT64_RANGE = 1 - (1 << 63), (1 << 63) - 1
 
     # No run counts to a thousand million one by one: that many bars, a second
@@ -1174,18 +1172,23 @@ class TypeInferer:
         have, None when it is no whole number or nothing is known of it.
 
         This is the one question behind the C++ type of a whole number. Pine's
-        ``int`` has 64 bits: ``days * 86400000`` over ``days = input.int(30)``
-        is 2592000000 on TradingView, and ``bar_index * 7200000`` passes 32
-        bits at bar 299 (TradingView probe ``cgs2_int64_products``). A C++
-        ``int`` is enough where every value is known to fit in one.
-        ``_INT64_RANGE`` stands for all that may lie outside 64 bits, too.
+        ``int`` is wider than C++'s: ``days * 86400000`` over
+        ``days = input.int(30)`` is 2592000000 on TradingView, and
+        ``bar_index * 7200000`` passes 32 bits at bar 299 (TradingView probe
+        ``cgs2_int64_products``). A C++ ``int`` is enough where every value is
+        known to fit in one, and an ``int64_t`` below 2 to the 53rd. From
+        there on a whole number is a double, as on TradingView
+        (``_leaves_exact_range``). ``_INT64_RANGE`` stands for all that may
+        lie outside 64 bits, too.
 
-        What the engine hands over in an ``int`` can be any number of 32 bits;
-        a time, a float made whole and all else of 64 bits counts with
-        ``_EXACT_RANGE``. A variable has the values written to it, a field of
-        an own type those written to it, a parameter those its calls give it,
-        and a function those its last lines leave. Their C++ type is chosen
-        from this answer and isn't asked here.
+        What the engine hands over in an ``int`` can be any number of 32 bits,
+        and a time counts with ``_TIME_RANGE``. All else of 64 bits counts
+        with ``_EXACT_RANGE``, a float made whole too: an ``int64_t`` holds
+        each one exactly, and every sum with it is a double. A variable has
+        the values written to it, a field of an own type those written to it,
+        a parameter those its calls give it, and a function those its last
+        lines leave. Their C++ type is chosen from this answer and isn't
+        asked here.
 
         ``owner_info`` is the function ``node`` stands in. Each node is worked
         out once and kept, so the answer is the same whoever asks.
@@ -1276,12 +1279,13 @@ class TypeInferer:
                 if node.op == "%":
                     size = min(size, max(-right[0], right[1], 1) - 1)
                 return -size, size
+            work_out = partial(whole_operation, node.op)
             if node.op == "*":
-                ends = [a * b for a in left for b in right]
+                ends = [work_out(a, b) for a in left for b in right]
                 return min(ends), max(ends)
             if node.op == "-":
-                right = -right[1], -right[0]
-            return left[0] + right[0], left[1] + right[1]
+                right = right[1], right[0]
+            return work_out(left[0], right[0]), work_out(left[1], right[1])
         if isinstance(node, Ternary):
             return self._joined_int_range((within(node.true_val), within(node.false_val)))
         if isinstance(node, (IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt)):
@@ -1325,9 +1329,11 @@ class TypeInferer:
         ``held`` is None for a place that holds no whole number.
 
         While it is worked out, a value made of the place itself counts with a
-        guess: the whole range of 32 bits, then what was found with that, and
-        ``_INT64_RANGE`` where that is too small as well. What rests on a
-        guess that was too small is forgotten."""
+        guess: the whole range of 32 bits, then what was found with that. A
+        value that goes a step further each time (``t := t + 3600000``) takes
+        no more than ``_MOST_COUNTED`` of them, the third guess. Where that is
+        too small as well, or leaves ``_EXACT_RANGE``, it is ``_INT64_RANGE``.
+        What rests on a guess that was too small is forgotten."""
         if place in self._int_ranges:
             return self._kept_int_range(place)
         guessed = "guess", place
@@ -1345,15 +1351,26 @@ class TypeInferer:
                 if place not in self._int_range_reads:
                     break
                 self._int_range_reads.remove(place)
-                guess = self._int_ranges.get(guessed)
-                low, high = guess[1] if guess is not None else self._INT32_RANGE
+                # The step a guess was made with, None for one made without.
+                step, (low, high) = self._int_ranges.get(
+                    guessed, (None, self._INT32_RANGE))[:2]
                 if found is None:
                     self._forget_int_ranges(place)
-                elif not low <= found[0] <= found[1] <= high:
-                    self._forget_int_ranges(place)
-                    again = guess is None
-                    found = found if again else self._INT64_RANGE
-                    self._int_ranges[guessed] = None, found, frozenset()
+                    break
+                down, up = max(low - found[0], 0), max(found[1] - high, 0)
+                if not (down or up):
+                    break
+                if step is not None and down <= step[0] and up <= step[1]:
+                    found = low, high
+                    break
+                self._forget_int_ranges(place)
+                again = True
+                if guessed in self._int_ranges:
+                    far = low - self._MOST_COUNTED * down, high + self._MOST_COUNTED * up
+                    again = (step is None and self._EXACT_RANGE[0] <= far[0]
+                             and far[1] <= self._EXACT_RANGE[1])
+                    step, found = (down, up), far if again else self._INT64_RANGE
+                self._int_ranges[guessed] = step, found, frozenset()
             self._keep_int_range(place, None, found)
         finally:
             self._open_int_ranges.remove(place)
@@ -1371,7 +1388,7 @@ class TypeInferer:
         elif node.name in getattr(getattr(owner_info, "node", None), "params", ()):
             declaration, values = (id(owner_info.node), node.name), ()
         elif self._expr_is_int64_builtin(node):
-            return self._EXACT_RANGE
+            return self._TIME_RANGE
         elif node.name in ("bar_index", "last_bar_index"):
             return 0, self._MOST_COUNTED
         else:
@@ -1390,7 +1407,7 @@ class TypeInferer:
             return self._int_range_of_counter(written, owner_info)
         if isinstance(written, ForInStmt):
             if self._expr_returns_wide_int(node, owner_info, set()):
-                return self._EXACT_RANGE
+                return self._int_range_of_elements()
         elif isinstance(written, TupleAssign):
             index = written.names.index(node.name)
             if self._tuple_element_value(written.value, index, owner_info) is None:
@@ -1407,8 +1424,10 @@ class TypeInferer:
             index = info.node.params.index(node.name)
             if not self._param_is_integer_scalar(info, index):
                 # The history of a parameter keeps whole numbers of 64 bits.
-                return (self._EXACT_RANGE if node.name in self.ctx.func_series_vars.get(info.name, ())
-                        and self._series_param_element_cpp_type(info, index) == "int64_t" else None)
+                if (node.name not in self.ctx.func_series_vars.get(info.name, ())
+                        or self._series_param_element_cpp_type(info, index) != "int64_t"):
+                    return None
+                held = self._EXACT_RANGE
             values = [(value, caller) for value, caller, _written in
                       self._int_boundary_inputs()[0].get((info.name, index), ())]
         return self._int_range_of_values(("value", declaration), values, held)
@@ -1449,14 +1468,14 @@ class TypeInferer:
         type_name = self._udt_receiver_type_name(node.object, owner_info)
         if type_name is None:
             if self._expr_is_int64_builtin(node):
-                return self._EXACT_RANGE
+                return self._TIME_RANGE
             namespace, _, name = member_path(node).rpartition(".")
             return (self._INT32_RANGE if sigs.get_variable_type(namespace, name) == PineType.INT
                     else None)
         field = type_name, node.member
         if (self._udt_field_type_specs.get(type_name) or {}).get(
                 node.member) != TypeSpec.primitive("int"):
-            return self._EXACT_RANGE if field == ("chart.point", "time") else None
+            return self._TIME_RANGE if field == ("chart.point", "time") else None
         writes = getattr(self, "_udt_int_field_writes", None)
         if writes is None:
             # Asked while the writes are still being collected.
@@ -1493,8 +1512,11 @@ class TypeInferer:
             return 0, max(-found[0], found[1])
         if self._input_scalar_family(node, func_name, namespace) == "int":
             return self._int_range_of_input(node, func_name, namespace)
-        if (self._is_int_valued_math_call(node) or self._expr_is_int64_builtin(node)
-                or self._reads_drawn_time(node)):
+        if (self._expr_is_int64_builtin(node)
+                or getattr(node.callee, "member", None) in DRAWING_X_GETTERS):
+            # The x of a drawing is a time or the number of a bar.
+            return self._TIME_RANGE
+        if self._is_int_valued_math_call(node):
             return self._EXACT_RANGE
         return self._int_range_of_reading(node, func_name, namespace, owner_info)
 
@@ -1524,9 +1546,10 @@ class TypeInferer:
             if is_collection_count(holder.kind, func_name):
                 return 0, self._MOST_COUNTED
             if func_name in self._WIDE_ARRAY_ELEMENT_READS:
-                if holder.kind == "array" and self._holds_wide_elements(receiver):
-                    return self._EXACT_RANGE
                 held = self._held_type_spec(holder)
+                if (held == TypeSpec.primitive("int64")
+                        or holder.kind == "array" and self._holds_wide_elements(receiver)):
+                    return self._int_range_of_elements()
                 return (self._int_range_of_type(self._type_spec_to_cpp(held))
                         if held is not None else None)
         found = self._int_range_of_type(self._infer_type(node))
@@ -1534,6 +1557,17 @@ class TypeInferer:
                 namespace, func_name, len(node.args)) == PineType.INT:
             found = self._INT32_RANGE
         return found
+
+    def _int_range_of_elements(self) -> tuple[int, int]:
+        """What an element of 64 bits counts with: any number of 32 bits, and
+        any that is written to one. All elements have one place (``_ELEMENT``)."""
+        values = getattr(self, "_element_values", None)
+        if values is None:
+            # The writes aren't known, or a matrix was calculated.
+            return self._EXACT_RANGE
+        found = self._int_range_of_values(self._ELEMENT, values, self._INT32_RANGE)
+        size = max(-found[0], found[1], self._INT32_RANGE[1])
+        return -size, size
 
     def _int_range_of_input(self, call: FuncCall, func_name, namespace) -> tuple[int, int]:
         """What a setting can be: its default and its ``options``, or its
@@ -1574,13 +1608,26 @@ class TypeInferer:
                 and self._fits_int32(self._int_range(node.left, owner_info))
                 and self._fits_int32(self._int_range(node.right, owner_info)))
 
-    def _int_product_is_double(self, node) -> bool:
-        """Whether ``node`` is a product of whole numbers 64 bits may not
-        hold. It is worked out in binary64, as TradingView works it out."""
-        if not isinstance(node, BinOp) or node.op != "*":
+    def _leaves_exact_range(self, node, owner_info=None) -> bool:
+        """Whether ``node`` is a whole number that isn't known to stay below 2
+        to the 53rd. TradingView's whole numbers are doubles, recorded with
+        ``seed := (seed * 1103515245 + 12345) % 2147483648``: every sum, every
+        difference and every product is rounded to 53 bits, and none ends at
+        64. Below that border a double and a whole number of C++ are equal, so
+        a number that is known to stay there keeps its C++ type. Any other is
+        written as a double, and so are the places it is stored in
+        (``_plan_index_int_reads``)."""
+        found = self._int_range(node, owner_info)
+        low, high = self._EXACT_RANGE
+        return found is not None and not (low <= found[0] and found[1] <= high)
+
+    def _int_operation_is_double(self, node) -> bool:
+        """Whether ``node`` is a ``+ - *`` of whole numbers that is worked out
+        in binary64 (``_leaves_exact_range``)."""
+        if not isinstance(node, BinOp) or node.op not in ("+", "-", "*"):
             return False
         owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
-        return self._int_range(node, owner) == self._INT64_RANGE
+        return self._leaves_exact_range(node, owner)
 
     def _wide_int_operand(self, node, left: str, right: str, is_double) -> str:
         """``left``, the C++ of the first operand of ``node``, in 64 bits where
@@ -1630,13 +1677,14 @@ class TypeInferer:
     def _unplanned_int_widths(self):
         """The scope of width questions asked before the script's slots have
         their types. The cached answers stay as they were: the type of a
-        tuple's name is not known yet (``_plain_member_types``)."""
-        names = ("_wide_int_provenance_cache", "_wide_udt_int_field_cache",
-                 "_int_ranges", "_int_range_users")
+        tuple's name is not known yet (``_plain_member_types``). The ranges
+        are asked again: what an element can be is known only then."""
+        names = ("_wide_int_provenance_cache", "_wide_udt_int_field_cache")
         saved = {name: self.__dict__.get(name) for name in names}
         self._int_ranges, self._int_range_users = {}, {}
         yield
         self.__dict__.update(saved)
+        self._int_ranges, self._int_range_users = {}, {}
 
     def _int_name_may_be_na(self, name: str, owner_info=None) -> bool:
         """Whether a bare name can hold a missing whole number. A counted
@@ -2490,113 +2538,6 @@ class TypeInferer:
             f"return {self._integer_missing_cpp('_pf_sign_v')} ? na<_pf_val_t>() : {operation}; }}())"
         )
 
-    def _arithmetic_has_wide_int_operand(self, node) -> bool:
-        """Arithmetic over an integer that crossed a widened value boundary.
-
-        Existing 64-bit chart readings, guarded history parameters and literal
-        slots keep their lowering. Newly widened parameters and collection
-        reads must preserve missingness and Pine's binary64 arithmetic, so
-        this alone gives whole numbers a C++ ``double``.
-        """
-        if not isinstance(node, BinOp) or node.op not in {"+", "-", "*"}:
-            return False
-        if isinstance(node.left, (BinOp, UnaryOp)) or isinstance(node.right, (BinOp, UnaryOp)):
-            # The type of an operation is never an integer one (``operator_cpp_type``).
-            return False
-        types = (self._infer_type(node.left), self._infer_type(node.right))
-        if not all(t in {"int", "int64_t"} for t in types):
-            return False
-        owner = self._func_info_map.get(
-            getattr(self, "_active_func_name", "") or "")
-        seen = set()
-        return any(self._crosses_wide_int_boundary(arg, owner, seen)
-                   for arg in (node.left, node.right))
-
-    def _crosses_wide_int_boundary(self, expr, owner, seen) -> bool:
-        """Follow values, excluding the old chart/literal width sources.
-
-        All paths share this query's visited set: a repeated node has the
-        same successors, so only its first visit needs to expand them.
-        """
-        if expr is None:
-            return False
-        key = (id(expr), getattr(owner, "name", ""))
-        if key in seen:
-            return False
-        seen.add(key)
-        if isinstance(expr, ExprStmt):
-            return self._crosses_wide_int_boundary(expr.expr, owner, seen)
-        if isinstance(expr, (Assignment, VarDecl)):
-            return self._crosses_wide_int_boundary(expr.value, owner, seen)
-        if isinstance(expr, Identifier):
-            declaration = self.ctx.identifier_decl_bindings.get(id(expr))
-            if (owner is not None and expr.name in owner.node.params
-                    and declaration in (None, (id(owner.node), expr.name))):
-                index = owner.node.params.index(expr.name)
-                # Only a newly widened scalar parameter is a boundary.
-                # Chart-fed and history parameters keep their old lowering.
-                return (self._param_is_integer_scalar(owner, index)
-                        and self._func_param_int_cpp_type(
-                            owner, index, None) == "int64_t"
-                        and not self._legacy_wide_int_value(expr, owner, set()))
-            binding = self._int_value_binding(expr, owner)
-            if binding is not None:
-                # Different reads share one declaration's whole write list.
-                key = ("binding", binding[0])
-                if key in seen:
-                    return False
-                seen.add(key)
-                crossed = any(self._crosses_wide_int_boundary(
-                    value, lexical_owner, seen)
-                    for value, lexical_owner in binding[1])
-                if not crossed:
-                    return False
-                decl = self.ctx.identifier_binding_nodes.get(id(expr))
-                return not (
-                    self._wide_constant_bindings.get(binding[0], False)
-                    or (isinstance(decl, VarDecl)
-                        and self.ctx.identifier_binding_scopes.get(id(expr)) == "global"
-                        and not (decl.is_var or decl.is_varip)
-                        and self._expr_is_int64_builtin(decl.value))
-                    or self._legacy_wide_int_value(expr, owner, set()))
-            return False
-        if isinstance(expr, MemberAccess):
-            type_name = self._udt_receiver_type_name(expr.object, owner)
-            return (type_name, expr.member) in self._wide_udt_int_fields()
-        if isinstance(expr, (Subscript, UnaryOp)):
-            value = expr.object if isinstance(expr, Subscript) else expr.operand
-            return self._crosses_wide_int_boundary(value, owner, seen)
-        if isinstance(expr, BinOp):
-            return expr.op not in self._NON_INTEGER_BINOPS and any(
-                self._crosses_wide_int_boundary(arg, owner, seen)
-                for arg in (expr.left, expr.right))
-        if isinstance(expr, Ternary):
-            return any(self._crosses_wide_int_boundary(arg, owner, seen)
-                       for arg in (expr.true_val, expr.false_val))
-        if isinstance(expr, IfStmt):
-            return any(body and self._crosses_wide_int_boundary(
-                body[-1], owner, seen) for body in (expr.body, expr.else_body))
-        if isinstance(expr, SwitchStmt):
-            return any(body and self._crosses_wide_int_boundary(
-                body[-1], owner, seen)
-                for body in [*(body for _case, body in expr.cases),
-                             expr.default_body])
-        if isinstance(expr, FuncCall):
-            name, namespace = self._resolve_callee(expr.callee)
-            plan = getattr(self, "_array_widths", None)
-            if (plan is not None and not plan.wide.isdisjoint(
-                    plan.elements.get(id(expr), ()))):
-                return not self._legacy_wide_int_value(expr, owner, set())
-            callees = self._wide_callable_args(expr)
-            if callees:
-                return any(info.node.body and self._crosses_wide_int_boundary(
-                    info.node.body[-1], info, seen) for info, _bound in callees)
-            if ((namespace is None and name in {"int", "nz", "fixnan"})
-                    or (namespace == "math" and name in {"abs", "min", "max"})):
-                return any(self._crosses_wide_int_boundary(arg, owner, seen)
-                           for arg in expr.args)
-        return False
-
     @staticmethod
     def _int_boundary_body_calls(body):
         """Full syntax calls and whether the partition still proves their owner.
@@ -2685,133 +2626,11 @@ class TypeInferer:
         self._int_boundary_inputs_cache = parameters, arrays
         return parameters, arrays
 
-    def _legacy_wide_int_value(self, expr, owner, seen, epoch_only=False) -> bool:
-        """Whether the existing chart/array/parameter lowering already held 64 bits.
-
-        Follow each declaration's own writes and written scalar actuals.
-        Array elements use the established epoch-only sources; scalar slots
-        also admit existing wide constants, products and record writes.
-        """
-        if expr is None:
-            return False
-        key = ("expr", id(expr), getattr(owner, "name", ""), epoch_only)
-        if key in seen:
-            return False
-        seen.add(key)
-        if isinstance(expr, ExprStmt):
-            return self._legacy_wide_int_value(expr.expr, owner, seen, epoch_only)
-        if isinstance(expr, Identifier):
-            declaration = self.ctx.identifier_decl_bindings.get(id(expr))
-            if (owner is not None and expr.name in owner.node.params
-                    and declaration in (None, (id(owner.node), expr.name))):
-                index = owner.node.params.index(expr.name)
-                if expr.name in self.ctx.func_series_vars.get(owner.name, ()):
-                    return self._series_param_element_cpp_type(owner, index) == "int64_t"
-                actuals = self._int_boundary_inputs()[0].get((owner.name, index), ())
-                return any(written and self._legacy_wide_int_value(
-                    value, caller, seen, epoch_only)
-                           for value, caller, written in actuals)
-            binding = self._int_value_binding(expr, owner)
-            if binding is not None:
-                key = ("binding", binding[0], epoch_only)
-                if key in seen:
-                    return False
-                seen.add(key)
-                return any(self._legacy_wide_int_value(
-                    value, lexical_owner, seen, epoch_only)
-                           for value, lexical_owner in binding[1])
-            return self._expr_is_int64_builtin(expr)
-        if isinstance(expr, (Subscript, UnaryOp)):
-            if isinstance(expr, UnaryOp) and self._literal_overflows_int32(expr):
-                return True
-            value = expr.object if isinstance(expr, Subscript) else expr.operand
-            return self._legacy_wide_int_value(value, owner, seen, epoch_only)
-        if isinstance(expr, BinOp):
-            return expr.op not in self._NON_INTEGER_BINOPS and (
-                self._literal_overflows_int32(expr)
-                or (not epoch_only and self._int_arith_leaves_int32(expr, owner))
-                or any(self._legacy_wide_int_value(arg, owner, seen, epoch_only)
-                       for arg in (expr.left, expr.right)))
-        if isinstance(expr, Ternary):
-            return any(self._legacy_wide_int_value(arg, owner, seen, epoch_only)
-                       for arg in (expr.true_val, expr.false_val))
-        if isinstance(expr, (IfStmt, SwitchStmt)):
-            bodies = ([expr.body, expr.else_body] if isinstance(expr, IfStmt)
-                      else [*(body for _case, body in expr.cases), expr.default_body])
-            return any(body and self._legacy_wide_int_value(
-                body[-1], owner, seen, epoch_only)
-                       for body in bodies)
-        if isinstance(expr, MemberAccess):
-            if epoch_only:
-                return False
-            type_name = self._udt_receiver_type_name(expr.object, owner)
-            self._wide_udt_int_fields()
-            return any(
-                field == (type_name, expr.member)
-                and (self._holds_wide_int_constant(value)
-                     or self._legacy_wide_int_value(value, lexical_owner, seen))
-                for field, value, lexical_owner in getattr(
-                    self, "_udt_int_field_writes", ()))
-        if not isinstance(expr, FuncCall):
-            return False
-        name, namespace = self._resolve_callee(expr.callee)
-        if namespace is None and self._expr_is_int64_builtin(expr):
-            return True
-        if name in self._WIDE_ARRAY_ELEMENT_READS:
-            receiver = (
-                (expr.args[0] if expr.args else expr.kwargs.get("id"))
-                if namespace == "array" else
-                expr.callee.object if isinstance(expr.callee, MemberAccess) else None)
-            if isinstance(receiver, Identifier):
-                binding = self._int_value_binding(receiver, owner)
-                if binding is not None:
-                    values = list(self._int_boundary_inputs()[1].get(binding[0], ()))
-                    for value, lexical_owner in binding[1]:
-                        if not isinstance(value, FuncCall):
-                            continue
-                        ctor, ns = self._resolve_callee(value.callee)
-                        if ns != "array":
-                            continue
-                        if ctor == "from":
-                            values.extend((arg, lexical_owner) for arg in value.args)
-                        elif ctor == "new_int" or (
-                                ctor == "new" and self._template_args_from_call(value) == ["int"]):
-                            initial = (value.args[1] if len(value.args) > 1
-                                       else value.kwargs.get("initial_value"))
-                            values.append((initial, lexical_owner))
-                    return any(self._legacy_wide_int_value(
-                        value, lexical_owner, seen, epoch_only=True)
-                               for value, lexical_owner in values)
-        if namespace == "request" and name == "security":
-            return self._legacy_wide_int_value(
-                self._security_payload_node(expr), owner, seen, epoch_only)
-        if ((namespace is None and name in {"int", "float", "nz", "fixnan"})
-                or (namespace == "math" and name in {"abs", "min", "max"})):
-            return any(self._legacy_wide_int_value(arg, owner, seen, epoch_only)
-                       for arg in expr.args)
-        for info, _bound in self._wide_callable_args(expr):
-            if (self._callsite_callable_return_pine_type(info, None) != PineType.INT
-                    or not info.node.body):
-                continue
-            if any(param in self.ctx.func_series_vars.get(info.name, ())
-                   and self._series_param_element_cpp_type(info, index) == "int64_t"
-                   for index, param in enumerate(info.node.params)):
-                return True
-            terminal = self._selection_terminal_expr(info.node.body)
-            if ((not epoch_only and self._holds_wide_int_constant(terminal))
-                    or self._legacy_wide_int_value(terminal, info, seen, epoch_only)):
-                return True
-        return False
-
     def _wide_value_arithmetic_cpp(self, node, left, right):
-        """Pine numeric arithmetic after a wide storage/parameter boundary.
-
-        TradingView uses binary64 numeric values above 2**53: a measured
-        subtraction there yields 16, not the exact-integer delta 17.
-        Contemporary timestamps retain their full value, and an integer na
-        never becomes finite. Legacy integer products keep their lowering;
-        this path follows the types of widened parameters and array reads.
-        """
+        """A sum, a difference or a product of two C++ integers that may
+        leave 53 bits (``_int_operation_is_double``), worked out as TradingView
+        does: 9007199254741009 - 9007199254740992 gives 16 there, not 17. An
+        integer na never becomes finite."""
         return (f"[&]() -> double {{ auto _pf_wide_l = ({left}); "
                 f"auto _pf_wide_r = ({right}); "
                 f"return (is_na(_pf_wide_l) || is_na(_pf_wide_r)) "
@@ -2822,8 +2641,7 @@ class TypeInferer:
         """Whether ``expr`` holds such a double-valued operation: an integer
         store of it narrows na-preserving (quirk 9), not implicitly."""
         return expr is not None and any(
-            self._arithmetic_has_wide_int_operand(sub) or self._int_product_is_double(sub)
-            for sub, _depth in iter_ast_nodes(expr))
+            self._int_operation_is_double(sub) for sub, _depth in iter_ast_nodes(expr))
 
     def _holds_wide_int_constant(self, expr) -> bool:
         """Whether ``expr`` is, or selects, an int constant past int32
@@ -5697,7 +5515,8 @@ class TypeInferer:
         ``PineType.INT`` does not distinguish ordinary counters from epoch
         milliseconds, but fixnan stores the exact prior value. Inspect the
         authored argument's wide provenance so the state member cannot narrow
-        ``time[1]`` before an otherwise-int64 local receives it.
+        ``time[1]`` before an otherwise-int64 local receives it. A number that
+        isn't known to stay below 2 to the 53rd is a double there, too.
         """
         cpp_type = PINE_TYPE_TO_CPP.get(site.pine_type, "double")
         if site.pine_type != PineType.INT:
@@ -5707,6 +5526,8 @@ class TypeInferer:
         owner_info = self._func_info_map.get(
             getattr(site, "owner_func", None) or ""
         )
+        if args and self._leaves_exact_range(args[0], owner_info):
+            return "double"
         if args and self._expr_returns_wide_int(
             args[0], owner_info, set(), None
         ):
@@ -6104,8 +5925,7 @@ class TypeInferer:
                     and node.member in self._INTEGRAL_STRATEGY_MEMBERS):
                 return False
         if isinstance(node, (UnaryOp, BinOp, Ternary)):
-            if (self._arithmetic_has_wide_int_operand(node)
-                    or self._int_product_is_double(node)):
+            if self._int_operation_is_double(node):
                 return True
             return (emitted_operator_is_double(
                         node, partial(self._emitted_value_is_double, _memo=_memo),
@@ -6485,8 +6305,25 @@ class TypeInferer:
                 and self._resolve_callee(node.callee) == ("int", None)
                 and (emits_double or self._emitted_value_is_double)(node.args[0])):
             # Truncate the operand here, but only a read may stop on infinity.
-            return self._index_int_store(render(node.args[0]))
+            value = render(node.args[0])
+            owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
+            if self._int_range(node.args[0], owner) is None:
+                value = self._float_within_int64(value)
+            return self._index_int_store(value)
+        if self._int_operation_is_double(node):
+            # It is a whole number in a double already.
+            return ordinary(node)
         return self._index_int_store(ordinary(node))
+
+    @staticmethod
+    def _float_within_int64(cpp):
+        """The float ``cpp`` as ``int()`` takes it: no further than 2 to the
+        63rd, but an infinity stays one. The lower end itself stands for na."""
+        return (
+            "([](double _pf_v) { return std::isfinite(_pf_v) "
+            "? std::clamp(_pf_v, -9223372036854774784.0, 9223372036854775808.0) : _pf_v; "
+            f"}})({cpp})"
+        )
 
     @staticmethod
     def _index_int_store(cpp):
@@ -6502,8 +6339,11 @@ class TypeInferer:
     def _index_int_update(self, target, op, value, current, value_cpp):
         """``x -= y`` on such a number stores the whole number ``x - y``.
         ``current`` is the text of the stored one."""
-        return self._index_int_store(self._compound_assign_rhs(
-            current, op, value_cpp, target, value, series_type="int64_t"))
+        updated = self._compound_assign_rhs(
+            current, op, value_cpp, target, value, series_type="int64_t")
+        if self._int_operation_is_double(BinOp(left=target, op=op[0], right=value)):
+            return updated
+        return self._index_int_store(updated)
 
     def _counted_loop(self, node: ForStmt) -> CountedLoop:
         """The analyzed loop. A whole-number counter that can be infinite
@@ -6555,16 +6395,18 @@ class TypeInferer:
         return self._element_place(self._element_spec(found[0])) if found else None
 
     def _plan_index_int_reads(self):
-        """Find each place an infinite whole number can be written to.
+        """Find each place an infinite whole number can be written to, or one
+        that isn't known to stay below 2 to the 53rd.
 
         A variable, a parameter, a function's result, a field, a part of a
         tuple and the counter of a loop is one when a value written to it can
-        be infinite (``_may_be_infinite``), whoever reads it. It is stored as
+        be infinite (``_may_be_infinite``) or that large
+        (``_leaves_exact_range``), whoever reads it. It is stored as
         a double, and every read takes the stored number as it is: it
         calculates and compares like a float. The whole numbers in all arrays,
         matrices and maps, their keys too, are one such place together, with
         the names that ``for ... in`` gives them. A ``?:`` or an ``int(...)``
-        that can be infinite is such a number where it stands.
+        that can be either is such a number where it stands.
         ``_infinite_indexes`` keeps the indexes, rows and columns that can be
         infinite: each stops the script.
         """
@@ -6581,6 +6423,7 @@ class TypeInferer:
         loops = {}  # the name a loop gives an element -> the element's place
         counters = set()  # the counters that are whole numbers
         element_reads = set()
+        calculated = False  # whether a matrix of whole numbers is
         fields = {(type_name, field.name): field
                   for type_name, members in self._udt_defs.items() for field in members or ()
                   if field.type_name in ("int", "float")}
@@ -6739,6 +6582,9 @@ class TypeInferer:
                         indexes.extend((arg, owner) for arg in (*node.args, *node.kwargs.values()))
                     if callees:
                         continue
+                    if (member in MATRIX_ARITHMETIC and
+                            self._element_place(self._element_spec(node)) == self._ELEMENT):
+                        calculated = True
                     if ((name, namespace) == ("int", None) and len(node.args) == 1
                             and not node.kwargs):
                         forms.append((node, owner))
@@ -6802,14 +6648,22 @@ class TypeInferer:
                 known[key] = self._may_be_infinite(value, owner, known, writes)
             return known[key]
 
+        # No line of the script writes the elements of a calculated matrix.
+        self._element_values = None if calculated else writes[self._ELEMENT]
+        self._int_ranges, self._int_range_users = {}, {}
+
+        def is_double(value, owner):
+            return infinite(value, owner) or self._leaves_exact_range(value, owner)
+
         # Every read of an element asks for one of these: their answers first.
         for kept in (self._ELEMENT, self._FLOAT_ELEMENT):
             infinite(kept, None)
         live = {key for key, values in written.items()
-                if any(infinite(value, owner) for value, owner in values)}
-        live.update(key for key, update, owner in updates if infinite(update, owner))
+                if any(is_double(value, owner) for value, owner in values)}
+        live.update(key for key, update, owner in updates if is_double(update, owner))
         whole_loops = {key for key, kept in loops.items() if kept == self._ELEMENT}
-        held = infinite(self._ELEMENT, None) or not live.isdisjoint(whole_loops)
+        held = (any(is_double(value, owner) for value, owner in writes[self._ELEMENT])
+                or not live.isdisjoint(whole_loops))
         # One buffer keeps the history of every variable of a name.
         links.extend(histories.values())
         spread = None
@@ -6824,7 +6678,7 @@ class TypeInferer:
         if held:
             # The name a loop gives an element is stored like the element.
             places.update(loops)
-        spots = [node for node, owner in forms if infinite(node, owner)]
+        spots = [node for node, owner in forms if is_double(node, owner)]
         self._infinite_indexes = {id(node) for node, owner in indexes if infinite(node, owner)}
         if not places and not spots and not held:
             return

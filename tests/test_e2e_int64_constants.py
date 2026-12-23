@@ -81,12 +81,12 @@ def test_narrow_arithmetic_keeps_its_spelling(body, spelling):
 def test_arithmetic_over_a_variable_is_not_folded():
     # ``n`` is no constant, so nothing folds it; past int32 its product is
     # computed at run time in 64 bits, na-aware since a script variable can
-    # be na (the C++ int product ``(n * 7200000)`` this
-    # used to pin overflowed at n = 401).
+    # be na (the C++ int product ``(n * 3600000)`` this
+    # used to pin overflowed at n = 597).
     cpp = transpile('//@version=6\nstrategy("narrow")\n'
-                    "var int n = 400\nn += 1\nx = n * 7200000\nplot(x)")
-    assert "(n * 7200000)" not in cpp and "LL)" not in cpp
-    assert integer_arithmetic("n", "*", "7200000") in cpp
+                    "var int n = 400\nn += 1\nx = n * 3600000\nplot(x)")
+    assert "(n * 3600000)" not in cpp and "LL)" not in cpp
+    assert integer_arithmetic("n", "*", "3600000") in cpp
     compile_cpp(cpp)
 
 

@@ -23,7 +23,7 @@ from ..operator_chains import chain_operands, is_long_chain
 from ..signatures import get_intrinsic, get_param_names
 from .helpers import (
     NA_PRESERVING_INT_TYPES, NUMERIC_OPERATOR_CPP_TYPE, PINE_FLOAT_COMPARISON_BAND,
-    operator_cpp_type, ternary_cpp_type,
+    operator_cpp_type, ternary_cpp_type, whole_operation,
 )
 from .types import (
     comparison_has_double_operand, emitted_operator_is_double, intrinsic_cpp_types, known_scalar_cpp_type,
@@ -39,6 +39,7 @@ _BINARY = {
     ast.Div: operator.truediv,
     ast.Mod: math.fmod,
 }
+_WHOLE_OPERATIONS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 _UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 
 
@@ -199,7 +200,11 @@ def fold_numeric_expression(
         if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
             left, _ = visit(node.left, depth + 1)
             right, _ = visit(node.right, depth + 1)
-            return _numeric(_BINARY[type(node.op)](left, right)), NUMERIC_OPERATOR_CPP_TYPE
+            if type(left) is type(right) is int and type(node.op) in _WHOLE_OPERATIONS:
+                value = whole_operation(_WHOLE_OPERATIONS[type(node.op)], left, right)
+            else:
+                value = _BINARY[type(node.op)](left, right)
+            return _numeric(value), NUMERIC_OPERATOR_CPP_TYPE
         if isinstance(node, ast.Call) and not node.keywords:
             spelling = _spelling(node.func)
             function = _FUNCTIONS[spelling]
@@ -260,13 +265,8 @@ _INT64_MIN = -(1 << 63)
 _INT_LIMITS = {"int": _INT32_MIN, "int64_t": _INT64_MIN}
 
 
-def _missing_wide_integer(value):
-    """The int64 minimum is missing only while the operand is an integer."""
-    return type(value) is int and value == _INT64_MIN
-
-
 def _missing_operand(value):
-    return value is None or value is MISSING_INT64 or _missing_wide_integer(value)
+    return value is None or value is MISSING_INT64
 
 
 def _truth_cast(value):
@@ -575,10 +575,6 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
                 raise ValueError("arithmetic on a missing integer")
             if left is None or right is None:
                 return None
-            if (reads is not None
-                    and (_missing_wide_integer(left) or _missing_wide_integer(right))
-                    and reads._arithmetic_checks_integer_na(expr)):
-                return missing_int
             if expr.op == "+" and isinstance(left, str) and isinstance(right, str):
                 return left + right
             left, right = numeric(left), numeric(right)

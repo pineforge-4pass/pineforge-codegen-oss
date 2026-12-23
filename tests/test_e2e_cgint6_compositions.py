@@ -136,13 +136,13 @@ def test_a_keyword_transparency_takes_the_positional_conversion(keyword, positio
 
 def test_a_constant_product_keeps_its_fold_beside_a_run_time_one():
     cpp = transpile(HEAD + "const int MS = 7200000\nvar int q = 400\nq += 1\n"
-                    "w = q * 7200000 + 400 * MS\nplot(w)\n")
+                    "w = q * 3600000 + 400 * MS\nplot(w)\n")
     line = next(l.strip() for l in cpp.splitlines() if l.strip().startswith("w = "))
     # Constant folding spells the constant product; run-time 64-bit arithmetic computes the
     # script variable's product in 64 bits, na-aware.
     assert "static_cast<int64_t>(2880000000LL)" in line
-    assert integer_arithmetic("q", "*", "7200000") in line
-    assert "(400 * 7200000)" not in line and "(q * 7200000)" not in line
+    assert integer_arithmetic("q", "*", "3600000") in line
+    assert "(400 * 7200000)" not in line and "(q * 3600000)" not in line
     compile_cpp(cpp)
 
 
@@ -204,8 +204,8 @@ def test_a_reassigned_wide_constant_is_no_32_bit_operand():
     # Wide constant typing gives g's slot int64_t (its declaration is past int32): the
     # product keeps the proven-present integer emission.
     cpp = transpile(HEAD + "var int g = 3000000001\ng := g + 0\n"
-                    "var int z = 3000000000\nz := g * 30000001\nplot(z)\n")
-    assert "z = (g * 30000001);" in cpp
+                    "var int z = 3000000000\nz := g * 300001\nplot(z)\n")
+    assert "z = (g * 300001);" in cpp
     compile_cpp(cpp)
 
 
@@ -254,16 +254,16 @@ def test_a_payload_copy_takes_the_product_of_a_global_it_expands():
 
 def test_a_block_local_shadowing_a_wide_constant_keeps_its_product_64_bit():
     # The block's int g holds bar_index. Its product can exceed int32, so
-    # z needs 64-bit storage (2160000072 at bar 72) independently of the global.
+    # z needs 64-bit storage (2160000720 at bar 720) independently of the global.
     cpp = transpile(HEAD + "var int g = 3000000001\ng := g + 0\nvar int z = 0\n"
-                    "if bar_index > 1\n    int g = bar_index\n    z := g * 30000001\nplot(z)\n")
+                    "if bar_index > 1\n    int g = bar_index\n    z := g * 3000001\nplot(z)\n")
     assert "int64_t z;" in cpp
     compile_cpp(cpp)
 
 
 def test_a_payload_copy_of_an_arithmetic_wide_variable_holds_64_bits():
     cpp = transpile(HEAD + "var int q = 0\nif bar_index > 5\n    q := bar_index\n"
-                    "var int w = 0\nw := q * 7200000\nw += q * 7200000\n"
+                    "var int w = 0\nw := q * 7200000\nw := 1 - q * 7200000\n"
                     "var int t0 = 0\nt0 := time\n"
                     'x = request.security(syminfo.tickerid, "60", w + t0)\nplot(x)\n')
     # w is wide only by the 64-bit product: its copy is int64_t, and both

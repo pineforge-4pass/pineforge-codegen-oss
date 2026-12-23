@@ -592,7 +592,7 @@ def test_nested_same_name_array_keeps_analyzer_element_spec() -> None:
     body = _body(cpp, "double nested_exact(")
     assert "std::vector<int> slot = std::vector<int>" in body
     # The sum may not fit in 32 bits. Recorded on TradingView: a whole number
-    # has 64 bits, in an array too.
+    # isn't cut there, and not in an array.
     assert "std::vector<int64_t> slot__pfhist1 = std::vector<int64_t>" in body
     assert "std::vector<double> slot" not in body
     assert "slot__pfhist1.push_back(2)" in body
@@ -808,8 +808,9 @@ def test_loop_binder_specs_match_array_from_declaration(case: str) -> None:
     else:
         # A local whose own value reads its namesake has a name of its own.
         name = "slot" if case == "for-in-int-direct" else "slot__pfhist1"
-        # So has an array that holds the sum of two whole numbers, as above.
-        width = "int64_t" if case in ("for-in-int-outer", "map-pair") else "int"
+        # So has an array that holds the sum of two elements. Nothing bounds that
+        # sum, and TradingView works it out with 53 bits, like a double.
+        width = "double" if case in ("for-in-int-outer", "map-pair") else "int"
         assert f"std::vector<{width}> {name} = std::vector<{width}>" in cpp
     if case == "map-pair":
         assert "auto __pf_map_iter_0 = pairs;" in cpp

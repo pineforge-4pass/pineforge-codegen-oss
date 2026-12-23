@@ -1,11 +1,14 @@
-"""A whole number of Pine has 64 bits, whoever made it.
+"""A whole number of Pine has 53 bits, whoever made it, and no end.
 
 Recorded on TradingView: ``100000 * 100000``, ``int()`` of 5000000000 and three times that are
-exact, on the chart, in a request, in an array and in a map. The C++ of a whole number has 32 bits
-only where every value of it is known to fit in them (``TypeInferer._int_range``).
+exact, on the chart, in a request, in an array and in a map. From 2 to the 53rd on every sum,
+difference and product is rounded as that of two floats is, and none ends at 64 bits. The C++ of a
+whole number has 32 bits only where every value of it is known to fit in them, and is a double where
+one isn't known to stay below 2 to the 53rd (``TypeInferer._int_range``).
 
-The expected values below are plain arithmetic, stated beside each row. The rows run at ``-O0`` and
-``-O2``: a sum past 32 bits of two C++ ``int`` is undefined, so one level alone shows little.
+The expected values below are plain arithmetic, stated beside each row, or recorded ones. The rows
+run at ``-O0`` and ``-O2``: a sum past 32 bits of two C++ ``int`` is undefined, so one level alone
+shows little.
 """
 
 import math
@@ -86,6 +89,164 @@ def test_a_whole_number_past_32_bits_is_exact(row: str, opt: str):
     body, expected = ROWS[row]
     out = run_emitted_tu(transpile(HEAD + body), DRIVER, opt=opt, label=f"whole number {row}")
     assert out == f"{expected}\n"
+
+
+# Three generators of random numbers. The products of the first and of the third leave 53 bits and
+# are rounded there, and the remainder is that of the rounded number.
+GENERATORS = """\
+var int big = 42
+var int small = 42
+var int wide = 42
+big := (big * 1103515245 + 12345) % 2147483648
+small := small * 48271 % 2147483647
+wide := (wide * 6364136223 + 1442695040) % 4294967296
+drawn() =>
+    var int seed = 42
+    seed := (seed * 1103515245 + 12345) % 2147483648
+    seed
+int from_function = drawn()
+int from_request = request.security(syminfo.tickerid, "15", drawn())
+"""
+# Recorded on TradingView: the first twelve numbers of each.
+BIG = (1250496027, 1116302080, 1964818176, 1500480256, 1617229568, 1480547072,
+       1119088384, 326038272, 105359168, 486008448, 617108672, 2141111808)
+GENERATED = {
+    "big": BIG,
+    "small": (2027382, 1226992407, 551494037, 961371815, 1404753842, 2076553157,
+              1350734175, 1538354858, 90320905, 488601845, 1634248641, 1151860813),
+    "wide": (2448444054, 2831454208, 3816503296, 3952181248, 287064064, 4247357440,
+             2728214528, 516458496, 2447261696, 3668412416, 4007608320, 549879808),
+    "from_function": BIG,
+    "from_request": BIG,
+}
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+def test_a_generator_gives_the_recorded_random_numbers(opt: str):
+    out = run_emitted_tu(
+        transpile(HEAD + GENERATORS), per_bar_driver(GENERATED, closes=(1,) * 12, minutes=15),
+        opt=opt, label="generators of random numbers")
+    bars = per_bar_rows(out, len(GENERATED), bars=12)
+    assert dict(zip(GENERATED, zip(*bars))) == GENERATED
+
+
+# Whole numbers at the border of 53 bits and past the 64th. ``one`` is 1 on the second bar.
+LARGE = """\
+int one = bar_index
+int border = 9007199254740992
+int one_on = border + one
+int two_on = border + 2 * one
+int one_and_one_on = border + one + one
+int there_and_back = border + one - border
+int third = 3000000019 * (3000000019 * one)
+int third_and_back = third + one - third
+int third_rest = third % 1000
+int half = 4611686018427387904 * one
+int twice = half * 2
+int four_times = half * 4
+int by_itself = half * half
+int rest = half * 4 % 7
+int cut = int(1e19 * one)
+int cut_far = int(1e300 * one)
+int cut_and_doubled = int(1e19 * one)
+cut_and_doubled := cut_and_doubled * 2
+int far = 9007199254740993 * one
+int equal = far == 9007199254740992 * one ? 1 : 0
+int greater = far > 9007199254740992 * one ? 1 : 0
+float as_float = float(far)
+int divided = int(far / 3)
+int odd = far * 3 % 2
+int larger = math.max(far, one)
+int unsigned_far = math.abs(-far)
+"""
+# Recorded on TradingView. It prints 2 to the 62nd as 4611686018427387900, twice that as
+# 9223372036854776000, four times as 18446744073709552000 and its square as 2.1267647933E37.
+LARGE_VALUES = {
+    "one_on": 9007199254740992,
+    "two_on": 9007199254740994,
+    "one_and_one_on": 9007199254740992,
+    "there_and_back": 0,
+    "third": 9000000114000000000,
+    "third_and_back": 0,
+    "third_rest": 0,
+    "half": 2**62,
+    "twice": 2**63,
+    "four_times": 2**64,
+    "by_itself": 2**124,
+    "rest": 2,
+    # int() of a float ends at 64 bits, and twice that doesn't.
+    "cut": 2**63,
+    "cut_far": 2**63,
+    "cut_and_doubled": 2**64,
+    "far": 9007199254740992,
+    "equal": 1,
+    "greater": 0,
+    "as_float": 9007199254740992,
+    "divided": 3002399751580330,
+    "odd": 0,
+    "larger": 9007199254740992,
+    "unsigned_far": 9007199254740992,
+}
+
+# Every place takes such a number as it was worked out and hands it on. ``large`` is 2 to the 62nd
+# from the second bar on, and the script is read on the third.
+PLACES = """\
+type Box
+    int n
+int large = 4611686018427387904 * (bar_index > 0 ? 1 : 0)
+held = Box.new(large * 4)
+int from_field = held.n
+four_times(int x) => x * 4
+int from_function = four_times(large)
+kept = array.from(large * 4, 7)
+int from_array = kept.get(0)
+int small_beside = kept.get(1)
+counts = map.new<string, int>()
+counts.put("a", large * 4)
+int from_map = counts.get("a")
+grid = matrix.new<int>(1, 1, large * 4)
+int from_matrix = grid.get(0, 0)
+with_itself(int x) => [x * 4, x]
+[from_tuple, itself] = with_itself(large)
+sum_of(array<int> values) =>
+    int total = 0
+    for value in values
+        total += value
+    total
+int from_loop = sum_of(array.from(large * 4, large * 4))
+var int counted = 0
+counted += large * 4
+int from_the_past = from_field[1]
+int from_request = request.security(syminfo.tickerid, "15", large * 4)
+"""
+PLACES_VALUES = {
+    "from_field": 2**64,  # 2**62 * 4
+    "from_function": 2**64,
+    "from_array": 2**64,
+    "small_beside": 7,
+    "from_map": 2**64,
+    "from_matrix": 2**64,
+    "from_tuple": 2**64,
+    "itself": 2**62,
+    "from_loop": 2**65,  # 2**64 + 2**64
+    "counted": 2**65,  # 2**64 on the second bar and on the third
+    "from_the_past": 2**64,
+    "from_request": 2**64,
+}
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+@pytest.mark.parametrize("body, expected, bars", [
+    pytest.param(LARGE, LARGE_VALUES, 2, id="recorded"),
+    pytest.param(PLACES, PLACES_VALUES, 3, id="every-place"),
+])
+def test_a_whole_number_past_53_bits_is_rounded_and_has_no_end(
+        body: str, expected: dict, bars: int, opt: str):
+    out = run_emitted_tu(
+        transpile(HEAD + body), per_bar_driver(expected, closes=(1,) * bars, minutes=15),
+        opt=opt, label="whole numbers past 53 bits")
+    values = per_bar_rows(out, len(expected), bars=bars)[-1]
+    assert dict(zip(expected, values)) == expected
 
 
 # What a map and a matrix hold, and what reads it. Two bars, each closes at 5000000000.
@@ -314,5 +475,33 @@ def test_an_element_of_a_lower_timeframe_is_exact(opt: str):
     ("int o0 = 0\nfor i = 0 to 10\n    o0 := i * 200000000\n", "int o0 = 0;"),
 ])
 def test_a_whole_number_known_to_fit_has_32_bits(body: str, declaration: str):
+    lines = [line.strip() for line in transpile(HEAD + body).splitlines()]
+    assert declaration in lines
+
+
+# Below 2 to the 53rd a whole number of C++ and a double are equal, and the first is faster.
+@pytest.mark.parametrize("body, cpp_type", [
+    # A time and an hour, the distance of two times, and a time that goes a minute further each bar.
+    ("var int o0 = 0\no0 := time + 3600000\n", "int64_t"),
+    ("var int o0 = 0\no0 := time - time[1]\n", "int64_t"),
+    ("var int o0 = 0\nif barstate.isfirst\n    o0 := time\no0 += 60000\n", "int64_t"),
+    # 2147483646 * 2 at most, by way of 4294967292 * 48271.
+    ("var int o0 = 42\no0 := o0 * 48271 % 2147483647 * 2\n", "int64_t"),
+    # No line says how large a volume is, nor where a number that grows by a factor ends.
+    ("var int o0 = 0\no0 := int(volume) * 2\n", "double"),
+    ("var int o0 = 1\no0 := o0 * 3\n", "double"),
+])
+def test_a_whole_number_that_may_pass_53_bits_is_a_double(body: str, cpp_type: str):
+    assert re.search(r"^ *(\w+) o0;$", transpile(HEAD + body), re.M)[1] == cpp_type
+
+
+# An element that counts is no larger than the steps of a run.
+@pytest.mark.parametrize("body, declaration", [
+    ("var hits = array.new_int(1, 0)\nhits.set(0, hits.get(0) + 1)\n",
+     "std::vector<int64_t> hits;"),
+    ('var hits = map.new<string, int>()\nhits.put("a", nz(hits.get("a")) + 1)\n',
+     "PineMap<std::string, int64_t> hits;"),
+])
+def test_an_element_that_counts_stays_a_whole_number(body: str, declaration: str):
     lines = [line.strip() for line in transpile(HEAD + body).splitlines()]
     assert declaration in lines

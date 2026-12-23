@@ -313,8 +313,8 @@ if close < open
         strategy.close("A")
 """, "7", "1", "true", ("int", "bool"), id="int-bool"),
     pytest.param("""bool take = if close > open
-    int n = 9007199254740993
-    n > 9007199254740992
+    int n = 4294967297
+    n > 4294967296
 else
     false
 bool exitNow = if close < open
@@ -326,16 +326,16 @@ if take
     strategy.entry("A", strategy.long)
 if exitNow
     strategy.close("A")
-""", "9007199254740993", "9007199254740992", "1.5",
-                 ("int64_t", "double"), id="above-binary64-precision"),
+""", "4294967297", "4294967296", "1.5",
+                 ("int64_t", "double"), id="above-32-bits"),
 ])
 def test_sibling_cannot_change_integer_comparison(body, value, threshold, rhs, types):
     def storage(sibling):
         cpp = transpile(HEADER + body.format(sibling=sibling))
         left, right = (_member_for_store(cpp, literal) for literal in (value, rhs))
         assert left[0] != right[0]
-        # Check the integer comparison itself: converting the operands to
-        # double here would also lose the one-unit difference above 2**53.
+        # Check the integer comparison itself: the sibling must not turn it
+        # into one of doubles.
         assert re.search(
             rf"auto _pna_l = \({left[0]}\); auto _pna_r = \({threshold}\);"
             r".*\(_pna_l > _pna_r\)", cpp,

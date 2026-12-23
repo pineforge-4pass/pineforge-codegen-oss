@@ -665,8 +665,8 @@ int main() {
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
 def test_native_lower_timeframe_arithmetic_converts_the_result_after_operand_checks(opt):
-    """Exercise the vector consumer. Recorded on TradingView: ``int()`` of 5000000000 is
-    exact in a request and in an array, so 64 bits hold what 32 bits may not."""
+    """Exercise the vector consumer. Recorded on TradingView: a whole number has 53 bits,
+    and a sum is rounded to them, so doubles hold this one: nothing bounds a price."""
     from tests._compile import run_emitted_tu
 
     source = (
@@ -689,7 +689,7 @@ int main() {
         static_assert(std::is_same_v<decltype(strategy._req_sec_lower_tf_0),
                                      std::vector<double>>);
         static_assert(std::is_same_v<decltype(strategy._req_sec_lower_tf_1),
-                                     std::vector<int64_t>>);
+                                     std::vector<double>>);
         pineforge::Bar requested{
             100.0, 102.0, closes[index] - 1.0, closes[index], 10.0,
             1704067200000LL + index * 60000LL,
@@ -705,11 +705,10 @@ int main() {
         if (!std::isnan(strategy._req_sec_lower_tf_0[0])) return 3;
         const bool missing = requested.close > requested.open;
         const double expected = requested.close - 1.0;
-        const int64_t actual = strategy._req_sec_lower_tf_1[0];
-        if (is_na(actual) != missing
-                || (!missing && static_cast<double>(actual) != expected)) {
-            std::printf("input=%u missing=%d expected=%.17g actual=%lld\n",
-                        index, missing, expected, static_cast<long long>(actual));
+        const double actual = strategy._req_sec_lower_tf_1[0];
+        if (is_na(actual) != missing || (!missing && actual != expected)) {
+            std::printf("input=%u missing=%d expected=%.17g actual=%.17g\n",
+                        index, missing, expected, actual);
             return 4;
         }
     }

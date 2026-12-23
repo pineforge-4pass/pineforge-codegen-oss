@@ -117,16 +117,19 @@ def test_comparison_settings_match_live_bar_expressions():
         assert _fold(constant) == (expected, True), constant
 
 
+# Recorded on TradingView: a whole number has 53 bits there, so 9007199254740993 is equal to
+# 9007199254740992, and that plus one less itself is 0.
 @pytest.mark.parametrize("declaration, condition, expected", [
     ("int n = -math.floor(9223372036854775808.0)\n", "n == n", True),
     ("", "(true ? 9007199254740993 : na) == 9007199254740992", True),
-    ("", "((true ? 9007199254740993 : 1 + 0) - 9007199254740992) == 0", False),
+    ("", "((true ? 9007199254740993 : 1 + 0) - 9007199254740992) == 0", True),
     ("float n = math.floor(9223372036854775808.0)\n", "n == n", True),
     ("int k = math.floor(9223372036854775808.0)\n",
-     "(true ? 9007199254740993 : k) == 9007199254740992", False),
+     "(true ? 9007199254740993 : k) == 9007199254740992", True),
     ("", "(true ? 9007199254740993 : 1 + 0) == 9007199254740992", True),
-    ("int n = 1 + 0\n", "(true ? 9007199254740993 : n) == 9007199254740992", False),
-    ("int n = 1 + 0\n", "(9007199254740993 - n) == 9007199254740992", True),
+    ("int n = 1 + 0\n", "(true ? 9007199254740993 : n) == 9007199254740992", True),
+    # The difference is 9007199254740991.
+    ("int n = 1 + 0\n", "(9007199254740993 - n) == 9007199254740992", False),
     ("int k = math.floor(9223372036854775808.0)\n", "k > 0", True),
     ("", "math.round(9007199254740992.0) == 9007199254740993", True),
 ], ids=["negated-global", "missing-arm", "integer-arithmetic",
@@ -170,28 +173,30 @@ _SHADOW_BLOCK = 'if close > open\n    string n = "s"\n'
 _GLOBAL_SELECTION = "(true ? 9007199254740993 : n) == 9007199254740992"
 
 
+# The same recording: 9007199254740993 is read as 9007199254740992.
 @pytest.mark.parametrize("block, condition, expected", [
-    ("", _GLOBAL_SELECTION, False),
+    ("", _GLOBAL_SELECTION, True),
     (_SHADOW_BLOCK, _GLOBAL_SELECTION, True),
-    # The whole subtraction becomes an exact integer before either operand is read.
-    (_SHADOW_BLOCK, "(9007199254740993 - n) == 9007199254740992", True),
-    # The product is the missing integer minimum; the double on the right is finite.
+    # The difference is 9007199254740991.
+    (_SHADOW_BLOCK, "(9007199254740993 - n) == 9007199254740992", False),
+    # -1024 times that is -9223372036854774784.
     (_SHADOW_BLOCK, "((9007199254740993 - n) * -1024) == -9223372036854775808.0", False),
-], ids=["inlined-float", "shadowed-float", "shadowed-subtraction", "missing-product"])
+], ids=["inlined-float", "shadowed-float", "shadowed-subtraction", "shadowed-product"])
 def test_order_timing_follows_the_bound_global_read(block, condition, expected):
     _check_order_timing("float n = 1 + 0\n", condition, expected, block)
 
 
 @pytest.mark.parametrize("condition, expected", [
-    ("(-4611686018427387904 * 2) == -9223372036854775808.0", False),
+    ("(-4611686018427387904 * 2) == -9223372036854775808.0", True),
     ("((-4611686018427387904 * 2) + 0.0) == -9223372036854775808.0", True),
     ("(-4611686018427387904 * 2) / 2 == -4611686018427387904.0", True),
-    ("bool(-4611686018427387904 * 2)", False),
+    ("bool(-4611686018427387904 * 2)", True),
     ("bool(-9223372036854775808.0)", True),
 ], ids=["direct-comparison", "floating-addition", "floating-division",
-        "missing-integer-truth", "finite-double-truth"])
-def test_order_timing_checks_missingness_at_the_consumer(condition, expected):
-    # Direct checks see a missing integer. Floating arithmetic sees a number.
+        "large-product-truth", "finite-double-truth"])
+def test_order_timing_reads_a_product_past_64_bits_as_a_number(condition, expected):
+    # Recorded on TradingView: twice 4611686018427387904 is 9223372036854776000 and four times is
+    # 18446744073709552000. A whole number has no end there, and none of its values is missing.
     _check_order_timing("", condition, expected)
 
 
@@ -211,10 +216,11 @@ def test_missing_arm_uses_a_double_for_an_integer():
     assert _fold("(true ? 9007199254740993 : na) == 9007199254740992") == (True, True)
 
 
-def test_integer_selection_keeps_the_selected_integer_exact():
+def test_a_selected_integer_has_53_bits():
+    # Recorded on TradingView: 9007199254740993 is equal to 9007199254740992.
     condition = "(true ? 9007199254740993 : math.round(0.0)) == 9007199254740992"
-    assert _fold(condition) == (False, True)
-    assert _fold(condition, for_input_default=True) == (False, True)
+    assert _fold(condition) == (True, True)
+    assert _fold(condition, for_input_default=True) == (True, True)
     assert _fold("true ? 9007199254740993 : math.round(0.0, 1)") == (9007199254740992.0, True)
 
 
