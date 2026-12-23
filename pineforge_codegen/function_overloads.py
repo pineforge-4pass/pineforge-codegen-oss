@@ -87,7 +87,8 @@ for _kind in ("array", "matrix"):
     _WHOLE_COLLECTIONS[_actual] = _whole
     _OPEN_TYPES[_actual] = {_whole, _stored}
     _STEPS[_actual, _stored] = 1
-_OWNERS = DRAWN_TYPES | {"array", "map", "matrix"}
+_LISTS = frozenset({"array", "map", "matrix"})
+_OWNERS = DRAWN_TYPES | _LISTS
 _BUILT_IN_METHODS = (
     ARRAY_METHODS.keys() | MAP_METHODS.keys() | MATRIX_METHODS.keys() | ALL_DRAWING_METHODS
 )
@@ -113,6 +114,15 @@ def _nodes(root: ASTNode):
                 (node.annotations or {}).get("param_defaults", ())
                 if isinstance(value, ASTNode)
             )
+
+
+def _holds_lists(program: Program) -> bool:
+    """Whether a script asks for an array, a matrix or a map at all."""
+    return any(
+        isinstance(node, MemberAccess)
+        and (node.member in ("split", "security_lower_tf", "pivot_point_levels")
+             or isinstance(node.object, Identifier) and node.object.name in _LISTS)
+        for node in _nodes(program))
 
 
 def _signature(definition: FuncDef | MethodDef) -> tuple[str | None, ...]:
@@ -719,10 +729,46 @@ class _Meanings(_CallTypes):
                 pending.extend(syntax_children(node))
         return helpers
 
+    def _has_list(self, kind: str | None, inside: tuple[str, ...] = ()) -> bool:
+        """Whether a value of a type is an array, a matrix or a map, or an
+        object with one of these in it."""
+        return kind is not None and kind not in inside and (
+            kind.partition("<")[0] in _LISTS
+            or any(self._has_list(field, (*inside, kind))
+                   for field in self._fields.get(kind, {}).values()))
+
+    def _lists(self) -> Callable[[_Run], tuple[str | None, ...]]:
+        """The type that each parameter without a type has in a run, where it
+        holds an array, a matrix or a map, and None for every other one. A
+        missing value is one of the first kind that the parameter gets."""
+        first: dict[tuple[int, int], str] = {}
+        for run in self.reached()[1:]:
+            for index, kind in enumerate(run.types):
+                if self._has_list(kind):
+                    first.setdefault((id(run.definition), index), kind)
+
+        def lists(run: _Run) -> tuple[str | None, ...]:
+            return tuple(
+                first.get((id(run.definition), index)) if kind == "na"
+                else kind if self._has_list(kind) else None
+                for index, (kind, written) in enumerate(
+                    zip(run.types, _signature(run.definition))) if written is None)
+
+        return lists
+
+    def lists_differ(self) -> bool:
+        """Whether two calls give a parameter without a type arrays, matrices or
+        maps of two types, or one of these and something else."""
+        lists, kinds = self._lists(), {}
+        return any(kinds.setdefault(id(run.definition), found) != found
+                   for run in self.reached()[1:] for found in (lists(run),))
+
     def variants(self) -> dict[int, dict[int | None, _Run]]:
-        """Keep one body per distinct signature, choice of calls and v5 reading."""
+        """Keep one body per distinct signature, choice of calls and v5 reading,
+        and one for each type of the arrays, matrices and maps it gets."""
         reached = self.reached()
         helpers = self._overload_helpers(reached)
+        lists = self._lists()
         shapes: dict[tuple, int] = {}
         # A callee finishes first. Its choice of body is part of its caller's.
         for run in self._finished:
@@ -732,7 +778,8 @@ class _Meanings(_CallTypes):
                 run.hints = tuple(_WHOLE_COLLECTIONS.get(kind, kind) for kind in run.types)
             meant = tuple((id(found), inner.shape) for _, found, inner in run.calls.values()
                           if inner is not None)
-            key = id(run.definition), run.hints, meant, tuple(run.settled), tuple(run.looks)
+            key = (id(run.definition), run.hints, meant, tuple(run.settled), tuple(run.looks),
+                   lists(run))
             run.shape = shapes.setdefault(key, len(shapes))
 
         found: dict[int, dict[int | None, _Run]] = {}
@@ -1329,9 +1376,11 @@ def bind_scalar_overloads(program: Program, *,
 
     A function whose own calls mean other definitions for other arguments, or
     that version 5 reads in another way for them, is written once for each of
-    them. Functions with the same required parameters share a name, and so do
-    methods with the same parameters, which leaves them
-    the refusal they have.
+    them. So is one whose calls give a parameter without a type arrays,
+    matrices or maps of two types: the later passes plan what a body holds for
+    a definition and not for each of its calls. Functions with the same
+    required parameters share a name, and so do methods with the same
+    parameters, which leaves them the refusal they have.
     """
     from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
 
@@ -1340,14 +1389,15 @@ def bind_scalar_overloads(program: Program, *,
     needs_names = (len({item.name for item in definitions}) < len(definitions)
                    or any({CALLED_NAME, BY_CALL} & (item.annotations or {}).keys()
                           for item in definitions))
-    if not needs_names and not any(any(_signature(item)) for item in definitions):
+    has_types = any(any(_signature(item)) for item in definitions)
+    if not needs_names and not has_types and not (definitions and _holds_lists(program)):
         return program
 
     meanings = _Meanings(program, budget)
-    refusals = meanings.refusals()
+    refusals = meanings.refusals() if needs_names or has_types else ()
     if refusals:
         raise CompileError(refusals)
-    if not needs_names:
+    if not needs_names and not meanings.lists_differ():
         return program
     for item in definitions:
         # From here on a call spells the name that its definition has.

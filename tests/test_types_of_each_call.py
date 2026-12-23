@@ -115,3 +115,94 @@ b = of_a_list(counted.copy())
 c = of_a_list(array.from(3.5, 2.5))
 seen = str.tostring(a) + " " + str.tostring(b) + " " + str.tostring(c)
 """) == [counts, counts, decimals]
+
+
+def test_a_missing_list_is_one_of_the_kind_that_the_other_calls_hand_over():
+    assert _run("""total(list = na) => na(list) ? 0.0 : list.sum()
+a = total(array.from(2.5, 3.5))
+b = total()
+seen = str.tostring(a) + " " + str.tostring(b)
+""") == ["6", "0"]
+
+
+# A list, a matrix and a map of 2.5 and 3.5, and one of each with what four bars
+# count to, 4 and 8.
+TWO_KINDS = """decimals_list = array.from(2.5, 3.5)
+var counted_list = array.new<int>(2, 0)
+counted_list.set(0, counted_list.get(0) + 1)
+counted_list.set(1, counted_list.get(1) + 2)
+decimals_matrix = matrix.new<float>(1, 2, 2.5)
+decimals_matrix.set(0, 1, 3.5)
+counted_matrix = matrix.new<int>(1, 2, 0)
+counted_matrix.set(0, 0, counted_list.get(0))
+counted_matrix.set(0, 1, counted_list.get(1))
+decimals_map = map.new<string, float>()
+decimals_map.put("a", 2.5)
+decimals_map.put("b", 3.5)
+counted_map = map.new<string, int>()
+counted_map.put("a", counted_list.get(0))
+counted_map.put("b", counted_list.get(1))
+copied(l) => l.copy()
+pair(l) => [l.copy(), l.size()]
+in_a_row(m) =>
+    x = m.row(0).get(1)
+    x
+row_of(m) => m.row(0)
+"""
+
+# name -> (what the function gets, its lines, what it gives for the decimals and for the counts)
+READINGS = {
+    "an_element": ("list", "    x = copied(held).get(1)\n    x + 1\n", "4.5", "9"),
+    "each": ("list", "    s = 0.0\n    for v in copied(held)\n        s += v\n    s\n", "6", "12"),
+    "joined": (
+        "list", "    y = array.concat(held.copy(), held)\n    x = y.last()\n    x\n", "3.5", "8"),
+    "given_anew": (
+        "list", "    y = held.copy()\n    y := y.slice(1, 2)\n    x = y.first()\n    x\n",
+        "3.5", "8"),
+    "written_back": (
+        "list", "    y = held.copy()\n    y.set(0, y.get(1) * 2)\n    y.get(0)\n", "7", "16"),
+    "with_a_past": ("list", "    x = held.get(0)\n    nz(x[1]) + x\n", "5", "7"),
+    "in_a_tuple": ("list", "    [y, n] = pair(held)\n    x = y.get(1)\n    x + n\n", "5.5", "10"),
+    "in_a_block": (
+        "list", "    s = 0.0\n    if held.size() > 1\n        [y, n] = pair(held)\n"
+        "        x = y.get(1)\n        s := x + n\n    s\n", "5.5", "10"),
+    "of_an_if": (
+        "list", "    [y, n] = if held.size() > 5\n        [held.copy(), 1]\n    else\n"
+        "        [held.slice(0, 2), 3]\n    x = y.get(1)\n    x + n\n", "6.5", "11"),
+    # Each written call counts its own four bars.
+    "with_a_count": ("list", "    var n = 0\n    n += 1\n    n * 10 + held.get(1)\n", "43.5", "48"),
+    "a_row": ("matrix", "    r = held.row(0)\n    x = r.get(1)\n    x\n", "3.5", "8"),
+    "a_row_at_once": ("matrix", "    x = held.row(0).get(1)\n    x\n", "3.5", "8"),
+    "a_column": ("matrix", "    r = held.col(1)\n    x = r.get(0)\n    x\n", "3.5", "8"),
+    "a_longer_row": (
+        "matrix", "    r = held.row(0)\n    r.push(r.get(1))\n    x = r.last()\n    x\n",
+        "3.5", "8"),
+    "two_rows": (
+        "matrix", "    r = held.row(0)\n    r.concat(held.row(0))\n    x = r.get(3)\n    x\n",
+        "3.5", "8"),
+    "a_row_in_order": (
+        "matrix", "    r = held.row(0)\n    r.sort()\n    x = r.first()\n    x\n", "2.5", "4"),
+    "a_row_elsewhere": ("matrix", "    in_a_row(held)\n", "3.5", "8"),
+    "the_values": ("map", "    x = held.values().get(1)\n    x\n", "3.5", "8"),
+}
+
+
+@pytest.mark.parametrize("order", [("decimals", "counted"), ("counted", "decimals")], ids="-".join)
+def test_a_function_reads_each_kind_of_list_that_its_calls_hand_over(order):
+    script = TWO_KINDS + "".join(
+        f"read_{name}(held) =>\n{body}" for name, (_holder, body, *_shown) in READINGS.items())
+    for kind in order:
+        script += "".join(f"{kind}_{name} = read_{name}({kind}_{holder})\n"
+                          for name, (holder, *_rest) in READINGS.items())
+        # Given back as a list, and as a part of a tuple in a block of the script.
+        script += (f"{kind}_row = row_of({kind}_matrix)\n{kind}_back = {kind}_row.get(1)\n"
+                   f"{kind}_part = 0.0\nif close > 0\n    [{kind}_y, {kind}_n] = pair({kind}_list)\n"
+                   f"    {kind}_x = {kind}_y.get(1)\n    {kind}_part := {kind}_x + {kind}_n\n")
+    script += "once_more = read_with_a_count(decimals_list)\n"
+    names = [f"{kind}_{name}" for kind in ("decimals", "counted")
+             for name in (*READINGS, "back", "part")]
+    seen = _run(script + "seen = " + ' + " " + '.join(
+        f"str.tostring({name})" for name in (*names, "once_more")) + "\n")
+    decimals, counts = zip(*(shown for _holder, _body, *shown in READINGS.values()))
+    assert dict(zip((*names, "once_more"), seen, strict=True)) == dict(zip(
+        (*names, "once_more"), (*decimals, "3.5", "5.5", *counts, "8", "10", "43.5"), strict=True))
