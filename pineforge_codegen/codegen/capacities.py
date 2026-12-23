@@ -1,6 +1,9 @@
 """Source-selected retention, independent of the number of executed bars."""
 
-from ..ast_nodes import BoolLiteral, FuncCall, NaLiteral, NumberLiteral, Subscript, UnaryOp
+from ..ast_nodes import (
+    BinOp, BoolLiteral, FuncCall, FuncDef, IfStmt, MethodDef, NaLiteral,
+    NumberLiteral, Subscript, SwitchStmt, Ternary, UnaryOp, WhileStmt,
+)
 from ..collection_history import history_annotation
 from ..errors import CompileError, Diagnostic, Level, Phase, SourceLocation
 from ..limits import syntax_children
@@ -11,6 +14,7 @@ from .constant_values import ConstantResolver
 
 DEFAULT_DYNAMIC_HISTORY_CAPACITY = 5000
 LEGACY_HISTORY_CAPACITY = 500
+MAX_HISTORY_OFFSET = 10_000
 
 
 def validate_codegen_options(history_capacity, drawing_capacity, loop_timeout_ms, filename):
@@ -49,13 +53,13 @@ def literal_history_offset(index):
     return None
 
 
-def capacity_nodes(roots):
+def capacity_nodes(roots, children_of=syntax_children):
     """Walk syntax once, excluding arguments that never execute."""
     stack = list(reversed(roots))
     while stack:
         node = stack.pop()
         yield node
-        children = list(syntax_children(node))
+        children = list(children_of(node))
         if isinstance(node, FuncCall):
             dropped = {id(value) for value in _dropped_arguments(node)}
             children = [child for child in children if id(child) not in dropped]
@@ -70,6 +74,7 @@ class CapacityPolicy:
         required = LEGACY_HISTORY_CAPACITY
         dynamic_bare = False
         resolver = None
+        excessive = {}
         roots = [self.ctx.ast]
         roots.extend(
             pragma.expr_node for pragma in (self.ctx.pf_trace_pragmas or [])
@@ -107,10 +112,22 @@ class CapacityPolicy:
                 self._check_history_capacity_offset(offset, node.index)
                 # Keep the existing evaluated-offset range guard independent
                 # of retention. A capacity never makes an invalid index valid.
-                if annotation is None and 0 <= offset <= 10000:
+                if annotation is None and 0 <= offset <= MAX_HISTORY_OFFSET:
                     required = max(required, offset + 1)
             elif not isinstance(node.index, NaLiteral):
                 dynamic_bare = True
+                # An immutable name can prove a bad offset even without an
+                # explicit `const`. Keep that proof out of retention sizing.
+                if id(node.index) in resolver.order:
+                    value = resolver.numeric_value(node.index, contract="number")
+                    if (value is not None and value == value
+                            and abs(value) != float("inf")):
+                        offset = int(value)
+            if offset is not None and offset > MAX_HISTORY_OFFSET:
+                excessive[id(node)] = offset
+        self._excess_history_offset = (
+            self._reachable_history_offset(roots, excessive, resolver) if excessive else None
+        )
         if self._max_bars_back_cap is None:
             if dynamic_bare:
                 required = max(required, DEFAULT_DYNAMIC_HISTORY_CAPACITY)
@@ -130,6 +147,71 @@ class CapacityPolicy:
                 None,
                 f"drawing_capacity={capacity} cannot be represented by the native int64 limit argument.",
             )
+
+    def _reachable_history_offset(self, roots, excessive, resolver):
+        """Find the first excessive read that can run, even on a later bar.
+
+        Retention considers all declarations. A stop must instead follow calls
+        from the script and exclude arms that a constant condition rules out.
+        """
+        visited = set()
+
+        def constant(expr):
+            nonlocal resolver
+            if resolver is None:
+                resolver = ConstantResolver(self.ctx.ast, self._budget)
+            if id(expr) not in resolver.order:
+                return None
+            proof = resolver._scalar(expr, 0, contract="number")
+            return proof.value if proof is not None else None
+
+        def children(node):
+            # Like syntax_children, yield in reverse for the walk's stack.
+            if isinstance(node, (FuncDef, MethodDef)):
+                return
+            if isinstance(node, FuncCall):
+                for info, _ in self._wide_callable_args(node):
+                    if info.node is not None and id(info.node) not in visited:
+                        visited.add(id(info.node))
+                        yield from reversed(info.node.body)
+            elif isinstance(node, (IfStmt, WhileStmt, Ternary)):
+                choice = constant(node.condition)
+                if type(choice) is bool:
+                    if isinstance(node, Ternary):
+                        yield node.true_val if choice else node.false_val
+                    elif choice:
+                        yield from reversed(node.body)
+                    elif isinstance(node, IfStmt):
+                        yield from reversed(node.else_body)
+                    return
+            elif isinstance(node, BinOp) and node.op in ("and", "or"):
+                left = constant(node.left)
+                if (node.op == "and" and left is False) or (node.op == "or" and left is True):
+                    return
+            elif isinstance(node, SwitchStmt):
+                selector = True if node.expr is None else constant(node.expr)
+                if selector is not None:
+                    possible = []
+                    for case, body in node.cases:
+                        value = constant(case)
+                        if value is None:
+                            possible.append(case)
+                            possible.extend(body)
+                        elif value == selector:
+                            possible.extend(body)
+                            break
+                    else:
+                        possible.extend(node.default_body)
+                    yield from reversed(possible)
+                    return
+            yield from syntax_children(node)
+
+        for node in capacity_nodes(roots, children):
+            if self._budget is not None:
+                self._budget.check(node.loc, phase=Phase.CODEGEN)
+            if id(node) in excessive:
+                return excessive[id(node)]
+        return None
 
     def _check_history_capacity_offset(self, offset, node):
         capacity = self._history_capacity

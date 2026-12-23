@@ -240,6 +240,22 @@ def define_text_end(cpp: str, joins_texts: bool) -> str:
     return cpp.replace(RUN_STOP_SHIMS_CPP, RUN_STOP_SHIMS_CPP + TEXT_END_CPP, 1)
 
 
+def history_index_literal(offset: int) -> int:
+    """TradingView caps the bar count at the largest signed 32-bit index."""
+    return min(offset, 2**31 - 1)
+
+
+def constant_history_stop(offset: int) -> str:
+    """TradingView reports a constant before bar execution."""
+    shown = history_index_literal(offset)
+    return (
+        'pine_runtime_error(std::string("The script attempts to reference historical '
+        f'data that is too far from the current bar ({shown} bars back). The '
+        'history-referencing length for the expression must be a value between '
+        '0 and 10000."));'
+    )
+
+
 def history_offset_guard(offset: str, line: int) -> str:
     """Check an already evaluated numeric offset without narrowing it."""
     return (

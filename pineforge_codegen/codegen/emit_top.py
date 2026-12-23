@@ -87,7 +87,7 @@ import math
 import re
 
 from ..signatures import STRATEGY_SIZING_CONSTANTS
-from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP
+from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP, constant_history_stop
 
 from ..ast_nodes import (
     BoolLiteral, ExprStmt, ForInStmt, ForStmt, FuncCall, Identifier, IfStmt,
@@ -1141,6 +1141,8 @@ private:
             "        _pf_require_settings_ok();",
             "        _pf_script_state_checkpoint_.reset();",
         ])
+        if self._excess_history_offset is not None:
+            lines.append(f"        {constant_history_stop(self._excess_history_offset)}")
         # Evaluator emission can still discover loop sites. Insert their run
         # reset here once their strategy-owned state has been sized.
         watchdog_reset_at = len(lines)

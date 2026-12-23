@@ -37,11 +37,13 @@ from ..ast_nodes import Assignment, FuncCall, FuncDef, Identifier, MemberAccess,
 from ..cpp_names import cpp_identifier_fragment
 from ..limits import iter_ast_nodes
 from ..symbols import TypeSpec
+from .capacities import MAX_HISTORY_OFFSET
 from .history_sharing import (
     CACHED_COLLECTION_HISTORY_CPP, HISTORY_VERSION_CLOCK_CPP, HistorySharingPlan,
 )
 from .memory_sites import note_list
 from .object_memory import OBJECT_MEMORY_BEGIN, OBJECT_MEMORY_END
+from .run_stops import history_index_literal
 from .tables import ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS
 
 
@@ -516,7 +518,9 @@ class CollectionHistoryEmitter:
             # inference for bare scalar rings does not resize snapshots.
             cap = self._max_bars_back_cap
             return f"{{{cap}}}" if cap else ""
-        return f"{{{max(2, variable.capacity)}}}"
+        # The snapshot ring is constructed before prepare_script_run can
+        # report an oversized offset. Only legal offsets need storage.
+        return f"{{{max(2, min(variable.capacity, MAX_HISTORY_OFFSET + 1))}}}"
 
     def _emit_collection_history_helper(self, lines: list[str]) -> None:
         variables = self._collection_history_variables()
@@ -636,7 +640,7 @@ class CollectionHistoryEmitter:
         offset = literal_offset(node)
         if offset is not None:
             self._check_history_capacity_offset(offset, node.index)
-            return str(offset)
+            return str(history_index_literal(offset))
         return self._history_offset_cpp(self._visit_expr(node.index), node.index)
 
     def _history_reference_cpp_type(self, node, annotation) -> str:

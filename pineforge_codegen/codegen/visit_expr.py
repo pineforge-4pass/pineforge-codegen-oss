@@ -83,7 +83,9 @@ from . import constant_fold
 from .closed_trade_fold import closed_trade_accessor, closed_trade_count
 from .constant_fold import NON_CONSTANT, fold_constant_expression
 from .constant_values import ConstantResolver, constant_number
-from .run_stops import checked_history_offset, history_offset_guard, request_stop
+from .run_stops import (
+    checked_history_offset, history_index_literal, history_offset_guard, request_stop,
+)
 from .capacities import literal_history_offset
 
 from ..diagnostic_codes import render_diagnostic
@@ -2825,11 +2827,11 @@ class ExprVisitor:
         # int64_t timestamp slot; implicitly narrowing its na sentinel to int
         # turns it into zero on arm64 and reads the current bar. Preserve the
         # original value type before narrowing every dynamic series offset.
-        series_idx = (
-            idx if (isinstance(node.index, NumberLiteral)
-                    and isinstance(node.index.value, int))
-            else pine_index_int_cast(checked_idx)
-        )
+        if isinstance(node.index, NumberLiteral) and isinstance(node.index.value, int):
+            value = history_index_literal(node.index.value)
+            series_idx = idx if value == node.index.value else str(value)
+        else:
+            series_idx = pine_index_int_cast(checked_idx)
         if isinstance(node.object, Identifier):
             name = node.object.name
             if requested_string_global(self.ctx, node.object):
