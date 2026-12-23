@@ -786,7 +786,11 @@ class SecurityEmitter:
                 # register a stream there. Check the original argument, with
                 # the caller's bindings, before replacing it by any arm.
                 if ((not series or any(values.index.depends_on_scope(leaf) for leaf in leaves))
-                        and self._security_tf_needs_opening(item["tf_node"])):
+                        and self._security_tf_needs_opening(item["tf_node"])
+                        # The variable of a loop, or of a tuple in a block, is
+                        # known only there.
+                        or any(values.index.refs.get(id(leaf), ("",))[0] == "bound"
+                               and values.index.is_text(leaf) for leaf in leaves)):
                     item["opened"] = True
             else:
                 # dynamic_requests = false registers every timeframe before

@@ -24,8 +24,10 @@ expressions of globals, inputs and built-ins that registration can evaluate:
 * a same-symbol timeframe may retain chart reads and pure user calls:
   codegen inventories its possible values and selects a registered stream
   at the authored request; local storage stays in its lexical scope;
-* an unresolved timeframe, local argument or excessive call graph of a request
-  of the chart's symbol is refused, naming the request, the parameter and the
+* a timeframe that no path fixes, such as the variable of a loop, is read where
+  the request's line is reached (below) if the script's declarations and calls
+  prove it a text. Any other one, and an excessive call graph, of a request of
+  the chart's symbol is refused, naming the request, the parameter and the
   path; an unresolved id of the chart's own symbol is not, since the read
   settles which candles it names. Any other request is opened during the run
   then (below).
@@ -960,7 +962,7 @@ class ScriptIndex:
         self.call_ids: set[int] = set()  # the calls in ``calls``
         self.requests: dict[str | None, list[FuncCall]] = {}
         self.request_scopes: dict[int, tuple] = {}
-        self._plain: tuple | None = None
+        self._plain: frozenset[str] | None = None
         self._ways = None
         self._index()
         self.dynamic_requests = dynamic_requests_enabled(
@@ -1146,16 +1148,28 @@ class ScriptIndex:
         return {self.decl_binding.get((id(node), name), ("bound", id(node), name))
                 for name in _declared_names(node)}
 
+    @cached_property
+    def _types(self):
+        from .function_overloads import _CallTypes
+
+        return _CallTypes(self.program, None)
+
     def is_plain(self, value) -> bool:
         """Whether ``value`` is a number, a bool, a string, a color or an enum
         member: no call changes what a name of such a value holds."""
-        from .function_overloads import _CallTypes
-
         if self._plain is None:
-            enums = {node.name for node in self.program.body if isinstance(node, EnumDecl)}
-            self._plain = _CallTypes(self.program, None), _PLAIN_TYPES | enums
-        types, plain = self._plain
-        return types.type_of(value) in plain
+            self._plain = _PLAIN_TYPES | {
+                node.name for node in self.program.body if isinstance(node, EnumDecl)}
+        return self._types.type_of(value) in self._plain
+
+    def is_text(self, value) -> bool:
+        """Whether the script's declarations and calls prove ``value`` a text.
+        The type that a local is declared with doesn't tell what it is given."""
+        found = {self._types.type_of(value)}
+        while (binding := self.refs.get(id(value))) is not None and binding[0] == "local":
+            value = self.decls[binding].value
+            found.add(self._types.type_of(value))
+        return found - {"na"} == {"string"}
 
     def ways(self):
         """How the statements of the script lead to its functions."""
@@ -2164,6 +2178,14 @@ def _can_open(prog: ScriptIndex, request) -> bool:
         or id(request) in prog.merge_arguments)
 
 
+def _comes_as_text(prog: ScriptIndex, timeframe, path: tuple) -> bool:
+    """The calls on ``path``, each of which gives all its arguments, bring the
+    text of ``timeframe`` to the line of its request. With ``dynamic_requests =
+    false`` every request is made before the first bar."""
+    return (prog.dynamic_requests and prog.is_text(timeframe)
+            and all(value is not None for _func, env in path for value, _env in env.values()))
+
+
 def _owns_context(prog: ScriptIndex, owner: str, request: FuncCall) -> bool:
     """This pass resolves ``request``'s context along ``owner``'s call paths."""
     if id(request) in prog.merge_arguments:
@@ -2231,9 +2253,10 @@ def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[
     """The helpers leading to ``owned``, their instances, each instance's
     contexts and child calls, and the top-level calls' instances. Defers paths
     through methods until their receivers are bound. Refuses the
-    chart's request whose timeframe no registration can compute; raises
-    ``_Opened`` for another symbol, currency or merge setting, and ``_Fallback`` for
-    payloads this pass cannot rewrite."""
+    chart's request whose timeframe no registration can compute and no call
+    brings as a text; raises ``_Opened`` for such a text, another symbol,
+    currency or merge setting, and ``_Fallback`` for payloads this pass cannot
+    rewrite."""
     leads = _leads(prog, owned)
     ways = prog.ways()
 
@@ -2321,7 +2344,8 @@ def _plan(prog: ScriptIndex, reached: set[str], owned: dict, context_owned: set[
                             object=Identifier(name="syminfo", loc=arg.loc),
                             member="tickerid", loc=arg.loc)
                         continue
-                    if _can_open(prog, request):
+                    if _can_open(prog, request) or (
+                            what == "timeframe" and _comes_as_text(prog, arg, here)):
                         raise _Opened([id(request)]) from exc
                     refuse(request, f"request.{_request_name(request)} {what} cannot be "
                                     f"resolved before the first bar on the call path "

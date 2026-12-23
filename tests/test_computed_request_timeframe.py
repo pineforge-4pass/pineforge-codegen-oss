@@ -13,6 +13,7 @@ import math
 import pytest
 
 from pineforge_codegen import transpile_full
+from pineforge_codegen.errors import CompileError
 from tests import _series_sma_oracle as oracle
 from tests._compile import run_emitted_tu
 
@@ -130,6 +131,37 @@ by_argument = fetch(repeated)
         "by_count": HOUR, "by_condition": HOUR, "by_list": HOUR,
         "by_pair": HOUR, "by_argument": HOUR,
     })
+
+
+def test_each_turn_of_a_loop_asks_for_its_own_timeframe():
+    # The last finished half hour and the last finished hour, added up.
+    both = (NA, NA, NA, 80, 80, 100, 100, 160, 160, 180, 180, 240)
+    _assert_rows(HEADER + """fetch(string period) =>
+    string asked = period
+    request.security(syminfo.tickerid, asked, close)
+float by_counter = 0.0
+for turn = 1 to 2
+    string chosen = turn == 1 ? "30" : "60"
+    by_counter += fetch(chosen)
+float by_element = 0.0
+for period in array.from("30", "60")
+    by_element += fetch(period)
+float in_the_loop = 0.0
+for period in array.from("30", "60")
+    in_the_loop += request.security(syminfo.tickerid, period, close)
+""", {"by_counter": both, "by_element": both, "in_the_loop": both})
+
+
+def test_a_number_from_a_loop_is_no_timeframe():
+    with pytest.raises(CompileError) as caught:
+        transpile_full(HEADER + """fetch(period) =>
+    string asked = period
+    request.security(syminfo.tickerid, asked, close)
+float total = 0.0
+for turn = 1 to 2
+    total += fetch(turn)
+""")
+    assert [found.code for found in caught.value.diagnostics] == ["PF-E3063"]
 
 
 def test_loop_timeframes_pick_the_finished_intrabars_in_each_hour():
