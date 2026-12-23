@@ -73,6 +73,18 @@ PLACES = {
         half = n / 2
         observed = twice(half)
     """, 5),
+    # The value in front of a method's dot goes to its first parameter: 5 / 2
+    "the_receiver_of_a_method": ("""
+        method keep(int k) => k
+        int half = n
+        half /= 2
+        observed = half.keep()
+    """, 2.5),
+    # A function hands on what nz gives: 5 / 2
+    "a_value_through_nz": ("""
+        half() => nz(n / 2)
+        observed = half()
+    """, 2.5),
     # On the second bar the parameter still holds the first bar's 5 / 2.
     "a_parameters_previous_value": ("""
         previous(int seed) => seed[1]

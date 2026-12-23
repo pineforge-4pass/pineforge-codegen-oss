@@ -117,6 +117,9 @@ def test_int_parameter_takes_a_math_result_of_whole_numbers(body: str) -> None:
         pytest.param(
             "width = input.float(1.5)\nplot(add(math.max(width, 1)))\n",
             id="float-input"),
+        pytest.param(
+            "wrap(v) => add(math.abs(v))\nwhole = wrap(-3)\nplot(wrap(close))\n",
+            id="float-for-a-parameter-without-a-type"),
     ],
 )
 def test_int_parameter_still_refuses_a_float_math_result(body: str) -> None:

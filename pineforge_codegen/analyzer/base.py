@@ -5875,7 +5875,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                                              self._value_bindings.declaration_bindings))
             else:
                 # A quotient of two ints is an int, whatever it holds.
-                gives_float = self._number_type(value) == TypeSpec.primitive("float")
+                number = self._number_type(value)
+                if number is None and self._certain_scalar_type(value) == PineType.FLOAT:
+                    # In math.abs(v) a parameter without a type decides, and
+                    # the calls of its function tell what it is.
+                    number = self._loop_type_sources.start_type(
+                        value, self._value_bindings.declaration_bindings)
+                gives_float = number == TypeSpec.primitive("float")
             if gives_float and spec == TypeSpec.primitive("int"):
                 self._error(
                     f"Cannot call '{function_name}' with a float argument "
