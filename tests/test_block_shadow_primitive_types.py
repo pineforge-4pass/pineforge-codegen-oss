@@ -32,12 +32,6 @@ if bar_index == 12
 
 HEADER = '//@version=6\nstrategy("primitive block shadow", currency=currency.NONE)\n'
 
-SHADOW_MESSAGE = (
-    "A top-level block binding named '{name}' shadows a direct script binding "
-    "with history, aggregate, or incompatible typed state; declaration-exact "
-    "block storage is not supported yet."
-)
-
 
 def _function_body(cpp: str, name: str) -> str:
     match = re.search(
@@ -167,31 +161,44 @@ def test_a_local_initializer_leaves_the_script_number_alone(initializer: str):
 
 
 @pytest.mark.parametrize(
-    "call",
+    ("call", "kind", "parameter"),
     [
-        "ta.sma(close, value)",
-        "ta.sma(source=close, length=value)",
-        "ta.highest(value)",
-        'ta.sma(close, value + "t")',
-        "ta.sar(0.02, value, 0.2)",
+        ("ta.sma(close, |value)", "int", "length"),
+        ("ta.sma(source=close, length=|value)", "int", "length"),
+        ("ta.highest(|value)", "int", "length"),
+        ('ta.sma(close, |value + "t")', "int", "length"),
+        ("ta.sar(0.02, |value, 0.2)", "float", "inc"),
+        ('ta.sma(|"2.0", 2)', "float", "source"),
+        ('ta.tr(|"true")', "bool", "handle_na"),
     ],
-    ids=["sma-length", "keyword-length", "length-only", "length-expression", "sar-increment"],
+    ids=["sma-length", "keyword-length", "length-only", "length-expression",
+         "sar-increment", "written-text", "flag"],
 )
-def test_shadowed_string_cannot_supply_a_ta_constructor_argument(call: str):
+def test_an_indicator_takes_no_text_for_a_number_or_a_flag(
+    call: str, kind: str, parameter: str,
+):
+    # An indicator refuses a text there (docs/reference/support-contracts.md).
+    # The block's text is meant, not the script's number of its name.
+    before, after = call.split("|")
     source = (
         HEADER
         + "value = 2.0\navg = 0.0\n"
         + "if close > open\n"
         + '    string value = "s"\n'
-        + f"    avg := {call}\n"
+        + f"    avg := {before}{after}\n"
     )
 
     with pytest.raises(CompileError) as caught:
         transpile(source)
 
     diagnostic, = caught.value.diagnostics
-    assert diagnostic.code == "PF-E2010"
-    assert diagnostic.message == SHADOW_MESSAGE.format(name="value")
+    assert diagnostic.code == "PF-E2095"
+    assert diagnostic.message == (
+        f"Cannot call '{before.partition('(')[0]}' with an argument of type string "
+        f"for {kind} parameter '{parameter}'."
+    )
+    location = diagnostic.location
+    assert (location.line, location.col) == (7, len(f"    avg := {before}") + 1)
 
 
 # The script's value first, then what the block reads of its own.
@@ -257,10 +264,17 @@ def test_shadowed_string_cannot_supply_a_ta_constructor_argument(call: str):
             ["value", "seen"],
             "outer 1\n",
         ),
+        # The average of the closes 2 and 3 over the text's two letters.
+        (
+            "value = 1.0\nseen = 0.0\n"
+            'if true\n    value = "ab"\n    seen := ta.sma(close, str.length(value))\n',
+            ["value", "seen"],
+            "1.0 2.5\n",
+        ),
     ],
     ids=[
         "outer-history", "array", "block-var", "outer-var",
-        "udt", "map", "matrix", "drawing", "enum",
+        "udt", "map", "matrix", "drawing", "enum", "text-in-a-length",
     ],
 )
 def test_shadow_storage_of_every_kind_is_kept_apart(

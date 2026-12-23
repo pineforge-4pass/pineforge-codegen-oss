@@ -1800,16 +1800,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     and not has_aggregate
                     and not has_incompatible_primitive):
                 continue
-            if (nested_type == PineType.STRING
-                    and (id(node), name) in constant_argument_bindings):
-                # An indicator takes no text as its length, whatever its name.
-                self._error(
-                    "A top-level block binding named "
-                    f"'{name}' shadows a direct script binding with history, "
-                    "aggregate, or incompatible typed state; declaration-exact "
-                    "block storage is not supported yet.",
-                    getattr(node, "loc", None),
-                )
             shadowing.add((id(node), name))
         return shadowing
 
@@ -8445,11 +8435,23 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
     ) -> None:
         """Hold a call to the kinds in a function's record. One form that takes
         the call is enough."""
+        text = TypeSpec.primitive("string")
+
+        def other_kind(parameter, value):
+            if parameter.kind_known:
+                return self._other_kind(parameter, value, parameter_types)
+            # An indicator takes no text for a number or a flag. Its record
+            # tells nothing of the other kinds.
+            if (function_name.startswith("ta.") and parameter.pine_type is not PineType.STRING
+                    and self._operator_operand_type(value, parameter_types) == text):
+                return text.name
+            return None
+
         wrong = None
         for arguments in bound_parameters(record, node):
             wrong = next((
-                (parameter, value, given) for parameter, value in arguments if parameter.kind_known
-                and (given := self._other_kind(parameter, value, parameter_types)) is not None
+                (parameter, value, given) for parameter, value in arguments
+                if (given := other_kind(parameter, value)) is not None
             ), None)
             if wrong is None:
                 return

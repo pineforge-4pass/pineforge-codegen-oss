@@ -351,7 +351,9 @@ So `strategy.risk.allow_entry_in(strategy.short)` is refused: the rule wants
 `na` goes everywhere. A quotient of two whole numbers counts as whole and keeps
 its fraction. A value whose kind can't be told is taken, such as the result of
 a function of the script. Where one of Pine's own words is wanted, such a
-result is refused too if it is no text.
+result is refused too if it is no text. An indicator (`ta.*`) refuses a text
+where it takes a number or a flag (`ta.sma(close, "a")`); any other wrong kind
+is not checked there yet.
 
 `strategy()` refuses a number outside the range of its setting, as TradingView
 does. `pyramiding`, `slippage` and `backtest_fill_limits_assumption` go from 0
