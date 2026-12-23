@@ -992,8 +992,10 @@ class RequestedRunEmitter:
             "        }",
             "    };",
         ))
-        # A second calculation of a bar goes on with the next random number.
-        members = [(index, name) for index, name in members if name != self._requested_streams]
+        # A second calculation of a bar goes on with the next random number, and
+        # with what the first one left in a ``varip``.
+        going_on = {self._requested_streams, *self._varip_state_member_names()}
+        members = [(index, name) for index, name in members if name not in going_on]
         observed = "".join(f", _pf_value_{index}" for index, _name in members)
         traits = None
         if (self._array_ids or self._uses_map or self._uses_matrix or self._udt_defs
