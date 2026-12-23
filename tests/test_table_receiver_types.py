@@ -71,6 +71,30 @@ observed := observed * 10 + (na(t) ? 1 : 0)
 """) == "100"
 
 
+def test_a_deleted_table_is_missing_again():
+    # Recorded on TradingView: missing, then made, then missing on the bar that deletes it.
+    assert _observe("""var table t = na
+if bar_index == 1
+    t := table.new(position.top_right, 1, 1)
+if bar_index == 2
+    table.delete(t)
+var observed = 0
+observed := observed * 10 + (na(t) ? 1 : 0)
+""") == "101"
+
+
+def test_a_table_deleted_through_its_past_is_missing():
+    # Derived from the row above: on the bar after the table is made, t[1] names the same table.
+    assert _observe("""var table t = na
+if bar_index == 1
+    t := table.new(position.top_right, 1, 1)
+if bar_index == 2
+    table.delete(t[1])
+var observed = 0
+observed := observed * 10 + (na(t) ? 1 : 0)
+""") == "101"
+
+
 def test_na_of_a_numeric_namesake_leaves_the_table_inert():
     source = HEADER + """missing(float panel) => na(panel)
 var table panel = na
