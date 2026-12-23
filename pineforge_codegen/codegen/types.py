@@ -6556,8 +6556,12 @@ class TypeInferer:
         key = key or self._index_int_stores.get(id(node))
         if isinstance(node, Ternary):
             cond = self._coerce_bool_expr(render(node.condition), node.condition)
-            yes = self._index_int_expr(node.true_val, render, ordinary, emits_double, key)
-            no = self._index_int_expr(node.false_val, render, ordinary, emits_double, key)
+            yes, no = (
+                # The read of a request without data stops the run in an arm, too.
+                self._index_int_store(render(arm), key)
+                if UNPINNED_ANNOTATION in (arm.annotations or {})
+                else self._index_int_expr(arm, render, ordinary, emits_double, key)
+                for arm in (node.true_val, node.false_val))
             return f"(({cond}) ? ({yes}) : ({no}))"
         if (isinstance(node, FuncCall) and len(node.args) == 1 and not node.kwargs
                 and self._resolve_callee(node.callee) == ("int", None)

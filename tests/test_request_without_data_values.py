@@ -112,6 +112,23 @@ if bar_index >= 3
 price = request.security({SYMBOL}, "60", close)
 float seen = request.security(syminfo.tickerid, timeframe.period, bar_index >= 3 ? price : close * 10.0)
 """,
+    # ``int(close / volume)`` is infinite on a bar without a volume, so the
+    # choice is kept as a number with decimals. Each bar here has a volume of 1.
+    "beside_a_number_that_can_be_infinite": f"""
+amount = request.security({SYMBOL}, "60", int(close))
+whole = bar_index >= 3 ? amount : int(close / volume)
+float seen = 10.0 * whole
+""",
+    "itself_beside_such_a_number": f"""
+pick() => bar_index < 3 ? int(close / volume) : request.security({SYMBOL}, "60", int(close))
+float seen = 10.0 * pick()
+""",
+    "beside_such_a_number_in_another_request": f"""
+amount = request.security({SYMBOL}, "60", int(close))
+chart = syminfo.tickerid
+whole = request.security(chart, timeframe.period, bar_index >= 3 ? amount : int(close / volume))
+float seen = 10.0 * whole
+""",
 }
 ORDER = 'if seen < 0.0\n    strategy.entry("L", strategy.long)\n'
 
