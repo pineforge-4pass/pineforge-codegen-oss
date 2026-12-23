@@ -38,6 +38,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
 from tests._e2e import Build, skip_unless_e2e_env
+from tests._legacy_cpp import without_open_sample_flags
 from tests._numeric_expected import int64_store, integer_arithmetic
 from tests._security_tapes import replay, source, tape_exits
 from tests._tape_trades import Rows, assert_same_trades
@@ -192,7 +193,10 @@ def test_a_nested_helper_call_keeps_a_var_length_per_call():
                     'x = request.security(syminfo.tickerid, "60", u(u(close)))\nplot(x)\n')
     # Nested helper specialization gives each written call its own requested TA state,
     # and helper var-length handling reads each call's var length on the requested bars.
-    evaluator = cpp[cpp.index("void _eval_security_0"):cpp.index("void evaluate_security")]
+    # expectation corrected: the names in the whole text -> those without `..._sampled`, because
+    # an indicator has a flag beside it now that says whether its last sample is replaced.
+    text = without_open_sample_flags(cpp)
+    evaluator = text[text.index("void _eval_security_0"):text.index("void evaluate_security")]
     members = {tok for tok in evaluator.replace("(", " ").replace(".", " ").split()
                if tok.startswith("_sec0__ta_highest_")}
     assert len(members) == 2, sorted(members)
