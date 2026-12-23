@@ -740,16 +740,19 @@ class _Meanings(_CallTypes):
     def _lists(self) -> Callable[[_Run], tuple[str | None, ...]]:
         """The type that each parameter without a type has in a run, where it
         holds an array, a matrix or a map, and None for every other one. A
-        missing value is one of the first kind that the parameter gets."""
+        missing value is one of the first kind that the parameter gets, and so
+        is a value of no known type in a body that nobody calls."""
         first: dict[tuple[int, int], str] = {}
-        for run in self.reached()[1:]:
+        reached = {id(run): run for run in self.reached()[1:]}
+        for run in (*reached.values(), *self._runs.values()):
             for index, kind in enumerate(run.types):
                 if self._has_list(kind):
                     first.setdefault((id(run.definition), index), kind)
 
         def lists(run: _Run) -> tuple[str | None, ...]:
             return tuple(
-                first.get((id(run.definition), index)) if kind == "na"
+                first.get((id(run.definition), index))
+                if kind == "na" or kind is None and id(run) not in reached
                 else kind if self._has_list(kind) else None
                 for index, (kind, written) in enumerate(
                     zip(run.types, _signature(run.definition))) if written is None)
@@ -762,6 +765,31 @@ class _Meanings(_CallTypes):
         lists, kinds = self._lists(), {}
         return any(kinds.setdefault(id(run.definition), found) != found
                    for run in self.reached()[1:] for found in (lists(run),))
+
+    def unused(self) -> set[int]:
+        """By id(): the definitions that the script never reaches, if one of
+        them hands a function that it does reach an array, a matrix or a map of
+        another type than the script. The later passes read them all, and what
+        a function holds would go by the first call, which never runs."""
+        named: dict[str, list[_Run]] = {}
+        for run in self._runs.values():
+            named.setdefault(_called_name(run.definition), []).append(run)
+        used: dict[int, _Run] = {}
+        pending = [self._script]
+        for run in pending:
+            if id(run) not in used:
+                used[id(run)] = run
+                for call, _, inner in run.calls.values():
+                    # A call that means none for sure can mean each of its name.
+                    name = getattr(call.callee, "member", getattr(call.callee, "name", None))
+                    pending += named.get(name, ()) if inner is None else (inner,)
+        lists, handed = self._lists(), {}
+        for run in [*used.values()][1:]:
+            handed.setdefault(id(run.definition), set()).add(lists(run))
+        if all(id(run) in used or lists(run) in handed.get(id(run.definition), (lists(run),))
+               for run in self._runs.values()):
+            return set()
+        return {id(run.definition) for run in self._runs.values()}.difference(handed)
 
     def variants(self) -> dict[int, dict[int | None, _Run]]:
         """Keep one body per distinct signature, choice of calls and v5 reading,
@@ -1378,9 +1406,10 @@ def bind_scalar_overloads(program: Program, *,
     that version 5 reads in another way for them, is written once for each of
     them. So is one whose calls give a parameter without a type arrays,
     matrices or maps of two types: the later passes plan what a body holds for
-    a definition and not for each of its calls. Functions with the same
-    required parameters share a name, and so do methods with the same
-    parameters, which leaves them the refusal they have.
+    a definition and not for each of its calls. If one of the types comes only
+    from a body that nobody calls, the bodies that nobody calls are left out.
+    Functions with the same required parameters share a name, and so do methods
+    with the same parameters, which leaves them the refusal they have.
     """
     from .analyzer.callable_history_names import AUTHORED_LOCAL_NAMES
 
@@ -1397,6 +1426,11 @@ def bind_scalar_overloads(program: Program, *,
     refusals = meanings.refusals() if needs_names or has_types else ()
     if refusals:
         raise CompileError(refusals)
+    if unused := meanings.unused():
+        # What they call is checked by now, and they never run.
+        program.body = [item for item in program.body if id(item) not in unused]
+        definitions = [item for item in definitions if id(item) not in unused]
+        meanings = _Meanings(program, budget)
     if not needs_names and not meanings.lists_differ():
         return program
     for item in definitions:

@@ -145,6 +145,30 @@ seen = str.tostring(a) + " " + str.tostring(b)
 """) == ["6", "0"]
 
 
+@pytest.mark.parametrize("function, never, held, result", [
+    pytest.param("second(m) =>\n    x = m.row(0).get(1)\n    x\nof(grid) => second(grid)\n",
+                 "matrix.new<int>(1, 3, 8)", "held = matrix.new<float>(1, 3, 2.5)\n", "2.5",
+                 id="a-matrix"),
+    # Four bars make 4, 8 and 12 of the counted list.
+    pytest.param("copied(l) => l.copy()\nof(list) =>\n    x = copied(list).get(1)\n    x\n",
+                 "array.from(2.5, 3.5, 4.5)",
+                 "var held = array.new<int>(3, 0)\nfor i = 0 to 2\n"
+                 "    held.set(i, held.get(i) + i + 1)\n", "8", id="a-list"),
+])
+def test_a_body_that_nobody_calls_tells_no_types(function, never, held, result):
+    assert _run(f"""{function}nobody() =>
+    never = {never}
+    of(never)
+nobody_else() => nobody()
+method nobody_either(float this) =>
+    own = this
+    never = {never}
+    of(never)
+{held}found = of(held)
+seen = str.tostring(found)
+""") == [result]
+
+
 # A list, a matrix and a map of 2.5 and 3.5, and one of each with what four bars
 # count to, 4 and 8.
 TWO_KINDS = """decimals_list = array.from(2.5, 3.5)
