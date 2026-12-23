@@ -61,6 +61,12 @@ def _hourly(payload: str, options: str = "") -> str:
         # One bar of the chart back.
         "-1 -1 -1 -1 0 0 0 0", id="read-one-bar-back",
     ),
+    pytest.param(
+        "count() =>\n    int prev = bar_index[1]\n    prev + 1\n"
+        "[n, c] = " + _hourly("[count(), close]") + "float actual = n\n",
+        # Missing in the first hour, then 0 + 1.
+        "na na na na na na na 1", id="a-sum-that-a-function-gives",
+    ),
 ])
 def test_a_part_of_a_written_tuple(body, expected):
     assert _observe(body) == expected
@@ -109,6 +115,91 @@ def test_an_earlier_bar_index_is_narrowed_through_na():
     # the row above is right on some machines without this conversion.
     assert ("auto _pf_v = (([&]() -> double { auto _pf_bar_back = ("
             in transpile(HEADER + LOCAL))
+
+
+@pytest.mark.parametrize("lines", [
+    pytest.param("    xs = array.from(bar_index[1])\n    xs.get(0)\n", id="out-of-an-array"),
+    pytest.param("    int prev = bar_index[1]\n    prev\n", id="a-variable"),
+    pytest.param("    int prev = bar_index[1]\n", id="a-declaration"),
+    pytest.param(
+        '    m = map.new<string, int>()\n    m.put("k", bar_index[1])\n    m.get("k")\n',
+        id="out-of-a-map",
+    ),
+    pytest.param(
+        '    m = map.new<string, int>()\n    int held = m.put("k", bar_index[1])\n'
+        '    m.get("k")\n', id="out-of-a-map-that-a-declaration-fills",
+    ),
+    pytest.param(
+        "    int prev = bar_index[1]\n    int n = if close < 0\n        5\n"
+        "    else\n        prev\n    n\n", id="out-of-an-if-into-a-whole-number",
+    ),
+])
+def test_a_missing_number_that_a_function_hands_back(lines):
+    # The first hour has no hour before it, and the one before the second is 0.
+    body = "back() =>\n" + lines + "float actual = " + _hourly("back()")
+    assert _observe(body) == "na na na na na na na 0"
+
+
+@pytest.mark.parametrize("lines, expected", [
+    # ``prev`` is missing in the first hour and 0 in the second.
+    pytest.param(
+        # The first hour has no close before it either.
+        "    nz(close[1], prev)\n", "na na na na na na na 16", id="for-a-missing-price",
+    ),
+    pytest.param("    float(prev)\n", "na na na na na na na 0", id="made-a-float"),
+    pytest.param("    nz(prev + 1, -1)\n", "na na na -1 -1 -1 -1 1", id="in-a-sum"),
+    pytest.param(
+        "    if close > 0\n        prev\n    else\n        5\n",
+        "na na na na na na na 0", id="in-an-arm",
+    ),
+    pytest.param(
+        "    k = 2\n    if close > 0\n        prev + k\n    else\n        5\n",
+        "na na na na na na na 2", id="in-a-sum-in-an-arm",
+    ),
+    pytest.param(
+        "    if close > 0\n        int p = bar_index[1]\n        p\n    else\n        5\n",
+        "na na na na na na na 0", id="a-variable-of-the-arm",
+    ),
+    pytest.param(
+        "    if close > 0\n        int p = bar_index[1]\n    else\n        close\n",
+        "na na na na na na na 0", id="a-declaration-of-the-arm-beside-a-price",
+    ),
+    pytest.param(
+        "    switch\n        close > 0 => prev\n        => 5\n",
+        "na na na na na na na 0", id="in-a-switch",
+    ),
+    pytest.param(
+        "    n = switch\n        close > 0 => prev\n        => 5\n    n\n",
+        "na na na na na na na 0", id="a-variable-that-a-switch-gives",
+    ),
+    pytest.param(
+        "    switch\n        close > 0 =>\n            k = 2\n            prev + k\n"
+        "        => 5\n",
+        "na na na na na na na 2", id="in-a-longer-arm-of-a-switch",
+    ),
+    pytest.param(
+        "    switch\n        close > 0 =>\n            k = 2\n            prev + k\n"
+        "        => close\n",
+        "na na na na na na na 2", id="beside-a-price-in-a-switch",
+    ),
+    pytest.param(
+        "    int next = prev + 1\n    next\n", "na na na na na na na 1",
+        id="a-sum-in-a-whole-number",
+    ),
+    pytest.param(
+        "    prev += 1\n    prev\n", "na na na na na na na 1", id="counted-on",
+    ),
+    pytest.param(
+        "    var int last = 5\n    last := prev\n    last\n", "na na na na na na na 0",
+        id="in-a-variable-that-keeps-its-value",
+    ),
+    pytest.param(
+        "    close > 0 ? prev : prev + 1\n", "na na na na na na na 0", id="beside-a-sum",
+    ),
+])
+def test_a_missing_number_that_a_function_works_with(lines, expected):
+    body = "back() =>\n    int prev = bar_index[1]\n" + lines
+    assert _observe(body + "float actual = " + _hourly("back()")) == expected
 
 
 def test_a_float_matrix_made_with_a_missing_whole_number():

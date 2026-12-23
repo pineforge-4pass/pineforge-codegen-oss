@@ -2963,8 +2963,12 @@ class StmtVisitor:
                     else:
                         cpp = (self._security_helper_series_value(name, "0")
                                if stmt.is_var or stmt.is_varip else name)
-                        cpp = self._coerce_int_slot(
-                            cpp, stmt.value, self._int_slot_cpp_type(None, target_cpp_type))
+                        slot = self._int_slot_cpp_type(None, target_cpp_type)
+                        # The variable can hold a whole number where its value is a float.
+                        cpp = (self._coerce_double_slot(cpp, None)
+                               if slot == "double"
+                               and context["types"].get(cpp) in NA_PRESERVING_INT_TYPES
+                               else self._coerce_int_slot(cpp, stmt.value, slot))
                     written.append(
                         f"{'    ' * indent}{self._array_journal_initializer(target, cpp)}")
                     continue

@@ -2747,8 +2747,10 @@ class CallVisitor:
                 y = self._visit_expr(replacement)
                 if self._integer_na_operand(replacement):
                     # The result has the wider type of both. A whole number
-                    # that is missing is missing in that type too.
-                    width = self._integral_selection_cpp_type(source)
+                    # that is missing is missing in that type too. A name of
+                    # a requested function makes it a float for its readers.
+                    width = ("double" if self._emitted_value_is_double(replacement)
+                             else self._integral_selection_cpp_type(source))
                     if width != "int":
                         y = self._coerce_int_slot(y, replacement, width)
             if cpp_is_plain_read(y):

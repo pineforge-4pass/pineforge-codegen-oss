@@ -2316,12 +2316,13 @@ class SecurityEmitter:
         """A substituted string selector compares string values."""
         return f"std::string({cpp})" if self._infer_type(expr) == "std::string" else cpp
 
-    def _security_block_selection_runtime_expr(self, node, render) -> str:
-        """Render normalized requested block values, retaining lazy arms."""
+    def _security_block_selection_runtime_expr(self, node, render, arm_value) -> str:
+        """Render normalized requested block values, retaining lazy arms.
+        ``render`` writes a condition and ``arm_value`` what an arm gives."""
         def arm(body):
             if body and isinstance(body[-1], (IfStmt, SwitchStmt)):
-                return self._security_block_selection_runtime_expr(body[-1], render)
-            return render(self._security_selection_arm_expr(body, node))
+                return self._security_block_selection_runtime_expr(body[-1], render, arm_value)
+            return arm_value(self._security_selection_arm_expr(body, node))
 
         if isinstance(node, IfStmt):
             condition = self._coerce_bool_expr(render(node.condition), node.condition)
@@ -7266,11 +7267,67 @@ class SecurityEmitter:
             if (cpp_type == "int"
                     and self._security_bound_series_type(value, helper_binding_stack) == "int64_t"):
                 return na_preserving_int_cast(expr_cpp, cpp_type)
-            return self._coerce_int_slot(
+            stored = self._coerce_int_slot(
                 expr_cpp, value, cpp_type,
                 value_is_double=self._security_emits_double(value, helper_binding_stack),
             )
+            if (stored == expr_cpp and cpp_type in NA_PRESERVING_INT_TYPES
+                    and self._security_int_type(value, helper_binding_stack) != cpp_type
+                    and self._security_missing_int(value, helper_binding_stack)):
+                return na_preserving_int_cast(expr_cpp, cpp_type)
+            return stored
         return expr_cpp
+
+    def _security_missing_int(self, node, bindings) -> bool:
+        """``_security_integer_na_operand``, and no for a call that only the
+        chart can run: its value has the chart's type."""
+        try:
+            return self._security_integer_na_operand(node, bindings)
+        except CompileError as error:
+            if getattr(error, "limit", False):
+                raise
+            return False
+
+    def _security_int_type(self, node, bindings) -> str | None:
+        """``int`` or ``int64_t``, as the evaluator writes the whole number
+        ``node``: each marks a missing one in its own way. None where that
+        isn't known, and for a value that is no whole number."""
+        held = self._security_bound_series_type(node, bindings)
+        if held is None and isinstance(node, Identifier):
+            sample = self._security_sampled_argument(node.name, bindings, type_query=True)
+            bound, names = self._security_held(node, bindings)
+            if sample is not None and not sample.held:
+                held = sample.completed_type
+            elif isinstance(bound, str):
+                # An element of a tuple has the type C++ finds for it.
+                held = self._security_local_cpp_types.get(bound, "auto")
+            elif bound is not node:
+                return self._security_int_type(bound, names)
+        if held is not None:
+            return held if held in NA_PRESERVING_INT_TYPES else None
+        if isinstance(node, UnaryOp):
+            return self._security_int_type(node.operand, bindings)
+        if isinstance(node, Ternary):
+            types = {self._security_int_type(arm, bindings) for arm in self._chosen_values(node)}
+            return types.pop() if len(types) == 1 else "int64_t" if "int64_t" in types else None
+        if isinstance(node, BinOp) and self._security_missing_int(node, bindings):
+            # A sum that asks for a missing number is worked out in 64 bits.
+            return "int64_t"
+        if isinstance(node, SwitchStmt) or self._security_user_call_key(node) is not None:
+            return None
+        held = self._security_in(bindings, self._arm_cpp_type, node)
+        return held if held in NA_PRESERVING_INT_TYPES else None
+
+    def _security_only_counts(self, node: Identifier) -> bool:
+        """Whether the variable ``node`` of a requested function starts at a
+        written number and only written numbers are added to it, taken from it
+        or multiplied with it: it is never missing."""
+        binding = self._int_value_binding(node, None)
+        return binding is not None and bool(binding[1]) and all(
+            isinstance(part, (NumberLiteral, UnaryOp))
+            or isinstance(part, BinOp) and part.op in ("+", "-", "*")
+            or isinstance(part, Identifier) and self._assignment_binding(part) == binding[0]
+            for value, _owner in binding[1] for part, _depth in iter_ast_nodes(value))
 
     def _security_float_cpp(self, rendered, node, bindings=()) -> str:
         """Adapt a builder-owned value without re-evaluating it on the chart."""
@@ -7608,8 +7665,9 @@ class SecurityEmitter:
         selection = getattr(self, "_security_selection_context", None)
         if selection is not None:
             current = selection["reads"].get(id(node))
-            if current in selection["states"]:
-                return selection["types"].get(current)
+            held = selection["types"].get(current)
+            if current in selection["states"] or held in ("int", "int64_t", "double"):
+                return held
         receiver = node.object if isinstance(node, Subscript) else node
         if (not isinstance(receiver, Identifier)
                 or self._security_identifier_is_global_binding(receiver)):
@@ -8013,9 +8071,14 @@ class SecurityEmitter:
                         rhs = None
                     else:
                         cpp_type = self._security_local_cpp_types.get(binding)
+                        series_type = cpp_type if cpp_type == "std::string" else None
+                        if (cpp_type in NA_PRESERVING_INT_TYPES
+                                and not self._security_only_counts(stmt.target)):
+                            # Both sides are asked for a missing number, as in a sum.
+                            series_type = "int64_t"
                         rhs = self._compound_assign_rhs(
                             binding, stmt.op, expr_cpp, stmt.target, stmt.value,
-                            series_type=cpp_type if cpp_type == "std::string" else None)
+                            series_type=series_type)
                     if rhs is None:
                         lines.append(f"{pad}{binding} {stmt.op} {expr_cpp};")
                     else:
@@ -12708,6 +12771,8 @@ class SecurityEmitter:
                     # among them, narrows na-preserving into the integer
                     # element (quirk 9).
                     el_cpp = na_preserving_int_cast(el_cpp, elem_t)
+                elif elem_t in NA_PRESERVING_INT_TYPES:
+                    el_cpp = self._security_local_value(el_cpp, el, elem_t, ())
                 elif elem_t == "double":
                     el_cpp = self._security_float_cpp(el_cpp, el)
                 el_cpp = self._request_part_given(sec_id, i, el_cpp)
@@ -12770,11 +12835,11 @@ class SecurityEmitter:
                 elif self._lower_tf_storage_cpp_type(expr_node, item["result_type"]) == "double":
                     expr_cpp = self._index_int_store(expr_cpp)
                 elif ctype in ("int", "int64_t"):
-                    expr_cpp = self._coerce_int_slot(
-                        self._index_int_in_slot(expr_node, expr_cpp), expr_node, ctype,
-                        value_is_double=(bool(self._index_int_widths)
-                                         or self._security_emits_double(expr_node, ())),
-                    )
+                    expr_cpp = self._index_int_in_slot(expr_node, expr_cpp)
+                    expr_cpp = (
+                        self._coerce_int_slot(expr_cpp, expr_node, ctype, value_is_double=True)
+                        if self._index_int_widths
+                        else self._security_local_value(expr_cpp, expr_node, ctype, ()))
                 if foreign:
                     lines.append(f"        const auto _pf_lower_value_{sec_id} = {expr_cpp};")
                     expr_cpp = f"_pf_lower_value_{sec_id}"
@@ -14551,13 +14616,16 @@ class SecurityEmitter:
                 # A 32-bit integer arm beside a 64-bit one (``c ? int(na) :
                 # int(close)``): C++ widens the narrow arm, and its na pattern
                 # would become a finite number (``_ternary_wide_arm_ids``).
-                arm_types = (self._arm_cpp_type(expr_node.true_val),
-                             self._arm_cpp_type(expr_node.false_val))
-                if set(arm_types) == {"int", "int64_t"}:
-                    if arm_types[0] == "int":
-                        tv = self._coerce_int_slot(tv, expr_node.true_val, "int64_t")
-                    else:
-                        fv = self._coerce_int_slot(fv, expr_node.false_val, "int64_t")
+                true_type, false_type = (
+                    self._security_int_type(arm, helper_binding_stack)
+                    for arm in (expr_node.true_val, expr_node.false_val))
+                if true_type != false_type:
+                    if true_type != "int64_t":
+                        tv = self._security_local_value(
+                            tv, expr_node.true_val, "int64_t", helper_binding_stack)
+                    if false_type != "int64_t":
+                        fv = self._security_local_value(
+                            fv, expr_node.false_val, "int64_t", helper_binding_stack)
             cond = self._coerce_bool_expr(cond, expr_node.condition)
             return f"(({cond}) ? ({tv}) : ({fv}))"
 
@@ -14593,18 +14661,44 @@ class SecurityEmitter:
             # render as ``/* unknown */``, which did not compile.
             if self._security_selection_has_block_arms(expr_node):
                 normalized = self._security_selection_arms(expr_node, registration=False)
+                chosen = self._security_selection_as_ternary(normalized)
+                # C++ converts an arm to the wider type of all of them, and
+                # would take a missing whole number for an ordinary one.
+                common = None
+                if self._security_emits_double(chosen, helper_binding_stack):
+                    common = "double"
+                elif len({self._security_int_type(arm, helper_binding_stack)
+                          for arm in self._chosen_values(chosen)}) > 1:
+                    common = "int64_t"
+
+                def render(value):
+                    return self._build_security_expr(
+                        sec_id, value, ta_range, ta_results, resolving,
+                        security_mutable_names, helper_binding_stack, emitted_lines)
+
+                def arm_value(value):
+                    text = render(value)
+                    if common is None or not self._security_missing_int(value, helper_binding_stack):
+                        return text
+                    return self._security_local_value(text, value, common, helper_binding_stack)
+
                 with self._security_arm(emitted_lines):
-                    return self._security_block_selection_runtime_expr(
-                        normalized,
-                        lambda value: self._build_security_expr(
-                            sec_id, value, ta_range, ta_results, resolving,
-                            security_mutable_names, helper_binding_stack, emitted_lines),
-                    )
-            return self._build_security_expr(
-                sec_id, self._security_switch_as_ternary(expr_node), ta_range, ta_results,
-                resolving, security_mutable_names, helper_binding_stack, emitted_lines,
-                expected_type=expected_type,
-            )
+                    text = self._security_block_selection_runtime_expr(
+                        normalized, render, arm_value)
+            else:
+                chosen = self._security_switch_as_ternary(expr_node)
+                text = self._build_security_expr(
+                    sec_id, chosen, ta_range, ta_results,
+                    resolving, security_mutable_names, helper_binding_stack, emitted_lines,
+                    expected_type=expected_type,
+                )
+            if (expected_type is None
+                    and self._security_emits_double(expr_node, helper_binding_stack)
+                    and self._security_missing_int(chosen, helper_binding_stack)):
+                # What reads the choice takes it for a float, by the chart's
+                # type of its arms.
+                return self._coerce_double_slot(text, None)
+            return text
 
         if isinstance(expr_node, TupleLiteral):
             # A tuple returned by a user helper must lower every element in the
@@ -15183,6 +15277,8 @@ class SecurityEmitter:
             "parts": parts,
             "args": args,
             "finished": finished,
+            # What ``_security_visited_number`` found.
+            "numbers": {},
         }
         try:
             result = render() if render is not None else self._visit_expr(expr_node)
@@ -15617,6 +15713,9 @@ class SecurityEmitter:
             cpp_type = context["types"].get(name)
             ref = context["states"].get(name)
             value = build(node.value, cpp_type if node.op == ":=" else None)
+            if (node.op != ":=" and cpp_type == "double"
+                    and self._security_missing_int(node.value, args[5])):
+                value = self._coerce_double_slot(value, None)
             rhs = (value if node.op == ":="
                    else self._index_int_update(node.target, node.op, node.value, name, value)
                    if self._index_int_width(node.target) is not None
@@ -15995,6 +16094,11 @@ class SecurityEmitter:
             return (self._security_emits_double(node.true_val, helper_binding_stack, depth + 1)
                     or self._security_emits_double(node.false_val, helper_binding_stack, depth + 1)
                     or self._security_nz_beside_missing(node, helper_binding_stack))
+        if (isinstance(node, IfStmt)
+                and self._security_in(
+                    helper_binding_stack, self._selection_expression_slot, node)[0] == "double"):
+            # The place its arms write to, whatever the first one gives.
+            return True
         return self._security_in(helper_binding_stack, self._emitted_value_is_double, node)
 
     def _security_nz_beside_missing(self, node, helper_binding_stack) -> bool:
@@ -16265,6 +16369,47 @@ class SecurityEmitter:
                     and self._security_emits_double(node, names))
         finally:
             self._security_fallback_frame = frame
+
+    def _security_writes_missing_int(self, node) -> bool:
+        """Whether the C++ that the expression visitor has for ``node`` is a
+        whole number that can be missing, whatever the chart's types say. The
+        chart has no variable for a name of a requested function, and its
+        types make a float of each."""
+        frame = self._security_fallback_frame
+        if node is frame["root"] or id(node) in frame["chart"]:
+            return False
+        if isinstance(node, Identifier):
+            line = self.ctx.identifier_binding_nodes.get(id(node))
+            kind, spec = self.ctx.callable_name_types.get(
+                id(line if isinstance(line, VarDecl) else node), (PineType.INT, None))
+            if (kind not in (PineType.INT, PineType.UNKNOWN)
+                    or spec is not None and spec.kind != "primitive"):
+                return False
+        return self._security_visited_number(node)[1]
+
+    def _security_visited_number(self, node) -> tuple[bool, bool]:
+        """Whether that C++ is a float, and whether it is a whole number that
+        can be missing. Each operand of a long sum is asked once."""
+        frame = self._security_fallback_frame
+        numbers = frame["numbers"]
+        if id(node) in numbers:
+            return numbers[id(node)][1]
+        if (isinstance(node, BinOp) and node.op in ("+", "-", "*")
+                and not getattr(self, "_index_int_widths", None)):
+            sides = [self._security_visited_number(side) for side in (node.left, node.right)]
+            floating = self._int_operation_is_double(node) or any(side[0] for side in sides)
+            missing = not floating and any(side[1] for side in sides)
+        else:
+            names = self._security_names
+            self._security_fallback_frame = None
+            try:
+                missing = self._security_missing_int(node, names)
+                floating = not missing and self._security_emits_double(node, names)
+            finally:
+                self._security_fallback_frame = frame
+        # The node is kept as well, so that no other one gets its id.
+        numbers[id(node)] = node, (floating, missing)
+        return floating, missing
 
     def _security_refuse_local_read(self, node: Identifier) -> None:
         """Refuse a name the payload itself reads and only the chart's code

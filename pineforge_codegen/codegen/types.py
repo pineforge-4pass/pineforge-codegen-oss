@@ -1949,9 +1949,11 @@ class TypeInferer:
                 # Pine bools can occupy legacy numeric storage. That storage
                 # does not give them an integer missing-value sentinel.
                 and self._text_type(node) in ("int", "int64_t", "double")
-                and not self._emitted_value_is_double(node, _memo=_memo)
-                and not self._integer_slot_value_is_present(node)
-                and self._int_operand_may_be_na(node, _memo=_memo))
+                and (getattr(self, "_security_fallback_frame", None) is not None
+                     and self._security_writes_missing_int(node)
+                     or not self._emitted_value_is_double(node, _memo=_memo)
+                     and not self._integer_slot_value_is_present(node)
+                     and self._int_operand_may_be_na(node, _memo=_memo)))
 
     def _arithmetic_checks_integer_na(self, node: BinOp) -> bool:
         """A guard selected by either operand checks both original values."""
@@ -7357,7 +7359,9 @@ class TypeInferer:
                 or self._INTEGRAL_CPP_TEXT.match(cpp_val)
                 or (constant is not None and abs(constant) <= 2 ** 53)
                 or (not nullable_int_selection
-                    and self._emitted_value_is_double(node))):
+                    and self._emitted_value_is_double(node)
+                    and not (getattr(self, "_security_fallback_frame", None) is not None
+                             and self._security_writes_missing_int(node)))):
             return cpp_val
         if cpp_val in {"na<int>()", "na<int64_t>()"}:
             return "na<double>()"
