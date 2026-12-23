@@ -45,8 +45,8 @@ from .ast_nodes import (
 from .limits import syntax_children
 from .security_contexts import (
     DEAD_ANNOTATION, OBJECT_PARTS_ANNOTATION, OWN_LINES_ANNOTATION, REQUESTED_LINE_ANNOTATION,
-    PayloadNames, ScriptIndex, _request_name, _request_payload, _walk, replace_nodes,
-    request_key, taken_names,
+    WRITTEN_PAYLOAD_ANNOTATION, PayloadNames, ScriptIndex, _request_name, _request_payload,
+    _walk, replace_nodes, request_key, taken_names,
 )
 
 
@@ -354,7 +354,8 @@ def _changed(prog: ScriptIndex, nodes) -> set[tuple]:
 
 
 def _lines_for(prog: ScriptIndex, payload, fresh, loc) -> tuple[list, object]:
-    """The lines that work ``payload`` out, and what the request asks for now."""
+    """The lines that work ``payload`` out, and what the request asks for now.
+    A constant part of a tuple stays in the request as it is written."""
     lines = []
 
     def named(value):
@@ -371,13 +372,16 @@ def _lines_for(prog: ScriptIndex, payload, fresh, loc) -> tuple[list, object]:
     if not size:
         asked = named(payload)
         return lines, asked
-    at = payload.loc or loc
-    names = [fresh() for _part in range(size)]
+    at, notes = payload.loc or loc, payload.annotations or {}
+    # The call of a made function knows the tuple that the script wrote.
+    written = notes.get(WRITTEN_PAYLOAD_ANNOTATION)
+    parts = written.elements if isinstance(written, TupleLiteral) else [payload] * size
+    parts = [Identifier(name=fresh(), loc=at) if _computes(part) else part for part in parts]
+    names = [part.name if isinstance(part, Identifier) else "_" for part in parts]
     lines.append(TupleAssign(names=names, value=payload, loc=at,
                              annotations={REQUESTED_LINE_ANNOTATION: True}))
-    parts = OBJECT_PARTS_ANNOTATION in (payload.annotations or {})
-    return lines, TupleLiteral(elements=[Identifier(name=name, loc=at) for name in names], loc=at,
-                               annotations={OBJECT_PARTS_ANNOTATION: True} if parts else None)
+    kept = {OBJECT_PARTS_ANNOTATION: True} if OBJECT_PARTS_ANNOTATION in notes else None
+    return lines, TupleLiteral(elements=parts, loc=at, annotations=kept)
 
 
 def _tuple_size(prog: ScriptIndex, value) -> int:

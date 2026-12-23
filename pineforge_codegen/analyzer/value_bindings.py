@@ -558,13 +558,16 @@ class ValueBindings(DiagnosticsHelper):
             if role == "write":
                 self.written_declarations.discard(key)
                 self._record_write(node, (key[0], spelling))
-            use = (node.annotations or {}).get(_VALUE_USE)
-            if isinstance(use, _ValueUse) and use.binding is not None:
-                node.annotations[_VALUE_USE] = replace(
-                    use, binding=replace(
-                        use.binding, name=spelling, declaration=key[0],
-                    ),
-                )
+            self.follow_declaration(node, key[0], spelling)
+
+    @staticmethod
+    def follow_declaration(node: Identifier, declaration: int, name: str) -> None:
+        """Let the authored use that ``node`` keeps name the declaration it
+        belongs to now: one that got another name, or the copy of one."""
+        use = (node.annotations or {}).get(_VALUE_USE)
+        if isinstance(use, _ValueUse) and use.binding is not None:
+            node.annotations[_VALUE_USE] = replace(
+                use, binding=replace(use.binding, name=name, declaration=declaration))
 
     def _missing(self, name: str, scope: _Scope, position: int,
                  role: str) -> str | None:

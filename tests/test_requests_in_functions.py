@@ -30,6 +30,12 @@ AVERAGE_AND_MOVE = (
     "    [average, moved] = request.security(syminfo.tickerid, {tf}, "
     "[ta.sma(close, len), ta.change(close, len)])\n"
     "    average + 100.0 * moved\n")
+# A hundred times the number that a call hands in, kept in an object, and the close.
+KEPT_IN_AN_OBJECT = (
+    "g(string tf, int n) =>\n    kept = Reading.new(n)\n"
+    "    kept.number := kept.number * 100\n"
+    "    kept.number + request.security(syminfo.tickerid, tf, close)\n"
+    'p = g("60", 1)\nq = g("30", 2)\n')
 
 # For each row a script and what its variables show at the end of each hour.
 ROWS = {
@@ -177,6 +183,13 @@ ROWS = {
         '    request.security(syminfo.tickerid, "60", list.size() * 10 + list.last())\n'
         "p = g(seen)\n",
         {"p": (17, 23, 39, 44, 60)}),
+    # Ten times the close, the number of the hour, and a half above 5.
+    "a_tuple_of_a_name": (
+        "g() =>\n    m = close\n    m := m * 10\n"
+        '    [number, tenfold, up, half] = request.security(syminfo.tickerid, "60", '
+        "[bar_index, m, close > 5.0, 0.5])\n"
+        "    tenfold + number + (up ? half : 0.0)\np = g()\n",
+        {"p": (70.5, 31, 92.5, 43, 104.5)}),
     # Ten times the close, and the number of the hour.
     "an_object_of_a_name": (
         "type Reading\n    int number\n    float tenfold\n"
@@ -191,6 +204,10 @@ ROWS = {
         '    got = request.security(syminfo.tickerid, "60", Reading.new(n, m))\n'
         "    got.tenfold + got.number\np = g()\n",
         {"p": (71, 32, 93, 44, 105)}),
+    # Each timeframe has a copy of the function, with an object of its own.
+    "an_object_that_the_function_keeps": (
+        "type Reading\n    int number\n" + KEPT_IN_AN_OBJECT,
+        {"p": (107, 103, 109, 104, 110), "q": (207, 203, 209, 204, 210)}),
     # In the rows from here on the script or Pine itself has a variable of the
     # same name. The closes 0, 1, 0, 1, 0 and 0, 1, 2, 3, 4 hours before.
     "an_offset_that_the_script_has_too": (
@@ -243,6 +260,12 @@ ROWS = {
         'g(float k) => request.security(syminfo.tickerid, "60", close * k)\n'
         "h(float k) => g(k)\np = g(k)\nq = h(k)\n",
         {"p": (14, 6, 18, 8, 20), "q": (14, 6, 18, 8, 20)}),
+    # The object of the script keeps its 9.
+    "an_object_that_the_function_keeps_and_the_script_has_too": (
+        "type Reading\n    int number\nkept = Reading.new(9)\n"
+        + KEPT_IN_AN_OBJECT + "r = kept.number\n",
+        {"p": (107, 103, 109, 104, 110), "q": (207, 203, 209, 204, 210),
+         "r": (9, 9, 9, 9, 9)}),
     # The script has no other name here. The number of the hour from 1 on, whose
     # change the function works out on the chart as well.
     "an_argument_whose_past_another_line_reads": (

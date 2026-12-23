@@ -1791,7 +1791,8 @@ class StmtVisitor:
         if (isinstance(value, FuncCall)
                 and self._resolve_callee(value.callee) == ("security", "request")):
             item = self._security_call_for_request(value)
-            if item is not None and self._request_gives_object(value):
+            if (item is not None and self._request_gives_object(value)
+                    and isinstance(item["expr_node"], TupleLiteral)):
                 # An object's fields convert each part from its declared type.
                 return [
                     self._request_part_cpp_types.get((item["sec_id"], index), "double")

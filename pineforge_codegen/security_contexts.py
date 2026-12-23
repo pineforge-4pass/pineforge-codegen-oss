@@ -2371,8 +2371,12 @@ def _rename_locals(prog: ScriptIndex, body: list, memo: dict, suffix: str,
     """Give the locals and loop variables of the copy of ``body`` names of
     their own (``v`` becomes ``v__pfctx1``): the analyzer keeps a callable
     local's history in one buffer per name, which a copy's ``v[1]`` would
-    share with the original's, and refuses the script."""
-    fresh: dict[tuple, str] = {}
+    share with the original's, and refuses the script. A read keeps what it
+    was found to mean: ``v`` of ``v.field`` stays a variable."""
+    from .analyzer.value_bindings import ValueBindings
+
+    # The new name of each, and the copy of the line that declares it.
+    fresh: dict[tuple, tuple[str, int]] = {}
 
     def rename(binding: tuple, name: str) -> str:
         if name == "_" or binding is None:
@@ -2383,8 +2387,8 @@ def _rename_locals(prog: ScriptIndex, body: list, memo: dict, suffix: str,
                 n += 1
                 candidate = f"{name}{suffix}_{n}"
             taken.add(candidate)
-            fresh[binding] = candidate
-        return fresh[binding]
+            fresh[binding] = candidate, id(clone)
+        return fresh[binding][0]
 
     for node in _walk(body):
         clone = memo[id(node)]
@@ -2402,8 +2406,11 @@ def _rename_locals(prog: ScriptIndex, body: list, memo: dict, suffix: str,
                 clone.vars = [rename(("bound", id(node), name), name)
                               for name in node.vars or ()]
     for node in _walk(body):
-        if isinstance(node, Identifier) and prog.refs.get(id(node)) in fresh:
-            memo[id(node)].name = fresh[prog.refs[id(node)]]
+        binding = prog.refs.get(id(node)) if isinstance(node, Identifier) else None
+        if binding in fresh:
+            clone = memo[id(node)]
+            clone.name, declaration = fresh[binding]
+            ValueBindings.follow_declaration(clone, declaration, clone.name)
 
 
 def _parameter_reads(prog: ScriptIndex, func: str, request: FuncCall) -> list[Identifier]:
@@ -3048,25 +3055,11 @@ class _RequestFunctions:
         return bool((not self.runs or request_key(request) in self.runs)
                     and self.prog.own_names(_request_payload(request)))
 
-    def call(self, path: tuple, request: FuncCall, place: int) -> ASTNode:
+    def call(self, path: tuple, request: FuncCall, place: int) -> FuncCall:
         """What ``request`` evaluates on the call path ``path``, the
         functions from the statement ``place`` of the script down with their
         arguments. It is empty for a request in a block of the script."""
         payload = _request_payload(request)
-        # Keep the tuple's own field types and availability marker when only
-        # one part needs the surrounding scope. Several dependent parts must
-        # run together: a shared local is computed just once per requested bar.
-        if isinstance(payload, TupleLiteral):
-            bound = [i for i, part in enumerate(payload.elements)
-                     if self.prog.depends_on_scope(part)]
-            if len(bound) == 1:
-                elements = list(payload.elements)
-                i = bound[0]
-                elements[i] = self._call_for(path, request, place, elements[i])
-                return replace(payload, elements=elements)
-        return self._call_for(path, request, place, payload)
-
-    def _call_for(self, path: tuple, request: FuncCall, place: int, payload: ASTNode) -> FuncCall:
         func = path[-1][0] if path else None
         stem = func.rsplit(".", 1)[-1] if path else "request"
         name = self._make(stem, func, payload, (id(request),))
@@ -3184,10 +3177,8 @@ class _RequestFunctions:
         self.made[name] = self._definition(name, owner)
         return name
 
-    def definitions(self, call: ASTNode) -> list[FuncDef]:
+    def definitions(self, call: FuncCall) -> list[FuncDef]:
         """The functions ``call`` needs that no earlier call did, callees first."""
-        if isinstance(call, TupleLiteral):
-            return [definition for part in call.elements for definition in self.definitions(part)]
         needed = []
         while (isinstance(call, FuncCall) and isinstance(call.callee, Identifier)
                and (name := call.callee.name) in self.parts and name not in self.written):
