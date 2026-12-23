@@ -1,6 +1,6 @@
 """A history mark on a call or an expression, and the history of a variable.
 
-Two sentences, both read off TradingView (tests/fixtures/call_memory). They
+Three sentences, all read off TradingView (tests/fixtures/call_memory). They
 hold alike in the script's own scope, a function, a block and a loop's body:
 
 * A history mark makes a call a variable of the block its statement stands in.
@@ -13,6 +13,9 @@ hold alike in the script's own scope, a function, a block and a loop's body:
   function declares it. A bar that skips the declaration shows the value given
   last (na before the first), and a loop's body gives one value for each bar,
   the last one.
+* A variable that holds one constant for the whole run is that constant wherever
+  it is read, so ``c[1]`` is an expression with a mark. In a block it is na for
+  the bars before the first that ran the block, and the constant from then on.
 
 A marked call that its statement reaches in any case keeps its place in the
 C++: the values are the same there. So does one in the condition of a
@@ -24,11 +27,12 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from functools import cached_property
 
 from ..ast_nodes import (
     ELSE_IF_ANNOTATION, BinOp, EnumDecl, ForInStmt, ForStmt, FuncDef, Identifier,
     IfStmt, ImportStmt, MemberAccess, MethodDef, StrategyDecl, Subscript, SwitchStmt,
-    Ternary, TypeDecl, VarDecl, WhileStmt,
+    Ternary, TupleAssign, TypeDecl, VarDecl, WhileStmt,
 )
 from ..limits import iter_ast_nodes, syntax_children
 from ..parser import short_circuits
@@ -47,7 +51,8 @@ class StatementWalk:
     ``reached``: the ids of the nodes that every run of the body works out
     exactly once. ``before``: the marked reads whose calls are written before a
     statement, by the statement's id. ``initial``: the nodes of a ``var``'s
-    first value, which is worked out once in a run of the script.
+    first value, which is worked out once in a run of the script. ``in_blocks``:
+    the reads of a past that stand in a block of the body.
     ``collections``: the marked reads of an array, a matrix or a map.
     """
 
@@ -55,6 +60,7 @@ class StatementWalk:
         self.reached: set[int] = set()
         self.before: dict[int, set[int]] = {}
         self.initial: set[int] = set()
+        self.in_blocks: list[Subscript] = []
         self._marked = marked
         self._collections = collections
         self._in_place: set[int] = set()
@@ -75,10 +81,12 @@ class StatementWalk:
         """``certain``: each run of the statement works ``node`` out."""
         if certain and self._every:
             self.reached.add(id(node))
+        self._note_past(node)
         if isinstance(node, VarDecl) and (node.is_var or node.is_varip):
             for part, _depth in iter_ast_nodes(node):
                 self.initial.add(id(part))
                 self._requested(part)
+                self._note_past(part)
         elif isinstance(node, IfStmt):
             self._visit(node.condition, certain)
             self.body(node.body, False)
@@ -128,6 +136,10 @@ class StatementWalk:
             for child in syntax_children(node):
                 if child is not payload:
                     self._visit(child, certain)
+
+    def _note_past(self, node) -> None:
+        if isinstance(node, Subscript) and not self._every:
+            self.in_blocks.append(node)
 
     def _moves(self, node) -> bool:
         return (isinstance(node, Subscript) and id(node) in self._marked
@@ -210,6 +222,27 @@ class MarkedCallEmitter:
             for caller, call, target, sure in self._live_call_edges if sure}
         self._chart_copies = _led_to(
             (caller, target) for caller, _call, target, _sure in self._chart_call_edges())
+
+    @cached_property
+    def _constants_read_in_blocks(self) -> set[int]:
+        """The ids of the reads ``c[1]`` in a block, where ``c`` holds one
+        constant for the whole run. Outside of a block the variable's own
+        history gives the same as an expression's."""
+        walk = StatementWalk()
+        walk.body(self.ctx.ast.body)
+        for info in self.ctx.func_infos:
+            if info.node is not None:
+                walk.body(info.node.body)
+        return {id(read) for read in walk.in_blocks if self._holds_one_constant(read.object)}
+
+    def _holds_one_constant(self, value) -> bool:
+        """Whether ``value`` is a variable that is given a constant and is
+        never written again. A ``var`` can be one, too."""
+        binding = (self.ctx.written_decl_bindings.get(id(value))
+                   if isinstance(value, Identifier) else None)
+        return (binding is not None
+                and isinstance(self._fixed_values.nodes.get(binding[0]), (VarDecl, TupleAssign))
+                and self._fixed_values.never_changes(value))
 
     def _prepare_marked_calls(self) -> None:
         """Walk the script once its histories have their members."""
@@ -364,6 +397,20 @@ class MarkedCallEmitter:
                 member not in self._inline_history_bar_members, lines, statement.pad,
                 member, self._marked_field_cpp(read.object, value))
         return f"{member}[{index}]"
+
+    def _constant_past_cpp(self, read: Subscript, offset: str) -> str | None:
+        """The past of a constant that is read in a block, written as that of
+        an expression there. None for every other read."""
+        member = self._inline_history_member_by_key.get(
+            ("hist_call", id(read), self._current_instance_name))
+        if (member is None or not isinstance(read.object, Identifier)
+                or self._security_fallback_frame is not None or self._security_payload_depth):
+            return None
+        cpp_type = next(info["cpp_type"] for info in self._inline_history_members
+                        if info["member_name"] == member)
+        return self._marked_call_cpp(
+            read, member, cpp_type, self._visit_expr(read.object),
+            self._history_offset_cpp(offset, read.index))
 
     def _marked_field_cpp(self, marked, value: str) -> str:
         """A field of an object that is na is na before the statement: a guard

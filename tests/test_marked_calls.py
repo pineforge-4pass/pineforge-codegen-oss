@@ -9,6 +9,9 @@ statement, and so is a ``switch``.
 The scripts in ``fixtures/call_memory`` asked TradingView for 325 such calls, each
 beside references in the same script. ``test_lazy_edge_ta_every_bar.py`` has the
 C++ of the common statements.
+
+A variable that holds one constant for the whole run is no variable there: its
+past in a block is that of an expression.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ import pytest
 
 from pineforge_codegen import transpile
 from tests import _series_sma_oracle as oracle
-from tests._compile import run_emitted_tu
+from tests._compile import compile_cpp, run_emitted_tu
 from tests._order_comments import differing_places, order_comments, recorded_comments
 
 HEADER = '//@version=6\nstrategy("Calls with a history mark")\n'
@@ -134,6 +137,46 @@ def test_the_recorded_answers(script):
     played = order_comments(script, bars=2018, start_ms=1759276800000, minutes=15)
     assert differing_places(script, played) == {}
     assert played == recorded_comments(script)
+
+
+@pytest.mark.parametrize("script", ["constants-1", "constants-2"])
+def test_the_recorded_past_of_a_constant(script):
+    """In a block it is na for the bars before the first that ran the block."""
+    # The scripts read the bar's number only. Their last order is that of bar 40.
+    played = order_comments(script, bars=50, start_ms=1759276800000, minutes=15)
+    assert played == recorded_comments(script)
+
+
+# A number, a whole number, a yes or no, a text, a color and a drawing. The nine
+# reads stand in blocks of the script, of a function and of a loop, one of them
+# in the first value of a ``var``.
+CONSTANTS = HEADER + """\
+ratio = 1.0 / 7.0
+var count = 3
+flag = true
+word = "abc"
+shade = color.red
+line ray = na
+inside(bool on) =>
+    limit = 4
+    float answer = na
+    if on
+        answer := limit[1] + ratio[2]
+    answer
+x = 0.0
+if close > open
+    var float first = ratio[1]
+    x := flag[1] and word[1] == "abc" and shade[1] == color.red and na(ray[1]) ? first : count[1]
+    for i = 1 to 2
+        x += nz(ratio[i])
+y = inside(close > open)
+"""
+
+
+def test_the_past_of_a_constant_is_kept_for_each_read_in_a_block():
+    cpp = transpile(CONSTANTS)
+    assert len(re.findall(r"^    Series<[^>]+> _hist_call_\d+", cpp, re.M)) == 9
+    compile_cpp(cpp, label="constants read in blocks")
 
 
 def test_a_marked_call_is_worked_out_whenever_its_block_runs():

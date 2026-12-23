@@ -408,6 +408,13 @@ you delete or weaken the special case, the test will tell you.
     history takes what it holds when the block ends
     (`tests/test_local_array_history.py`).
 
+    A variable that holds one constant for the whole run, a `var` that is
+    never written again too, is that constant wherever it is read
+    (`fixtures/call_memory`, `constants-1` and `constants-2`). So `c[1]` in a
+    block is an expression with a mark: `na` for the bars before the first
+    that ran the block, and the constant from then on. Outside of a block the
+    variable's own history gives the same.
+
     **Without a mark a call moves when it is reached, wherever it is
     written** (`fixtures/call_memory`): behind `and`, `or` or `?:`, in a
     block, in a function, in a loop. Its sums, averages, counters and windows

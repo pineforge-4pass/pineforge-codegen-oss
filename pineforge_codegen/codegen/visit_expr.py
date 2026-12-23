@@ -2571,6 +2571,9 @@ class ExprVisitor:
             series_idx = idx if value == node.index.value else str(value)
         else:
             series_idx = pine_index_int_cast(checked_idx)
+        constant = self._constant_past_cpp(node, idx)
+        if constant is not None:
+            return constant
         # A script variable or a built-in one read through history in the body
         # of a function or a method: the call site's own history of it.
         own = self.ctx.func_global_history_nodes.get(id(node))

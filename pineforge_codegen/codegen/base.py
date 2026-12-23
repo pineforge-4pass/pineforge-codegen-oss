@@ -4614,6 +4614,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             reachable(requested_roots) - reachable(chart_roots)
         )
 
+        constants = self._constants_read_in_blocks
         for node in walk_nodes(self.ctx.ast):
             owner = owner_by_node.get(id(node))
             if history_annotation(node) is not None:
@@ -4624,6 +4625,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     "hist_call", (id(node),), history_cpp_type(node.object, owner),
                     owner,
                 )
+            elif id(node) in constants and id(node) not in requested_node_ids:
+                self._marked_call_owners[id(node)] = owner
+                register("hist_call", (id(node),), self._infer_type(node), owner)
             elif is_builtin_history(node):
                 # In a function body the flag's history is the calls' of its
                 # call site: one Series per flag and emitted variant (the

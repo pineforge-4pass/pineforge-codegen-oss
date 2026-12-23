@@ -149,6 +149,16 @@ var float kept = 0.0
 if close > 5.0
     kept := (close + 0.0)[2]
 """, "kept", [NA, NA, 7, 7, 9]),
+    # Worked out on the hours 1 and 3. A constant in a block is an expression
+    # too: hour 0 lies before the first of them and gives na, hour 2 the constant.
+    "of_a_constant_in_a_block": ("""
+seventh = 1.0 / 7.0
+f() =>
+    float out = 0.0
+    if close < 5.0
+        out := (na(seventh[1]) ? 10.0 : 20.0) + (na(seventh[3]) ? 1.0 : 2.0)
+    out
+""", "f()", [0, 11, 0, 21, 0]),
 }
 
 

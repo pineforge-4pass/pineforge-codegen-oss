@@ -202,6 +202,15 @@ counted() =>
     assert callback.startswith(f'{held}, "", "", ""}}; }})')
 
 
+def test_the_past_of_a_constant_in_a_block_is_held():
+    # The block notes on which bars it ran (test_marked_calls.py).
+    cpp = transpile(f'{HEAD}reason = "gone"\nif close > open\n'
+                    f'    {EXIT}, alert_message = reason[1])\n')
+    before, callback = _builder_parts(cpp)
+    held, = re.findall(r"auto (_pf_held_arg\d+) = ", before)
+    assert callback.startswith(f'{held}, "", "", ""}}; }})')
+
+
 def test_an_out_of_bounds_text_stops_on_the_second_bar_even_without_an_entry():
     cpp = transpile(HEAD + 'names = array.from("first")\n'
                     f'{EXIT}, alert_message = names.get(bar_index))\n')

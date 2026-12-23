@@ -705,11 +705,18 @@ class RequestedRunEmitter:
         """Whether a requested bar can leave out an expression or a call with
         a history mark. The evaluator keeps such a value only where it reads
         it, but the value belongs to the block its statement stands in
-        (``marked_calls.py``). A variable's own line runs on every bar."""
-        return any(
-            request == item["sec_id"] and kept.get("may_skip") and not kept.get("bar_word")
-            and not isinstance(kept["object"], Identifier)
-            for (request, _node), kept in self._security_expr_hist_by_node.items())
+        (``marked_calls.py``). A variable's own line runs on every bar, but a
+        variable that holds one constant is an expression too."""
+        if any(
+                request == item["sec_id"] and kept.get("may_skip") and not kept.get("bar_word")
+                and not isinstance(kept["object"], Identifier)
+                for (request, _node), kept in self._security_expr_hist_by_node.items()):
+            return True
+        constants = self._constants_read_in_blocks
+        info = self._security_eval_info[item["sec_id"]]
+        return bool(constants) and any(
+            id(node) in constants for node in self._security_nodes_behind(
+                item["expr_node"], info.get("mutable_globals"), info.get("lines_above") or {}))
 
     def _requested_varies(self, piece: _Piece, name: str) -> bool:
         """Whether ``piece`` can give ``name`` another value than the first

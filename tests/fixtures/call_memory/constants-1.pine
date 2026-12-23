@@ -1,0 +1,49 @@
+//@version=6
+// The past of a constant, read in a block that runs on bars 10, 11, 12, 15, 16, 20 and 21, and in other places on the same bars.
+// Each text: bar=answers for [1], [2] and [5], or for [1] and [5]; n = a number, - = na.
+strategy("The past of a constant inside a block", overlay = false, initial_capital = 1000000, default_qty_type = strategy.fixed, default_qty_value = 1, pyramiding = 1)
+seventh = 1.0 / 7.0
+word = "abc"
+var kept = 3
+whole = 5
+p(float x) => na(x) ? "-" : "n"
+past1() => seventh[1]
+past5() => seventh[5]
+bool run = bar_index == 10 or bar_index == 11 or bar_index == 12 or bar_index == 15 or bar_index == 16 or bar_index == 20 or bar_index == 21
+var string inIf = ""
+var string inFunction = ""
+var string inChoice = ""
+var string inSwitch = ""
+var string inLoop = ""
+var string others = ""
+var string onTop = ""
+float topPast1 = seventh[1]
+float topPast5 = seventh[5]
+string bar = " " + str.tostring(bar_index) + "="
+if run
+    inIf += bar + p(seventh[1]) + p(seventh[2]) + p(seventh[5])
+if run
+    inFunction += bar + p(past1()) + p(past5())
+inChoice += run ? bar + p(seventh[1]) + p(seventh[5]) : ""
+inSwitch += switch
+    run => bar + p(seventh[1]) + p(seventh[5])
+    => ""
+if run
+    for i = 0 to 1
+        inLoop += bar + str.tostring(i) + p(seventh[1]) + p(seventh[5])
+if run
+    others += bar + p(kept[1]) + p(whole[1]) + (na(word[1]) ? "-" : "n") + p(whole[5])
+if run
+    onTop += bar + p(topPast1) + p(topPast5)
+if bar_index == 24
+    strategy.entry("r1", strategy.long, comment = "if:" + inIf)
+if bar_index == 26
+    strategy.close("r1", comment = "function:" + inFunction)
+if bar_index == 28
+    strategy.entry("r2", strategy.long, comment = "choice:" + inChoice)
+if bar_index == 30
+    strategy.close("r2", comment = "switch:" + inSwitch)
+if bar_index == 32
+    strategy.entry("r3", strategy.long, comment = "loop:" + inLoop)
+if bar_index == 34
+    strategy.close("r3", comment = "kept, whole, word, whole5:" + others + " top:" + onTop)

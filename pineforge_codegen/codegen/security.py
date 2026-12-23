@@ -16009,8 +16009,13 @@ class SecurityEmitter:
     def _security_reads_bar_index(
         self, expr_node, mutable_names=(), above: dict[str, int] | None = None,
     ) -> bool:
-        """Whether a payload reads ``bar_index``: in itself, the globals it
-        reads, replayed state or the user functions it calls. Follow only
+        """Whether a payload reads ``bar_index``."""
+        return any(map(self._security_is_bar_index,
+                       self._security_nodes_behind(expr_node, mutable_names, above)))
+
+    def _security_nodes_behind(self, expr_node, mutable_names, above):
+        """The nodes a payload is worked out from: its own, the globals it
+        reads, replayed state and the user functions it calls. Follow only
         this request's mutable inventory, so retaining a copy does not
         discover updates outside its original source boundary."""
         global_expr_map = getattr(self.ctx, "global_expr_map", {}) or {}
@@ -16027,8 +16032,7 @@ class SecurityEmitter:
             visited.add(id(node))
             if budget is not None:
                 budget.check(getattr(node, "loc", None), Phase.CODEGEN)
-            if self._security_is_bar_index(node):
-                return True
+            yield node
             if (isinstance(node, Identifier)
                     and self._security_identifier_is_global_binding(node)):
                 key = ("global", node.name)
@@ -16046,7 +16050,6 @@ class SecurityEmitter:
                 if function is not None:
                     pending.extend(function.body or ())
             pending.extend(syntax_children(node))
-        return False
 
     def _security_variant_order_key(self, signature: tuple, binding_stack) -> tuple:
         """The order of a TA site's requested-context variants (``_v0``,

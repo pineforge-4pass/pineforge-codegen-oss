@@ -146,7 +146,7 @@ from a parameter then takes the caller's value (`security_contexts`,
 
 Where a request's evaluator refuses the script, takes a value from the chart's
 bar, repeats a line that stands below the call, or misses bars in the past of an
-expression, `_generate` runs (2)-(6) once
+expression or of a constant, `_generate` runs (2)-(6) once
 more: `requested_lines.write_requested_lines` makes what those requests ask for
 lines of the script, after `builtin_keywords` and, for a request behind a method,
 once more after the analysis. Before that `security_contexts` has made a function

@@ -4027,8 +4027,10 @@ class CallVisitor:
                 continue
             if isinstance(part, Subscript):
                 # A direct read uses a slot already written by this scope.
-                # Calling a helper to read its past can itself write a slot.
+                # Calling a helper to read its past can itself write a slot,
+                # and so does a marked read, such as that of a constant.
                 if (owner is not None or literal_offset(part) is None
+                        or id(part) in self._marked_call_owners
                         or not isinstance(part.object, (Identifier, MemberAccess))
                         or history_annotation(part) is not None):
                     return False

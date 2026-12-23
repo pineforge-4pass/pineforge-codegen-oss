@@ -1,0 +1,6 @@
+if: 10=--- 11=n-- 12=nn- 15=nnn 16=nnn 20=nnn 21=nnn
+function: 10=-- 11=n- 12=n- 15=nn 16=nn 20=nn 21=nn
+choice: 10=nn 11=nn 12=nn 15=nn 16=nn 20=nn 21=nn
+switch: 10=-- 11=n- 12=n- 15=nn 16=nn 20=nn 21=nn
+loop: 10=0-- 10=1-- 11=0n- 11=1n- 12=0n- 12=1n- 15=0nn 15=1nn 16=0nn 16=1nn 20=0nn 20=1nn 21=0nn 21=1nn
+kept, whole, word, whole5: 10=---- 11=nnn- 12=nnn- 15=nnnn 16=nnnn 20=nnnn 21=nnnn top: 10=nn 11=nn 12=nn 15=nn 16=nn 20=nn 21=nn
