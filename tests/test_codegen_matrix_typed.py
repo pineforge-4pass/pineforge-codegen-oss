@@ -101,7 +101,8 @@ def test_member_access_matrix_copy_returns_same_spec():
 # ---------------------------------------------------------------------------
 
 from pineforge_codegen import transpile
-from tests import _compile as compile_env
+from tests import _compile as compile_env, _series_sma_oracle as oracle
+from tests.test_variables_named_like_namespaces import rows
 
 
 def _emit(src: str) -> str:
@@ -435,6 +436,26 @@ matrix.concat(m, other, false)
 '''
     cpp = _emit(src)
     assert "m = m.concat(other" in cpp
+
+
+@pytest.mark.parametrize("kind, join", [
+    ("float", "matrix.concat(first, second)"),
+    ("float", "first.concat(second)"),
+    ("int", "matrix.concat(first, second)"),
+])
+def test_concat_puts_the_second_matrix_below_the_first(kind, join):
+    """Recorded on TradingView: two matrices of one row and two columns join to
+    two rows and two columns, and the last element is the second matrix's."""
+    source = f"""//@version=6
+strategy("Two matrices joined")
+first = matrix.new<{kind}>(1, 2, 1)
+second = matrix.new<{kind}>(1, 2, 3)
+{join}
+int height = matrix.rows(first)
+int width = matrix.columns(first)
+float last = matrix.get(first, height - 1, width - 1)
+"""
+    assert rows(source, "height", "width", "last") == [(2, 2, 3)] * oracle.BARS
 
 
 @pytest.mark.parametrize("kind, binding, offset, expected", [
