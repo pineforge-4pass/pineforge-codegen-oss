@@ -301,3 +301,21 @@ def test_two_blocks_with_one_kind_of_list_keep_the_name():
     zeros = "".join(f"{name} = 0.0\n" for name in MADE_NAMES)
     lines = TWO_BLOCKS["two_ifs"][0].format(_block("decimals", 1), _block("decimals", 1))
     assert "__pfblk" not in transpile(HEADER + TWO_LISTS + zeros + lines)
+
+
+@pytest.mark.parametrize("shown, first, second, result", [
+    pytest.param("x * 2", "0.25", "whole", "0.5 3000000000", id="twice-the-number"),
+    pytest.param("math.round(x * x * x / 1e24)", "0.5", "whole", "0 3375", id="a-third-power"),
+    pytest.param("int(x)", "whole", "whole * 2.5", "1500000000 3750000000", id="a-cut-decimal"),
+    # A cut stops at 2 to the 63rd, also where the quotient could be infinite.
+    pytest.param("int(x) > 1e19 ? 1 : 0", "whole", "whole * 1e18 / close", "0 0",
+                 id="a-cut-past-64-bits"),
+])
+def test_a_large_whole_number_and_a_decimal_go_through_one_function(shown, first, second, result):
+    # The number itself fits in 32 bits, what the function makes of it does not.
+    assert _run(f"""of(x) => {shown}
+whole = (bar_index % 2 + 1) * 750000000
+a = of({first})
+b = of({second})
+seen = str.tostring(a) + " " + str.tostring(b)
+""") == result.split()

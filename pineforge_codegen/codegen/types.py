@@ -1557,9 +1557,24 @@ class TypeInferer:
                         or self._series_param_element_cpp_type(info, index) != "int64_t"):
                     return None
                 held = self._EXACT_RANGE
+            elif (PineType.INT if held is None else PineType.FLOAT) in self._given_types(
+                    info.name, index):
+                # The first call hands over another kind of number than a copy
+                # of the function gets. ``int()`` of a decimal can take 64 bits.
+                held = self._INT32_RANGE[0] - 1, self._INT32_RANGE[1] + 1
             values = [(value, caller) for value, caller, _written in
                       self._int_boundary_inputs()[0].get((info.name, index), ())]
         return self._int_range_of_values(("value", declaration), values, held)
+
+    def _given_types(self, function: str, index: int) -> set[PineType]:
+        """The types a parameter has in the copies of its function."""
+        given = getattr(self, "_types_of_params", None)
+        if given is None:
+            given = self._types_of_params = {}
+            for (name, _copy), types in self.ctx.func_callsite_param_types.items():
+                for place, kind in enumerate(types):
+                    given.setdefault((name, place), set()).add(kind)
+        return given.get((function, index), set())
 
     def _loop_gives_64_bits(self, node: Identifier, loop: ForInStmt) -> bool:
         """Whether ``node``, a name of ``loop``, holds whole numbers of 64
@@ -6568,8 +6583,7 @@ class TypeInferer:
                 and (emits_double or self._emitted_value_is_double)(node.args[0])):
             # Truncate the operand here, but only a read may stop on infinity.
             value = render(node.args[0])
-            owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
-            if self._int_range(node.args[0], owner) is None:
+            if self._int_cast_cpp_type(node) == "int64_t":
                 value = self._float_within_int64(value)
             return self._index_int_store(value)
         if self._int_operation_is_double(node):
