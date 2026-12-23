@@ -11,6 +11,7 @@ its own bar's body.
 """
 
 import json
+import re
 
 import pytest
 
@@ -208,6 +209,67 @@ candleWide = request.security(candleId, tf, open)
         "openOf": MOVES, "closeOf": "101 101.5 102",
         "wide": "100 100.75 101", "anyWide": "100 100.75 101",
         "plainWide": "100 101 100", "candleWide": "100.5 100.75 101"}
+
+
+LOWER_ORDER = '''if a.size() > 0 and a.last() > a.first()
+    strategy.entry("L", strategy.long)
+'''
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param('a = request.security_lower_tf({symbol}, "1", close)\n', id="inline"),
+    pytest.param('held = {symbol}\na = request.security_lower_tf(held, "1", close)\n', id="name"),
+    pytest.param('prices(id) => request.security_lower_tf(id, "1", close)\n'
+                 'a = prices({symbol})\n', id="argument"),
+])
+def test_lower_timeframe_passes_the_named_candle_to_the_expression(body):
+    def program(symbol):
+        return transpile(HEADER + body.format(symbol=symbol) + LOWER_ORDER)
+
+    plain = program("syminfo.tickerid")
+    candles = program("ticker.heikinashi(syminfo.tickerid)")
+    # The engine delivers plain bars in both cases. Only the second request
+    # should form a candle before the expression reads the bar's close.
+    assert "_eval_security_0(bar, is_complete);" in plain
+    assert "_pf_heikinashi_bar(" not in plain
+    assert "_eval_security_0(_pf_heikinashi_bar(bar, _sec0_ha_open, _sec0_ha_close)" in candles
+
+
+@pytest.mark.parametrize("choice", [MOVING, CHOSEN], ids=["bar", "input"])
+def test_lower_timeframe_selects_between_two_arrays_at_the_read(choice):
+    cpp = transpile(HEAD + f'a = request.security_lower_tf({choice}, "1", close)\n' + LOWER_ORDER)
+    # Both histories must advance even when the other array is selected.
+    assert "_eval_security_0(bar, is_complete);" in cpp
+    assert "_eval_security_1(_pf_heikinashi_bar(bar, _sec1_ha_open, _sec1_ha_close)" in cpp
+    assert re.search(r"_pf_is_heikinashi\(.*\) \? .*_req_sec_lower_tf_1.* : .*_req_sec_lower_tf_0", cpp)
+
+
+def test_lower_timeframe_does_not_substitute_another_symbols_plain_feed():
+    def program(donor):
+        symbol = f'ticker.inherit({donor}, "PF:OTHER")'
+        return transpile(HEAD + f'a = request.security_lower_tf({symbol}, "1", close)\n' + LOWER_ORDER)
+
+    # As for request.security, the other symbol's plain feed can satisfy
+    # the plain id only. The inherited id keeps the donor's candle type.
+    feed = 'register_security_lower_tf_eval(0, _pf_symbol, "1", input_tf_);'
+    assert feed in program("plainId")
+    candles = program("candleId")
+    assert feed not in candles
+    assert "} else {\n                _pf_sec_missing_0 = true;" in candles
+
+
+def test_lower_timeframe_closes_can_rise_while_plain_closes_fall():
+    # Three 5-minute bars in one chart bar. Their four prices add up to
+    # 400, 404 and 408, so the Heikin-Ashi closes are 100, 101 and 102.
+    # The first open is (100 + 104) / 2 = 102. Each next open is the
+    # midpoint of the preceding candle's body: 101, then 101 again.
+    bars = ((100, 106, 90, 104), (104, 106, 92, 102), (102, 110, 96, 100))
+    body = '''a = request.security_lower_tf(ticker.heikinashi(syminfo.tickerid), "5", close)
+plainCloses = request.security_lower_tf(syminfo.tickerid, "5", close)
+candleOpens = request.security_lower_tf(candleId, "5", open)
+'''
+    assert _read(body + LOWER_ORDER, "a plainCloses candleOpens", bars=bars, minutes=5, lists=True) == {
+        "a": "100,101,102", "plainCloses": "104,102,100", "candleOpens": "102,101,101"}
 
 
 def test_a_lower_timeframe_reads_the_candles_its_id_names():
