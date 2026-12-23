@@ -15,6 +15,7 @@ from .array_binding import bind_array_namespace_calls
 from .codegen import CodeGen
 from .codegen.capacities import validate_codegen_options as _validate_codegen_options
 from .codegen.requested_run import NoRequestedRun
+from .codegen.types import selection_queries as _selection_queries
 from .constant_places import ConstantPlaces
 from .cpp_allowlist import REASONS, check_generated_cpp
 from .diagnostic_codes import diagnostics_catalog, render_diagnostic
@@ -113,8 +114,9 @@ def _generate_named(script: tuple, options: dict):
     if answer is None and (payloads.wrong or refusal is not None and payloads.left):
         try:
             answer = _generate_tree(*script, payloads=PayloadNames(made=True), **options)
-        except Exception:  # noqa: BLE001 -- the first answer stands
-            pass
+        except Exception as error:  # noqa: BLE001 -- the first answer stands unless out of budget
+            if getattr(error, "limit", False):
+                raise
     if answer is not None:
         return answer
     if refusal is not None:
@@ -311,8 +313,9 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
                 options["points_have_names"] = True
             if not timeframes_move:
                 ctx.moving_timeframe_calls = None
-            gen = CodeGen(ctx, budget=budget, **options)
-            cpp = gen.generate()
+            with _selection_queries():
+                gen = CodeGen(ctx, budget=budget, **options)
+                cpp = gen.generate()
         except CompileError as error:
             if getattr(error, "limit", False):
                 raise

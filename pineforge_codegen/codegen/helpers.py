@@ -1052,42 +1052,49 @@ class NamingHelper:
         and ``TypeDecl.fields[*].default``. Order is depth-first; the
         visit order itself is not part of the public contract — only the
         set of yielded nodes."""
-        if node is None:
-            return
-        yield node
+        # Resume only the immediate parent. Recursive yield from passes a
+        # deep arm through every ancestor for each value it yields.
+        stack = [iter((node,))]
+        while stack:
+            for child in stack[-1]:
+                if child is not None:
+                    yield child
+                    stack.append(self._walk_children(child))
+                    break
+            else:
+                stack.pop()
+
+    @staticmethod
+    def _walk_children(node):
+        """The direct children in the emitter's historical order."""
         for attr in ("body", "else_body"):
             children = getattr(node, attr, None)
             if isinstance(children, list):
-                for child in children:
-                    yield from self._walk_ast(child)
+                yield from children
         if hasattr(node, "cases") and isinstance(node.cases, list):
             for expr, stmts in node.cases:
                 if expr is not None:
-                    yield from self._walk_ast(expr)
-                for child in stmts:
-                    yield from self._walk_ast(child)
+                    yield expr
+                yield from stmts
         if hasattr(node, "default_body") and isinstance(node.default_body, list):
-            for child in node.default_body:
-                yield from self._walk_ast(child)
+            yield from node.default_body
         for attr in ("value", "target", "condition", "true_val", "false_val",
                      "left", "right", "object", "operand", "callee", "index",
                      "expr"):
             child = getattr(node, attr, None)
             if child is not None:
-                yield from self._walk_ast(child)
+                yield child
         args = getattr(node, "args", None)
         if isinstance(args, list):
-            for a in args:
-                yield from self._walk_ast(a)
+            yield from args
         kwargs = getattr(node, "kwargs", None)
         if isinstance(kwargs, dict):
-            for v in kwargs.values():
-                yield from self._walk_ast(v)
+            yield from kwargs.values()
         fields = getattr(node, "fields", None)
         if isinstance(fields, list):
             for f in fields:
                 if hasattr(f, "default") and f.default is not None:
-                    yield from self._walk_ast(f.default)
+                    yield f.default
 
     def _collect_binding_names(self, stmts) -> set[str]:
         """Return every name bound by a statement in ``stmts`` (recursively):

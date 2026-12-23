@@ -356,7 +356,7 @@ def prepare_array_widths(gen):
                 # both values of ``c ? a : b`` one type.
                 connect(node_slots, node_slots)
             if isinstance(node, (VarDecl, Assignment)):
-                connect(slots(node, owner), slots(node.value, owner))
+                connect(node_slots, slots(node.value, owner))
             elif isinstance(node, TupleAssign):
                 for index, name in enumerate(node.names):
                     element = gen._tuple_element_value(node.value, index, owner)
@@ -419,17 +419,18 @@ def prepare_array_widths(gen):
                          else node.kwargs.get("value"))
                 seeds.append((slots(receiver, owner), value, owner))
             if fn in {"copy", "slice", "concat"}:
-                connect(slots(node, owner), slots(receiver, owner))
+                connect(node_slots, slots(receiver, owner))
                 if fn == "concat":
                     index = 1 if ns == "array" else 0
                     other = (node.args[index] if index < len(node.args)
                              else node.kwargs.get("id2"))
-                    connect(slots(node, owner), slots(other, owner))
+                    connect(node_slots, slots(other, owner))
             if ns == "array" and fn in {"new", "new_int", "from"}:
                 values = (node.args if fn == "from" else
                           [node.args[1] if len(node.args) > 1
                            else node.kwargs.get("initial_value")])
-                seeds.extend((slots(node, owner), value, owner) for value in values)
+                # Finding the constructor's slots already inspected every value.
+                seeds.extend((node_slots, value, owner) for value in values)
         for info in gen.ctx.func_infos:
             if info.node is not None and _int_array(info.return_type_spec, include_wide=True):
                 connect({("return", info.name)}, tail(info.node.body, info))

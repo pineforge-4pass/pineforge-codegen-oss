@@ -3,7 +3,7 @@
 These checks run in both CPython and Pyodide.  A limit exists only to turn a
 crash or a hang into a located ``CompileError``; where TradingView documents a
 limit, ours is at least as large.  The structural limits are deterministic;
-the elapsed-time limit is a cooperative last resort for work that remains
+the CPU time limit is a cooperative last resort for work that remains
 expensive below them.
 """
 
@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import fields
 from functools import cache
 import sys
-from time import monotonic
+import time
 
 from .ast_nodes import ASTNode, TypeField
 from .errors import CompileError, Diagnostic, Level, Phase, SourceLocation
@@ -59,7 +59,23 @@ MIN_FUNCTION_COPY_CHARS = 160
 RECURSION_HEADROOM = 40 * MAX_NESTING_DEPTH
 
 # TradingView: "A two-minute limit is imposed on compilation time".
+# Count the converting thread's CPU time so waiting for a turn doesn't cost it.
 MAX_TRANSPILE_SECONDS = 120
+
+
+def _select_clock(clocks):
+    """Some platforms expose a CPU clock but cannot read it."""
+    for name in ("thread_time", "process_time"):
+        try:
+            clock = getattr(clocks, name)
+            clock()
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            continue
+        return clock
+    return clocks.monotonic
+
+
+_clock = _select_clock(time)
 
 
 def ensure_recursion_headroom() -> None:
@@ -162,18 +178,18 @@ def check_ast_depth(root: ASTNode, filename: str) -> None:
 
 
 class TimeBudget:
-    """A cooperative wall-clock guard shared by the transpiler passes."""
+    """One CPU budget across passes, falling back to elapsed time if necessary."""
 
     def __init__(self, filename: str) -> None:
         self.filename = filename
-        self.deadline = monotonic() + MAX_TRANSPILE_SECONDS
+        self.deadline = _clock() + MAX_TRANSPILE_SECONDS
         self.last_location = SourceLocation(filename, 1, 1, 2)
 
     def check(self, location: SourceLocation | None = None,
               phase: Phase = Phase.PARSER) -> None:
         if location is not None:
             self.last_location = location
-        if monotonic() >= self.deadline:
+        if _clock() >= self.deadline:
             raise limit_error(
                 f"Transpilation time exceeds {MAX_TRANSPILE_SECONDS} seconds.",
                 self.last_location, phase,

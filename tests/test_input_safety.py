@@ -184,16 +184,69 @@ def test_recursion_headroom_is_raised_and_never_lowered() -> None:
         sys.setrecursionlimit(max(previous, RECURSION_HEADROOM))
 
 
-def test_elapsed_time_guard_is_a_located_compile_error(monkeypatch) -> None:
+def test_transpilation_time_guard_is_a_located_compile_error(monkeypatch) -> None:
     import pineforge_codegen.limits as limits
 
     ticks = iter([0, MAX_TRANSPILE_SECONDS + 1])
-    monkeypatch.setattr(limits, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(limits, "_clock", lambda: next(ticks))
     with pytest.raises(CompileError) as caught:
         transpile(BASE, filename="time.pine")
+    # The source limit in diagnostics_catalog.json keeps its public code.
+    assert caught.value.diagnostics[0].code == "PF-E0010"
     assert str(caught.value) == (
         f"time.pine:1:1: Transpilation time exceeds {MAX_TRANSPILE_SECONDS} seconds."
     )
+
+
+def test_time_budget_ignores_an_hour_waiting_for_the_processor(monkeypatch) -> None:
+    import pineforge_codegen.limits as limits
+
+    wall = 0
+    monkeypatch.setattr(limits, "monotonic", lambda: wall, raising=False)
+    monkeypatch.setattr(limits, "_clock", lambda: 0, raising=False)
+    budget = limits.TimeBudget("waiting.pine")
+    wall += 3600
+    budget.check()
+
+
+def test_time_budget_uses_the_first_working_cpu_clock() -> None:
+    from types import SimpleNamespace
+    import pineforge_codegen.limits as limits
+
+    def unavailable():
+        raise OSError("clock unavailable")
+
+    # A busy process can spend CPU time in other threads. Prefer this one.
+    clocks = SimpleNamespace(thread_time=lambda: 1, process_time=lambda: 2,
+                             monotonic=lambda: 3)
+    assert limits._select_clock(clocks) is clocks.thread_time
+    clocks.thread_time = unavailable
+    assert limits._select_clock(clocks) is clocks.process_time
+    del clocks.thread_time
+    clocks.process_time = unavailable
+    assert limits._select_clock(clocks) is clocks.monotonic
+
+
+def test_time_budget_includes_a_second_attempt(monkeypatch) -> None:
+    from types import SimpleNamespace
+    import pineforge_codegen
+    import pineforge_codegen.limits as limits
+
+    used = 0
+
+    def attempt(source, check_support, filename, libraries, budget, opened, *, payloads, **options):
+        nonlocal used
+        # Each attempt fits separately, but the conversion as a whole does not.
+        used += MAX_TRANSPILE_SECONDS // 2 + 1
+        budget.check()
+        payloads.wrong = True
+        gen = SimpleNamespace(requests_to_run=frozenset())
+        return gen, None, "first attempt", [], []
+
+    monkeypatch.setattr(limits, "_clock", lambda: used)
+    monkeypatch.setattr(pineforge_codegen, "_generate_tree", attempt)
+    with pytest.raises(CompileError, match="Transpilation time exceeds"):
+        transpile(BASE)
 
 
 @pytest.mark.parametrize("expression", ["(1", "1 2"])
@@ -279,7 +332,6 @@ def test_nested_calls_cost_linear_time(monkeypatch) -> None:
 
 @pytest.mark.parametrize("shape", ["method_chain", "var_declarations"])
 def test_slow_passes_stop_at_the_time_budget(monkeypatch, shape: str) -> None:
-    import time
     import pineforge_codegen.limits as limits
 
     monkeypatch.setattr(limits, "MAX_TRANSPILE_SECONDS", 2)
@@ -290,14 +342,14 @@ def test_slow_passes_stop_at_the_time_budget(monkeypatch, shape: str) -> None:
         # Each ``var`` member declaration rescans all of them; the passes
         # before code generation take well under a second.
         source = BASE + "".join(f"var float v{i} = 0.0\n" for i in range(20000))
-    started = time.monotonic()
+    started = limits._clock()
     try:
         transpile(source, filename="slow.pine")
     except CompileError as exc:
         assert str(exc).startswith("slow.pine:")
         assert exc.diagnostics[0].message == "Transpilation time exceeds 2 seconds."
     # Either the pass got faster or the budget stopped it; it never hangs.
-    assert time.monotonic() - started < 2 + 10
+    assert limits._clock() - started < 2 + 10
 
 
 def test_existing_security_rejections_and_string_escaping_still_work() -> None:

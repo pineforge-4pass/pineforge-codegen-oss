@@ -28,7 +28,7 @@ from .helpers import (
 )
 from .types import (
     comparison_has_double_operand, emitted_operator_is_double, intrinsic_cpp_types, known_scalar_cpp_type,
-    scalar_literal_cpp_type, ternary_target_cpp_type,
+    scalar_literal_cpp_type, selection_queries, ternary_target_cpp_type,
     uses_float_comparator,
 )
 
@@ -487,6 +487,7 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
     # contributes its numeric type without being evaluated. Memoize by
     # syntax identity so a chain of nested selections is still linear.
     result_types = {}
+    operator_doubles = {}
 
     def result_type(expr):
         key = id(expr)
@@ -513,7 +514,11 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
 
     def emits_double(expr):
         if isinstance(expr, (UnaryOp, BinOp, Ternary)):
-            return emitted_operator_is_double(expr, emits_double, result_type)
+            # A selected arm can be asked again by each enclosing conditional.
+            key = id(expr)
+            if key not in operator_doubles:
+                operator_doubles[key] = emitted_operator_is_double(expr, emits_double, result_type)
+            return operator_doubles[key]
         if isinstance(expr, FuncCall):
             return _call_cpp_types(expr)[1] == "double"
         return result_type(expr) == "double"
@@ -648,7 +653,9 @@ def fold_constant_binding(node, known_values: Mapping[str, object],
 
     try:
         if constant(node):
-            value = visit(node)
+            # Declaration and input folds can run before code generation starts.
+            with selection_queries():
+                value = visit(node)
             # Header bindings supply their planned slot. Input and support
             # proofs run before layout and can carry an explicit float type.
             target = storage_type or (

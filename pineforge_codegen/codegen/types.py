@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
 
@@ -211,12 +212,37 @@ def known_scalar_cpp_type(value):
     return PINE_TYPE_TO_CPP.get(known_scalar_pine_type(value))
 
 
-def ternary_target_cpp_type(links, infer_type, emits_double):
+_selection_na = ContextVar("selection_na", default=None)
+
+
+@contextlib.contextmanager
+def selection_queries():
+    """Share syntax facts between constant folding and emission of one tree."""
+    token = _selection_na.set({})
+    try:
+        yield
+    finally:
+        _selection_na.reset(token)
+
+
+def ternary_target_cpp_type(links, infer_type, emits_double, *, index_int_target=None):
     """Return the arm conversion the visitor emits, or None for native operands."""
     node = links[0]
-    if (TypeInferer._selection_contains_na(node)
-            or any(emits_double(arm) for link in links
-                   for arm in (link.true_val, link.false_val))):
+    if TypeInferer._selection_contains_na(node):
+        return infer_type(node)
+    # Each intermediate false arm is the next link. Without na it can
+    # contribute a double only through its own arms (checked below anyway),
+    # because the link itself is stored as a double to retain infinity, or
+    # because an nz in it stands beside a missing whole number.
+    for link in links:
+        if link is not node and index_int_target is not None and index_int_target(link):
+            return infer_type(node)
+        if emits_double(link.true_val):
+            return infer_type(node)
+    if emits_double(links[-1].false_val):
+        return infer_type(node)
+    # What the second link can be beyond its arms covers every link behind it.
+    if len(links) > 1 and emits_double(links[1]):
         return infer_type(node)
     return None
 
@@ -258,6 +284,33 @@ def comparison_has_double_operand(left, right, emits_double):
     return emits_double(left) or emits_double(right)
 
 
+class _TernaryQuery:
+    """Type answers shared only by directly nested arms of one expression."""
+
+    def __init__(self, root, owner):
+        self.widths = getattr(owner, "_index_int_widths", None)
+        self.stores = getattr(owner, "_index_int_stores", None)
+        self.links = {}
+        self.specs: dict[int, tuple[TypeSpec | None, bool]] = {}
+        self.types: dict[int, str] = {}
+        self.doubles: dict[int, bool] = {}
+        pending = [root]
+        while pending:
+            link = pending.pop()
+            if id(link) in self.links:
+                continue
+            self.links[id(link)] = link
+            for arm in (link.true_val, link.false_val):
+                if isinstance(arm, Ternary):
+                    pending.append(arm)
+
+    def covers(self, node, owner):
+        # The same syntax can be read with ordinary or call-specific widths.
+        return (id(node) in self.links
+                and self.widths is getattr(owner, "_index_int_widths", None)
+                and self.stores is getattr(owner, "_index_int_stores", None))
+
+
 class TypeInferer:
     """Type-spec / C++-type inference helpers shared across visitor mixins.
 
@@ -266,6 +319,20 @@ class TypeInferer:
     # The constants the ``ta.*`` length being written reads, each with its C++
     # type (``CodeGen._lower_reset_expr_via_visitor``). No script name is one.
     _length_constants: dict[str, str] = {}
+
+    _ternary_query: _TernaryQuery | None = None
+
+    @contextlib.contextmanager
+    def _ternary_scope(self, node):
+        # A condition, call or other independent expression has its own
+        # scope. A later rendering of this tree can have different bindings.
+        previous = self._ternary_query
+        if previous is None or not previous.covers(node, self):
+            self._ternary_query = _TernaryQuery(node, self)
+        try:
+            yield self._ternary_query
+        finally:
+            self._ternary_query = previous
 
     # ------------------------------------------------------------------
     # Hint-name + spec helpers
@@ -3357,8 +3424,15 @@ class TypeInferer:
         if cls._selection_node_is_na(node):
             return True
         if isinstance(node, Ternary):
-            return (cls._selection_contains_na(node.true_val)
-                    or cls._selection_contains_na(node.false_val))
+            cache = _selection_na.get()
+            if cache is not None and id(node) in cache:
+                return cache[id(node)][1]
+            nullable = (cls._selection_contains_na(node.true_val)
+                        or cls._selection_contains_na(node.false_val))
+            if cache is not None:
+                # Hold temporary trees alive: a rewritten copy has its own arms.
+                cache[id(node)] = (node, nullable)
+            return nullable
         if isinstance(node, IfStmt):
             return any(cls._selection_contains_na(cls._selection_terminal_expr(body))
                        for body in (node.body, node.else_body))
@@ -3482,7 +3556,8 @@ class TypeInferer:
         """Derive arm specs and nullability once in the current lexical context."""
         # Keep results within this query: a later query on the same AST can
         # have different parameter, local or callable return types.
-        specs: dict[int, tuple[TypeSpec | None, bool]] = {}
+        query = self._ternary_query
+        specs = query.specs if query is not None and query.covers(value, self) else {}
         pending = [(value, False)]
         while pending:
             node, ready = pending.pop()
@@ -5971,14 +6046,25 @@ class TypeInferer:
             if (namespace == "strategy"
                     and node.member in self._INTEGRAL_STRATEGY_MEMBERS):
                 return False
-        if isinstance(node, (UnaryOp, BinOp, Ternary)):
+        if isinstance(node, Ternary):
+            with self._ternary_scope(node) as query:
+                if id(node) in query.doubles:
+                    return query.doubles[id(node)]
+                answer = (emitted_operator_is_double(
+                              node, partial(self._emitted_value_is_double, _memo=_memo),
+                              self._infer_type)
+                          or self._nz_beside_missing(node, _memo=_memo))
+                # Asked while such a selection's own question is open, the answer
+                # can depend on where that question started: it isn't kept.
+                if not self.__dict__.get("_nz_selection_queries"):
+                    query.doubles[id(node)] = answer
+                return answer
+        if isinstance(node, (UnaryOp, BinOp)):
             if self._int_operation_is_double(node):
                 return True
-            return (emitted_operator_is_double(
-                        node, partial(self._emitted_value_is_double, _memo=_memo),
-                        self._infer_type)
-                    or isinstance(node, Ternary)
-                    and self._nz_beside_missing(node, _memo=_memo))
+            return emitted_operator_is_double(
+                node, partial(self._emitted_value_is_double, _memo=_memo),
+                self._infer_type)
         if isinstance(node, Identifier):
             name = self._storage_name(node)
             tuple_type = (
@@ -8256,6 +8342,11 @@ class TypeInferer:
                 if spec is not None:
                     return self._type_spec_to_cpp(spec)
         if isinstance(node, Ternary):
+            query = self._ternary_query
+            if query is not None and not query.covers(node, self):
+                query = None
+            if query is not None and id(node) in query.types:
+                return query.types[id(node)]
             if _ternary_types is None:
                 _ternary_types = self._ternary_type_specs(node)
             # Recursive arm queries share only this selection's lexical context.
@@ -8273,15 +8364,18 @@ class TypeInferer:
                         node.false_val, _ternary_types=_ternary_types,
                     ),
                 ):
-                    return "int64_t"
-                return cpp_type
-            tt = self._infer_type(
-                node.true_val, _ternary_types=_ternary_types,
-            )
-            ft = self._infer_type(
-                node.false_val, _ternary_types=_ternary_types,
-            )
-            return ternary_cpp_type(tt, ft)
+                    cpp_type = "int64_t"
+            else:
+                tt = self._infer_type(
+                    node.true_val, _ternary_types=_ternary_types,
+                )
+                ft = self._infer_type(
+                    node.false_val, _ternary_types=_ternary_types,
+                )
+                cpp_type = ternary_cpp_type(tt, ft)
+            if query is not None and not self.__dict__.get("_nz_selection_queries"):
+                query.types[id(node)] = cpp_type
+            return cpp_type
         # Block-as-expression cases: read the type of the last statement of
         # the first branch / case; matches Pine semantics for ``x = if...``.
         if isinstance(node, IfStmt):

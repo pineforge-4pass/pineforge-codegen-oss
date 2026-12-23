@@ -422,12 +422,17 @@ class ExprVisitor:
     _FLAT_TERNARY_CHAIN = 32
 
     def _visit_ternary(self, node: Ternary, integer_target: str | None = None) -> str:
+        with self._ternary_scope(node):
+            return self._render_ternary(node, integer_target)
+
+    def _render_ternary(self, node: Ternary, integer_target: str | None) -> str:
         links = [node]
         while isinstance(links[-1].false_val, Ternary):
             links.append(links[-1].false_val)
         string_na = self._ternary_string_na(links)
         ternary_cpp_type = integer_target or ternary_target_cpp_type(
             links, self._infer_type, self._emitted_value_is_double,
+            index_int_target=self._index_int_target,
         )
         array_history_type = self._array_history_value_expr_cpp_type(node)
         note_list(self, node, array_history_type, 0)

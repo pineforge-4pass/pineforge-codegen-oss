@@ -8220,11 +8220,18 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             elif isinstance(node, UnaryOp):
                 op, operands = node.op, (node.operand,)
             else:
+                if parameter_types is None and id(node) in self._operator_types_by_node:
+                    return self._operator_types_by_node[id(node)]
                 op, operands = "?:", (node.condition, node.true_val, node.false_val)
             result, _ = resolve_operator(op, tuple(
                 query._operand_type(expr)
                 for expr in operands
             ))
+            # A parent checks the same selection again. Keep its answer only
+            # when all three inputs are already stable facts of this syntax.
+            if (op == "?:" and parameter_types is None
+                    and all(id(expr) in self._operator_types_by_node for expr in operands)):
+                self._operator_types_by_node[id(node)] = result
             return result
         cached = (
             self._operator_types_by_node.get(id(node))
@@ -8532,8 +8539,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         else:
             result_type = main_type
         structured_type = PineType.UNKNOWN
-        if (self._selection_contains_na(node)
-                and result_type in {PineType.NA, PineType.UNKNOWN, PineType.VOID}):
+        if (result_type in {PineType.NA, PineType.UNKNOWN, PineType.VOID}
+                and self._selection_contains_na(node)):
             structured_type = self._primitive_pine_type_from_spec(
                 self._type_spec_from_expr(node)
             )
