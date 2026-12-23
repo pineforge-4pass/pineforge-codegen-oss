@@ -1,11 +1,8 @@
 """A request reads the timeframe that the script set last before it.
 
-Requests are registered before the first bar, so the value of a name that the
-script sets again has to be computed there. That missed four ways to set it, and
-the request kept the timeframe of the declaration: the value of a function of
-the script, a ``switch``, the test of a colour, and a line behind an earlier
-request that does not read the name. TradingView's recordings give the timeframe
-set last for all four.
+Registration can replay a function, a ``switch``, a colour test and a write
+after an unrelated request. When it cannot reproduce the value at the call,
+dynamic requests read it there instead.
 """
 
 from __future__ import annotations
@@ -14,7 +11,7 @@ import math
 
 import pytest
 
-from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen import transpile, transpile_full, transpile_with_request_inventory
 from tests import _series_sma_oracle as oracle
 from tests._compile import run_emitted_tu
 
@@ -137,6 +134,28 @@ def test_a_timeframe_set_again_brings_no_warning():
     assert not [message for message in messages if "reassigns" in message]
 
 
+def test_discovery_lists_the_timeframes_a_loop_can_give_one_request():
+    result = transpile_with_request_inventory(HEADER + """string wanted = "15"
+string fixedPeriod = "15"
+fixedPeriod := "30"
+for i = 1 to 2
+    wanted := "60"
+value = request.security(syminfo.tickerid, wanted, close, currency = currency.EUR)
+fixedClose = request.security(syminfo.tickerid, fixedPeriod, close)
+if value > fixedClose
+    strategy.entry("L", strategy.long)
+""")
+    # Currency discovery lists the declaration and the loop store. The feed
+    # inventory counts sites; neither argument is a literal or an input.
+    assert [entry["timeframe"] for entry in result["requests"]] == [
+        {"kind": "literal", "value": period} for period in ("15", "60")]
+    assert result["request_feed_inventory"]["entries"] == [{"kind": "unknown"}] * 2
+    # Only the second request can replay its write before the first bar.
+    assert "decltype(this->fixedPeriod) fixedPeriod{};" in result["cpp"]
+    assert "decltype(this->wanted)" not in result["cpp"]
+    assert not [d.message for d in result["diagnostics"] if "reassigns" in d.message]
+
+
 @pytest.mark.parametrize("script, reason", (
     ("""twice(int x) =>
     int total = 0
@@ -153,8 +172,18 @@ wanted := "60"
 second = request.security(syminfo.tickerid, wanted, close)
 """, "is assigned after the first request that reads it"),
 ))
-def test_what_registration_cannot_compute_keeps_the_declaration_and_warns(script, reason):
+def test_only_static_requests_keep_the_initial_value_and_warn(script, reason):
+    # The warning used to hide a wrong timeframe: twice returns 30, and
+    # the two reads of wanted must see different values, 30 then 60.
     result = transpile_full(HEADER + script)
+    assert not [d.message for d in result["diagnostics"] if "reassigns" in d.message]
+    assert result["cpp"].count(" : pineforge::RuntimeContextEvaluator {") == script.count(
+        "request.security(")
+
+    # With dynamic requests off, both scripts still need a value at setup.
+    static = HEADER.replace('")', '", dynamic_requests = false)')
+    result = transpile_full(static + script)
+    assert "runtime_contexts().enable_history();" not in result["cpp"]
     assert "The first bar's values of the reassigned globals" not in result["cpp"]
     messages = [d.message for d in result["diagnostics"] if "reassigns" in d.message]
     assert len(messages) == 1 and reason in messages[0], messages

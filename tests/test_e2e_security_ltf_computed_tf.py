@@ -1,20 +1,14 @@
 """A request timeframe the first bar computes with ``:=`` is registered with
 the value the first bar computes.
 
-The engine registers every request in ``configure_security_evaluators()``,
-before any bar. Registration expands the globals a timeframe reads into their
-declaration expressions, down to inputs and ``timeframe.*``, but a global the
-script reassigns (``lowerSeconds := math.max(60, lowerSeconds)``) rendered as
-its member, which holds its initial value then: iamalala's five
-``request.security_lower_tf`` sites registered "1" instead of "72" on a 1D
-chart and booked no trade. TradingView computes the simple timeframe on the
-first bar, reassignments included.
+Before the first bar, a member still holds its initial value. Reading it
+instead of replaying ``lowerSeconds := math.max(60, lowerSeconds)`` registered
+one minute instead of 72 on a daily chart. A dynamic request can also read
+the value on its own line when registration cannot compute it.
 
-TradingView's tape of ``w9sec_ltf_computed_tf`` (``fixtures/security_ltf_tv``,
-BINANCE:ETHUSDT.P 15) reads a "5" timeframe with three intrabars per chart
-bar through a declaration expression and through ``:=`` reassignments on all
-265 closes. The replay runs on the corpus 15m chart feed with the corpus 1m
-feed as the auxiliary lower-timeframe feed.
+On a 15-minute chart the five-minute timeframe gives three intrabars per
+chart bar, through a declaration or through reassignments. The replay uses
+the one-minute feed for those intrabars.
 """
 
 from __future__ import annotations
@@ -112,11 +106,11 @@ def test_registration_replays_the_first_bar_in_source_order():
     assert not any("reassigns" in d.message for d in result["diagnostics"])
 
 
-def test_a_timeframe_registration_cannot_replay_keeps_its_lowering_and_warns(tmp_path):
+def test_only_static_lower_timeframes_keep_the_old_registration_and_warn(tmp_path):
     from pineforge_codegen import transpile_full
 
-    # Recorded on TradingView: a timeframe that a script's function gives is
-    # read with that value, so ``sec := f(sec)`` is computed. A loop is not.
+    # Registration missed both loop increments. The request needs the 300
+    # seconds held after the loop, or before the later write in the next case.
     looped = '''//@version=6
 strategy("replay fallback")
 int sec = 150
@@ -144,6 +138,15 @@ plot(array.size(a))
     for i, (pine, replacements) in enumerate(cases):
         result = transpile_full(pine)
         configure = _configure(result["cpp"])
+        assert "runtime_contexts().enable_history();" in configure
+        assert "register_security_lower_tf_eval(" not in configure
+        assert not any("reassigns" in d.message for d in result["diagnostics"])
+
+        # Only a script that disables dynamic requests still needs the old
+        # registration and its warning about the value used before the bars.
+        static = pine.replace('")\n', '", dynamic_requests = false)\n', 1)
+        result = transpile_full(static)
+        configure = _configure(result["cpp"])
         assert "decltype(this->sec)" not in configure
         warnings = [d.message for d in result["diagnostics"] if "reassigns" in d.message]
         assert len(warnings) == 1 and "'sec'" in warnings[0], result["diagnostics"]
@@ -151,7 +154,7 @@ plot(array.size(a))
                 or "is assigned after the first request" in warnings[0]), warnings
         assert legacy is not None, f"NOT COMPARED: codegen {PRE_CHANGE} is not in this checkout's history"
         path = tmp_path / f"s{i}.pine"
-        path.write_text(pine, encoding="utf-8")
+        path.write_text(static, encoding="utf-8")
         # Registered as every earlier build registered it.
         # The loop leaves an integer member read; the request before the
         # later literal write reads the initializer.

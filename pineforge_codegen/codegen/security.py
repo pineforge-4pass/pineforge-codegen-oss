@@ -745,6 +745,20 @@ class SecurityEmitter:
         members = [state + name for name in self._security_candle_members(sec_id)]
         return f"_pf_heikinashi_bar({', '.join(['bar', *members])})" if members else "bar"
 
+    def _security_tf_needs_opening(self, timeframe) -> bool:
+        """Whether the authored timeframe needs a value replay cannot supply.
+
+        Plain aliases expand to their expressions. A mutable name needs its
+        stores replayed, and a tuple slot needs its own value, not the whole
+        expression that produced the tuple. Inspect each request separately:
+        two calls can read the same name on opposite sides of a write.
+        """
+        return any(
+            self._security_tf_replay_closure({name})[0] is None
+            for name in sorted(self._security_referenced_globals(timeframe))
+            if name in self._global_mutable_infos or name in self._direct_program_tuple_bindings
+        )
+
     def _expand_security_series_timeframes(self) -> None:
         """Give every closed arm its own continuously evaluated request state."""
         from ..security_contexts import dynamic_requests_enabled
@@ -768,6 +782,13 @@ class SecurityEmitter:
                     self._security_tf_expr_is_per_bar(tf_node)) else [], None
             elif dynamic_requests:
                 leaves, series, setup_error = self._security_series_tf_choices(item)
+                # A series can already select between independent streams at
+                # the call. A value that only exists in a local scope cannot
+                # register a stream there. Check the original argument, with
+                # the caller's bindings, before replacing it by any arm.
+                if ((not series or any(values.index.depends_on_scope(leaf) for leaf in leaves))
+                        and self._security_tf_needs_opening(item["tf_node"])):
+                    item["opened"] = True
             else:
                 # dynamic_requests = false registers every timeframe before
                 # the first bar: a series timeframe is not expanded here, and
@@ -2375,10 +2396,9 @@ class SecurityEmitter:
         """The first bar's computation of the reassigned globals the requests'
         timeframes read, as locals of ``configure_security_evaluators()``.
 
-        The engine registers every request before the first bar, where a
-        global the script reassigns (``lowerSeconds := math.max(60,
-        lowerSeconds)``) still holds its member's initial value: iamalala's
-        lower-timeframe sites registered "1" where TradingView computes "72".
+        Before the first bar, a reassigned global still holds its initial
+        value. Reading it instead of replaying a change to a duration in
+        seconds could register one minute instead of 72 on a daily chart.
         TradingView computes a simple timeframe on the first bar. The locals
         shadow the members the rendered timeframes name (a global built from
         a reassigned one is one of them, computed at its declaration), and
@@ -2388,8 +2408,9 @@ class SecurityEmitter:
         ``format.*`` / ``color.*``, pure ``math`` / ``str`` / ``color`` calls
         and the script's functions whose value is as fixed as their arguments.
         Such a function reads members, so those it reads are written
-        themselves. A name that cannot be computed so keeps the registration
-        every earlier build emitted, with a warning naming what stops it."""
+        themselves. If replay cannot supply a name, a dynamic request opens
+        at the call instead. Only static requests keep the initial value and
+        warn about it."""
         replayed: set[str] = set()
         for name in sorted(self._security_tf_mutable_reads):
             closure, blocker = self._security_tf_replay_closure({name})
@@ -8458,9 +8479,9 @@ class SecurityEmitter:
                 and len(node.args) == len(info.node.params)
                 and self._security_pure_body(info.node))
 
-    def _security_needed_global_tuples(self, root) -> set[int]:
-        """Tuple declarations reached through the payload's resolved bindings."""
-        needed: set[int] = set()
+    def _security_referenced_globals(self, root) -> set[str]:
+        """Global names read through resolved bindings and called helpers."""
+        needed: set[str] = set()
         seen: set[int] = set()
         pending = [root]
         globals_ = getattr(self.ctx, "global_expr_map", {}) or {}
@@ -8475,9 +8496,7 @@ class SecurityEmitter:
                 continue
             seen.add(id(node))
             if isinstance(node, Identifier) and self._security_identifier_is_global_binding(node):
-                binding = self._direct_program_tuple_bindings.get(node.name)
-                if binding is not None:
-                    needed.add(id(binding[0]))
+                needed.add(node.name)
                 value = globals_.get(node.name)
                 if value is not None:
                     pending.append(value)
@@ -8488,6 +8507,11 @@ class SecurityEmitter:
                     pending.extend(info.node.body)
             pending.extend(syntax_children(node))
         return needed
+
+    def _security_needed_global_tuples(self, root) -> set[int]:
+        """Tuple declarations reached through the payload's resolved bindings."""
+        return {id(binding[0]) for name in self._security_referenced_globals(root)
+                if (binding := self._direct_program_tuple_bindings.get(name)) is not None}
 
     def _security_global_tuple_element(
         self, sec_id, name, ta_results, resolving, mutable_names, lines,

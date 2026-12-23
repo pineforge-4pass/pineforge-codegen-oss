@@ -1,11 +1,9 @@
 """A request takes the timeframe that its script holds at the request's line.
 
-A timeframe that stays the same on all bars is worked out before the first one,
-however the script makes it. Recorded on TradingView: a variable that a function
-gives, one written after another request, one written in a ``switch``, one chosen
-by a colour. That a function reads the inputs as they are set follows from the
-language. A timeframe that the clock of the bar picks goes with the bars, as it
-does for the same choice written with ``? :``.
+A timeframe can be worked out before the first bar or read where the request
+runs. A function, a switch or a colour test can give it a fixed value. A loop
+or a write between requests can make the value depend on where it is read.
+A timeframe chosen by the clock follows the bars.
 """
 
 from __future__ import annotations
@@ -98,6 +96,93 @@ def test_a_timeframe_that_stays_is_worked_out_before_the_first_bar(inputs, picke
         "got_switched": picked, "got_chosen": picked,
         "got_other": unpicked,
     }, inputs=inputs)
+
+
+def test_each_request_reads_the_timeframe_at_its_own_line():
+    # Each loop finishes on 60, as does the second slot of the pair. The first
+    # read of shared is still on the chart's 15 minutes. A copy made before
+    # the write keeps that value even when its request comes later.
+    _assert_rows(HEADER + """fetch(string period) => request.security(syminfo.tickerid, period, close)
+periods() => ["15", "60"]
+string counted = "15"
+for i = 1 to 2
+    counted := str.tostring(i * 30)
+string repeated = "15"
+while repeated == "15"
+    repeated := "60"
+string listed = "15"
+for period in array.from("30", "60")
+    listed := period
+[shorter, longer] = periods()
+string shared = "15"
+before = request.security(syminfo.tickerid, shared, close)
+saved = shared
+shared := "60"
+after = request.security(syminfo.tickerid, shared, close)
+snapshot = request.security(syminfo.tickerid, saved, close)
+by_count = request.security(syminfo.tickerid, counted, close)
+by_condition = request.security(syminfo.tickerid, repeated, close)
+by_list = request.security(syminfo.tickerid, listed, close)
+by_pair = request.security(syminfo.tickerid, longer, close)
+by_argument = fetch(repeated)
+""", {
+        "before": CLOSES, "after": HOUR, "snapshot": CLOSES,
+        "by_count": HOUR, "by_condition": HOUR, "by_list": HOUR,
+        "by_pair": HOUR, "by_argument": HOUR,
+    })
+
+
+def test_loop_timeframes_pick_the_finished_intrabars_in_each_hour():
+    result = transpile_full(HEADER + """string counted = "15"
+for i = 1 to 2
+    counted := str.tostring(i * 15)
+string repeated = "15"
+while repeated == "15"
+    repeated := "30"
+string listed = "15"
+for period in array.from("15", "30")
+    listed := period
+by_count = request.security_lower_tf(syminfo.tickerid, counted, close)
+by_condition = request.security_lower_tf(syminfo.tickerid, repeated, close)
+by_list = request.security_lower_tf(syminfo.tickerid, listed, close)
+""")
+    assert not [d.message for d in result["diagnostics"] if "timeframe reads" in d.message]
+    driver = r"""
+#include <iostream>
+int main() {
+    pf_bar_t quarters[12];
+    Bar hours[3];
+    for (int i = 0; i < 12; ++i) {
+        const double price = 10.0 * (i + 1);
+        quarters[i] = {price, price, price, price, 1, 1704067200000LL + i * 900000LL};
+        if (i % 4 == 3)
+            hours[i / 4] = {price - 30, price, price - 30, price, 4,
+                            1704067200000LL + (i - 3) * 900000LL};
+    }
+    for (int n = 1; n <= 3; ++n) {
+        GeneratedStrategy strategy;
+        int status = strategy_set_aux_security_feed(&strategy, quarters, 4 * n, "15");
+        if (status != 0) {
+            std::cerr << "NOT COMPARED: expected feed status 0, got " << status;
+            return 1;
+        }
+        strategy.run(hours, n, "60", "60");
+        if (!strategy.last_error().empty()) {
+            std::cerr << "NOT COMPARED: expected a completed hour, got " << strategy.last_error();
+            return 2;
+        }
+        for (const auto* parts : {&strategy.by_count, &strategy.by_condition, &strategy.by_list}) {
+            for (double value : *parts) std::cout << value << ' ';
+            std::cout << '\n';
+        }
+    }
+}
+"""
+    output = run_emitted_tu(result["cpp"], driver, opt="-O0", label="intrabar timeframes")
+    # All three loops end on 30 minutes. Each hour has two completed half
+    # hours, ending on the second and fourth of its four quarters.
+    assert [list(map(float, row.split())) for row in output.splitlines()] == [
+        pair for pair in ([20, 40], [60, 80], [100, 120]) for _ in range(3)]
 
 
 def test_the_clock_of_the_bar_picks_the_timeframe():

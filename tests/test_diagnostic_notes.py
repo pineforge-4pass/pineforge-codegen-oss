@@ -48,6 +48,16 @@ TEXT_DELTAS = {
             "combinations keep the first argument type."
         ),
     },
+    # A dynamic request now reads the value at the call. Only static
+    # registration needs the warning about the initial value.
+    "PF-W3001": {
+        "explanation": (
+            "With dynamic_requests = false, PineForge must register requests before "
+            "the first bar. If it cannot compute a reassigned variable then, it uses "
+            "its initial value. With dynamic requests on, the request reads the "
+            "timeframe when it runs."
+        ),
+    },
 }
 BEFORE = json.loads((FIXTURES / "catalog.before.json").read_text())["codes"]
 PRODUCT_BEFORE = json.loads((FIXTURES / "product.before.json").read_text())
@@ -505,10 +515,14 @@ def test_exact_catalog_delta_and_legacy_pin():
         "PF-W1522": {"message", "explanation"},
         "PF-W1523": {"message", "explanation", "args"},
         "PF-W2001": {"message", "explanation"},
+        "PF-W3001": {"explanation"},
         "PF-W5010": {"message", "explanation"},
     }
+    # The meaning pin includes the message and hint, not the explanation.
+    pinned_text = {code for code, fields in TEXT_DELTAS.items()
+                   if "message" in fields or "hint" in fields}
     assert {code for code in legacy if legacy[code] != current[code]} == (
-        NOTE_CODES | set(LOOKAHEAD_MIGRATION) | set(TEXT_DELTAS) | set(HINT_CORRECTIONS))
+        NOTE_CODES | set(LOOKAHEAD_MIGRATION) | pinned_text | set(HINT_CORRECTIONS))
     # Historical pins describe the snapshot, including PF-W1505's old text.
     for code, entry in BEFORE.items():
         meaning = json.dumps([entry["severity"], entry["message"], entry.get("hint"),
