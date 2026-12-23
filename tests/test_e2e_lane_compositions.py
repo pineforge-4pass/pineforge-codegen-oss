@@ -46,15 +46,13 @@ from __future__ import annotations
 
 import math
 import re
-from pathlib import Path
 
 import pytest
 
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
 from tests._e2e import (
-    Build, assert_same_runs, chart_feed_head, execute_all, ok, same,
-    skip_unless_e2e_env, transpile_json,
+    Build, assert_same_runs, chart_feed_head, execute_all, ok, same, skip_unless_e2e_env,
 )
 from tests.test_codegen_ta_dynamic_length import _first_call, _reset
 from tests.test_e2e_session_history import EXTENDED, _replay, _replay_stamps
@@ -317,6 +315,8 @@ def test_a_script_variable_named_like_the_hosts_replace_member_is_renamed(runs):
 
 SESSION_BUILTIN = '''//@version=6
 strategy("session history under a builtin", overlay=true)
+g = timeframe.multiplier * 1.0
+t = request.security(syminfo.tickerid, "60", nz(session.ismarket[1] ? g : na))
 a = request.security(syminfo.tickerid, "60", nz(session.ismarket[1] ? 1.0 : na))
 a_ref = request.security(syminfo.tickerid, "60", session.ismarket[1] ? 1.0 : 0.0)
 c = request.security(syminfo.tickerid, "60", math.max(nz(session.ispremarket[2] ? 1.0 : na), 0.0))
@@ -327,6 +327,7 @@ if a > 0 or c > 0
 // @pf-trace a_ref=a_ref
 // @pf-trace c=c
 // @pf-trace c_ref=c_ref
+// @pf-trace t=t
 '''
 
 EPOCH_PARAMETER = '''//@version=6
@@ -354,7 +355,7 @@ def session_runs(tmp_path_factory):
 
 def test_session_history_under_a_builtin_is_the_direct_read(session_runs):
     replay = session_runs["builtin"]
-    assert len(re.findall(r"Series<bool> _sec\d+_expr_hist_\d+", replay.cpp)) == 4
+    assert len(re.findall(r"Series<bool> _sec\d+_expr_hist_\d+", replay.cpp)) == 5
     n = len(_replay_stamps(EXTENDED))
     for name in ("a", "c"):
         got, want = _values(replay.traces, name), _values(replay.traces, f"{name}_ref")
@@ -363,20 +364,15 @@ def test_session_history_under_a_builtin_is_the_direct_read(session_runs):
     assert {0.0, 1.0} <= set(_values(replay.traces, "c"))
 
 
-def test_session_history_beside_a_chart_read_is_still_refused(tmp_path: Path) -> None:
-    # The payload builder keeps this evaluator on the chart's terms (the builtin
-    # also reads the per-run global g); there session history has no requested
-    # history. A global the builder re-evaluates on the requested bar
-    # (``g = close``, requested-bar global fallback, originally commit 5b3791d) no longer keeps it there:
-    # tests/test_e2e_cgint4_compositions.py runs that one.
-    pine = tmp_path / "strategy.pine"
-    pine.write_text(HEAD + 'g = timeframe.multiplier * 1.0\n'
-                    'x = request.security(syminfo.tickerid, "60", nz(session.ismarket[1] ? g : na)) > 0\n'
-                    'if x\n    strategy.entry("L", strategy.long)\n', encoding="utf-8")
-    result = transpile_json(pine)
-    assert not result["ok"]
-    [error] = [d for d in result["diagnostics"] if d["severity"] == "error"]
-    assert (error["line"], error["col"]) == (4, 65) and "request.security" in error["message"]
+def test_session_history_beside_a_value_of_the_timeframe(session_runs):
+    # expectation corrected: refused -> 60 where the flag was on a bar before, because
+    # a script's variable of the timeframe is worked out for the requested one there.
+    # The chart's own number is 15.
+    replay = session_runs["builtin"]
+    flag, minutes = (_values(replay.traces, name) for name in ("a_ref", "t"))
+    assert len(flag) == len(minutes)
+    assert all(same(value, 60.0 * on) for value, on in zip(minutes, flag))
+    assert {0.0, 60.0} <= set(minutes)
 
 
 def test_an_epoch_parameter_beside_a_flags_history(session_runs):
