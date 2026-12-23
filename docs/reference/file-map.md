@@ -123,7 +123,7 @@ pineforge_codegen/
 │                                   they do not give out the object or the
 │                                   collection their last line sets.
 ├── analyzer/
-│   ├── base.py        (~6.9k loc)  Analyzer class — workhorse.
+│   ├── base.py        (~10.6k loc) Analyzer class — workhorse.
 │   ├── call_handlers.py            Per-call-namespace lowering helpers.
 │   ├── contracts.py                AnalyzerContext + sub-info dataclasses.
 │   ├── tables.py                   TA_CLASS_MAP, TA_PERIOD_ARG,
@@ -133,7 +133,7 @@ pineforge_codegen/
 │   ├── types.py                    Type-inference utilities.
 │   └── diagnostics.py              Analyzer warning/error emission.
 └── codegen/
-    ├── base.py        (~6.0k loc)  CodeGen class — class-member layout,
+    ├── base.py        (~8.0k loc)  CodeGen class — class-member layout,
     │                               include set, _matrix_vars / _array_vars
     │                               / _map_vars detection.
     ├── emit_top.py                 #include block, extern "C" wrappers,
@@ -147,21 +147,21 @@ pineforge_codegen/
     │                               assign, if/for/while/switch).
     ├── visit_expr.py               Expression-level visitors (literals,
     │                               operators, ternary, member access).
-    ├── visit_call.py   (~3.6k loc) Function-call dispatch — by far the
-    │                               most heavily-special-cased file.
+    ├── visit_call.py   (~5.4k loc) Function-call dispatch — the longest
+    │                               list of calls.
     ├── marked_calls.py             Calls and expressions with a history mark,
     │                               written before their statement, and the
     │                               variables whose history a bar can skip.
     ├── ta.py                       TA call-site allocation + compute()
     │                               vs recompute() emission.
-    ├── security.py    (~7.8k loc)  request.security / _lower_tf plumbing.
+    ├── security.py    (~17.1k loc) request.security / _lower_tf plumbing.
     ├── requested_run.py            Runs the chart's own text of a request's
     │                               lines on the requested bars, with the
     │                               request's copies of what they name.
     ├── request_sources.py          What the value of a request comes from:
     │                               the values of the strategy among it are
     │                               the chart's, and a warning names them.
-    ├── tables.py      (~1.2k loc)  Static dispatch tables: BAR_BUILTINS,
+    ├── tables.py      (~2.3k loc)  Static dispatch tables: BAR_BUILTINS,
     │                               TA_*, ARRAY_METHODS, MAP_METHODS,
     │                               MATRIX_METHODS, MATRIX_RETURNING_METHODS,
     │                               MATH_FUNC_MAP, STR_FUNC_MAP, …

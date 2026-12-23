@@ -2,7 +2,7 @@
 
 These bit us once and are now pinned by `test_compile_smoke.py`'s
 `test_regression_*` cases. Treat the regression tests as canaries — if
-you delete or weaken the special case, the test will tell you.
+you weaken one of these rules, its test will tell you.
 
 1. **`year(time)` / `month(time)` / `dayofmonth` / `dayofweek` /
   `hour(time, tz)` / `minute` / `second` / `weekofyear`** — BOTH the
