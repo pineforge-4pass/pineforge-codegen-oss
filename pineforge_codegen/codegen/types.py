@@ -6628,6 +6628,10 @@ class TypeInferer:
         made = []  # each ``array.from`` with its function
         element_reads = set()
         calculated = False  # whether a matrix of whole numbers is
+        # The declarations and the parts of tuples that the analysis typed as ints.
+        ints = {getattr(sym, "_pf_decl_node_id", None)
+                for scope in self.ctx.symbols.all_scopes
+                for sym in scope.symbols.values() if sym.pine_type == PineType.INT}
         fields = {(type_name, field.name): field
                   for type_name, members in self._udt_defs.items() for field in members or ()
                   if field.type_name in ("int", "float")}
@@ -6699,6 +6703,9 @@ class TypeInferer:
                                 and id(node) not in self.ctx.var_member_metadata_by_node):
                             histories.setdefault(node.name, set()).add(key)
                 elif isinstance(node, TupleLiteral):
+                    element_types = (node.annotations or {}).get("pf_tuple_element_types", ())
+                    ints.update(id(element) for element, kind in zip(node.elements, element_types)
+                                if kind == PineType.INT)
                     for index, element in enumerate(node.elements):
                         typed[id(node), index] = [element]
                         write((id(node), index), (element,), owner, None)
@@ -6990,8 +6997,10 @@ class TypeInferer:
 
         def split_type(node):
             """The type of a number with a fraction that a whole number gave
-            it. A function that reads a field shows the value's alone."""
-            return pine_type(node) or (whole if value_type(node) == real else None)
+            it. What a function or a method gives can leave it open: the number
+            counts as an int then only where the analysis typed it as one."""
+            return pine_type(node) or (
+                whole if id(node) in ints and value_type(node) == real else None)
 
         # The declarations in their order: each answer is kept for the next.
         whole_names = {key for key, nodes in typed.items()

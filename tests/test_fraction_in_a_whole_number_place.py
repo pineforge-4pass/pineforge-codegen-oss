@@ -210,9 +210,53 @@ PLACES = {
 }
 
 
+# Each of these functions gives a float, which is no whole number with a fraction,
+# so a list made of two of them holds floats. The bars close at 10.
+FLOATS = {
+    # 10 - 7.5
+    "parameters_with_a_type": ("""
+        less(float a, float b) => a - b
+        x = less(close, 7.5)
+        observed = array.from(x, x).max()
+    """, 2.5),
+    # (10 + 5) / 2
+    "parameters_without_a_type": ("""
+        middle(a, b) => (a + b) / 2
+        x = middle(close, 5.0)
+        observed = array.from(x, x).max()
+    """, 7.5),
+    # (10 + 5) / 2
+    "fields_that_a_function_reads": ("""
+        type Zone
+            float top
+            float bottom
+        middle(Zone area) => (area.top + area.bottom) / 2
+        zone = Zone.new(close, 5.0)
+        x = middle(zone)
+        observed = array.from(x, x).max()
+    """, 7.5),
+    # (10 - 5) / 2
+    "half_of_what_a_method_gives": ("""
+        type Zone
+            float top
+            float bottom
+        method height(Zone area) => area.top - area.bottom
+        zone = Zone.new(close, 5.0)
+        x = zone.height() / 2
+        observed = array.from(x, x).max()
+    """, 2.5),
+}
+
+
 @pytest.mark.parametrize("name", tuple(PLACES))
 def test_a_place_for_whole_numbers_keeps_a_fraction(name):
     body, expected = PLACES[name]
+    assert _observed(body, name) == expected
+
+
+@pytest.mark.parametrize("name", tuple(FLOATS))
+def test_a_float_from_a_function_is_no_whole_number(name):
+    body, expected = FLOATS[name]
     assert _observed(body, name) == expected
 
 
