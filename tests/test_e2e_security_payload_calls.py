@@ -665,3 +665,95 @@ plot(v)
     assert len(re.findall(r"_ta_sma_\w+\.compute\(", body)) == 1, body
     assert not any("on the chart's bar" in d.message for d in result["diagnostics"])
     compile_env.compile_cpp(result["cpp"], label="security-global-helper-value")
+
+
+# Two half hours make one requested bar. Give both averages more than ten closes.
+_HALF_HOURS = oracle.CLOSES * 2
+
+
+def _half_hour_values(source, members=("b", "hour")):
+    driver = oracle.per_bar_driver(members, closes=_HALF_HOURS, minutes=30)
+    output = compile_env.run_emitted_tu(
+        transpile(source), driver, opt="-O0", label="state in a requested call")
+    rows = oracle.per_bar_rows(output, len(members), bars=len(_HALF_HOURS))
+    return tuple(oracle.column(rows, i) for i in range(len(members)))
+
+
+def test_requesting_a_method_result_does_not_step_the_chart_average_twice():
+    chart = """//@version=6
+strategy("A method with an indicator")
+type Average
+    float held = 0
+method sm(Average this) =>
+    this.held := ta.ema(close, 10)
+    this.held
+var foo = Average.new()
+b = foo.sm()
+"""
+    request = """hour = request.security(syminfo.tickerid, "60", {payload})
+if b > hour
+    strategy.entry("L", strategy.long)
+"""
+    # The chart has just its own call. On the hour the field holds exactly
+    # the result of calling the same EMA directly on hourly closes.
+    chart_only, = _half_hour_values(chart + "plot(b)\n", ("b",))
+    _, direct = _half_hour_values(chart + request.format(payload="ta.ema(close, 10)"))
+    b, hour = _half_hour_values(chart + request.format(payload="b"))
+    # Both references have warmed up on positive prices by the final bar.
+    assert chart_only[-1] > 0 and direct[-1] > 0, (
+        f"NOT COMPARED: expected positive chart and hourly EMAs, got {chart_only[-1]}, {direct[-1]}")
+    assert b == pytest.approx(chart_only, rel=0, abs=0, nan_ok=True)
+    assert hour == pytest.approx(direct, rel=0, abs=0, nan_ok=True)
+
+
+@pytest.mark.parametrize("definition", [
+    """type Counter
+    float held = 0
+method tick(Counter this) =>
+    var float calls = 0
+    calls += 1
+    this.held := calls
+    this.held
+var counter = Counter.new()
+b = counter.tick()
+""",
+    # The flag read in the function and beside it belongs to the same bar.
+    """tick() =>
+    var float calls = 0
+    calls += 1
+    calls + (session.isfirstbar ? 0.5 : 0.0)
+b = tick() - (session.isfirstbar ? 0.5 : 0.0)
+""",
+], ids=["method", "function-reading-the-session"])
+def test_requesting_a_call_result_counts_once_per_bar_on_each_timeframe(definition):
+    b, hour = _half_hour_values(
+        '//@version=6\nstrategy("Calls on two timeframes")\n' + definition
+        + 'hour = request.security(syminfo.tickerid, "60", b)\nplot(b + hour)\n')
+    # One increment per call. The first hour closes at chart bar 1.
+    assert b == list(range(1, len(b) + 1))
+    assert hour[1::2] == list(range(1, len(b) // 2 + 1))
+
+
+def test_requested_method_cannot_fill_in_a_skipped_chart_call():
+    b, hour = _half_hour_values("""//@version=6
+strategy("History between calls")
+type Sample
+    float held = 0
+gv = close + 1.0
+method previous(Sample this) =>
+    this.held := nz(gv[1], 0.0)
+    this.held
+var sample = Sample.new()
+b = bar_index % 3 == 0 ? sample.previous() : -1.0
+hour = request.security(syminfo.tickerid, "60", b)
+plot(b + hour)
+""")
+    # Each call site keeps the last gv it saw across the two skipped bars.
+    # At chart bar 7 the hour calls the method but the chart skips it, so
+    # chart bar 9 must still read bar 6. Before the first call nz gives zero.
+    def expected(closes):
+        return [0 if i == 0 else -1 if i % 3 else closes[i - 3] + 1
+                for i in range(len(closes))]
+
+    assert b == expected(_HALF_HOURS)
+    assert hour[1::2] == expected(_HALF_HOURS[1::2])
