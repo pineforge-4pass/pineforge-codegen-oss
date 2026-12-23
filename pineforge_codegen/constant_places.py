@@ -36,7 +36,7 @@ from .ast_nodes import (
 from .codegen import constant_fold
 from .codegen.run_stops import TEXT_UNIT_LIMIT
 from .errors import Phase
-from .left_grouping import _at
+from .left_grouping import _at, _has_parentheses, keep_together
 from .library_inline import definition_dialect, is_source_form
 from .limits import iter_ast_nodes
 from .operator_chains import chain_operands
@@ -465,10 +465,15 @@ class ConstantPlaces:
         return _Constant(constant.value, value)
 
     def _as_it_stands(self, node, constant):
-        """A body that is tried holds what this pass has put there."""
-        if constant is None or id(node) not in self.ends:
-            return constant
-        return _Constant(constant.value, self.ends[id(node)][1])
+        """A body that is tried holds what this pass has put there. Where a sum or a
+        product in it loses its parentheses afterwards, only the C++ knows the result."""
+        if constant is None:
+            return None
+        if id(node) in self.ends:
+            return _Constant(constant.value, self.ends[id(node)][1])
+        if self.trying and type(constant.value) is float and _has_parentheses(node):
+            return _Constant(constant.value, None)
+        return constant
 
     def _value(self, node):
         if self.trying:
@@ -478,6 +483,8 @@ class ConstantPlaces:
         constant = self._read(node)
         if constant is None and self.trying:
             raise _WaitsForTheBar
+        if constant is not None and isinstance(node, BinOp) and not self.trying:
+            keep_together(node)
         return self._as_it_stands(node, constant)
 
     def _read(self, node):

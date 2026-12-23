@@ -87,6 +87,10 @@ float u3 = 0.1
 u3 := u3 + (0.2 + zero)
 product(float a, float b, float c) => a * (b * c)
 balance(float a, float b, float c) => a + (b - c)
+grown(float a, float b, float c) =>
+    float s = a
+    s += b + c
+    s
 
 dflt(float x = 0.14285714285714285) => x
 same(float x) => x
@@ -371,6 +375,9 @@ ROWS = {
         "balance(0.1, 0.4, 0.7)": "-0.1999999999999999",
         "product(0.1, 0.2, bar9)": "0.18000000000000005",
         "product(0.1, 0.7, bar7)": "0.48999999999999994",
+        # 2.0020000000000002 and 3.6000000000000005 from the left: no 16 places hide that.
+        "product(1.1, 1.3, 1.4)": "2.002",
+        "grown(1.1, 1.3, 1.2)": "3.6",
     },
 }
 

@@ -4,8 +4,9 @@ On the right side of a ``+`` a sum or a difference drops its parentheses, and
 on the right side of a ``*`` a product does: ``x + (y - z)`` is
 ``(x + y) - z`` and ``x * (y * z)`` is ``(x * y) * z``. Every other pair keeps
 them. An operation of two constants is worked out first and stays one value:
-``x + (1 + 1)`` adds 2. ``float(...)`` around a value that is a float already
-leaves no trace.
+``x + (1 + 1)`` adds 2. So does one of names that are set again, where the script
+shows their value (``constant_places``). ``float(...)`` around a value that is a
+float already leaves no trace.
 
 The parser groups from the left, so a sum on the right side of a sum can only
 come from parentheses. The groups inside a long chain are not written ones:
@@ -55,6 +56,11 @@ def _mark(node):
 
 def _set_mark(node, mark):
     node.annotations = {**(node.annotations or {}), _GROUPING: mark}
+
+
+def keep_together(node):
+    """Leave ``node``, an operation that ``constant_places`` worked out, one value."""
+    _set_mark(node, _ONE_VALUE)
 
 
 def _at(source, node):
@@ -153,6 +159,8 @@ class LeftGrouping:
                 if self.types.infer(inside_float) == _FLOAT:
                     _set_mark(node, _NO_TRACE)
             elif isinstance(node, BinOp) and not is_chain_part(node):
+                if _mark(node) == _ONE_VALUE:
+                    continue
                 if (node.op in ("+", "-", "*") and self.constants.never_changes(node.left)
                         and self.constants.never_changes(node.right)):
                     _set_mark(node, _ONE_VALUE)

@@ -52,7 +52,10 @@ i = input.int(3)
 inner = one + one
 add(float x, float y) => x + y
 float changed = 0.0
-changed := 1.0
+if close > 0
+    changed := 1.0
+float again = 0.0
+again := 1.0
 """
 
 # (name, expression, wanted value)
@@ -90,6 +93,9 @@ KEPT_SUMS = [
     ("two_whole_constants", "(p + (1 + 1)) - p", 2.0),
     ("a_signed_constant", "(p + (-1 + 3)) - p", 2.0),
     ("two_constant_names", "(p + (CI + CI)) - p", 2.0),
+    # A name that is set again is a constant where the script shows its value, but not where
+    # a block of the bar sets it (name_that_changes). Recorded on TradingView (2026-12-23).
+    ("a_name_set_again", "(p + (again + again)) - p", 2.0),
 ]
 
 PRODUCTS = [
