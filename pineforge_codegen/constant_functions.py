@@ -8,7 +8,7 @@ Those functions take their steps, and the numbers in them, from fdlibm, and so
 does this module: ``exp`` from e_exp.c, ``log`` from e_log.c, ``sin``, ``cos`` and
 ``tan`` from s_sin.c, s_cos.c, s_tan.c, e_rem_pio2.c, k_rem_pio2.c, k_sin.c,
 k_cos.c and k_tan.c, ``asin`` from e_asin.c, ``acos`` from e_acos.c and ``atan``
-from s_atan.c. The notice of those files:
+from s_atan.c. The notice of all these files but e_exp.c and k_tan.c:
 
 ====================================================
 Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
@@ -19,10 +19,20 @@ software is freely granted, provided that this notice
 is preserved.
 ====================================================
 
-and of e_exp.c and k_tan.c:
+of e_exp.c:
 
 ====================================================
 Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+and of k_tan.c:
+
+====================================================
+Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.
 
 Permission to use, copy, modify, and distribute this
 software is freely granted, provided that this notice
