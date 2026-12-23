@@ -413,12 +413,31 @@ def test_requested_copy_in_a_wrapped_function_reads_the_length_at_the_outer_call
     _assert_requested_sma_size(cpp, 5)
 
 
-def test_requested_copy_in_a_function_refuses_different_lengths_at_its_calls():
-    source = ('//@version=6\nstrategy("different requested lengths")\n'
-              'int n = 5\nf() => request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
-              "first = f()\nn := 9\nx = first + f()\n" + _TRADE_ON_REQUEST)
-    with pytest.raises(CompileError, match=r"length 'n' .*another line writes 'n'"):
-        transpile(source)
+_ASK_SMA = 'request.security("SYNTH:OTHER", "60", ta.sma(close, n))'
+
+
+@pytest.mark.parametrize("body, arguments", [
+    # expectation corrected: refused -> 5 and 9, because each call has a request of its own.
+    (f"f() => {_ASK_SMA}\nfirst = f()\nn := 9\nx = first + f()\n", ["5", "9"]),
+    (f"f() => {_ASK_SMA}\nfirst = f()\nn := 7\nsecond = f()\nn := 9\nx = first + second + f()\n",
+     ["5", "7", "9"]),
+    (f"f() => {_ASK_SMA}\ng() => f()\nfirst = g()\nn := 9\nx = first + g()\n", ["5", "9"]),
+    (f"f() => {_ASK_SMA.replace('sma', 'ema')}\nfirst = f()\nn := 9\nx = first + f()\n",
+     ["5", "9"]),
+    ("bool biased = true\n"
+     f"f() => {_ASK_SMA.replace('sma(close, n)', 'stdev(close, n, biased)')}\n"
+     "first = f()\nn := 9\nbiased := false\nx = first + f()\n", ["5, true", "9, false"]),
+    (f"method above(float price) => {_ASK_SMA} - price\n"
+     "first = close.above()\nn := 9\nx = first + open.above()\n", ["5", "9"]),
+], ids=["two-calls", "a-call-between-the-writes", "through-a-wrapper", "an-ema", "a-flag-as-well",
+        "a-method"])
+def test_requested_copy_in_a_function_has_the_length_of_each_call(body, arguments):
+    cpp = transpile('//@version=6\nstrategy("requested length of each call")\nint n = 5\n'
+                    + body + _TRADE_ON_REQUEST)
+    # Each request with what its indicator is built from, and built from again.
+    built = re.findall(r"\b_sec(\d+)__ta_\w+\(([^()]*)\)", cpp)
+    built += re.findall(r"^\s*_sec(\d+)__ta_\w+ = [\w:<>]+\((.*)\);$", cpp, re.M)
+    assert set(built) == {(str(request), text) for request, text in enumerate(arguments)}, built
 
 
 def test_requested_copy_in_an_uncalled_function_needs_no_length():

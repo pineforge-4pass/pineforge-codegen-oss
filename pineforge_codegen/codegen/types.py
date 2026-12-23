@@ -1087,18 +1087,43 @@ class TypeInferer:
         return declaration, before, after
 
     def _enclosing_statement(self, node):
-        """The top-level statement whose source holds ``node``, or None."""
+        """The top-level statement whose source holds ``node``, or None. Of
+        the copies of a function it is the one that ``node`` is a part of."""
         if getattr(node, "loc", None) is None:
             return None
         at = (node.loc.line, node.loc.col)
+        copies, holders = self._function_copies()
         enclosing = None
         for stmt in self.ctx.ast.body or ():
-            if stmt.loc is None:
+            if stmt.loc is None or id(stmt) in copies:
                 continue
             if (stmt.loc.line, stmt.loc.col) > at:
                 break
             enclosing = stmt
+        holder = holders.get(id(node))
+        if holder is not None and enclosing is not None and (
+                (holder.loc.line, holder.loc.col) == (enclosing.loc.line, enclosing.loc.col)):
+            return holder
         return enclosing
+
+    def _function_copies(self) -> tuple[set[int], dict[int, ASTNode]]:
+        """The functions that share one place in the source, as a function and
+        its copies do: the ids of all but the first at each place, and by the
+        id of each node in them the one that holds it."""
+        cached = self.__dict__.get("_function_copies_cache")
+        if cached is None:
+            places: dict[tuple, list] = {}
+            for stmt in self.ctx.ast.body or ():
+                if isinstance(stmt, (FuncDef, MethodDef)) and stmt.loc is not None:
+                    place = (stmt.loc.file, stmt.loc.line, stmt.loc.col)
+                    places.setdefault(place, []).append(stmt)
+            shared = [stmts for stmts in places.values() if len(stmts) > 1]
+            cached = (
+                {id(stmt) for stmts in shared for stmt in stmts[1:]},
+                {id(part): stmt for stmts in shared for stmt in stmts
+                 for part, _ in iter_ast_nodes(stmt)})
+            self.__dict__["_function_copies_cache"] = cached
+        return cached
 
     def _trace_read_ids(self) -> frozenset:
         """The nodes of the trace pragmas' expressions."""
