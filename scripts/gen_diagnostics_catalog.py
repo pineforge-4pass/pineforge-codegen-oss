@@ -20,6 +20,8 @@ turns each spelling into an ICU MessageFormat template:
 ``--write`` adds a code for every template the catalog lacks (the next free
 number of its area and severity) and never renumbers or removes one; it also
 writes the pages a user reads, ``docs/refusals.md`` and ``docs/warnings.md``.
+A code that this version doesn't give any more has no entry there; its name
+stands in a list at the end of the page.
 The default ``--check`` exits 1 naming each template without a code and each
 page that differs from the catalog.
 """
@@ -32,6 +34,7 @@ import importlib
 import json
 import re
 import sys
+import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,7 +43,7 @@ PKG = ROOT / "pineforge_codegen"
 sys.path.insert(0, str(ROOT))
 
 from pineforge_codegen.diagnostic_codes import (  # noqa: E402
-    CATALOG_PATH, CATALOG_SCHEMA, UNCATALOGUED, escape_literal, parse_template,
+    CATALOG_PATH, CATALOG_SCHEMA, UNCATALOGUED, classify, escape_literal, parse_template,
 )
 
 ERR, WARN, NOTE = "error", "warning", "note"
@@ -965,22 +968,27 @@ def write_pin(catalog: dict) -> None:
     PIN_PATH.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
 
 
-def prune(catalog: dict, templates: list[dict]) -> list[str]:
-    """Drop codes no source spells any more, while they are not pinned."""
-    pinned = load_pin()
+def unspelled(catalog: dict, templates: list[dict]) -> list[str]:
+    """The codes whose severity, message and hint no source spells together."""
     spelled = {(t["severity"], t["message"], t["hint"]) for t in templates}
+    return [code for code, entry in catalog["codes"].items()
+            if code not in UNCATALOGUED.values()
+            and (entry["severity"], entry["message"], entry.get("hint")) not in spelled]
+
+
+def prune(catalog: dict, templates: list[dict]) -> list[str]:
+    """Drop codes no source spells any more, while they are not pinned. A
+    warning with the number of a refusal stays as long as the refusal does."""
+    pinned = load_pin()
     codes = catalog["codes"]
+    silent = unspelled(catalog, templates)
     gone = []
-    for code, entry in list(codes.items()):
-        if code in pinned or code in UNCATALOGUED.values():
-            continue
-        key = (entry["severity"], entry["message"], entry.get("hint"))
-        if key in spelled:
+    for code in silent:
+        if code in pinned:
             continue
         if code.startswith("PF-W1") and int(code[4:]) < 1000 + SWITCH_ARM_TWIN_LIMIT:
-            twin = codes.get("PF-E" + code[4:])
-            if twin is not None and (twin["severity"] == ERR) and \
-                    (ERR, twin["message"], twin.get("hint")) in spelled:
+            twin = "PF-E" + code[4:]
+            if twin in codes and codes[twin]["severity"] == ERR and twin not in silent:
                 continue
         gone.append(code)
     for code in gone:
@@ -1080,6 +1088,17 @@ AREA_HEADINGS = {
     "ta": "Indicators",
     "codegen": "The conversion itself",
 }
+# The codes whose text a source puts together from parts: the search for spelled
+# texts doesn't find it whole, and the converter gives them all the same.
+PUT_TOGETHER = {
+    "PF-E0034",  # parser._consume_name
+    "PF-E2002", "PF-E2102", "PF-E2103", "PF-E2104", "PF-E2109",  # source_dialect._unsupported
+    "PF-E6067", "PF-E6069", "PF-E6072", "PF-E6074", "PF-E6075",  # collection_history._scope_refusal
+}
+# A code is never removed from the catalog, whatever becomes of its message.
+EARLIER_HEADING = "Codes of earlier versions"
+EARLIER_NOTE = ("This version gives none of these codes. If you see one of them, an earlier version converted\n"
+                "your script: convert it again with the newest one.")
 
 
 def _shown(template: str) -> str:
@@ -1092,23 +1111,45 @@ def _prose(text: str) -> str:
     return re.sub(r"([\\`*_\[\]<>#|~$])", r"\\\1", " ".join(text.split()))
 
 
-def pages(catalog: dict) -> dict[str, str]:
+def no_longer_given(catalog: dict, templates: list[dict]) -> list[str]:
+    """The codes that this version doesn't give, in order. No source spells their
+    text, names them or puts their text together, and no text that a source spells
+    gets them: of two codes with one text the converter takes the first
+    (``classify``)."""
+    named = {node.value for mod in MODULES.values() for node in ast.walk(mod.tree)
+             if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    given = {classify(t["severity"], _shown(t["message"]), t["hint"] and _shown(t["hint"]))[0]
+             for t in templates}
+    return sorted(set(unspelled(catalog, templates)) - named - given - PUT_TOGETHER)
+
+
+def pages(catalog: dict, templates: list[dict]) -> dict[str, str]:
     """File name -> text of the pages in ``docs/`` that are made from the catalog."""
     made = {}
+    gone = no_longer_given(catalog, templates)
     for name, (severities, intro) in PAGES.items():
         contents, entries = [], []
+
+        def section(heading: str, count: int) -> None:
+            contents.append(f"- [{heading}](#{heading.lower().replace(' ', '-')}): {count}")
+            entries.extend([f"## {heading}", ""])
+
         for area, heading in AREA_HEADINGS.items():
             codes = [(code, entry) for code, entry in sorted(catalog["codes"].items())
-                     if entry["area"] == area and entry["severity"] in severities]
+                     if entry["area"] == area and entry["severity"] in severities and code not in gone]
             if not codes:
                 continue
-            contents.append(f"- [{heading}](#{heading.lower().replace(' ', '-')}): {len(codes)}")
-            entries += [f"## {heading}", ""]
+            section(heading, len(codes))
             for code, entry in codes:
                 entries += [f"### {code}", "", "```text", _shown(entry["message"]), "```", "",
                             _prose(entry["explanation"]), ""]
                 if entry.get("hint"):
                     entries += ["**What to do:** " + _prose(_shown(entry["hint"])), ""]
+        earlier = [code for code in gone if catalog["codes"][code]["severity"] in severities]
+        if earlier:
+            section(EARLIER_HEADING, len(earlier))
+            names = textwrap.fill(", ".join(earlier) + ".", 100, break_on_hyphens=False)
+            entries += [EARLIER_NOTE, "", names, ""]
         made[name] = "\n".join([PAGE_NOTE, "", intro, *contents, "", *entries[:-1]]) + "\n"
     return made
 
@@ -1257,7 +1298,7 @@ def main(argv=None) -> int:
             print(f"{len(pruned)} unpinned code(s) no source spells removed: {', '.join(pruned)}")
         write_pin(catalog)
         CATALOG_PATH.write_text(dump(catalog), encoding="utf-8")
-        for name, text in pages(catalog).items():
+        for name, text in pages(catalog, templates).items():
             (DOCS / name).write_text(text, encoding="utf-8")
         print(f"{len(added)} code(s) added; {len(catalog['codes'])} in the catalog")
         invalid = invalid_user_messages(catalog)
@@ -1276,7 +1317,7 @@ def main(argv=None) -> int:
     }
     if stale_reasons:
         print("PF-E3111 reason vocabulary differs from SERIES_TIMEFRAME_REASONS")
-    stale_pages = [name for name, text in pages(catalog).items()
+    stale_pages = [name for name, text in pages(catalog, templates).items()
                    if not (DOCS / name).is_file() or (DOCS / name).read_text(encoding="utf-8") != text]
     for name in stale_pages:
         print(f"docs/{name} differs from the catalog")

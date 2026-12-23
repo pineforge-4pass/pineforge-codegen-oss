@@ -21,11 +21,33 @@ def _entries(name: str) -> list[tuple[str, str]]:
     return list(zip(parts[1::2], parts[2::2]))
 
 
+def _earlier(name: str) -> list[str]:
+    """The codes at the end of a page that only earlier versions gave."""
+    text = (ROOT / "docs" / name).read_text(encoding="utf-8")
+    return re.findall(r"PF-[EW][0-9]{4}", text.partition("\n## Codes of earlier versions\n")[2])
+
+
 @pytest.mark.parametrize("name", sorted(PAGES))
 def test_every_code_has_one_entry(name):
+    """An entry for a code that this version gives, its name at the end for any other."""
     expected = sorted(code for code, entry in diagnostics_catalog()["codes"].items()
                       if entry["severity"] in PAGES[name] and code not in UNCATALOGUED.values())
-    assert sorted(code for code, _ in _entries(name)) == expected
+    assert sorted([code for code, _ in _entries(name)] + _earlier(name)) == expected
+
+
+def test_a_refusal_that_is_gone_has_no_entry():
+    """A map takes keys of other types than text, and ``request.currency_rate`` and
+    ``timeframe.from_seconds`` are converted."""
+    gone = {"PF-E1001", "PF-E1025", "PF-E1035"}
+    assert gone <= set(_earlier("refusals.md"))
+    assert not gone & {code for code, _ in _entries("refusals.md")}
+
+
+def test_a_refusal_whose_text_is_put_together_has_an_entry():
+    """A missing name after a dot, a script of another version, and an earlier
+    value of an array or a matrix in a function."""
+    put_together = {"PF-E0034", "PF-E2102", "PF-E2103", "PF-E2104", "PF-E2109", "PF-E6067", "PF-E6072"}
+    assert put_together <= {code for code, _ in _entries("refusals.md")}
 
 
 def test_an_entry_says_what_it_means_and_what_to_do():

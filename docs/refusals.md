@@ -15,13 +15,14 @@ with the smallest script that shows it. Messages that don't stop a script have t
 page, [Warnings and notes](warnings.md).
 
 - [Reading the script](#reading-the-script): 47
-- [What PineForge does not support](#what-pineforge-does-not-support): 99
-- [Names and types](#names-and-types): 114
-- [Other symbols and timeframes](#other-symbols-and-timeframes): 126
-- [Imported libraries](#imported-libraries): 40
-- [Earlier values of arrays and maps](#earlier-values-of-arrays-and-maps): 82
+- [What PineForge does not support](#what-pineforge-does-not-support): 58
+- [Names and types](#names-and-types): 86
+- [Other symbols and timeframes](#other-symbols-and-timeframes): 115
+- [Imported libraries](#imported-libraries): 36
+- [Earlier values of arrays and maps](#earlier-values-of-arrays-and-maps): 72
 - [Indicators](#indicators): 4
-- [The conversion itself](#the-conversion-itself): 110
+- [The conversion itself](#the-conversion-itself): 97
+- [Codes of earlier versions](#codes-of-earlier-versions): 107
 
 ## Reading the script
 
@@ -413,14 +414,6 @@ A function that keeps values between its calls needs one copy for each path of c
 
 ## What PineForge does not support
 
-### PF-E1001
-
-```text
-<context>: map keys must be string in PineForge's supported map subset.
-```
-
-PineForge supports maps with string keys only; declare the map's key type as string.
-
 ### PF-E1002
 
 ```text
@@ -429,16 +422,6 @@ PineForge supports maps with string keys only; declare the map's key type as str
 
 PineForge supports maps whose values are float, int, bool or string only; use one of those as the value type.
 
-### PF-E1003
-
-```text
-matrix<<element_type>> is not supported when the UDT contains a map field; rollback would retain live map aliases.
-```
-
-A matrix of a user-defined type with a map field is refused because rollback would keep live map references; use an array of that type instead.
-
-**What to do:** Use array\<UDT\> for recursively checkpointed state.
-
 ### PF-E1004
 
 ```text
@@ -446,14 +429,6 @@ matrix<<element_type>>: nested collection element types not supported in v1.
 ```
 
 A matrix cannot hold another collection as its element type in PineForge; use float, int, bool, string, color or a user-defined type.
-
-### PF-E1005
-
-```text
-input.color(...) requires a color defval (e.g. color.red or color.new(color.red, 50)).
-```
-
-input.color needs a color as its default value, for example color.red or color.new(color.red, 50).
 
 ### PF-E1006
 
@@ -464,14 +439,6 @@ input.color(...) defval must be a color constant (color.red, ...), a color liter
 The default of input.color must be a color constant, a \#rrggbb literal or a color.new or color.rgb call; other expressions are refused.
 
 **What to do:** Replace the defval with color.\<name\> or color.new(...).
-
-### PF-E1007
-
-```text
-input.source(...) requires a native series defval (close, open, high, low, hl2, hlc3, ohlc4, ...).
-```
-
-input.source needs a default chart series such as close as its first argument or defval.
 
 ### PF-E1008
 
@@ -542,16 +509,6 @@ History references on UDT drawing fields are not supported in PineForge.
 A history index on a drawing field of a user-defined type would silently read the current field, so it is refused; copy the field to a variable first.
 
 **What to do:** \<var\_name\>.\<object\_member\>\[...\] would be read as the current-bar field, not prior-bar history. Copy the field to a bare drawing variable first, or remove the history reference.
-
-### PF-E1015
-
-```text
-History references on tuple-destructured drawing handles are not supported in PineForge.
-```
-
-A drawing handle bound by tuple destructuring cannot be read through a history index; remove the history reference.
-
-**What to do:** \<object\_name\>\[...\] is a drawing handle from tuple destructuring; PineForge cannot historize that tuple element safely.
 
 ### PF-E1016
 
@@ -643,96 +600,6 @@ PineForge reads only the delta of a footprint value; every other footprint membe
 
 **What to do:** PineForge reads a footprint's delta() only: the fp\_delta\_\<ticks\>\_\<va\> column of the feed a requests manifest pins for the symbol requested.
 
-### PF-E1025
-
-```text
-<full>(...) is not supported.
-```
-
-PineForge has no currency-conversion data, so request.currency\_rate is refused; supply the rate yourself, for example as an input.
-
-**What to do:** Currency conversion data not available in PineForge.
-
-### PF-E1026
-
-```text
-<full>(...) is not supported.
-```
-
-PineForge cannot load external Quandl data, so request.quandl is refused; remove it.
-
-**What to do:** External Quandl data not available in PineForge.
-
-### PF-E1027
-
-```text
-<full>(...) is not supported.
-```
-
-PineForge cannot load external seed data feeds, so request.seed is refused; remove it.
-
-**What to do:** External seed data feeds not available in PineForge.
-
-### PF-E1028
-
-```text
-<full>(...) is not supported.
-```
-
-ticker.kagi builds a Kagi symbol, which PineForge cannot run; PineForge supports multi-timeframe requests on the chart's own symbol only.
-
-**What to do:** ticker.kagi() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
-
-### PF-E1029
-
-```text
-<full>(...) is not supported.
-```
-
-ticker.linebreak builds a Line Break symbol, which PineForge cannot run; PineForge supports multi-timeframe requests on the chart's own symbol only.
-
-**What to do:** ticker.linebreak() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
-
-### PF-E1030
-
-```text
-<full>(...) is not supported.
-```
-
-ticker.modify builds a modified symbol identifier, which PineForge cannot request; PineForge supports multi-timeframe requests on the chart's own symbol only.
-
-**What to do:** ticker.modify() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
-
-### PF-E1031
-
-```text
-<full>(...) is not supported.
-```
-
-ticker.new builds another symbol identifier, which PineForge cannot request; PineForge supports multi-timeframe requests on the chart's own symbol only.
-
-**What to do:** ticker.new() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
-
-### PF-E1032
-
-```text
-<full>(...) is not supported.
-```
-
-ticker.pointfigure builds a Point and Figure symbol, which PineForge cannot run; PineForge supports multi-timeframe requests on the chart's own symbol only.
-
-**What to do:** ticker.pointfigure() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
-
-### PF-E1033
-
-```text
-<full>(...) is not supported.
-```
-
-ticker.renko builds a Renko symbol, which PineForge cannot run; PineForge supports multi-timeframe requests on the chart's own symbol only.
-
-**What to do:** ticker.renko() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
-
 ### PF-E1034
 
 ```text
@@ -742,26 +609,6 @@ ticker.heikinashi(...) is supported only for the chart's own symbol.
 ticker.heikinashi is accepted only for the chart's own symbol (syminfo.tickerid); another symbol's Heikin-Ashi candles cannot be loaded.
 
 **What to do:** Pass syminfo.tickerid: PineForge applies the Heikin-Ashi candle transform to the chart symbol inside request.security, but cannot load an alternate symbol's HA candles.
-
-### PF-E1035
-
-```text
-<full>(...) is not implemented yet.
-```
-
-This call names a function on PineForge's not-yet-implemented list, so it is refused rather than compiled into something that silently misbehaves.
-
-**What to do:** timeframe.from\_seconds is not yet implemented; codegen would emit 'false' and silently produce wrong TF strings.
-
-### PF-E1036
-
-```text
-<name>(...) is not implemented yet.
-```
-
-This call names a function on PineForge's not-yet-implemented list, so it is refused rather than compiled into something that silently misbehaves.
-
-**What to do:** timeframe.from\_seconds is not yet implemented; codegen would emit 'false' and silently produce wrong TF strings.
 
 ### PF-E1037
 
@@ -848,16 +695,6 @@ strategy.<name>(...) is not implemented in PineForge runtime.
 ```
 
 This strategy.\* function is not implemented in PineForge; check the spelling or use a supported strategy function.
-
-### PF-E1046
-
-```text
-strategy.exit(...) requires at least one price or trailing parameter in PineForge.
-```
-
-strategy.exit needs a price or trailing parameter (profit, loss, limit, stop or a trail setting); use strategy.close for a plain market exit.
-
-**What to do:** Use strategy.close(...) for market exits.
 
 ### PF-E1047
 
@@ -949,14 +786,6 @@ map.<name>(...) is not implemented in PineForge runtime.
 
 PineForge has no implementation of this map.\* function, so the call is refused instead of compiling to a silent stub.
 
-### PF-E1058
-
-```text
-map keys must be string in PineForge's supported map subset.
-```
-
-PineForge maps support only string keys; declare the map with string as its key type.
-
 ### PF-E1059
 
 ```text
@@ -972,16 +801,6 @@ matrix<<t>>: nested collection element types not supported in v1.
 ```
 
 A matrix cannot hold another collection as its element type in PineForge; use float, int, bool, string, color or a user-defined type.
-
-### PF-E1061
-
-```text
-matrix<<t>> is not supported when the UDT contains a map field; rollback would retain live map aliases.
-```
-
-A matrix of a user-defined type with a map field is refused because rollback would keep live map references; use an array of that type instead.
-
-**What to do:** Use array\<UDT\> for recursively checkpointed state.
 
 ### PF-E1062
 
@@ -1025,66 +844,6 @@ PineForge implements only chart.point.new, now, from\_index, from\_time and copy
 
 **What to do:** Remove the 'export' keyword (and inline any library code into the strategy script).
 
-### PF-E1067
-
-```text
-<name> diverges from TradingView semantics in PineForge.
-```
-
-bar\_index counts bars of the data window PineForge is fed, so its value can differ from TradingView's for the same script.
-
-**What to do:** bar\_index depends on the data window; PineForge and TradingView produce different values for the same script.
-
-### PF-E1068
-
-```text
-<name> diverges from TradingView semantics in PineForge.
-```
-
-last\_bar\_index is the last index of the data window PineForge is fed, so it can differ from TradingView's when the history windows differ.
-
-**What to do:** last\_bar\_index is the final index of PineForge's fed data window; it can diverge from TradingView when the window does not cover the same chart history.
-
-### PF-E1069
-
-```text
-<name> diverges from TradingView semantics in PineForge.
-```
-
-timenow is aliased to the current bar's time in PineForge, not real wall-clock time, so logic relying on the real time will differ.
-
-**What to do:** timenow is aliased to the current bar timestamp in PineForge; it is not real wall-clock time.
-
-### PF-E1070
-
-```text
-<chain> diverges from TradingView semantics in PineForge.
-```
-
-bar\_index counts bars of the data window PineForge is fed, so its value can differ from TradingView's for the same script.
-
-**What to do:** bar\_index depends on the data window; PineForge and TradingView produce different values for the same script.
-
-### PF-E1071
-
-```text
-<chain> diverges from TradingView semantics in PineForge.
-```
-
-last\_bar\_index is the last index of the data window PineForge is fed, so it can differ from TradingView's when the history windows differ.
-
-**What to do:** last\_bar\_index is the final index of PineForge's fed data window; it can diverge from TradingView when the window does not cover the same chart history.
-
-### PF-E1072
-
-```text
-<chain> diverges from TradingView semantics in PineForge.
-```
-
-timenow is aliased to the current bar's time in PineForge, not real wall-clock time, so logic relying on the real time will differ.
-
-**What to do:** timenow is aliased to the current bar timestamp in PineForge; it is not real wall-clock time.
-
 ### PF-E1073
 
 ```text
@@ -1117,44 +876,6 @@ dividends.\* fields read fundamental dividend data, which PineForge does not loa
 
 earnings.\* fields read fundamental earnings data, which PineForge does not load outside a recorded request.
 
-### PF-E1077
-
-```text
-<object_name>.<member>: splits.* is not available in PineForge — corporate-action split data is not loaded.
-```
-
-splits.\* fields read corporate-action split data, which PineForge does not load outside a recorded request.
-
-### PF-E1078
-
-```text
-<object_name>.<member> is a visual/style constant with no runtime value in PineForge backtests; it is only accepted as an argument to visual calls (plot, plotshape, hline, label.new, table.cell, ...), which PineForge parses and skips.
-```
-
-A visual or style constant has no value in a backtest; it may only be passed to plotting and drawing calls, which PineForge skips.
-
-**What to do:** Constant-namespace members cannot flow into strategy logic; codegen would emit a string literal while the analyzer types the read as int.
-
-### PF-E1079
-
-```text
-<object_name>.<member> is not a Pine alert constant; only alert.freq_all, alert.freq_once_per_bar and alert.freq_once_per_bar_close exist.
-```
-
-The alert.\* member is not one of Pine's alert frequency constants.
-
-**What to do:** Constant-namespace members cannot flow into strategy logic; codegen would emit a string literal while the analyzer types the read as int.
-
-### PF-E1080
-
-```text
-<object_name>.<member> is not a barmerge constant; only barmerge.gaps_on, barmerge.gaps_off, barmerge.lookahead_on and barmerge.lookahead_off exist.
-```
-
-The barmerge.\* member is not one of Pine's gaps or lookahead constants.
-
-**What to do:** Constant-namespace members cannot flow into strategy logic; codegen would emit a string literal while the analyzer types the read as int.
-
 ### PF-E1081
 
 ```text
@@ -1162,26 +883,6 @@ syminfo.<member> is not implemented in PineForge runtime.
 ```
 
 PineForge does not implement this syminfo.\* member, so reading it is refused.
-
-### PF-E1082
-
-```text
-request.security parameter '<kw_name>' is not allowed in PineForge.
-```
-
-request.security accepts only a few named parameters in PineForge; this one is refused instead of being silently ignored, so remove it.
-
-**What to do:** Only symbol, timeframe, expression, gaps, and lookahead are accepted.
-
-### PF-E1083
-
-```text
-Extra positional arguments to request.security are not allowed in PineForge.
-```
-
-request.security accepts at most five positional arguments (symbol, timeframe, expression, gaps, lookahead); remove the extra ones.
-
-**What to do:** Only symbol, timeframe, expression, gaps, and lookahead are accepted.
 
 ### PF-E1084
 
@@ -1203,26 +904,6 @@ request.security accepts barmerge.lookahead\_on or barmerge.lookahead\_off direc
 
 **What to do:** Use barmerge.lookahead\_\* constants selected by values fixed before the first bar.
 
-### PF-E1086
-
-```text
-request.security: <kw_name>=<object_name>.<val_member> is not supported. The engine ignores this kwarg, which would silently produce different prices from TradingView.
-```
-
-PineForge ignores request.security's price-adjustment settings, so only no-op values are accepted; others would silently give prices unlike TradingView's.
-
-**What to do:** Allowed values: \<allowed\>.
-
-### PF-E1087
-
-```text
-request.security: <kw_name>=... must be a constant member access of the form <kw_name>.<value> (got a non-constant expression).
-```
-
-A request.security price-adjustment setting must be a plain constant of the form name.value (like adjustment.none), not a computed expression.
-
-**What to do:** Allowed values: \<allowed\>.
-
 ### PF-E1088
 
 ```text
@@ -1242,86 +923,6 @@ ta.<name> <message> (TradingView: <signature>).
 A ta.\* call whose arguments match none of TradingView's signatures (unknown or repeated parameter, too many or missing arguments) is refused.
 
 **What to do:** Use the parameters of TradingView's signature.
-
-### PF-E1090
-
-```text
-request.security: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused.
-
-**What to do:** empty timeframe literal
-
-### PF-E1091
-
-```text
-request.security: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused.
-
-**What to do:** non-integer timeframe magnitude '\<digits\>'
-
-### PF-E1092
-
-```text
-request.security: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused.
-
-**What to do:** timeframe magnitude must be positive
-
-### PF-E1093
-
-```text
-request.security: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused.
-
-**What to do:** unknown timeframe suffix '\<suffix\>'
-
-### PF-E1094
-
-```text
-request.security_lower_tf: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security\_lower\_tf is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused.
-
-**What to do:** empty timeframe literal
-
-### PF-E1095
-
-```text
-request.security_lower_tf: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security\_lower\_tf is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused.
-
-**What to do:** non-integer timeframe magnitude '\<digits\>'
-
-### PF-E1096
-
-```text
-request.security_lower_tf: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security\_lower\_tf is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused.
-
-**What to do:** timeframe magnitude must be positive
-
-### PF-E1097
-
-```text
-request.security_lower_tf: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security\_lower\_tf is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused.
-
-**What to do:** unknown timeframe suffix '\<suffix\>'
 
 ### PF-E1098
 
@@ -1345,16 +946,6 @@ TradingView stops the run with this message at time() and timeframe.change(), an
 
 ## Names and types
 
-### PF-E2001
-
-```text
-Missing PineScript version directive. PineForge supports PineScript v6 only.
-```
-
-PineForge accepts only Pine v6 scripts; add //@version=6 as the first line.
-
-**What to do:** Add //@version=6 as the first line of your script.
-
 ### PF-E2002
 
 ```text
@@ -1365,14 +956,6 @@ The script declares a Pine version other than 6, which PineForge does not suppor
 
 **What to do:** Migrate the script to //@version=6 using TradingView's editor.
 
-### PF-E2003
-
-```text
-Direct temporary-array element call '<callee_name>()' resolves to a local or parameter, not a user-defined function.
-```
-
-A function ends by reading a temporary array built from a call such as f(), but f is a local or parameter there, not a user-defined function; rename it.
-
 ### PF-E2004
 
 ```text
@@ -1380,78 +963,6 @@ Tuple-return helper wrapper '<wrapper_name>' calls later-defined helper '<callee
 ```
 
 A function that returns another function's tuple must come after it; define the called helper above the wrapper before passing the wrapper to request.security.
-
-### PF-E2005
-
-```text
-Recursive direct temporary-array reader cycle is not supported: <cycle>.
-```
-
-Functions that read an element of a temporary array call each other in a cycle; Pine forbids recursion and PineForge cannot emit it.
-
-### PF-E2006
-
-```text
-Persistent bindings named '<raw_name>' still share generated storage across distinct lexical declarations; this declaration shape is not supported yet.
-```
-
-A var declaration reuses a name that another declaration in a different scope also uses, and PineForge would give them one shared storage slot; rename one.
-
-### PF-E2007
-
-```text
-A top-level block history binding named '<name>' shares raw generated Series state with another lexical declaration; declaration-exact block storage is not supported yet.
-```
-
-A top-level block variable whose history is read shares its name with another declaration, so PineForge cannot keep their histories apart; rename one.
-
-### PF-E2008
-
-```text
-A callable history local named '<name>' shares raw generated Series state with another lexical declaration; declaration-exact callable storage is not supported yet.
-```
-
-A function-local variable has its history read and shares its name with another declaration, so PineForge cannot keep separate history; rename one.
-
-### PF-E2009
-
-```text
-History references on a scalar callable local named '<raw_name>' conflict with a persistent map local of the same name in another callable; scoped Series member storage is not implemented yet.
-```
-
-A function-local scalar read with history shares its name with a persistent map variable in another function, which PineForge cannot yet separate; rename one.
-
-### PF-E2010
-
-```text
-A top-level block binding named '<name>' shadows a direct script binding with history, aggregate, or incompatible typed state; declaration-exact block storage is not supported yet.
-```
-
-A variable declared inside a top-level block reuses the name of a script-level variable with history, a collection or a different type; rename one.
-
-### PF-E2011
-
-```text
-Persistent drawing bindings named '<name>' in distinct lexical owners would share one generated state member; rename one binding until callable-owned persistent storage is owner-qualified.
-```
-
-Two var-declared drawing objects (line, box, label or linefill) in different scopes share one name and would share one state member; rename one.
-
-### PF-E2012
-
-```text
-Persistent drawing state named '<name>' collides with a top-level class-member binding; rename one binding until persistent storage is owner-qualified.
-```
-
-A var-declared drawing object shares its name with a top-level script variable, so PineForge would give them one state member; rename one.
-
-### PF-E2013
-
-```text
-Persistent drawing binding '<name>' shadows an ancestor callable parameter or local; rename one binding until callable-owned persistent storage has lexical owner qualification.
-```
-
-A var-declared drawing object inside a function reuses the name of an enclosing parameter or local; rename one.
 
 ### PF-E2014
 
@@ -1461,14 +972,6 @@ Callable TA ownership propagation did not converge; recursive stateful call path
 
 PineForge could not work out which functions own the ta.\* state because stateful functions call each other recursively; remove the recursion.
 
-### PF-E2015
-
-```text
-Cannot safely specialize untyped parameter '<param>' of callable '<callee>': distinct primitive types collapse onto the same written-call variant cs<cs_idx>. Inline the calls or declare an explicit parameter type.
-```
-
-An untyped parameter receives different primitive types (such as int and float) from calls PineForge cannot tell apart; declare its type or inline the calls.
-
 ### PF-E2016
 
 ```text
@@ -1476,30 +979,6 @@ Cannot infer the per-callsite primitive type of history parameter '<param>' in c
 ```
 
 A function reads history of a parameter whose type PineForge cannot infer at this call; declare the parameter type explicitly.
-
-### PF-E2017
-
-```text
-request.security timeframe parameter '<tf_param>' of function '<containing>' is passed a timeframe that reads the chart bar ('<series>'): PineForge registers each call site's timeframe before the first bar.
-```
-
-A timeframe passed to a helper's request.security reads chart-bar data, but PineForge fixes it before the first bar; pass a constant or input timeframe instead.
-
-### PF-E2018
-
-```text
-Import is not supported: '<import_path>'
-```
-
-The script imports a library PineForge cannot inline, usually because its source was not supplied or pinned, or it is not open source.
-
-### PF-E2019
-
-```text
-Import is not supported: '<import_path>': <reason>
-```
-
-The script imports a library PineForge cannot inline, usually because its source was not supplied or pinned, or it is not open source.
 
 ### PF-E2020
 
@@ -1565,22 +1044,6 @@ A call to a typed method passes more positional arguments than the method declar
 
 A call to a typed method uses a keyword argument name that the method does not declare; check the parameter spelling.
 
-### PF-E2028
-
-```text
-History references on map IDs are not supported in PineForge; map rollback uses identity snapshots rather than Series<PineMap>.
-```
-
-PineForge cannot read earlier-bar history of a map with the \[\] operator; read the map directly or keep earlier values in other variables.
-
-### PF-E2029
-
-```text
-History references on map-bearing UDTs or collections are not supported in PineForge; their Series value copy would retain live map aliases.
-```
-
-PineForge cannot read earlier-bar history of a user-defined type or collection that contains a map, because the copy would keep live map references.
-
 ### PF-E2030
 
 ```text
@@ -1588,14 +1051,6 @@ User function '<owner>' is called with incompatible map parameter types; PineFor
 ```
 
 A function with untyped parameters is called with different map types, and PineForge can generate only one map specialization per function; declare the type.
-
-### PF-E2031
-
-```text
-History references on scalar local or loop bindings that shadow a map ID are not supported until PineForge can allocate a lexically scoped Series buffer for that binding.
-```
-
-A local or loop variable that reuses a map's name is read with history (\[n\]), which PineForge cannot buffer yet; rename the variable.
 
 ### PF-E2032
 
@@ -1622,22 +1077,6 @@ request.security_lower_tf has unknown parameter(s): <unknown>. Supported paramet
 ```
 
 request.security\_lower\_tf was called with keyword arguments it does not accept; use only the supported parameters listed.
-
-### PF-E2035
-
-```text
-request.security_lower_tf requires an expression argument
-```
-
-request.security\_lower\_tf was called without its expression argument, so there is nothing to evaluate on the lower timeframe.
-
-### PF-E2036
-
-```text
-request.security_lower_tf does not support tuple expressions yet. Issue separate request.security_lower_tf calls for each series.
-```
-
-request.security\_lower\_tf cannot return a tuple; issue one request.security\_lower\_tf call for each series you need.
 
 ### PF-E2037
 
@@ -2015,38 +1454,6 @@ Functions that accept a variable number of arguments cannot accept keyword argum
 
 array.from accepts a variable number of positional elements. Its elements cannot be supplied by keyword.
 
-### PF-E2083
-
-```text
-Cannot call 'strategy.default_entry_qty' with a string argument: its fill_price must be a numeric series.
-```
-
-strategy.default\_entry\_qty takes the fill price as a number; Pine v6 refuses a string. Pass a numeric price such as close.
-
-### PF-E2084
-
-```text
-Cannot call 'strategy.default_entry_qty' with a bool argument: its fill_price must be a numeric series.
-```
-
-strategy.default\_entry\_qty takes the fill price as a number; Pine v6 does not convert a bool to a price. Pass a numeric price such as close.
-
-### PF-E2085
-
-```text
-Cannot call 'strategy.default_entry_qty' with a color argument: its fill_price must be a numeric series.
-```
-
-strategy.default\_entry\_qty takes the fill price as a number; Pine v6 refuses a color. Pass a numeric price such as close.
-
-### PF-E2086
-
-```text
-Cannot call 'strategy.default_entry_qty' with a collection argument: its fill_price must be a numeric series.
-```
-
-strategy.default\_entry\_qty takes the fill price as a number; Pine v6 refuses an array, map or matrix. Pass a numeric price such as close, or read one element.
-
 ### PF-E2087
 
 ```text
@@ -2054,26 +1461,6 @@ The default value cannot be a function, variable or calculation.
 ```
 
 A user-defined type field default contains a call or a reference to an authored variable. The diagnostic points to the default expression's first token; builtin members and calculations over literals retain their existing handling.
-
-### PF-E2088
-
-```text
-color.new() needs its transparency argument in Pine v6: write color.new(<color>, <transparency>), for example color.new(color.red, 0).
-```
-
-Pine v6 requires an explicit transparency argument in color.new; a color alone does not bind the required transp parameter.
-
-**What to do:** Pass the transparency as the second positional argument or as transp.
-
-### PF-E2089
-
-```text
-fill() has no argument named "transp" in Pine v6: put the transparency into the color, for example color = color.new(color.blue, 90).
-```
-
-Pine v6 fill has no transp parameter; construct a transparent color with color.new and pass it as color instead.
-
-**What to do:** Remove transp from fill and supply a color with its transparency already set.
 
 ### PF-E2090
 
@@ -2129,14 +1516,6 @@ Cannot call '<function_name>' with an argument of type <argument_type> for <para
 
 A value goes to a parameter of its own type, and an int to a float as well. Pass a value of the parameter's type; na fits every type but bool.
 
-### PF-E2096
-
-```text
-Tuple declaration for '<name>' collides with a parameter in the same callable scope.
-```
-
-A tuple declaration in the outermost body of a function or method would redeclare a parameter in generated C++; give the tuple element a different name.
-
 ### PF-E2097
 
 ```text
@@ -2168,14 +1547,6 @@ strategy.exit must have at least one of the following parameters: "profit", "lim
 ```
 
 TradingView requires a fixed exit level or a trailing activation with an offset. A written na counts as a supplied argument.
-
-### PF-E2101
-
-```text
-request.<callee_member> requires an expression argument
-```
-
-A request needs an expression to evaluate on the requested bars.
 
 ### PF-E2102
 
@@ -2329,26 +1700,6 @@ A switch that picks a request.security timeframe must have exactly one expressio
 
 **What to do:** Compute multi-statement timeframe logic before the request.security call or rewrite it as pure switch arms.
 
-### PF-E3004
-
-```text
-request.security_lower_tf timeframe switch arm is na
-```
-
-PineForge no longer reports this error. Since 2.0.0 an na arm means the chart's own timeframe, as on TradingView, and request.security\_lower\_tf takes it: the array has one element, the chart bar.
-
-**What to do:** TradingView reads an na timeframe as the chart's, which the engine's lower-timeframe request rejects: spell a strictly finer timeframe.
-
-### PF-E3005
-
-```text
-request.security timeframe switch arm is na
-```
-
-A switch arm in a request.security timeframe is na, which TradingView reads as the chart's timeframe; write timeframe.period instead.
-
-**What to do:** TradingView reads an na timeframe as the chart's: spell the arm timeframe.period.
-
 ### PF-E3006
 
 ```text
@@ -2356,16 +1707,6 @@ request.security timeframe switch arm could not be resolved at setup
 ```
 
 A switch arm used as a request.security timeframe could not be evaluated, because PineForge registers every request before the first bar.
-
-### PF-E3007
-
-```text
-request.security_lower_tf timeframe switch requires a default arm
-```
-
-PineForge no longer reports this error. Since 2.0.0 a switch without a matching arm gives the chart's own timeframe, as on TradingView, and request.security\_lower\_tf takes it: the array has one element, the chart bar.
-
-**What to do:** When no arm matches, TradingView reads the chart's timeframe (one intrabar per chart bar); the engine's lower-timeframe request needs a strictly finer timeframe.
 
 ### PF-E3008
 
@@ -2382,16 +1723,6 @@ request.security timeframe switch case could not be resolved at setup
 ```
 
 A case value in a switch that picks a request.security timeframe could not be evaluated before the first bar; use literals, inputs or timeframe values.
-
-### PF-E3010
-
-```text
-request.security timeframe parameter '<param_name>' of '<func_name>' has no single timeframe across its call sites
-```
-
-A helper's timeframe parameter used by request.security receives different timeframes at its call sites; pass one literal, input or global.
-
-**What to do:** Pass the timeframe as a positional literal, input or global.
 
 ### PF-E3011
 
@@ -2411,14 +1742,6 @@ A global holding a stateful call is read with history both inside and outside th
 
 **What to do:** Read '\<name\>' once at the helper's top level and use that local in the block.
 
-### PF-E3013
-
-```text
-Internal: request.security string helper state without its declared series map
-```
-
-Internal error: string state in a request.security helper was used before its series storage was declared; this is a transpiler bug to report.
-
 ### PF-E3014
 
 ```text
@@ -2426,16 +1749,6 @@ Internal security helper emission requested for a non-linear helper plan
 ```
 
 Internal error: PineForge tried to emit a request.security helper as straight-line code although its shape is not; this is a transpiler bug to report.
-
-### PF-E3015
-
-```text
-request.security helper-local var state currently supports only int, float, bool and string values
-```
-
-A var inside a request.security helper can only hold int, float, bool or string values; move collection, object or drawing state outside the request.
-
-**What to do:** Hoist collection, UDT, or drawing state outside request.security().
 
 ### PF-E3016
 
@@ -2677,16 +1990,6 @@ A global read by the request.security expression is rebound inside a top-level l
 
 **What to do:** Move loop-driven mutable state out of request.security() expressions or rewrite it as direct assignments.
 
-### PF-E3042
-
-```text
-request.security does not support TA constructor args that depend on rebound mutable globals
-```
-
-A TA length or other indicator argument inside request.security depends on a global the script reassigns; keep it constant or compute the TA outside.
-
-**What to do:** Keep TA constructor arguments immutable/simple inside request.security(), or hoist the TA call outside the security expression.
-
 ### PF-E3043
 
 ```text
@@ -2804,14 +2107,6 @@ the payload reads '<name>' on the chart's bar
 ```
 
 The request.security expression mixes a value evaluated on the requested bar with one PineForge can only read on the chart's bar.
-
-### PF-E3057
-
-```text
-the payload reads a user call it cannot inline on the chart's bar
-```
-
-A request.security payload reads something PineForge would evaluate on the chart's bar, where TradingView evaluates it on the requested bar, so it is refused.
 
 ### PF-E3058
 
@@ -3247,22 +2542,6 @@ request.security selection cannot write an outer binding without request-persist
 
 A requested selection can write its own copy of a plain scalar. It cannot write an enclosing variable or mutate an enclosing collection for which it has no suitable requested storage.
 
-### PF-E3104
-
-```text
-Cannot modify a global variable in a function (TradingView CE10088)
-```
-
-Pine functions cannot assign to global variables. This also applies to helpers evaluated as request expressions.
-
-### PF-E3105
-
-```text
-a requested timeframe selection with an empty-string arm (the chart's own timeframe) is not supported yet because its value against TradingView is not measured
-```
-
-An empty-string arm selects the chart's own timeframe. Its value against TradingView has not been measured for requested if/switch selections, including selections read through globals or arm-local bindings. Scalar ternaries keep their existing lowering.
-
 ### PF-E3106
 
 ```text
@@ -3366,14 +2645,6 @@ request.<request_name> context: it holds a request
 The symbol or timeframe of a request inside a function comes from another request, whose value exists only while the script runs; pass literals, inputs or globals.
 
 **What to do:** Pass the symbol and timeframe as literals, inputs or globals at the helper's call sites.
-
-### PF-E3118
-
-```text
-an array is given the past of '<field>', a variable of the script called like a field of the bar
-```
-
-An array in the requested expression takes an earlier value of a variable of the script that has the name of a price of the bar, such as close. Give the variable another name.
 
 ### PF-E3119
 
@@ -3537,14 +2808,6 @@ library '<path>' spells '<clash>', a name PineForge gave to an inlined definitio
 
 An imported library uses a name PineForge generates for its own inlined definitions, so the library cannot be inlined without a name clash.
 
-### PF-E4011
-
-```text
-library '<path>' defines '<name>' <defs_count> times (overloads); PineForge does not inline an overloaded library function
-```
-
-The library defines this function several times (overloads) in a way PineForge cannot resolve, so it will not inline it; call a non-overloaded function.
-
 ### PF-E4012
 
 ```text
@@ -3641,14 +2904,6 @@ import alias '<alias>' is used by two imports
 
 Two imports use the same alias, so names like alias.member would be ambiguous; give each import its own alias.
 
-### PF-E4024
-
-```text
-Import is not supported: '<import_path>': its alias '<alias>' is a built-in namespace other than ta, math or str
-```
-
-The import's alias is a built-in namespace other than ta, math or str, which PineForge does not allow; choose a different alias.
-
 ### PF-E4025
 
 ```text
@@ -3656,22 +2911,6 @@ import alias '<alias>' is also declared as a variable, parameter or function
 ```
 
 The import alias is also the name of a variable, parameter or function in the script, which would make the alias ambiguous; rename one of them.
-
-### PF-E4026
-
-```text
-method '<name>' of library '<path>' has the same receiver type as a method of <other>
-```
-
-Two methods share a name and receiver type, one in this library and one in the script or another library, so one would be unreachable.
-
-### PF-E4027
-
-```text
-library '<path>' is //@version=5: its function reached from a request.<callee_member>() payload would run outside v5's rules there
-```
-
-A function from a Pine v5 library is reached from a request.\*() expression, where PineForge cannot apply v5 rules, so it is refused.
 
 ### PF-E4028
 
@@ -3797,38 +3036,6 @@ A matrix method call has the wrong number of arguments; check the Pine v6 matrix
 
 TradingView refuses an assignment to a history reference; assign the variable itself.
 
-### PF-E6003
-
-```text
-<label> is a <kind>, which TradingView refuses for operator <op> (CE10123).
-```
-
-An array or matrix history read such as a\[1\] is an operand of an operator, which TradingView refuses; read an element or the size and use that instead.
-
-### PF-E6004
-
-```text
-<label> is an <kind>, which TradingView refuses for operator <op> (CE10123).
-```
-
-An array or matrix history read such as a\[1\] is an operand of an operator, which TradingView refuses; read an element or the size and use that instead.
-
-### PF-E6005
-
-```text
-<label> is a <kind>, which TradingView refuses as the condition of ?: (CE10123).
-```
-
-An array or matrix history read is the condition of a ?: expression, which TradingView refuses; test an element or the size instead.
-
-### PF-E6006
-
-```text
-<label> is an <kind>, which TradingView refuses as the condition of ?: (CE10123).
-```
-
-An array or matrix history read is the condition of a ?: expression, which TradingView refuses; test an element or the size instead.
-
 ### PF-E6007
 
 ```text
@@ -3908,14 +3115,6 @@ An array or a matrix has no fields; a field read after its history reference is 
 ```
 
 No array or matrix method has this name, so the call on the collection's history is refused.
-
-### PF-E6017
-
-```text
-matrix.sum of <label> is not supported in PineForge: the matrix it returns does not compile.
-```
-
-matrix.sum of a matrix's history returns a matrix that never compiled in PineForge, so it is refused.
 
 ### PF-E6018
 
@@ -4285,30 +3484,6 @@ request.security cannot read the history of a user-defined type or drawing refer
 
 An array history is supported only as an array function's receiver or argument, a for...in iterable, in na(), or via a variable or function argument that reads it.
 
-### PF-E6064
-
-```text
-<label>: the history of a block's var <read_kind> is not supported in PineForge.
-```
-
-PineForge keeps the history of an array or matrix only for the script's top level and its blocks, not for this kind of declaration.
-
-### PF-E6065
-
-```text
-<label>: the history of a <kind> declared in a block that redeclares a script variable is not supported in PineForge (such a block's declarations are C++ locals).
-```
-
-PineForge keeps the history of an array or matrix only for the script's top level and its blocks, not for this kind of declaration.
-
-### PF-E6066
-
-```text
-<label>: the history of a <kind> declared in a loop is not supported in PineForge.
-```
-
-PineForge keeps the history of an array or matrix only for the script's top level and its blocks, not for this kind of declaration.
-
 ### PF-E6067
 
 ```text
@@ -4329,22 +3504,6 @@ PineForge keeps the history of an array or matrix only for the script's top leve
 
 ```text
 <label>: history for a <kind> script variable read in a function is not supported in PineForge.
-```
-
-PineForge keeps the history of an array or matrix only for the script's top level and its blocks, not for this kind of declaration.
-
-### PF-E6070
-
-```text
-<label>: the history of an <kind> declared in a block that redeclares a script variable is not supported in PineForge (such a block's declarations are C++ locals).
-```
-
-PineForge keeps the history of an array or matrix only for the script's top level and its blocks, not for this kind of declaration.
-
-### PF-E6071
-
-```text
-<label>: the history of an <kind> declared in a loop is not supported in PineForge.
 ```
 
 PineForge keeps the history of an array or matrix only for the script's top level and its blocks, not for this kind of declaration.
@@ -4505,16 +3664,6 @@ Stateful functions (with TA calls, var variables or history reads) call each oth
 
 **What to do:** Remove the recursive call; Pine user-defined functions cannot execute recursively.
 
-### PF-E5002
-
-```text
-matrix.<meth_name> requires matrix<float>; got matrix<<elem_str>>
-```
-
-This matrix method works only on matrix\<float\>; it cannot be used on a matrix of int, bool, string or objects.
-
-**What to do:** Numeric-only methods are not available for matrix\<int\>, matrix\<bool\>, matrix\<string\>, or matrix\<UDT\>.
-
 ### PF-E5003
 
 ```text
@@ -4617,16 +3766,6 @@ This array function (sum, avg, stdev and similar) needs an array of numbers, and
 
 **What to do:** Use numeric arrays for aggregate/statistical array functions.
 
-### PF-E5014
-
-```text
-<func_name>() with bars_back / timeframe_bars_back inside request.security is not supported
-```
-
-time() or time\_close() with a bars-back offset is not supported inside request.security; read the offset time outside the request.
-
-**What to do:** Read \<func\_name\>() with its offset outside request.security().
-
 ### PF-E5015
 
 ```text
@@ -4687,36 +3826,6 @@ A required argument of a map function is missing from the call; pass it by posit
 
 **What to do:** Expected map.\<method\>(\<param\_names\>).
 
-### PF-E5021
-
-```text
-map.<method>: keyword arguments are not supported for this functional call form
-```
-
-Keyword arguments are not supported in this function-style map call; pass the arguments by position.
-
-**What to do:** Use the established positional form: map.\<method\>(\<param\_names\>).
-
-### PF-E5022
-
-```text
-map.<method>: keyword arguments are not supported for this receiver-method call form
-```
-
-Keyword arguments are not supported in this method-style map call; pass the arguments by position.
-
-**What to do:** Use the established positional form: map.\<method\>(\<param\_names\>).
-
-### PF-E5023
-
-```text
-an array a call returns is passed to parameter '<param>' of '<func_info_name>', which takes the array itself: PineForge would pass a copy of it
-```
-
-An array returned by a function call is passed to a parameter that can change it in place; PineForge would pass a copy, so store it in a variable first.
-
-**What to do:** TradingView passes the array a function returns as itself, so the callee's changes to it reach every variable holding it; pass a variable holding the array instead.
-
 ### PF-E5024
 
 ```text
@@ -4757,16 +3866,6 @@ timestamp() got a date string PineForge cannot parse; use an ISO-8601 or 'DD MMM
 
 **What to do:** Supported forms: ISO-8601 ("2025-01-01\[THH:MM:SS\]\[±HH:MM\]") and "DD MMM YYYY \[hh:mm\[:ss\]\] \[±HHMM\]" / "MMM DD YYYY ..."; no time zone = GMT+0.
 
-### PF-E5028
-
-```text
-timestamp(dateString) requires a literal string in PineForge (Pine v6 dateString is a const string).
-```
-
-timestamp(dateString) needs a string literal, because PineForge parses the date at transpile time; use a literal or numeric arguments.
-
-**What to do:** Use a string literal, or timestamp(year, month, day\[, hour, minute, second\]).
-
 ### PF-E5029
 
 ```text
@@ -4786,14 +3885,6 @@ timestamp(...) with <merged_count> argument(s) is not supported — year, month,
 timestamp() with numeric arguments needs at least year, month and day; add the missing ones.
 
 **What to do:** Pine v6 signature: timestamp(year, month, day\[, hour, minute, second\]); the dateString overload is not supported in PineForge.
-
-### PF-E5031
-
-```text
-matrix.<func_name> receiver must be a variable reference
-```
-
-This numeric-only matrix function needs its matrix as a plain variable so PineForge can check the element type; assign the matrix to a variable first.
 
 ### PF-E5032
 
@@ -4840,16 +3931,6 @@ Unknown variable '<name>' — not a PineForge builtin or a declared variable.
 ```
 
 The script reads a name that is neither a PineForge built-in nor a declared variable; check the spelling or declare it first.
-
-### PF-E5037
-
-```text
-Unknown variable '<name>' — not a PineForge builtin or a declared variable.
-```
-
-The script reads a realtime-only built-in variable, which has no value in a batch backtest; remove it or compute the value another way.
-
-**What to do:** \<hint\>
 
 ### PF-E5038
 
@@ -4931,14 +4012,6 @@ library '<library>' is //@version=5: <func_name>() of a bool reads v5's third bo
 
 A //@version=5 library tests a bool with na(), nz() or fixnan(), but v5 bools can be na and PineForge's two-state bool cannot, so it refuses the call.
 
-### PF-E5047
-
-```text
-session.<flag>[...] cannot be read here: PineForge keeps a session flag's history on the requested clock only for a read the request.security expression reaches through its own operators, not through a call's argument, a function or a variable.
-```
-
-A session flag history read inside request.security works only when the expression's own operators reach it, not via a call argument, function or variable.
-
 ### PF-E5048
 
 ```text
@@ -4954,16 +4027,6 @@ session.<flag>[...] is not supported here: PineForge keeps a session flag's hist
 ```
 
 A session flag history read is supported only at the top level, in a function body or in a request.security expression, and this read is none of those.
-
-### PF-E5050
-
-```text
-History of the chart.point <object_name> is not supported in PineForge when the script changes its fields: PineForge holds a chart.point as a value, where TradingView's history reads the point object as it is now.
-```
-
-History of a chart.point variable whose fields the script changes is refused because PineForge holds points as values; use a separate variable or build a new point.
-
-**What to do:** Keep the field in a variable of its own and read that variable's history, or build a new point instead of changing a field.
 
 ### PF-E5051
 
@@ -5285,32 +4348,6 @@ An AST value reached code generation without an implementation. This is a transl
 
 **What to do:** Report this translator error to PineForge.
 
-### PF-E5084
-
-```text
-TradingView accepts strategy.default_entry_qty(); PineForge does not support it yet: it requires a default-quantity query on the engine strategy host.
-```
-
-The generated strategy host does not expose the quantity calculation previously emitted as calc\_qty. A host query is needed to implement default\_entry\_qty; omit qty on strategy.entry to use the engine's default sizing.
-
-**What to do:** Use the default quantity of strategy.entry() by omitting qty.
-
-### PF-E5085
-
-```text
-polyline.all requires an engine polyline handle and live drawing arena.
-```
-
-The paired engine has no Polyline handle or DrawingArena\<PolylineRec\>. A live polyline collection cannot be represented by a numeric placeholder.
-
-### PF-E5086
-
-```text
-Drawing collection '<kind>.all' only supports direct size(), first(), last() and get() reads.
-```
-
-Drawing collections are read-only views of live handles. size(), first(), last() and get() read them directly; a search, a loop, a non-var name and a function of the script take a copy of the list. Every other use, such as changing or storing the list, is refused.
-
 ### PF-E5089
 
 ```text
@@ -5522,3 +4559,20 @@ The call of '<name>' can mean <listed>: the types of its arguments do not tell w
 Several definitions share this name and the types of their parameters tell them apart, but the type of an argument of this call is not known here.
 
 **What to do:** Write the type of the variable or parameter the call passes.
+
+## Codes of earlier versions
+
+This version gives none of these codes. If you see one of them, an earlier version converted
+your script: convert it again with the newest one.
+
+PF-E1001, PF-E1003, PF-E1005, PF-E1007, PF-E1015, PF-E1025, PF-E1026, PF-E1027, PF-E1028, PF-E1029,
+PF-E1030, PF-E1031, PF-E1032, PF-E1033, PF-E1035, PF-E1036, PF-E1046, PF-E1058, PF-E1061, PF-E1067,
+PF-E1068, PF-E1069, PF-E1070, PF-E1071, PF-E1072, PF-E1077, PF-E1078, PF-E1079, PF-E1080, PF-E1082,
+PF-E1083, PF-E1086, PF-E1087, PF-E1090, PF-E1091, PF-E1092, PF-E1093, PF-E1094, PF-E1095, PF-E1096,
+PF-E1097, PF-E2001, PF-E2003, PF-E2005, PF-E2006, PF-E2007, PF-E2008, PF-E2009, PF-E2010, PF-E2011,
+PF-E2012, PF-E2013, PF-E2015, PF-E2017, PF-E2018, PF-E2019, PF-E2028, PF-E2029, PF-E2031, PF-E2035,
+PF-E2036, PF-E2083, PF-E2084, PF-E2085, PF-E2086, PF-E2088, PF-E2089, PF-E2096, PF-E2101, PF-E3004,
+PF-E3005, PF-E3007, PF-E3010, PF-E3013, PF-E3015, PF-E3042, PF-E3057, PF-E3104, PF-E3105, PF-E3118,
+PF-E4011, PF-E4024, PF-E4026, PF-E4027, PF-E5002, PF-E5014, PF-E5021, PF-E5022, PF-E5023, PF-E5028,
+PF-E5031, PF-E5037, PF-E5047, PF-E5050, PF-E5084, PF-E5085, PF-E5086, PF-E6003, PF-E6004, PF-E6005,
+PF-E6006, PF-E6017, PF-E6064, PF-E6065, PF-E6066, PF-E6070, PF-E6071.

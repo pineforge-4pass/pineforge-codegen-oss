@@ -329,7 +329,7 @@ know. It is a template, not pre-rendered English, and each `Diagnostic` and
 JSON diagnostic entry carries it as `user_message` too. Codes are never reused.
 See [Diagnostic codes](docs/PUBLIC_CONTRACT.md#diagnostic-codes).
 
-Two pages list every code with its message, its meaning and what to do:
+Two pages list every code that this version gives, with its message, its meaning and what to do:
 [Why a script is refused](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/refusals.md)
 and [Warnings and notes](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/warnings.md).
 

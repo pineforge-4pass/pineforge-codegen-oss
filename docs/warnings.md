@@ -11,272 +11,13 @@ The block under a code is the message; `<...>` stands for a name, a type or a nu
 your script. Messages that stop a script are on the page
 [Why a script is refused](refusals.md).
 
-- [What PineForge does not support](#what-pineforge-does-not-support): 156
-- [Names and types](#names-and-types): 15
-- [Other symbols and timeframes](#other-symbols-and-timeframes): 16
-- [The conversion itself](#the-conversion-itself): 12
+- [What PineForge does not support](#what-pineforge-does-not-support): 52
+- [Names and types](#names-and-types): 13
+- [Other symbols and timeframes](#other-symbols-and-timeframes): 11
+- [The conversion itself](#the-conversion-itself): 5
+- [Codes of earlier versions](#codes-of-earlier-versions): 118
 
 ## What PineForge does not support
-
-### PF-W1001
-
-```text
-<context>: map keys must be string in PineForge's supported map subset.
-```
-
-PineForge supports maps with string keys only; declare the map's key type as string; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1002
-
-```text
-<context>: map values must be primitive in PineForge's supported map subset.
-```
-
-PineForge supports maps whose values are float, int, bool or string only; use one of those as the value type; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1003
-
-```text
-matrix<<element_type>> is not supported when the UDT contains a map field; rollback would retain live map aliases.
-```
-
-A matrix of a user-defined type with a map field is refused because rollback would keep live map references; use an array of that type instead; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use array\<UDT\> for recursively checkpointed state.
-
-### PF-W1004
-
-```text
-matrix<<element_type>>: nested collection element types not supported in v1.
-```
-
-A matrix cannot hold another collection as its element type in PineForge; use float, int, bool, string, color or a user-defined type; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1005
-
-```text
-input.color(...) requires a color defval (e.g. color.red or color.new(color.red, 50)).
-```
-
-input.color needs a color as its default value, for example color.red or color.new(color.red, 50); inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1006
-
-```text
-input.color(...) defval must be a color constant (color.red, ...), a color literal (#rrggbb), or a color.new(...) / color.rgb(...) builder. Arbitrary expressions are not supported: the engine has no color helper, so codegen routes input.color through the int getter — any non-color defval would silently store a numeric value with no color encoding.
-```
-
-The default of input.color must be a color constant, a \#rrggbb literal or a color.new or color.rgb call; other expressions are refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Replace the defval with color.\<name\> or color.new(...).
-
-### PF-W1007
-
-```text
-input.source(...) requires a native series defval (close, open, high, low, hl2, hlc3, ohlc4, ...).
-```
-
-input.source needs a default chart series such as close as its first argument or defval; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1008
-
-```text
-input.source(...) defval must be a native chart series (open, high, low, close, volume, hl2, hlc3, ohlc4, hlcc4). User series, computed expressions, and indicator outputs are not supported: input.source is restricted to native OHLCV series.
-```
-
-The default of input.source must be a native chart series (open, high, low, close, volume, hl2, hlc3, ohlc4, hlcc4); computed series are refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use one of: close, open, high, low, hl2, hlc3, ohlc4.
-
-### PF-W1009
-
-```text
-<kind>() declarations are not supported; PineForge runs strategies only.
-```
-
-PineForge runs strategies only, so a script declared with indicator() or library() is refused; declare it with strategy() and add orders; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Replace the declaration with strategy(...) and add explicit entry/exit calls.
-
-### PF-W1010
-
-```text
-Tuple reassignment [..] <op> is not Pine syntax: TradingView declares a tuple with '=' and has no tuple reassignment.
-```
-
-Pine has no tuple reassignment: declare a tuple once with '=' and reassign each variable on its own line; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Declare new names with \[a, b\] = f(), then reassign each variable on its own line.
-
-### PF-W1011
-
-```text
-A tuple literal [..] cannot be a variable's value: TradingView rejects it here (Syntax error at input '[', CE10156). A tuple is only a function's or an if/switch arm's value or a request.security expression.
-```
-
-A tuple literal such as \[a, b\] cannot be assigned to a variable; return it from a function or if/switch arm and destructure the result; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Declare each variable on its own line (a = x, b = y), or return the tuple from a function: f() =\> \[x, y\], then \[a, b\] = f().
-
-### PF-W1012
-
-```text
-A ternary cannot return a tuple: TradingView rejects [a, b] = c ? [..] : [..] ("Ternary operations cannot return tuples").
-```
-
-A ternary cannot produce a tuple (TradingView rejects it too); choose between tuples with an if or switch instead; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Select the tuple with an if or switch: \[a, b\] = if c, each arm ending in its tuple.
-
-### PF-W1013
-
-```text
-ta.stoch(...) returns a single series in PineForge; tuple destructuring is not supported.
-```
-
-ta.stoch returns one series in PineForge, so destructuring it into a tuple is refused; assign it to a single variable; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use k = ta.stoch(...) and compute smoothing separately if needed.
-
-### PF-W1014
-
-```text
-History references on UDT drawing fields are not supported in PineForge.
-```
-
-A history index on a drawing field of a user-defined type would silently read the current field, so it is refused; copy the field to a variable first; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** \<var\_name\>.\<object\_member\>\[...\] would be read as the current-bar field, not prior-bar history. Copy the field to a bare drawing variable first, or remove the history reference.
-
-### PF-W1015
-
-```text
-History references on tuple-destructured drawing handles are not supported in PineForge.
-```
-
-A drawing handle bound by tuple destructuring cannot be read through a history index; remove the history reference; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** \<object\_name\>\[...\] is a drawing handle from tuple destructuring; PineForge cannot historize that tuple element safely.
-
-### PF-W1016
-
-```text
-x[k].<member>(): TradingView refuses a method call straight after the history-referencing operator (CE10010; CE10011 after an array's or a matrix's history).
-```
-
-TradingView rejects a method call written straight after a history index, x\[k\].method(); put the history reference in parentheses; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Call the method on the history reference in parentheses: (x\[k\]).\<member\>().
-
-### PF-W1017
-
-```text
-x[k].<member>(): TradingView refuses a method call straight after the history-referencing operator (CE10010; CE10011 after an array's or a matrix's history).
-```
-
-TradingView rejects a method call written straight after a history index, x\[k\].method(); put the history reference in parentheses; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Call the method on the history reference in parentheses: (\<object\_name\>\[\<index\>\]).\<member\>().
-
-### PF-W1018
-
-```text
-<object_name>[<index>].<member>(): TradingView refuses a method call straight after the history-referencing operator (CE10010; CE10011 after an array's or a matrix's history).
-```
-
-TradingView rejects a method call written straight after a history index, x\[k\].method(); put the history reference in parentheses; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Call the method on the history reference in parentheses: (x\[k\]).\<member\>().
-
-### PF-W1019
-
-```text
-<object_name>[<index>].<member>(): TradingView refuses a method call straight after the history-referencing operator (CE10010; CE10011 after an array's or a matrix's history).
-```
-
-TradingView rejects a method call written straight after a history index, x\[k\].method(); put the history reference in parentheses; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Call the method on the history reference in parentheses: (\<object\_name\>\[\<index\>\]).\<member\>().
-
-### PF-W1020
-
-```text
-x[k].<member>: TradingView refuses a field read straight after the history-referencing operator (CE10011: "User variable identifiers should not contain '.'").
-```
-
-TradingView rejects a field read written straight after a history index, x\[k\].field; put the history reference in parentheses; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Read the field of the history reference in parentheses: (x\[k\]).\<member\>.
-
-### PF-W1021
-
-```text
-x[k].<member>: TradingView refuses a field read straight after the history-referencing operator (CE10011: "User variable identifiers should not contain '.'").
-```
-
-TradingView rejects a field read written straight after a history index, x\[k\].field; put the history reference in parentheses; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Read the field of the history reference in parentheses: (\<object\_name\>\[\<index\>\]).\<member\>.
-
-### PF-W1022
-
-```text
-<object_name>[<index>].<member>: TradingView refuses a field read straight after the history-referencing operator (CE10011: "User variable identifiers should not contain '.'").
-```
-
-TradingView rejects a field read written straight after a history index, x\[k\].field; put the history reference in parentheses; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Read the field of the history reference in parentheses: (x\[k\]).\<member\>.
-
-### PF-W1023
-
-```text
-<object_name>[<index>].<member>: TradingView refuses a field read straight after the history-referencing operator (CE10011: "User variable identifiers should not contain '.'").
-```
-
-TradingView rejects a field read written straight after a history index, x\[k\].field; put the history reference in parentheses; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Read the field of the history reference in parentheses: (\<object\_name\>\[\<index\>\]).\<member\>.
-
-### PF-W1024
-
-```text
-footprint.<footprint>(...) is not supported.
-```
-
-PineForge reads only the delta of a footprint value; every other footprint member is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** PineForge reads a footprint's delta() only: the fp\_delta\_\<ticks\>\_\<va\> column of the feed a requests manifest pins for the symbol requested.
-
-### PF-W1025
-
-```text
-<full>(...) is not supported.
-```
-
-PineForge has no currency-conversion data, so request.currency\_rate is refused; supply the rate yourself, for example as an input; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Currency conversion data not available in PineForge.
-
-### PF-W1026
-
-```text
-<full>(...) is not supported.
-```
-
-PineForge cannot load external Quandl data, so request.quandl is refused; remove it; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** External Quandl data not available in PineForge.
-
-### PF-W1027
-
-```text
-<full>(...) is not supported.
-```
-
-PineForge cannot load external seed data feeds, so request.seed is refused; remove it; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** External seed data feeds not available in PineForge.
 
 ### PF-W1028
 
@@ -308,16 +49,6 @@ ticker.modify builds a modified symbol identifier, which PineForge cannot reques
 
 **What to do:** ticker.modify() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
 
-### PF-W1031
-
-```text
-<full>(...) is not supported.
-```
-
-ticker.new builds another symbol identifier, which PineForge cannot request; PineForge supports multi-timeframe requests on the chart's own symbol only; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** ticker.new() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
-
 ### PF-W1032
 
 ```text
@@ -337,298 +68,6 @@ ticker.pointfigure builds a Point and Figure symbol, which PineForge cannot run;
 ticker.renko builds a Renko symbol, which PineForge cannot run; PineForge supports multi-timeframe requests on the chart's own symbol only; inside a switch arm PineForge warns instead and keeps the arm's lowering.
 
 **What to do:** ticker.renko() chart-type modifier / cross-symbol construction not supported — PineForge runs same-symbol MTF only via request.security with the chart's own tickerid.
-
-### PF-W1034
-
-```text
-ticker.heikinashi(...) is supported only for the chart's own symbol.
-```
-
-ticker.heikinashi is accepted only for the chart's own symbol (syminfo.tickerid); another symbol's Heikin-Ashi candles cannot be loaded; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Pass syminfo.tickerid: PineForge applies the Heikin-Ashi candle transform to the chart symbol inside request.security, but cannot load an alternate symbol's HA candles.
-
-### PF-W1035
-
-```text
-<full>(...) is not implemented yet.
-```
-
-This call names a function on PineForge's not-yet-implemented list, so it is refused rather than compiled into something that silently misbehaves; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** timeframe.from\_seconds is not yet implemented; codegen would emit 'false' and silently produce wrong TF strings.
-
-### PF-W1036
-
-```text
-<name>(...) is not implemented yet.
-```
-
-This call names a function on PineForge's not-yet-implemented list, so it is refused rather than compiled into something that silently misbehaves; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** timeframe.from\_seconds is not yet implemented; codegen would emit 'false' and silently produce wrong TF strings.
-
-### PF-W1037
-
-```text
-<full>: footprint.* (bid/ask volume rows) is not supported in PineForge batch backtests; it requires tick-level data the engine does not consume.
-```
-
-footprint.\* calls need tick-level bid/ask volume rows, which a PineForge batch backtest does not load; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Remove the call or replace it with native OHLCV-based logic.
-
-### PF-W1038
-
-```text
-<full>: volume_row.* is not supported in PineForge batch backtests; same reason as footprint.*.
-```
-
-volume\_row.\* calls need tick-level volume rows, which a PineForge batch backtest does not load; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Remove the call or replace it with native OHLCV-based logic.
-
-### PF-W1039
-
-```text
-library() declarations are not supported; PineForge runs strategies only.
-```
-
-PineForge runs strategies only, so a library() declaration is refused; use strategy() and paste any library code into the script; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use strategy(...) and inline or pre-expand library code before uploading.
-
-### PF-W1040
-
-```text
-Bare barssince(...) is broken in PineForge codegen.
-```
-
-The bare barssince(...) form does not work in PineForge; call ta.barssince(...) instead; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use ta.barssince(...) instead.
-
-### PF-W1041
-
-```text
-ta.sum is not a PineScript v6 function.
-```
-
-ta.sum does not exist in Pine v6; use math.sum(source, length) for a rolling sum; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use math.sum(...) instead.
-
-### PF-W1042
-
-```text
-ta.<name> is a PineScript v6 variable, not a function.
-```
-
-This ta.\* name is a built-in variable, not a function, so write it without parentheses; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use ta.\<name\> without parentheses.
-
-### PF-W1043
-
-```text
-<full>(...) is not implemented in PineForge runtime.
-```
-
-This strategy.closedtrades or strategy.opentrades accessor is not available in PineForge; use one of the supported trade accessors; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1044
-
-```text
-<full>(...) is not implemented in PineForge runtime.
-```
-
-Open trades have no exit data in Pine v6: this accessor exists only on strategy.closedtrades, so it cannot be read from strategy.opentrades; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** \<hint\>
-
-### PF-W1045
-
-```text
-strategy.<name>(...) is not implemented in PineForge runtime.
-```
-
-This strategy.\* function is not implemented in PineForge; check the spelling or use a supported strategy function; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1046
-
-```text
-strategy.exit(...) requires at least one price or trailing parameter in PineForge.
-```
-
-strategy.exit needs a price or trailing parameter (profit, loss, limit, stop or a trail setting); use strategy.close for a plain market exit; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use strategy.close(...) for market exits.
-
-### PF-W1047
-
-```text
-<full>(...) is not supported. Only request.security(...) and request.security_lower_tf(...) are available in PineForge.
-```
-
-Only request.security and request.security\_lower\_tf are supported; other request.\* calls need data feeds PineForge does not provide; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** External request feeds and other request.\* variants are intentionally unavailable.
-
-### PF-W1048
-
-```text
-ta.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge has no implementation of this ta.\* function, so the call is refused instead of compiling to a silent stub; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1049
-
-```text
-math.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge has no implementation of this math.\* function, so the call is refused instead of compiling to a silent stub; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1050
-
-```text
-str.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge has no implementation of this str.\* function, so the call is refused instead of compiling to a silent stub; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1051
-
-```text
-input.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge has no implementation of this input.\* function, so the call is refused; use one of the supported input functions; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1052
-
-```text
-timeframe.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge implements only timeframe.change and timeframe.in\_seconds; any other timeframe.\* function is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1053
-
-```text
-color.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge implements only color.new, color.rgb and color.r/g/b/t; any other color.\* function is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1054
-
-```text
-runtime.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge implements only runtime.error; any other runtime.\* function is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1055
-
-```text
-log.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge implements only log.info, log.warning and log.error; any other log.\* function is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1056
-
-```text
-array.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge has no implementation of this array.\* function, so the call is refused instead of compiling to a silent stub; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1057
-
-```text
-map.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge has no implementation of this map.\* function, so the call is refused instead of compiling to a silent stub; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1058
-
-```text
-map keys must be string in PineForge's supported map subset.
-```
-
-PineForge maps support only string keys; declare the map with string as its key type; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1059
-
-```text
-map values must be primitive in PineForge's supported map subset.
-```
-
-PineForge maps can hold only float, int, bool or string values; other value types such as collections or objects are refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1060
-
-```text
-matrix<<t>>: nested collection element types not supported in v1.
-```
-
-A matrix cannot hold another collection as its element type in PineForge; use float, int, bool, string, color or a user-defined type; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1061
-
-```text
-matrix<<t>> is not supported when the UDT contains a map field; rollback would retain live map aliases.
-```
-
-A matrix of a user-defined type with a map field is refused because rollback would keep live map references; use an array of that type instead; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use array\<UDT\> for recursively checkpointed state.
-
-### PF-W1062
-
-```text
-matrix<<t>> element type not supported. Allowed: float, int, bool, string, color, or a declared UDT.
-```
-
-A matrix element must be float, int, bool, string, color or a declared user-defined type; any other element type is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1063
-
-```text
-matrix.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge has no implementation of this matrix.\* function, so the call is refused instead of compiling to a silent stub; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1064
-
-```text
-<ns>.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge implements only part of the line, box, label and linefill functions; this one is not implemented, so the call is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1065
-
-```text
-chart.point.<name>(...) is not implemented in PineForge runtime.
-```
-
-PineForge implements only chart.point.new, now, from\_index, from\_time and copy; any other chart.point.\* function is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1066
-
-```text
-'export' is a Pine library keyword; PineForge runs strategies only and does not support exported functions/types.
-```
-
-'export' marks library code; PineForge runs strategies only, so remove the keyword and inline any library code into the strategy; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Remove the 'export' keyword (and inline any library code into the strategy script).
 
 ### PF-W1067
 
@@ -690,144 +129,6 @@ timenow is aliased to the current bar's time in PineForge, not real wall-clock t
 
 **What to do:** timenow is aliased to the current bar timestamp in PineForge; it is not real wall-clock time.
 
-### PF-W1073
-
-```text
-<object_name>.<member>: footprint.* (bid/ask volume rows) is not supported in PineForge batch backtests; it requires tick-level data the engine does not consume.
-```
-
-Members of the footprint.\* namespace need tick-level bid/ask volume rows, which a PineForge batch backtest does not load; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1074
-
-```text
-<object_name>.<member>: volume_row.* is not supported in PineForge batch backtests; same reason as footprint.*.
-```
-
-Members of the volume\_row.\* namespace need tick-level volume rows, which a PineForge batch backtest does not load; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1075
-
-```text
-<object_name>.<member>: dividends.* is not available in PineForge — fundamental dividend data is not loaded.
-```
-
-dividends.\* fields read fundamental dividend data, which PineForge does not load outside a recorded request; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1076
-
-```text
-<object_name>.<member>: earnings.* is not available in PineForge — fundamental earnings data is not loaded.
-```
-
-earnings.\* fields read fundamental earnings data, which PineForge does not load outside a recorded request; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1077
-
-```text
-<object_name>.<member>: splits.* is not available in PineForge — corporate-action split data is not loaded.
-```
-
-splits.\* fields read corporate-action split data, which PineForge does not load outside a recorded request; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1078
-
-```text
-<object_name>.<member> is a visual/style constant with no runtime value in PineForge backtests; it is only accepted as an argument to visual calls (plot, plotshape, hline, label.new, table.cell, ...), which PineForge parses and skips.
-```
-
-A visual or style constant has no value in a backtest; it may only be passed to plotting and drawing calls, which PineForge skips; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Constant-namespace members cannot flow into strategy logic; codegen would emit a string literal while the analyzer types the read as int.
-
-### PF-W1079
-
-```text
-<object_name>.<member> is not a Pine alert constant; only alert.freq_all, alert.freq_once_per_bar and alert.freq_once_per_bar_close exist.
-```
-
-The alert.\* member is not one of Pine's alert frequency constants; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Constant-namespace members cannot flow into strategy logic; codegen would emit a string literal while the analyzer types the read as int.
-
-### PF-W1080
-
-```text
-<object_name>.<member> is not a barmerge constant; only barmerge.gaps_on, barmerge.gaps_off, barmerge.lookahead_on and barmerge.lookahead_off exist.
-```
-
-The barmerge.\* member is not one of Pine's gaps or lookahead constants; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Constant-namespace members cannot flow into strategy logic; codegen would emit a string literal while the analyzer types the read as int.
-
-### PF-W1081
-
-```text
-syminfo.<member> is not implemented in PineForge runtime.
-```
-
-PineForge does not implement this syminfo.\* member, so reading it is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-### PF-W1082
-
-```text
-request.security parameter '<kw_name>' is not allowed in PineForge.
-```
-
-request.security accepts only a few named parameters in PineForge; this one is refused instead of being silently ignored, so remove it; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Only symbol, timeframe, expression, gaps, and lookahead are accepted.
-
-### PF-W1083
-
-```text
-Extra positional arguments to request.security are not allowed in PineForge.
-```
-
-request.security accepts at most five positional arguments (symbol, timeframe, expression, gaps, lookahead); remove the extra ones; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Only symbol, timeframe, expression, gaps, and lookahead are accepted.
-
-### PF-W1084
-
-```text
-request.security gaps must be barmerge.gaps_on or barmerge.gaps_off.
-```
-
-The gaps argument of request.security must be written literally as barmerge.gaps\_on or barmerge.gaps\_off, the only forms PineForge reads; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Codegen only recognizes the barmerge.gaps\_\* literal; other values are silently treated as gaps\_off.
-
-### PF-W1085
-
-```text
-request.security lookahead must be barmerge.lookahead_on or barmerge.lookahead_off.
-```
-
-request.security accepts barmerge.lookahead\_on or barmerge.lookahead\_off directly or through immutable simple or input-selected values fixed before the first bar; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use barmerge.lookahead\_\* constants selected by values fixed before the first bar.
-
-### PF-W1086
-
-```text
-request.security: <kw_name>=<object_name>.<val_member> is not supported. The engine ignores this kwarg, which would silently produce different prices from TradingView.
-```
-
-PineForge ignores request.security's price-adjustment settings, so only no-op values are accepted; others would silently give prices unlike TradingView's; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Allowed values: \<allowed\>.
-
-### PF-W1087
-
-```text
-request.security: <kw_name>=... must be a constant member access of the form <kw_name>.<value> (got a non-constant expression).
-```
-
-A request.security price-adjustment setting must be a plain constant of the form name.value (like adjustment.none), not a computed expression; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Allowed values: \<allowed\>.
-
 ### PF-W1088
 
 ```text
@@ -837,144 +138,6 @@ A request.security price-adjustment setting must be a plain constant of the form
 A nz or fixnan call whose arguments match none of TradingView's signatures (unknown name, too many or missing arguments) is refused, as TradingView refuses it; inside a switch arm PineForge warns instead and keeps the arm's lowering.
 
 **What to do:** Use the parameters of TradingView's signature.
-
-### PF-W1089
-
-```text
-ta.<name> <message> (TradingView: <signature>).
-```
-
-A ta.\* call whose arguments match none of TradingView's signatures (unknown or repeated parameter, too many or missing arguments) is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use the parameters of TradingView's signature.
-
-### PF-W1090
-
-```text
-request.security: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** empty timeframe literal
-
-### PF-W1091
-
-```text
-request.security: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** non-integer timeframe magnitude '\<digits\>'
-
-### PF-W1092
-
-```text
-request.security: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** timeframe magnitude must be positive
-
-### PF-W1093
-
-```text
-request.security: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** unknown timeframe suffix '\<suffix\>'
-
-### PF-W1094
-
-```text
-request.security_lower_tf: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security\_lower\_tf is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** empty timeframe literal
-
-### PF-W1095
-
-```text
-request.security_lower_tf: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security\_lower\_tf is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** non-integer timeframe magnitude '\<digits\>'
-
-### PF-W1096
-
-```text
-request.security_lower_tf: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security\_lower\_tf is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** timeframe magnitude must be positive
-
-### PF-W1097
-
-```text
-request.security_lower_tf: invalid timeframe literal '<timeframe>'. Expected Pine TF format like '1', '15', '1H', '1D', '15S'.
-```
-
-The timeframe string given to request.security\_lower\_tf is not a valid Pine timeframe such as 1, 15, 1H, 1D or 15S, so it is refused; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** unknown timeframe suffix '\<suffix\>'
-
-### PF-W1098
-
-```text
-Invalid value of the 'timeframe' argument ('<timeframe>') in the '<function>' function.
-```
-
-TradingView stops the run with this message when a request's timeframe is no timeframe; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Write a whole number of minutes, 1 or more ("240" for four hours), or S, D, W or M, alone or after such a number.
-
-### PF-W1099
-
-```text
-Cannot parse resolution '<timeframe>'. - Invalid format
-```
-
-TradingView stops the run with this message at time() and timeframe.change(), and PineForge also at time\_close() and timeframe.in\_seconds(); inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Write a whole number of minutes, 1 or more ("240" for four hours), or S, D, W or M, alone or after such a number.
-
-### PF-W1500
-
-```text
-<call>: this request can select an alternate symbol, but PineForge always loads the current chart symbol.
-```
-
-PineForge no longer reports this warning. PF-W1523 is reported for a request that can select another symbol.
-
-**What to do:** It reads no feed of another symbol: \<reasons\>. Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.
-
-### PF-W1501
-
-```text
-<call>: no data is pinned for this request; the run stops with an error where its value is read.
-```
-
-A request.security of another symbol has no pinned data, so the run stops with an error where its value is read; its symbol and timeframe must be known up front.
-
-**What to do:** PineForge reads another symbol's feed only for a symbol and timeframe registration computes before the first bar; \<reasons\>.
-
-### PF-W1502
-
-```text
-color(...) cast has no effect in PineForge backtests (visual only); it emits a default color.
-```
-
-A color(...) cast is visual only and has no effect on a backtest, so PineForge ignores it and uses a default color.
 
 ### PF-W1503
 
@@ -993,24 +156,6 @@ strategy.<name> parameter '<param_name>' is not supported by PineForge and is ig
 ```
 
 A strategy order call passes a parameter PineForge does not support, so the parameter is ignored and the order runs without it.
-
-### PF-W1505
-
-```text
-ta.ema seeds from the first value of the data PineForge runs, so it can differ from TradingView at the start of a run whose reference started where your range starts.
-```
-
-PineForge no longer reports this note. Since engine 1.15.0, a chart EMA starts by default with the average of the first length values.
-
-**What to do:** The first-value seed matches TradingView when its chart had history before your range, and the difference has decayed by then. If your TradingView reference starts at your range start, declare it: set series\_origin\_ms to the open time of its first bar (a run option, passed through syminfo). The indicator is then na for the first length-1 bars and starts from the SMA of the first length bars, as TradingView does. The same holds for ta.macd and ta.tsi; ta.kc and ta.kcw already start that way in every run. Declaring it also starts request.security series at the first whole higher-timeframe bucket at or after that time, and a plain security expression stays na until the first higher-timeframe bar completes.
-
-### PF-W1506
-
-```text
-color.<name>(...) has no effect in PineForge backtests (visual only); it evaluates its arguments and emits a default color.
-```
-
-A cosmetic color function has no effect on a backtest, so PineForge evaluates its arguments and uses a default color.
 
 ### PF-W1507
 
@@ -1135,22 +280,6 @@ syminfo.<member> is na unless the run declares a value for "<member>" in its sym
 ```
 
 PineForge reads the value supplied with the run and returns na when no value is supplied.
-
-### PF-W1521
-
-```text
-PineForge returns na for syminfo.<member>.
-```
-
-PineForge always returns na for this field. An expression can still use that missing value to choose another value.
-
-### PF-W1522
-
-```text
-In this condition, PineForge returns na for syminfo.<member>.
-```
-
-PineForge always returns na for this field. A condition that checks for a missing value can still be true.
 
 ### PF-W1523
 
@@ -1372,86 +501,6 @@ This request replays the values TradingView returned on each chart bar, from the
 
 **What to do:** PineForge replays the values TradingView returned on the chart's own bars (chart\_open\_ms,value). If the recording has no value for a bar, the request returns na for that bar.
 
-### PF-W1545
-
-```text
-<call>: no data is pinned for this request; the run stops with an error where it is evaluated.
-```
-
-PineForge loads no other symbol's lower-timeframe bars, and this request's value can reach a trade, so the run stops with an error where it is evaluated.
-
-**What to do:** PineForge loads no other symbol's lower-timeframe bars. Its value can reach a trade: it decides a loop's break or continue.
-
-### PF-W1546
-
-```text
-<call>: no data is pinned for this request; the run stops with an error where it is evaluated.
-```
-
-PineForge loads no other symbol's lower-timeframe bars, and this request's value can reach a trade, so the run stops with an error where it is evaluated.
-
-**What to do:** PineForge loads no other symbol's lower-timeframe bars. Its value can reach a trade: it is a history offset.
-
-### PF-W1547
-
-```text
-<call>: no data is pinned for this request; the run stops with an error where it is evaluated.
-```
-
-PineForge loads no other symbol's lower-timeframe bars, and this request's value can reach a trade, so the run stops with an error where it is evaluated.
-
-**What to do:** PineForge loads no other symbol's lower-timeframe bars. Its value can reach a trade: it is written to a field or element.
-
-### PF-W1548
-
-```text
-<call>: no data is pinned for this request; the run stops with an error where it is evaluated.
-```
-
-PineForge loads no other symbol's lower-timeframe bars, and this request's value can reach a trade, so the run stops with an error where it is evaluated.
-
-**What to do:** PineForge loads no other symbol's lower-timeframe bars. Its value can reach a trade: it reaches \<label\>.
-
-### PF-W1549
-
-```text
-<call>: no data is pinned for this request; the run stops with an error where it is evaluated.
-```
-
-PineForge loads no other symbol's lower-timeframe bars, and this request's value can reach a trade, so the run stops with an error where it is evaluated.
-
-**What to do:** PineForge loads no other symbol's lower-timeframe bars. Its value can reach a trade: its expression calls \<label\>.
-
-### PF-W1550
-
-```text
-<call>: no data is pinned for this request; the run stops with an error where it is evaluated.
-```
-
-PineForge loads no other symbol's lower-timeframe bars, and this request's value can reach a trade, so the run stops with an error where it is evaluated.
-
-**What to do:** PineForge loads no other symbol's lower-timeframe bars. Its value can reach a trade: its expression calls \<ns\>.\<name\>.
-
-### PF-W1551
-
-```text
-<call>: its symbol can be another symbol's, whose lower-timeframe bars PineForge reads from the chart.
-```
-
-The request.security\_lower\_tf symbol can be another symbol, but PineForge only has the chart's lower-timeframe bars and reads those, so results can differ.
-
-**What to do:** PineForge loads no other symbol's lower-timeframe bars. Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.
-
-### PF-W1552
-
-```text
-<call>: its symbol can be another symbol's, whose lower-timeframe bars PineForge reads from the chart; its value reaches only display/alert sinks, so trades are unaffected.
-```
-
-The lower-timeframe request may name another symbol but reads the chart's bars; its value only feeds plots, alerts or tables, so trades are unaffected.
-
-**What to do:** PineForge loads no other symbol's lower-timeframe bars. Every reachable symbol value must resolve to syminfo.tickerid or syminfo.ticker for exact results.
-
 ### PF-W1553
 
 ```text
@@ -1459,14 +508,6 @@ color(...) cast preserves color values and na; PineForge does not render visual 
 ```
 
 A color cast retains its argument's packed value and missing-color sentinel; PineForge does not render the visual output.
-
-### PF-W1554
-
-```text
-strategy(...) setting 'calc_on_every_history_tick = true' is not emulated by PineForge; the backtest runs once per bar
-```
-
-PineForge runs historical backtest bars once per bar rather than on simulated intrabar ticks, so calc\_on\_every\_history\_tick = true has no effect and results can differ from TradingView.
 
 ### PF-W1555
 
@@ -1476,31 +517,7 @@ strategy.exit parameter '<param_name>' sends no alert in PineForge, but its text
 
 A strategy.exit call gives an alert text. PineForge sends no alerts in a backtest, but an exit's order is made with this text, as with its comment. Called again with another text, the exit is a new order: one that its group had cut gets all its units back.
 
-### PF-W1556
-
-```text
-PineForge leaves out <function>() because the script never calls it. Calling it would cause this error: <reason>
-```
-
-A request in a function the script never calls needs no data. The warning explains why PineForge could not run the request.
-
 ## Names and types
-
-### PF-W2001
-
-```text
-Untyped parameter '<param>' of callable '<callee>' receives <shared> and <incoming> at its written calls; a copy per call path would exceed <max_family_variants> copies and four per written call, so the calls share one body. When calls mix only int and float, PineForge converts int arguments to float. Other mixtures keep the type of the first call. Declare the parameter type to choose it.
-```
-
-The copy limit makes calls share one parameter type. If the arguments are all int or float and any is float, the parameter takes float. Other combinations keep the first argument type.
-
-### PF-W2002
-
-```text
-Untyped parameter '<param>' of callable '<callee>' receives <current> and <candidate> through calls that share one written-call variant (cs<cs_idx>); PineForge types it <current>, so the other argument is converted. Declare the parameter type to choose it.
-```
-
-An untyped parameter receives two argument types through calls sharing one variant; PineForge types it by the first and converts the other, so declare the type.
 
 ### PF-W2003
 
@@ -1632,22 +649,6 @@ request.security payload reads the history of '<name>', a parameter of '<helper>
 
 A request.security expression reads the history of a function parameter PineForge does not recompute on requested bars, so it reads the same-named global instead.
 
-### PF-W3004
-
-```text
-request.security payload calls function '<callee_name>' on the chart's bar: a payload inlines a function under a builtin call only when its body is a single expression and so is every user call it makes, directly or through a global's value; TradingView evaluates it on the requested bar.
-```
-
-PineForge no longer reports this warning.
-
-### PF-W3005
-
-```text
-request.security payload calls function '<callee_name>' on the chart's bar: a payload inlines a method on the requested bar only for a scalar receiver and arguments and a single-expression body reading no mutable global, whose user calls, directly or through a global's value, are single expressions too; TradingView evaluates it on the requested bar.
-```
-
-PineForge no longer reports this warning.
-
 ### PF-W3006
 
 ```text
@@ -1655,22 +656,6 @@ request.security payload calls function '<callee_name>' on the chart's bar: the 
 ```
 
 A function in a request.security expression runs on the chart's bar, not the requested one, because PineForge's evaluator cannot inline it for the stated reason.
-
-### PF-W3007
-
-```text
-request.security payload calls method '<callee_member>' on the chart's bar: a payload inlines a function under a builtin call only when its body is a single expression and so is every user call it makes, directly or through a global's value; TradingView evaluates it on the requested bar.
-```
-
-PineForge no longer reports this warning.
-
-### PF-W3008
-
-```text
-request.security payload calls method '<callee_member>' on the chart's bar: a payload inlines a method on the requested bar only for a scalar receiver and arguments and a single-expression body reading no mutable global, whose user calls, directly or through a global's value, are single expressions too; TradingView evaluates it on the requested bar.
-```
-
-PineForge no longer reports this warning.
 
 ### PF-W3009
 
@@ -1687,14 +672,6 @@ request.security payload keeps its user calls under builtin calls and its method
 ```
 
 PineForge keeps this request.security payload's user calls under builtin calls and its methods on the chart's bar, for the stated reason, unlike TradingView.
-
-### PF-W3011
-
-```text
-request.security payload keeps its user calls under builtin calls and its methods on the chart's bar, as before: <message>; TradingView evaluates them on the requested bar.
-```
-
-PineForge no longer reports this warning.
 
 ### PF-W3012
 
@@ -1740,16 +717,6 @@ PineForge calculates a request inside another one on the bars of the outer one, 
 
 ## The conversion itself
 
-### PF-W5001
-
-```text
-strategy(use_bar_magnifier=...) is not a literal bool: the generated strategy does not declare the bar magnifier, so a host runs it without one.
-```
-
-Write use\_bar\_magnifier as a literal true or false; any other expression is ignored, so the strategy declares no bar magnifier and the host runs without one.
-
-**What to do:** Write use\_bar\_magnifier = true or false.
-
 ### PF-W5002
 
 ```text
@@ -1769,60 +736,6 @@ array.slice returns a copy in PineForge; TradingView slices share source element
 array.slice returns an independent copy in PineForge, while TradingView's slice shares elements, so avoid mutating a slice or its source while both are used.
 
 **What to do:** Avoid mutating a slice or its source while the slice is used.
-
-### PF-W5004
-
-```text
-A <kind> is stored as a 32-bit int in PineForge; this value can exceed int32, where TradingView's int is 64-bit, and is truncated (or read as na) there.
-```
-
-This collection element is stored as a 32-bit int, so a value beyond int32 is truncated or read as na, unlike TradingView's 64-bit int; declare the values float.
-
-**What to do:** Declare the values float to keep every digit.
-
-### PF-W5005
-
-```text
-An <kind> is stored as a 32-bit int in PineForge; this value can exceed int32, where TradingView's int is 64-bit, and is truncated (or read as na) there.
-```
-
-This collection element is stored as a 32-bit int, so a value beyond int32 is truncated or read as na, unlike TradingView's 64-bit int; declare the values float.
-
-**What to do:** Declare the values float to keep every digit.
-
-### PF-W5006
-
-```text
-na() of a string reads the empty string as na: PineForge stores a string na as "", so an authored empty string is na here, while TradingView tells the two apart.
-```
-
-na() of a string treats the empty string as na because PineForge stores a string na as an empty string, so an authored empty string reads as na.
-
-### PF-W5007
-
-```text
-str.repeat is missing its count argument; PineForge emits an empty string for this invalid TradingView call.
-```
-
-str.repeat was called without its count argument, which TradingView rejects; PineForge emits an empty string instead.
-
-### PF-W5008
-
-```text
-str.repeat count can be na: PineForge returns an empty string for that value, while TradingView returns na string. The engine has no nullable string value.
-```
-
-str.repeat's count can be na; PineForge then returns an empty string where TradingView returns na, so check na(count) first if the result drives logic.
-
-**What to do:** Check na(count) before calling str.repeat when the result affects strategy logic.
-
-### PF-W5009
-
-```text
-session.<member> inside request.security keeps the time-of-day predicate at the security bar's open time, which can differ from TradingView: <opens>a D/W/M bar, <daily> on TradingView, reads its open's time of day. The chart's own session flags read the engine's session facts.
-```
-
-A session flag inside request.security is tested at the security bar's open time, which can differ from TradingView, notably for D/W/M bars.
 
 ### PF-W5010
 
@@ -1847,3 +760,21 @@ Indexing an object or drawing variable with \[\] reads its current reference in 
 ```
 
 History indexing of an array or map reads the current element, as PineForge keeps no per-bar collection history, so results can differ from TradingView.
+
+## Codes of earlier versions
+
+This version gives none of these codes. If you see one of them, an earlier version converted
+your script: convert it again with the newest one.
+
+PF-W1001, PF-W1002, PF-W1003, PF-W1004, PF-W1005, PF-W1006, PF-W1007, PF-W1008, PF-W1009, PF-W1010,
+PF-W1011, PF-W1012, PF-W1013, PF-W1014, PF-W1015, PF-W1016, PF-W1017, PF-W1018, PF-W1019, PF-W1020,
+PF-W1021, PF-W1022, PF-W1023, PF-W1024, PF-W1025, PF-W1026, PF-W1027, PF-W1031, PF-W1034, PF-W1035,
+PF-W1036, PF-W1037, PF-W1038, PF-W1039, PF-W1040, PF-W1041, PF-W1042, PF-W1043, PF-W1044, PF-W1045,
+PF-W1046, PF-W1047, PF-W1048, PF-W1049, PF-W1050, PF-W1051, PF-W1052, PF-W1053, PF-W1054, PF-W1055,
+PF-W1056, PF-W1057, PF-W1058, PF-W1059, PF-W1060, PF-W1061, PF-W1062, PF-W1063, PF-W1064, PF-W1065,
+PF-W1066, PF-W1073, PF-W1074, PF-W1075, PF-W1076, PF-W1077, PF-W1078, PF-W1079, PF-W1080, PF-W1081,
+PF-W1082, PF-W1083, PF-W1084, PF-W1085, PF-W1086, PF-W1087, PF-W1089, PF-W1090, PF-W1091, PF-W1092,
+PF-W1093, PF-W1094, PF-W1095, PF-W1096, PF-W1097, PF-W1098, PF-W1099, PF-W1500, PF-W1501, PF-W1502,
+PF-W1505, PF-W1506, PF-W1521, PF-W1522, PF-W1545, PF-W1546, PF-W1547, PF-W1548, PF-W1549, PF-W1550,
+PF-W1551, PF-W1552, PF-W1554, PF-W1556, PF-W2001, PF-W2002, PF-W3004, PF-W3005, PF-W3007, PF-W3008,
+PF-W3011, PF-W5001, PF-W5004, PF-W5005, PF-W5006, PF-W5007, PF-W5008, PF-W5009.
