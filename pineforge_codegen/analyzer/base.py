@@ -9450,6 +9450,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             main_type = PineType.STRING
         elif PineType.FLOAT in (true_type, false_type):
             main_type = PineType.FLOAT
+        elif (true_type == PineType.INT
+                and false_type in (PineType.UNKNOWN, PineType.VOID)):
+            # The other arm may be a decimal: an element has its own type,
+            # and that of a parameter without a type comes with the call.
+            main_type = self._primitive_pine_type_from_spec(
+                self._type_spec_from_expr(node.false_val))
         else:
             main_type = true_type
         if (self._selection_node_is_na(node.true_val)
