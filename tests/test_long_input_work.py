@@ -127,7 +127,7 @@ def test_an_intermediate_integer_store_can_force_a_ternary_conversion():
 ] + [(None, "array")])
 def test_long_inputs_keep_the_complete_cpp(nested, case):
     # Ask the converter before the traversal changes for the entire translation unit.
-    base = "c96ec2d347e046975e9afe65ad53235bfbe22989"
+    base = "1ff0c4fe1b9940568fa8de62701f3699373a6ecb"
     tree = reference_codegen(base)
     assert tree is not None, f"NOT COMPARED: expected {base}, reference unavailable"
     for size in (ARRAYS if nested is None else CHAINS):

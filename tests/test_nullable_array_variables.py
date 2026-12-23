@@ -230,7 +230,7 @@ observed = na(m) ? 1 : 0
 def test_arrays_that_are_always_present_keep_their_cpp(tmp_path):
     # Compare the complete translation units with the last generator before
     # nullable variables, including its ordinary vector and shared name paths.
-    base = "ed59ec03f4223835aa722f4d8991bf5d97df3351"
+    base = "f87569c9b128dd1bea0eb926cc94c0bc70d03edd"
     reference = reference_codegen(base)
     if reference is None:
         pytest.skip(f"NOT COMPARED: {base} is not in this checkout's history")

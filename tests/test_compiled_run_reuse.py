@@ -149,7 +149,7 @@ int main() {
     }
 }
 '''
-    revision = "6cfc266f7e7e6ab92f74de9a3220304a1b1bf96b"
+    revision = "fdbd126fa257b2d2cbb974e667b17390df7d480a"
     tree = reference_codegen(revision)
     assert tree is not None, f"NOT COMPARED: need {revision}, got no reference tree"
     before = transpile_json(pine, tree)

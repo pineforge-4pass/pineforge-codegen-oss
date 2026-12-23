@@ -283,7 +283,7 @@ if count > 0 and not missing
 
 def test_display_only_table_keeps_the_same_cpp(tmp_path):
     # Compare the whole translation with the version before table lists.
-    reference = reference_codegen("dc1d159b1f8355242781ada90d14b5e18d135ef4")
+    reference = reference_codegen("0d6ba3c780f29d1b7369adaa1f0547069b2a0727")
     assert reference is not None, "Restore the base commit for byte comparison."
     source = HEADER + f"""var table panel = {LEFT}
 panel.cell(0, 0, str.tostring(close))
