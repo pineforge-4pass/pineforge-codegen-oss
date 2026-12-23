@@ -251,7 +251,8 @@ def test_chart_fallback_keeps_its_members_in_restore(matrix, mixed):
 def test_what_a_request_with_lines_of_its_own_keeps_is_not_rolled_back(matrix):
     # Without the value of the other request it runs on its own bars, here those of
     # the chart's symbol. The state of that run is no part of the chart's, and all
-    # of the chart's is put back.
+    # of the chart's is put back. The store for the locals of requested functions is
+    # there in every script with a request, and it is the requests' own.
     request = _FALLBACK.replace(" + other", "").replace(
         "ticker.heikinashi(syminfo.tickerid)", "syminfo.tickerid")
     cpp = transpile_full(_CHART + matrix + request)["cpp"]
@@ -259,7 +260,9 @@ def test_what_a_request_with_lines_of_its_own_keeps_is_not_rolled_back(matrix):
     assert "std::optional<_PFRequestedState_1> _pf_requested_now_1_;" in cpp
     assert not any(name.startswith("_pf_requested_") for name in inventory)
     assert "_req_sec_1" in inventory
-    assert _restored(cpp) == inventory
+    assert _restored(cpp) == {
+        name: index for name, index in inventory.items() if name not in _helper_maps(cpp)
+    }
 
 
 @pytest.mark.parametrize("matrix", ("", _MATRIX), ids=("ordinary", "handles"))
