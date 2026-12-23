@@ -167,6 +167,8 @@ def test_a_request_of_15_minutes_leaves_a_chart_of_15_minutes_its_last_bars():
         "seen += 1\naverages += na(average) ? 1 : 0\nearliers += na(earlier) ? 1 : 0\n"
         "newest = last_bar_index\n", declared=3)
     out = run_emitted_tu(transpile(script), _DRIVER, opt="-O0", label="last bars")
+    # expectation corrected: "21 20 8 5 6" -> "21 20 17 14 3", because a request of another
+    # timeframe, too, reads only its last four bars when it is asked for four.
     assert out.splitlines() == [
         "4 3 2 1 3", "6 5 2 1 5", "21 20 2 1 20", "21 20 17 14 3",
         "Error before the first bar: Invalid value of the 'calc_bars_count' argument (0) "

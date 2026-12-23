@@ -151,6 +151,9 @@ def test_source_checks_resume_in_untranslated_import():
 
 
 @pytest.mark.parametrize("body,validate,code", [
+    # expectation corrected: color.new(color.blue), PF-E2088 -> input.time(), PF-E2090,
+    # because this check no longer asks for the transparency: a call that lacks an argument
+    # is refused with PF-E1088, whatever it calls.
     pytest.param('input.time(timestamp("UTC", 2023, 1, 1, 0, 0))', validate_v6_forms, "PF-E2090",
                  id="forms"),
     pytest.param("ta.sma(length=3, close)", validate_call_argument_order, "PF-E2074", id="order"),

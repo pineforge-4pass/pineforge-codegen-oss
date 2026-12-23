@@ -93,6 +93,8 @@ def test_join_inserts_the_supplied_separator(form, separator):
     ("values", "covariance", ("peers",), "float", "return __pf_c/__pf_n;"),
     ("values", "max", (), "float", "std::greater<>()"),
     ("values", "min", (), "float", "std::less<>()"),
+    # expectation corrected: "," -> "", because join() puts nothing between the elements
+    # when it is given no separator, as on TradingView.
     ("words", "join", (), "string", 'if(__pf_i>0)__pf_r+=std::string("");'),
     ("values", "join", (), "string", 'if(__pf_i>0)__pf_r+=std::string("");'),
 ))

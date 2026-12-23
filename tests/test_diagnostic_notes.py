@@ -125,12 +125,14 @@ CATALOG_ENTRY_ADDITIONS = {
             'Use a value such as {example}.'
         ),
         "hint": None,
+        # expectation corrected: the two sentences on the type and on a quotient -> these,
+        # because the explanation says the same in fewer words.
         "explanation": (
             "Pine converts an int to a float on its own, and nothing else "
-            "between ints, floats, strings, bools and colors. The declared type "
-            "applies to the first value and to later ones, and so does the type "
-            "of a first value without a declared type. A quotient of two ints is "
-            "taken as an int, with its fraction."
+            "between ints, floats, strings, bools and colors. A declared type holds "
+            "for the first value and for later ones, and so does the type of a first "
+            "value without a declared type. A quotient of two ints is an int there "
+            "and keeps its fraction."
         ),
         "args": {
             "actual": {"kind": "type"},
@@ -993,6 +995,8 @@ def test_a_refused_call_has_the_error_sentence_wherever_it_stands(place):
     assert any(e["code"] == "PF-E1088" and e["severity"] == "error" for e in envelope["diagnostics"])
 
 
+# expectation corrected: an array of an earlier bar in a request is refused with PF-E6062
+# -> taken, because the request keeps it on its own bars. A matrix is still refused.
 MATRIX_HISTORY_IN_REQUEST = (
     '//@version=6\nstrategy("shape", overlay = true, max_lines_count = 500)\n'
     "m = matrix.new<float>(1, 1, close)\n"

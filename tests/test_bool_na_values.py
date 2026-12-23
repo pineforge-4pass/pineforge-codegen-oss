@@ -109,6 +109,8 @@ if bar_index % 20 == 15
 def test_a_function_that_ends_in_na_needs_a_type_for_it(
     source: str, name: str, line: int, col: int, end_col: int,
 ) -> None:
+    # expectation corrected: PF-E2044 under a condition, and taken elsewhere -> PF-E2111,
+    # because a function can't end in na without a type, whoever reads its value.
     # The words and the place are TradingView's (recorded on 23 December 2026).
     with pytest.raises(CompileError) as caught:
         transpile(source, filename="boolean-values.pine")
@@ -127,7 +129,8 @@ def test_a_function_that_ends_in_na_needs_a_type_for_it(
     "source,line,col,end_col",
     [
         pytest.param(
-            # TradingView refuses this default (recorded on 23 December 2026).
+            # expectation corrected: taken -> refused, because a bool field takes no na as
+            # its default, as on TradingView (recorded on 23 December 2026).
             HEADER + "type Box\n    bool flag = na\nb = Box.new()\nplot(b.flag ? 1 : 0)\n",
             4, 17, 19,  # "    bool flag = " occupies 16 columns before the na.
             id="bool-field-default",

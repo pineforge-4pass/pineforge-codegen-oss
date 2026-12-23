@@ -115,6 +115,8 @@ def test_the_table_has_tradingviews_places():
     assert different == set(_DIFFERENT)
     # No function of these namespaces is missing from the table, and no bare one
     # but the casts to a kind of drawing.
+    # expectation corrected: [] -> these casts, because the functions that only show
+    # something and those without a namespace are asked about, too.
     namespaces = ("box", "chart", "color", "input", "label", "line", "linefill", "log", "map",
                   "math", "polyline", "runtime", "str", "strategy", "syminfo", "ta", "table",
                   "timeframe")
@@ -656,5 +658,8 @@ def test_a_request_takes_every_argument_by_place_and_by_name(by_place, by_name):
     """Both request functions limit the bars they read when given calc_bars_count."""
     cpp = transpile(_script(f"x = {by_place}"))
     assert cpp == transpile(_script(f"x = {by_name}"))
+    # expectation corrected: a count changes nothing in a request of a lower timeframe ->
+    # it limits the bars there as well, because the request reads only as many of its last
+    # bars as the count says.
     # Both spellings ask for 100 bars on the script's only request.
     assert "limit_security_bars(0, 100);" in cpp

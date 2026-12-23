@@ -329,6 +329,8 @@ def test_joined_option_preserves_existing_literal_default_descriptor():
     full = transpile_full(
         HEAD + 'seed = "up"\nword = seed + "ward"\n'
         'value = input.string("down", "Direction", options = ["down", word])\n')
+    # expectation corrected: no choices, and not supported -> both choices, because a choice
+    # that is joined from constants is worked out before the run, as a default is.
     assert ('{"Direction", "string", std::string("down"), '
             '{std::string("down"), std::string("upward")}') in full["cpp"]
     assert full["inputs"] == [{

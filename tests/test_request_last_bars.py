@@ -71,6 +71,8 @@ def test_a_timeframe_of_each_bar_tells_the_count_to_its_reader():
 ])
 def test_a_count_of_each_bar_is_refused(request_call):
     # TradingView takes a simple int. The qualifier check names the call and parameter.
+    # expectation corrected: "is not a value fixed before the first bar" -> its message,
+    # because it checks the arguments of every built-in function now, and it comes first.
     name = request_call.split("(", 1)[0]
     message = f"Cannot call '{name}' with a series argument for simple parameter 'calc_bars_count'."
     with pytest.raises(CompileError, match=re.escape(message)):

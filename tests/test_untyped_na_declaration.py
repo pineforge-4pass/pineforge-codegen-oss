@@ -47,6 +47,8 @@ if bar_index % 20 == 15 and strategy.position_size != 0
         ),
         # TradingView refuses each of these with the same words (recorded on
         # 23 December 2026). It names the start of the declaration.
+        # expectation corrected: var, varip, (na) and a part of a tuple taken -> refused,
+        # because na gives a name no type, however it is written. The other rows are new.
         pytest.param("var x = na\nfloat signal = nz(x)\n", 3, 1, id="persistent"),
         pytest.param("varip x = na\nfloat signal = nz(x)\n", 3, 1, id="intrabar"),
         pytest.param("x = (na)\nfloat signal = nz(x)\n", 3, 1, id="parenthesized-value"),

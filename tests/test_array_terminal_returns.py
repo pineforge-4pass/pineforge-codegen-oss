@@ -492,7 +492,8 @@ observed = read_value()
     assert f"{expected_cpp} read_value(" in cpp
     if type_name == "string":
         assert "double read_value(" not in cpp
-    # The host reserves source. Check the script's renamed receiver at the copy.
+    # expectation corrected: source -> pf_safe_source, because the C++ is checked as it is
+    # written: a name of the script that the engine uses itself gets this prefix.
     assert f"std::vector<{expected_cpp}>(pf_safe_source)" in cpp
     compile_cpp(cpp)
 

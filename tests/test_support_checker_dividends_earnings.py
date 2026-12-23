@@ -22,6 +22,8 @@ def test_request_field_names_are_strings(ref):
 # The support checker reports unavailable data. The splits namespace has
 # only field names, so a missing one is an undeclared identifier, just as
 # in test_support_checker_const_namespaces.py.
+# expectation corrected: splits.unknown is refused by the support checker -> PF-E5105 after
+# it, because that check names only the data that PineForge doesn't have.
 @pytest.mark.parametrize("ref, code", [
     pytest.param(ref, code, id=ref) for ref, code in (
         ("dividends.future_amount", "PF-E1075"),

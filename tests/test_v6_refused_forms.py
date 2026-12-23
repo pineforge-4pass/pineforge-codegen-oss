@@ -126,6 +126,10 @@ MESSAGES = {
 }
 
 # A call that doesn't fit the function's own signature.
+# expectation corrected: PF-E2088 and PF-E2089 -> PF-E1088 with these texts, because a call
+# that only shows something is held to its arguments like every other call. An unknown name
+# is located at its value now, so the columns moved from the name to the value. bgcolor()
+# with transp was taken and is refused for the same reason.
 NO_TRANSPARENCY = (
     'color.new is missing its argument \'transp\': No value assigned to the "transp" parameter '
     "in color.new() (TradingView: color.new(color, transp))."

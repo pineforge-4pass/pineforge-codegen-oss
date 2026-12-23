@@ -489,6 +489,8 @@ if bar_index >= 0
 def test_reassigned_block_length_is_not_its_initializer():
     # Reassignment makes m a series even with a literal. TradingView requires
     # a simple length for ta.ema and points to the argument that breaks the rule.
+    # expectation corrected: "Unsupported TA constructor length 'm' for ta::EMA" -> that
+    # refusal, because how fixed an argument must be is checked before the C++ is written.
     source = """//@version=6
 strategy("Reassigned length")
 float v = na

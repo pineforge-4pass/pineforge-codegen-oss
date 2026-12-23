@@ -102,6 +102,8 @@ def test_an_overload_binds_by_its_arguments_qualifiers():
     # The first exit in overload_qualifiers_tv_trades.csv reads 107|103|106|900|915:
     # three simple calls and two series calls. Widening an argument for the C++
     # parameter does not change which overload Pine chose.
+    # expectation corrected: pick(7) and the like -> pick( with any argument, because a
+    # whole number can be widened to 64 bits where it is handed over.
     for name in ("a", "b", "c"):
         assert f"{name} = Overloads_v1__pick(" in cpp
     for name in ("d", "e"):
@@ -279,6 +281,8 @@ def test_an_int_product_is_64_bit():
     from tests._numeric_expected import integer_arithmetic
     # The remainder bounds the next product by 2147483646 * 48271, below
     # 2**53. The seed is already wide and the divisor is never zero.
+    # expectation corrected: a product that looks for na and widens both sides ->
+    # (s * 48271), because s has 64 bits itself and always holds a number.
     assert "int64_t s;" in cpp
     assert "(s * 48271)" in cpp
     # An int array can hold na. Check its element before widening the operands.

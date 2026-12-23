@@ -159,6 +159,9 @@ if value > fixedClose
 def test_registration_can_run_a_function_with_a_fixed_loop():
     # fixed_value_parts follows the loop bounds and the local writes. The
     # function needs no bar to add 15 twice, so both modes can register 30.
+    # expectation corrected: a timeframe read on each bar, and with dynamic requests off
+    # 15 minutes and a warning -> 30 minutes in both, because a function with a fixed loop
+    # is worked out before the first bar.
     script = """twice(int x) =>
     int total = 0
     for i = 1 to 2

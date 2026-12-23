@@ -49,6 +49,8 @@ TEMPORARIES = (
 )
 
 
+# expectation corrected: runtime.error() stops the run with an empty message -> refused
+# before the run, because it needs its message (tests/test_one_table_of_arguments.py).
 @pytest.mark.parametrize("statement, expected", [
     ('runtime.error("positional")', 'pine_runtime_error(std::string("positional"))'),
     ('runtime.error(message = "named")', 'pine_runtime_error(std::string("named"))'),

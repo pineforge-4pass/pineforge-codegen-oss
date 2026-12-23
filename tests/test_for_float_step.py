@@ -457,6 +457,8 @@ def test_fractional_carrier_keeps_its_current_counter_family(name):
     # For an integer counter the range of n / 2 is bounded by that of n.
     # Adding 2 for the end can take that bound past 32 bits, so the whole
     # header widens together (TypeInferer._counted_loop_cpp_types).
+    # expectation corrected: int -> int64_t, because a loop's counter has 64 bits where 32
+    # may not hold its start or its end.
     expected = "int64_t" if family == "int" else family
     assert re.findall(r"\bfor \((\w+) i = _for_start_\d+;", cpp) == [expected]
     for slot in ("start", "end", "step"):

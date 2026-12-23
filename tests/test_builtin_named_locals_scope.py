@@ -639,7 +639,9 @@ def test_generator_refusal_restores_builtin_named_local(name):
 
 
 def _matrix_local_history_source(name):
-    # The previous matrix is still a matrix. math.abs needs a number.
+    # expectation corrected: matrix.det() of the matrix one bar back is refused -> taken,
+    # because a function's own matrix keeps its earlier bars. math.abs() still refuses it,
+    # because it needs a number.
     return _program(
         f"h() =>\n    matrix<float> {name} = matrix.new<float>(2, 2, 1.0)\n"
         f"    math.abs({name}[1])\n",
@@ -916,6 +918,8 @@ def test_callable_local_diagnostics_match_renamed_control(name, build_source):
     source = build_source(name)
     control_source = build_source("aa")
     chart = getattr(build_source, "func", None) is _chart_local_source
+    # expectation corrected: the tuple with texts is refused -> its whole C++ is compared,
+    # because a request reads a tuple of texts from its own bars.
     if chart and (name, string) not in (("second", True), ("high", False)):
         # Only the two original chart controls require successful translation.
         def outcome(text):

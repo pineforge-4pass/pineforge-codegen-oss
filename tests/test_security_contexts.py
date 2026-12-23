@@ -901,6 +901,8 @@ def test_returned_merge_value_needs_the_right_group_and_qualifier(definition, ch
     expected = [(Level.ERROR, "PF-E1084")]
     if check_support:
         # The support checker also notes that plot(a) is visual only.
+        # expectation corrected: the refusal alone -> the refusal and this note, because a
+        # refusal of that check comes with everything it has found in the script.
         expected.append((Level.NOTE, "PF-W1508"))
     assert [(d.level, d.code) for d in err.value.diagnostics] == expected
 

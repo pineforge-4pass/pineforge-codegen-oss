@@ -61,6 +61,8 @@ plot(currentV + heldV)
     assert "_req_sec_0_0 = _sec0_bar_index_;" in body
     # The request stores the integer. The chart checks the second part for
     # na before converting to double (_request_parts_in_doubles).
+    # expectation corrected: a double that the request checks for na -> the whole number,
+    # because each part of a requested tuple keeps its own type until the chart reads it.
     assert "_req_sec_0_1 = _sec0_heldIndex;" in body
     assert re.search(r"\b(int|int64_t) _req_sec_0_1 = na<\1>\(\);", cpp)
     assert re.search(r"std::get<1>\(_pf_raw\).*?is_na\(_pf_w\) \? na<double>\(\)", cpp)
