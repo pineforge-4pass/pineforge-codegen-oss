@@ -34,7 +34,6 @@ def test_declared_count_at_the_native_boundary_is_emitted_unchanged(field, recor
     "2147483647",     # INT32_MAX itself
     "4294967297",     # wraps to 1 when narrowed to int32
     "4294967346",     # wraps to 50, the default
-    "3e9",            # an integral float spelling above the boundary
 ])
 @pytest.mark.parametrize("field, record, call", KIND_FIELDS)
 def test_declared_count_beyond_the_native_boundary_is_refused_at_its_literal(
@@ -48,6 +47,19 @@ def test_declared_count_beyond_the_native_boundary_is_refused_at_its_literal(
     assert diagnostic.message == "Numeric literal exceeds the generated C++ range."
     header = source.splitlines()[1]
     assert (diagnostic.location.line, diagnostic.location.col) == (2, header.index(written) + 1)
+
+
+@pytest.mark.parametrize("field, record, call", KIND_FIELDS)
+def test_a_declared_count_written_as_a_float_is_refused_where_it_stands(field, record, call):
+    # 3e9 is a float spelling: a setting that takes a whole number refuses it before its size is asked about.
+    source = _count_source(field, "3e9", call)
+    with pytest.raises(CompileError) as caught:
+        transpile(source)
+    diagnostic, = caught.value.diagnostics
+    assert diagnostic.code == "PF-E1088"
+    assert f"needs a whole number for '{field}'" in diagnostic.message
+    header = source.splitlines()[1]
+    assert (diagnostic.location.line, diagnostic.location.col) == (2, header.index("3e9") + 1)
 
 
 @pytest.mark.parametrize("prefix, written", [
