@@ -294,11 +294,45 @@ PLACES_VALUES = {
     "from_request": 2**64,
 }
 
+# What is made of constants alone is worked out before the script runs, and there not even int()
+# ends at 64 bits. A ``var`` has such a number from its first bar on.
+CONSTANTS = """\
+huge = 1e19
+int cut = int(1e19)
+int cut_below_zero = int(-1e19)
+int cut_by_name = int(huge)
+int tenfold = int(1e18) * 10
+int written = str.tostring(int(1e19)) == "10000000000000000000" ? 1 : 0
+int written_below_zero = str.tostring(int(-1e19)) == "-10000000000000000000" ? 1 : 0
+int from_request = request.security(syminfo.tickerid, "15", int(1e19))
+var int first = int(1e19)
+var int first_below_zero = int(-1e19)
+var int first_product = 4611686018427387904 * 4
+var float first_float = 1e20
+int first_before = first[1]
+"""
+CONSTANTS_VALUES = {
+    # Recorded on TradingView: int(1e19) and int(1e18) * 10 are 10000000000000000000.
+    "cut": 10**19,
+    "cut_below_zero": -(10**19),
+    "cut_by_name": 10**19,
+    "tenfold": 10**19,
+    "written": 1,
+    "written_below_zero": 1,
+    "from_request": 10**19,
+    "first": 10**19,
+    "first_below_zero": -(10**19),
+    "first_product": 2**64,  # 2**62 * 4
+    "first_float": 10**20,
+    "first_before": 10**19,
+}
+
 
 @pytest.mark.parametrize("opt", ["-O0", "-O2"])
 @pytest.mark.parametrize("body, expected, bars", [
     pytest.param(LARGE, LARGE_VALUES, 2, id="recorded"),
     pytest.param(PLACES, PLACES_VALUES, 3, id="every-place"),
+    pytest.param(CONSTANTS, CONSTANTS_VALUES, 2, id="constants"),
 ])
 def test_a_whole_number_past_53_bits_is_rounded_and_has_no_end(
         body: str, expected: dict, bars: int, opt: str):

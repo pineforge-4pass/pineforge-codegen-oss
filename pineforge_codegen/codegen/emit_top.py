@@ -119,7 +119,7 @@ from ..security_contexts import (
 from .date_text import DATE_TEXT_MARKER, date_text_cpp
 from .drawing import DRAWING_LIFETIME_CPP, LINEFILL_CPP, POINT_HANDLE_CPP, POLYLINE_HANDLE_CPP
 from .heikinashi import HEIKINASHI_BAR_CPP, HEIKINASHI_ID_CPP, program_forms_candles
-from .helpers import SECURITY_SERIES_MARK, cpp_code_only
+from .helpers import SECURITY_SERIES_MARK, cpp_code_only, number_cpp
 from .memory_sites import note_list
 from .object_memory import object_lines
 from .period_text import PERIOD_TEXT_MARKER, period_text_cpp
@@ -1328,9 +1328,12 @@ class TopLevelEmitter:
         member's C++ type. A ``var int x = na`` resolves its RHS to
         ``na<double>()`` (a quiet NaN); constructing/pushing that into an int or
         bool member is a NaN->int conversion (UB) that yields garbage and defeats
-        ``is_na<T>()`` (which checks the type sentinel, e.g. INT_MIN). Returns the
-        value unchanged unless it is exactly ``na<double>()`` and the member type
-        is non-double."""
+        ``is_na<T>()`` (which checks the type sentinel, e.g. INT_MIN). A whole
+        number that no 64 bits hold is a double in C++ (``var float far = 1e20``).
+        Returns any other value unchanged, and ``na<double>()`` too where the
+        member's type is ``double``."""
+        if re.fullmatch(r"-?[0-9]+", cpp_val) and abs(int(cpp_val)) >= 1 << 63:
+            return number_cpp(int(cpp_val))
         if cpp_val != "na<double>()":
             return cpp_val
         cpp_type = self._persistent_scalar_cpp_type(name, ptype)

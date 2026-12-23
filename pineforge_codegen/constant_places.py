@@ -83,10 +83,13 @@ def _part(text, begin, end=None):
 
 
 def _as_text(value):
-    """A whole number or a bool is its own text; a float needs a format."""
+    """A whole number or a bool is its own text; a float needs a format. From 2 to
+    the 58th on a whole number isn't written with all its digits, either."""
     if type(value) is bool:
         return "true" if value else "false"
-    return str(operator.index(value))
+    if abs(operator.index(value)) >= 1 << 58:
+        raise ValueError("a number whose text only the C++ knows")
+    return str(value)
 
 
 def _replaced(text, part, other, place=0):
@@ -247,6 +250,11 @@ def _work_out(function, *parts):
         return _Constant(value, held)
     except (ValueError, TypeError, ArithmeticError, LookupError):
         return None
+
+
+def _in_64_bits(value):
+    """A function's whole number as the C++ has it: it ends at 2 to the 63rd."""
+    return max(-(1 << 63), min(value, 1 << 63)) if type(value) is int else value
 
 
 class _WaitsForTheBar(Exception):
@@ -560,17 +568,21 @@ class ConstantPlaces:
             return self._made_of(arguments, partial(self._own_call, function, node))
         constant = self._made_of(
             arguments, partial(_work_out, partial(_call, name or "", tuple(node.kwargs))))
-        if constant is not None and name in _OLDER_FUNCTIONS:
-            return _Constant(constant.value, None)
-        return constant
+        if constant is None:
+            return None
+        return _Constant(
+            constant.value, None if name in _OLDER_FUNCTIONS else _in_64_bits(constant.held))
 
     def _whole(self, node):
         """An argument of an input keeps all its digits, in a list of options too."""
         if isinstance(node, TupleLiteral):
             for element in node.elements:
                 self._whole(element)
-        else:
-            self._end(node, self._value(node), whole=True)
+            return
+        constant = self._value(node)
+        # A setting is a whole number of 64 bits: one past them stays as it is written.
+        if constant is not None and repr(constant.held) != repr(_in_64_bits(constant.value)):
+            self._end(node, constant, whole=True)
 
     def _own_call(self, function, node, *constants):
         """The result of a function that needs nothing but these constants."""
