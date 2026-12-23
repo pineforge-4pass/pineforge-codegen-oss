@@ -686,7 +686,7 @@ CPP_TEMPORARY_NAMES = frozenset("""
     _pf_i _pf_n _pf_sum _pf_value _pf_peer _pf_low _pf_high _pf_ranked
     _pf_missing _pf_needle _pf_size _pf_pos _pf_item _pf_first _pf_chain
     _pf_sort_descending _pf_sort_element _pf_sort_indices _pf_sort_i _pf_sort_j
-    _pf_sort_left _pf_sort_right _pf_last _pf_less _pf_place
+    _pf_sort_left _pf_sort_right _pf_last _pf_less _pf_place _pf_check _pf_line
     _pf_requested_values
 """.split())
 # These numbered members and locals keep their source-order spelling rather

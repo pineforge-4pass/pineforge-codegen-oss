@@ -4129,8 +4129,9 @@ class TypeInferer:
             elif other_spec is not None and other_spec.kind == "array":
                 result = self._type_spec_from_expr(node)
                 if result is None or not is_number_type(other_spec.element):
+                    name = method
                     self._codegen_error(
-                        node, f"matrix.{method}(...) is not implemented in PineForge runtime.")
+                        node, f"matrix.{name}(...) is not implemented in PineForge runtime.")
                 if len(arguments) != 1:
                     raise IndexError(f"matrix.{method}")
                 array = arguments[0]
