@@ -460,6 +460,10 @@ class AnalyzerContext:
     # id(callable-local VarDecl) -> exact collection TypeSpec, or None for a
     # non-collection declaration that lexically tombstones an outer binding.
     callable_collection_bindings: dict[int, TypeSpec | None] = field(default_factory=dict)
+    # id(callable-local VarDecl, or read of any other name of a callable) -> its
+    # type. Once the callable's scope is closed, the name alone finds the
+    # script's variable of that name.
+    callable_name_types: dict[int, tuple[PineType, TypeSpec | None]] = field(default_factory=dict)
     # Declaration node id -> owning callable key.  Persistent-member emission
     # happens outside the analyzer's lexical scope, so raw names alone cannot
     # distinguish a real persistent collection from a same-named ordinary

@@ -1,8 +1,11 @@
-"""A block of a requested function has variables of its own.
+"""A block of a requested function has variables of its own, and so has the
+function.
 
 ``request.security`` runs a function on the requested bar. A local that an arm
 or a loop declares under the name of a variable outside is another variable:
 its first value can read the one outside, and no line of the block writes it.
+A name of the function that the script uses as well has the type of its own
+value.
 """
 
 from __future__ import annotations
@@ -83,4 +86,95 @@ ROWS = {
 def test_a_block_does_not_write_the_variable_outside(name):
     lines, expected = ROWS[name]
     assert _hours(HEAD + lines + "\n", "f()", f"a local {name}") == pytest.approx(
+        list(expected), nan_ok=True)
+
+
+# A half of ``v``: 0.5, 2.5, 4.5, 6.5 and 8.5.
+HALVES = (0.5, 2.5, 4.5, 6.5, 8.5)
+
+# The script's own lines with ``level``, and as above the lines after ``s`` and
+# the values. The function's ``level`` is a number that the script's can't be.
+TYPES = {
+    "a_whole_number_of_the_script": ("level = 3", """
+    level = v * 0.5
+    level""", HALVES),
+    "a_yes_or_no_of_the_script": ("level = close > open", """
+    level = v * 0.5
+    level""", HALVES),
+    "a_text_of_the_script": ('level = "a"', """
+    level = v * 0.5
+    level""", HALVES),
+    # Three letters, and four from hour 2 on.
+    "a_text_of_the_function": ("level = 3", """
+    level = v > 5.0 ? "high" : "low"
+    str.length(level)""", (3, 3, 4, 4, 4)),
+    "read_by_another_name": ("level = 3", """
+    float level = v * 0.5
+    held = level
+    held""", HALVES),
+    # 0.5 + 1, and 5, 9, 13 and 17 more.
+    "kept_between_the_hours": ("level = 3", """
+    var level = 0.5
+    level := level + v
+    level""", (1.5, 6.5, 15.5, 28.5, 45.5)),
+    "in_an_arm": ("level = 3", """
+    if v > 5.0
+        level = v * 0.5
+        s := level
+    s""", (0, 0, 4.5, 6.5, 8.5)),
+    # 0.75 + 1.5
+    "in_a_loop": ("level = 3", """
+    for i = 1 to 2
+        level = i * 0.75
+        s += level
+    s""", (2.25,) * 5),
+    "in_the_last_value": ("level = 3", """
+    if v > 5.0
+        level = v * 0.5
+        level + s
+    else
+        0.0""", (0, 0, 4.5, 6.5, 8.5)),
+    "chosen": ("level = 3", """
+    level = v * 0.5
+    held = v > 5.0 ? level : 1
+    held""", (1, 1, 4.5, 6.5, 8.5)),
+    # The mean of two hours: 0.5 and 2.5, 2.5 and 4.5, and so on.
+    "of_a_tuple": ("level = 3", """
+    [level, top, bottom] = ta.bb(v * 0.5, 2, 1.0)
+    held = level
+    held""", (NA, 1.5, 3.5, 5.5, 7.5)),
+    # 1 + 2
+    "a_counter": ("level = close > open", """
+    for level = 1 to 2
+        held = level
+        s += held
+    s""", (3,) * 5),
+    "a_parameter": ("""level = 3
+given(float level) =>
+    held = level
+    held""", """
+    given(v * 0.5)""", HALVES),
+    "a_parameter_without_a_type": ("""level = 3
+given(level) =>
+    held = level
+    held""", """
+    given(v * 0.5)""", HALVES),
+    "made_from_a_parameter_without_a_type": ("""level = 3
+given(x) =>
+    level = x
+    level""", """
+    given(v * 0.5)""", HALVES),
+    # Nothing on hour 0.
+    "a_parameter_or_nothing": ("""level = close > open
+given(level) =>
+    held = level > 2.0 ? level : na
+    held""", """
+    given(v * 0.5)""", (NA, 2.5, 4.5, 6.5, 8.5)),
+}
+
+
+@pytest.mark.parametrize("name", list(TYPES))
+def test_a_name_of_the_function_has_the_type_of_its_value(name):
+    script, lines, expected = TYPES[name]
+    assert _hours(f"{script}\n{HEAD}{lines}\n", "f()", f"a type {name}") == pytest.approx(
         list(expected), nan_ok=True)

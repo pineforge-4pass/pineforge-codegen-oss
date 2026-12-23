@@ -775,10 +775,12 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # evaluator's local holds, by its C++ name; None for another local.
         self._security_local_specs: dict[str, TypeSpec | None] = {}
         # The type of each array, matrix and map that a parameter of a
-        # requested function was given (``_security_name_spec``), and whether
-        # it was given a text (``_security_holds_text``).
+        # requested function was given (``_security_name_spec``), whether it
+        # was given a text (``_security_holds_text``), and the type of a value
+        # given to one without a type (``_security_given_type``).
         self._security_given_specs: dict[tuple[int, int], tuple] = {}
         self._security_given_texts: dict[tuple[int, int], tuple] = {}
+        self._security_given_types: dict[tuple[int, int], tuple] = {}
         # Identifier nodes inside an active top-level rebind statement that
         # resolve to block-local bindings rather than top-level globals.
         self._security_rebind_local_ident_ids: frozenset[int] = frozenset()

@@ -3567,6 +3567,12 @@ class TypeInferer:
             lexical_udt = lexical_udts.get(node.name)
             if lexical_udt in self._udt_defs:
                 return TypeSpec.udt(lexical_udt)
+            if getattr(self, "_security_names", ()):
+                own = self._own_cpp_type(node, self.ctx.symbols.resolve(node.name))
+                if own in ("bool", "int", "int64_t", "double", "std::string"):
+                    return TypeSpec.primitive({
+                        "double": "float", "int64_t": "int64", "std::string": "string",
+                    }.get(own, own))
             collection_spec = self._collection_spec_of(node)
             # This resolver also carries exact primitive loop/parameter/global
             # metadata despite its historical name.  Preserve those scalar
@@ -4688,6 +4694,9 @@ class TypeInferer:
         if node.name in getattr(self, "_current_func_locals", set()):
             return promote_wide_int(self._infer_type(node.value))
         sym = self.ctx.symbols.resolve(node.name)
+        own = self._own_cpp_type(node, sym)
+        if own is not None:
+            return promote_wide_int(own)
         if sym is not None:
             inferred = self._infer_type(node.value)
             if inferred.startswith("std::vector<"):
@@ -4853,6 +4862,34 @@ class TypeInferer:
                             and isinstance(declared, VarDecl)):
                         symbols[id(declared)] = symbol
         return symbols.get(id(declaration))
+
+    def _own_cpp_type(self, node, script) -> str | None:
+        """The C++ type of a function's own name (a variable that ``node``
+        declares, or a name that it reads), where the type of ``script``, the
+        script's variable of that name, can't hold its value. Else None."""
+        if script is None:
+            return None
+        decl = (node if isinstance(node, VarDecl)
+                else self.ctx.identifier_binding_nodes.get(id(node)))
+        own = self.ctx.callable_name_types.get(id(decl if isinstance(decl, VarDecl) else node))
+        if own is None:
+            return None
+        if isinstance(decl, ForStmt):
+            own = self._counted_loop(decl).counter_type, None
+        slot, held = (
+            self._type_spec_to_cpp(spec) if spec is not None else PINE_TYPE_TO_CPP[kind]
+            for kind, spec in ((script.pine_type, script.type_spec), own))
+        numbers = ("bool", "int", "int64_t", "double")
+        given = own == (PineType.UNKNOWN, None)
+        if given:
+            # A parameter without a type, or a local made from one.
+            held = self._security_given_type(node)
+        if slot == held or slot in numbers and held in numbers[:numbers.index(slot)]:
+            return None
+        if given and held != "std::string":
+            # A number is a float there, as under a name that nothing else has.
+            return "double" if held in numbers else None
+        return held
 
     def _variable_symbol(self, name: str):
         """The symbol the variable ``name`` resolves to.
@@ -7821,6 +7858,11 @@ class TypeInferer:
             if node.name in BAR_FIELDS:
                 return "double"
             name = self._storage_name(node)
+            if getattr(self, "_security_names", ()):
+                # A request writes the lines of a function outside of it.
+                own = self._own_cpp_type(node, self._variable_symbol(name))
+                if own is not None:
+                    return own
             if (name in self._known_vars
                     and not self._known_var_is_lexically_shadowed(name)):
                 known_type = known_scalar_cpp_type(self._known_vars[name])

@@ -3419,6 +3419,27 @@ class SecurityEmitter:
             texts[key] = (self._security_value_is_string(bound, bindings, ()), bound, bindings)
         return texts[key][0]
 
+    def _security_given_type(self, node) -> str | None:
+        """The C++ type of the value of a parameter without a type, or of a
+        local made from one (``node`` reads or declares it). None where it
+        isn't known."""
+        bindings = self._security_names
+        types = self._security_given_types
+        key = (id(node), id(bindings))
+        if key not in types:
+            # As for the types above.
+            types[key] = (None, node, bindings)
+            try:
+                given = self._security_argument_value_type(
+                    node.value if isinstance(node, VarDecl) else node, bindings)
+            except CompileError as error:
+                if getattr(error, "limit", False):
+                    raise
+                # Refused where the value is written.
+                given = None
+            types[key] = (given, node, bindings)
+        return types[key][0]
+
     def _security_given(self, node, bindings) -> tuple | None:
         """The array, matrix or map that a parameter of a requested function
         was given (``_security_held``). None for a node that is no such
@@ -7222,7 +7243,9 @@ class SecurityEmitter:
         if stmt.type_hint == "int" or (
                 not stmt.type_hint and metadata and metadata[2] == PineType.INT):
             return "int64_t"
-        cpp_type = self._type_for_decl(stmt)
+        # Asked ahead of the function's lines, too: a name in the value is
+        # the function's own there as well.
+        cpp_type = self._security_in(self._security_names or ({},), self._type_for_decl, stmt)
         return "int64_t" if cpp_type == "int" else cpp_type
 
     def _security_register_helper_series(self, stmt, name: str) -> str:

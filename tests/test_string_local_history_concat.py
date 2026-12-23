@@ -10,6 +10,10 @@ from tests._compile import compile_cpp, run_emitted_tu
 
 
 _REFERENCE_JOIN = re.compile(r"std::to_string\((\w+)\[0\]\) \+ (\w+)\)")
+_REFERENCE_QUESTION = re.compile(
+    r"\(\[&\]\(\) \{ auto _pna_l = \((\(_security_helper_series_str_\.[^;{]*\)\[0\])\); "
+    r"auto _pna_r = \((\w+)\); using _pf_val_t = .*? : \(static_cast<_pf_val_t>\(_pna_l\) "
+    r"\+ static_cast<_pf_val_t>\(_pna_r\)\); \}\(\)\)")
 
 
 def with_string_join_fixed(cpp):
@@ -19,8 +23,13 @@ def with_string_join_fixed(cpp):
     history in std::to_string when joining it with its previous value (issue
     #354), which does not compile. A test that compares a new emission with an
     older one passes only when that single site is the whole difference.
+
+    Where a request calls the function, the older emission also asks whether one
+    of the two is a missing whole number. For a text the answer is always no, and
+    the newer one knows that both are texts.
     """
     assert len(_REFERENCE_JOIN.findall(cpp)) == 1, cpp
+    cpp = _REFERENCE_QUESTION.sub(r"(\1 + \2)", cpp)
     return _REFERENCE_JOIN.sub(r"\1[0] + \2)", cpp)
 
 

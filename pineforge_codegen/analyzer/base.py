@@ -333,6 +333,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self._closed_block_symbols: dict[tuple[int | None, str], Symbol] = {}
         self._for_counter_types: dict[int, PineType] = {}
         self._identifier_binding_nodes: dict[int, ASTNode | None] = {}
+        # id(read of a callable's own name) -> the type of that name.
+        self._callable_read_types: dict[int, tuple[PineType, TypeSpec | None]] = {}
         self._field_receiver_types: dict[int, str] = {}
         self._ta_counter = 0
         self._fixnan_counter = 0
@@ -987,6 +989,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             callable_collection_bindings=dict(
                 self._callable_collection_bindings
             ),
+            callable_name_types=self._callable_read_types | {
+                decl: self._var_decl_types_by_node[decl]
+                for decl in self._callable_collection_bindings
+                if decl in self._var_decl_types_by_node
+            },
             callable_collection_binding_owners=dict(
                 self._callable_collection_binding_owners
             ),
@@ -10153,6 +10160,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             self._value_bindings.check_use(node)
         if id(node) not in self._identifier_binding_nodes:
             self._identifier_binding_nodes[id(node)] = getattr(sym, "_pf_decl_node", None)
+            if self._collection_scope_stack and sym is not None and sym.scope != "global":
+                self._callable_read_types[id(node)] = (sym.pine_type, sym.type_spec)
         self._identifier_binding_scopes[id(node)] = (
             getattr(sym, "scope", None) if sym is not None else None
         )
