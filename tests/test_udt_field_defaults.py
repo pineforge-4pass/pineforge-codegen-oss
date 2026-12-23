@@ -95,6 +95,9 @@ fillBar = strategy.opentrades > 0 ? strategy.opentrades.entry_bar_index(0) : -1
     pytest.param(
         "", "Level.new(bar = 2)\nlevel.bar := if close < 0\n    5",
         id="an-arm-that-is-not-there"),
+    pytest.param(
+        "", "Level.new(bar = 2)\nint none = na\nlevel.bar := switch\n    close > 0 => none\n"
+        "    => 5", id="an-arm-that-gives-none"),
 ])
 def test_missing_integer_survives_reads_and_stores(default, construction):
     # Each script has a single source of missingness. One constructor must
@@ -133,6 +136,22 @@ incremented = na(level.bar)
         "returnedInATuple": "1", "fromAList": "1", "sumMissing": "1", "less": "0",
         "equal": "0", "replacement": "5", "stored": "1", "maximum": "1", "incremented": "1",
     }
+    assert _observe(source, *expected) == expected
+
+
+def test_a_float_field_is_missing_where_an_arm_gives_no_number():
+    source = 'strategy("An arm for a price")\n' + LEVEL + """\
+int none = na
+given = Level.new(1.5)
+given.price := if close > 0
+    none
+left = Level.new(1.5)
+left.price := switch
+    close < 0 => 2
+fromAnArm = na(given.price)
+withoutAnArm = na(left.price)
+"""
+    expected = {"fromAnArm": "1", "withoutAnArm": "1"}
     assert _observe(source, *expected) == expected
 
 

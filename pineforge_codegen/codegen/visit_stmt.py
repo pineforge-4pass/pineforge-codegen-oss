@@ -1272,6 +1272,13 @@ class StmtVisitor:
                 )
             if selection_cpp_type is None:
                 selection_cpp_type = scalar_type or self._int_slot_cpp_type(slot_name)
+            if selection_cpp_type is None and target_name is None:
+                # A field takes each arm in its own type, and na where no arm
+                # runs. A whole number has 64 bits there, and the na of one of
+                # 32 bits is a number in them.
+                selection_cpp_type = (
+                    "double" if self._udt_field_is_double(node.target)
+                    else self._udt_field_int_cpp_type(node.target))
             indent = len(pad) // 4
             saved_target = getattr(self, "_selection_series_target", None)
             self._selection_series_target = safe if series_target else None
