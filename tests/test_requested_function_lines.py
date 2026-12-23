@@ -69,12 +69,23 @@ handed_on(float quarter) => one_more(quarter)
 mean_of(float quarter, int hours) => ta.sma(quarter, hours)
 hour_before(float quarter) => quarter[1]
 method and_one(float quarter) => quarter + 1.0
+mean_in_an_arm() =>
+    float average = -1.0
+    if close >= 5.0
+        average := ta.sma(close, 2)
+    average
+mean_from_five = close >= 5.0 ? ta.sma(close, 2) : -1.0
 """
 
 EACH_HOUR = (1, 5, 9, 13, 17)
 # The hours 0, 2 and 4 end above 5: they are the first, second and third to
 # count. What an open hour added is gone when it ends at 5 or below.
 ABOVE_FIVE = ((-1, 1, -1, 1), (2, -1, -1, -1), (-1, 2, 2, 2), (3, -1, 3, -1), (-1, 3, 3, 3))
+# The hours 0, 2 and 4 end at 5 or above and leave 7, 9 and 10. The 8 with
+# which hour 1 starts, (7 + 8) / 2, is gone when it ends at 3: hour 2 goes on
+# from the 7, (7 + 5) / 2 to (7 + 9) / 2.
+MEAN_FROM_FIVE = ((-1, NA, NA, NA), (7.5, -1, -1, -1), (6, 7.5, 8.5, 8), (10, 7, 7.5, -1),
+                  (7, 8.5, 10, 9.5))
 
 # For each row the expression of the request and its value on the hours 0 to 4;
 # four values where an open hour's differs from one of its chart bars to the
@@ -103,12 +114,12 @@ ROWS = {
     # ``.size()`` of the count's own lines.
     "beside_a_variable_called_size": ("nz(close > 5.0 ? nz(counts()) : size)", (
         (6, 1, 10, 1), (2, 8, 4, 6), (10, 2, 2, 2), (3, 10, 3, 8), (10, 3, 3, 3))),
-    # The hours 0, 2 and 4 end at 5 or above and leave 7, 9 and 10. The 8 with
-    # which hour 1 starts, (7 + 8) / 2, is gone when it ends at 3: hour 2 goes
-    # on from the 7, (7 + 5) / 2 to (7 + 9) / 2.
-    "an_indicator_behind_a_condition": ("close >= 5.0 ? ta.sma(close, 2) : -1.0", (
-        (-1, NA, NA, NA), (7.5, -1, -1, -1), (6, 7.5, 8.5, 8), (10, 7, 7.5, -1),
-        (7, 8.5, 10, 9.5))),
+    "an_indicator_behind_a_condition": (
+        "close >= 5.0 ? ta.sma(close, 2) : -1.0", MEAN_FROM_FIVE),
+    "an_indicator_in_an_arm_of_a_function": ("mean_in_an_arm()", MEAN_FROM_FIVE),
+    # The line of the variable runs once, however often it is read.
+    "an_indicator_behind_a_condition_read_twice": (
+        "mean_from_five + 0.0 * mean_from_five", MEAN_FROM_FIVE),
     # The hours 0, 1 and 3 end below 8 and leave 7, 3 and 4. Hour 1 starts at 8
     # and reaches the indicator with its second chart bar: (7 + 4) / 2.
     "an_indicator_that_the_first_bar_skips": ("close < 8.0 ? ta.sma(close, 2) : -1.0", (

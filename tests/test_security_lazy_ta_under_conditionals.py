@@ -11,7 +11,7 @@ MTF-trend shape that desynchronised the HTF EMAs against TradingView.
 
 The fix drops conditionally-reached sites from that prologue.
 ``_build_security_expr`` then emits their
-``(security_series_slot_is_new(N) ? m.compute(a) : m.recompute(a))`` inline in
+``(!std::exchange(m_sampled, 2) ? m.compute(a) : m.recompute(a))`` inline in
 expression position, where C++'s own ``&&`` / ``||`` / ``?:`` short-circuit
 advances the series on exactly the bars Pine does.
 
@@ -28,8 +28,12 @@ import re
 from pineforge_codegen import transpile
 
 HOIST_RE = re.compile(r"auto (_secval_\w+) = security_series_slot_is_new")
+# expectation corrected: "is the requested bar new" -> "has the indicator no sample to
+# replace", because an update of an open bar can leave the call out, and TradingView works
+# each update of an open bar out from what the last closed bar left
+# (tests/test_requested_function_lines.py).
 INLINE_RE = re.compile(
-    r"security_series_slot_is_new\(\d+\) \? (_sec\d+_\w+)\.compute"
+    r"!std::exchange\((_sec\d+_\w+)_sampled, 2\) \? \1\.compute"
 )
 
 

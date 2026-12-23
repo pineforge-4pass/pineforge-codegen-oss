@@ -1273,6 +1273,7 @@ class SecurityEmitter:
         for variants in (info.get("ta_variants") or {}).values():
             owned.update(variant["member_name"] for variant in variants)
         names = [saved for _ran, saved in self._security_loop_states.get(sec_id, {}).values()]
+        names.extend(self._security_open_samples.get(sec_id, ()))
         names.extend(self._security_array_vars.get(sec_id, ()))
         for declaration in self._runtime_security_declarations:
             name = self._script_state_member_name(declaration)
@@ -5844,6 +5845,28 @@ class SecurityEmitter:
             return f"security_series_slot_is_new({sec_id})"
         clock["used"] = True
         return clock["slot"]
+
+    def _security_sample_is_new_cpp(self, sec_id, member) -> str:
+        """Whether ``member``, an indicator that is worked out where it stands,
+        takes a new sample there, as C++.
+
+        A bar can leave the indicator out. While the bar is open, one update
+        can reach it and the next one not, and the sample of the first is gone
+        then: the next sample replaces it, on this bar or on a later one. A
+        bar whose last update reaches the indicator keeps its sample.
+        ``member_sampled`` is 2 after an update that took a sample, 1 after one
+        that left it out, and 0 where no sample is to be replaced.
+        """
+        if getattr(self, "_security_call_clock", None) is not None:
+            return self._security_slot_is_new_cpp(sec_id)
+        flag = f"{member}_sampled"
+        flags = self._security_open_samples.setdefault(sec_id, {})
+        definitions = getattr(self, "_security_shared_definitions", None)
+        if definitions is not None and flag not in flags:
+            flags[flag] = None
+            definitions.append(
+                f"        if ({flag} == 2) {flag} = security_series_slot_is_new({sec_id}) ? 0 : 1;")
+        return f"!std::exchange({flag}, 2)"
 
     def _security_sparse_call_prelude(self, sec_id, stack, caller_depth, render_argument):
         """Stage sparse parameters in a lambda entered at the written call.
@@ -12060,8 +12083,9 @@ class SecurityEmitter:
 
         A site returned here is dropped from that prologue. ``_build_security_expr``
         then falls through to its inline
-        ``(security_series_slot_is_new(N) ? m.compute(a) : m.recompute(a))``
-        form, emitted in expression position — C++'s own ``&&`` / ``||`` /
+        ``(!std::exchange(m_sampled, 2) ? m.compute(a) : m.recompute(a))``
+        form (``_security_sample_is_new_cpp``), emitted in expression
+        position — C++'s own ``&&`` / ``||`` /
         ``?:`` short-circuit then advances the state exactly when Pine would,
         and the relational lowering's ``_pna_l`` / ``_pna_r`` temporaries keep
         the evaluation order left-to-right.
@@ -12711,6 +12735,7 @@ class SecurityEmitter:
             return
         start = len(lines)
         self._security_loop_states[item["sec_id"]] = loops = {}
+        self._security_open_samples[item["sec_id"]] = {}
         self._security_array_vars[item["sec_id"]] = array_vars = {}
         outer = (getattr(self, "_security_shared_calls", None),
                  getattr(self, "_security_shared_definitions", None),
@@ -15397,7 +15422,8 @@ class SecurityEmitter:
                     return self._security_read_owned_ta(
                         sec_id, idx, repeated[result_key], helper_binding_stack,
                         ta_results, security_mutable_names, None,
-                        slot_is_new=self._security_slot_is_new_cpp(sec_id))
+                        slot_is_new=self._security_sample_is_new_cpp(
+                            sec_id, repeated[result_key]["member_name"]))
                 owned = getattr(self, "_security_call_ta", None)
                 if owned and result_key in owned and self._security_loop is None:
                     return self._security_read_owned_ta(
@@ -15420,7 +15446,7 @@ class SecurityEmitter:
                 if getattr(self, "_security_loop", None) is not None and helper_binding_stack:
                     # A global's own TA call, read in the loop, has no stack.
                     return self._security_loop_ta(sec_id, site, sec_name, compute_args)
-                is_new = self._security_slot_is_new_cpp(sec_id)
+                is_new = self._security_sample_is_new_cpp(sec_id, sec_name)
                 return f"({is_new} ? {sec_name}.compute({compute_args}) : {sec_name}.recompute({compute_args}))"
 
             return self._staged_call_expr(expr_node, step)

@@ -1043,6 +1043,9 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # What the loops of requested helpers step on every pass: per request,
         # the C++ of the state -> (evaluator-local flag, member with a copy).
         self._security_loop_states: dict[int, dict[str, tuple[str, str]]] = {}
+        # Per request, the members that say whether an indicator worked out
+        # where it stands has a sample to replace (in the order of the text).
+        self._security_open_samples: dict[int, dict[str, None]] = {}
         # That request's entry while the body of such a loop is written.
         self._security_loop: dict[str, tuple[str, str]] | None = None
         self._security_loop_keeps_state = False
@@ -6946,6 +6949,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                     f"    std::optional<std::decay_t<decltype({state})>> {saved};")
                 _script_state_members.append(saved)
                 lines.insert(watchdog_reset_at, f"        this->{saved}.reset();")
+        for flags in self._security_open_samples.values():
+            for flag in flags:
+                _period_declarations.append(f"    int {flag} = 0;")
+                _script_state_members.append(flag)
+                lines.insert(watchdog_reset_at, f"        this->{flag} = 0;")
         for member, _node in self._period_members.values():
             _period_declarations.append(
                 f"    std::pair<int64_t, int64_t> {member}{{na<int64_t>(), na<int64_t>()}};")

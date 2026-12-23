@@ -1214,6 +1214,7 @@ class TopLevelEmitter:
             sec_id = info["sec_id"]
             names.update(self._security_owned_ta_clock_members(sec_id))
             names.update(self._security_period_members(sec_id))
+            names.update(self._security_open_samples.get(sec_id, ()))
             names.update(self._security_loop_copies(sec_id, cells=False))
             names.update(self._security_array_vars.get(sec_id, ()))
             names.update(
