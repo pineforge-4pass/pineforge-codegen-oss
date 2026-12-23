@@ -321,13 +321,22 @@ seen = str.tostring(a) + " " + str.tostring(b)
 """) == result.split()
 
 
-# A whole number that is missing on the bar before the last one, and a decimal. The last bar
-# has 3 after nothing, and 0.75 after 0.5.
-NUMBERS = {"whole": "bar_index == 2 ? na : bar_index", "decimal": "bar_index / 4"}
-BOTH_ORDERS = pytest.mark.parametrize(
-    "order", [("whole", "decimal"), ("decimal", "whole")], ids="-".join)
+# Four whole numbers that are missing on the bar before the last one, and a decimal. The last
+# bar has 3 after nothing, and 0.75 after 0.5. Nothing says that the last three of the four fit
+# in 32 bits. They are variables, since a choice that begins with na isn't known as a whole
+# number in a call. And the decimal isn't bar_index / 4, which is known to fit in 32 bits.
+NUMBERS = """int whole = bar_index == 2 ? na : bar_index
+int large = bar_index == 2 ? na : bar_index * 100 - bar_index * 99
+cut = int(bar_index == 2 ? na : bar_index * 1.0)
+rounded = math.round(bar_index == 2 ? na : bar_index * 1.0)
+decimal = bar_index * 0.25
+"""
+ORDERS = pytest.mark.parametrize("order", [
+    ("whole", "decimal"), ("decimal", "whole"), ("large",), ("cut",), ("rounded",),
+    ("cut", "decimal"), ("decimal", "cut"),
+], ids="-".join)
 
-# The lines of a function, and what it shows for the whole number and for the decimal.
+# The lines of a function, and what it shows for a whole number and for the decimal.
 KEPT = {
     "in_a_name": ("{y} = x\n    {y} + nz({y}[1], 7)", "10", "1.25"),
     "an_answer": ("{y} = same(x)\n    {y} + nz({y}[1], 7)", "10", "1.25"),
@@ -348,37 +357,59 @@ KEPT = {
 @pytest.mark.parametrize("asked", [
     "{}", 'request.security(syminfo.tickerid, "15", {})',
 ], ids=["on-the-chart", "in-a-request"])
-@BOTH_ORDERS
+@ORDERS
 def test_a_function_keeps_the_past_of_both_kinds_of_numbers(order, asked):
-    script, readings = "same(v) => v\npair(v) => [v, 1]\n", []
+    script, readings = NUMBERS + "same(v) => v\npair(v) => [v, 1]\n", []
     for name, (body, *_shown) in KEPT.items():
         script += f"{name}(x) =>\n    {body.format(y='y_' + name)}\n"
         for kind in order:
-            call = asked.format(f"{name}({NUMBERS[kind]})")
-            readings.append(f"str.tostring({call})")
+            readings.append(f"str.tostring({asked.format(f'{name}({kind})')})")
     seen = _run(script + "seen = " + ' + " " + '.join(readings) + "\n")
-    assert dict(zip(KEPT, zip(seen[::2], seen[1::2]), strict=True)) == {
-        name: tuple(dict(zip(NUMBERS, shown))[kind] for kind in order)
-        for name, (_body, *shown) in KEPT.items()}
+    size = len(order)
+    assert {name: seen[size * at:size * (at + 1)] for at, name in enumerate(KEPT)} == {
+        name: [decimal if kind == "decimal" else whole for kind in order]
+        for name, (_body, whole, decimal) in KEPT.items()}
 
 
-@BOTH_ORDERS
+@ORDERS
 def test_a_function_that_gives_a_tuple_or_nothing_keeps_them_too(order):
     calls = "".join(
-        f"note({NUMBERS[kind]}, {place})\n[text{place}, number{place}] = both({NUMBERS[kind]})\n"
+        f"note({kind}, {place})\n[text{place}, number{place}] = both({kind})\n"
         for place, kind in enumerate(order))
     readings = [f'text{place} + "," + str.tostring(number{place}) + "," '
-                f"+ str.tostring(noted.get({place}))" for place in range(2)]
-    shown = {"whole": "NaN,10,10", "decimal": "0.5,1.25,1.25"}
-    assert _run(f"""var noted = array.new<float>(2, 0)
+                f"+ str.tostring(noted.get({place}))" for place in range(len(order))]
+    assert _run(NUMBERS + f"""var noted = array.new<float>(2, 0)
 note(x, place) =>
     y = x
     noted.set(place, y + nz(y[1], 7))
 both(x) =>
     z = x
     [str.tostring(z[1]), z + nz(z[1], 7)]
-{calls}seen = {readings[0]} + " " + {readings[1]}
-""") == [shown[kind] for kind in order]
+{calls}seen = {' + " " + '.join(readings)}
+""") == ["0.5,1.25,1.25" if kind == "decimal" else "NaN,10,10" for kind in order]
+
+
+@ORDERS
+def test_a_function_hands_the_past_of_its_variable_on(order):
+    readings = ' + " " + '.join(f"str.tostring(of({kind}))" for kind in order)
+    assert _run(NUMBERS + f"""before(v) => nz(v[1], 7)
+of(x) =>
+    y = x
+    y + before(y)
+seen = {readings}
+""") == ["1.25" if kind == "decimal" else "10" for kind in order]
+
+
+@pytest.mark.parametrize("first", ["time", "input.bool(true)"], ids=["a-time", "a-bool"])
+def test_a_missing_whole_number_stays_missing_beside_another_value(first):
+    # The bar before the last one has a time of its own; `late` and `whole` are missing there.
+    assert _run(NUMBERS + f"""of(x) =>
+    y = x
+    str.tostring(y[1])
+int late = bar_index == 2 ? na : time
+first = of({first})
+seen = of(time) + " " + of(late) + " " + of(whole)
+""") == ["1743467400000", "NaN", "NaN"]
 
 
 REQUEST = 'request.security(syminfo.tickerid, "15", {})'

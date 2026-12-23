@@ -1576,18 +1576,14 @@ class TypeInferer:
                     given.setdefault((name, place), set()).add(kind)
         return given.get((function, index), set())
 
-    def _keeps_both_numbers(self, name: str) -> bool:
-        """Whether a function that reads the past of its variable ``name`` is
-        given a whole number by one call and a decimal by another for the same
-        parameter. All its copies keep that past as decimals, which have room
-        for the whole numbers."""
-        both = {PineType.INT, PineType.FLOAT}
-        return any(
-            both <= self._given_types(info.name, index)
-            for info in self.ctx.func_infos
-            if name in self.ctx.func_series_vars.get(info.name, ())
-            and info.node is not None and name not in info.node.params
-            for index in range(len(info.node.params)))
+    def _is_own_history(self, name: str) -> bool:
+        """Whether ``name`` is a variable that a function or a method declares
+        and reads the past of: no parameter, and no variable of the script."""
+        own = getattr(self, "_own_histories", None)
+        if own is None:
+            own = self._own_histories = frozenset().union(
+                *self._func_local_series_names.values()) - self._direct_program_binding_names
+        return name in own
 
     def _loop_gives_64_bits(self, node: Identifier, loop: ForInStmt) -> bool:
         """Whether ``node``, a name of ``loop``, holds whole numbers of 64
@@ -5003,9 +4999,12 @@ class TypeInferer:
         typed = width_sym if width_sym is not None else keeper
         kind = typed.pine_type if typed is not None else None
         if (kind in (PineType.FLOAT, PineType.BOOL, PineType.STRING)
-                or kind != PineType.INT and self._keeps_both_numbers(name)):
-            # No width to look for. The first buffer still fills the table of
-            # wide names, while no function is being emitted.
+                or kind != PineType.INT and self._is_own_history(name)):
+            # No width to look for. A function's variable without a known type
+            # has a member of decimals, so all that is written to it is one,
+            # and a whole number that is missing stays missing. The first
+            # buffer still fills the table of wide names, while no function is
+            # being emitted.
             self._wide_int_provenance()
         elif self._is_int64_builtin_init(name, local_decl):
             if local is not None and local.pine_type == PineType.FLOAT:
