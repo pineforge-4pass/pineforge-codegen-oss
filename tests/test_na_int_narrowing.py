@@ -82,7 +82,10 @@ plot(f(value))
     cpp = transpile(source)
     # math.floor returns Pine int (64-bit), so the declared int parameter is
     # the same 64-bit integer type the argument has: no narrowing at the call.
-    assert "int64_t f(int64_t n)" in cpp
+    # expectation corrected: int64_t -> double for what f gives, because the sum can
+    # leave the whole numbers that 53 bits hold. Recorded on TradingView: such a sum
+    # is rounded as that of two floats.
+    assert "double f(int64_t n)" in cpp
 
 
 # One Pine snippet per emission site that can put a double-valued expression

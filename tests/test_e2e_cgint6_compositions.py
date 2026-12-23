@@ -38,7 +38,7 @@ import pytest
 from pineforge_codegen import transpile
 from tests._compile import compile_cpp
 from tests._e2e import Build, skip_unless_e2e_env
-from tests._numeric_expected import integer_arithmetic
+from tests._numeric_expected import int64_store, integer_arithmetic
 from tests._security_tapes import replay, source, tape_exits
 from tests._tape_trades import Rows, assert_same_trades
 
@@ -247,7 +247,10 @@ def test_a_payload_copy_takes_the_product_of_a_global_it_expands():
                     'x = request.security(syminfo.tickerid, "60", w)\nplot(x)\n')
     assert "int64_t _sec0_w = 0;" in cpp
     body = cpp[cpp.index("void _eval_security_0"):cpp.index("void evaluate_security")]
-    product = integer_arithmetic("_sec0_q", "*", "7200000")
+    # expectation corrected: the product alone -> the product in the store of 64 bits,
+    # because the name that the copy reads is a double on the chart. The number and the
+    # missing value are the same.
+    product = int64_store(integer_arithmetic("_sec0_q", "*", "7200000"))
     assert f"_sec0_w = {product};" in [l.strip() for l in body.splitlines()]
     compile_cpp(cpp)
 

@@ -231,12 +231,21 @@ def test_a_choice_keeps_its_fraction_in_other_places(script):
     assert _run(script) == ["1.5"]
 
 
-@pytest.mark.parametrize("arm", [
-    "2", "lots", "int(na)", "math.round(close)", "nz(lots, 3)", "prices.size()",
-])
+# How the variable is declared that takes 1 or the arm, and then 1 more.
+# expectation corrected: a whole number of C++ -> a double for the rounded price,
+# because 1 more can leave the whole numbers that 53 bits hold. Recorded on
+# TradingView: such a sum is rounded as that of two floats.
+_WHOLE = r"int(?:64_t)? x = "
+WHOLE_ARMS = {
+    "2": _WHOLE, "lots": _WHOLE, "int(na)": _WHOLE, "math.round(close)": r"double x = ",
+    "nz(lots, 3)": _WHOLE, "prices.size()": _WHOLE,
+}
+
+
+@pytest.mark.parametrize("arm", WHOLE_ARMS)
 def test_whole_numbers_alone_stay_a_whole_number(arm):
     cpp = transpile(HEADER + f"x = if close > open\n    1\nelse\n    {arm}\nx := x + 1\nplot(x)\n")
-    assert re.search(r"^\s*int(?:64_t)? x = ", cpp, re.MULTILINE)
+    assert re.search(rf"^\s*{WHOLE_ARMS[arm]}", cpp, re.MULTILINE)
 
 
 def test_no_arm_and_a_missing_whole_number_stay_missing():
