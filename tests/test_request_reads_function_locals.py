@@ -12,6 +12,7 @@ import pytest
 from pineforge_codegen import CompileError, transpile
 from tests._compile import run_emitted_tu
 from tests.test_empty_symbol_request import DRIVER
+from tests.test_security_series_timeframe import requested_body
 
 
 HEADER = '//@version=6\nstrategy("variables of a function")\n'
@@ -64,6 +65,63 @@ def test_a_request_reads_a_variable_of_its_function(body, expected):
     out = run_emitted_tu(transpile(HEADER + body), DRIVER.replace("SETUP", ""), opt="-O0",
                          label="variable of the requesting function")
     assert out.strip() == expected
+
+
+def test_chart_history_in_the_choice_does_not_supply_the_requested_value():
+    cpp = transpile(HEADER + """reading() =>
+    int shift = bar_index % 11
+    span = shift > shift[1] ? "180" : "300"
+    request.security(syminfo.tickerid, span, shift + 2)
+value = reading()
+if value > 8
+    strategy.entry("Long", strategy.long)
+""")
+    # Only the choice reads the chart's history. Each expression counts
+    # its own bars, as if it had been written directly in the request.
+    for site in (0, 1):
+        body = requested_body(cpp, site)
+        assert f"_sec{site}_bar_index_" in body and "shift" not in body
+
+
+def test_chosen_timeframe_counts_requested_bars_inside_a_function():
+    source = HEADER + """reading(string span) =>
+    int shift = bar_index % 11
+    request.security(syminfo.tickerid, span, shift + 2)
+span = volume > volume[1] ? "180" : "300"
+value = reading(span)
+if value > 8
+    strategy.entry("Long", strategy.long)
+"""
+    # Volume rises and falls on alternate bars. Run long enough for both
+    # requested bar counts to wrap around at eleven.
+    driver = r"""
+#include <iostream>
+struct Chart : GeneratedStrategy {
+    void on_source_bar(const pineforge::Bar& bar) override {
+        GeneratedStrategy::on_source_bar(bar);
+        std::cout << span << ' ' << value << '\n';
+    }
+};
+int main() {
+    Chart strategy;
+    pineforge::Bar bars[240];
+    for (int i = 0; i < 240; ++i)
+        bars[i] = {100, 102, 99, 101, 10.0 + i % 2, 1704067200000LL + i * 900000LL};
+    strategy.run(bars, 240, "15", "15");
+    if (!strategy.last_error().empty()) throw std::runtime_error(strategy.last_error());
+}
+"""
+    def rows(script):
+        out = run_emitted_tu(transpile(script), driver, opt="-O0", label="chosen timeframe")
+        result = [line.split() for line in out.splitlines()]
+        assert len(result) == 240, f"NOT COMPARED: expected 240 chart bars, got {len(result)}"
+        return result
+
+    actual = rows(source)
+    expected = rows(source.replace("shift + 2", "bar_index % 11 + 2"))
+    assert [span for span, _ in expected] == ["300", "180"] * 120
+    assert len({value for _, value in expected}) > 2
+    assert actual == expected
 
 
 # A variable of the script with the counter's name does not stand for it.

@@ -108,10 +108,11 @@ local's value is written in the place of the read before anything above
 (``_write_local_values``), and the payload means what it would mean with that
 text in it. This holds for a local that is declared once, never written again
 and holds a plain value (a number, bool, string, color or enum member), and
-that the script reads without history where the payload reads it itself. A
-``ta.*`` length or a history index waits for the second translation: until
-then the codegen follows the local to its value, one for every call of the
-function.
+whose history the payload doesn't read where it reads it itself. A history
+read on the chart, for example in the choice of timeframe, does not change the
+value the request asks for. A ``ta.*`` length or a history index waits for
+the second translation: until then the codegen follows the local to its value,
+one for every call of the function.
 
 Any other name that the function, or a block of the script, declares has its
 value from lines above the request. In the second translation they stand in the
@@ -2625,11 +2626,13 @@ def _write_local_values(prog: ScriptIndex, budget: TimeBudget | None, *,
                 for request in held]
     if not requests:
         return False
-    histories = {prog.refs.get(id(node.object)) for node in _walk(prog.program)
-                 if isinstance(node, Subscript)}
     reads = []
     for request in requests:
         found = _payload_locals(prog, request, lengths=lengths)
+        # Only a history read in this expression needs the original series.
+        # The choice of timeframe runs on the chart, outside the expression.
+        histories = {prog.refs.get(id(node.object)) for node in _walk(_request_payload(request))
+                     if isinstance(node, Subscript)}
         kept = {binding for _, binding in _payload_locals(prog, request, lengths=False)}
         kept &= histories
         reads += [(read, binding, request, kept) for read, binding in found
