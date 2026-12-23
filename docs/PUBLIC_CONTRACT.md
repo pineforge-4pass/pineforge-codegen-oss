@@ -204,11 +204,11 @@ they distinguish direction, shared IDs, repeated sites and exit ordering.
 Loops and user functions or methods are marked `repeatable`.
 
 Defaults are compared per lowered parameter, including the expanded optional
-entry parameters. Dropped alert arguments do not affect the shape. An exit's
-order is made with its alert texts, as with the comments of its legs, so they are
-not dropped (but for one that PineForge cannot work out). `calls` lists neither;
-an exit that hands one over names `strategy_exit_with_leg_comments` in
-`host_reads`. An omitted
+entry parameters. Dropped alert arguments do not affect the shape. An exit
+can use its alert texts to distinguish orders. The engine can ask for those
+texts during `strategy_exit_with_leg_comments` when the exit belongs to a group
+and reaches its entry. `calls` lists neither the texts nor the leg comments;
+`host_reads` names the host call. An omitted
 `from_entry` and `from_entry=""` both target entries globally. An exit lowered as
 bracket cancellation records only its cancellation parameters; the receipt does
 not relax existing Pine support checks. `host_reads`

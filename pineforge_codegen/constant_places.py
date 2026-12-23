@@ -39,7 +39,7 @@ from .errors import Phase
 from .left_grouping import _at, _has_parentheses, keep_together
 from .library_inline import definition_dialect, is_source_form
 from .limits import iter_ast_nodes
-from .operator_chains import chain_operands
+from .operator_chains import chain_operands, keep_written
 from .security_contexts import replace_nodes
 from .symbols import PineType
 
@@ -310,6 +310,7 @@ class ConstantPlaces:
         swaps = {}
         for node, value in self.ends.values():
             if isinstance(node, Assignment):
+                keep_written(node)
                 node.op, node.value = ":=", _literal(node.value, value)
             else:
                 swaps[id(node)] = _literal(node, value)

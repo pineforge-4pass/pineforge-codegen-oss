@@ -1,8 +1,6 @@
-# The forms of every built-in function of Pine v6, one to a line, with the names
-# of its arguments in their order. TradingView's compiler named them itself: in
-# its refusal of a wrong value at each place, or by taking the script. A "?" marks
-# an argument that may be left out. "..." stands for any number of further ones.
-# Recorded on 23 December 2026.
+# The forms of every built-in function of Pine v6, one to a line, with
+# TradingView's names of its arguments in their order. A "?" marks an argument
+# that may be left out, "..." any number of further ones.
 # A word in front of a name says how fixed the value has to be: one that changes
 # from bar to bar is refused there. In ta.* and math.* no word means that such a
 # value is taken.
