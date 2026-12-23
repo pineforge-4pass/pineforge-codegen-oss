@@ -669,13 +669,17 @@ plot(p0 + p1 + q0 + q1 + q2 + q3)
     # leak into the generated evaluator as an undeclared C++ name.
     body0 = _eval_body(cpp, 0, 1)
     body1 = _eval_body(cpp, 1, None)
-    assert "std::make_tuple(bar.close, 2)" in body0
+    # expectation corrected: the close by itself -> the close made a double, because a
+    # float parameter that a request hands on is written as one. The close is a double
+    # already, so its value is the same.
+    price = integer_to_double("bar.close")
+    assert f"std::make_tuple({price}, 2)" in body0
     assert re.search(
         r"double _sec1_quad_\d+_shifted = \(bar\.close \+ 1\.0\);",
         body1,
     )
     assert re.search(
-        r"_req_sec_1 = std::make_tuple\(bar\.close, "
+        rf"_req_sec_1 = std::make_tuple\({re.escape(price)}, "
         r"_sec1_quad_\d+_shifted, 3, \(bar\.close \+ 3\.0\)\);",
         body1,
     )
