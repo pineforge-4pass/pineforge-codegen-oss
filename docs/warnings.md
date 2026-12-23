@@ -15,7 +15,7 @@ your script. Messages that stop a script are on the page
 - [Names and types](#names-and-types): 13
 - [Other symbols and timeframes](#other-symbols-and-timeframes): 11
 - [The conversion itself](#the-conversion-itself): 5
-- [Codes of earlier versions](#codes-of-earlier-versions): 118
+- [Codes of earlier versions](#codes-of-earlier-versions): 119
 
 ## What PineForge does not support
 
@@ -128,16 +128,6 @@ last\_bar\_index is the last index of the data window PineForge is fed, so it ca
 timenow is aliased to the current bar's time in PineForge, not real wall-clock time, so logic relying on the real time will differ.
 
 **What to do:** timenow is aliased to the current bar timestamp in PineForge; it is not real wall-clock time.
-
-### PF-W1088
-
-```text
-<name> <message> (TradingView: <spelled>).
-```
-
-A nz or fixnan call whose arguments match none of TradingView's signatures (unknown name, too many or missing arguments) is refused, as TradingView refuses it; inside a switch arm PineForge warns instead and keeps the arm's lowering.
-
-**What to do:** Use the parameters of TradingView's signature.
 
 ### PF-W1503
 
@@ -517,6 +507,16 @@ strategy.exit parameter '<param_name>' sends no alert in PineForge, but its text
 
 A strategy.exit call gives an alert text. PineForge sends no alerts in a backtest, but an exit's order is made with this text, as with its comment. Called again with another text, the exit is a new order: one that its group had cut gets all its units back.
 
+### PF-W1557
+
+```text
+<name> does not act on this '<parameter>' in PineForge.
+```
+
+PineForge takes the call, but the run cannot follow this argument. Without ignore\_invalid\_timeframe a timeframe that is too large stops the run. Without currency the request has no data: its value is na where it is only drawn, and the run stops where a trade reads it.
+
+**What to do:** Give the argument a value that is known before the first bar. With ignore\_invalid\_timeframe, also request each array by itself: a tuple of arrays cannot be na.
+
 ## Names and types
 
 ### PF-W2003
@@ -773,8 +773,8 @@ PF-W1036, PF-W1037, PF-W1038, PF-W1039, PF-W1040, PF-W1041, PF-W1042, PF-W1043, 
 PF-W1046, PF-W1047, PF-W1048, PF-W1049, PF-W1050, PF-W1051, PF-W1052, PF-W1053, PF-W1054, PF-W1055,
 PF-W1056, PF-W1057, PF-W1058, PF-W1059, PF-W1060, PF-W1061, PF-W1062, PF-W1063, PF-W1064, PF-W1065,
 PF-W1066, PF-W1073, PF-W1074, PF-W1075, PF-W1076, PF-W1077, PF-W1078, PF-W1079, PF-W1080, PF-W1081,
-PF-W1082, PF-W1083, PF-W1084, PF-W1085, PF-W1086, PF-W1087, PF-W1089, PF-W1090, PF-W1091, PF-W1092,
-PF-W1093, PF-W1094, PF-W1095, PF-W1096, PF-W1097, PF-W1098, PF-W1099, PF-W1500, PF-W1501, PF-W1502,
-PF-W1505, PF-W1506, PF-W1521, PF-W1522, PF-W1545, PF-W1546, PF-W1547, PF-W1548, PF-W1549, PF-W1550,
-PF-W1551, PF-W1552, PF-W1554, PF-W1556, PF-W2001, PF-W2002, PF-W3004, PF-W3005, PF-W3007, PF-W3008,
-PF-W3011, PF-W5001, PF-W5004, PF-W5005, PF-W5006, PF-W5007, PF-W5008, PF-W5009.
+PF-W1082, PF-W1083, PF-W1084, PF-W1085, PF-W1086, PF-W1087, PF-W1088, PF-W1089, PF-W1090, PF-W1091,
+PF-W1092, PF-W1093, PF-W1094, PF-W1095, PF-W1096, PF-W1097, PF-W1098, PF-W1099, PF-W1500, PF-W1501,
+PF-W1502, PF-W1505, PF-W1506, PF-W1521, PF-W1522, PF-W1545, PF-W1546, PF-W1547, PF-W1548, PF-W1549,
+PF-W1550, PF-W1551, PF-W1552, PF-W1554, PF-W1556, PF-W2001, PF-W2002, PF-W3004, PF-W3005, PF-W3007,
+PF-W3008, PF-W3011, PF-W5001, PF-W5004, PF-W5005, PF-W5006, PF-W5007, PF-W5008, PF-W5009.
