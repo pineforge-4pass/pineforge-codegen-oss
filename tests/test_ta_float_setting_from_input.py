@@ -20,6 +20,7 @@ from tests._checked_ta_cpp import (
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp, without_udt_namespace
 from tests._numeric_expected import prior_int_widths
+from tests._reference_hunks import with_hunk
 from tests.test_runtime_var_initialization import _compile_and_run
 
 
@@ -1031,16 +1032,23 @@ def reference():
     return tree
 
 
-# Lengths 32 bits may not hold: the C++ of the settings they begin with, and the
-# names that keep them.
+# Lengths 32 bits may not hold: the C++ of the settings they begin with.
+# expectation corrected: ``wilderLen`` and ``wp`` are whole numbers of 64 bits -> doubles, as in
+# the reference, because a variable without a type is one when ``+``, ``-`` or ``*`` gives its
+# value. A double holds each of these numbers exactly.
 _LENGTHS_OF_64_BITS = {
-    "integer-arithmetic": (("rsiLen", 'get_input_int("RSI Length", 14)'), ("wilderLen",)),
-    "function-derived-integer": (('get_input_int("Smooth EMA Length", 5)',), ("wp",)),
-    "input-integer-product": (('get_input_int("N", 10)',), ()),
+    "integer-arithmetic": ("rsiLen", 'get_input_int("RSI Length", 14)'),
+    "function-derived-integer": ('get_input_int("Smooth EMA Length", 5)',),
+    "input-integer-product": ('get_input_int("N", 10)',),
 }
+# A product that the reference works out in 64 bits, too, in its spelling and in today's.
+_BARS_PER_HOUR = (
+    '((int64_t)(get_input_int("Bars Per Hour", 60)) * (60))',
+    '(static_cast<int64_t>(get_input_int("Bars Per Hour", 60)) * 60)',
+)
 
 
-def _assert_reference_cpp(source, reference, tmp_path, *, checked=None, wide=((), ())):
+def _assert_reference_cpp(source, reference, tmp_path, *, checked=None, wide=(), hunks=()):
     pine = tmp_path / "strategy.pine"
     pine.write_text(source, encoding="utf-8")
     before = transpile_json(pine, root=reference)
@@ -1054,8 +1062,9 @@ def _assert_reference_cpp(source, reference, tmp_path, *, checked=None, wide=(()
     # reference predates (the sar-plain-inputs and literal-float-settings
     # cases). Every other byte stays the reference's.
     expected = with_pine_source_ta(expected)
-    operands, names = wide
-    projected = prior_int_widths(after["cpp"], *operands, names=names)
+    for hunk in hunks:
+        expected = with_hunk(expected, hunk, 1)
+    projected = prior_int_widths(after["cpp"], *wide)
     projected = without_udt_namespace(without_ordered_na_predicate(projected), source)
     projected = legacy_request_clears(projected, expected)
     assert legacy_tickerid_cpp(without_nonfinite_float_forms(projected)) == expected
@@ -1074,7 +1083,7 @@ def test_other_ta_and_input_scripts_keep_complete_cpp(source, reference, tmp_pat
     name = request.node.callspec.id
     _assert_reference_cpp(
         source, reference, tmp_path, checked=checked.get(name),
-        wide=_LENGTHS_OF_64_BITS.get(name, ((), ())),
+        wide=_LENGTHS_OF_64_BITS.get(name, ()),
     )
 
 
@@ -1086,8 +1095,11 @@ def test_integer_lengths_keep_complete_cpp_and_values(
 ):
     name = request.node.callspec.id
     checked = {"precalc": True} if name == "rounded-integer-length" else None
+    # expectation corrected: the reference's spelling of a product in 64 bits -> today's,
+    # because its cast is written as in every other product now. The values below stay.
+    hunks = (_BARS_PER_HOUR,) if name == "timeframe-derived-integer-length" else ()
     _assert_reference_cpp(source, reference, tmp_path, checked=checked,
-                          wide=_LENGTHS_OF_64_BITS.get(name, ((), ())))
+                          wide=_LENGTHS_OF_64_BITS.get(name, ()), hunks=hunks)
     actual = _observe(source, (member,), override)
     (expected,) = _observe(control, (member,))
     (expected_override,) = _observe(override_control, (member,))
