@@ -4487,6 +4487,24 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             return (owner_typed(owner, lambda: self._reference_cpp_type(expr))
                     or self._infer_type(expr))
 
+        def register_past(node: Subscript, owner: str | None) -> None:
+            """The past of ``node.object``, once for each copy of its function.
+            A call in it can give a float in one copy and a whole number in
+            the first."""
+            planned = history_cpp_type(node.object, owner)
+            for context in self._inline_history_contexts_for_owner(owner):
+                cpp_type = planned
+                if planned in ("int", "int64_t"):
+                    saved = self._current_instance_name, self._active_call_site_idx
+                    self._current_instance_name = context
+                    self._active_call_site_idx = owner_cs_for_context(owner, context)
+                    try:
+                        if self._infer_type(node.object) == "double":
+                            cpp_type = "double"
+                    finally:
+                        self._current_instance_name, self._active_call_site_idx = saved
+                register_one("hist_call", (id(node),), cpp_type, context)
+
         def plain_udf_info(call: FuncCall):
             if not isinstance(call.callee, Identifier):
                 return None
@@ -4616,10 +4634,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 continue  # A collection has its own store.
             if isinstance(node, Subscript) and isinstance(node.object, FuncCall):
                 self._marked_call_owners[id(node)] = owner
-                register(
-                    "hist_call", (id(node),), history_cpp_type(node.object, owner),
-                    owner,
-                )
+                register_past(node, owner)
             elif id(node) in constants and id(node) not in requested_node_ids:
                 self._marked_call_owners[id(node)] = owner
                 register("hist_call", (id(node),), self._infer_type(node), owner)
@@ -4646,10 +4661,7 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                              and owner_typed(owner, lambda: self._reference_cpp_type(
                                  node.object)) is not None))):
                 self._marked_call_owners[id(node)] = owner
-                register(
-                    "hist_call", (id(node),), history_cpp_type(node.object, owner),
-                    owner,
-                )
+                register_past(node, owner)
 
             if not isinstance(node, FuncCall):
                 continue

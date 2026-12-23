@@ -347,3 +347,14 @@ def test_a_request_gives_a_function_the_types_of_its_own_call(function, first, r
 b = {REQUEST.format("of(0.25)")}
 seen = str.tostring(a) + " " + str.tostring(b)
 """) == result.split()
+
+
+@pytest.mark.parametrize("asked", ["{}", REQUEST], ids=["on-the-chart", "in-a-request"])
+def test_the_past_of_an_answer_keeps_the_type_that_its_own_copy_gives(asked):
+    # Of the bar before: 6 and 0.5.
+    assert _run(f"""inner(x) => x * 2
+of(x) => inner(x) - nz(inner(x)[1])
+a = {asked.format("of(bar_index + 1)")}
+b = {asked.format("of(0.25)")}
+seen = str.tostring(a) + " " + str.tostring(b)
+""") == ["2", "0"]
