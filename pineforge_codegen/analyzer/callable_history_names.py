@@ -586,16 +586,23 @@ def _name_apart(program, bindings, declared, taken, value_receivers, keys) -> No
     names = {}
     sequence = 0
     for key in keys:
+        # If `value` is taken, every suffix on `value_cs1` still looks
+        # like a copy of `value`. Start at the first such base instead.
+        stem = key[1]
+        for suffix in _CLONE_SUFFIX.finditer(stem):
+            base = stem[:suffix.start()]
+            if base in taken:
+                stem = base
+                break
         while True:
             if bindings.budget is not None:
                 bindings.budget.check(declared[key][0].loc, Phase.ANALYZER)
             sequence += 1
-            storage = f"{key[1]}__pfhist{sequence}"
-            # Cloning appends _csN / __niN. Protect the derived namespace too.
+            storage = f"{stem}__pfhist{sequence}"
+            # Neither this name nor a copy of it may already be in use.
             if not any(
                 storage == used
                 or used.startswith((storage + "_cs", storage + "__ni"))
-                or storage.startswith((used + "_cs", used + "__ni"))
                 for used in taken
             ):
                 break
