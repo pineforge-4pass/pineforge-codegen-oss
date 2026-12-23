@@ -128,9 +128,9 @@ CATALOG_ENTRY_ADDITIONS = {
         "explanation": (
             "Pine converts an int to a float on its own, and nothing else "
             "between ints, floats, strings, bools and colors. The declared type "
-            "applies to both the initial value and later assignments, and so "
-            "does the type of a first value without a declared type. A quotient "
-            "of two ints is an int there and is taken, with the fraction it holds."
+            "applies to the first value and to later ones, and so does the type "
+            "of a first value without a declared type. A quotient of two ints is "
+            "taken as an int, with its fraction."
         ),
         "args": {
             "actual": {"kind": "type"},
@@ -343,6 +343,8 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E2108",  # A TradingView library with no resolver reason.
                      "PF-E2109",  # The Pine Editor can only convert scripts from v3 on.
                      "PF-E2110",  # A function assigns to a variable of the script (TradingView CE10088).
+                     "PF-E2111",  # A function ends in na (TradingView CE10096).
+                     "PF-E2112",  # A parameter without a type is given na (TradingView CE10189).
                      "PF-E2140",  # A name declared twice in one scope (TradingView CE10095).
                      "PF-E3102", "PF-E3103", "PF-E3104", "PF-E3105", "PF-E3110",
                      "PF-E3111",

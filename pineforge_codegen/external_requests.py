@@ -908,6 +908,11 @@ class _RequestTypes(OperatorTypeQuery):
         return super()._type_spec_from_expr_uncached(value, **kwargs)
 
 
+def _missing(loc) -> NaLiteral:
+    """The missing value of a request without data, not a written ``na``."""
+    return NaLiteral(loc=loc, annotations={"lowered_from": "request"})
+
+
 def _na_like(spec: TypeSpec | tuple | None, loc):
     """Use the missing value of each result slot, including array elements' type."""
     if isinstance(spec, tuple):
@@ -921,8 +926,8 @@ def _na_like(spec: TypeSpec | tuple | None, loc):
     kind = spec.name if spec is not None and spec.kind == "primitive" else None
     if kind in ("int", "color"):
         return FuncCall(callee=Identifier(name=kind, loc=loc), args=[NaLiteral(loc=loc)], loc=loc)
-    literal = {"bool": BoolLiteral, "string": StringLiteral}.get(kind, NaLiteral)
-    return literal(loc=loc)
+    literal = {"bool": BoolLiteral, "string": StringLiteral}.get(kind)
+    return literal(loc=loc) if literal else _missing(loc)
 
 
 def unpinned_message(node: FuncCall) -> str:
@@ -972,7 +977,7 @@ def _na_of(request: FuncCall, types: _RequestTypes) -> ASTNode:
                         annotations={DEAD_ANNOTATION: True,
                                      LOWERING_ANNOTATION: "inert" if lowering == "inert" else "unpinned"})
     if payload is None:
-        return NaLiteral(loc=request.loc)
+        return _missing(request.loc)
     return _na_like(types._value_spec(payload), payload.loc)
 
 

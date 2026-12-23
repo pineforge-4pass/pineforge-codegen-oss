@@ -283,12 +283,14 @@ export cycle_next(value) => cycle_passthrough(value)
 }
 
 
+# Only a parameter with a type takes na, as on TradingView (recorded on
+# 23 December 2026), so the one of choose_nullable that is given na has one.
 _UNTYPED_MAP_CHAIN_SOURCE = '''//@version=6
 strategy("PineMap untyped wrapper chains")
 import examples/MapCycles/1 as cycles
 choose(cond, a, b) => cond ? a : b
 select_layer(cond, a, b) => choose(cond, a, b)
-choose_nullable(cond, a, b) => cond ? a : b
+choose_nullable(cond, a, map<string, int> b) => cond ? a : b
 nullable_layer(cond, value) => choose_nullable(cond, value, na)
 identity(value) => value
 identity_layer(value) => identity(value)

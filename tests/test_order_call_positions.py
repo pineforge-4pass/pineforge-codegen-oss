@@ -1,9 +1,9 @@
 """An argument of an order call written by position is TradingView's parameter there.
 
-TradingView's compiler was given a color at each place of each call, and its
-refusal names the parameter that stands there. A strategy that writes its exits
-by position and one that writes them by name also fill alike there. The order is
-spelled out below and not read from the converter's table, which it checks.
+The names are TradingView's own, as its refusals name them. A strategy that
+writes its exits by position and one that writes them by name also fill alike
+there. The order is spelled out below and not read from the converter's table,
+which it checks.
 """
 
 from __future__ import annotations

@@ -294,6 +294,25 @@ storage.
 storage, quantities and complete unchanged integer-control C++;
 `tests/test_storage_by_declaration.py` gives one name to two variables.
 
+`na` has no type. A declaration without one cannot begin with it (`PF-E2061`), a
+function cannot end in it (`PF-E2111`), and a function's parameter without a type
+cannot be given it (`PF-E2112`). For a declaration an `if` or a `switch` whose
+every branch ends in `na` counts as `na`; `c ? na : na` does not, it is an int. A
+bool takes neither of them (`PF-E2042` to `PF-E2044`, `PF-E2069`). All of this is
+as TradingView has it (`tests/test_untyped_na_declaration.py`,
+`tests/test_bool_na_values.py`). Only an `na` that the script wrote counts
+(`_only_na` in `analyzer/base.py`): the one that stands for a request without
+data is never refused.
+
+What TradingView does with these is not recorded, so they are accepted: a method
+that ends in `na` and a function whose every branch does (as the condition of
+`?:` both are refused, `PF-E2044`), a method's parameter without a type, a
+parameter without a type that has a default value, a tuple that a method or a
+choice gives, a function that is never called, a declaration with a qualifier,
+such as `const x = na`, `c ? na : na` written to a bool field, and `na` as the
+first value of `array.new_bool()` or `matrix.new<bool>()` and in `unshift`,
+`insert` and `fill` of a list of bools.
+
 Registry builtins with verified keyword names
 (`IntrinsicFunc.keyword_names_verified`) declare their complete keyword set
 through their signature parameters. These names are validated before lowering
@@ -310,8 +329,8 @@ Argument ordering remains the separate PF-E2074 validation.
 `signatures.py` is the one table of what a built-in call takes: the arguments
 in their places, which of them are needed, how fixed a value must be where that
 is known, and the range of a number.
-`tests/test_one_table_of_arguments.py` compares it with the names that
-TradingView's compiler gives. Every call of `na()`, `nz()`, `fixnan()`, the
+`tests/test_one_table_of_arguments.py` compares it with TradingView's names
+and places. Every call of `na()`, `nz()`, `fixnan()`, the
 casts `int()`, `float()`, `bool()` and `string()`, `time()`, `time_close()`,
 `timestamp()`, the calendar functions such as `hour()`, `max_bars_back()` and
 `input()`, of `input.*`, `math.*`, `str.*`, `strategy.*`, `strategy.risk.*`,

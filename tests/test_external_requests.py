@@ -83,6 +83,17 @@ def test_display_only_values_are_inert(body):
     assert _reason(body + TRADE) is None
 
 
+@pytest.mark.parametrize("body", [
+    # The script compares a price with 5, not na.
+    'x = request.security("AAA:BBB", timeframe.period, close) == 5\nplot(x ? 1 : 0)\n',
+    # The price gives x its type, so the other branch may be na.
+    'x = if close > open\n    na\nelse\n'
+    '    request.security("AAA:BBB", timeframe.period, close)\nplot(x)\n',
+])
+def test_a_request_without_data_is_no_na_that_the_script_wrote(body):
+    assert transpile(HEAD + body)
+
+
 def test_methods_on_distinct_receivers_keep_their_bodies():
     first = ('method inspect(float x) =>\n'
              '    if other > x\n        runtime.error("missing")\n    x\n')

@@ -2,11 +2,11 @@
 
 ``signatures.py`` holds the arguments of each built-in in their order, which of
 them are needed, how fixed a value must be and the range of a number. The first
-test compares that table with the names TradingView's compiler gives
+test compares that table with TradingView's names and places
 (``fixtures/pine_v6_places.txt``).
 The others are made from the table by loops: each function once for each kind of
-mistake. The sentences they look for are the ones TradingView's compiler answers
-such a call with.
+mistake. The sentences they look for are the ones TradingView shows for such a
+call.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from pineforge_codegen.parser import Parser
 from pineforge_codegen.symbols import PineType
 
 
-# -- The table and TradingView's compiler ------------------------------------
+# -- The table and TradingView's names and places ----------------------------
 
 # Where the table is not TradingView's, and why.
 _DIFFERENT = {

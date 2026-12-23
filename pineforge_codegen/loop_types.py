@@ -568,8 +568,8 @@ def has_int_type(node, sources, bindings, passed):
 
 
 class _PineKindQuery(_CounterQuery):
-    """The kind that TradingView's compiler gives a number: ``61 / 2`` is an int
-    and keeps its half. ``declared`` gives the type of a field or an element."""
+    """The kind that a number has on TradingView: ``61 / 2`` is an int and keeps
+    its half. ``declared`` gives the type of a field or an element."""
 
     def __init__(self, sources, bindings, passed, declared):
         super().__init__(sources, bindings, {})

@@ -34,6 +34,8 @@ class TupleShape(NamedTuple):
     # The kind and the full type of each member; empty where none is known.
     types: tuple = ()
     specs: tuple = ()
+    # Where a written tuple gives nothing but ``na`` for a member, else None.
+    missing: tuple = ()
 
 
 class CallableResult(NamedTuple):

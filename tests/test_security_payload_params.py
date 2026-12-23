@@ -225,7 +225,9 @@ def test_only_the_fixed_argument_selects_the_simple_request():
     'x = g(x0)\n',
     # History of a literal, na, or another history read does not compile.
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(1.5)\n',
-    'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(na)\n',
+    # Only a parameter with a type takes na, as on TradingView (recorded on
+    # 23 December 2026).
+    'g(float _e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(na)\n',
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(close[1])\n',
     'prev = close[1]\n'
     'g(_e) => request.security(syminfo.tickerid, "D", _e[1])\nx = g(prev)\n',

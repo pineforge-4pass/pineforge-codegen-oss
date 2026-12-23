@@ -138,7 +138,7 @@ from .operators import (
 )
 from .callable_history_names import AUTHORED_LOCAL_NAMES
 from .value_bindings import ValueBindings
-from ..pine_spelling import AUTHORED_SCRIPT_NAMES
+from ..pine_spelling import AUTHORED_SCRIPT_NAMES, expr_start
 from ..unread_results import mark_unread_results
 from ..written_types import _results
 
@@ -5345,6 +5345,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             result = visitor(node)
             if isinstance(node, FuncCall):
                 self._check_nonnegative_literal_argument(node)
+                self._check_bool_elements(node)
                 self._check_builtin_enum_arguments(node)
                 self._check_argument_kinds(node)
             return result
@@ -5609,6 +5610,59 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             return
         self._collection_types[name] = spec
 
+    def _only_na(self, expr: ASTNode | None, choices: bool = False) -> NaLiteral | None:
+        """The first written ``na`` of a value that is nothing else: the word
+        itself, or an ``if`` or a ``switch`` whose every arm ends in one.
+        ``c ? na : na`` is an int on TradingView: it counts only with
+        ``choices``."""
+        if isinstance(expr, NaLiteral):
+            return expr if self._is_source_form(expr) else None
+        if isinstance(expr, Ternary) and choices:
+            arms = [expr.true_val, expr.false_val]
+        elif isinstance(expr, (IfStmt, SwitchStmt)):
+            bodies = ([expr.body, expr.else_body] if isinstance(expr, IfStmt)
+                      else [*(body for _, body in expr.cases), expr.default_body])
+            arms = [self._selection_terminal_expr(body) for body in bodies if body]
+        else:
+            return None
+        first = None
+        for arm in arms:
+            token = self._only_na(arm, choices)
+            if token is None:
+                return None
+            first = first or token
+        return first
+
+    def _is_missing(self, value: ASTNode | None) -> bool:
+        """Whether a value can only be ``na``, which no bool takes."""
+        return self._only_na(value, choices=True) is not None
+
+    def _check_result_type(self, definition: FuncDef) -> None:
+        """A function whose last value is ``na`` needs a type for it."""
+        from ..function_overloads import _written_name
+
+        value = self._selection_terminal_expr(definition.body)
+        if (isinstance(value, NaLiteral) and self._is_source_form(value)
+                and self._is_source_form(definition)):
+            name = _written_name(definition)
+            self._error(
+                f'The "{name}()" function cannot return "na" values '
+                "without specified types.",
+                value.loc,
+            )
+
+    def _refuse_untyped_na(
+        self, declaration: VarDecl | TupleAssign, location: SourceLocation | None,
+    ) -> None:
+        """A name the script declares without a type cannot start as ``na``. A
+        line made for a request can: it only names what the request asks for."""
+        if REQUESTED_LINE_ANNOTATION not in (declaration.annotations or {}):
+            self._error(
+                "Value with NA type cannot be assigned to a variable that was "
+                "defined without type keyword.",
+                location,
+            )
+
     def _bool_na_error(self, location: SourceLocation | None) -> None:
         self._error(
             "Invalid bool value: a bool cannot be na in Pine v6.",
@@ -5623,8 +5677,28 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             return
         hints = (definition.annotations or {}).get("param_type_hints", ())
         for hint, value in zip(hints, values):
-            if hint == "bool" and isinstance(value, NaLiteral):
-                self._bool_na_error(value.loc)
+            if hint == "bool" and self._is_missing(value):
+                self._bool_na_error(expr_start(value).loc or value.loc)
+
+    def _check_untyped_na_arguments(
+        self, definition: FuncDef, values: list[ASTNode | None], call: FuncCall,
+    ) -> None:
+        """A parameter without a type takes it from the call, and ``na`` has none."""
+        from ..function_overloads import _written_name
+
+        if not self._is_source_form(definition):
+            return
+        notes = definition.annotations or {}
+        for parameter, hint, default, value in zip(
+                definition.params, notes.get("param_type_hints", ()),
+                notes.get("param_defaults", ()), values):
+            if hint is None and default is None and self._only_na(value) is not None:
+                name = _written_name(definition)
+                self._error(
+                    f'Cannot call "{name}" with "na" as a value for a non-typified '
+                    f'argument. The argument "{parameter}" should be explicitly typified.',
+                    expr_start(call).loc or call.loc,
+                )
 
     _STRING_RETURNING_STR_FUNCTIONS = frozenset({
         "tostring", "format", "format_time", "lower", "upper", "replace",
@@ -5705,81 +5779,48 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             node.args[0].loc,
         )
 
-    def _check_bool_map_put_na(
-        self, node: FuncCall, obj: ASTNode, member: str,
-    ) -> None:
-        """A map of bool values cannot store a bare na: its value is a bool."""
-        if member != "put" or not self._is_source_form(node):
-            return
-        if isinstance(obj, Identifier) and obj.name == "map":
-            receiver = node.args[0] if node.args else node.kwargs.get("id")
-            value_index = 2
-        else:
-            receiver = obj
-            value_index = 1
-        value = (
-            node.args[value_index] if len(node.args) > value_index
-            else node.kwargs.get("value")
-        )
-        if receiver is None or not isinstance(value, NaLiteral):
-            return
-        spec = self._type_spec_from_expr(receiver)
-        if (spec is not None and spec.kind == "map"
-                and spec.value is not None and spec.value.kind == "primitive"
-                and spec.value.name == "bool"):
-            self._bool_na_error(value.loc)
+    def _check_bool_elements(self, node: FuncCall) -> None:
+        """A bool collection cannot start with or store ``na``."""
+        from ..codegen.tables import MATRIX_METHOD_KWARGS
 
-    def _check_bool_collection_na(
-        self, node: FuncCall, obj: ASTNode, member: str,
-    ) -> None:
-        """A bool array or matrix cannot receive a bare na element."""
-        if not self._is_source_form(node):
+        callee = node.callee
+        if not isinstance(callee, MemberAccess) or not self._is_source_form(node):
             return
-        receiver = None
-        value_index = None
-        if isinstance(obj, Identifier) and obj.name in {"array", "matrix"}:
-            receiver = node.args[0] if node.args else node.kwargs.get("id")
-            if obj.name == "array":
-                if member == "push":
-                    value_index = 1
-                elif member == "set":
-                    value_index = 2
-            elif member == "set":
-                value_index = 3
+        owner, member = callee.object, callee.member
+        namespace = ValueBindings.namespace_name(owner)
+        if namespace == "array" and member == "new":
+            slot, spec = "initial_value", self._type_spec_from_expr(node)
+            names, arguments = sigs.ARRAY_NEW_PARAMETERS, node.args
+        elif member in {"push", "set", "put"}:
+            arguments = (node.args if namespace in ("array", "matrix", "map")
+                         else [owner, *node.args])
+            slot, spec = "value", self._type_spec_from_expr(
+                arguments[0] if arguments else node.kwargs.get("id"))
+            if spec is None or (
+                    f"{method_receiver_type_name(spec)}.{member}" in self._method_signatures):
+                return  # Not a collection, or a method defined by the script.
+            names = {
+                "array": sigs.ARRAY_METHOD_PARAMETERS.get(member, ()),
+                "matrix": ("id", *MATRIX_METHOD_KWARGS.get(member, ())),
+                "map": sigs.MAP_FUNCTIONS["put"].param_names if member == "put" else (),
+            }.get(spec.kind, ())
         else:
-            receiver = obj
-            spec = self._type_spec_from_expr(receiver)
-            if spec is not None and spec.kind == "array":
-                if member == "push":
-                    value_index = 0
-                elif member == "set":
-                    value_index = 1
-            elif spec is not None and spec.kind == "matrix" and member == "set":
-                value_index = 2
-        if receiver is None or value_index is None:
             return
-        value = (
-            node.args[value_index] if len(node.args) > value_index
-            else node.kwargs.get("value")
-        )
-        if not isinstance(value, NaLiteral):
+        if spec is None or slot not in names:
             return
-        spec = self._type_spec_from_expr(receiver)
-        if (
-            spec is None
-            or spec.kind not in {"array", "matrix"}
-            or spec.element is None
-            or spec.element.kind != "primitive"
-            or spec.element.name != "bool"
-        ):
+        value = {**dict(zip(names, arguments)), **node.kwargs}.get(slot)
+        element = spec.value if spec.kind == "map" else spec.element
+        if element != TypeSpec.primitive("bool") or self._only_na(value) is None:
             return
+        if spec.kind == "map" or slot == "initial_value":
+            self._bool_na_error(value.loc)
         self._error(
             f"Cannot store a value of the 'na' type in {spec.kind}<bool>.",
             value.loc,
         )
 
     def _check_udt_constructor_bool_na(self, node: FuncCall) -> None:
-        """A user-defined bool field cannot be initialized with bare na."""
+        """A user-defined bool field cannot be initialized with na."""
         if not self._is_source_form(node):
             return
         callee = node.callee
@@ -5793,20 +5834,19 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         field_types = self._udt_field_type_specs.get(udt_name)
         if not field_types:
             return
-        field_names = list(field_types)
-        for index, field_name in enumerate(field_names):
-            field_spec = field_types[field_name]
-            if field_spec.kind != "primitive" or field_spec.name != "bool":
+        # A field of an own enum or a table has no kind here, but it has a place.
+        for index, field_name in enumerate(self._udt_fields[udt_name]):
+            if field_types.get(field_name) != TypeSpec.primitive("bool"):
                 continue
             value = (
                 node.args[index] if len(node.args) > index
                 else node.kwargs.get(field_name)
             )
-            if isinstance(value, NaLiteral):
+            if self._is_missing(value):
                 self._error(
                     f"Cannot call '{udt_name}.new' with a bare na value "
                     f"for bool field '{field_name}'.",
-                    value.loc,
+                    expr_start(value).loc or value.loc,
                 )
 
     def _record_parameter_default_scalar_types(
@@ -6084,18 +6124,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             )
 
     def _visit_VarDecl(self, node: VarDecl) -> PineType:
-        if (not node.is_var and not node.is_varip and node.type_hint is None
-                and isinstance(node.value, NaLiteral)
-                and (node.annotations or {}).get("bare_na_initializer")
+        if (node.type_hint is None
+                and self._only_na(node.value) is not None
                 and not (node.annotations or {}).get("qualifier")
                 and self._is_source_form(node)):
-            self._error(
-                "Value with NA type cannot be assigned to a variable that was "
-                "defined without type keyword.",
-                node.loc,
-            )
+            self._refuse_untyped_na(node, node.loc)
         if (node.type_hint == "bool"
-                and isinstance(node.value, NaLiteral)
+                and self._is_missing(node.value)
                 and self._is_source_form(node)):
             location = node.loc
             if (location is not None and node.value.loc is not None
@@ -6429,7 +6464,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 bool_na_assignment = (
                     node.op == ":="
                     and sym.pine_type == PineType.BOOL
-                    and isinstance(node.value, NaLiteral)
+                    and self._is_missing(node.value)
                     and self._is_source_form(node)
                 )
                 # On overlap, functions diagnose the parameter write first;
@@ -6628,6 +6663,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             )
             if name == "_":
                 continue
+            # A function's tuple with ``na`` at this place gives the name no type.
+            # What TradingView does with a method's tuple isn't known yet.
+            if (idx < len(shape.missing) and shape.missing[idx] is not None
+                    and isinstance(node.value, FuncCall)
+                    and isinstance(node.value.callee, Identifier)):
+                self._refuse_untyped_na(node, shape.missing[idx])
             outer_symbol = self._symbols.resolve(name)
 
             if self._global_scope and is_val_static:
@@ -7001,12 +7042,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     )
                     for expr, _ in iter_ast_nodes(f.default)
                 ):
-                    from ..pine_spelling import expr_start
                     self._error(
                         "The default value cannot be a function, variable or calculation.",
                         expr_start(f.default).loc or f.default.loc,
                     )
                 self._visit(f.default)
+                if (f.type_name == "bool" and self._is_missing(f.default)
+                        and self._is_source_form(node)):
+                    self._bool_na_error(expr_start(f.default).loc or f.default.loc)
         return PineType.VOID
 
     def _visit_EnumDecl(self, node) -> PineType:
@@ -8118,7 +8161,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         # Direct na equality is a separate Pine restriction, not an overload.
         if len(operands) == 2 and op in ("==", "!="):
             for operand in operands:
-                if isinstance(operand, NaLiteral):
+                if isinstance(operand, NaLiteral) and self._is_source_form(operand):
                     self._error(
                         'Cannot compare a value to "na" directly. '
                         'Use the "na()" function instead.',
@@ -8248,14 +8291,14 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         return operand_type
 
     def _check_bool_na_ternary(self, node: Ternary, pine_type: PineType) -> None:
-        """Reject a bare na arm once its selection is known to be bool."""
+        """Reject a missing arm once its selection is known to be bool."""
         if pine_type != PineType.BOOL or not self._is_source_form(node):
             return
         for arm in (node.true_val, node.false_val):
-            if isinstance(arm, NaLiteral):
+            if self._is_missing(arm):
                 self._error(
                     "Invalid ternary operator ?: a bool cannot be na in Pine v6.",
-                    arm.loc,
+                    expr_start(arm).loc or arm.loc,
                 )
 
     def _check_bool_na_selection(
@@ -8288,37 +8331,12 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         self, condition: ASTNode, condition_type: PineType,
     ) -> None:
         """A callable with only bare na returns cannot supply a bool condition."""
-        if (condition_type != PineType.NA
-                or not isinstance(condition, FuncCall)
-                or not self._is_source_form(condition)):
-            return
         definition = self._na_return_callables.get(id(condition))
-        if definition is None or not self._is_source_form(definition):
+        if (condition_type != PineType.NA or definition is None
+                or not self._is_source_form(condition)
+                or not self._is_source_form(definition)):
             return
-
-        def bare_return(expr: ASTNode | None) -> NaLiteral | None:
-            if isinstance(expr, NaLiteral):
-                return expr
-            if isinstance(expr, Ternary):
-                arms = [expr.true_val, expr.false_val]
-            elif isinstance(expr, IfStmt):
-                arms = [
-                    self._selection_terminal_expr(body)
-                    for body in (expr.body, expr.else_body) if body
-                ]
-            elif isinstance(expr, SwitchStmt):
-                arms = [
-                    self._selection_terminal_expr(body)
-                    for _, body in expr.cases
-                ]
-                if expr.default_body:
-                    arms.append(self._selection_terminal_expr(expr.default_body))
-            else:
-                return None
-            tokens = [bare_return(arm) for arm in arms]
-            return tokens[0] if tokens and all(tokens) else None
-
-        token = bare_return(self._selection_terminal_expr(definition.body))
+        token = self._only_na(self._selection_terminal_expr(definition.body), choices=True)
         if token is not None:
             self._bool_na_error(token.loc)
 
@@ -8355,13 +8373,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 self._type_spec_from_expr(node)
             )
         if self._is_source_form(node):
-            for arm, peer in (
-                (node.true_val, node.false_val),
-                (node.false_val, node.true_val),
+            for arm, peer, peer_type in (
+                (node.true_val, node.false_val, false_type),
+                (node.false_val, node.true_val, true_type),
             ):
-                if not isinstance(arm, NaLiteral):
+                if not self._is_missing(arm):
                     continue
-                peer_is_bool = PineType.BOOL in (result_type, structured_type)
+                peer_is_bool = PineType.BOOL in (peer_type, result_type, structured_type)
                 if not peer_is_bool and isinstance(peer, FuncCall):
                     # The primitive call query types casts without visiting arguments.
                     peer_is_bool = (
@@ -8467,7 +8485,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         parameter, value, argument_type = wrong
         parameter_type = str(parameter.type_spec or parameter.pine_type.value)
         name = parameter.name
-        from ..pine_spelling import expr_start
 
         self._error(
             f"Cannot call '{function_name}' with an argument of type {argument_type} "
@@ -8507,7 +8524,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     and self._is_source_form(node)
                     and self._value_bindings.declaration_bindings.get(id(obj)) is None
                     and member == "from" and node.kwargs):
-                from ..pine_spelling import expr_start
                 self._error(
                     "Functions that accept a variable number of arguments "
                     "cannot accept keyword arguments.",
@@ -8600,18 +8616,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                 return self._visit(node.args[0])
 
             # General member call (e.g., array.push, etc.)
-            if (isinstance(obj, Identifier) and obj.name == "array"
-                    and member == "new"
-                    and self._template_args_from_call(node) == ["bool"]
-                    and self._is_source_form(node)):
-                initial = (
-                    node.args[1] if len(node.args) > 1
-                    else node.kwargs.get("initial_value")
-                )
-                if isinstance(initial, NaLiteral):
-                    self._bool_na_error(initial.loc)
-            self._check_bool_map_put_na(node, obj, member)
-            self._check_bool_collection_na(node, obj, member)
             receiver_pine_type = self._visit(obj)
             visited_member_arg_types: dict[int, PineType] = {}
             for arg in node.args:
@@ -10414,5 +10418,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         if specs is None:
             specs = tuple(map(self._type_spec_from_expr, node.elements))
             kinds = self._tuple_value_types(node, specs)
-        self._tuple_shapes[id(node)] = TupleShape(len(kinds), kinds, tuple(specs))
+        missing = tuple(None if self._only_na(item) is None else node.loc
+                        for item in node.elements)
+        self._tuple_shapes[id(node)] = TupleShape(len(kinds), kinds, tuple(specs), missing)
         return PineType.FLOAT

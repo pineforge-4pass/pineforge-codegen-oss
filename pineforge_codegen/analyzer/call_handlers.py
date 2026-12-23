@@ -779,8 +779,12 @@ class CallHandlers:
         """What a request of ``value`` gives when that is several values. A
         member the definition leaves untyped is typed by this call."""
         shape = self._tuple_shape(value)
-        if (shape is None or PineType.UNKNOWN not in shape.types
-                or not isinstance(value, FuncCall)):
+        if shape is None:
+            return None
+        # A name may hold a missing member of a request; only that of a tuple
+        # the script takes apart itself needs a type.
+        shape = shape._replace(missing=())
+        if PineType.UNKNOWN not in shape.types or not isinstance(value, FuncCall):
             return shape
         return shape._replace(types=self._security_callsite_tuple_types(value, shape.types))
 
@@ -2045,6 +2049,7 @@ class CallHandlers:
                     visited_types[id(arg)] = self._visit(arg)
 
         self._check_bool_na_parameters(func_def, bound_args)
+        self._check_untyped_na_arguments(func_def, bound_args, node)
         self._check_typed_parameter_mismatches(
             func_def, bound_args, func_name,
         )
@@ -2394,5 +2399,6 @@ class CallHandlers:
             return_type = self._primitive_pine_type_from_spec(exact_return)
 
         if return_type == PineType.NA:
+            self._check_result_type(func_def)
             self._na_return_callables[id(node)] = func_def
         return return_type

@@ -687,9 +687,6 @@ class Parser:
         self._consume(TokenType.EQUALS)
         value = self._parse_expression()
         first = VarDecl(name=name_tok.value, value=value)
-        # Parentheses disappear from the AST; retain only bare-token provenance.
-        if isinstance(value, NaLiteral) and self.tokens[self.pos - 1].type == TokenType.NA:
-            first.annotations = {"bare_na_initializer": True}
         self._retain_declaration_names(first, name_tok)
         self._set_loc(first, start_tok)
 
@@ -720,8 +717,6 @@ class Parser:
             self._consume(TokenType.EQUALS)
             v = self._parse_expression()
             d = VarDecl(name=n.value, value=v)
-            if isinstance(v, NaLiteral) and self.tokens[self.pos - 1].type == TokenType.NA:
-                d.annotations = {"bare_na_initializer": True}
             self._retain_declaration_names(d, n)
             decls.append(self._set_loc(d, st))
         return decls
