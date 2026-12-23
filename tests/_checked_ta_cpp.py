@@ -326,6 +326,9 @@ _FIXED_LENGTH_CACHE = re.compile(
 _PREVIOUS_CLOSE_ARGUMENTS = (
     ", prev_chart_close()",
     ", (i > 0 ? bars[i - 1].close : na<double>())",
+    # expectation corrected: named in the receipt's list of what a script reads -> not named,
+    # because no script reads it any more.
+    '\\"prev_chart_close\\",',
 )
 
 
