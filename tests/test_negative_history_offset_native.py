@@ -13,6 +13,7 @@ from tests._legacy_cpp import (
     legacy_request_clears, legacy_tickerid_cpp, with_range_loops, without_loop_watchdog,
 )
 from tests._numeric_expected import prior_array_index_checks
+from tests._reference_hunks import with_host_read, with_the_engines_session_flag
 from tests.test_bool_string_inference import _messages, _run_native, native_env
 
 
@@ -382,6 +383,13 @@ def test_other_scripts_keep_complete_reference_cpp(tmp_path, shape):
     if shape == "discarded_iteration_offset":
         # The loop asks for the array's size in each pass (issue #827).
         cpp = with_range_loops(without_loop_watchdog(cpp))
+    if shape == "session_constant":
+        # expectation corrected: the script's own session test -> the engine's flag, because
+        # the engine answers for every bar. The flag's past is pushed or updated.
+        before["cpp"] = with_the_engines_session_flag(before["cpp"], 2)
+        for name in ("current_bar_", "syminfo_"):
+            # Nothing but that test read the bar and the symbol.
+            cpp = with_host_read(cpp, name)
     if shape == "collection_constant":
         cpp = prior_array_index_checks(cpp, require_all=True)
     # ``no_history`` and ``ta_constants`` build their ta.sma and ta.highest
