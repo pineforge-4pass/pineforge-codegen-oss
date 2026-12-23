@@ -17,7 +17,7 @@ page, [Warnings and notes](warnings.md).
 - [Reading the script](#reading-the-script): 47
 - [What PineForge does not support](#what-pineforge-does-not-support): 58
 - [Names and types](#names-and-types): 86
-- [Other symbols and timeframes](#other-symbols-and-timeframes): 115
+- [Other symbols and timeframes](#other-symbols-and-timeframes): 116
 - [Imported libraries](#imported-libraries): 36
 - [Earlier values of arrays and maps](#earlier-values-of-arrays-and-maps): 72
 - [Indicators](#indicators): 4
@@ -2715,6 +2715,16 @@ an earlier value of request.<request_name>() can be read in request.security() o
 This request has one value for each bar of the chart, and a requested bar takes that of its last chart bar. With lookahead, in request.security\_lower\_tf and in a request inside another one a bar is worked out at another time; with gaps the value can stand on an earlier bar.
 
 **What to do:** Leave lookahead and gaps out, or use barmerge.lookahead\_off and barmerge.gaps\_off.
+
+### PF-E3126
+
+```text
+request.<request_name>() changes '<name>' in its expression, but PineForge can't make that change on the chart from here
+```
+
+TradingView works out the expression of a request on the chart as well, so a list or an object that it changes is changed there, too. PineForge does the same for a request that every bar makes, on a line of its own. Elsewhere the chart would keep the old content, so the script is refused.
+
+**What to do:** Write the request on a line of its own and use its value here. Every bar has to run that line once: it can't stand in an if, a switch or a loop, or in a function that is called there. And its expression can't hold another request.
 
 ### PF-E5088
 

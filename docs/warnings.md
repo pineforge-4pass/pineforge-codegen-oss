@@ -13,7 +13,7 @@ your script. Messages that stop a script are on the page
 
 - [What PineForge does not support](#what-pineforge-does-not-support): 52
 - [Names and types](#names-and-types): 13
-- [Other symbols and timeframes](#other-symbols-and-timeframes): 11
+- [Other symbols and timeframes](#other-symbols-and-timeframes): 12
 - [The conversion itself](#the-conversion-itself): 5
 - [Codes of earlier versions](#codes-of-earlier-versions): 119
 
@@ -714,6 +714,16 @@ A request inside another request is calculated as on the chart, because it canno
 PineForge calculates a request inside another one on the bars of the outer one, as TradingView does. It cannot yet if the outer one has Heikin-Ashi bars or one of the two is of another symbol: the inner one is then the chart's, and its value can differ.
 
 **What to do:** Write it as a request of its own, outside the other one, with its symbol and timeframe.
+
+### PF-W3018
+
+```text
+request.<request_name>() changes '<name>' in its expression, but on the chart '<name>' stays as it was. On TradingView it changes there, too.
+```
+
+TradingView works out the expression of a request on the chart as well, so what it changes is changed there, too. PineForge does the same for a request that every bar makes, on a line of its own. Elsewhere the chart keeps the list or the object as it was, until the next bar makes it anew.
+
+**What to do:** Write the request on a line of its own and use its value here. Every bar has to run that line once: it can't stand in an if, a switch or a loop, or in a function that is called there. And its expression can't hold another request.
 
 ## The conversion itself
 

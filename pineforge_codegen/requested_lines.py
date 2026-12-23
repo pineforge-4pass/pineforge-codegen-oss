@@ -24,7 +24,9 @@ script, a copy of the expression stands between the new line and the statement
     x = request.security(syminfo.tickerid, "60", pf_requested1)
 
 That copy is a line like any other. The request of its own expression sees the
-lines above its new line alone, so it runs the expression once.
+lines above its new line alone, so it runs the expression once. Where a request
+can't have such a copy, the script is refused, or gets a warning if each bar makes
+the list or the object anew (``RequestedRunEmitter.settle_chart_turns``).
 
 The line stands ahead of the statement that makes the request. For a request in
 a function that is the first statement that leads to the function. The function
@@ -59,8 +61,10 @@ from .limits import syntax_children
 from .security_contexts import (
     CHART_TURN_ANNOTATION, DEAD_ANNOTATION, OBJECT_PARTS_ANNOTATION, OWN_LINES_ANNOTATION,
     REQUESTED_LINE_ANNOTATION, WRITTEN_PAYLOAD_ANNOTATION, PayloadNames, ScriptIndex,
-    _request_name, _request_payload, _walk, chart_turn_of, replace_nodes, request_key, taken_names,
+    _callee_name, _reached, _request_name, _request_payload, _walk, chart_turn_of, replace_nodes,
+    request_key, taken_names,
 )
+from .written_types import DRAWN_TYPES, _results, compact_type, element_type
 
 
 def authored_payload(record: dict):
@@ -136,7 +140,8 @@ def requests_with_a_turn(prog: ScriptIndex) -> list[tuple]:
 
     A request that a bar can pass by, or make more than once, is none of them:
     what TradingView does there isn't recorded. Nor is one in the first value
-    of a ``var``, or one whose expression makes a request itself."""
+    of a ``var``, or one whose expression makes a request itself
+    (``_requests_without_a_turn``)."""
     inner = _asked_by_requests(prog)
     on_every_bar = {id(call) for call in prog.calls_every_run_makes()}
     found = []
@@ -158,14 +163,17 @@ def requests_with_a_turn(prog: ScriptIndex) -> list[tuple]:
 def write_chart_turns(program: Program, payloads: PayloadNames) -> None:
     """Write what the requests in ``payloads.runs`` ask for as lines that the
     chart runs, for each of ``requests_with_a_turn``. Such a line stands ahead
-    of the statement that makes the request."""
-    if not payloads.runs:
+    of the statement that makes the request. What the other requests change
+    goes to ``payloads.turnless``."""
+    if not any(map(_request_name, _walk(program))):
         return
     prog = ScriptIndex(program)
+    turns = [turn for turn in (requests_with_a_turn(prog) if payloads.runs else ())
+             if request_key(turn[2]) in payloads.runs]
+    payloads.turnless = _requests_without_a_turn(
+        prog, {id(request) for _function, _stmt, request in turns}, payloads.traced)
     fresh = _names_after("pf_turn", prog)
-    for function, stmt, request in requests_with_a_turn(prog):
-        if request_key(request) not in payloads.runs:
-            continue
+    for function, stmt, request in turns:
         body = (function or program).body
         at = next(index for index, item in enumerate(body) if item is stmt)
         body[at:at] = _turns_of(prog, request, fresh)
@@ -187,6 +195,26 @@ def _turns_of(prog: ScriptIndex, request: FuncCall, fresh) -> list:
         turns.append(TupleAssign(names=[fresh() for _place in range(size)], value=value, **kept)
                      if size else VarDecl(name=fresh(), value=value, **kept))
     return turns
+
+
+def _requests_without_a_turn(prog: ScriptIndex, turned: set[int], traced) -> list[tuple]:
+    """What the requests that are not ``turned`` change outside of their
+    expression, where the chart would have to change it too: ``(request, name,
+    whether the script makes what the name holds anew on each bar)``."""
+    reached = {None, *_reached(prog, traced)}
+    found: dict[tuple, tuple] = {}
+    for owner, requests in prog.requests.items():
+        for request in requests:
+            if owner in reached and id(request) not in turned:
+                for name in _changed_names(prog, _request_payload(request)):
+                    declared = prog.decls.get(name)
+                    written = name[-1] if declared is None else declared.name
+                    found.setdefault((request_key(request), written), (request, name))
+    if not found:
+        return []
+    stores = [store for node in _walk(prog.program) for store in _stores(prog, node)]
+    return [(found[place][0], place[1], _is_made_on_each_bar(prog, found[place][1], stores))
+            for place in sorted(found)]
 
 
 def turns_without_lines(program: Program, payloads: PayloadNames) -> set[tuple]:
@@ -475,7 +503,151 @@ def _changes_outside(prog: ScriptIndex, value) -> bool:
             for param in prog.funcs[function].params if ("param", function, param) in changed
             for held in [_holder(prog.param_arg(function, call, param))] if id(held) in prog.refs}
     around = {prog.refs.get(id(node)) for node in _walk(value)}
-    return any(name[0] == "global" or name in around for name in changed)
+    return (any(name[0] == "global" or name in around for name in changed)
+            or bool(_changed_names(prog, value)))
+
+
+def _changed_names(prog: ScriptIndex, value) -> set[tuple]:
+    """The names outside of ``value`` whose list or object holds something else
+    once ``value`` is worked out. ``_changes_outside`` also counts a call that
+    only reads such a thing or copies it, and a drawing: a turn on the chart
+    costs nothing there. This one tells them apart."""
+    nodes, entered, pending = [], set(), [value]
+    while pending:
+        for node in _walk(pending.pop()):
+            nodes.append(node)
+            for definition in _definitions(prog, node):
+                if id(definition) not in entered:
+                    entered.add(id(definition))
+                    pending.append(definition.body)
+    changed = {name for node in nodes for name in _shared_names(prog, _written_into(prog, node))}
+    if not changed:
+        return changed
+    holds: dict[tuple, set[tuple]] = {}
+    for node in nodes:
+        for names, given in _stores(prog, node):
+            for name in names:
+                holds.setdefault(name, set()).update(_shared_names(prog, given))
+    pending = list(changed)
+    while pending:
+        more = holds.get(pending.pop(), set()) - changed
+        changed |= more
+        pending += more
+    around = {prog.refs.get(id(node)) for node in _walk(value)}
+    return {name for name in changed if name[0] == "global" or name in around}
+
+
+def _definitions(prog: ScriptIndex, call) -> list:
+    """The functions and methods of the script that ``call`` can mean, any that
+    can take its receiver where the analysis hasn't told them apart yet."""
+    from .function_overloads import _fits
+
+    if not isinstance(call, FuncCall):
+        return []
+    if id(call) in prog.call_ids and prog.call_target(call) not in prog.overloaded:
+        return [prog.funcs[prog.call_target(call)]]
+    named = prog.named.get(_callee_name(call), ())
+    dotted = isinstance(call.callee, MemberAccess)
+    if not named or dotted and ValueBindings.namespace_name(call.callee.object) is not None:
+        return []
+    receiver = prog.type_of(call.callee.object if dotted else next(iter(call.args), None))
+    return [stmt for stmt in named if not dotted and isinstance(stmt, FuncDef)
+            or isinstance(stmt, MethodDef) and _fits(receiver, compact_type(stmt.type_name))]
+
+
+def _written_into(prog: ScriptIndex, node):
+    """What ``node`` itself writes into: the object of a field, or the list that
+    a built-in call changes. None where it writes into neither."""
+    from .codegen.requested_run import _CHANGING_METHODS
+
+    if isinstance(node, Assignment):
+        return getattr(node.target, "object", None)
+    if (not isinstance(node, FuncCall) or not isinstance(node.callee, MemberAccess)
+            or node.callee.member not in _CHANGING_METHODS or _definitions(prog, node)):
+        return None
+    space = ValueBindings.namespace_name(node.callee.object)
+    if space is None:
+        return node.callee.object
+    if space not in ("array", "map", "matrix"):
+        return None
+    return node.args[0] if node.args else node.kwargs.get("id", node.kwargs.get("id1"))
+
+
+def _stores(prog: ScriptIndex, node) -> list[tuple]:
+    """``(names, value)`` for each place where ``node`` puts a value: what the
+    value knows, the names know from then on."""
+    from .function_overloads import _bind
+
+    if isinstance(node, (VarDecl, TupleAssign)):
+        return [(prog.declared(node), node.value)]
+    if isinstance(node, ForInStmt):
+        return [(prog.declared(node), node.iterable)]
+    if isinstance(node, Assignment):
+        return [(_shared_names(prog, node.target), node.value)]
+    if not isinstance(node, FuncCall):
+        return []
+    into = _shared_names(prog, _written_into(prog, node))
+    stores = [(into, value) for value in (*node.args, *node.kwargs.values()) if into]
+    for definition in _definitions(prog, node):
+        key = prog.definition_key(definition)
+        owner = key if key in prog.funcs else definition.name
+        stores += [({("param", owner, definition.params[index])}, value)
+                   for index, value in (_bind(definition, node) or {}).items()]
+    return stores
+
+
+def _shared_names(prog: ScriptIndex, value) -> set[tuple]:
+    """The names that know the list or the object that ``value`` is, or one that
+    it holds. Nobody can change a plain value, and a drawing is no part of it."""
+    names: set[tuple | None] = set()
+    seen: set[int] = set()
+    pending = [value]
+    while pending:
+        for node in _results(pending.pop()):
+            if id(node) in seen or prog.is_plain(node) or prog.type_of(node) in DRAWN_TYPES:
+                continue
+            seen.add(id(node))
+            if isinstance(node, Identifier):
+                names.add(prog.refs.get(id(node)))
+            elif isinstance(node, (MemberAccess, Subscript)):
+                pending.append(node.object)
+            elif isinstance(node, (VarDecl, TupleAssign)):
+                pending.append(node.value)
+            elif isinstance(node, TupleLiteral):
+                pending += node.elements
+            elif definitions := _definitions(prog, node):
+                pending += [definition.body for definition in definitions]
+            elif (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+                    and not _request_name(node) and not _makes_apart(prog, node)):
+                pending += [node.callee.object, *node.args, *node.kwargs.values()]
+    return names - {None}
+
+
+def _makes_apart(prog: ScriptIndex, call: FuncCall) -> bool:
+    """Whether what the built-in ``call`` gives is new and shares nothing with
+    what it is made from. ``slice`` cuts a window out of a list, ``concat`` gives
+    the first list, and ``get`` an object as it stands in there."""
+    method = call.callee.member
+    new = method in ("copy", "new") or element_type(prog.type_of(call)) is not None
+    return new and method not in ("slice", "concat") and prog.holds_plain(call)
+
+
+def _is_made_on_each_bar(prog: ScriptIndex, name: tuple, stores: list[tuple]) -> bool:
+    """Whether the script makes the list or the object of ``name`` anew on each
+    bar: neither the name nor one behind it keeps its value from the bar before.
+    ``stores`` are the ``_stores`` of the whole script."""
+    seen, pending = {name}, [name]
+    while pending:
+        name = pending.pop()
+        declared = prog.decls.get(name)
+        if declared is not None and (declared.is_var or declared.is_varip):
+            return False
+        for names, value in stores:
+            if name in names:
+                behind = _shared_names(prog, value) - seen
+                seen |= behind
+                pending += behind
+    return True
 
 
 def _lines_for(prog: ScriptIndex, payload, fresh, loc) -> tuple[list, object]:

@@ -61,9 +61,15 @@ between the line of the request's own and the statement
 (`requested_lines.write_chart_turns`). Each bar of the chart runs it, and so does
 each request below. The request itself sees only what stands above its own line,
 so it runs the expression once. A request that a bar can pass by or make more
-than once (in a block or a loop, in an arm of `?:`, behind `and` or `or`) has no
-such line yet, since what TradingView does there isn't recorded
-(`tests/test_requested_objects.py`).
+than once has no such line, since what TradingView does there isn't recorded: in
+a block or a loop, in an arm of `?:`, behind `and` or `or`, in the first value of
+a `var`, or in a function that is called from there. Nor has one whose expression
+makes a request itself, or whose lines can't run on the requested bars. The chart
+would keep the old content there without a word, so the script is refused
+(PF-E3126), and the message names the list or the object. Where each bar makes it
+anew, nothing in it outlives the bar: such a script runs as before, the chart
+reads what the bar made, and a warning names it (PF-W3018;
+`requested_run.settle_chart_turns`, `tests/test_requested_objects.py`).
 
 The position, the orders and the trades belong to the chart alone, so a request
 that comes to one of them has the chart's value. A warning names each such value

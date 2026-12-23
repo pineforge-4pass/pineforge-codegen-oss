@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import pytest
 
+from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen.errors import CompileError
 from tests.test_requested_loop_state import HOURS as OPEN_HOURS, _request_run
 from tests.test_requests_in_functions import HEAD, HOURS, NA, _shown
 
@@ -233,15 +235,19 @@ LEFT_ON_THE_CHART = {
         STAYS + "taken() => q.pop()\n", ["taken()"], "q.size()", lambda bar, close: 50 - bar),
     "a_list_that_a_function_fills": (
         FILLS, ["adds()"], "100 * a.size() + a.last()", lambda bar, close: 100 * bar + close),
+    "a_list_with_a_second_name_in_a_function": (
+        STAYS + "taken() =>\n    list = q\n    list.pop()\n", ["taken()"], "q.size()",
+        lambda bar, close: 50 - bar),
     "an_object": (COUNTS, ["ofObject()"], "box.count", lambda bar, close: bar),
     "a_map": (COUNTS, ["ofMap()"], 'nz(held.get("n"))', lambda bar, close: bar),
 }
 
-# A way to ask, the parts of 15 minutes in each bar of the chart, and its timeframe.
+# A way to ask, the parts of 15 minutes in each bar of the chart, and its timeframe. The
+# finer request asks for a sum: it doesn't know yet what kind of value a list's method gives.
 ASKED = {
     "an_hour": ('request.security(syminfo.tickerid, "60", {})', 4, "15"),
     "the_charts_own_bars": ("request.security(syminfo.tickerid, timeframe.period, {})", 4, "15"),
-    "finer_bars": ('request.security_lower_tf(syminfo.tickerid, "15", {})', 3, "45"),
+    "finer_bars": ('request.security_lower_tf(syminfo.tickerid, "15", {} + 0)', 3, "45"),
 }
 
 
@@ -271,6 +277,105 @@ else
     strategy.close_all()
 """, ["held"], HOURS, parts=parts, chart=chart)
     assert bars == [[0 if bar % 2 else bar] for bar in range(1, 21)]
+
+
+HOUR = 'request.security(syminfo.tickerid, "60", {})'
+# Where a bar can pass the request ``@`` by, or make it more than once.
+PLACES = {
+    "a_block": "float asked = na\nif bar_index % 2 == 0\n    asked := @\n",
+    "a_loop": "float asked = na\nfor turn = 1 to 2\n    asked := @\n",
+    "an_arm": "asked = bar_index % 2 == 0 ? @ : -1\n",
+    "behind_and": "asked = bar_index % 2 == 0 and @ > 0 ? 1 : 0\n",
+    "the_first_value_of_a_var": "var asked = @\n",
+    "a_function_called_in_a_block": (
+        "asks() => @\nfloat asked = na\nif bar_index % 2 == 0\n    asked := asks()\n"),
+}
+COUNTER = """type Counter
+    int count = 0
+method adds(Counter self) =>
+    self.count += 1
+    self.count
+"""
+# For each row lines of a script, what a request asks for, the name of what it changes
+# there, and the place of the request.
+NOT_ON_THE_CHART = {
+    "an_object": (COUNTS, "ofObject()", "box", "a_block"),
+    "an_object_by_a_method": (
+        COUNTER + "var Counter kept = Counter.new()\n", "kept.adds()", "kept", "a_block"),
+    "an_object_in_a_list": (
+        COUNTER + "var kept = array.from(Counter.new())\n"
+        "adds() =>\n    one = kept.get(0)\n    one.count += 1\n    one.count\n",
+        "adds()", "kept", "a_block"),
+    "a_map": (COUNTS, "ofMap()", "held", "a_block"),
+    "a_matrix": (COUNTS, "ofMatrix()", "grid", "a_block"),
+    "a_list": (STAYS, "q.pop()", "q", "a_block"),
+    "a_list_that_a_function_is_given": (
+        STAYS + "taken(list) => list.pop()\n", "taken(q)", "q", "a_block"),
+    "a_list_that_a_function_fills": (FILLS, "adds()", "a", "a_block"),
+    "another_name_of_a_list": (STAYS + "other = q\n", "other.pop()", "other", "a_block"),
+    **{f"in_{place}": (STAYS, "q.pop()", "q", place) for place in PLACES
+       if place not in ("a_block", "a_loop")},
+    # On a line of its own, but the expression makes a request itself.
+    "around_another_request": (
+        STAYS, 'q.pop() + request.security(syminfo.tickerid, "240", close)', "q", None),
+    # The lines above the request can't run on the hour: the way to it fills the list.
+    "behind_a_line_of_its_function": (
+        STAYS + "asks() =>\n    q.push(1)\n    @\n", "q.pop()", "q", None),
+}
+
+
+@pytest.mark.parametrize("name", list(NOT_ON_THE_CHART))
+def test_a_request_is_refused_where_the_chart_would_keep_what_it_changes(name):
+    lines, expression, kept, place = NOT_ON_THE_CHART[name]
+    stands = PLACES[place] if place else "asked = asks()\n" if "@" in lines else "asked = @\n"
+    script = (HEAD + lines + stands).replace("@", HOUR.format(expression)) + "plot(asked)\n"
+    with pytest.raises(CompileError) as refused:
+        transpile(script)
+    line = script[:script.index("request.")].count("\n") + 1
+    assert [(found.code, found.location.line, found.args)
+            for found in refused.value.diagnostics] == [
+        ("PF-E3126", line, {"request_name": "security", "name": kept})]
+
+
+# What each bar makes anew, how a request changes it, and what the chart reads of it: what
+# it read in earlier versions, the list or the object as the bar made it.
+MADE_ANEW = {
+    "a_list": ("kept = array.from(1, 2, 3, 4)\n", "kept.pop()", "kept.size()", 4),
+    "a_list_by_a_function": (
+        "kept = array.from(1, 2, 3, 4)\ntaken() => kept.pop()\n", "taken()", "kept.size()", 4),
+    "an_object": (COUNTER + "Counter kept = Counter.new()\n", "kept.adds()", "kept.count", 0),
+}
+
+
+@pytest.mark.parametrize("place", list(PLACES))
+@pytest.mark.parametrize("name", list(MADE_ANEW))
+def test_what_each_bar_makes_anew_has_a_warning_there(name, place):
+    lines, expression, _read, _left = MADE_ANEW[name]
+    script = HEAD + lines + PLACES[place].replace("@", HOUR.format(expression)) + "plot(asked)\n"
+    line = script[:script.index("request.")].count("\n") + 1
+    assert [(found.code, found.location.line, found.args)
+            for found in transpile_full(script)["diagnostics"] if found.code == "PF-W3018"] == [
+        ("PF-W3018", line, {"request_name": "security", "name": "kept"})]
+
+
+@pytest.mark.parametrize("name", list(MADE_ANEW))
+def test_what_each_bar_makes_anew_stays_there_as_the_bar_made_it(name):
+    lines, expression, read, left = MADE_ANEW[name]
+    script = lines + PLACES["a_block"].replace("@", HOUR.format(expression)) + f"left = {read}\n"
+    assert _shown(script, ["left"], HOURS, parts=4, chart="15") == [[left]] * 20
+
+
+@pytest.mark.parametrize("lines, expression", [
+    (STAYS, "q.slice(0, 3).sum()"),
+    (STAYS + "sorted() =>\n    list = q.copy()\n    list.sort()\n    list.get(25)\n", "sorted()"),
+    ("own() =>\n    list = array.new<float>()\n    list.push(close)\n    list.size()\n", "own()"),
+    (COUNTER + "var Counter kept = Counter.new()\nmethod twice(Counter self) => 2 * self.count\n",
+     "kept.twice()"),
+], ids=["a_part_of_a_list", "a_copy_of_a_list", "a_functions_own_list", "a_method_that_reads"])
+def test_a_request_that_only_reads_what_the_script_keeps_has_no_such_message(lines, expression):
+    stands = PLACES["a_block"].replace("@", HOUR.format(expression))
+    found = transpile_full(HEAD + lines + stands + "plot(asked)\n")["diagnostics"]
+    assert "PF-W3018" not in [message.code for message in found]
 
 
 def test_an_hour_counts_once_where_each_chart_bar_has_a_fill():

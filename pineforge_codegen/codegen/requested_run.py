@@ -36,21 +36,26 @@ from ..ast_nodes import (
     Assignment, ForInStmt, FuncCall, Identifier, MemberAccess, Subscript, TupleAssign,
     TupleLiteral, VarDecl,
 )
+from ..diagnostic_codes import render_diagnostic
 from ..errors import CompileError, Diagnostic, Phase
 from ..external_requests import request_place
 from ..limits import iter_ast_nodes
-from ..pine_spelling import _matching_paren
+from ..pine_spelling import _matching_paren, expr_start
 from ..requested_lines import request_places, requests_with_a_turn
-from ..security_contexts import REQUESTED_LINE_ANNOTATION, _request_payload
+from ..security_contexts import REQUESTED_LINE_ANNOTATION, _request_name, _request_payload
 from .drawing import DRAWING_COLLECTED
-from .graph_journal import MAP_READ, MATRIX_READ
+from .graph_journal import (
+    MAP_DELTA, MAP_FULL, MAP_READ, MATRIX_DELTA, MATRIX_EAGER, MATRIX_FULL, MATRIX_MIXED,
+    MATRIX_READ,
+)
 from .helpers import cpp_code_only
 from .host_members import HOST_MEMBER_NAMES
 from .memory_sites import _REQUEST_CONTEXTS
 from .object_memory import _member_types, object_lines, requested_collector
 from .run_stops import list_room
 from .tables import (
-    ARRAY_JOURNAL_READ_METHODS, DRAWING_ARENA, SECURITY_BAR_FIELD_EXPRS, TIMEZONE_LAMBDA_BODIES,
+    ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS, ARRAY_JOURNAL_READ_METHODS,
+    DRAWING_ARENA, SECURITY_BAR_FIELD_EXPRS, TIMEZONE_LAMBDA_BODIES,
 )
 
 
@@ -117,6 +122,9 @@ _SHARED = re.compile(r"\b(PineMap|PineMatrix|PineGenericMatrix|_PFArrayField)\b"
 _READ_METHODS = {
     "array": ARRAY_JOURNAL_READ_METHODS - {"slice"}, "map": MAP_READ, "matrix": MATRIX_READ}
 _ANY_READ_METHOD = frozenset().union(*_READ_METHODS.values())
+_CHANGING_METHODS = frozenset().union(
+    ARRAY_JOURNAL_DELTA_METHODS, ARRAY_JOURNAL_FULL_METHODS, MAP_DELTA, MAP_FULL,
+    MATRIX_DELTA, MATRIX_EAGER, MATRIX_FULL, MATRIX_MIXED)
 
 
 def _read(code: str) -> tuple[frozenset, frozenset]:
@@ -255,6 +263,8 @@ class RequestedRunEmitter:
         # The requests whose values the evaluators can only take from the
         # chart: the translation that follows gives them lines of their own.
         self.requests_to_run: set[tuple] = set()
+        # What the requests change without the chart (``PayloadNames.turnless``).
+        self.turnless: list[tuple] = []
         # By request and name: what the evaluator holds in the place of a name
         # that it can't read, the refusal, the request, and whether the name is
         # a parameter (``_security_unread_name``).
@@ -836,6 +846,26 @@ class RequestedRunEmitter:
         error.unread_in_payload = any(parameter for *_rest, parameter in unread)
         error.request_place = request_place(unread[0][2].get("loc"))
         raise error
+
+    def settle_chart_turns(self) -> None:
+        """Refuse the script where a request changes a list or an object that
+        the chart keeps, and no line of the chart does the same (``turnless``).
+        Where each bar makes it anew, the script runs as it always did, with a
+        warning. Only the translation that stands is asked: one before it can
+        still leave out a line that the next one writes."""
+        refusals = []
+        for request, name, each_bar in self.turnless:
+            at, values = expr_start(request), {"request_name": _request_name(request), "name": name}
+            if each_bar:
+                self._codegen_warning(at, *render_diagnostic("PF-W3018", values))
+            else:
+                refusals.append(self._codegen_error_diagnostic(
+                    at, *render_diagnostic("PF-E3126", values)))
+        if refusals:
+            error = CompileError(refusals)
+            # Nor would a translation without the request do.
+            error.limit = True
+            raise error
 
     def _needs_requested_lines(self, item: dict, text: list[str]) -> bool:
         """Whether the evaluator of ``item`` works something out from the

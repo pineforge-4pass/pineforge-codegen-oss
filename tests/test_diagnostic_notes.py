@@ -379,6 +379,8 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E3125",  # The past, in a request, of one that only the chart's bars have.
                      "PF-W3014", "PF-W3015",  # What a request takes from the strategy, and an order in it.
                      "PF-W3016",  # A request inside another one that cannot run on its bars.
+                     # A list or an object that a request changes, and the chart from there can't.
+                     "PF-E3126", "PF-W3018",
                      "PF-E5093",  # max_bars_back(): num must resolve to a positive compile-time integer.
                      "PF-E5094",  # A capacity option must be an integer of at least its minimum, or None.
                      "PF-E5095",  # A constant history offset cannot fit history_capacity.

@@ -98,7 +98,9 @@ def _generate_named(script: tuple, options: dict):
     translation refuses the script or gives every call one value. What the
     script gets first stands if none of them can translate it. A refusal that
     waits for the C++ knows the requests that need such lines
-    (``_settle_unread_names``); any other one leaves each of them in question."""
+    (``_settle_unread_names``); any other one leaves each of them in question.
+    The translation that stands says what its requests change without the chart
+    (``settle_chart_turns``)."""
     payloads = PayloadNames()
     result = refusal = None
     try:
@@ -117,11 +119,12 @@ def _generate_named(script: tuple, options: dict):
         except Exception as error:  # noqa: BLE001 -- the first answer stands unless out of budget
             if getattr(error, "limit", False):
                 raise
-    if answer is not None:
-        return answer
-    if refusal is not None:
-        raise refusal
-    return result
+    if answer is None:
+        if refusal is not None:
+            raise refusal
+        answer = result
+    answer[0].settle_chart_turns()
+    return answer
 
 
 def _generate_requested_lines(script: tuple, options: dict, wanted, *, made: bool):
@@ -386,6 +389,7 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
                     )
                     for finding in findings[:20]
                 ])
+            gen.turnless = payloads.turnless
             return gen, ctx, cpp, support_diagnostics, sites
         # Only uncloned functions ask, so the set grows each time and the
         # loop ends by the time every function that reads a flag at an

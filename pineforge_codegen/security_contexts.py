@@ -160,6 +160,7 @@ from .signatures import (
     STRATEGY_PARAMS_BY_NAME,
 )
 from .symbols import PineType, TypeSpec
+from .written_types import element_type
 
 
 CONTEXT_ANNOTATION = "pf_security_context"
@@ -286,6 +287,10 @@ class PayloadNames:
         # all that the evaluator, a method of the class, knows by it.
         self.requests: set[tuple] = set()
         self.hiding: set[tuple] = set()
+        # The requests whose expression changes a list or an object outside of it,
+        # with its names, where no line of the chart does the same
+        # (``requested_lines.write_chart_turns``).
+        self.turnless: list[tuple] = []
         # The functions and methods that a trace names, whose definitions stay.
         self.traced = {_callee_name(node) for trace in traces for node in _walk(trace)
                        if isinstance(node, FuncCall)}
@@ -1170,6 +1175,15 @@ class ScriptIndex:
                 for name in _declared_names(node)}
 
     @cached_property
+    def named(self) -> dict[str, list[FuncDef | MethodDef]]:
+        """The functions and methods of the script by the name in their calls."""
+        named: dict[str, list[FuncDef | MethodDef]] = {}
+        for stmt in self.program.body:
+            if isinstance(stmt, (FuncDef, MethodDef)):
+                named.setdefault(stmt.name, []).append(stmt)
+        return named
+
+    @cached_property
     def _types(self):
         from .function_overloads import _CallTypes
 
@@ -1182,6 +1196,18 @@ class ScriptIndex:
             self._plain = _PLAIN_TYPES | {
                 node.name for node in self.program.body if isinstance(node, EnumDecl)}
         return self._types.type_of(value) in self._plain
+
+    def type_of(self, value) -> str | None:
+        """The type that the script's declarations and calls prove for ``value``."""
+        return self._types.type_of(value)
+
+    def holds_plain(self, value) -> bool:
+        """Whether ``value`` is a collection or an object of plain values alone:
+        a copy of it shares nothing with it."""
+        kind = self.type_of(value)
+        fields = self._types._fields.get(kind)
+        inside = [element_type(kind)] if fields is None else fields.values()
+        return self.is_plain(value) or all(item in self._plain for item in inside)
 
     def is_text(self, value) -> bool:
         """Whether the script's declarations and calls prove ``value`` a text.
