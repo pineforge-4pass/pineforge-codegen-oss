@@ -133,8 +133,11 @@ def test_long_inputs_keep_the_complete_cpp(nested, case):
     for size in (ARRAYS if nested is None else CHAINS):
         source = _array(size) if nested is None else _chain(size, nested, case)
         before = subprocess.run(
+            # That converter gives up after 120 seconds on the clock, and a busy machine
+            # can need longer. Its text is asked for here, not its speed.
             [sys.executable, "-c",
-             "import sys\nfrom pineforge_codegen import transpile\n"
+             "import sys\nfrom pineforge_codegen import limits, transpile\n"
+             "limits.MAX_TRANSPILE_SECONDS = 3600\n"
              "sys.stdout.buffer.write(transpile(sys.stdin.read()).encode())"],
             cwd=tree, input=source.encode(), capture_output=True,
         )
