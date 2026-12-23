@@ -111,6 +111,7 @@ def test_visitor_literal_returns_and_value_errors():
         (expr, "sub == 'closedtrades' and node.member == 'first_index'", "0"),  # No trimming.
         (expr, "ns == 'table' and node.member == 'all'", "0"),  # Table snapshots remain open.
         (call, "arg is None", "0"),  # Default time offset.
+        (call, "node is None", "na<double>()"),  # A number that an order call leaves out.
         (call, "namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES", "0"),  # Visual handles.
         (call, "func_name in SKIP_FUNC_NAMES and namespace is None", "0"),  # Inert plot handle.
         (call, "func_name == 'max_bars_back' and namespace is None", "0"),  # Directive already applied.

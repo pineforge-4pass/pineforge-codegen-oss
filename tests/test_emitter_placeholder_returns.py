@@ -55,6 +55,9 @@ KNOWN_CONSTANTS = {
     "max_bars_back()": (
         "visit_call.py", "_visit_func_call",
         "func_name == 'max_bars_back' and namespace is None"),
+    "qty, qty_percent, limit, stop, profit, loss and trail_* of an order call "
+    "that leaves them out": (
+        "visit_call.py", "_visit_float_arg", "node is None"),
     "default initializer of an unread helper-local gradient": (
         "visit_call.py", "_visit_color_call", "not effects"),
 }
@@ -67,9 +70,9 @@ OPEN_GAPS = {
     "malformed color literal": (
         "color_constants.py", "color_literal_to_int64", "not (digits is not None)"),
     "ta call with no lowering": (
-        "visit_call.py", "_visit_func_call", "namespace == 'ta'"),
-    "syminfo call with no lowering": (
-        "visit_call.py", "_visit_func_call", "namespace == 'syminfo'"),
+        # No script is known that gets there: every function of the table has a
+        # lowering, and a call is copied before the analysis gives it an indicator.
+        "visit_call.py", "_visit_func_call", "namespace == 'ta' and (not own_type)"),
     "visual calls without a stored handle inside an expression": (
         "visit_call.py", "_visit_func_call",
         "namespace in SKIP_NAMESPACES or namespace in SKIP_VAR_TYPES"),
