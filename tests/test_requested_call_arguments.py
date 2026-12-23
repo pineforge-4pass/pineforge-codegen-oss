@@ -108,30 +108,22 @@ int main() {
         bars.push_back(Bar{100.0, 101.0, 99.0, 100.0, 1.0, 1704067200000LL + i * 60000LL});
     GeneratedStrategy strategy;
     strategy.run(bars.data(), static_cast<int>(bars.size()), "1", "15");
-    if (strategy.last_error().empty())
-        std::cout << strategy.v << ' ' << strategy.left;
-    else
-        std::cout << strategy.last_error();
+    std::cout << strategy.last_error();
+    std::cout << strategy.v << ' ' << strategy.left << ' ' << strategy.rest;
 }
 '''
-
-# A request that takes from an array the script fills with fixed numbers still takes
-# from the chart's. That one is empty until the chart's first bar has run, and these
-# two are worked out before it: the run stops with an error. TradingView gives the
-# numbers of the row. They hold here as soon as such a request has an array of its own.
-_STOPS = {
-    "lookahead": "Cannot use pop() if array is empty.",
-    "lower-timeframe": "Cannot use pop() if array is empty.",
-}
 
 
 @pytest.mark.parametrize("name, lines, value, left", _ROWS, ids=[row[0] for row in _ROWS])
 def test_each_argument_is_worked_out_once_ahead_of_the_body(name, lines, value, left):
-    # Each row is a program of its own: a run that stops hides no other row.
+    """Each row is a program of its own: a run that stops hides no other row.
+    The chart works the expression out as well, once a bar and on an array of
+    its own, so behind the request that one has as many values as the
+    request's."""
     shown = run_emitted_tu(
-        transpile(_FUNCTIONS + _ARRAYS + lines + "plot(v + left)\n"), _DRIVER,
-        opt="-O0", label=f"requested call arguments, {name}")
-    assert shown == _STOPS.get(name, f"{value} {left}")
+        transpile(_FUNCTIONS + _ARRAYS + lines + "rest = q.size()\nplot(v + left + rest)\n"),
+        _DRIVER, opt="-O0", label=f"requested call arguments, {name}")
+    assert shown == f"{value} {left} {left}"
 
 
 def _evaluators(cpp: str) -> list[str]:
