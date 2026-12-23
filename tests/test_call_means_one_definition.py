@@ -11,8 +11,10 @@ import pytest
 
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
+from pineforge_codegen.function_overloads import bind_scalar_overloads
 from tests._compile import run_emitted_tu
 from tests.test_function_overload_resolution import HEADER, SHOW, _driver
+from tests.test_untyped_overload_arguments import _parse
 
 
 IMPORT = "import examples/Kinds/1 as kinds\n"
@@ -144,6 +146,26 @@ def test_a_call_of_a_library(definitions, body, fields, expected) -> None:
         "export f(int n) => n + 1\nf(string s) => str.length(s)\n", 4,
         "Cannot call 'f' with an argument of type string for int parameter 'n'.",
         id="not-exported"),
+    # A single definition still requires the type it gives its parameter.
+    pytest.param(
+        'f(int n) => n + 1\nx = f("abcd")\n', "", 4,
+        "Cannot call 'f' with an argument of type string for int parameter 'n'.",
+        id="one-function"),
+    pytest.param(
+        ACCOUNT + "method add(Account this, float x) => this.base + x\n"
+        'account = Account.new(close)\nx = account.add(x = "abcd")\n', "", 7,
+        "Cannot call 'add' with an argument of type string for float parameter 'x'.",
+        id="one-method"),
+    pytest.param(
+        'count(array<float> values) => values.size()\nx = count("abcd")\n', "", 4,
+        "Cannot call 'count' with an argument of type string for array<float> parameter 'values'.",
+        id="text-for-array"),
+    # A number can stand for a bool in v5. Of the two texts, b comes first in the call.
+    pytest.param(
+        "f(bool enabled, int a, float b) => enabled ? a : b\n"
+        'x = f(1, b = "first", a = "second")\n', "", 4,
+        "Cannot call 'f' with an argument of type string for float parameter 'b'.",
+        id="first-proven-mismatch"),
 ])
 def test_a_call_that_no_definition_takes_is_refused_at_its_line(
     body, definitions, line, message,
@@ -153,3 +175,29 @@ def test_a_call_that_no_definition_takes_is_refused_at_its_line(
     [refusal] = caught.value.diagnostics
     assert (refusal.code, refusal.location.line) == ("PF-E2095", line)
     assert refusal.message == message
+
+
+@pytest.mark.parametrize("body, definitions", [
+    pytest.param("f(int n) => n + 1\nx = f(na)\n", "", id="missing-int"),
+    pytest.param("f(float n) => n + 1\nx = f(2)\n", "", id="int-for-float"),
+    pytest.param("f(string s) => str.length(s)\nx = f(size.small)\n", "", id="size"),
+    pytest.param(
+        IMPORT + "x = kinds.f(kinds.Level.new(close))\n",
+        "export type Level\n    float price\nexport f(Level of) => of.price\n",
+        id="library-type"),
+    pytest.param(
+        "enum Choice\n    first\n    second\n"
+        "f(Choice c) => c == Choice.first\nx = f(Choice.second)\n", "", id="enum"),
+])
+def test_a_single_definition_takes_compatible_values(body, definitions) -> None:
+    transpile(HEADER + body, libraries=_libraries(definitions) if definitions else None)
+
+
+@pytest.mark.parametrize("body", [
+    "f(int n) => n + 1\nx = f(unresolved)\n",
+    "f(bool b) => not b\nx = f(1)\n",
+    "f(int n) => n + 1\nstyle = plot.style_line\nx = f(style)\n",
+], ids=["unknown", "numeric-bool-in-v5", "built-in-enum"])
+def test_call_binding_leaves_uncertain_or_version_dependent_types_to_the_analyzer(body) -> None:
+    # Name resolution, numeric conversion and built-in enums have their own checks.
+    bind_scalar_overloads(_parse(body))

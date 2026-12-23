@@ -216,7 +216,9 @@ def test_an_indicator_takes_no_text_for_a_number_or_a_flag(
             "if true\n    value = array.new_float(2)\n    seen := value.size()\n"
             "own = value.size()\n",
             ["own", "seen"],
-            "1 2\n",
+            # expectation corrected: 1 2 -> 1.0 2, because the driver prints one
+            # decimal for the double inferred for own. The integer seen still holds 2.
+            "1.0 2\n",
         ),
         (
             'value = 1.0\nseen = ""\n'

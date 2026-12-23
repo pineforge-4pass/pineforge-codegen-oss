@@ -328,8 +328,13 @@ def test_the_lazy_compositions_take_both_rules():
     # arm's ta.change (b) move in their place, never before the run.
     moving = re.findall(r"^    \S+ (_ta_(?:change|mom|roc)_\d+);$", cpp, re.M)
     assert len(moving) == 5
+    # expectation corrected: compute(close) -> compute(close, length) for ta.change,
+    # because its constructor only bounds history. The fixture uses 2 for c and 3 for b.
+    changes = [member for member in moving if member.startswith("_ta_change_")]
+    lengths = dict(zip(changes, (2, 3), strict=True))
     for member in moving:
-        assert f"{member}.compute(current_bar_.close)" in cpp, member
+        length = f", {lengths[member]}" if member in lengths else ""
+        assert f"{member}.compute(current_bar_.close{length})" in cpp, member
         assert f"_precalc_{member}" not in cpp, member
     # Marked calls: the if head's, the ternary's and isNew's (once per body, in
     # both of its per-call-site variants) stand before their statements.

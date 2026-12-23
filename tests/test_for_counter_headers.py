@@ -15,7 +15,7 @@ from tests._checked_ta_cpp import without_nonfinite_float_forms, without_ordered
 from tests._e2e import build_strategy_library
 from tests._legacy_cpp import (
     with_country_derivation, with_order_forms, with_range_loops,
-    with_update_sums_in_parentheses, without_loop_watchdog,
+    with_update_sums_in_parentheses, without_loop_watchdog, without_map_key_checks,
 )
 from tests._for_counter_header_cases import (
     BASELINE_SOURCES, INT_START_SOURCES, MAIN_COMMIT, prior_counter_widths,
@@ -374,6 +374,9 @@ def test_existing_loop_cpp_matches_reference_except_step_stop(
         r"(?m)^ *const auto _pf_shared_0_0 = std::vector<\w+>\{.*\};\n", "", cpp)
     if made:
         cpp = cpp.replace("_pf_shared_0_0", "a")
+    # expectation corrected: unchecked -> checked map loop, because a change of
+    # keys must stop the loop before it takes another pair (test_map_changed_in_its_loop.py).
+    cpp = without_map_key_checks(cpp)
     # A loop over an array asks for its size in each pass (issue #827).
     cpp = with_range_loops(cpp)
     assert hashlib.sha256(cpp.encode("utf-8")).hexdigest() == baseline["cpp_sha256"], (

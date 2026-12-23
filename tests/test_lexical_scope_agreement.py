@@ -23,7 +23,7 @@ from tests._compile import compile_cpp
 from tests._legacy_cpp import (
     ENTRY_AND_CLOSE_FORMS, legacy_close_sites, with_country_derivation, with_order_forms,
     with_range_loops, with_update_sums_in_parentheses, without_loop_watchdog,
-    without_udt_namespace,
+    without_map_key_checks, without_udt_namespace,
 )
 from tests._numeric_expected import prior_array_index_checks
 
@@ -245,6 +245,9 @@ def _projected_cpp_sha256(probe, source):
     projected = with_order_forms(with_country_derivation(projected), ENTRY_AND_CLOSE_FORMS)
     # TradingView adds the parts of ``total += item + index`` one by one.
     projected = with_update_sums_in_parentheses(projected, source)
+    # expectation corrected: unchecked -> checked map loop, because a change of
+    # keys must stop the loop before it takes another pair (test_map_changed_in_its_loop.py).
+    projected = without_map_key_checks(projected)
     # A loop over an array asks for its size in each pass (issue #827).
     projected = with_range_loops(projected)
     return hashlib.sha256(projected.encode()).hexdigest()

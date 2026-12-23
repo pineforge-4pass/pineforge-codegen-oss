@@ -166,6 +166,28 @@ def _fits(actual: str | None, declared: str | None) -> bool:
     return declared in _OPEN_TYPES.get(actual, ())
 
 
+def _known_argument_type(kind: str | None) -> bool:
+    """A scalar, drawing or collection whose type we can name as written."""
+    if kind in _SCALAR_TYPES or kind in DRAWN_TYPES:
+        return True
+    if not element_type(kind) or "?" in kind:
+        return False
+    # A library's private type name or an enum's storage type is not proof.
+    return all(word in _SCALAR_TYPES or word in DRAWN_TYPES
+               for word in _TYPE_WORD.findall(kind))
+
+
+def _misfit(actual: str | None, declared: str | None) -> bool:
+    """A poor match for ranking need not prove that the call is wrong."""
+    if _fits(actual, declared):
+        return False
+    # The analyzer checks a float passed to an int. Pine v5 also lets a
+    # number stand for a bool.
+    if actual in _NUMBERS and (declared in _NUMBERS or declared == "bool"):
+        return False
+    return _known_argument_type(actual) and _known_argument_type(declared)
+
+
 def _step(actual: str | None, declared: str | None) -> int | None:
     """How far a value is from a parameter, None if the parameter can't take it."""
     if declared is None:
@@ -805,6 +827,11 @@ class _Meanings(_CallTypes):
         if id(node) in self._run.settled:
             return "int"  # A whole quotient, or a length.
         if isinstance(node, MemberAccess):
+            # The text that stores a built-in enum does not make it a
+            # string argument. Leave its own type check to the analyzer.
+            constant = self._builtin_constant_info(node)
+            if constant is not None and constant.type_spec.kind == "enum":
+                return "plain"
             namespace = self._namespace(node.object)
             spec = get_variable_type_spec(namespace, node.member) if namespace else None
             if spec is not None and spec.name in _SCALAR_TYPES:
@@ -901,9 +928,7 @@ class _Meanings(_CallTypes):
         found = [item for item in found if _library(item) == _library(home)
                  or (item.annotations or {}).get("exported")
                  and (dotted or isinstance(item, FuncDef))]
-        if len(group) == 1 and found and isinstance(found[0], FuncDef):
-            return found[0]
-        if len(group) > 1:
+        if found:
             above = [item for item in found if self._homes[id(item)] < self._here]
             if not above and any(item is home for item in found):
                 return home  # It calls itself.
@@ -929,17 +954,17 @@ class _Meanings(_CallTypes):
         closest = tuple(map(min, zip(*(distance[2] for distance, _, _ in ranked))))
         distance, item, values = next(
             (choice for choice in ranked if choice[0][2] == closest), ranked[0])
-        if len(group) == 1:
-            return item
         if _library(home) is None:
             owner = (self.type_of(values.get(0)) or "").partition("<")[0]
-            if distance[0] and dotted and owner in _OWNERS:
+            if distance[0] and dotted and owner in _OWNERS and name in built_in:
                 return None  # The built-in method of that name.
             if distance[0]:
                 self._refuse_misfit(call, item, values)
-            else:
+            elif len(ranked) > 1:
                 self._refuse_untold(call, [
                     (tied, given) for close, tied, given in ranked if close == distance])
+        if len(group) == 1:
+            return item
         written = _signature(item)
         for index, value in values.items():
             # It fits, although a check of single definitions can read a float there.
@@ -979,8 +1004,10 @@ class _Meanings(_CallTypes):
                        values: dict[int, ASTNode]) -> None:
         """Name the first argument that the nearest definition does not take."""
         written = _signature(item)
-        index = min(index for index, value in values.items()
-                    if _step(self.type_of(value), written[index]) is None)
+        index = next((index for index, value in values.items()
+                      if _misfit(self.type_of(value), written[index])), None)
+        if index is None:
+            return
         actual = self.type_of(values[index])
         self._refuse(call, None, *render_diagnostic("PF-E2095", {
             "function_name": _written_name(item),
@@ -1242,7 +1269,7 @@ def _parameters(definition: FuncDef | MethodDef) -> object:
 
 def bind_scalar_overloads(program: Program, *,
                           budget: TimeBudget | None = None) -> Program:
-    """Give every definition of a repeated name, and its calls, a name of its own.
+    """Check calls and give each definition of a repeated name a name of its own.
 
     A function whose own calls mean other definitions for other arguments, or
     that version 5 reads in another way for them, is written once for each of
@@ -1254,15 +1281,18 @@ def bind_scalar_overloads(program: Program, *,
 
     separate_builtin_functions(program, budget)
     definitions = [item for item in program.body if isinstance(item, (FuncDef, MethodDef))]
-    if (len({item.name for item in definitions}) == len(definitions)
-            and not any({CALLED_NAME, BY_CALL} & (item.annotations or {}).keys()
-                        for item in definitions)):
+    needs_names = (len({item.name for item in definitions}) < len(definitions)
+                   or any({CALLED_NAME, BY_CALL} & (item.annotations or {}).keys()
+                          for item in definitions))
+    if not needs_names and not any(any(_signature(item)) for item in definitions):
         return program
 
     meanings = _Meanings(program, budget)
     refusals = meanings.refusals()
     if refusals:
         raise CompileError(refusals)
+    if not needs_names:
+        return program
     for item in definitions:
         # From here on a call spells the name that its definition has.
         (item.annotations or {}).pop(CALLED_NAME, None)

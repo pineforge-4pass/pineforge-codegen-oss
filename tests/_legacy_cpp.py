@@ -530,6 +530,21 @@ _LOOP_NUMBER = re.compile(
     r"__pf_map_key_|_pf_matrix_(?:iter|index)_)(\d+)\b")
 
 
+def without_map_key_checks(cpp: str) -> str:
+    """Require the key check at the start of each pass, then restore the old loop."""
+    headers = re.finditer(r"^( *)for \(auto \w+ : (__pf_map_iter_(\d+))\.keys\(\)\) \{\n", cpp, re.M)
+    for header in headers:
+        pad, owner, index = header.groups()
+        version = f"_pf_map_version_{index}"
+        checked = (
+            f"{pad}const auto {version} = {owner}.key_version();\n"
+            f"{header[0]}"
+            f"{pad}    {owner}.check_key_version({version});\n"
+        )
+        cpp = require_numeric_hunk(cpp, header[0], checked)
+    return cpp
+
+
 def with_range_loops(cpp: str) -> str:
     """The C++ from before ``for v in arr`` asked for the array's size in each pass.
 
