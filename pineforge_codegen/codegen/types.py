@@ -4856,7 +4856,7 @@ class TypeInferer:
 
     def _ordinary_series_type(self, name: str) -> str:
         """C++ element type for a series variable's history buffer."""
-        from .tables import INT64_BUILTINS
+        from .tables import INT64_BUILTIN_IDENTIFIERS, INT64_BUILTINS
         if name in getattr(self.ctx, "requested_string_history_globals", {}):
             return "std::string"
         # A bare int64 bar builtin used as a history series (``time[1]``) needs an
@@ -4915,6 +4915,9 @@ class TypeInferer:
                 return "double"
             return "int64_t"
         if sym is not None:
+            # ``last_bar_time`` is a time as long as the script declares no variable of that name.
+            if name in INT64_BUILTIN_IDENTIFIERS and getattr(sym, "_pf_decl_node_id", None) is None:
+                return "int64_t"
             return PINE_TYPE_TO_CPP.get(sym.pine_type, "double")
         if local is not None and local.pine_type == PineType.INT:
             if local_decl is not None and (local_decl.is_var or local_decl.is_varip):

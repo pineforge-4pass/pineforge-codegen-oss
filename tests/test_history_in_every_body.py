@@ -195,6 +195,8 @@ OWN_HISTORY = {
         (606, 285555, 560605, 1065453, 1553331), (31521, 457891, 792136, 1379210, 1925576)),
     # A text, the same on every bar.
     "str.tonumber(timeframe.period[{}])": ((10101,) * 5, (10101,) * 5),
+    # The time of the run's last bar, the same on every bar.
+    "last_bar_time[{}] == last_bar_time ? 1 : 0": ((10101,) * 5, (10101,) * 5),
 }
 # Values that stay the same: the run's first bar, the tick, the price of the unit held,
 # and a day that no script is given.
