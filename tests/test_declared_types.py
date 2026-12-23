@@ -39,7 +39,7 @@ FORMS = {
     "parameter": ("parameter", "f({0} n) => 1\nx = f(", ")\n", "f"),
     "parameter, by name": ("parameter", "f({0} n) => 1\nx = f(n = ", ")\n", "f"),
     "parameter of a method": (
-        "parameter", "type Own\n    int k\nmethod f(Own self, {0} n) => 1\nown = Own.new()\n"
+        "parameter", "type Own\n    int k\nmethod f(Own self, {0} n) => self.k\nown = Own.new()\n"
         "x = own.f(", ")\n", "f"),
 }
 

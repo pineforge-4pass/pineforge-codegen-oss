@@ -39,6 +39,7 @@ int main() {
         GeneratedStrategy strategy;
         SymInfo symbol;
         symbol.currency = QUOTE;
+        symbol.qty_step = 1.; // a run that names no step has a warning of its own
         INSTALL
         try {
             strategy.run(bars.data(), n, "1", "1", {}, symbol);
