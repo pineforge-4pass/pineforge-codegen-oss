@@ -204,9 +204,8 @@ A start whose value has positive int evidence
 keeps an int counter and its existing step narrowing. The end of a v6 loop is
 never cut, whatever the counter holds: `4 / 2 to 0.5` counts 2 and 1, as recorded
 on TradingView for a `simple` and a `const` 2. An end whose C++ is a double is held
-in one, and a counter that holds whole numbers is compared plainly with it:
-`0 to 1.15 * 100`, whose end is 114.99999999999999, counts to 114. With an infinite
-end it makes no pass. A v6 loop whose start
+in one and tested like that of a float counter (below). With an infinite end a
+counter that holds whole numbers makes no pass. A v6 loop whose start
 has positive int check evidence refuses a float-typed step at the step
 expression (`PF-E2079`), with the hint "Use an int step or a float counter."
 Without float evidence, counters keep their existing int route, unless the start
@@ -232,8 +231,10 @@ A float-counter loop accumulates its counter by repeated double addition.
 TradingView's measured loop-end rule admits a counter whose excess beyond
 the end, computed as one double subtraction in the loop's direction, is
 at most `1e-10`. The named value `kTvFloatStepEnd` is emitted only
-when a loop takes the float route. Measured on TradingView: `1.0 to 1e-10 by
-0.25` counts five iterations, `1.0 to 1.0001e-10 by 0.25` counts four. Also
+when a loop takes the float route or holds its end in a double. Measured on
+TradingView: `1.0 to 1e-10 by 0.25` counts five iterations, `1.0 to 1.0001e-10
+by 0.25` counts four. With a counter of whole numbers `0 to 1.15 * 100`, whose
+end is 114.99999999999999, counts 116 and `3 to 5e-11` counts four. Also
 measured at the 0.3 scale and at counter magnitudes of about 1, 1e3, 1e6 and
 1e9; no magnitude-independent constant is claimed; not a constant TradingView
 publishes.

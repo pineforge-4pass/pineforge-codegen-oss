@@ -129,10 +129,11 @@ plot({call})
     for start in starts:
         end = start.replace("_for_start", "_for_end")
         assert re.search(rf"\bdouble {end} = ", cpp), cpp
-        test, = [line for line in cpp.splitlines() if "for (" in line and f"{end})" in line]
-        assert f" >= {end}) : (" in test and f" <= {end}))" in test, test
-    # The 1e-10 by which a counter may lie past its end is measured for float counters.
-    assert "kTvFloatStepEnd" not in cpp
+        test, = [line for line in cpp.splitlines() if "for (" in line and f"{end} " in line]
+        # expectation corrected: a plain comparison -> the 1e-10 by which a counter may lie past
+        # its end, because TradingView counts to 115 in 0 to 1.15 * 100
+        assert test.count("<= ::kTvFloatStepEnd") == 2, test
+    assert cpp.count("constexpr double kTvFloatStepEnd = ") == 1
 
 
 def test_a_version_5_librarys_loop_cuts_its_end():

@@ -2134,9 +2134,9 @@ class StmtVisitor:
         version 1.16.0. What TradingView does with it is not recorded.
         """
         start, end, step, down = names
-        if operation.continuation is Continuation.SIGNED_DISTANCE:
+        if end_type == "double":
             self._uses_tv_float_step_end = True
-        test = for_continuation(operation.cpp_type, var, end, step, down)
+        test = for_continuation(end_type, var, end, step, down)
         advance = f"{var} += ({down} ? -{step} : {step})"
         refresh = f", {end} = {end_cpp}" if operation.refreshes_end else ""
         if na_capable:
