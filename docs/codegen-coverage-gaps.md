@@ -19,46 +19,46 @@ and compile while implementing their semantics, as the invariant requires.
 
 ## Current emitter triage — 2026-12-17
 
-Visitor and table locations are in `pineforge_codegen/codegen/`. They describe what
+The locations name functions in `pineforge_codegen/codegen/`. The rows describe what
 happens **if the expression reaches emission**. The support checker can
 refuse a construct earlier, in a switch arm as anywhere else, or omit a visual
 statement.
 For example, the checker refuses an unknown color with PF-E5036, while the
 emitter reports PF-E5105 if the support pass is bypassed.
 
-`pineforge_codegen/pine_spelling.py:126` spans the first token through the final member,
+`name_span` in `pineforge_codegen/pine_spelling.py` spans the first token through the final member,
 excluding parentheses and arguments. `tests/test_emitter_name_refusals.py`
 checks the four messages, codes and spans below the analyzer, and inventories
 direct literal returns and bare `ValueError` raises in both visitors.
 
 | Location | Construct | Result |
 |---|---|---|
-| `visit_expr.py:967,1429` | Missing namespace constant or drawing member | PF-E5105, `Undeclared identifier` with the full dotted name. Declared enum members and drawing collections resolve first. |
-| `visit_expr.py:972,1415,1425` | Unknown field of `dayofweek`, `strategy.opentrades` or `strategy.closedtrades` | PF-E5106, `Object has no field` with just the field name. |
-| `visit_call.py:2962,4564,4729` | An empty array keyword binding or a trade getter missing `trade_num` | PF-E5107 names the first missing parameter and the function. The getter and direct text comparison share the same check. |
-| `visit_call.py:3029,3184,3780,4719` | Unknown function on a visual namespace without remaining methods, `request`, `ticker`, `timeframe`, `runtime`, `ta`, `math`, `str`, `syminfo` or `log` | PF-E5108, `Could not find function or function reference` with the dotted name. Table methods remain open. |
-| `visit_call.py:4903,4934`, `drawing.py:544,605,617` | A `str`, drawing or `chart.point.copy` call without a required argument | PF-E5107 names the first missing parameter and the function. |
-| `visit_call.py:4727`, `security.py:6033` | A `math` constant or a `syminfo` variable called as a function | PF-E5108, in a requested expression too. |
+| `visit_expr.py`: `_refuse_unknown_member` | Missing namespace constant or drawing member | PF-E5105, `Undeclared identifier` with the full dotted name. Declared enum members and drawing collections resolve first. |
+| `visit_expr.py`: `_refuse_unknown_field` | Unknown field of `dayofweek`, `strategy.opentrades` or `strategy.closedtrades` | PF-E5106, `Object has no field` with just the field name. |
+| `visit_call.py`: `_visit_func_call`, `_trade_index_cpp` | An empty array keyword binding or a trade getter missing `trade_num` | PF-E5107 names the first missing parameter and the function. The getter and direct text comparison share the same check. |
+| `visit_call.py`: `_refuse_unknown_function` | Unknown function on a visual namespace without remaining methods, `request`, `ticker`, `timeframe`, `runtime`, `ta`, `math`, `str`, `syminfo` or `log` | PF-E5108, `Could not find function or function reference` with the dotted name. Table methods remain open. |
+| `visit_call.py`: `_visit_str_call`, `_visit_format_time_call`; `drawing.py`: `_emit_chart_point`, `_emit_drawing_method`, `_emit_table_change` | A `str`, drawing, table or `chart.point.copy` call without a required argument | PF-E5107 names the first missing parameter and the function. |
+| `visit_call.py`: `_refuse_called_variable`, `_visit_func_call`; `security.py`: `_build_security_math_call` | A `math` constant or a `syminfo` variable called as a function | PF-E5108, in a requested expression too. |
 
 ### Values and earlier guards
 
 | Location | Construct | Status |
 |---|---|---|
-| `visit_expr.py:279,812` | Literal or named `na` | Both spellings denote a missing value. |
-| `visit_expr.py:281,1376` | Color literals and named colors | Valid literals use packed integers. The palette supplies named colors; a miss reaches PF-E5105. |
-| `visit_expr.py:1043,1059` | Sizing and direction | `strategy.fixed` has a string value; `strategy.short` is the false direction. |
-| `visit_expr.py:1112,1428`, `../builtin_constants.py` | Every group of builtin constants (`order`, `size`, `barmerge`, `font`, ...) | One table gives each constant its type and its value. A weekday miss reaches PF-E5106; a miss in another group, and in `box`, `table` or `polyline`, reaches PF-E5105. |
-| `visit_expr.py:1226,1241` | `chart` | Batch bars are standard. Theme and viewport reads keep their documented defaults. Unknown names reach PF-E5105. |
-| `visit_expr.py:1267,1268,1375` | `timeframe`, `syminfo` | `isticks` is false on batch data. Unknown reads retain PF-E5036 and PF-E1081 respectively. |
-| `visit_expr.py:1282,1286` | `barstate`, `session` | The engine says whether a bar is history. Unknown predicates reach PF-E5105. |
-| `visit_expr.py:1391-1416` | Nested `strategy` members | `commission`, `direction` and `oca` constants are texts of that table; an order turns the text of `oca` into the host's number. `opentrades.capital_held` reads the host; `closedtrades.first_index` is zero without trimming. |
-| `visit_call.py:579,2699` | Omitted time offset and `max_bars_back` | The offset defaults to zero. History sizing already applied the directive. |
-| `visit_call.py:2441,2635,2639` | Map and array functions | Unknown functions keep PF-E1057 and PF-E1056. An array method without arguments keeps PF-E2025 or its `array.copy` receiver diagnostic. |
-| `visit_call.py:2677-2694` | Visual calls | Chart points, polyline handles and bound script functions have separate paths. Table and plot values remain open. |
-| `visit_call.py:2829` | External data | A declared feed without data can still produce `na`, and the id of another type of chart an empty text, for a value that is only shown. Where the value can reach a trade, its first read stops the run. An unknown request is refused. |
-| `visit_call.py:2984,3114` | `timestamp` and `barssince` | Numeric, timezone and date string overloads retain their lowerings and diagnostics. Bare `barssince` keeps PF-E1040. |
-| `visit_call.py:4516,4550,4562` | Trade and strategy calls | The existing PF-E1044 guard covers `strategy.opentrades.exit_time` and the other exit accessors. Unknown trade accessors and strategy calls retain PF-E1045. |
-| `visit_call.py:3002,4781,4794,4803,4807` | Color calls | Missing required arguments retain PF-E2025, unknown functions PF-E1053. Gradients interpolate packed channels. Only an unread local gradient without effects uses a zero initializer. |
+| `visit_expr.py`: `_ordinary_expr`, `_visit_ident` | Literal or named `na` | Both spellings denote a missing value. |
+| `visit_expr.py`: `_ordinary_expr`, `_visit_member_access` | Color literals and named colors | Valid literals use packed integers. The palette supplies named colors; a miss reaches PF-E5105. |
+| `visit_expr.py`: `_visit_member_access` | Sizing and direction | `strategy.fixed` has a string value; `strategy.short` is the false direction. |
+| `visit_expr.py`: `_visit_member_access`, `../builtin_constants.py` | Every group of builtin constants (`order`, `size`, `barmerge`, `font`, ...) | One table gives each constant its type and its value. A weekday miss reaches PF-E5106; a miss in another group, and in `box`, `table` or `polyline`, reaches PF-E5105. |
+| `visit_expr.py`: `_visit_member_access` | `chart` | Batch bars are standard. Theme and viewport reads keep their documented defaults. Unknown names reach PF-E5105. |
+| `visit_expr.py`: `_visit_member_access` | `timeframe`, `syminfo` | `isticks` is false on batch data. Unknown reads retain PF-E5036 and PF-E1081 respectively. |
+| `visit_expr.py`: `_visit_member_access` | `barstate`, `session` | The engine says whether a bar is history. Unknown predicates reach PF-E5105. |
+| `visit_expr.py`: `_visit_member_access` | Nested `strategy` members | `commission`, `direction` and `oca` constants are texts of that table; an order turns the text of `oca` into the host's number. `opentrades.capital_held` reads the host; `closedtrades.first_index` is zero without trimming. |
+| `visit_call.py`: `_time_offset_call`, `_visit_func_call` | Omitted time offset and `max_bars_back` | The offset defaults to zero. History sizing already applied the directive. |
+| `visit_call.py`: `_visit_func_call` | Map and array functions | Unknown functions keep PF-E1057 and PF-E1056. An array method without arguments keeps PF-E2025 or its `array.copy` receiver diagnostic. |
+| `visit_call.py`: `_visit_func_call`; `drawing.py`: `_emit_table_change` | Visual calls | Chart points, polyline handles and bound script functions have separate paths. So have the calls that make, move or delete a table, where the script looks at which tables stand. Plot values remain open. |
+| `visit_call.py`: `_visit_func_call` | External data | A declared feed without data can still produce `na`, and the id of another type of chart an empty text, for a value that is only shown. Where the value can reach a trade, its first read stops the run. An unknown request is refused. |
+| `visit_call.py`: `_visit_func_call` | `timestamp` and `barssince` | Numeric, timezone and date string overloads retain their lowerings and diagnostics. Bare `barssince` keeps PF-E1040. |
+| `visit_call.py`: `_visit_strategy_call` | Trade and strategy calls | The existing PF-E1044 guard covers `strategy.opentrades.exit_time` and the other exit accessors. Unknown trade accessors and strategy calls retain PF-E1045. |
+| `visit_call.py`: `_visit_color_call`, `_gradient_color` | Color calls | Missing required arguments retain PF-E2025, unknown functions PF-E1053. Gradients interpolate packed channels. Only an unread local gradient without effects uses a zero initializer. |
 
 ### Array calls and remaining emitter gaps
 
@@ -79,12 +79,12 @@ is missing `id1`, while `array.covariance(id1 = a)` is missing `id2`.
 | --- | --- |
 | A record named `xloc`, `yloc` or `extend` in a drawing call | The coordinate and extension helpers select literal modes from the spelling. A TradingView example must establish which declarations are legal and the mode chosen from the record's field. |
 | A declared function named `barssince` | The checker and emitter refuse the bare call. The declaration of `ta.barssince` does not establish whether a script can declare and call its own `barssince`. A corpus example or capture of that call is needed. |
-| Visual calls used in an expression (`visit_call.py:2684,2694`) | Table calls need signatures and storable handles. Plot references need identity even without rendering. |
+| Visual calls used in an expression (`visit_call.py`: `_visit_func_call`) | Plot references need identity even without rendering. |
 | A table field in a user-defined record | When no table identity is observed, the backing record still omits the field. Reading it evaluates the receiver's effects and gives zero. |
 | Malformed color literal | The color literal helper returns zero when it cannot decode the digits. A TradingView compile result, and the value if accepted, are needed. |
-| One-argument `color.new(c)` in an imported v5 library (`visit_call.py:4829`) | The older overload needs a confirmed transparency rule. |
+| One-argument `color.new(c)` in an imported v5 library (`visit_call.py`: `_visit_color_call`) | The older overload needs a confirmed transparency rule. |
 | A `ta` function or `math.sum` without a call site of its own | The emitter can copy a call, for example for a length or a timeframe. The copy keeps no state: the fallback emits `na`, or zero for `math.sum`, with a comment. |
-| Declared requests without feed data (`visit_call.py:2830`) | Each needs its own data source and result contract. |
+| Declared requests without feed data (`visit_call.py`: `_visit_func_call`) | Each needs its own data source and result contract. |
 
 ## Fall-through sites after real lowering (2026-12-11)
 
