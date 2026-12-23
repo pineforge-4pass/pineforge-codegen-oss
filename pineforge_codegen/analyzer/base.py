@@ -7808,7 +7808,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         sources = getattr(self, "_loop_type_sources", None)
         if sources is None:
             sources = self._loop_type_sources = LoopTypeSources(self._ast)
-        start_type = pine_type_query(sources, self._identifier_decl_bindings)(node.start)
+        # A call can come after this loop. The lexical pass has already
+        # bound its arguments and the parameters they may pass on.
+        bindings = self._value_bindings.declaration_bindings
+        start_type = sources.start_type(node.start, bindings)
 
         def set_type(counter_type: PineType) -> None:
             """Give the counter the type of its start, as TradingView does: one
@@ -7849,7 +7852,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             notes = node.annotations or {}
             self._for_counter_types[id(node.start)] = for_counter_type(
                 node.start, sources,
-                self._identifier_decl_bindings, self._identifier_binding_scopes,
+                bindings, self._identifier_binding_scopes,
                 step=node.step, counter_name=node.var,
                 step_location=notes.get(
                     "for_step_location", (node.step.loc if node.step else None) or loc,

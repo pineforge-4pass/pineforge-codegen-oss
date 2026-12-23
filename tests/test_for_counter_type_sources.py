@@ -377,8 +377,9 @@ def test_division_integrality_requires_constant_integer_operands(prefix, start, 
     ("", "", "first", "0.25", "double"),
     ("", "", "first", "0.125 + 0.125", "double"),
     ("", "float stride = 0\n", "first", "stride", "double"),
-    ("", "", "first", "1", "int"),
-    ("", "stride = ta.median(1, 2)\n", "first", "stride", "int"),
+    # measure(0.0) gives first a float start, even with a whole step.
+    ("", "", "first", "1", "double"),
+    ("", "stride = ta.median(1, 2)\n", "first", "stride", "double"),
     ("", "", "0", "1", "int"),
     ("", "", "0", "0.25", "refused"),
     ("", "int begin = 0\n", "begin", "0.25", "refused"),
@@ -410,7 +411,8 @@ def test_division_integrality_requires_constant_integer_operands(prefix, start, 
     # Step checking retains the operand join independently of the constant
     # proof used to choose storage for a division in the start.
     pytest.param("", "", "0", "4 / 2", "int", id="int-division-step"),
-    pytest.param("", "", "first", "4 / 2", "int", id="unknown-start-int-division-step"),
+    # The step is an int; measure(0.0) still starts at a float.
+    pytest.param("", "", "first", "4 / 2", "double", id="float-start-int-division-step"),
     pytest.param("", "", "0", "4 / 2.0", "refused", id="float-division-step"),
     # An int step makes these rows depend on division's result family:
     # an unknown operand must not leave the start on the int fallback.

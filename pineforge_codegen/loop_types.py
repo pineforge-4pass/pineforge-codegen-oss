@@ -15,7 +15,7 @@ from .errors import CompileError, Diagnostic, Level, Phase
 from .intrinsic_binding import deciding_arguments
 from .matrix_overloads import MATRIX_ARITHMETIC, matrix_number_spec, matrix_result_spec
 from .source_dialect import BoundEvaluation, Continuation, LoopRules, StepRule
-from .symbols import PineType, TypeSpec
+from .symbols import PineType, TypeSpec, method_receiver_type_name
 from . import signatures as sigs
 
 
@@ -149,6 +149,8 @@ class LoopTypeSources:
         self.declarations = {}
         self.functions = {}
         self.methods = set()  # the names of the script's own methods
+        self.calls = {}  # all written calls, including those after the loop
+        self._starts = None
         self.written_parameters = {}  # declared hints by parameter binding
         self.parameter_hints = {}  # numeric types for reads with only a scope
         # Every write to a variable: its target and the value it leaves there.
@@ -167,6 +169,13 @@ class LoopTypeSources:
                     self.written.add(binding[0])
             if isinstance(node, (VarDecl, TupleAssign, ForStmt, FuncDef, MethodDef)):
                 self.declarations[id(node)] = node
+            if isinstance(node, FuncCall):
+                callee = node.callee
+                if isinstance(callee, Identifier):
+                    self.calls.setdefault(callee.name, []).append(node)
+                elif (isinstance(callee, MemberAccess)
+                      and ValueBindings.unbound_qualifier(callee) is None):
+                    self.calls.setdefault(callee.member, []).append(node)
             if isinstance(node, ForStmt):
                 self.loop_headers[id(node.start)] = node
                 self.bound_loops[id(node.start)] = (
@@ -184,6 +193,12 @@ class LoopTypeSources:
                     hint = hints[index] if index < len(hints) else None
                     self.written_parameters[id(node), name] = hint
                     self.parameter_hints.setdefault((scope, name), []).append(_hint_spec(hint))
+
+    def start_type(self, start, bindings):
+        """The checked type of a start, shared by all copies of the loop."""
+        if self._starts is None or self._starts.bindings is not bindings:
+            self._starts = _LoopStartQuery(self, bindings)
+        return self._starts.infer(start)
 
     def widen_reassignments(self, bindings, *, budget=None):
         """Join fractional writes before any read or storage snapshot.
@@ -311,10 +326,13 @@ class _CounterQuery:
                 hint="Use an int step or a float counter.",
             )])
         value_spec = self.value_spec(start)
-        # Unknown starts with a positively float step keep the float route;
-        # an int fallback is still not positive int evidence.
-        if value_spec == _FLOAT or (check_spec in (None, _NA) and step_spec == _FLOAT):
+        # A start the declaration leaves open can get its type from a call.
+        # A float step still suffices when the start stays unknown.
+        if value_spec == _FLOAT:
             return _FLOAT
+        if check_spec in (None, _NA):
+            if step_spec == _FLOAT or self.sources.start_type(start, self.bindings) == _FLOAT:
+                return _FLOAT
         return _INT
 
     def infer(self, node):
@@ -553,6 +571,56 @@ class _PineTypeQuery(_CounterQuery):
                 and result.element == _FLOAT):
             return TypeSpec(result.kind, element=element)
         return result
+
+
+class _LoopStartQuery(_PineTypeQuery):
+    """Only a proven float argument widens an untyped start. A call passing
+    an int does not declare an int parameter or make a float step invalid."""
+
+    def infer(self, node):
+        spec = super().infer(node)
+        if spec is not None or not isinstance(node, Identifier):
+            return spec
+        binding = self.bindings.get(id(node))
+        definition = self.sources.declarations.get(binding[0]) if binding else None
+        if not isinstance(definition, (FuncDef, MethodDef)):
+            return None
+        # Like a variable, a parameter can be reached by several paths. Leave
+        # it open while following arguments that may lead back to it.
+        if binding not in self.declaration_specs:
+            self.declaration_specs[binding] = None
+            for argument in self._arguments(definition, binding[1]):
+                if self.infer(argument) == _FLOAT:
+                    self.declaration_specs[binding] = _FLOAT
+                    break
+        return self.declaration_specs[binding]
+
+    def _arguments(self, definition, name):
+        from .analyzer.callable_history_names import authored_callable_parameters
+        from .analyzer.value_bindings import ValueBindings
+
+        index = definition.params.index(name)
+        notes = definition.annotations or {}
+        hints = notes.get("param_type_hints", ())
+        if index < len(hints) and hints[index]:
+            return  # A written type outside the numeric query stays unknown.
+        keywords = authored_callable_parameters(definition)
+        defaults = notes.get("param_defaults", ())
+        default = defaults[index] if index < len(defaults) else None
+        for call in self.sources.calls.get(definition.name, ()):
+            member = isinstance(call.callee, MemberAccess)
+            args = [call.callee.object, *call.args] if member else call.args
+            if isinstance(definition, MethodDef):
+                receiver = args[0] if args else call.kwargs.get(keywords[0])
+                spec = self.infer(receiver)
+                owner = (method_receiver_type_name(spec) if isinstance(spec, TypeSpec)
+                         else ValueBindings.receiver_type(receiver))
+                if owner is not None and owner != definition.type_name:
+                    continue
+            elif member:
+                continue
+            yield (args[index] if index < len(args)
+                   else call.kwargs.get(name, call.kwargs.get(keywords[index], default)))
 
 
 class _NumericValueQuery(_CounterQuery):
