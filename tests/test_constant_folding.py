@@ -450,14 +450,17 @@ def test_requested_copy_between_writes_reads_the_last_unconditional_length():
     _assert_requested_sma_size(cpp, 7)
 
 
-def test_requested_copy_of_a_length_unknown_at_the_request_is_refused():
+def test_a_length_that_an_if_writes_above_the_request_is_worked_out_on_the_requested_bars():
     source = ('//@version=6\nstrategy("requested length between writes")\n'
               'int n = 5\nif close > open\n    n := 7\n'
               'x = request.security("SYNTH:OTHER", "60", ta.sma(close, n))\n'
               "n := 9\nplot(x)\n" + _TRADE_ON_REQUEST)
-    # Neither the final value nor the chart's storage is the value at the request's line.
-    with pytest.raises(CompileError, match=r"length 'n' .*another line writes 'n'"):
-        transpile(source)
+    # expectation corrected: refused -> a length of 5 or 7, because the request runs the lines
+    # above it on each requested bar. The line below it doesn't count.
+    assert re.search(
+        r"n = 5;\s+if \(.*\) \{\s+n = 7;\s+\}\s+pf_requested1 = \(history_advances_new_bar\(\) \? "
+        r"_ta_sma_1\.compute\(current_bar_\.close, pineforge::source::ta_number\(n\)\)",
+        transpile(source))
 
 
 def test_requested_copy_after_every_write_keeps_the_final_length():
@@ -785,9 +788,10 @@ value = ta.sma(close, math.round(math.sqrt(6.25)))
     cpp = transpile(source)
     assert "PineFixedSma(2)" not in cpp
     # A new run gives every declared member its default back and then sets the
-    # length up, so the member is written twice and the second value holds.
+    # length up, so the member is written twice and the second value holds. The line that
+    # puts a run's state back is no part of that.
     default, length = re.findall(
-        r"^ +this->_pf_ta_arg0_ta_sma_1 = (.*);$", cpp, re.M)
+        r"^ +this->_pf_ta_arg0_ta_sma_1 = (?!_pf_script_state_checkpoint_)(.*);$", cpp, re.M)
     assert default == "1"
     assert f"{ROUND_WHOLE}(std::sqrt(6.25))" in length
     assert "_ta_sma_1 = pineforge::source::PineFixedSma(_pf_ta_arg0_ta_sma_1);" in cpp

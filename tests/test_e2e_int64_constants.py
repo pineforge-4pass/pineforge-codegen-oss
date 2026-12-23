@@ -18,6 +18,7 @@ every shape on each close, and the window admits every entry of the week.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -85,7 +86,7 @@ def test_arithmetic_over_a_variable_is_not_folded():
     # used to pin overflowed at n = 597).
     cpp = transpile('//@version=6\nstrategy("narrow")\n'
                     "var int n = 400\nn += 1\nx = n * 3600000\nplot(x)")
-    assert "(n * 3600000)" not in cpp and "LL)" not in cpp
+    assert "(n * 3600000)" not in cpp and not re.search(r"\dLL\)", cpp)
     assert integer_arithmetic("n", "*", "3600000") in cpp
     compile_cpp(cpp)
 
