@@ -14,6 +14,7 @@ from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import compile_cpp, run_emitted_tu
+from tests.test_computed_request_timeframe import HOUR, _assert_rows
 from tests.test_security_helper_arg_history import _assert_completed, _run_requested
 
 
@@ -322,9 +323,6 @@ def test_let_bound_string_selector_has_string_comparisons(position, selected, ex
 
 UNSAFE_ARMS = (
     # Calls are located at '('; history reads at '['; statements at their first word.
-    ('    pick := false\n    "60"\n', 5, 5, "outer assignment"),
-    ('    candidate = "1D"\n    for idx = 0 to 1\n        candidate := "60"\n'
-     '    candidate\n', 6, 5, "ForStmt"),
     ('    candidate = missing_value\n    candidate\n', 5, 17, "missing_value"),
 )
 
@@ -362,6 +360,19 @@ def assert_located_refusal(header, arm, line, col, construct):
 @pytest.mark.parametrize("arm,line,col,construct", UNSAFE_ARMS)
 def test_registration_unsafe_arm_is_a_located_refusal(arm, line, col, construct):
     assert_located_refusal(HEADER_V6, arm, line, col, construct)
+
+
+# expectation corrected: refused -> the hour that the arm ends with, because a request reads
+# its timeframe where it runs, as on TradingView. Each bar gives pick its input again.
+@pytest.mark.parametrize("arm", (
+    '    pick := false\n    "60"\n',
+    '    candidate = "1D"\n    for idx = 0 to 1\n        candidate := "60"\n    candidate\n',
+), ids=("outer-assignment", "loop"))
+def test_an_arm_of_several_statements_gives_the_timeframe(arm):
+    _assert_rows(HEADER_V6 + 'pick = input.bool(true)\n'
+                 'tf = if pick\n' + arm + 'else\n    "1D"\n'
+                 'value = request.security(syminfo.tickerid, tf, close)\nplot(value)\n',
+                 {"value": HOUR})
 
 
 @pytest.mark.parametrize("header", HEADERS_WITHOUT_DYNAMIC_REQUESTS.values(),

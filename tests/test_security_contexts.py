@@ -30,6 +30,7 @@ from pineforge_codegen.security_contexts import (
     CONTEXT_ANNOTATION, ScriptIndex, specialize_security_contexts,
 )
 from tests._compile import compile_cpp, run_emitted_tu
+from tests.test_computed_request_timeframe import HOUR, _assert_rows
 
 
 HEAD = (
@@ -617,26 +618,22 @@ def test_helper_local_resolves_through_its_definition():
     compile_cpp(cpp, label="nested-local")
 
 
-@pytest.mark.parametrize("block", [
-    'if close > open\n        unit += "D"',
-    'for i = 1 to 2\n        unit += "0"',
-    'switch start\n        "1" => unit += "D"',
-])
-def test_an_append_outside_a_fixed_path_keeps_its_diagnostic(block):
-    source = HEAD + f"""readPeriod(string start) =>
+# expectation corrected: refused with PF-E3063 -> the hour that the block puts together,
+# because a request reads its timeframe where it runs, as on TradingView. Every bar of
+# the chart closes above its open.
+@pytest.mark.parametrize("start, block", [
+    ("6", 'if close > open\n        unit += "0"'),
+    ("", 'for i = 1 to 2\n        unit += i == 1 ? "6" : "0"'),
+    ("6", 'switch start\n        "6" => unit += "0"'),
+], ids=("if", "for", "switch"))
+def test_an_append_in_a_block_makes_the_timeframe(start, block):
+    _assert_rows(HEAD + f"""readPeriod(string start) =>
     string unit = start
     {block}
     request.security(syminfo.tickerid, unit, close)
-a = readPeriod("1")
+a = readPeriod("{start}")
 plot(a)
-"""
-    with pytest.raises(CompileError) as error:
-        transpile(source)
-    # The unresolved local is named at the request, with the call path.
-    diagnostic, = [d for d in error.value.diagnostics if d.code == "PF-E3063"]
-    assert diagnostic.message == (
-        "request.security timeframe cannot be resolved before the first bar on the "
-        "call path readPeriod(): 'unit' is not a value fixed before the first bar")
+""", {"a": HOUR})
 
 
 def test_a_joined_timeframe_registers_only_its_final_value():
