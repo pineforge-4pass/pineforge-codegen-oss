@@ -89,11 +89,15 @@ if observed > open
     # host include, constructor/adapter calls and override setter; and
     # checked_settings.py emits the config factory. No TA length adapter is
     # used. These are the only emitter-owned spellings containing `source`.
+    # expectation corrected: four spellings -> six, because the engine takes a ticker id
+    # apart now (helpers_syminfo.py).
     for spelling in (
         "#include <pineforge/source/pine_strategy_host.hpp>",
         "pineforge::source::PineStrategyHost",
         "pineforge::source::PineStrategyConfig",
         "pineforge::source::StrategyOverrides",
+        "pineforge::source::ticker_id_prefix",
+        "pineforge::source::ticker_id_ticker",
     ):
         pattern = rf"(?<!\w){re.escape(spelling)}(?!\w)"
         assert re.search(pattern, code), spelling

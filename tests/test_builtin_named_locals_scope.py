@@ -4,8 +4,8 @@ Preservation rows compare complete C++, including embedded manifests;
 sibling readers also retain their reference definitions. Local variants
 compare diagnostics and complete C++ after renaming the local.
 Compile rows using these same source builders live in
-test_builtin_named_locals_compile.py. These checks do not run the emitted
-code or supply hosted-engine evidence.
+test_builtin_named_locals_compile.py. Only two checks run the emitted code:
+objects that read their own fields, and a request of a local named close.
 """
 
 import re
@@ -19,6 +19,7 @@ from pineforge_codegen.errors import CompileError
 from pineforge_codegen.lexer import KEYWORDS
 from pineforge_codegen.signatures import BUILTIN_VARIABLES
 from tests import _series_sma_oracle as oracle
+from tests._compile import run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import (
     legacy_request_clears,
@@ -691,12 +692,27 @@ def _capabilities_manifest_literal(cpp):
     return literals[0]
 
 
+def _requested_values(cpp):
+    """What the first request gives on each of the oracle's bars, half an hour long here."""
+    return run_emitted_tu(cpp, oracle.per_bar_driver(("_req_sec_0",), minutes=30),
+                          opt="-O0", label="captured local in a request").split()
+
+
 def _assert_captured_local_request(name, control, subject):
     import json
 
     from pineforge_codegen.support_checker import DIVERGENT_VARS
 
-    assert _normalize_local(subject["cpp"], name, control["cpp"]) == control["cpp"]
+    if name == "close":
+        # expectation corrected: the same C++ -> the same values, because this local's value is
+        # the bar's close, and where the request stands that name means the local. The request
+        # runs the function's lines on its own bars for it.
+        values = _requested_values(subject["cpp"])
+        assert values == _requested_values(control["cpp"])
+        # The last bar completes an hour that closes at 27, after one that closed at 28.
+        assert values[-1] == "55"
+    else:
+        assert _normalize_local(subject["cpp"], name, control["cpp"]) == control["cpp"]
     expected_messages = [diagnostic.message for diagnostic in control["diagnostics"]]
     messages = [diagnostic.message for diagnostic in subject["diagnostics"]]
     assert expected_messages
