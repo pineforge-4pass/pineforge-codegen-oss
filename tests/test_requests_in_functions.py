@@ -170,6 +170,13 @@ ROWS = {
         '    got = request.security(syminfo.tickerid, "60", Reading.new(bar_index, m))\n'
         "    got.tenfold + got.number\np = g()\n",
         {"p": (70, 31, 92, 43, 104)}),
+    # As above, and the number is one more.
+    "an_object_of_two_names": (
+        "type Reading\n    int number\n    float tenfold\n"
+        "g() =>\n    m = close\n    m := m * 10\n    n = bar_index\n    n := n + 1\n"
+        '    got = request.security(syminfo.tickerid, "60", Reading.new(n, m))\n'
+        "    got.tenfold + got.number\np = g()\n",
+        {"p": (71, 32, 93, 44, 105)}),
     # In the rows from here on the script or Pine itself has a variable of the
     # same name. The closes 0, 1, 0, 1, 0 and 0, 1, 2, 3, 4 hours before.
     "an_offset_that_the_script_has_too": (
