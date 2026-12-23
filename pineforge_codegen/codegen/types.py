@@ -1323,9 +1323,8 @@ class TypeInferer:
 
     def _keep_int_range(self, key, node, found) -> None:
         """Keep ``found`` with the places it rests on that are still being
-        worked out. What cannot become more rests on none."""
-        final = found is None or found == self._INT64_RANGE
-        rests_on = frozenset(() if final else self._int_range_reads)
+        worked out. What nothing is known of rests on none."""
+        rests_on = frozenset(() if found is None else self._int_range_reads)
         for place in rests_on:
             self._int_range_users.setdefault(place, []).append(key)
         # The node is kept too, so that its id stays its own.
@@ -1337,15 +1336,20 @@ class TypeInferer:
         self._int_range_reads |= rests_on & self._open_int_ranges
         return found
 
-    def _forget_int_ranges(self, place) -> None:
-        """Forget what rests on ``place``, and what rests on that in turn."""
+    def _forget_int_ranges(self, place, smaller=False) -> None:
+        """Forget what rests on ``place``, and what rests on that in turn. What
+        cannot become more stays, unless the place turned out ``smaller``."""
         changed = [place]
         while changed:
             place = changed.pop()
             for key in self._int_range_users.pop(place, ()):
-                if key in self._int_ranges and place in self._int_ranges[key][2]:
-                    del self._int_ranges[key]
-                    changed.append(key)
+                if key not in self._int_ranges or place not in self._int_ranges[key][2]:
+                    continue
+                if not smaller and self._int_ranges[key][1] == self._INT64_RANGE:
+                    self._int_range_users.setdefault(place, []).append(key)
+                    continue
+                del self._int_ranges[key]
+                changed.append(key)
 
     def _work_out_int_range(self, node, owner_info) -> tuple[int, int] | None:
         within = partial(self._int_range, owner_info=owner_info)
@@ -1365,16 +1369,6 @@ class TypeInferer:
             left, right = within(node.left), within(node.right)
             if left is None or right is None:
                 return None
-            if node.op in ("+", "-") and any(
-                    -1 <= low and high <= 1 for low, high in (left, right)):
-                if self._int_range_reads:
-                    self._int_counts[id(node)] = node
-                if (id(node) in self._int_counts
-                        and self._fits_int32(left) and self._fits_int32(right)):
-                    # ``n := n + 1`` counts, and so does ``n := n + (won ? 1
-                    # : 0)``. It takes two thousand million steps to leave 32
-                    # bits, more than a chart has bars.
-                    return self._INT32_RANGE
             if node.op in ("/", "%"):
                 # A quotient of whole numbers isn't larger than the number
                 # that is divided. A remainder is also smaller than the divisor.
@@ -1386,9 +1380,19 @@ class TypeInferer:
             if node.op == "*":
                 ends = [work_out(a, b) for a in left for b in right]
                 return min(ends), max(ends)
-            if node.op == "-":
-                right = right[1], right[0]
-            return work_out(left[0], right[0]), work_out(left[1], right[1])
+            ends = right if node.op == "+" else right[::-1]
+            found = work_out(left[0], ends[0]), work_out(left[1], ends[1])
+            if (not self._fits_int32(found)
+                    and self._fits_int32(left) and self._fits_int32(right)
+                    and any(-1 <= low and high <= 1 for low, high in (left, right))):
+                if self._int_range_reads:
+                    self._int_counts[id(node)] = node
+                if id(node) in self._int_counts:
+                    # ``n := n + 1`` counts, and so does ``n := n + (won ? 1
+                    # : 0)``. It takes two thousand million steps to leave 32
+                    # bits, more than a chart has bars.
+                    return self._INT32_RANGE
+            return found
         if isinstance(node, Ternary):
             return self._joined_int_range((within(node.true_val), within(node.false_val)))
         if isinstance(node, (IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt)):
@@ -1436,7 +1440,9 @@ class TypeInferer:
         value that goes a step further each time (``t := t + 3600000``) takes
         no more than ``_MOST_COUNTED`` of them, the third guess. Where that is
         too small as well, or leaves ``_EXACT_RANGE``, it is ``_INT64_RANGE``.
-        What rests on a guess that was too small is forgotten."""
+        What rests on a guess that was too small is forgotten. So is what rests
+        on one that was too large, when the outermost place is done: that one
+        stays, and the others are asked again with it, whoever asked first."""
         if place in self._int_ranges:
             return self._kept_int_range(place)
         guessed = "guess", place
@@ -1462,6 +1468,8 @@ class TypeInferer:
                     break
                 down, up = max(low - found[0], 0), max(found[1] - high, 0)
                 if not (down or up):
+                    if found != (low, high):
+                        self._wide_int_guesses.append(place)
                     break
                 if step is not None and down <= step[0] and up <= step[1]:
                     found = low, high
@@ -1478,6 +1486,8 @@ class TypeInferer:
         finally:
             self._open_int_ranges.remove(place)
             self._int_range_reads = outer
+        while self._wide_int_guesses and not self._open_int_ranges:
+            self._forget_int_ranges(self._wide_int_guesses.pop(), smaller=True)
         return self._kept_int_range(place)
 
     def _int_range_of_name(self, node: Identifier, owner_info) -> tuple[int, int] | None:

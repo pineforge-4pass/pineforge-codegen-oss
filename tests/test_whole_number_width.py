@@ -234,6 +234,53 @@ def test_a_generator_gives_the_recorded_random_numbers(opt: str):
     assert dict(zip(GENERATED, zip(*bars))) == GENERATED
 
 
+# A generator that keeps its last number in a list. From the seed 1 it makes 48271, 182605794,
+# 1291394886, 1914720637, 2078669041, 407355683, 1105902161 and 854716505, two on each bar. The
+# whole parts of their 65536ths are 0, 2786, 19705, 29216, 31717, 6215, 16874 and 13041: ``first``
+# is 0, 5, 7 and 4, and the second number of ``drawn(10)`` is 6, 6, 5 and 1.
+DRAWN = """\
+var array<int> state = array.from(1)
+var array<int> kept = array.new<int>(1, 0)
+drawn(int most) =>
+    int s = int((array.get(state, 0) * 48271) % 2147483647)
+    array.set(state, 0, s)
+    int(s / 65536) % most
+int first = drawn(10)
+"""
+# name -> (what stores the second number, what the list holds after each bar)
+STORES = {
+    "a_sum": ("kept.set(0, 7 + drawn(10))\n", (13, 13, 12, 8)),
+    "a_difference": ("kept.set(0, drawn(10) - 7)\n", (-1, -1, -2, -6)),
+    "a_count_times_ten": ("kept.set(0, 10 * (1 + drawn(10)))\n", (70, 70, 60, 20)),
+    "a_product": (
+        "kept.set(0, first * drawn(10) * 100000)\n", (0, 3000000, 3500000, 400000)),
+    # The rest of the second number by 2 is 0, 0, 1 and 1.
+    "a_chosen_number": (
+        "int q = drawn(2)\nint p = first < 5 ? 0 : 5 + q\nkept.set(0, p)\n", (0, 5, 6, 0)),
+    "by_a_parameter": (
+        "shifted(int more) => more + drawn(10)\nkept.set(0, shifted(7))\n", (13, 13, 12, 8)),
+    "in_a_method": (
+        "method draw(array<int> this, int more) =>\n    this.set(0, more + drawn(10))\n"
+        "    this.size()\nint size = kept.draw(7)\n", (13, 13, 12, 8)),
+    "into_a_list_it_is_handed": (
+        "put(array<int> list, int number) =>\n    list.set(0, number)\n    list.size()\n"
+        "int size = put(kept, 7 + drawn(10))\n", (13, 13, 12, 8)),
+    # This sum leaves 32 bits, and the list has 64.
+    "a_sum_past_32_bits": (
+        "kept.set(0, 2147483645 + drawn(10))\n",
+        (2147483651, 2147483651, 2147483650, 2147483646)),
+}
+
+
+@pytest.mark.parametrize("row", sorted(STORES))
+def test_a_drawn_number_fits_the_list_it_is_kept_in(row: str):
+    body, held = STORES[row]
+    out = run_emitted_tu(
+        transpile(HEAD + DRAWN + body + "int o0 = kept.get(0)\n"),
+        per_bar_driver(("o0",), closes=(1,) * 4, minutes=15), opt="-O0", label=row)
+    assert per_bar_rows(out, 1, bars=4) == [(number,) for number in held]
+
+
 # Whole numbers at the border of 53 bits and past the 64th. ``one`` is 1 on the second bar.
 LARGE = """\
 int one = bar_index
@@ -609,6 +656,8 @@ def test_an_element_of_a_lower_timeframe_is_exact(opt: str):
     # A count goes up by one, or by one at most.
     ("var int o0 = 0\no0 += 1\n", "int o0;"),
     ("var int o0 = 0\no0 += close > open ? 1 : 0\n", "int o0;"),
+    ("type Box\n    int n\nvar b = Box.new(0)\nb.n += 1\nvar int o0 = 0\no0 := b.n\n", "int o0;"),
+    ("int n = 0\nfor i = 0 to 10\n    n := n + 1\nvar int o0 = 0\no0 := n\n", "int o0;"),
     # A loop's variable goes from its start to its end.
     ("int o0 = 0\nfor i = 0 to 10\n    o0 := i * 200000000\n", "int o0 = 0;"),
     # An indicator that picks one of the numbers it is given gives no larger one.
