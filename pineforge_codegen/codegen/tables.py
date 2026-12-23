@@ -1313,13 +1313,13 @@ def _array_dispersion(a: str, args: list[str], operation: str) -> str:
 
 
 def _array_standardize(a: str, args: list[str]) -> str:
-    # The mean is that of the total of ``array.sum``. Without a deviation
-    # every score is 1, also that of a missing or an infinite element.
+    # The mean is that of the plain total, as in ``array.avg``. Without a
+    # deviation every score is 1, also that of a missing or an infinite element.
     return (
-        "[&](){ double __pf_m=0,__pf_s=0; "
-        f"{_array_total(a, _ARRAY_SQUARES, '__pf_m+=_pf_value;', _settle('__pf_m'))}"
+        "[&](){ double __pf_s=0; "
+        f"{_array_total(a, _ARRAY_SQUARES)}"
         f"if(!_pf_n) return std::vector<double>({a}.size(),na<double>()); "
-        f"__pf_m/=_pf_n; __pf_s=std::sqrt({_array_variance('_pf_n')}); "
+        f"const double __pf_m=_pf_sum/_pf_n; __pf_s=std::sqrt({_array_variance('_pf_n')}); "
         f"std::vector<double> __pf_r; for(auto _pf_value:{a})"
         f"__pf_r.push_back(__pf_s==0?1.0:{_is_na_alone('_pf_value')}?na<double>():"
         "(_pf_value-__pf_m)/__pf_s); return __pf_r; }()"

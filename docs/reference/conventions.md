@@ -103,7 +103,8 @@ a structured binding over the vector, which only a map's pairs admit, and did
 not compile (`tests/test_e2e_array_index_loop.py`).
 - **Array numbers close together.** `array.sum` sets its running total to zero
 whenever it is within 1e-10 of zero, and so does the sum of products of
-`array.covariance`; `array.avg` divides the plain total. A variance is the mean
+`array.covariance`; `array.avg` and the mean in `array.standardize` divide the
+plain total. A variance is the mean
 of the squares less the square of the mean (`tables._array_variance`). Equal
 decimals can leave a tiny number there: below zero `array.stdev` and every score
 of `array.standardize` are na. `array.indexof`, `array.lastindexof` and

@@ -372,7 +372,9 @@ for q = 1 to 200
     scored += good ? 1 : 0
 counts = array.from(variances, samples, scored, totals)
 """
-    # Two of the 200 totals pass zero on the way, and one list's scores show it.
+    # Recorded on TradingView. Two of the 200 totals pass zero on the way, but the
+    # mean of the scores is that of the plain total. The list that is not counted
+    # there, q = 69, has eight times -12: the quotient above is 0 / 0.
     _numbers(body, {"counts": [200, 200, 199, 198]}, "variances to the last bit")
 
 
