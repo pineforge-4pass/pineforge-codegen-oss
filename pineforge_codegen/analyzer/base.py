@@ -9581,6 +9581,11 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             return True
         complete = True
         next_visiting = visiting | {owner}
+        for name, spec in parameter_specs.items():
+            if spec is not None and spec.kind in ("array", "matrix", "map"):
+                # Its history is kept as copies, not as a series of numbers,
+                # also where this function only hands it on.
+                self._func_series_vars.get(owner, set()).discard(name)
         first_specs = self.__dict__.setdefault("_deferred_param_history_first", {})
         for node, parameter_nodes in self._deferred_param_history_refs.get(
             owner, []
@@ -9614,7 +9619,6 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     is_var=False, decl_node_id=None,
                     owner=owner if owner not in self._excluded_array_history_owners else None,
                 ))
-                self._func_series_vars.get(owner, set()).discard(name)
 
         # Propagate concrete caller specs through wrapper calls.  Each edge is
         # identity-keyed from the definition pass, so a local that shadows a
