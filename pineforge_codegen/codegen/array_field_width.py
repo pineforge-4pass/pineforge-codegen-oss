@@ -247,7 +247,7 @@ def prepare_array_widths(gen):
             if iterable is not None and iterable.kind == "map" and decl.vars:
                 return iterable.key if name == decl.vars[0] else gen._held_type_spec(iterable)
             if iterable is not None and iterable.kind == "matrix":
-                return (TypeSpec.primitive("int") if name == decl.vars[0]
+                return (TypeSpec.primitive("int") if decl.vars and name == decl.vars[0]
                         else TypeSpec.array(gen._held_type_spec(iterable)))
             return None
         return gen._type_spec_from_hint_name(decl.type_hint) or spec_of(decl.value, owner)
