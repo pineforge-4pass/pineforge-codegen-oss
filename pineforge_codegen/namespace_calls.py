@@ -110,7 +110,7 @@ def _needed_arguments(namespace: str, name: str) -> int | None:
 # The converter tells the calls of these namespaces by their spelling.
 _READ_BY_SPELLING = frozenset({
     "array", "box", "color", "input", "label", "line", "linefill", "log", "map",
-    "math", "matrix", "request", "runtime", "str", "strategy", "ta", "timeframe",
+    "math", "matrix", "request", "runtime", "str", "strategy", "ta", "ticker", "timeframe",
 })
 
 

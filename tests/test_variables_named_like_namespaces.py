@@ -264,6 +264,7 @@ float math = -close
 log = array.new<float>()
 log.push(close)
 log.push(open)
+ticker = array.from(close, open)
 grow(float math) => math.bump() + math.abs(-1.0)
 measure(float value) =>
     float str = value
@@ -272,12 +273,15 @@ float lifted = math.bump()
 float distance = math.abs(-2.0)
 float bigger = math.max(math, 1.0)
 float summed = log.sum()
+int digits = str.length(str.tostring(ticker.size()))
 float grown = grow(close)
 float measured = measure(close)
 """
 
-    assert rows(source, "lifted", "distance", "bigger", "summed", "grown", "measured") == [
-        (3 - close, 2, 1, close + open_, close + 4, close + 5)
+    # The list named ticker holds two numbers, and "2" is one character long.
+    assert rows(
+        source, "lifted", "distance", "bigger", "summed", "digits", "grown", "measured") == [
+        (3 - close, 2, 1, close + open_, 1, close + 4, close + 5)
         for open_, close in zip(oracle.OPENS, oracle.CLOSES)
     ]
 
