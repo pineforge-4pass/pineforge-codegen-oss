@@ -115,7 +115,12 @@ def test_a_quotient_as_a_requests_timeframe_keeps_its_fraction(seconds, parts, e
     cpp = transpile(
         _HEADER + f"tf = timeframe.from_seconds({seconds} / {parts})\n"
         "requested = request.security(syminfo.tickerid, tf, close)\n")
-    assert f'register_security_eval(0, "{expected}",' in cpp
+    # expectation corrected: the period as a fixed text -> the call that gives it, because
+    # the program works a quotient out before its first bar. The rule gives the recorded
+    # period, and the next test runs this call for each quotient.
+    assert conversion.timeframe_from_seconds(seconds / parts) == expected
+    quotient = f"((double)({seconds}) / (double)({parts}))"
+    assert f"register_security_eval(0, ::_pf_timeframe_from_seconds({quotient})," in cpp
 
 
 @pytest.mark.parametrize("optimization", ["-O0", "-O2"])
