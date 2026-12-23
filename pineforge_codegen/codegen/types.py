@@ -1445,10 +1445,9 @@ class TypeInferer:
         stays, and the others are asked again with it, whoever asked first."""
         if place in self._int_ranges:
             return self._kept_int_range(place)
-        guessed = "guess", place
         if place in self._open_int_ranges:
             self._int_range_reads.add(place)
-            return self._int_ranges.get(guessed, (None, self._INT32_RANGE))[1]
+            return self._int_guesses.get(place, (None, self._INT32_RANGE))[1]
         self._open_int_ranges.add(place)
         outer, again = self._int_range_reads, True
         try:
@@ -1461,8 +1460,8 @@ class TypeInferer:
                     break
                 self._int_range_reads.remove(place)
                 # The step a guess was made with, None for one made without.
-                step, (low, high) = self._int_ranges.get(
-                    guessed, (None, self._INT32_RANGE))[:2]
+                step, (low, high) = self._int_guesses.get(
+                    place, (None, self._INT32_RANGE))
                 if found is None:
                     self._forget_int_ranges(place)
                     break
@@ -1476,18 +1475,22 @@ class TypeInferer:
                     break
                 self._forget_int_ranges(place)
                 again = True
-                if guessed in self._int_ranges:
+                if place in self._int_guesses:
                     far = low - self._MOST_COUNTED * down, high + self._MOST_COUNTED * up
                     again = (step is None and self._EXACT_RANGE[0] <= far[0]
                              and far[1] <= self._EXACT_RANGE[1])
                     step, found = (down, up), far if again else self._INT64_RANGE
-                self._int_ranges[guessed] = step, found, frozenset()
+                self._int_guesses[place] = step, found
             self._keep_int_range(place, None, found)
         finally:
             self._open_int_ranges.remove(place)
             self._int_range_reads = outer
-        while self._wide_int_guesses and not self._open_int_ranges:
-            self._forget_int_ranges(self._wide_int_guesses.pop(), smaller=True)
+        if not self._open_int_ranges:
+            # Two variables that hand a number to each other would prove an old
+            # guess to each other. The next question makes its own.
+            self._int_guesses.clear()
+            while self._wide_int_guesses:
+                self._forget_int_ranges(self._wide_int_guesses.pop(), smaller=True)
         return self._kept_int_range(place)
 
     def _int_range_of_name(self, node: Identifier, owner_info) -> tuple[int, int] | None:

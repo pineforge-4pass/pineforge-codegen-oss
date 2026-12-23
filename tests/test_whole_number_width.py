@@ -257,6 +257,10 @@ STORES = {
     # The rest of the second number by 2 is 0, 0, 1 and 1.
     "a_chosen_number": (
         "int q = drawn(2)\nint p = first < 5 ? 0 : 5 + q\nkept.set(0, p)\n", (0, 5, 6, 0)),
+    # Two variables hand a number to each other: the second pass stores that of the first.
+    "a_number_handed_back": (
+        "int q = drawn(2)\nint held = 0\nfor k = 0 to 1\n    int p = k == 0 ? 5 + q : 7\n"
+        "    if k == 1\n        p := held\n    held := p\n    kept.set(0, p)\n", (5, 5, 6, 6)),
     "by_a_parameter": (
         "shifted(int more) => more + drawn(10)\nkept.set(0, shifted(7))\n", (13, 13, 12, 8)),
     "in_a_method": (

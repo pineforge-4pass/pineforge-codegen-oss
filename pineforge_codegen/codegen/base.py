@@ -833,12 +833,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         # What a whole number can be, by its node and its function or by its
         # place: a variable, a field, a parameter or a function's result. The
         # places being worked out, those of them the current question has read,
-        # what rests on each, those whose guess was too large, and the
-        # operations that count by one (TypeInferer._int_range).
+        # what rests on each, their guesses, those whose guess was too large, and
+        # the operations that count by one (TypeInferer._int_range).
         self._int_ranges: dict = {}
         self._open_int_ranges: set[tuple] = set()
         self._int_range_reads: set[tuple] = set()
         self._int_range_users: dict[tuple, list] = {}
+        self._int_guesses: dict[tuple, tuple] = {}
         self._wide_int_guesses: list[tuple] = []
         self._int_counts: dict[int, BinOp] = {}
         # Names of ``var`` members that live in a callable scope (not global).
