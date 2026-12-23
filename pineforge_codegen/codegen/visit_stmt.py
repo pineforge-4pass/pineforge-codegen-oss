@@ -900,7 +900,10 @@ class StmtVisitor:
                 ta_expr,
                 node.value,
                 self._int_slot_cpp_type(
-                    node.name, member_type if is_global_member else ret_type
+                    node.name,
+                    # The past of a variable has a type of its own.
+                    self._series_type_for(node.name) if declaration_is_series
+                    else member_type if is_global_member else ret_type
                 ),
             )
             if declaration_is_series:
@@ -1400,8 +1403,9 @@ class StmtVisitor:
                 val_cpp = self._coerce_int_slot(val_cpp, node.value, elem_int)
                 lines.append(f"{pad}{safe}.update({val_cpp});")
             else:
+                newest = self._newest_value_cpp(node.target, f"{safe}[0]")
                 rhs = self._compound_assign_rhs(
-                    f"{safe}[0]", node.op, val_cpp, node.target, node.value)
+                    newest, node.op, val_cpp, node.target, node.value)
                 if rhs is not None:
                     # x /= y → x.update((double)x[0] / (double)y); x %= y → fmod
                     rhs = self._coerce_int_slot(
@@ -1413,7 +1417,8 @@ class StmtVisitor:
                     self._joins_texts |= self._series_type_for(slot_name) == "std::string"
                     op_char = node.op[0]  # e.g., "+" from "+="
                     combined = self._coerce_int_slot(
-                        f"{safe}[0] {op_char} {val_cpp}", node.value, elem_int,
+                        f"{newest} {op_char} {val_cpp}", node.value, elem_int,
+                        value_is_double=self._emitted_value_is_double(node.target) or None,
                     )
                     lines.append(f"{pad}{safe}.update({combined});")
         elif target_name in self._var_names:

@@ -134,9 +134,11 @@ class TaSiteHelper:
         if position in self._TA_BOOL_COMPUTE_ARGS.get(ta_name, ()):
             return self._coerce_bool_expr(rendered, node)
         if position in self._TA_INT_COMPUTE_ARGS.get(ta_name, ()):
-            # C++ has no conversion of a missing double to an int.
+            # C++ has no conversion of a missing double or a missing 64-bit
+            # number to an int.
             return (checked_int_length(rendered)
-                    if self._emitted_value_is_double(node) else rendered)
+                    if self._emitted_value_is_double(node)
+                    else self._coerce_int_slot(rendered, node, "int"))
         return self._coerce_int_slot(rendered, node, "double")
 
     def _ta_compute_args_for_site(self, site: "TACallSite") -> str:

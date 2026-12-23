@@ -939,7 +939,7 @@ class ExprVisitor:
         # Series var — read current value
         safe = self._call_site_var_name(node, self._safe_name(name))
         if self._binding_is_series(name, safe):
-            return f"{safe}[0]"
+            return self._newest_value_cpp(node, f"{safe}[0]")
         if self._security_fallback_frame is not None:
             self._security_refuse_local_read(node)
         binding = self.ctx.identifier_decl_bindings.get(id(node))

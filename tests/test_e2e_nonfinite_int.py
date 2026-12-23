@@ -563,6 +563,44 @@ def test_a_request_gives_the_replacement_of_the_chart():
     assert _answers(body, ("seen", "asked")) == [(111, 111), (1100000, 1100000), (100000, 100000)]
 
 
+# A number that is missing stays missing where the script also reads the past
+# of its variable. x is missing on bars 0 and 1 and is 5 on bar 2: 5 + 45 = 50.
+FIVE_ON_BAR_2 = "x = close == 11 ? 5 : na"
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param(f"{FIVE_ON_BAR_2}\nbefore = x[1]\nseen = {_signs('(x + 45)')}\n", id="script"),
+    pytest.param(f"int {FIVE_ON_BAR_2}\nbefore = x[1]\nseen = {_signs('(x + 45)')}\n", id="declared"),
+    pytest.param(f"f() =>\n    {FIVE_ON_BAR_2}\n    before = x[1]\n    {_signs('(x + 45)')}\n"
+                 "seen = f()\n", id="function-local"),
+    pytest.param(f"f() =>\n    {FIVE_ON_BAR_2}\n    before = x[1]\n    x += 45\n    {_signs('x')}\n"
+                 "seen = f()\n", id="update"),
+    # The script has an x too, so the past of the loop's variable has its own name.
+    pytest.param(f"seen = 0\nfor i = 0 to 0\n    {FIVE_ON_BAR_2}\n    before = x[1]\n"
+                 f"    seen := {_signs('(x + 45)')}\nx = close\n", id="loop"),
+    pytest.param(f"{FIVE_ON_BAR_2}\nbefore = x[1]\nfloat y = x\nseen = {_signs('(y + 45)')}\n",
+                 id="float"),
+    pytest.param(f"{FIVE_ON_BAR_2}\nbefore = x[1]\nfloat y = na\nseen = {_signs('(nz(y, x) + 45)')}\n",
+                 id="replacement"),
+    pytest.param(f"{FIVE_ON_BAR_2}\nbefore = x[1]\nkept = array.new<int>(0)\nkept.push(x + 45)\n"
+                 f"seen = {_signs('kept.last()')}\n", id="element"),
+    pytest.param(f"int {FIVE_ON_BAR_2}\nbefore = x[1]\nkept = array.new<int>(0)\nkept.push(x)\n"
+                 f"seen = {_signs('(kept.last() + 45)')}\n", id="copied-element"),
+    # The first bar that closes at 11 is bar 2, 0 bars ago: 0 + 50 = 50.
+    pytest.param(f"int x = ta.barssince(close == 11)\nbefore = x[1]\nseen = {_signs('(x + 50)')}\n",
+                 id="counted-bars"),
+    pytest.param("f() =>\n    int x = ta.barssince(close == 11)\n    before = x[1]\n"
+                 f"    {_signs('(x + 50)')}\nseen = f()\n", id="counted-bars-in-a-function"),
+])
+def test_a_missing_number_stays_missing_beside_its_past(body):
+    assert _answers(body, ("seen",)) == [(111,), (111,), (1100000,)]
+
+
+def test_a_present_number_needs_no_check_beside_its_past():
+    cpp = transpile(HEAD + "n = bar_index - 5\nbefore = n[1]\nm = n + 1\n")
+    assert "(n[0] + 1)" in cpp
+
+
 # These can be infinite and are not: their values must not move.
 @pytest.mark.parametrize("body, members, expected", [
     # 2 * floor(100 / 10) = 20, 2 * 8 = 16 and 2 * 9 = 18. The price keeps its

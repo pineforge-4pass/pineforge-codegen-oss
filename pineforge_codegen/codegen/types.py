@@ -6124,6 +6124,11 @@ class TypeInferer:
                         self, "_current_func_series_param_types", {})
                     or name in self._current_func_param_types):
                 declared = self._slot_scalar_cpp_type(name)
+                if declared == "double" and self._identifier_reads_series(node):
+                    # The value stands in the variable's past, which keeps a
+                    # whole number as one, and in no plain slot.
+                    return (self._infer_type(node) == "double"
+                            or self._series_type_for(name) == "double")
                 if declared is not None:
                     return declared == "double"
         if isinstance(node, FuncCall):
@@ -6265,6 +6270,19 @@ class TypeInferer:
             return node.name
         spec = self.ctx.var_member_type_specs_by_node.get(binding[0])
         return member[1] if spec is None or spec.kind == "primitive" else node.name
+
+    def _newest_value_cpp(self, node: Identifier, cpp: str) -> str:
+        """``cpp``, the newest value in the past of the variable ``node``, as
+        everything that reads the name takes it.
+
+        A function's own whole number counts as a float there, but its past
+        keeps whole numbers. It is handed over as a float, a missing one as na.
+        """
+        if (self._emitted_value_is_double(node)
+                and self._series_type_for(self._storage_name(node))
+                in NA_PRESERVING_INT_TYPES):
+            return f"({self._coerce_double_slot(cpp, None)})"
+        return cpp
 
     def _slot_scalar_cpp_type(self, name: str) -> str | None:
         """Resolve a lexical scalar, persistent member or planned plain slot."""
