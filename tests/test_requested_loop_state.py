@@ -5,8 +5,8 @@ call has one state. A ``var``, in the loop or in a function that it calls, is
 written by every pass. A built-in indicator is brought forward once for each
 bar, by the last pass that calls it; a few of them count every call, as a
 ``var`` does. A history holds one slot for each bar, with the last pass's value.
-A requested bar that is still open is worked out again on every chart bar, and
-each time it starts from what the bar before it left.
+In a live run, each chart bar updates the open requested bar, starting from
+what the previous requested bar left.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full
 from pineforge_codegen.errors import CompileError
-from tests._compile import run_emitted_tu, with_unfinished_requested_bars
+from tests._compile import HISTORY_RUN, LIVE_RUN, run_emitted_tu
 
 HEAD = """//@version=6
 strategy("Loop state on requested bars")
@@ -232,8 +232,7 @@ int main() {
     std::cout << std::setprecision(17);
     Observer strategy;
     strategy.tag = "@RUN@";
-    strategy.run(bars.data(), bars.size(), "15", "15");
-    if (!strategy.last_error().empty()) {
+    if (!run_bars(strategy, bars.data(), bars.size(), "15", "15")) {
         std::cerr << strategy.last_error();
         return 1;
     }
@@ -244,9 +243,10 @@ int main() {
 
 def _request_run(source: str, run: str, label: str) -> str:
     """The evaluations of the script's request over ``HOURS``, tagged ``run``."""
+    driver = {"closed": HISTORY_RUN, "open": LIVE_RUN}[run]
     return run_emitted_tu(
         transpile(source),
-        _REQUEST_DRIVER
+        driver + _REQUEST_DRIVER
         .replace("@BARS@", _bars([close for hour in HOURS for close in hour], 15))
         .replace("@RUN@", run),
         opt="-O0", label=label,
@@ -254,9 +254,8 @@ def _request_run(source: str, run: str, label: str) -> str:
 
 
 def _closed_and_open_runs(source: str, label: str) -> str:
-    """The run "closed" of the script as it is, the run "open" with gaps on."""
-    return (_request_run(source, "closed", label)
-            + _request_run(with_unfinished_requested_bars(source), "open", label))
+    """Run the same request over history and live, while each hour is still open."""
+    return _request_run(source, "closed", label) + _request_run(source, "open", label)
 
 
 _CHART_DRIVER = r"""

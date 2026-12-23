@@ -9,8 +9,8 @@ Behind a condition its ``var`` counts only the hours that reach the call.
 
 An indicator behind a condition does the same, as it does on a chart
 (``tests/test_lazy_edge_ta_every_bar.py``): it takes a sample only on the hours
-that reach it. An hour that is still open is worked out again on every chart
-bar, each time from what the hour before it left
+that reach it. In a live run, each chart bar updates the open hour, starting
+from what the previous hour left
 (``tests/test_requested_loop_state.py``).
 """
 

@@ -29,7 +29,7 @@ from pineforge_codegen.analyzer.contracts import FuncInfo
 from pineforge_codegen import transpile
 from pineforge_codegen.ast_nodes import FuncCall, Identifier, NumberLiteral, Subscript
 from tests._checked_ta_cpp import with_pine_source_ta, without_ordered_na_predicate
-from tests._compile import compile_cpp, run_emitted_tu, with_unfinished_requested_bars
+from tests._compile import HISTORY_RUN, LIVE_RUN, compile_cpp, run_emitted_tu
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp
 from tests._numeric_expected import int64_store, integer_to_double, prior_integer_casts
@@ -96,8 +96,7 @@ int main() {
     Observer strategy;
     std::cout << std::setprecision(17);
     std::vector<Bar> bars = {BARS};
-    strategy.run(bars.data(), bars.size(), "5", "5");
-    if (!strategy.last_error().empty()) {
+    if (!run_bars(strategy, bars.data(), bars.size(), "5", "5")) {
         std::cerr << strategy.last_error();
         return 1;
     }
@@ -176,7 +175,7 @@ def test_helper_state_counts_completed_calls(name):
     ]
     output = run_emitted_tu(
         transpile(source),
-        _STATE_DRIVER.replace("VALUES", values).replace("BARS", ",\n".join(bars)),
+        HISTORY_RUN + _STATE_DRIVER.replace("VALUES", values).replace("BARS", ",\n".join(bars)),
         opt="-O2", label=f"helper state on a conditional call ({name})",
     )
     rows = [line.split() for line in output.splitlines()]
@@ -215,8 +214,7 @@ def test_helper_state_counts_completed_calls(name):
 
 @pytest.mark.parametrize("name", sorted(_CALL_STATE))
 def test_helper_state_counts_completed_calls_with_provisional_evaluations(name):
-    # Derivation with gaps on, so each unfinished requested bar is seen, on
-    # three 5m children per 15m bucket: untaken buckets run the conditional
+    # In a live run with three 5m children per 15m bucket, untaken buckets run the conditional
     # call provisionally at child 0 (seeing completed_before + 1) and roll back
     # without committing; taken buckets run it at provisional child 1 and
     # completed child 2 (both seeing completed_before + 1 without double-
@@ -229,8 +227,8 @@ def test_helper_state_counts_completed_calls_with_provisional_evaluations(name):
         for child, take in enumerate((i not in _TAKEN, i in _TAKEN, i in _TAKEN))
     ]
     output = run_emitted_tu(
-        transpile(with_unfinished_requested_bars(source)),
-        _STATE_DRIVER.replace("VALUES", values).replace("BARS", ",\n".join(bars)),
+        transpile(source),
+        LIVE_RUN + _STATE_DRIVER.replace("VALUES", values).replace("BARS", ",\n".join(bars)),
         opt="-O2", label=f"helper state on a conditional call with provisional runs ({name})",
     )
     rows = [line.split() for line in output.splitlines()]

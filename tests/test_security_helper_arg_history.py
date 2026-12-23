@@ -22,7 +22,7 @@ from typing import NamedTuple
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import with_unfinished_requested_bars
+from tests._compile import HISTORY_RUN, LIVE_RUN
 from tests.test_security_helper_local_var import _compile_and_run, _eval_body
 
 
@@ -128,13 +128,14 @@ def _run_requested(
     cpp: str,
     feeds: dict[str, tuple[int, tuple[tuple[float, ...], ...]]] | None = None,
     *,
+    run: str = HISTORY_RUN,
     value_expression: str | None = None,
     sec_id: int = 0,
     group_minutes: int = 60,
     text_result: bool = False,
     session: str | None = None,
 ) -> dict[str, list[_Evaluation]]:
-    """Observe the real requested evaluator during the normal native run.
+    """Observe the requested evaluator over history or, with LIVE_RUN, as bars arrive.
 
     Each feed is (chart minutes, five groups of chart closes). The first child
     opens at its specified group open; later children open at the previous
@@ -178,8 +179,7 @@ def _run_requested(
             "        Bar bars[] = {\n"
             + ",\n".join(bars)
             + "\n        };\n"
-            + f'        strategy.run(bars, {len(bars)}, "{minutes}", "{minutes}");\n'
-            + "        if (!strategy.last_error().empty()) {\n"
+            + f'        if (!run_bars(strategy, bars, {len(bars)}, "{minutes}", "{minutes}")) {{\n'
             + "            std::cerr << strategy.last_error(); return 1;\n"
             + "        }\n"
             + "    }\n"
@@ -191,7 +191,7 @@ def _run_requested(
         _OBSERVER.replace("OBSERVED_ID", str(sec_id))
         .replace("OBSERVED_VALUE", value)
     )
-    output = _compile_and_run(cpp + observer + "".join(runs) + "    return 0;\n}\n")
+    output = _compile_and_run(cpp + run + observer + "".join(runs) + "    return 0;\n}\n")
     evaluations: dict[str, list[_Evaluation]] = {tag: [] for tag in feeds}
     for line in output.splitlines():
         fields = line.split(" ", 5) if text_result else line.split()
@@ -388,9 +388,8 @@ def test_same_requested_slot_uses_completed_argument_without_extra_history():
 
 
 def test_same_requested_slot_replaces_provisional_argument_without_extra_history():
-    # Derivation with gaps on, so each unfinished requested bar is seen, on
-    # H0..H3 completed closes (3, 6, 9, 12) (hourly SMA(3) = na, na, 6, 9) and
-    # H4 intrahour closes (13, 18, 15, 15): H0..H3 return na on every child; on
+    # H0..H3 close at 3, 6, 9, 12 (hourly SMA(3) = na, na, 6, 9). In a live
+    # run H4 shows 13, 18, 15, 15. H0..H3 return na on every child; on
     # H4, a[2] stays H2's completed SMA (6) while current SMA(3) = (9 + 12 + c)/3,
     # so b = 6 - (9 + 12 + c)/3 gives -16/3 at close 13, -7 at provisional close
     # 18, and -6 when close 15 replaces the provisional argument in place.
@@ -403,9 +402,9 @@ def test_same_requested_slot_replaces_provisional_argument_without_extra_history
     pine = _REPORTER.replace(
         "'60', b)", "'60', b, lookahead=barmerge.lookahead_on)"
     )
-    cpp = transpile(with_unfinished_requested_bars(pine))
+    cpp = transpile(pine)
     _assert_sampled_sites(cpp, 0, bound=1)
-    evaluations = _run_requested(cpp, feeds)
+    evaluations = _run_requested(cpp, feeds, run=LIVE_RUN)
     expected_completed = _difference(_sma(_hourly_closes(), 3))
     expected_h4 = {
         "chart15": (

@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import run_emitted_tu, with_unfinished_requested_bars
+from tests._compile import LIVE_RUN, run_emitted_tu
 
 MULTIPLIER = 0x5DEECE66D
 STATE_BITS = (1 << 48) - 1
@@ -382,14 +382,24 @@ same = request.security(syminfo.tickerid, timeframe.period, math.random(0, 1, 17
 
 @pytest.fixture(scope="module")
 def in_a_request():
-    """The run "closed" works an hour out once. The run "open" works an hour
-    with ``lookahead_on`` out on each of its four chart bars."""
-    runs = {}
-    for run, source in (("closed", REQUEST_SCRIPT),
-                        ("open", with_unfinished_requested_bars(REQUEST_SCRIPT))):
-        runs |= _runs(transpile(source), ONE_RUN.replace('"run"', f'"{run}"'),
-                      f"random numbers in requests, {run}")
-    return runs
+    """An hour with lookahead on is evaluated once over history and four times live."""
+    main = LIVE_RUN + r"""
+int main() {
+    const auto bars = chart_bars();
+    {
+        GeneratedStrategy strategy;
+        strategy.run(bars.data(), bars.size(), "15", "15");
+        if (!print_trades("closed", strategy)) return 1;
+    }
+    GeneratedStrategy strategy;
+    if (!run_bars(strategy, bars.data(), bars.size(), "15", "15")) {
+        std::fprintf(stderr, "%s\n", strategy.last_error().c_str());
+        return 1;
+    }
+    return print_trades("open", strategy) ? 0 : 1;
+}
+"""
+    return _runs(transpile(REQUEST_SCRIPT), main, "random numbers in requests")
 
 
 @pytest.mark.parametrize("run", ["closed", "open"])

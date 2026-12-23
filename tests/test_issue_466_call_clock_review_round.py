@@ -147,8 +147,7 @@ plot(out)
 
 
 def test_repeated_argument_reads_of_multistatement_helper_sma_history_with_provisional_bars():
-    # Derivation with gaps on, so each unfinished requested bar is seen, on
-    # highs 20 + i with _TAKEN = (0, 2, 7, 8, 12, 15): provisional taken arms
+    # Live highs are 20 + i with _TAKEN = (0, 2, 7, 8, 12, 15). Provisional taken arms
     # at untaken bars 3..6 (child 0) read the two prior completed highs 20 + 22
     # = 42 without committing; bar 8 sees 22 + 27 = 49 on both provisional
     # child 1 and completed child 2; bars 9..12 see 27 + 28 = 55; bars 13..15

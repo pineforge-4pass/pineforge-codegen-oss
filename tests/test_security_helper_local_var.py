@@ -2,9 +2,9 @@
 
 The N=2 matrix crosses the two independent semantics that previously hid one
 another: persistent declaration (plain/``var``) and history use (none/``[1]``).
-All four cells use a two-minute requested context over one-minute input so the
-same requested bar is evaluated once and then recomputed.  This makes a
-missing rollback visible instead of testing only the easier new-bar path.
+All four cells request two-minute bars over one-minute input. Over history,
+each requested bar is evaluated once. In a live run the first minute shows
+an open bar and the second recomputes it, making a missing rollback visible.
 """
 
 from __future__ import annotations
@@ -236,10 +236,9 @@ int main() {
 
 
 def _run_n2_matrix_observed(
-    source: str = _N2_MATRIX,
+    run: str = compile_env.HISTORY_RUN,
 ) -> tuple[dict[int, list[tuple[int, bool, float, float]]], tuple[float, ...]]:
-    driver = (
-        r"""
+    driver = run + r"""
 #include <iomanip>
 #include <iostream>
 struct N2Observer : GeneratedStrategy {
@@ -264,16 +263,18 @@ int main() {
         Bar{3.0, 3.0, 3.0, 3.0, 1.0, 120000},
         Bar{4.0, 4.0, 4.0, 4.0, 1.0, 180000},
     };
-    strategy.run(bars, 4, "1", "1");
+    if (!run_bars(strategy, bars, 4, "1", "1")) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
     std::cout << "final " << strategy.out00 << ' ' << strategy.out10 << ' '
               << strategy.out01 << ' ' << strategy.out11 << '\n';
     return 0;
 }
 """
-    )
     by_sec: dict[int, list[tuple[int, bool, float, float]]] = {0: [], 1: [], 2: [], 3: []}
     final: tuple[float, ...] | None = None
-    for line in _compile_and_run(transpile(source) + driver).splitlines():
+    for line in _compile_and_run(transpile(_N2_MATRIX) + driver).splitlines():
         parts = line.split()
         if parts[0] == "eval":
             assert len(parts) == 6 and parts[3] in ("0", "1"), line
@@ -290,15 +291,13 @@ int main() {
 
 
 def test_n2_matrix_runtime_recomputes_provisional_bars_with_lookahead_projection_off():
-    # Derivation with gaps on, so each unfinished requested bar is seen, on
-    # four 1m bars (closes 1, 2, 3, 4) across two 2m buckets (opens 0 and
+    # In a live run, four 1m bars (closes 1, 2, 3, 4) form two 2m bars (opens 0 and
     # 120000): f00 evaluates close + 1 -> (2, 3, 4, 5); f10 seeds provisionally
     # at 1 -> 2 on bar 0, rolls back to confirmed seed 2 -> 3 on bar 1, carries
     # 3 -> 4 on bar 2, and rolls back to 3 -> 4 on bar 3 without double-mutating;
     # f01 and f11 read nz(state[1], 0) + 1 -> (1, 1, 2, 2) across provisional
     # and completed recomputes.
-    by_sec, final = _run_n2_matrix_observed(
-        compile_env.with_unfinished_requested_bars(_N2_MATRIX))
+    by_sec, final = _run_n2_matrix_observed(compile_env.LIVE_RUN)
     assert by_sec == {
         0: [
             (0, False, 1.0, 2.0),
@@ -329,10 +328,8 @@ def test_n2_matrix_runtime_recomputes_provisional_bars_with_lookahead_projection
 
 
 def test_n2_matrix_runtime_default_without_option_evaluates_final_buckets_only():
-    # Control row: the exact same _N2_MATRIX shape and 1m->2m bars without
-    # gaps keeps the engine's final-bucket
-    # default, emitting only the two completed final buckets (closes 2 and 4)
-    # for each of the four requests.
+    # Over history the same four requests see only the two completed bars
+    # (closes 2 and 4).
     by_sec, final = _run_n2_matrix_observed()
     assert by_sec == {
         0: [(0, True, 2.0, 3.0), (120000, True, 4.0, 5.0)],

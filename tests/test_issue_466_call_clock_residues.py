@@ -135,8 +135,7 @@ def test_separate_lowerings_of_one_written_call_share_state_across_alternating_f
 
 @pytest.mark.parametrize("reach", ["sibling-blocks", "statements-around-call", "both-blocks"])
 def test_separate_lowerings_of_one_written_call_share_state_across_provisional_arms(reach):
-    # Derivation with gaps on, so each unfinished requested bar is seen, on
-    # highs (20, last, last) (last=40, or 24 on odd buckets for both-blocks):
+    # Live highs are (20, last, last) (last=40, or 24 on odd buckets for both-blocks):
     # provisional child 0 of untaken buckets has high 20 <= 30 and close 11,
     # reaching the second lowering arm with shared counter (1 + prior) without
     # committing; provisional child 1 and completed child 2 of taken buckets
@@ -219,8 +218,7 @@ plot(out)
 
 
 def test_dense_helper_var_seed_replaces_provisional_first_bar_on_confirm():
-    # Derivation with gaps on, so each unfinished requested bar is seen, on
-    # highs (20 + 3*i, 21 + 3*i, 22 + 3*i): on bucket 0, provisional children 0
+    # With live highs (20 + 3*i, 21 + 3*i, 22 + 3*i), bucket 0's provisional children 0
     # and 1 see aggregated highs 20 and 21 and yield provisional seeds 20 and
     # 21; confirmed child 2 replaces the unconfirmed seed with 22 and commits
     # it. Every provisional and completed evaluation on buckets 1..15 returns

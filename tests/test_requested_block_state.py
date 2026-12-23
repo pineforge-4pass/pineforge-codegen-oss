@@ -3,16 +3,15 @@
 ``request.security`` runs a function on the requested bar, as a chart of that
 timeframe does. A ``var`` in an arm takes its first value on the first requested
 bar that reaches its line, and holds what it was given last from then on. A bar
-that leaves the arm out carries it on, so its past has every requested bar. A
-requested bar that is still open is worked out again on every chart bar, and
-each time the variable starts from what the bar before left.
+that leaves the arm out carries it on, so its past has every requested bar.
+In a live run, each chart bar updates the open requested bar, starting from
+the value the previous requested bar left.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from tests._compile import with_unfinished_requested_bars
 from tests.test_requested_function_lengths import _hours
 from tests.test_requested_loop_state import _request_run
 
@@ -168,7 +167,7 @@ else
 
 def _quarters(script: str, payload: str, label: str) -> list[float]:
     """The value of ``payload`` on the four chart bars of each hour."""
-    source = with_unfinished_requested_bars(
+    source = (
         '//@version=6\nstrategy("A variable kept in an arm")\n' + script
         + f'row = request.security(syminfo.tickerid, "60", {payload}, '
         "lookahead = barmerge.lookahead_on)\nplot(row)\n")

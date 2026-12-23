@@ -21,7 +21,7 @@ from pineforge_codegen.codegen import CodeGen
 from pineforge_codegen.errors import CompileError, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
-from tests._compile import with_unfinished_requested_bars
+from tests._compile import LIVE_RUN
 from tests._legacy_cpp import without_id_sites_receipt, without_restore_script_state
 from tests.test_security_helper_arg_history import (
     _CHART_CLOSES, _HOURLY_OPENS, _HOUR_MS, _assert_completed, _assert_sampled_sites,
@@ -451,9 +451,8 @@ int main() {
 
 @pytest.mark.parametrize("producer", ["local-var", "overwritten-global", "bound-call-twice"])
 def test_argument_producer_rolls_back_across_provisional_recomputations(producer):
-    # Derivation with gaps on, so each unfinished requested bar is seen, on
-    # 20 fifteen-minute bars (5 hourly buckets x 4 children, 15 provisional + 5
-    # completed): ring size stays min(hour + 1, 3) across all 4 children of
+    # A live run of 20 fifteen-minute bars gives 15 provisional and 5 completed
+    # evaluations. Ring size stays min(hour + 1, 3) across all 4 children of
     # each hour; overwritten-global updates SAMPLE[0] to (child_close -
     # hourly_open) and yields x[2] - x = completed_samples[hour - 2] - sample
     # for hour >= 2 (na for hour < 2); local-var and bound-call-twice roll back
@@ -474,8 +473,7 @@ def test_argument_producer_rolls_back_across_provisional_recomputations(producer
         if producer == "bound-call-twice":
             definitions += "b = f(g())\n"
             payload = "b + b"
-    cpp = transpile(with_unfinished_requested_bars(
-        _requested_source(definitions, payload, lookahead="on")))
+    cpp = transpile(_requested_source(definitions, payload, lookahead="on"))
     member, capacity = _sample_member(cpp)
     assert capacity == 3
     body = _eval_body(cpp, 0, None)
@@ -495,7 +493,7 @@ def test_argument_producer_rolls_back_across_provisional_recomputations(producer
                 (hour * _HOUR_MS, child == len(children) - 1, hourly_open, close)
             )
             open_ = close
-    driver = (
+    driver = LIVE_RUN + (
         """
 #include <iomanip>
 #include <iostream>
@@ -512,7 +510,10 @@ int main() {
     std::cout << std::setprecision(17);
     ProducerObserver strategy;
     Bar bars[] = {BARS};
-    strategy.run(bars, 20, "15", "15");
+    if (!run_bars(strategy, bars, 20, "15", "15")) {
+        std::cerr << strategy.last_error();
+        return 1;
+    }
     return 0;
 }
 """.replace("SAMPLE", member)

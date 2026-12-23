@@ -25,7 +25,7 @@ import warnings
 import pytest
 
 from pineforge_codegen import transpile
-from tests._compile import run_emitted_tu, with_unfinished_requested_bars
+from tests._compile import HISTORY_RUN, LIVE_RUN, run_emitted_tu
 
 
 _START = 1_743_465_600_000
@@ -55,8 +55,7 @@ int main() {
     Observer strategy;
     std::cout << std::setprecision(17);
     std::vector<Bar> bars = {BARS};
-    strategy.run(bars.data(), bars.size(), "5", "5");
-    if (!strategy.last_error().empty()) {
+    if (!run_bars(strategy, bars.data(), bars.size(), "5", "5")) {
         std::cerr << strategy.last_error();
         return 1;
     }
@@ -71,9 +70,8 @@ def _rows(source, highs, label, *, unfinished=False, taken=_TAKEN):
     The #466 feed: three five-minute children per requested bar, with the
     first child closing on the opposite side of open from the completed bar.
     On historical ``lookahead_on`` requests each completed bucket is evaluated
-    once with its final values. With ``unfinished`` the request has gaps on,
-    too, so each in-progress child is evaluated provisionally before the
-    closing child confirms the bucket.
+    once with its final values. With ``unfinished`` the same request runs
+    live, so the first two children show the bucket before the third closes it.
     ``highs(i)`` gives the highs of the three children of requested bar ``i``.
     """
     bars = [
@@ -81,9 +79,8 @@ def _rows(source, highs, label, *, unfinished=False, taken=_TAKEN):
         for i, timestamp in enumerate(_TIMES)
         for child, take in enumerate((i not in taken, i in taken, i in taken))
     ]
-    if unfinished:
-        source = with_unfinished_requested_bars(source)
-    driver = _DRIVER.replace("BARS", ",\n".join(bars))
+    run = LIVE_RUN if unfinished else HISTORY_RUN
+    driver = run + _DRIVER.replace("BARS", ",\n".join(bars))
     output = run_emitted_tu(transpile(source), driver, opt="-O2", label=label)
     raw = [line.split() for line in output.splitlines()]
     assert all(len(row) == 5 and row[1] in ("0", "1") for row in raw), (
@@ -236,8 +233,7 @@ def test_hoisted_ta_follows_the_call_clock(name):
 
 @pytest.mark.parametrize("name", sorted(_CALL_CLOCK_TA))
 def test_hoisted_ta_follows_the_call_clock_with_provisional_evaluations(name):
-    # Derivation with gaps on, so each unfinished requested bar is seen, on
-    # three 5m children per 15m bucket (high 20 + i): provisional runs on
+    # Live, each 15m bucket has three 5m children (high 20 + i). Provisional runs on
     # untaken buckets' first child and taken buckets' second child read x[1]
     # and ta.sma(x[1], 2) from completed prior calls in _TAKEN only, never
     # advancing the call-clock SMA on an unconfirmed child.
@@ -304,8 +300,7 @@ def test_var_seed_comes_from_the_confirmed_run():
 
 
 def test_var_seed_replaces_provisional_first_run_on_confirmed_bar():
-    # Derivation with gaps on, so each unfinished requested bar is seen, on
-    # highs (20 + 10*i, 21 + 10*i, 22 + 10*i): on bucket 0 (the first taken
+    # The live highs are (20 + 10*i, 21 + 10*i, 22 + 10*i). On bucket 0 (the first taken
     # bucket), child 0 has close 9 (untaken -> -2), provisional child 1 has
     # close 11 and aggregated high 21 (initializes var seed provisionally to
     # 21), and confirmed child 2 has close 11 and aggregated high 22 (replaces
@@ -411,8 +406,7 @@ def test_a_call_read_in_two_arms_keeps_one_state_across_alternating_final_highs(
 
 
 def test_a_call_read_in_two_arms_keeps_one_state_across_provisional_and_confirmed_arms():
-    # Derivation with gaps on, so each unfinished requested bar is seen, on
-    # highs (20, 40, 40): untaken buckets' provisional child 0 has close 11 and
+    # With live highs (20, 40, 40), untaken buckets' provisional child 0 has close 11 and
     # high 20 <= 30, entering the v + 1000 arm with shared counter (prior + 1)
     # without committing (e.g. bucket 1 child 0 yields 1002); taken buckets'
     # provisional child 1 and completed child 2 both have close 11 and high 40
