@@ -27,7 +27,7 @@ A pure-Python PineScript v6 → C++ transpiler that emits source against the pub
 
 ## Third-party components
 
-The transpiler has **no runtime dependencies** (`transpile()` and `transpile_full()` are its supported Python entry points). Development/test extras declared in `pyproject.toml` (`pytest`, etc.) are under their own upstream licenses. The opt-in compile checks invoke a C++ compiler against the separately-licensed Apache-2.0 engine headers; they skip cleanly without an engine checkout.
+The transpiler has **no runtime dependencies** (`transpile()` and `transpile_full()` are its supported Python entry points). Development/test extras declared in `pyproject.toml` (`pytest`, etc.) are under their own upstream licenses. The opt-in compile checks invoke a C++ compiler against the separately-licensed Apache-2.0 engine headers; they skip cleanly without an engine checkout. The functions in `pineforge_codegen/constant_functions.py` are a modified form of functions of fdlibm, by Sun Microsystems, Inc.; its notice is kept in that file and in [NOTICE](NOTICE).
 
 ## Trademarks and affiliation
 

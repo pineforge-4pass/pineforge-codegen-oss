@@ -24,6 +24,9 @@ pineforge_codegen/
 │                                   handed to the running script with 16
 │                                   places, as TradingView does, before the
 │                                   analysis.
+├── constant_functions.py           exp, log and the angle functions of those
+│                                   constants, with the last digit that
+│                                   TradingView gives them.
 ├── operator_chains.py              The shallow tree of a long chain of one
 │                                   operator, and its operands in order.
 ├── pragmas.py                      // @pf-trace extraction

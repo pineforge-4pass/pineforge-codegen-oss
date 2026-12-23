@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from functools import partial
 from itertools import zip_longest
 
-from . import signatures as sigs
+from . import constant_functions, signatures as sigs
 from .ast_nodes import (
     Assignment, BinOp, BoolLiteral, ExprStmt, ForInStmt, ForStmt, FuncCall, FuncDef,
     Identifier, IfStmt, MemberAccess, MethodDef, NumberLiteral, StringLiteral, Subscript,
@@ -110,13 +110,17 @@ _NUMBER_FUNCTIONS = {
                   constant_fold._ROUNDING_FUNCTIONS)
     for name, function in table.items() if name in {
         "int", "float", "bool", "math.abs", "math.max", "math.min", "math.round",
-        "math.floor", "math.ceil", "math.sign", "math.sqrt", "math.pow", "math.exp",
-        "math.log", "math.log10", "math.sin", "math.cos", "math.tan", "math.asin",
-        "math.acos", "math.atan",
+        "math.floor", "math.ceil", "math.sign", "math.sqrt", "math.pow",
     }
 }
 _NUMBER_FUNCTIONS["math.todegrees"] = lambda angle: angle * 180.0 / math.pi
 _NUMBER_FUNCTIONS["math.toradians"] = lambda angle: angle * math.pi / 180.0
+# The C++ takes these from another library, which may end in another digit.
+_OLDER_FUNCTIONS = {
+    f"math.{name}": getattr(constant_functions, name)
+    for name in ("exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan")
+}
+_NUMBER_FUNCTIONS.update(_OLDER_FUNCTIONS)
 _TEXT_FUNCTIONS = {
     "str.length": _units,
     "str.tonumber": _to_number,
@@ -221,7 +225,8 @@ def _checked(value):
 @dataclass(frozen=True)
 class _Constant:
     """What TradingView works a piece of the script out to, with all digits,
-    and what the C++ has in its place. A tuple is a tuple of these."""
+    and what the C++ has in its place (``None``: only the C++ knows). A tuple
+    is a tuple of these."""
 
     value: object
     held: object
@@ -231,7 +236,9 @@ def _work_out(function, *parts):
     """``function`` of constants; ``None`` if the result is no constant."""
     try:
         value = held = _checked(function(*[part.value for part in parts]))
-        if any(part.held != part.value for part in parts):
+        if any(part.held is None for part in parts):
+            held = None
+        elif any(part.held != part.value for part in parts):
             held = _checked(function(*[part.held for part in parts]))
         return _Constant(value, held)
     except (ValueError, TypeError, ArithmeticError, LookupError):
@@ -540,8 +547,11 @@ class ConstantPlaces:
         function = self.functions.get(name)
         if function is not None:
             return self._made_of(arguments, partial(self._own_call, function, node))
-        return self._made_of(
+        constant = self._made_of(
             arguments, partial(_work_out, partial(_call, name or "", tuple(node.kwargs))))
+        if constant is not None and name in _OLDER_FUNCTIONS:
+            return _Constant(constant.value, None)
+        return constant
 
     def _whole(self, node):
         """An argument of an input keeps all its digits, in a list of options too."""
