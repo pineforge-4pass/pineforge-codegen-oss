@@ -77,15 +77,15 @@ LISTS = {
         'var words = array.new<string>(2, "x")\nvar flags = array.new<bool>(4, false)\n'
         "n = words.size() + flags.size()\n",
         4, [_list(32, text=True, var=True), _list(1, var=True)]),
-    # A polyline holds a 64-bit ID. Only scripts that delete polylines
-    # need the pointer to the live IDs as well, in both lists and copies.
+    # A list holds the number of a polyline, as it does that of a line, whether or
+    # not the script deletes one.
     "of polyline IDs": (
         "var paths = array.new<polyline>(2)\nn = array.size(array.copy(paths))\n",
-        2, [_list(8, var=True), _list(8)]),
+        2, [_list(4, var=True), _list(4)]),
     "of polylines that can be deleted": (
         "var paths = array.new<polyline>(2)\nn = array.size(array.copy(paths))\n"
         "polyline.delete(paths.first())\n",
-        2, [_list(16, var=True), _list(16)]),
+        2, [_list(4, var=True), _list(4)]),
     # The result of the request, and the name the script gives it.
     "of a lower timeframe": (
         'a = request.security_lower_tf(syminfo.tickerid, "1", close)\nn = a.size()\n',

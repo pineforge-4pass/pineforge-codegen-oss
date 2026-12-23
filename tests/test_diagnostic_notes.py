@@ -351,6 +351,9 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      "PF-E3108", "PF-E3109", "PF-E3113",  # What a request takes from the chart's bar.
                      "PF-E3114", "PF-E3115", "PF-E3116", "PF-E3117",  # A request's symbol or timeframe from a function's own variable or another request.
                      "PF-E3118",  # An array in a request and the past of a variable named like a bar's field.
+                     # A request whose context PineForge cannot follow to the call: a variable of
+                     # the function, a value of one pass of a loop, a name that the script changes.
+                     "PF-E3119", "PF-E3120", "PF-E3121", "PF-E3122", "PF-E3123", "PF-E3124",
                      "PF-W3014", "PF-W3015",  # What a request takes from the strategy, and an order in it.
                      "PF-E5093",  # max_bars_back(): num must resolve to a positive compile-time integer.
                      "PF-E5094",  # A capacity option must be an integer of at least its minimum, or None.

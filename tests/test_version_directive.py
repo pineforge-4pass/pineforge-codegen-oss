@@ -201,7 +201,7 @@ CANONICAL_BODY = _source(_by_name("t07-main-period-canonical")).split("\n", 1)[1
     ("", "\r// note"),               # a comment there
     ("", '\rstrategy.close("L")'),   # code on TradingView's next line
     ("// header\r", ""),             # the directive on TradingView's second line
-    ('s = """\r', '\r"""'),          # inside a multiline string
+    ('note = """\r', '\r"""'),       # inside a multiline string
 ])
 def test_a_carriage_return_ends_the_directive_line(before, after):
     source = before + "//@version=6" + after + "\n" + CANONICAL_BODY
