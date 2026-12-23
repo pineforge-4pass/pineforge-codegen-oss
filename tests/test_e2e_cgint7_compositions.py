@@ -227,8 +227,16 @@ def test_an_int_slot_narrows_a_global_history_na_preserving():
                     'if p > 0 and a > 0\n    strategy.entry("L", strategy.long)\n')
     local = [ln for ln in cpp.splitlines() if "int _sec0_h_1_x = " in ln]
     assert local and "is_na(_pf_v) ? na<int>()" in local[0]
-    element = [ln for ln in cpp.splitlines() if "_req_sec_1_0 = [&]" in ln]
-    assert element and "is_na(_pf_v) ? na<int>()" in element[0]
+    # The part of the tuple is a double, like the history it reads: where the
+    # history holds nothing, the part is na. No int stands in between.
+    lines = [ln.strip() for ln in cpp.splitlines()]
+    assert "Series<double> _sec1_expr_hist_0;" in lines
+    assert "double _req_sec_1_0 = na<double>();" in lines
+    (element,) = [ln for ln in lines if ln.startswith("_req_sec_1_0 = (")]
+    assert element.startswith("_req_sec_1_0 = ([&]() -> double { double _hv = (")
+    assert element.endswith(
+        "if (is_na(_hidx)) return na<double>(); "
+        "return (_hidx <= 0) ? _hv : _sec1_expr_hist_0[_hidx - 1]; }());")
     compile_cpp(cpp, label="int slots of a global history")
 
 

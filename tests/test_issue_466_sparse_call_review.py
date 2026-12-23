@@ -38,7 +38,7 @@ from tests._compile import (
 from tests._e2e import reference_codegen, transpile_json
 from tests._legacy_cpp import legacy_request_clears, legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
-from tests._numeric_expected import int64_store, prior_integer_casts
+from tests._numeric_expected import int64_store, integer_to_double, prior_integer_casts
 
 
 _BASE = "9b17c40e074a1bcab7ec581b5e71f13b171deb42"
@@ -483,6 +483,14 @@ def _with_integer_helper_state(cpp, _reference):
     for suffix in ("", "@var_seed"):
         subscript = f'["{key}{suffix}"]'
         cpp = cpp.replace(floats + subscript, integers + subscript)
+
+    # A missing whole number stays missing in the returned tuple (#838). The
+    # tuple holds doubles, so the number is checked for its own missing value
+    # before it becomes one.
+    read = f'{integers}["{key}"][0]'
+    returned = f"std::make_tuple({read}, "
+    assert cpp.count(returned) == 1, returned
+    cpp = cpp.replace(returned, f"std::make_tuple({integer_to_double(read)}, ")
 
     # The nested false arm and the final assignment each enter an int64_t slot.
     target = f'{integers}["{key}"].update'
