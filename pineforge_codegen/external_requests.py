@@ -299,18 +299,28 @@ def _footprint_payload(request) -> FuncCall | None:
 
 class FootprintValues:
     """The script's footprint values, as ``ScriptIndex`` bindings:
-    declarations and helper parameters typed ``footprint``, declarations
-    holding a ``request.footprint`` (inside a ``request.security`` or not) or
-    a helper's call returning one, and the parameters a helper's calls pass
-    one to. PineForge reads a footprint's ``delta()`` only, so a footprint
-    value is its delta."""
+    declarations and parameters of helpers and methods typed ``footprint``,
+    declarations holding a ``request.footprint`` (inside a
+    ``request.security`` or not) or a helper's call returning one, and the
+    parameters a helper's or a method's calls pass one to. PineForge reads a
+    footprint's ``delta()`` only, so a footprint value is its delta."""
 
     def __init__(self, index: ScriptIndex) -> None:
         self.index = index
+        # Beside a ``delta`` method of the script's own, ``x.delta()`` in a
+        # method can be that method: no method's parameters are followed then.
+        self.methods = [stmt for stmt in index.program.body if isinstance(stmt, MethodDef)]
+        if any(method.name == "delta" for method in self.methods):
+            self.methods = []
+        # ``fp.f()`` of a method written for footprints is no footprint member.
+        self.own_members = {method.name for method in self.methods
+                            if method.type_name.strip() == "footprint"}
+        callables = [*index.funcs.items(), *((method.name, method) for method in self.methods)]
         self.bindings: set[tuple] = {
-            ("param", name, param) for name, fdef in index.funcs.items()
+            ("param", name, param) for name, fdef in callables
             for param, hint in zip(fdef.params, _param_type_hints(fdef))
             if str(hint or "").strip() == "footprint"}
+        passed = list(self._method_arguments())
         self.returns: set[str] = set()  # helpers returning a footprint
         decls = [(binding, decl) for binding, decl in index.decls.items()
                  if isinstance(decl, VarDecl)]
@@ -335,6 +345,31 @@ class FootprintValues:
                             for call in index.calls.get(name, ())):
                         self.bindings.add(("param", name, param))
                         changed = True
+            for binding, arg in passed:
+                if binding not in self.bindings and self.holds(arg):
+                    self.bindings.add(binding)
+                    changed = True
+
+    def _method_arguments(self):
+        """``(parameter, argument)`` of every call that can be of a method:
+        the index lists functions only, so a method's calls go by its name."""
+        methods: dict[str, list[MethodDef]] = {}
+        for method in self.methods:
+            methods.setdefault(method.name, []).append(method)
+        if not methods:
+            return
+        for call in _nodes(self.index.program):
+            if not isinstance(call, FuncCall):
+                continue
+            callee = call.callee
+            # ``x.f(a)`` hands ``x`` to the first parameter, ``f(x, a)`` too.
+            receiver = [callee.object] if isinstance(callee, MemberAccess) else []
+            name = getattr(callee, "member", getattr(callee, "name", None))
+            for method in methods.get(name, ()):
+                given = [*zip(method.params, [*receiver, *call.args]), *call.kwargs.items()]
+                for param, arg in given:
+                    if param in method.params:
+                        yield ("param", name, param), arg
 
     @staticmethod
     def is_request(expr) -> bool:
@@ -364,7 +399,7 @@ class FootprintValues:
             if first is None or not self.holds(first):
                 return None
             return callee.member, first, arity == 1
-        if self.holds(callee.object):
+        if self.holds(callee.object) and callee.member not in self.own_members:
             return callee.member, callee.object, arity == 0
         return None
 
@@ -438,11 +473,13 @@ def read_footprint_deltas(program: Program, bindings: ValueBindings | None = Non
                 swaps[id(node)] = read[1]
         elif isinstance(node, VarDecl) and str(node.type_hint or "").strip() == "footprint":
             node.type_hint = "float"
-        elif isinstance(node, FuncDef) and any(
+        elif isinstance(node, (FuncDef, MethodDef) if values.methods else FuncDef) and any(
                 str(hint or "").strip() == "footprint" for hint in _param_type_hints(node)):
             node.annotations = {**node.annotations, "param_type_hints": [
                 "float" if str(hint or "").strip() == "footprint" else hint
                 for hint in _param_type_hints(node)]}
+            if isinstance(node, MethodDef) and node.type_name.strip() == "footprint":
+                node.type_name = "float"
     if swaps:
         replace_nodes(program, swaps)
 

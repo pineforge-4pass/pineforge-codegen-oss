@@ -101,11 +101,21 @@ def test_footprint_delta_on_the_requested_bars(tmp_path_factory):
     'fp = getfp()\nd = fp.delta()\n',
     REQUEST + 'f(footprint x) => x.delta()\nd = f(fp)\n',
     REQUEST + 'g(x) => footprint.delta(x)\nd = g(fp)\n',
+    pytest.param(REQUEST + 'type Box\n    float total = 0.0\n'
+                 'method add(Box this, footprint x) => this.total + x.delta()\n'
+                 'box1 = Box.new()\nd = box1.add(fp)\n', id="method-typed"),
+    pytest.param(REQUEST + 'type Box\n    float total = 0.0\n'
+                 'method add(Box this, x) => this.total + footprint.delta(x)\n'
+                 'wrap(y) =>\n    box2 = Box.new()\n    box2.add(y)\nd = wrap(fp)\n',
+                 id="method-untyped"),
+    pytest.param(REQUEST + 'method total(footprint this) => this.delta()\nd = fp.total()\n',
+                 id="method-of-a-footprint"),
 ])
 def test_footprint_through_a_helper_or_a_parameter(body):
-    """A helper returning a footprint, and a parameter a footprint is passed
-    to (typed ``footprint`` or not), are footprint values: ``.delta()`` on
-    them emitted a member call on a double, which did not compile."""
+    """A helper returning a footprint, and a parameter of a helper or a method
+    that a footprint is passed to (typed ``footprint`` or not), are footprint
+    values: ``.delta()`` on them emitted a member call on a double, which did
+    not compile. A method's was refused."""
     cpp = transpile(HEAD + body + TRADE)
     assert ".delta()" not in cpp and '_pf_symbol_column(0, "fp_delta_100_70")' in cpp
     compile_cpp(cpp, label="footprint-helper")
