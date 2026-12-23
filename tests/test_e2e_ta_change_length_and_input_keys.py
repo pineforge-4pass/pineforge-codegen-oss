@@ -365,4 +365,5 @@ def test_ta_change_length_from_a_request_security_helper_param_is_refused(tmp_pa
     result = transpile_json(pine)
     assert not result["ok"], "a helper-parameter length inside request.security transpiled"
     assert [(d["line"], d["col"], d["message"]) for d in result["diagnostics"]] == [
-        (3, 69, "Unknown variable 'n' — not a PineForge builtin or a declared variable.")]
+        (3, 69, "PineForge cannot evaluate the argument for parameter 'n' of 'htf' on the requested "
+                "bars. Write the expression directly in request.security instead.")]

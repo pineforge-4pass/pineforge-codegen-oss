@@ -112,7 +112,8 @@ def test_a_known_text_that_is_no_date_is_refused_whatever_way_it_comes(lines):
         transpile(HEADER + lines + "plot(moment)\n")
     refusal, = [found for found in caught.value.diagnostics if found.code == "PF-E5027"]
     written = (HEADER + lines).splitlines()[refusal.location.line - 1]
-    assert written[refusal.location.col - 1:].startswith("timestamp(")
+    # The place of a call is its opening bracket.
+    assert written[:refusal.location.col].endswith("timestamp(")
 
 
 # Derived, not recorded: Pine has no way from a number to a dateString.
