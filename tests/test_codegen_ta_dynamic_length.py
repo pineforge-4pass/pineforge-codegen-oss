@@ -825,9 +825,13 @@ def test_a_length_from_the_symbol_is_checked_where_its_call_runs(function: str) 
 def test_a_length_of_zero_is_checked_however_the_run_works_it_out() -> None:
     # Each way but the last makes one of the six lengths zero: that of a function
     # of one line, of several, of an ``if`` and of a tuple, and in a request that
-    # of a function and one that a function hands on.
+    # of a function and one that a function hands on. Three more are zero on every
+    # way. An input or the timeframe alone makes them, and such a zero goes on
+    # like a written one, in a request as on the chart.
     src = """//@version=6
 strategy("worked-out length of zero")
+twice = input.int(1, "Len") * 2
+minutes = timeframe.multiplier * 2
 way = input.int(0, "Way")
 oneLine(int made) => way == made ? 0 : 2
 twoLines(int made) =>
@@ -843,6 +847,7 @@ asked(int k) => request.security(syminfo.tickerid, timeframe.period, ta.wma(clos
 held = ta.wma(close, oneLine(0)) + ta.wma(close, twoLines(1)) + ta.wma(close, chosen)
 held := held + ta.wma(close, paired) + asked(twoLines(5))
 held := held + request.security(syminfo.tickerid, timeframe.period, ta.wma(close, twoLines(4)))
+held := held + nz(ta.wma(close, twice - 2)) + nz(asked(twice - 2)) + nz(asked(minutes - 2))
 if held > 0
     strategy.entry("L", strategy.long)
 """

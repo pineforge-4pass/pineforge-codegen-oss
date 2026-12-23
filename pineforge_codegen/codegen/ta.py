@@ -1539,9 +1539,11 @@ class TaSiteHelper:
         reset = self._ta_reset_args(site, ctor_args, stability)
         own = {pos for pos, text in reset.items()
                if self._ta_reads_the_symbol(text)
-               or pos in fixed and self._ta_call_checks_length(site, pos)}
+               or (pos in fixed and not self._expr_is_stable(bound[pos])
+                   and self._ta_call_checks_length(site, pos))}
         # The positions that the call reads itself, those that read the
-        # symbol, the worked-out lengths that only the call checks, and those
+        # symbol, the worked-out lengths that only the call checks (as on the
+        # chart, not those made of inputs and ``timeframe.*``), and those
         # the runtime-reset path would refuse
         # (``_collect_ta_runtime_resets``); none -> that path, unchanged.
         refused = [
