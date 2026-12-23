@@ -30,6 +30,21 @@ def test_each_size_is_checked_before_narrowing():
         assert line.count("matrix.new: cannot create std::vector larger than max_size()") == count
 
 
+def test_a_row_count_alone_is_kept_in_a_declaration():
+    cpp = transpile(HEADER + """declared = matrix.new<float>(2)
+named = matrix.new<int>(rows=3)
+var once = matrix.new<float>(2)
+empty = matrix.new<float>()
+inside() =>
+    held = matrix.new<float>(4)
+    matrix.rows(held)
+rowCount = inside()
+""")
+    for name, rows in (("declared", 2), ("named", 3), ("once", 2), ("empty", 0), ("held", 4)):
+        line, = [line for line in cpp.splitlines() if f"{name} = Pine" in line]
+        assert f"::new_({rows}, 0, " in line
+
+
 def test_missing_and_present_sizes_follow_the_array_constructor():
     driver = r"""
 #include <cassert>

@@ -267,6 +267,7 @@ supported as exact pairs; on the 0.x line they are independent. See the
 - Fixed: A parameter whose name ends like one of the converter's own names, such as `value_cs1`, no longer gets in the way of a variable of a block. The C++ did not compile.
 - Fixed: A function can hand session hours and time zones on to `time()` and `time_close()` inside a request. They were taken for bar offsets.
 - Fixed: `matrix.new()` takes a missing row or column count for zero and reports an infinite size before it creates the matrix.
+- Fixed: `m = matrix.new<float>(2)` keeps its two rows. A declaration with a row count alone made an empty matrix.
 - Fixed: `matrix.remove_row()` and `matrix.remove_col()` give the removed cells back as an array of the matrix's type. They gave 0.
 - Fixed: `na` can be put into a map, an array or a matrix of texts, colors, drawings or objects, and `array.includes()` and `array.indexof()` work on objects and points. The C++ did not compile.
 - Fixed: Settings of `strategy()` can be chosen by comparing constants, and a missing or wrongly typed setting is refused at its argument. Some of them silently took the default.
