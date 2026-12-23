@@ -9,7 +9,6 @@ import re
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests.test_requested_loop_state import _closed_and_open_runs, HOUR_MS, NA
 
 
@@ -217,6 +216,25 @@ ROWS = {
         ARRAY + "var grid = matrix.new<float>(1, 1, 0.0)\nfloat held = 0.0\n"
         "held := grid.get(0, 0)\nsamples.push(held)\ngrid.set(0, 0, close)\n",
         "samples.last()", (0, 7, 3, 9, 4)),
+    # The closes so far, put in through a second name of the array.
+    "filled_through_a_second_name": (
+        VAR_ARRAY + "other = samples\nother.push(close)\n",
+        "samples.sum()", (7, 10, 19, 23, 33)),
+    # The high of each hour.
+    "read_through_a_second_name": (
+        ARRAY + "other = samples\nsamples.push(high)\n",
+        "other.last()", (9, 8, 10, 11, 11)),
+    # The two names share one array for as long as an hour runs, as they do on a
+    # chart (tests/test_array_names.py): 1 + 1 elements each on hour 0. Then the
+    # first keeps its two, and the second goes on to 3, 4, 5 and 6.
+    "one_array_on_the_first_hour": (
+        "var a = array.from(1)\nvar b = array.new<int>()\n"
+        "if bar_index == 0\n    b := a\nb.push(2)\n",
+        "a.size() * 10 + b.size()", (22, 23, 24, 25, 26)),
+    # The same from an empty array on: 1 and 1, then 1 and 2 to 5.
+    "a_var_that_begins_as_another": (
+        VAR_ARRAY + "var other = samples\nother.push(close)\n",
+        "samples.size() * 10 + other.size()", (11, 12, 13, 14, 15)),
 }
 
 
@@ -465,23 +483,6 @@ def test_the_array_holds_the_requested_bars_values(name):
         assert [hour for hour, _ in hours[run]] == list(range(5)), run
         assert [value for _, value in hours[run]] == pytest.approx(
             list(values), nan_ok=True), run
-
-
-def test_a_second_name_for_the_array_is_refused_where_it_stands():
-    # The chart copies the list there, and the request's own array would lack
-    # what a line writes through the other name.
-    with pytest.raises(CompileError) as caught:
-        transpile(_script(VAR_ARRAY + "other = samples\nother.push(close)\n", "samples.size()"))
-    diagnostic, = caught.value.diagnostics
-    assert (diagnostic.code, diagnostic.location.line, diagnostic.location.col) == (
-        "PF-E3054", 4, 9)
-
-
-def test_an_array_the_request_cannot_fill_stays_the_scripts():
-    # Such a script always ran, so its second name is not refused.
-    body = _evaluator(transpile(_script(
-        ARRAY + "alias = samples\nsamples.push(high)\n", "samples.get(0)")))
-    assert "}((samples))" in body
 
 
 def test_array_history_needs_a_replayable_requested_source():

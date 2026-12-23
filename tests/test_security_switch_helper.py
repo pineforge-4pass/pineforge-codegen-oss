@@ -6,13 +6,10 @@ lowers a switch with one-expression arms as nested ternaries, and the
 single-expression and linear helper paths both take an ``IfStmt``). It was
 refused with "multi-statement helpers must end with a final expression result",
 although TradingView runs the script. A ``switch`` before the final expression
-stays refused, with its own message.
+is a line like any other (``tests/test_requested_statements.py``).
 """
 
-import pytest
-
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 
 HEADER = '//@version=6\nstrategy("security switch helper", initial_capital = 100000)\n'
 ENTRY = 'if x > 0\n    strategy.entry("L", strategy.long)\n'
@@ -71,18 +68,3 @@ def test_a_helper_ending_in_a_switch_after_a_local():
     body = _evaluator(cpp)
     assert "_req_sec_0 =" in body, body
     assert "10.0" in body, body
-
-
-def test_a_switch_before_the_final_expression_stays_refused():
-    with pytest.raises(CompileError) as raised:
-        transpile(
-            HEADER
-            + "bad(int mode) =>\n"
-            "    switch mode\n"
-            "        1 => 10.0\n"
-            "        => 20.0\n"
-            "    close\n"
-            "x = request.security(syminfo.tickerid, timeframe.period, bad(1))\n"
-            + ENTRY
-        )
-    assert "control flow" in raised.value.diagnostics[0].message

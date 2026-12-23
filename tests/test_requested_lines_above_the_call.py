@@ -16,8 +16,7 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.errors import CompileError
-from tests.test_requested_loop_state import _request_run, HOUR_MS
+from tests.test_requested_loop_state import _request_run, HOUR_MS, NA
 
 HEAD = '//@version=6\nstrategy("Lines around a request")\n'
 
@@ -101,6 +100,26 @@ ABOVE = {
         "while taken.size() < 1\n    taken.push(close)\n"
         "    open := str.tostring(close * close)\n",
         "str.length(open[1])", (0, 2, 1, 2, 2)),
+    # A ``var`` takes both passes: 14, 14 + 6, 20 + 18, 38 + 8 and 46 + 20.
+    "a_loop_over_a_functions_var": (
+        "adds(float v) =>\n    var float total = 0.0\n    total += v\n    total\n"
+        "float held = 0.0\nfor i = 0 to 1\n    held := adds(close)\n",
+        "held", (14, 20, 38, 46, 66)),
+    # The past of a local has one place for each bar.
+    "a_loop_over_a_functions_past": (
+        "before(float v) =>\n    float x = v\n    x[1]\n"
+        "float held = 0.0\nfor i = 0 to 1\n    held := before(close)\n",
+        "held", (NA, 7, 3, 9, 4)),
+    # An average has one sample for each bar, that of the last pass: 8, 4, 10, 5, 11.
+    "a_loop_over_an_average": (
+        "mean(float v) =>\n    ta.sma(v, 2)\n"
+        "float held = 0.0\nfor i = 0 to 1\n    held := mean(close + i)\n",
+        "held", (NA, 6, 7, 7.5, 8)),
+    # This one counts every call, so the last hour above 5 counts twice.
+    "a_loop_over_an_indicator_that_counts_calls": (
+        "last_on(bool c) =>\n    ta.valuewhen(c, close, 1)\n"
+        "float held = 0.0\nfor i = 0 to 1\n    held := last_on(close > 5.0)\n",
+        "held", (7, 7, 9, 9, 10)),
 }
 
 
@@ -129,7 +148,7 @@ def test_a_line_below_the_request_never_reaches_it(name):
 @pytest.mark.parametrize("name", list(ABOVE))
 def test_a_line_above_the_request_is_repeated_whatever_stands_around_it(name):
     above, expression, values = ABOVE[name]
-    assert _hours(_script(above, expression), name) == pytest.approx(list(values))
+    assert _hours(_script(above, expression), name) == pytest.approx(list(values), nan_ok=True)
 
 
 def test_a_block_is_above_for_one_name_and_below_for_another():
@@ -179,23 +198,3 @@ def test_a_copy_that_only_a_line_below_reads_stays_out():
     # Of the variables, the request reads this one alone.
     assert [d.args.get("name") for d in result["diagnostics"]
             if d.code in ("PF-W2011", "PF-W2014")] == ["held"]
-
-
-@pytest.mark.parametrize("function, value", [
-    # A ``var`` takes every pass.
-    ("adds(float v) =>\n    var float total = 0.0\n    total += v\n    total\n",
-     "adds(close)"),
-    # The past of a local has one place for each bar.
-    ("before(float v) =>\n    float x = v\n    x[1]\n", "before(close)"),
-    # An indicator has one sample for each bar, and each pass gives it another.
-    ("mean(float v) =>\n    ta.sma(v, 2)\n", "mean(close + i)"),
-    # This one counts every call.
-    ("last_on(bool c) =>\n    ta.valuewhen(c, close, 1)\n", "last_on(close > 5.0)"),
-])
-def test_a_loop_whose_passes_keep_state_is_refused(function, value):
-    above = f"{function}float held = 0.0\nfor i = 0 to 1\n    held := {value}\n"
-    with pytest.raises(CompileError) as caught:
-        transpile(_script(above, "held"))
-    diagnostic, = caught.value.diagnostics
-    assert (diagnostic.code, diagnostic.location.line) == (
-        "PF-E3041", (HEAD + above).count("\n") - 1)

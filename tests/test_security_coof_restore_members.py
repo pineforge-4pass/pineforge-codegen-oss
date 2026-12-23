@@ -199,10 +199,13 @@ def test_requested_members_are_copied_but_never_restored(matrix, label, helpers,
 
 
 # TradingView reading e2d057c3, recorded 12-14: g[1] alone reads the previous requested bar.
-# ``barstate.isfirst`` alongside the inlined method forces fallback.
-_FALLBACK = """float g = close - open
+# ``barstate.isfirst`` alongside the inlined method forces fallback in a request that
+# also reads the value of another one: such a request has no lines of its own
+# (pineforge_codegen/requested_lines.py).
+_FALLBACK = """other = request.security(syminfo.tickerid, "15", close)
+float g = close - open
 method m(float x) => x * 2
-fallback = request.security(syminfo.tickerid, "5", g.m() - nz(g[1], barstate.isfirst ? 1.0 : 0.0) + close[1] + ta.ema(close, 2)[1] + bar_index, lookahead=barmerge.lookahead_on)
+fallback = request.security(syminfo.tickerid, "5", g.m() - nz(g[1], barstate.isfirst ? 1.0 : 0.0) + close[1] + ta.ema(close, 2)[1] + bar_index + other, lookahead=barmerge.lookahead_on)
 """
 
 
@@ -221,17 +224,19 @@ def test_chart_fallback_keeps_its_members_in_restore(matrix, mixed):
     assert any("reads the history of 'g' under a builtin call" in d.message
                for d in result["diagnostics"])
     inventory = _inventory(cpp)
+    # The first evaluator is that of the other request. It keeps nothing but its value.
     bodies = _evaluators(cpp)
-    assert len(bodies) == (2 if mixed else 1)
-    fallback_members = _referenced_members(bodies[0], inventory)
-    assert re.search(r"\b_udt_float_m(?:_cs\d+)?\(", bodies[0]), bodies[0]
-    assert re.search(r"\b\w+\.compute\(", bodies[0]), bodies[0]
-    assert re.search(r"\b\w+\.push\(", bodies[0]), bodies[0]
-    assert re.search(r"\+\+\w+", bodies[0]), bodies[0]
+    assert len(bodies) == (3 if mixed else 2)
+    assert _referenced_members(bodies[0], inventory) <= _result_cells(inventory)
+    fallback_members = _referenced_members(bodies[1], inventory)
+    assert re.search(r"\b_udt_float_m(?:_cs\d+)?\(", bodies[1]), bodies[1]
+    assert re.search(r"\b\w+\.compute\(", bodies[1]), bodies[1]
+    assert re.search(r"\b\w+\.push\(", bodies[1]), bodies[1]
+    assert re.search(r"\+\+\w+", bodies[1]), bodies[1]
     assert fallback_members <= _restored(cpp).keys()
     assert _helper_maps(cpp) <= _restored(cpp).keys()
     clean_progression = (
-        _referenced_members(bodies[1], inventory) - _result_cells(inventory)
+        _referenced_members(bodies[2], inventory) - _result_cells(inventory)
         if mixed else set()
     )
     if mixed:
@@ -240,6 +245,18 @@ def test_chart_fallback_keeps_its_members_in_restore(matrix, mixed):
     assert _restored(cpp) == {
         name: index for name, index in inventory.items() if name not in clean_progression
     }
+
+
+@pytest.mark.parametrize("matrix", ("", _MATRIX), ids=("ordinary", "handles"))
+def test_what_a_request_with_lines_of_its_own_keeps_is_not_rolled_back(matrix):
+    # Without the value of the other request it runs on its own bars. The state of
+    # that run is no part of the chart's, and all of the chart's is put back.
+    cpp = transpile_full(_CHART + matrix + _FALLBACK.replace(" + other", ""))["cpp"]
+    inventory = _inventory(cpp)
+    assert "std::optional<_PFRequestedState_1> _pf_requested_now_1_;" in cpp
+    assert not any(name.startswith("_pf_requested_") for name in inventory)
+    assert "_req_sec_1" in inventory
+    assert _restored(cpp) == inventory
 
 
 @pytest.mark.parametrize("matrix", ("", _MATRIX), ids=("ordinary", "handles"))

@@ -181,14 +181,14 @@ def test_a_currency_that_is_no_text_is_refused():
 
 
 def test_an_expression_that_needs_the_chart_leaves_the_request_without_data():
-    """``session.isfirstbar`` is the chart's, and so the counter beside it
-    cannot run on bars that are opened while the script runs. The script
+    """The value of another request is the chart's, and so the counter beside
+    it cannot run on bars that are opened while the script runs. The script
     compiles, a warning names the currency, and a read of the value stops the
     run."""
     result = transpile_full(HEAD + (
         "count() =>\n    var int n = 0\n    n += 1\n    n\n"
-        'price = request.security(syminfo.tickerid, "60", '
-        "nz(count() + (session.isfirstbar ? 1 : 0)), "
+        'other = request.security(syminfo.tickerid, "D", close)\n'
+        'price = request.security(syminfo.tickerid, "60", nz(count() + other), '
         'currency = close > open ? "EUR" : "USD")') + _ORDER + "\n")
     assert [d.code for d in result["diagnostics"]].count("PF-W1088") == 1
     assert '_PF_OTHER_SYMBOL_STOP("request.security",' in result["cpp"]

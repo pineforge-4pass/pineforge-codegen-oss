@@ -358,13 +358,15 @@ def test_the_symbol_a_call_hands_over_has_the_type_it_has_there():
 
 
 def test_an_expression_that_needs_the_chart_is_no_reason_to_refuse_the_script():
-    """``session.isfirstbar`` is the chart's, and so the counter beside it
-    cannot run on bars that are chosen while the script runs. The request then
-    has no data: the script compiles, and a read of the value stops the run."""
+    """The value of another request is the chart's, and so the counter beside
+    it cannot run on bars that are chosen while the script runs. The request
+    then has no data: the script compiles, and a read of the value stops the
+    run."""
     result = transpile_full(HEAD + (
         'count() =>\n    var int n = 0\n    n += 1\n    n\n'
+        'other = request.security(syminfo.tickerid, "D", close)\n'
         'sym = close > open ? "PF:A" : "PF:B"\n'
-        'c = request.security(sym, "60", nz(count() + (session.isfirstbar ? 1 : 0)))\n' + TRADE))
+        'c = request.security(sym, "60", nz(count() + other))\n' + TRADE))
     warning, = [d for d in result["diagnostics"] if "no data is pinned" in d.message]
     assert "only when its expression can run on bars chosen during the run" in warning.hint
     assert '_PF_OTHER_SYMBOL_STOP("request.security",' in result["cpp"]

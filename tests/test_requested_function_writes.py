@@ -3,7 +3,8 @@
 The function runs on the requested bars as it does on a chart of that timeframe.
 Its array, matrix or map is made anew each time a requested bar is worked out,
 so nothing is left in it from the bar before, or from the same bar while it was
-still open. A write that something outside the call could see stays refused.
+still open. One that is kept with ``var`` goes on from the bar before, and a
+second name or another function reaches the same array.
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ from __future__ import annotations
 import pytest
 
 from pineforge_codegen import transpile, transpile_full
-from pineforge_codegen.errors import CompileError
 from tests._compile import run_emitted_tu
 from tests.test_requested_loop_state import (
     _CHART_DRIVER, HOURS, NA, _bars, _closed_and_open_runs,
@@ -37,6 +37,11 @@ filled(float v) =>
     level.unshift(begin)
     level.unshift(begin)
     level.sum() + level.size()
+grid = matrix.new<float>(1, 1, close)
+puts_one(array<float> a) =>
+    a.push(1.0)
+    0.0
+sum_of(array<float> a) => a.sum()
 """
 
 
@@ -166,14 +171,55 @@ SHAPES = {
     xs = array.new<float>()
     xs.push(prices.sum())
     xs.sum()""", _from_the_close(lambda close: 2 * close)),
+    # The script's matrix holds the close.
+    "a_matrix_of_the_script": ("""
+    xs = array.new<float>()
+    xs.push(grid.get(0, 0))
+    xs.sum()""", _from_the_close(lambda close: close)),
+    # One element more on each hour.
+    "an_array_that_stays": ("""
+    var xs = array.new<float>()
+    xs.push(1.0)
+    xs.sum()""", (1, 2, 3, 4, 5)),
+    "a_second_name": ("""
+    xs = array.new<float>()
+    ys = xs
+    ys.push(1.0)
+    xs.sum()""", (1, 1, 1, 1, 1)),
+    # The array that takes the place of the first one has an element already.
+    "another_value": ("""
+    xs = array.new<float>()
+    xs := array.from(1.0)
+    xs.push(1.0)
+    xs.sum()""", (2, 2, 2, 2, 2)),
+    "another_function_writes": ("""
+    xs = array.new<float>()
+    puts_one(xs)
+    xs.sum()""", (1, 1, 1, 1, 1)),
+    "another_function_reads": ("""
+    xs = array.new<float>()
+    xs.push(1.0)
+    sum_of(xs)""", (1, 1, 1, 1, 1)),
+    # The first bar of a request is its first hour, however often that is worked out.
+    "a_question_for_the_first_bar": ("""
+    xs = array.new<float>()
+    xs.push(barstate.isfirst ? 1.0 : 0.0)
+    xs.sum()""", (1, 0, 0, 0, 0)),
+    "a_write_on_the_first_bar": ("""
+    xs = array.new<float>()
+    if barstate.isfirst
+        xs.push(close)
+    xs.size()""", (1, 0, 0, 0, 0)),
 }
 
 # What the request asks for. A built-in call around a function changes nothing
 # in it (recorded on TradingView, see ``tests/test_requested_function_lines.py``):
-# one with a write among its own lines, one with all of them in a loop.
+# one with a write among its own lines, one with all of them in a loop, and two
+# that ask which bar runs.
 PAYLOADS = [pytest.param(name, f"{name}()", id=name) for name in SHAPES] + [
     pytest.param(name, f"nz({name}())", id=f"{name} under nz")
-    for name in ("an_array", "a_loop_over_the_hours_before")
+    for name in ("an_array", "a_loop_over_the_hours_before",
+                 "a_question_for_the_first_bar", "a_write_on_the_first_bar")
 ]
 
 
@@ -237,77 +283,3 @@ def test_a_chart_of_the_hours_gives_the_same_values():
     for column, name in enumerate(SHAPES):
         assert [float(values[column]) for values in hours] == pytest.approx(
             [_value(name, hour, 3) for hour in range(5)], nan_ok=True), name
-
-
-NOT_ITS_OWN = "may only use local declarations"
-
-
-@pytest.mark.parametrize("lines, message", [
-    pytest.param("""
-    var xs = array.new<float>()
-    xs.push(1.0)
-    xs.sum()""", NOT_ITS_OWN, id="an array that stays"),
-    pytest.param("""
-    xs = array.new<float>()
-    ys = xs
-    ys.push(1.0)
-    xs.sum()""", NOT_ITS_OWN, id="a second name"),
-    pytest.param("""
-    xs = array.new<float>()
-    xs := array.from(1.0)
-    xs.push(1.0)
-    xs.sum()""", NOT_ITS_OWN, id="another value"),
-    pytest.param("""
-    xs = array.new<float>()
-    fill(xs)
-    xs.sum()""", NOT_ITS_OWN, id="another function writes"),
-    pytest.param("""
-    xs = array.new<float>()
-    xs.push(1.0)
-    total(xs)""", NOT_ITS_OWN, id="another function reads"),
-    # The script's matrix holds what the chart's bar put into it.
-    pytest.param("""
-    xs = array.new<float>()
-    xs.push(prices.get(0, 0))
-    xs.sum()""", "reads 'prices' on the chart's bar", id="a matrix of the script"),
-])
-def test_what_is_not_the_functions_alone_is_refused(lines, message):
-    with pytest.raises(CompileError, match=message):
-        transpile(f"""//@version=6
-strategy("Writes on requested bars")
-prices = matrix.new<float>(1, 1, close)
-fill(array<float> a) =>
-    a.push(1.0)
-    0.0
-total(array<float> a) => a.sum()
-f() =>{lines}
-""" + _request("f()"))
-
-
-# The evaluator doesn't know ``barstate.isfirst``: a function that asks for it
-# stays on the chart, with a warning.
-def test_a_write_at_the_top_is_not_left_on_the_chart():
-    with pytest.raises(CompileError, match="reads a MemberAccess on the chart's bar"):
-        transpile(HEAD + """on_the_first_bar() =>
-    xs = array.new<float>()
-    xs.push(barstate.isfirst ? 1.0 : 0.0)
-    xs.sum()
-""" + _request("nz(on_the_first_bar())"))
-
-
-def test_writes_in_blocks_are_left_on_the_chart_as_before():
-    message, = _kept_on_the_chart(HEAD + """on_the_first_bar() =>
-    xs = array.new<float>()
-    if barstate.isfirst
-        xs.push(close)
-    xs.size()
-""" + _request("nz(on_the_first_bar())"))
-    assert "calls function 'on_the_first_bar' on the chart's bar" in message
-
-
-def test_another_function_is_left_on_the_chart_alone():
-    message, = _kept_on_the_chart(HEAD + """on_the_first_bar() =>
-    float first = barstate.isfirst ? 1.0 : 0.0
-    first
-""" + _function("an_array") + _request("nz(on_the_first_bar()) + an_array()"))
-    assert "calls function 'on_the_first_bar' on the chart's bar" in message

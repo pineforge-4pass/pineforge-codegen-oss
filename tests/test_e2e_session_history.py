@@ -504,6 +504,9 @@ def test_function_reads_are_tradingviews(replays) -> None:
 _MARKET = "m = session.ismarket\n"
 _MARKET_HELPER = _MARKET + "f(x) => x[1]\n"
 _MARKET_READ = "f() => session.ismarket[1]\n"
+_MARKET_METHOD = ("type Foo\n    float v = 1\n"
+                  "method m(Foo self) => session.ismarket[1] and self.v > 0\n"
+                  "foo = Foo.new()\n")
 
 
 @pytest.mark.parametrize("definitions,payload,session,expected", [
@@ -526,7 +529,12 @@ _MARKET_READ = "f() => session.ismarket[1]\n"
                  "0000-0500", [0, 1, 1, 1, 1], id="method"),
     pytest.param(_MARKET_READ + "var float g = 0.0\ng := nz(f() ? 1.0 : na)\n", "g > 0",
                  "0000-0500", [0, 1, 1, 1, 1], id="written-variable"),
-    # What stands beside the read is the chart's. No hour ends on the chart's first bar.
+    # The chart makes the same call. Each of the two keeps a history of its own.
+    pytest.param(_MARKET_METHOD + "w() => foo.m()\na = w()\n", "w()", "0000-0500",
+                 [0, 1, 1, 1, 1], id="method-of-an-object"),
+    pytest.param(_MARKET_METHOD + "a = foo.m()\n", "a", "0000-0500",
+                 [0, 1, 1, 1, 1], id="method-of-an-object-in-a-variable"),
+    # A question for the first bar stands beside the read. Hour 0 has no past anyway.
     pytest.param("", "nz(session.ismarket[1] and not barstate.isfirst ? 1.0 : na) > 0",
                  "0000-0500", [0, 1, 1, 1, 1], id="beside-the-chart"),
     # The past counts the hours, read or not: hour 2 reads it first, and has that of hour 1.
@@ -579,27 +587,6 @@ def test_requested_global_history_by_name(tmp_path, definitions, expected):
         _assert_completed(_run_requested(cpp)["chart15"], expected)
 
 
-def test_a_request_and_the_chart_keep_a_methods_history_apart(tmp_path: Path) -> None:
-    """Needs no engine: a request leaves a method that reads an object's field on
-    the chart, with a warning. Reached through a function that the chart calls
-    too, it is a copy of its own: the chart's bars get one flag each."""
-    result = _transpiled(tmp_path, "type Foo\n    float v = 1\n"
-                                   "method m(Foo self) => session.ismarket[1] and self.v > 0\n"
-                                   "foo = Foo.new()\n"
-                                   "w() => foo.m()\n"
-                                   "a = w()\n"
-                                   'x = request.security(syminfo.tickerid, "60", w()) or a\n'
-                                   'if x\n    strategy.entry("L", strategy.long)\n')
-    assert any("calls method 'm' on the chart's bar" in d["message"]
-               for d in result["diagnostics"]), result["diagnostics"]
-    cpp = result["cpp"]
-    start = cpp.index("void _eval_security_0(")
-    [requested] = set(re.findall(r"\b_udt_Foo_m_\w+(?=\()", cpp[start:cpp.index("\n    }\n", start)]))
-    [chart] = re.findall(r"bool w_cs0\(\) \{\n.*?\b(_udt_Foo_m_\w+)\(", cpp, re.S)
-    assert requested != chart
-    compile_cpp(cpp, label="a method's history on the chart and in a request")
-
-
 def test_a_variable_the_request_does_not_read_refuses_nothing(tmp_path: Path) -> None:
     """Needs no engine: the request's own ``g`` is a parameter. The script's
     ``g``, whose line reads a flag's history in a function, stays the chart's."""
@@ -613,13 +600,6 @@ def test_a_variable_the_request_does_not_read_refuses_nothing(tmp_path: Path) ->
 
 
 REFUSED = {
-    # The definition of ``a`` has one call, for the chart and for the request.
-    "a method on an object in a variable the request reads": (
-        "type Foo\n    float v = 1\n"
-        "method m(Foo self) => session.ismarket[1] and self.v > 0\n"
-        "foo = Foo.new()\n"
-        "a = foo.m()\n"
-        'x = request.security(syminfo.tickerid, "60", a) or a\n', (5, 39), "request.security"),
     # TradingView refuses a function call as a record field default (compile error CE10133),
     # so the script stops at the default, before the session read in the function is reached.
     "a function a UDT field default calls": (
@@ -635,9 +615,8 @@ REFUSED = {
 
 @pytest.mark.parametrize("place", REFUSED)
 def test_unsupported_places_are_refused_at_the_read(place: str, tmp_path: Path) -> None:
-    """Needs no engine: where one call would step a flag's history for the
-    chart and for a request, the read is refused, and never given a state
-    that the two share."""
+    """Needs no engine: a call that TradingView refuses is refused where it
+    stands, and the flag's history in the function is never reached."""
     body, (line, col), reason = REFUSED[place]
     pine = tmp_path / "strategy.pine"
     pine.write_text('//@version=6\nstrategy("session history", overlay=true)\n' + body

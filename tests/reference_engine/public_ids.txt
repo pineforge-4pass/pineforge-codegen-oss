@@ -51,7 +51,6 @@ tests/test_e2e_session_history.py::test_a_payload_read_in_a_function_needs_no_ca
 tests/test_e2e_session_history.py::test_a_read_reached_through_a_callers_clone_gets_clones_too
 tests/test_e2e_session_history.py::test_a_refused_read_keeps_its_node
 tests/test_e2e_session_history.py::test_a_refused_read_never_takes_a_script_name
-tests/test_e2e_session_history.py::test_a_request_and_the_chart_keep_a_methods_history_apart
 tests/test_e2e_session_history.py::test_a_trace_can_read_a_flag_at_an_offset
 tests/test_e2e_session_history.py::test_a_variable_the_request_does_not_read_refuses_nothing
 tests/test_e2e_session_history.py::test_every_flag_and_place_compiles
@@ -95,13 +94,14 @@ tests/test_e2e_session_history.py::test_requested_session_flag[ga2a]
 tests/test_e2e_session_history.py::test_requested_session_flag[ga2b]
 tests/test_e2e_session_history.py::test_requested_session_flag[ga2c]
 tests/test_e2e_session_history.py::test_requested_session_flag[ga2d]
+tests/test_e2e_session_history.py::test_requested_session_flag[method-of-an-object-in-a-variable]
+tests/test_e2e_session_history.py::test_requested_session_flag[method-of-an-object]
 tests/test_e2e_session_history.py::test_requested_session_flag[method]
 tests/test_e2e_session_history.py::test_requested_session_flag[two-calls]
 tests/test_e2e_session_history.py::test_requested_session_flag[written-variable]
 tests/test_e2e_session_history.py::test_scripts_without_a_read_keep_their_cpp[a script name spelled like a generated history member]
 tests/test_e2e_session_history.py::test_top_level_reads_share_one_series_per_flag
 tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a function a UDT field default calls]
-tests/test_e2e_session_history.py::test_unsupported_places_are_refused_at_the_read[a method on an object in a variable the request reads]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[cgim-flags-eth-60-24x7@0000-0000]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[cgim-flags-eth-60-24x7@0000-2400]
 tests/test_e2e_session_ismarket.py::test_legacy_predicates_missed_the_pinned_bars[cgim-flags-eth-60-24x7@24x7]

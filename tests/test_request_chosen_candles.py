@@ -301,13 +301,14 @@ def test_another_symbols_feed_never_stands_in_for_its_candles(donor, chart, othe
         assert stop.endswith(reason) and bool(stop) == bool(reason)
 
 
-# Its body isn't one expression, so ``nz(twice())`` stays on the chart's bar.
 TWICE = "twice() =>\n    price = open * 2\n    price + 1\n"
 
 
 def test_an_expression_that_stays_on_the_charts_bar_has_no_candles():
-    body = (f'{TWICE}seen = request.security({CHOSEN}, "15", nz(twice()))\n'
-            'plainOnes = request.security(plainId, "15", nz(twice()))\n')
+    # The value of another request is the chart's, and the call beside it stays there.
+    body = (f'{TWICE}other = request.security(plainId, "15", open)\n'
+            f'seen = request.security({CHOSEN}, "15", nz(twice() + other))\n'
+            'plainOnes = request.security(plainId, "15", nz(twice() + other))\n')
     (values, stop), candles = _runs(body, "seen plainOnes", NO_CANDLES, "")
     assert stop == "" and values["seen"] == values["plainOnes"]
     assert candles == ({}, "request.security: PineForge can run this expression only on the "

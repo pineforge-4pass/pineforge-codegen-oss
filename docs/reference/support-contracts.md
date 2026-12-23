@@ -44,10 +44,10 @@ what the rows below refuse or leave on the chart holds only for a request that
 can't have such lines: its payload makes a request, reads the value of another
 one, or reads the counter of a loop around it or what that loop hands on from pass
 to pass; the way to the request changes a variable of the script that it reads;
-another request makes it; a line that leads to it gives a list of the script a
-second name; or it keeps an object from bar to bar and looks ahead, gives a lower
-timeframe array, or stands in a script with `calc_on_order_fills` or
-`calc_on_every_tick`.
+another request makes it; or it keeps an object from bar to bar and looks ahead,
+gives a lower timeframe array, or stands in a script with `calc_on_order_fills`
+or `calc_on_every_tick`. Two names of one list stay one list there until the
+requested bar ends (`tests/test_security_chart_array_in_request.py`).
 
 The position, the orders and the trades belong to the chart alone, so a request
 that comes to one of them has the chart's value. A warning names each such value

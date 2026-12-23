@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests._numeric_expected import int64_store, integer_arithmetic, integer_to_double
 
@@ -557,16 +556,47 @@ plot(out == "seed" ? 1 : 0)
     compile_env.compile_cpp(cpp, label="security-helper-string-var")
 
 
-def test_non_scalar_helper_local_var_state_is_not_silently_numericized():
-    src = """//@version=6
-strategy("array var reject")
-f() =>
-    var array<float> state = array.new<float>()
-    state.size()
-out = request.security(syminfo.tickerid, "2", f())
-"""
-    with pytest.raises(CompileError, match="supports only int, float, bool and string"):
-        transpile(src)
+def _requested_values(source: str) -> list[float]:
+    """What the script's request gives on five bars of two minutes, which close
+    at 2, 1, 3, 1 and 5."""
+    closes = (2.0, 1.0, 3.0, 1.0, 5.0)
+    bars = ", ".join(
+        f"Bar{{{close}, {close}, {close}, {close}, 1.0, {index * 60_000}LL}}"
+        for index, close in enumerate(close for close in closes for _ in range(2)))
+    driver = r"""
+#include <iostream>
+struct Observer : GeneratedStrategy {
+    void evaluate_security(int sec_id, const Bar& bar, bool complete) override {
+        GeneratedStrategy::evaluate_security(sec_id, bar, complete);
+        if (complete) std::cout << _req_sec_0 << ' ';
+    }
+};
+int main() {
+    Observer strategy;
+    Bar bars[] = {BARS};
+    strategy.run(bars, 10, "1", "1");
+    return strategy.last_error().empty() ? 0 : 1;
+}
+""".replace("BARS", bars)
+    return [float(value) for value in _compile_and_run(transpile(source) + driver).split()]
+
+
+# An array that a function keeps: tests/test_requested_function_writes.py.
+@pytest.mark.parametrize("lines", (
+    pytest.param("""    var matrix<float> state = matrix.new<float>(1, 1, 0.0)
+    state.set(0, 0, state.get(0, 0) + 1.0)
+    state.get(0, 0)
+""", id="matrix"),
+    pytest.param("""    var map<string, float> state = map.new<string, float>()
+    state.put("n", nz(state.get("n")) + 1.0)
+    state.get("n")
+""", id="map"),
+))
+def test_a_helper_keeps_a_collection_from_bar_to_bar(lines):
+    # It is made on the first of the five bars, and each of them adds 1.
+    assert _requested_values(
+        f'//@version=6\nstrategy("collection var")\nf() =>\n{lines}'
+        'value = request.security(syminfo.tickerid, "2", f())\n') == [1.0, 2.0, 3.0, 4.0, 5.0]
 
 
 @pytest.mark.parametrize("functions", (
@@ -596,32 +626,13 @@ def test_a_call_behind_a_condition_keeps_its_var_over_the_bars_that_skip_it(func
     # only on the requested bars that reach the call. The first of these five
     # bars starts it at 2, and the first, third and fifth each add 1. The same
     # ``var`` written in the arm is reached on the same bars.
-    closes = (2.0, 1.0, 3.0, 1.0, 5.0)
-    bars = ", ".join(
-        f"Bar{{{close}, {close}, {close}, {close}, 1.0, {index * 60_000}LL}}"
-        for index, close in enumerate(close for close in closes for _ in range(2)))
-    driver = r"""
-#include <iostream>
-struct Observer : GeneratedStrategy {
-    void evaluate_security(int sec_id, const Bar& bar, bool complete) override {
-        GeneratedStrategy::evaluate_security(sec_id, bar, complete);
-        if (complete) std::cout << _req_sec_0 << ' ';
-    }
-};
-int main() {
-    Observer strategy;
-    Bar bars[] = {BARS};
-    strategy.run(bars, 10, "1", "1");
-    return strategy.last_error().empty() ? 0 : 1;
-}
-""".replace("BARS", bars)
-    values = [float(value) for value in _compile_and_run(transpile(src) + driver).split()]
-    assert values == [3.0, 0.0, 4.0, 0.0, 5.0]
+    assert _requested_values(src) == [3.0, 0.0, 4.0, 0.0, 5.0]
 
 
-def test_nested_persistent_helper_in_var_initializer_is_rejected():
+def test_a_helpers_var_is_given_its_first_value_once():
+    # ``stateful`` runs on the first bar alone, and gives 1 there.
     src = """//@version=6
-strategy("persistent initializer nested helper reject")
+strategy("persistent initializer nested helper")
 stateful() =>
     var float state = 0.0
     state += 1.0
@@ -631,8 +642,7 @@ outer() =>
     captured
 value = request.security(syminfo.tickerid, "2", outer())
 """
-    with pytest.raises(CompileError, match="inside conditional control flow"):
-        transpile(src)
+    assert _requested_values(src) == [1.0] * 5
 
 
 def test_security_tuple_helpers_support_arbitrary_numeric_arity_and_bindings():

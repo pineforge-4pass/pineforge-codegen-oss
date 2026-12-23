@@ -105,16 +105,20 @@ plot(c)
     compile_env.compile_cpp(cpp, label="security-call-typed-tuple-element")
 
 
-def test_untyped_element_the_call_cannot_type_stays_refused():
+def test_an_element_that_another_function_hands_on():
+    """Hourly bars, read at noon, when the chart has the day before. The days
+    close at 4, 9 and 2, and both elements are the day's close."""
     src = """//@version=6
 strategy("untyped element")
 g(x) => x
 f(s) => [close, g(s)]
-[c, t] = request.security(syminfo.tickerid, "60", f(close))
-plot(c)
+[c, t] = request.security(syminfo.tickerid, "D", f(close))
 """
-    with pytest.raises(CompileError, match=r"inferred 2 element\(s\) \[float, unknown\]"):
-        transpile(src)
+    closes = (4,) * 47 + (9,) + (2,) * 24 + (1,) * 13
+    driver = per_bar_driver(("c", "t"), closes=closes, minutes=60)
+    bars = compile_env.run_emitted_tu(
+        transpile(src), driver, opt="-O0", label="security-handed-on-element").splitlines()
+    assert [bars[noon] for noon in (12, 36, 60, 84)] == ["na na", "4 4", "9 9", "2 2"]
 
 
 def test_a_missing_whole_number_stays_missing_in_a_requested_tuple():

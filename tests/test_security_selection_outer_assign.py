@@ -235,6 +235,9 @@ def test_requested_nested_plain_writes_compile(body):
      'map.put(items_v, "k", 1.0)', "map.size(items_v)"),
     ("array<float> items_v = array.from(0.0)",
      "items_v := array.from(1.0)", "array.get(items_v, 0)"),
+    # The second name names the same collection; its declaration does not detach it.
+    ("array<float> items_v = array.from(0.0)",
+     "alias_v = items_v\nalias_v.push(1.0)", "items_v.size() - 1"),
 ))
 @pytest.mark.parametrize("switch", (False, True))
 def test_requested_outer_collection_mutation_keeps_both_values(declaration, mutation, read, switch):
@@ -242,21 +245,13 @@ def test_requested_outer_collection_mutation_keeps_both_values(declaration, muta
                  if switch else "chosen = if bar_index % 2 == 0\n")
     indent = "        " if switch else "    "
     tail = "    => bar_index * 2\n" if switch else "else\n    bar_index * 2\n"
-    pine = (HEADER + declaration + "\n" + selection + indent + mutation + "\n"
+    pine = (HEADER + declaration + "\n" + selection
+            + indent + mutation.replace("\n", "\n" + indent) + "\n"
             + indent + "bar_index * 3\n" + tail + f"got_v = {REQUEST}\n"
             + f"qty_v = 1 + (got_v + int({read})) % 5\n" + SCHEDULE)
     # The request writes a collection of its own. The chart's is new on every
     # bar, so on an even bar it holds the 1 that the chart itself put there.
     assert run_values(pine, "outer collection write") == [outer_values(b, False) for b in range(60)]
-
-
-def test_requested_local_alias_does_not_hide_an_outer_collection_write():
-    pine = (HEADER + "array<float> items_v = array.from(0.0)\n"
-            "chosen = if bar_index % 2 == 0\n"
-            "    alias_v = items_v\n    alias_v.push(1.0)\n    bar_index * 3\n"
-            "else\n    bar_index * 2\n" + f"got_v = {REQUEST}\n")
-    # The alias names the same collection; its declaration does not detach it.
-    assert_located_refusal(pine, "PF-E3103", 6, 5)
 
 
 def test_requested_helper_cannot_assign_a_global():

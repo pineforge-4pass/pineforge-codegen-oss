@@ -425,6 +425,11 @@ class RequestedRunEmitter:
             only_read, objects = self._requested_uses(piece.stmt)
             changed -= listed
             changed |= {name for name in listed - only_read if objects or name not in stores}
+        elif piece.block == _VALUES_ONCE:
+            # The first value of a ``var`` can be a list that has a name already.
+            for name in piece.writes & self._requested_declarations.keys():
+                only_read, _objects = self._requested_uses(self._requested_declarations[name])
+                changed |= listed - only_read - stores
         changed |= {name for name in writes if name in members}
         changed |= {name for name in names
                     if name in members and _PLAIN.fullmatch(members[name]) is None}
@@ -501,8 +506,7 @@ class RequestedRunEmitter:
     def _requested_run(self, item: dict) -> _Run | None:
         """How the lines of ``item`` run on the requested bars. None where
         they can't: they read the value of another request, or what they give
-        can't be held, or a list has two names, or an object would have to be
-        put back."""
+        can't be held, or an object would have to be put back."""
         payload = item["expr_node"]
         parts = payload.elements if isinstance(payload, TupleLiteral) else [payload]
         types = self._requested_types(item)
@@ -534,9 +538,7 @@ class RequestedRunEmitter:
         plan = self._retained_alias_plan
         if (any(_RESULTS.match(name) for name in named)
                 or not named.isdisjoint(getattr(self, "_array_journal_members", {}))
-                or not named.isdisjoint((*plan.sources.values(), *plan.copies.values()))
-                or any(self._requested_second_name(piece.stmt) for piece in pieces
-                       if piece.stmt is not None)):
+                or not named.isdisjoint((*plan.sources.values(), *plan.copies.values()))):
             return None
         if (not named.isdisjoint(self._requested_stores)
                 or any("::pfudt::" in members[name] for name in copies)):
@@ -555,18 +557,6 @@ class RequestedRunEmitter:
             members=copies, types=types, values=values,
             silent=[name for name in named if _LOGS.fullmatch(name)
                     or _ORDERS.fullmatch(name) and name in HOST_MEMBER_NAMES])
-
-    def _requested_second_name(self, stmt) -> bool:
-        """Whether ``stmt`` gives a list of the script a second name. The
-        chart's writer makes a copy of the list there, which misses what is
-        written through the other name."""
-        for node, _depth in iter_ast_nodes(stmt):
-            if (isinstance(node, VarDecl)
-                    or isinstance(node, Assignment) and isinstance(node.target, Identifier)):
-                spec = self._collection_lvalue_selection_spec(node.value)
-                if spec is not None and spec.kind == "array":
-                    return True
-        return False
 
     def _in_requested_timeframe(self, text: str) -> str:
         return self._runtime_security_cpp(text, {"script_tf_": "_pf_timeframe_()"})
@@ -630,6 +620,9 @@ class RequestedRunEmitter:
         ))
         parts = f"std::tuple<{', '.join(run.types)}>"
         lines.append(f"    {parts} _pf_requested_lines_{sec_id}_() {{")
+        if self._arrays_have_names:
+            # Names that share an array here part when the requested bar ends.
+            lines.append(f"        {self._array_bar_cpp} _pf_array_bar;")
         lines.extend(map(self._in_requested_timeframe, _text_of(run.before)))
         lines.extend(map(self._in_requested_timeframe, _text_of(run.lines)))
         lines.append(f"        {parts} _pf_requested_values{{{', '.join(run.values)}}};")

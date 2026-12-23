@@ -21,11 +21,10 @@ recording of one shows on 2,013 of 2,013 chart bars
 (``test_requested_function_lines.py``).
 
 A call the evaluator refuses (a helper a bare payload refuses, a method it
-cannot inline) stays on the chart alone, and the evaluator warns. When a
-builtin call also reads something else on the chart's terms (``barstate.*``
-or history the builder does not own), the evaluator's calls stay there
-with it: a requested ``f()`` beside the chart's ``g``, or a requested ``mom``
-beside the chart's ``mom[1]``, would mix two bars.
+cannot inline), or one beside something it cannot read there (``barstate.*``,
+history the builder does not own), runs on the requested bar too: the request
+gets lines of its own (``pineforge_codegen/requested_lines.py``), which run
+there as they run on a chart of that timeframe.
 """
 
 from __future__ import annotations
@@ -35,12 +34,12 @@ import re
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests import _series_sma_oracle as oracle
 from tests._e2e import Build, reference_codegen, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
 from tests.test_history_on_requested_bars import _hours
+from tests.test_requested_loop_state import NA
 
 # Codegen main just before the payload lowering this test guards was merged
 # (#144); a commit outside main's history never reaches CI.
@@ -214,36 +213,6 @@ plot(v)
     compile_env.compile_cpp(result["cpp"], label="security-method-loop")
 
 
-@pytest.mark.parametrize("name, src", [
-    ("udt", """//@version=6
-strategy("udt method")
-type Acc
-    float total = 0.0
-method value(Acc this) => this.total
-acc = Acc.new()
-acc.total := close
-v = request.security(syminfo.tickerid, "D", acc.value())
-plot(v)
-"""),
-    ("mutable global", """//@version=6
-strategy("method mutable")
-var float acc = 0.0
-acc += close
-method m(float x) => x + acc
-v = request.security(syminfo.tickerid, "60", close.m())
-plot(v)
-"""),
-])
-def test_other_methods_keep_the_chart_call_and_warn(name, src):
-    # A method the payload cannot inline on the requested bar keeps the chart
-    # call every earlier build emitted, and says so.
-    result = _transpiled(src)
-    assert re.search(r"_req_sec_0 = _udt_\w+\(", _eval_bodies(result["cpp"])), name
-    assert any("calls method" in d.message and "chart's bar" in d.message
-               for d in result["diagnostics"]), name
-    compile_env.compile_cpp(result["cpp"], label=f"security-chart-method-{name.replace(' ', '-')}")
-
-
 @pytest.mark.parametrize("definition, call", [
     ("method g", "close.g()"), ("g", "g(close)"),
 ], ids=["method", "function"])
@@ -320,97 +289,73 @@ plot(close)
     assert body.count(".compute(bar.close)") == 1, body
     assert not re.search(r"\bf(_cs\d+)?\(\)", body), body
 
-@pytest.mark.parametrize("name, src, chart_call", [
-    # A matrix of the script is always the script's.
-    ("collection argument", """//@version=6
-strategy("collection argument")
-grid = matrix.new<float>(1, 1, 1.0)
+@pytest.mark.parametrize("lines, payload, values", [
+    pytest.param("""type Acc
+    float total = 0.0
+method value(Acc this) => this.total
+acc = Acc.new()
+acc.total := close
+""", "acc.value()", [7, 3, 9, 4, 10], id="a method on an object"),
+    # The close and the closes so far: 7, 10, 19, 23 and 33.
+    pytest.param("""var float acc = 0.0
+acc += close
+method m(float x) => x + acc
+""", "close.m()", [14, 13, 28, 27, 43], id="a method that reads a variable"),
+    pytest.param("""grid = matrix.new<float>(1, 1, 1.0)
 first(matrix<float> a) => matrix.get(a, 0, 0)
-v = request.security(syminfo.tickerid, "60", nz(first(grid)) + close * 0)
-plot(v)
-""", r"\bfirst\(grid\)"),
-    # The evaluator doesn't know ``barstate.isfirst``. The function that asks
-    # for it takes the script's array, and not one the evaluator made.
-    ("an array handed to a call on the chart", """//@version=6
-strategy("array handed on")
-arr = array.from(close, open)
+""", "nz(first(grid)) + close * 10", [71, 31, 91, 41, 101], id="collection argument"),
+    # The script's array on the requested bar. Its first bar is hour 0.
+    pytest.param("""arr = array.from(close, open)
 first(array<float> a) => barstate.isfirst ? 0.0 : a.get(0)
 outer(array<float> b) => nz(first(b))
-v = request.security(syminfo.tickerid, "60", outer(arr))
-plot(v)
-""", r"\bfirst\(arr\)"),
-    ("TA history in a multi-statement helper", """//@version=6
-strategy("helper TA history")
-f() =>
-    s = ta.sma(close, 5)
-    s - ta.sma(close, 5)[1]
-v = request.security(syminfo.tickerid, "60", nz(f()))
-plot(v)
-""", r"\bf_cs0\(\)"),
-    ("series TA history index", """//@version=6
-strategy("series TA index")
-g(float x, int k) => ta.sma(x, 5)[k]
-v = request.security(syminfo.tickerid, "60", nz(g(close, bar_index % 2)))
-plot(v)
-""", r"\bg_cs0\(bar\.close, "),
-    ("collection var state", """//@version=6
-strategy("helper var collection")
-f() =>
+""", "outer(arr)", [0, 3, 9, 4, 10], id="an array handed on"),
+    # The averages are na, 5, 6, 6.5 and 7.
+    pytest.param("""f() =>
+    s = ta.sma(close, 2)
+    s - ta.sma(close, 2)[1]
+""", "nz(f())", [0, 0, 1, 0.5, 0.5], id="TA history in a multi-statement helper"),
+    # Those of the hours 0, 0, 2, 2 and 4.
+    pytest.param("g(float x, int k) => ta.sma(x, 2)[k]\n", "nz(g(close, bar_index % 2))",
+                 [0, 0, 6, 6, 7], id="series TA history index"),
+    pytest.param("""f() =>
     var a = array.new<float>(3, 1.0)
     n = a.size()
     n * close
-v = request.security(syminfo.tickerid, "60", nz(f()))
-plot(v)
-""", r"\bf_cs0\(\)"),
-    ("a call in its own argument", """//@version=6
-strategy("nested call")
-f(x) => x * 3
-v = request.security(syminfo.tickerid, "60", nz(f(f(close))))
-plot(v)
-""", r"\bf\(f\(bar\.close\)\)"),
-    ("method TA history", """//@version=6
-strategy("method TA history")
-method m2(float x) =>
-    s = ta.sma(x, 5)
-    s - ta.sma(x, 5)[1]
-v = request.security(syminfo.tickerid, "60", close.m2())
-plot(v)
-""", r"\b_udt_float_m2_cs0\(bar\.close\)"),
-    ("method series TA index", """//@version=6
-strategy("method series index")
-method lagged(float x, int k) => ta.sma(x, 5)[k]
-v = request.security(syminfo.tickerid, "60", close.lagged(bar_index % 3))
-plot(v)
-""", r"\b_udt_float_lagged_cs0\(bar\.close, "),
-    ("chained method", """//@version=6
-strategy("chained method")
-method sc(float x, int n = 3) => x * n
-v = request.security(syminfo.tickerid, "60", close.sc().sc())
-plot(v)
-""", r"\b_udt_float_sc\(_udt_float_sc\(bar\.close, 3\), 3\)"),
-    ("method var initializer", """//@version=6
-strategy("method var initializer")
-g() =>
+""", "nz(f())", [21, 9, 27, 12, 30], id="collection var state"),
+    pytest.param("f(x) => x * 3\n", "nz(f(f(close)))", [63, 27, 81, 36, 90],
+                 id="a call in its own argument"),
+    pytest.param("""method m2(float x) =>
+    s = ta.sma(x, 2)
+    s - ta.sma(x, 2)[1]
+""", "close.m2()", [NA, NA, 1, 0.5, 0.5], id="method TA history"),
+    pytest.param("method lagged(float x, int k) => ta.sma(x, 2)[k]\n",
+                 "close.lagged(bar_index % 2)", [NA, NA, 6, 6, 7], id="method series TA index"),
+    pytest.param("method sc(float x, int n = 3) => x * n\n", "close.sc().sc()",
+                 [63, 27, 81, 36, 90], id="chained method"),
+    # ``g`` runs for the first value alone, and gives 1 there.
+    pytest.param("""g() =>
     var int c = 0
     c += 1
     c
 method m1(float x) =>
     var float first = g()
     x + first
-v = request.security(syminfo.tickerid, "60", close.m1())
+""", "close.m1()", [8, 4, 10, 5, 11], id="method var initializer"),
+    # The timeframe and the first bar are the request's: 60 minutes, and hour 0.
+    pytest.param("tfm = timeframe.multiplier * 1\nf(x) => x * 2\n", "nz(f(close) * tfm)",
+                 [840, 360, 1080, 480, 1200], id="a call beside a timeframe"),
+    pytest.param("f(x) => x * 2\n", "nz(f(close) * (barstate.isfirst ? 1 : 0))",
+                 [14, 0, 0, 0, 0], id="a call beside the first bar"),
+])
+def test_calls_the_evaluator_refuses_run_on_the_requested_bar(lines, payload, values):
+    # The hours end at 7, 3, 9, 4 and 10. A bare payload refuses these calls, or
+    # they stand beside something that the evaluator cannot read there.
+    src = f"""//@version=6
+strategy("calls that need lines of their own")
+{lines}v = request.security(syminfo.tickerid, "60", {payload})
 plot(v)
 """
-     , r"\b_udt_float_m1_cs0\(bar\.close\)"),
-])
-def test_calls_the_evaluator_refuses_keep_the_chart_call_and_warn(name, src, chart_call):
-    # A bare payload refuses these helpers; under a builtin, or as a method
-    # (which no earlier build inlined), each compiled with the chart call.
-    # They keep it, with every argument on the chart, and say so.
-    result = _transpiled(src)
-    body = _eval_bodies(result["cpp"])
-    assert re.search(chart_call, body), (name, body)
-    assert any("on the chart's bar" in d.message for d in result["diagnostics"]), name
-    compile_env.compile_cpp(result["cpp"], label=f"security-chart-call-{name.replace(' ', '-')}")
+    assert _hours(src, "security-calls-with-lines") == pytest.approx(values, nan_ok=True)
 
 
 def _assert_previous_body(evaluator, name):
@@ -505,29 +450,6 @@ plot(v)
     compile_env.compile_cpp(result["cpp"], label="security-history-beside-call")
 
 
-@pytest.mark.parametrize("declaration, read", [
-    # Per run, yet a requested context reads its own timeframe.
-    ("tfm = timeframe.multiplier * 1", "tfm"),
-    ("", "(barstate.isfirst ? 1 : 0)"),
-])
-def test_other_chart_reads_keep_the_builtin_on_the_chart(declaration, read):
-    # Whatever else a builtin reads on the chart's terms keeps the evaluator's
-    # calls on the chart too, as every earlier build lowered them.
-    src = f"""//@version=6
-strategy("chart read beside a call")
-{declaration}
-f(x) => x * 2
-v = request.security(syminfo.tickerid, "60", nz(f(close) * {read}))
-plot(v)
-"""
-    result = _transpiled(src)
-    body = _eval_bodies(result["cpp"])
-    assert re.search(r"\bf(_cs0)?\(bar\.close\)", body), body
-    assert any("function 'f' on the chart's bar" in d.message
-               for d in result["diagnostics"]), read
-    compile_env.compile_cpp(result["cpp"], label="security-chart-read-beside-call")
-
-
 def test_a_draw_leaves_the_call_beside_it_on_the_requested_bar():
     # A request takes its random numbers on the requested bars (the engine's
     # docs/coverage.md, "The numbers of `math.random`"), so f(close) stays there.
@@ -585,67 +507,27 @@ plot(v + w)
     compile_env.compile_cpp(result["cpp"], label="security-mixed-evaluator")
 
 
-def _assert_chart_mode_source_local_matches_twin(chart_declaration: str) -> None:
-    # TradingView reading e2d057c3, recorded 12-14: g[1] alone reads the previous requested bar.
-    # Exercise chart fallback with a fact the evaluator cannot redraw.
-    def script(local: str) -> str:
-        return f"""//@version=6
-strategy("chart mode reserved helper local")
+@pytest.mark.parametrize(
+    "chart_declaration",
+    ("", "source = open", "source = open + 10000.0"),
+    ids=("no-chart-name", "chart-open", "chart-open-offset"),
+)
+def test_a_helper_local_named_source_is_not_the_charts_source(chart_declaration):
+    # The hours have ranges of 6, 6, 5, 7 and 6 and move by 4, -5, 4, -7 and 5.
+    # From each range goes the move of the hour before; hour 0 has none, and
+    # takes 1 for it. (TradingView reading e2d057c3, recorded 12-14: g[1] is the
+    # previous requested bar's.)
+    src = f"""//@version=6
+strategy("reserved helper local")
 {chart_declaration}
 float g = close - open
 h() =>
-    {local} = high - low
-    nz({local}) - nz(g[1], barstate.isfirst ? 1.0 : 0.0)
+    source = high - low
+    nz(source) - nz(g[1], barstate.isfirst ? 1.0 : 0.0)
 v = request.security(syminfo.tickerid, "60", h())
 plot(v)
 """
-
-    def chart_cpp(local: str) -> str:
-        result = _transpiled(script(local))
-        messages = [d.message for d in result["diagnostics"]]
-        assert any("keeps its user calls under builtin calls" in m for m in messages), (
-            f"NOT COMPARED: expected chart fallback for {local}, got {messages}"
-        )
-        assert any("reads the history of 'g' under a builtin call" in m for m in messages), messages
-        return result["cpp"]
-
-    cpp = chart_cpp("source")
-    twin_cpp = chart_cpp("src")
-    body = _eval_body(cpp)
-    twin_body = _eval_body(twin_cpp)
-    # Chart mode still inlines h(). Compare both complete evaluator bodies.
-    assert "g[1]" in body and "g[1]" in twin_body
-    assert re.search(r"\b_sec0_h_\d+_src\b", twin_body), twin_body
-    # Reverse just this fixture's local spelling, including its generated
-    # binding identifier. A stray chart/global pf_safe_source becomes bare
-    # src, which still differs from the twin's _sec0_h_<n>_src binding.
-    normalized = re.sub(
-        r"\b(_sec0_h_\d+_)?pf_safe_source\b",
-        lambda match: (match.group(1) or "") + "src",
-        body,
-    )
-    assert normalized == twin_body
-    assert not re.search(r"\bpf_safe_source\b", body), body
-    compile_env.compile_cpp(cpp, label="security-chart-mode-source-local")
-    compile_env.compile_cpp(twin_cpp, label="security-chart-mode-src-local-control")
-
-
-def test_security_chart_mode_helper_local_named_source_transpiles_and_compiles():
-    # No chart source exists to hide an undeclared local in the evaluator.
-    _assert_chart_mode_source_local_matches_twin("")
-
-
-@pytest.mark.parametrize(
-    "chart_declaration",
-    ("source = open", "source = open + 10000.0"),
-    ids=("chart-open", "chart-open-offset"),
-)
-def test_security_chart_mode_helper_local_named_source_shadows_chart_source(
-    chart_declaration,
-):
-    # Change the chart value while keeping h's high-low local unchanged.
-    # The twin renames only the local; the chart source remains in both.
-    _assert_chart_mode_source_local_matches_twin(chart_declaration)
+    assert _hours(src, "security-source-local") == [5, 2, 10, 3, 13]
 
 
 def test_ta_tuple_elements_read_their_field_of_the_requested_result():
@@ -748,6 +630,9 @@ BAND = "[a, b, c] = ta.bb(close, 1, 2)\n"
     (BAND + "h = a[1] * 2\nh2 = h + 1\n", "nz(h2)", [0, 15, 7, 19, 9]),
     (BAND + "f2(x) =>\n    y = x + 1\n    y * 2\n", "nz(f2(a[1]))", [0, 16, 8, 20, 10]),
     (BAND + "f() =>\n    y = nz(a[1])\n    y\n", "f()", [0, 7, 3, 9, 4]),
+    # The first bar of the request is hour 0.
+    (PAIR, "nz(a[1], barstate.isfirst ? 1.0 : 0.0)", [1, 7, 3, 9, 4]),
+    (BAND, "nz(a[1], barstate.isfirst ? 1.0 : 0.0)", [1, 7, 3, 9, 4]),
 ])
 def test_tuple_element_history_under_a_builtin_is_the_requested_one(lines, payload, values):
     # The hours end at 7, 3, 9, 4 and 10. A builtin call around it doesn't
@@ -759,33 +644,6 @@ strategy("tuple element history under a builtin")
 plot(x)
 """
     assert _hours(src, "security-tuple-history-under-a-builtin") == values
-
-
-def test_ta_tuple_element_history_beside_a_chart_read_is_refused():
-    # barstate.isfirst keeps the whole call on the chart's bar. The expression
-    # visitor would read the chart's series (every earlier build pushed the
-    # whole TA result into a double history, which did not compile): refused
-    # where it is read.
-    src = f"""//@version=6
-strategy("tuple element history beside a chart read")
-{BAND}x = request.security(syminfo.tickerid, "60", nz(a[1], barstate.isfirst ? 1.0 : 0.0))
-plot(x)
-"""
-    with pytest.raises(CompileError, match=r"<input>:4:\d+: .*history of 'a', an element of a tuple"):
-        transpile(src)
-
-
-def test_user_tuple_element_history_beside_a_chart_read_keeps_the_chart_series():
-    src = f"""//@version=6
-strategy("user tuple element history")
-{PAIR}x = request.security(syminfo.tickerid, "60", nz(a[1], barstate.isfirst ? 1.0 : 0.0))
-plot(x)
-"""
-    result = _transpiled(src)
-    assert "_nz_v = (a[1])" in _eval_bodies(result["cpp"])
-    assert any("history of 'a', an element of a tuple declaration, on the chart's bar"
-               in d.message for d in result["diagnostics"])
-    compile_env.compile_cpp(result["cpp"], label="security-user-tuple-history")
 
 
 def test_a_call_reading_a_global_a_multi_statement_helper_computes_shares_its_value():

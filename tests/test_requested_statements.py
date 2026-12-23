@@ -177,6 +177,19 @@ f() =>
             s := -1.0
     s
 """, {"f()": (1, -1, 3, -1, 4)}),
+    "a_switch_whose_value_is_not_used": ("""
+f(int mode) =>
+    switch mode
+        1 => 10.0
+        => 20.0
+    close
+""", {"f(1)": HOURS}),
+    # Twice the close before.
+    "a_functions_past_in_one_that_is_called_twice": ("""
+g() => close
+f() => g()[1]
+h() => nz(g()[1])
+""", {"f() + f()": (NA, 14, 6, 18, 8), "h() + h()": (0, 14, 6, 18, 8)}),
     # The close and the one two hours before: 9 + 7, 4 + 3 and 10 + 9.
     "break_and_continue": ("""
 f() =>

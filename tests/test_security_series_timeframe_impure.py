@@ -50,17 +50,19 @@ def test_a_call_that_moves_with_the_bars_registers_each_period(condition, period
         f'{i}, "{period}", input_tf_, false, false' for i, period in enumerate(periods)]
 
 
-def test_a_payload_that_needs_the_chart_keeps_one_setup_registration():
-    # The first bar of a session is a fact of the chart: the counter beside it
-    # stays there too and has no copy for each timeframe.
+def test_a_counter_beside_a_session_flag_registers_each_period():
+    # The counter and the flag are worked out on the requested bars, so each
+    # timeframe has a counter of its own.
     actual = transpile_full(
         HEADER + "payload() =>\n    var int saved_v = 0\n    saved_v += 1\n    saved_v\n"
         'value = request.security(syminfo.tickerid, '
         'str.tostring(timeframe.change("D") ? 60 : 30), '
         "nz(payload() + (session.isfirstbar ? 1 : 0)))\nplot(value)\n")
-    row, = registrations(actual["cpp"])
-    assert "pine_str_tostring_tv(" in row
-    assert any("on the chart's bar, as before" in d.message for d in actual["diagnostics"])
+    assert registrations(actual["cpp"]) == [
+        '0, "60", input_tf_, false, false',
+        '1, "30", input_tf_, false, false',
+    ]
+    assert not any("on the chart's bar" in d.message for d in actual["diagnostics"])
 
 
 def test_draw_as_the_direct_condition_registers_both_arms():

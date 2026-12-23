@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import pytest
 
-from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests._compile import with_unfinished_requested_bars
 from tests.test_requested_function_lengths import _hours
 from tests.test_requested_loop_state import _request_run
@@ -204,11 +202,8 @@ def test_an_open_hour_adds_nothing_when_it_ends_without_the_arm(name):
     ]
 
 
-def test_such_a_function_is_not_left_on_the_charts_bar():
-    # ``barstate.isfirst`` is a fact of the chart. Beside it under a built-in
-    # call the function would run there, where nothing puts the count back.
-    with pytest.raises(CompileError, match="on the chart's bar"):
-        transpile(
-            '//@version=6\nstrategy("A variable kept in an arm")\n' + COUNTS
-            + 'row = request.security(syminfo.tickerid, "60", '
-            "nz(counts(true, 0.0), barstate.isfirst ? 1.0 : 0.0))\nplot(row)\n")
+def test_a_question_for_the_first_bar_beside_it_leaves_it_on_the_requested_bars():
+    # It only chooses what stands for an na, and the count is never one.
+    assert _hours(
+        COUNTS, "nz(counts(close > 5.0, -1.0), barstate.isfirst ? 1.0 : 0.0)",
+        "a question for the first bar beside it") == [1, -1, 2, -1, 3]
