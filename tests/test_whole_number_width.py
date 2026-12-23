@@ -285,6 +285,39 @@ def test_a_drawn_number_fits_the_list_it_is_kept_in(row: str):
     assert per_bar_rows(out, 1, bars=4) == [(number,) for number in held]
 
 
+# The same generator, and ``given`` is the first number whose size is asked: ``shown`` hands it
+# on. The rests of the first numbers by 3 are 0, 1, 1 and 2. ``other`` is 13, 13, 12 and 8 at the
+# end of each bar, and ``given`` takes that of the bar before.
+ASKED_BY_NAME = """\
+var array<int> state = array.from(1)
+var array<int> kept = array.new<int>(1, 0)
+var int taken = 0
+var int given = 0
+var int other = 0
+shown() => given
+drawn(int most) =>
+    int s = int((array.get(state, 0) * 48271) % 2147483647)
+    array.set(state, 0, s)
+    int(s / 65536) % most
+taken := shown()
+given := drawn(3) + other
+other := 7 + drawn(10)
+kept.set(0, other)
+kept.set(0, given)
+int o0 = kept.get(0)
+int o1 = given
+int o2 = taken
+"""
+
+
+def test_a_drawn_number_is_as_small_whoever_asks_first():
+    out = run_emitted_tu(
+        transpile(HEAD + ASKED_BY_NAME),
+        per_bar_driver(("o0", "o1", "o2"), closes=(1,) * 4, minutes=15), opt="-O0",
+        label="a sum of two drawn numbers")
+    assert per_bar_rows(out, 3, bars=4) == [(0, 0, 0), (14, 14, 0), (14, 14, 14), (14, 14, 14)]
+
+
 # Whole numbers at the border of 53 bits and past the 64th. ``one`` is 1 on the second bar.
 LARGE = """\
 int one = bar_index

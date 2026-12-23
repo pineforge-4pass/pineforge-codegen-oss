@@ -1327,6 +1327,8 @@ class TypeInferer:
         rests_on = frozenset(() if found is None else self._int_range_reads)
         for place in rests_on:
             self._int_range_users.setdefault(place, []).append(key)
+        if self._open_int_ranges:
+            self._int_range_drafts.append(key)
         # The node is kept too, so that its id stays its own.
         self._int_ranges[key] = node, found, rests_on
 
@@ -1336,20 +1338,18 @@ class TypeInferer:
         self._int_range_reads |= rests_on & self._open_int_ranges
         return found
 
-    def _forget_int_ranges(self, place, smaller=False) -> None:
+    def _forget_int_ranges(self, place) -> None:
         """Forget what rests on ``place``, and what rests on that in turn. What
-        cannot become more stays, unless the place turned out ``smaller``."""
+        cannot become more stays."""
         changed = [place]
         while changed:
             place = changed.pop()
             for key in self._int_range_users.pop(place, ()):
-                if key not in self._int_ranges or place not in self._int_ranges[key][2]:
-                    continue
-                if not smaller and self._int_ranges[key][1] == self._INT64_RANGE:
-                    self._int_range_users.setdefault(place, []).append(key)
-                    continue
-                del self._int_ranges[key]
-                changed.append(key)
+                if (key in self._int_ranges and place in self._int_ranges[key][2]
+                        and self._int_ranges[key][1] != self._INT64_RANGE):
+                    del self._int_ranges[key]
+                    self._smaller_int_ranges.pop(key, None)
+                    changed.append(key)
 
     def _work_out_int_range(self, node, owner_info) -> tuple[int, int] | None:
         within = partial(self._int_range, owner_info=owner_info)
@@ -1430,7 +1430,7 @@ class TypeInferer:
                     if self._expr_returns_wide_int(value, owner, set()) else held)
         return found
 
-    def _int_range_of_values(self, place, values, held=None) -> tuple[int, int] | None:
+    def _int_range_of_values(self, place, values, held=None, rounds=3) -> tuple[int, int] | None:
         """The range of what is written to ``place``, a variable, a field, a
         parameter or a function's result: ``values`` with their functions.
         ``held`` is None for a place that holds no whole number.
@@ -1440,14 +1440,17 @@ class TypeInferer:
         value that goes a step further each time (``t := t + 3600000``) takes
         no more than ``_MOST_COUNTED`` of them, the third guess. Where that is
         too small as well, or leaves ``_EXACT_RANGE``, it is ``_INT64_RANGE``.
-        What rests on a guess that was too small is forgotten. So is what rests
-        on one that was too large, when the outermost place is done: that one
-        stays, and the others are asked again with it, whoever asked first."""
+        What rests on a guess that was too small is forgotten. Where one was
+        too large, the outermost place is worked out once more with all that it
+        asked, and what was found is the first guess now, at most ``rounds``
+        times. So the others count with the smaller number, whoever asked
+        first."""
         if place in self._int_ranges:
             return self._kept_int_range(place)
+        first = None, self._first_int_guesses.get(place, self._INT32_RANGE)
         if place in self._open_int_ranges:
             self._int_range_reads.add(place)
-            return self._int_guesses.get(place, (None, self._INT32_RANGE))[1]
+            return self._int_guesses.get(place, first)[1]
         self._open_int_ranges.add(place)
         outer, again = self._int_range_reads, True
         try:
@@ -1460,15 +1463,14 @@ class TypeInferer:
                     break
                 self._int_range_reads.remove(place)
                 # The step a guess was made with, None for one made without.
-                step, (low, high) = self._int_guesses.get(
-                    place, (None, self._INT32_RANGE))
+                step, (low, high) = self._int_guesses.get(place, first)
                 if found is None:
                     self._forget_int_ranges(place)
                     break
                 down, up = max(low - found[0], 0), max(found[1] - high, 0)
                 if not (down or up):
                     if found != (low, high):
-                        self._wide_int_guesses.append(place)
+                        self._smaller_int_ranges[place] = found
                     break
                 if step is not None and down <= step[0] and up <= step[1]:
                     found = low, high
@@ -1489,8 +1491,14 @@ class TypeInferer:
             # Two variables that hand a number to each other would prove an old
             # guess to each other. The next question makes its own.
             self._int_guesses.clear()
-            while self._wide_int_guesses:
-                self._forget_int_ranges(self._wide_int_guesses.pop(), smaller=True)
+            smaller, self._smaller_int_ranges = self._smaller_int_ranges, {}
+            drafts, self._int_range_drafts = self._int_range_drafts, []
+            if smaller and rounds:
+                for key in drafts:
+                    self._int_ranges.pop(key, None)
+                self._first_int_guesses.update(smaller)
+                return self._int_range_of_values(place, values, held, rounds - 1)
+            self._first_int_guesses.clear()
         return self._kept_int_range(place)
 
     def _int_range_of_name(self, node: Identifier, owner_info) -> tuple[int, int] | None:
