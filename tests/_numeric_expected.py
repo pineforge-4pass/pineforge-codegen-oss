@@ -201,6 +201,9 @@ def prior_float_loop_header(cpp: str) -> str:
         f"{pad}if ({step} == 0) {step} = 1;\n",
         f"{pad}if ({step} <= 0) {stop}\n",
     )
+    # The pass whose counter lies exactly 1e-10 beyond the end runs too.
+    cpp, bounds = re.subn(r"<= ::kTvFloatStepEnd\b", "< ::kTvFloatStepEnd", cpp)
+    assert bounds == 2, f"NOT COMPARED: expected two loop bounds, found {bounds}"
     return require_numeric_hunk(
         cpp,
         f" = {start}; !is_na({start}) && !is_na({end}) && !is_na({step}) && ({down} ? ",
