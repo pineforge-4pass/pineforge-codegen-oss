@@ -312,6 +312,18 @@ as TradingView has it (`tests/test_untyped_na_declaration.py`,
 (`_only_na` in `analyzer/base.py`): the one that stands for a request without
 data is never refused.
 
+A number is no bool where the script itself declares one: for a variable
+(`PF-E2107`), for a parameter of its own function and for a field of
+`Type.new()` (`PF-E2095`). A field written later takes no float either
+(`PF-E2107`). `c ? true : close` has no type (`PF-E2066`), and neither has an
+`if` with a bool in one block and a float in another that gives a declaration
+its first value (`PF-E2063`, as for every pair of kinds in a `switch`). Each
+pair of a kind and a place is recorded on TradingView; `_REFUSED_KINDS` in
+`analyzer/base.py` holds them (`tests/test_declared_scalar_assignments.py`). The
+kind of a value is found as for an argument of a built-in: what a function of
+the script, `nz()`, `fixnan()`, `input()` or a request gives has no certain kind
+and is taken.
+
 What TradingView does with these is not recorded, so they are accepted: a method
 that ends in `na` and a function whose every branch does (as the condition of
 `?:` both are refused, `PF-E2044`), a method's parameter without a type, a
@@ -319,7 +331,11 @@ parameter without a type that has a default value, a tuple that a method or a
 choice gives, a function that is never called, a declaration with a qualifier,
 such as `const x = na`, `c ? na : na` written to a bool field, and `na` as the
 first value of `array.new_bool()` or `matrix.new<bool>()` and in `unshift`,
-`insert` and `fill` of a list of bools.
+`insert` and `fill` of a list of bools. The same holds for numbers in these
+places of a bool: an int that a call gives to a bool variable, an int for a bool
+field written later or beside a bool in an `if`, a number as the default of a
+bool parameter or field, and a float beside a bool in an `if` whose value goes
+to a variable later or ends a function.
 
 Registry builtins with verified keyword names
 (`IntrinsicFunc.keyword_names_verified`) declare their complete keyword set

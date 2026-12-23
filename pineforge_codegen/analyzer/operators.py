@@ -177,13 +177,11 @@ def resolve_operator(
             return None, 0
         if left is None or right is None:
             return None, None
-        # Storage families do not prove an incompatible selection. In
-        # particular, packed colors and legacy float/bool results can share
-        # a valid Pine value family. Leave those joins open.
+        # A packed color can be typed as a number. That does not prove an
+        # incompatible selection, so leave the join open.
         names = {left.name, right.name}
         if (left.kind == right.kind == "primitive"
-                and ("color" in names and names <= {"color", "int", "int64", "float"}
-                     or names == {"float", "bool"})):
+                and "color" in names and names <= {"color", "int", "int64", "float"}):
             return None, None
         if (left.kind == right.kind and left.kind in {"array", "matrix", "map"}
                 and left != right):

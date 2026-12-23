@@ -69,6 +69,62 @@ def test_incompatible_scalar_kinds(declared, expression, actual, example):
     assert example in message
 
 
+# TradingView takes no float for a declared bool, whatever gives the float: not
+# at the declaration (CE10173), and neither a variable nor a field takes one
+# later (CE10083). Recorded on 23 December 2026.
+@pytest.mark.parametrize("body,line", [
+    pytest.param("bool b = ta.sma(close, 2)", 3, id="declaration"),
+    pytest.param("bool b = false\nb := ta.sma(close, 2)", 4, id="variable"),
+    pytest.param("type Row\n    bool up\nrow = Row.new(true)\nrow.up := close", 6, id="field"),
+])
+def test_a_declared_bool_takes_no_float(body, line):
+    message = _refusal(body, line)
+    assert '"float" type' in message
+    assert "Use a value such as x != 0." in message
+
+
+# Nor does a bool parameter take a number, or a bool field in the constructor
+# (CE10123). Recorded on 23 December 2026 with a float and with 1.
+@pytest.mark.parametrize("value,kind", [("price", "float"), ("1", "int")])
+@pytest.mark.parametrize("script,called", [
+    pytest.param("takes(bool up) => up\nx = takes(VALUE)", "takes", id="function"),
+    pytest.param("takes(bool up) => up\nx = takes(up = VALUE)", "takes", id="by-name"),
+    pytest.param("method takes(float self, bool up) => up\nx = price.takes(VALUE)", "takes",
+                 id="method"),
+    pytest.param("type Row\n    bool up\nx = Row.new(VALUE)", "Row.new", id="constructor"),
+    pytest.param("type Row\n    bool up\nx = Row.new(up = VALUE)", "Row.new",
+                 id="constructor-by-name"),
+    # A field of an enum in front of it does not shift its place.
+    pytest.param("enum Side\n    buy\ntype Row\n    Side side\n    bool up\n"
+                 "x = Row.new(Side.buy, VALUE)", "Row.new", id="behind-an-enum"),
+])
+def test_a_number_is_no_bool_argument(script, called, value, kind):
+    lines = (HEADER + "float price = close\n" + script.replace("VALUE", value)).split("\n")
+    with pytest.raises(CompileError) as caught:
+        transpile("\n".join(lines) + "\n")
+    (diagnostic,) = caught.value.diagnostics
+    assert (diagnostic.code, diagnostic.message) == (
+        "PF-E2095",
+        f"Cannot call '{called}' with an argument of type {kind} for bool parameter 'up'.",
+    )
+    # The value stands last on the last line.
+    assert (diagnostic.location.line, diagnostic.location.col) == (
+        len(lines), lines[-1].rindex(value) + 1)
+
+
+# What TradingView says to these is not recorded, so they are taken as before.
+@pytest.mark.parametrize("body", [
+    pytest.param("takes(bool up = 1) => up\nx = takes()", id="default-of-a-parameter"),
+    pytest.param("type Row\n    bool up = 1\nx = Row.new()", id="default-of-a-field"),
+    pytest.param("type Row\n    bool up\nrow = Row.new(true)\nrow.up := 1", id="int-to-a-field"),
+    pytest.param("x = if close > open\n    true\nelse\n    1", id="bool-and-int-in-an-if"),
+    pytest.param("x = false\nx := if close > open\n    true\nelse\n    close",
+                 id="bool-and-float-in-a-later-if"),
+])
+def test_a_number_for_a_bool_that_is_not_recorded_is_taken(body):
+    transpile(HEADER + body + "\n")
+
+
 # Pine v6 manual, Conditional structures: each block returns its final value.
 @pytest.mark.parametrize("body,line", [
     pytest.param('float x = if close > open\n    n = 1\n    "up"\nelse\n    "down"',

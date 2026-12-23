@@ -212,13 +212,22 @@ def test_input_variants_supply_their_own_operator_domain(variant, domain):
     # Population regression, source private: these coarse arm pairs do not
     # prove an incompatible Pine selection. Each was refused before the fix.
     ("int", "color"), ("color", "int"), ("color", "float"),
-    ("float", "bool"), ("bool", "float"),
 ])
 def test_coarse_selection_pairs_do_not_prove_a_refusal(left, right):
     assert resolve_operator("?:", (
         TypeSpec.primitive("bool"),
         TypeSpec.primitive(left), TypeSpec.primitive(right),
     )) == (None, None)
+
+
+@pytest.mark.parametrize("left,right", [("float", "bool"), ("bool", "float")])
+def test_a_bool_and_a_float_have_no_type_in_common(left, right):
+    # TradingView refuses `c ? true : number` with a float (CE10123), recorded
+    # on 23 December 2026. The second value is the one that doesn't fit.
+    assert resolve_operator("?:", (
+        TypeSpec.primitive("bool"),
+        TypeSpec.primitive(left), TypeSpec.primitive(right),
+    )) == (None, 2)
 
 
 @pytest.mark.parametrize("body", [

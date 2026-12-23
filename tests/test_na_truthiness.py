@@ -237,15 +237,17 @@ def test_percentile_na_rows_match_tradingview() -> None:
     assert out.strip() == "1 1"
 
 
+# A bool variable and a bool field take a number only through bool() on
+# TradingView (CE10173, CE10083, CE10123), recorded on 23 December 2026.
 _BOOL_SLOTS_PINE = """//@version=6
 strategy("bool slot na")
 type Holder
     bool flag
 src = ta.sma(close, 20)
-bool plain = src
+bool plain = bool(src)
 var bool persistent = false
-persistent := src
-h = Holder.new(src)
+persistent := bool(src)
+h = Holder.new(bool(src))
 a = array.new_bool(1, src)
 m = matrix.new<bool>(1, 1, src)
 m.set(0, 0, src)

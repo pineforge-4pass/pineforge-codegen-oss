@@ -135,6 +135,47 @@ REFUSALS = [
         id="mixed-switch-return-types",
     ),
     pytest.param(
+        # TradingView refuses an if with true in one block and a price in the
+        # other as a variable's first value (CE10235), recorded on
+        # 23 December 2026.
+        (
+            HEADER
+            + "value = if close > open\n"
+            + "    true\n"
+            + "else\n"
+            + "    close - open\n"
+        ),
+        "PF-E2063",
+        'Return type of one of the "if" or "switch" blocks is not compatible '
+        "with return type of other block(s) (bool, float).",
+        {"first_type": "bool", "certain_type": "float"},
+        Phase.ANALYZER,
+        6,
+        5,  # close starts the value of the second block after four spaces.
+        id="mixed-if-return-types",
+    ),
+    pytest.param(
+        # The blocks behind an else if count as well.
+        (
+            HEADER
+            + "float price = close - open\n"
+            + "value = if price > 1\n"
+            + "    price\n"
+            + "else if price > 0\n"
+            + "    price * 2\n"
+            + "else\n"
+            + "    false\n"
+        ),
+        "PF-E2063",
+        'Return type of one of the "if" or "switch" blocks is not compatible '
+        "with return type of other block(s) (float, bool).",
+        {"first_type": "float", "certain_type": "bool"},
+        Phase.ANALYZER,
+        9,
+        5,  # false is the value of the last block after four spaces.
+        id="mixed-else-if-return-types",
+    ),
+    pytest.param(
         (
             HEADER
             + "type TextBox\n"

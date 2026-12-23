@@ -171,6 +171,16 @@ _NAMESPACE_PREFIX_IDENTIFIERS = frozenset({
     "dayofweek",
 })
 
+# The kinds of values that TradingView refuses where the script itself declares
+# a type: as an argument of its own function or constructor, written to a field
+# later, and as the value of a variable. Only these pairs are recorded; every
+# other value is taken here.
+_REFUSED_KINDS = {
+    ("argument", "bool"): frozenset({"int", "float"}),
+    ("field", "bool"): frozenset({"float"}),
+    ("variable", "bool"): frozenset({"float"}),
+}
+
 
 # ---------------------------------------------------------------------------
 # Analyzer
@@ -5868,6 +5878,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         function_name: str,
     ) -> None:
         """Check proven qualifier and base-type mismatches after binding."""
+        from ..function_overloads import _written_name
+
         if (not self._is_source_form(definition)
                 or (self._enclosing_func_names
                     and not self._is_source_form(self._current_top_level_stmt))):
@@ -5885,6 +5897,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         for name, spec, value in zip(definition.params, specs, values):
             if value is not None and spec is not None:
                 self._check_nominal_slot(value, spec, f"parameter '{name}' of '{function_name}'")
+                if id(value) not in default_types:  # A default is no argument.
+                    self._check_declared_argument(_written_name(definition), name, spec, value)
             if (
                 value is not None
                 and spec is not None
@@ -5944,13 +5958,17 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             receiver = callee.object
             fields = self._udt_field_type_specs.get(receiver.name)
             if name == "new" and fields is not None:
-                for index, (field_name, field_spec) in enumerate(fields.items()):
+                # A field of an own enum or a table has no kind here, but it has a place.
+                for index, field_name in enumerate(self._udt_fields[receiver.name]):
+                    field_spec = fields.get(field_name)
                     value = (arguments[index] if index < len(arguments)
                              else node.kwargs.get(field_name))
                     self._check_nominal_slot(
                         value, field_spec, f"field '{field_name}' of '{receiver.name}'",
                         parameter_types,
                     )
+                    self._check_declared_argument(
+                        f"{receiver.name}.new", field_name, field_spec, value, parameter_types)
                 return
             receiver_spec = (
                 self._operator_operand_type(receiver, parameter_types)
@@ -6052,7 +6070,7 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         if not self._is_source_form(node):
             return
         if isinstance(node, Assignment) and id(node.target) in self._float_writes:
-            name, declared, proven = node.target.name, "int", PineType.FLOAT
+            name, declared, actual = node.target.name, "int", "float"
         else:
             declaration = node
             if isinstance(node, Assignment):
@@ -6063,31 +6081,37 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     return
                 declaration = sym._pf_decl_node
             name, declared = declaration.name, declaration.type_hint
-            proven = self._assignment_value_type(node.value)
-            if proven.value not in SCALAR_TYPE_NAMES or proven.value == declared:
+            actual = self._assignment_value_type(node.value).value
+            if actual not in SCALAR_TYPE_NAMES:
+                actual = self._refused_kind(
+                    "variable", TypeSpec.primitive(declared), node.value)
+            if actual in (None, declared):
                 return
             # A quotient of two ints is an int by its type. The writes that
             # give a float to an int are known above.
-            if declared in ("int", "float") and proven in (PineType.INT, PineType.FLOAT):
+            if declared in ("int", "float") and actual in ("int", "float"):
                 return
+        self._refuse_assignment(node, name, declared, actual)
 
+    def _refuse_assignment(
+        self, node: VarDecl | Assignment, name: str, declared: str, actual: str,
+    ) -> None:
         # Show an example of the destination type, using x for the source.
         number = {
-            PineType.STRING: 'str.tonumber("1")',
-            PineType.BOOL: "x ? 1 : 0",
-            PineType.COLOR: "color.r(x)",
-        }.get(proven, "x")
+            "string": 'str.tonumber("1")',
+            "bool": "x ? 1 : 0",
+            "color": "color.r(x)",
+        }.get(actual, "x")
         example = {
             "float": number,
             "int": f"int({number})",
             "string": "str.tostring(x)",
             "bool": {
-                PineType.STRING: 'x == "true"',
-                PineType.COLOR: "x == color.red",
-            }.get(proven, "x != 0"),
+                "string": 'x == "true"',
+                "color": "x == color.red",
+            }.get(actual, "x != 0"),
             "color": "color.red",
         }[declared]
-        actual = proven.value
         if (isinstance(node, VarDecl) or node.op == ":=") and isinstance(
                 node.value, (NumberLiteral, BoolLiteral, StringLiteral, ColorLiteral)):
             actual = f"literal {actual}"
@@ -6148,6 +6172,8 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         )
         # Infer type from the value expression
         val_type = self._visit(node.value)
+        if isinstance(node.value, IfStmt):
+            self._check_declared_if(node.value)
         if node.type_hint:
             self._check_nominal_slot(
                 node.value, self._type_spec_from_hint(node.type_hint),
@@ -6521,6 +6547,13 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
                     "declared with the 'bool' type.",
                     node.value.loc,
                 )
+            if (node.op == ":=" and isinstance(node.target, MemberAccess)
+                    and self._is_source_form(node)):
+                declared = self._operator_operand_type(node.target)
+                kind = self._refused_kind("field", declared, node.value)
+                if kind is not None:
+                    self._refuse_assignment(
+                        node, node.target.member, public_type_name(declared), kind)
             base_name = self._get_target_base_name(node.target)
             if base_name:
                 self._static_vars.discard(base_name)
@@ -7906,32 +7939,10 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             self._global_scope = old_global
         self._check_bool_na_selection(node, branch_types)
         if self._is_source_form(node):
-            known_types: list[tuple[ASTNode, PineType]] = []
-            for (terminal, _result_type), certain_type in zip(
-                    branch_types, certain_types):
-                if terminal is None:
-                    continue
-                if certain_type in (
-                    PineType.UNKNOWN, PineType.NA, PineType.VOID,
-                ):
-                    continue
-                known_types.append((terminal, certain_type))
-            if known_types:
-                _first_terminal, first_type = known_types[0]
-                numeric = (PineType.INT, PineType.FLOAT)
-                for terminal, certain_type in known_types[1:]:
-                    compatible = (
-                        certain_type == first_type
-                        or {certain_type, first_type} <= set(numeric)
-                    )
-                    if not compatible:
-                        blocks = f"{first_type.value}, {certain_type.value}"
-                        self._error(
-                            "Return type of one of the \"if\" or \"switch\" "
-                            "blocks is not compatible with return type of "
-                            f"other block(s) ({blocks}).",
-                            terminal.loc or node.loc,
-                        )
+            self._check_block_types(node, [
+                (terminal, certain_type)
+                for (terminal, _), certain_type in zip(branch_types, certain_types)
+            ])
         # If used as expression (x = switch ...), return last expr type
         if any(self._selection_node_is_na(arm) for arm, _ in branch_types):
             concrete = [
@@ -7941,6 +7952,40 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             if concrete and all(ptype == concrete[0] for ptype in concrete):
                 result_type = concrete[0]
         return self._block_choice_type(node, branch_types, result_type)
+
+    def _check_block_types(
+        self, node: IfStmt | SwitchStmt,
+        blocks: list[tuple[ASTNode | None, PineType]],
+    ) -> None:
+        """Refuse blocks whose values have no type in common. A block without
+        a sure type is taken."""
+        known = [(value, kind) for value, kind in blocks
+                 if value is not None
+                 and kind not in (PineType.UNKNOWN, PineType.NA, PineType.VOID)]
+        for value, certain_type in known[1:]:
+            first_type = known[0][1]
+            if (certain_type != first_type
+                    and not {certain_type, first_type} <= {PineType.INT, PineType.FLOAT}):
+                self._error(
+                    "Return type of one of the \"if\" or \"switch\" "
+                    "blocks is not compatible with return type of "
+                    f"other block(s) ({first_type.value}, {certain_type.value}).",
+                    value.loc or node.loc,
+                )
+
+    def _check_declared_if(self, node: IfStmt) -> None:
+        """Hold the blocks of an ``if`` that a declaration takes its value from
+        to one type. Only a bool beside a float is recorded; every other pair
+        is taken."""
+        if not self._is_source_form(node):
+            return
+        blocks = []
+        for value in reversed(list(_results(node))):
+            kind = self._certain_scalar_type(value)
+            if kind == PineType.BOOL or (
+                    kind == PineType.FLOAT and self._has_float_kind(value, None)):
+                blocks.append((value, kind))
+        self._check_block_types(node, blocks)
 
     def _visit_BreakStmt(self, node: BreakStmt) -> PineType:
         return PineType.VOID
@@ -8450,7 +8495,16 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
             taken |= {"int", "int64", "float", "number"}
         if actual.kind != "primitive" or actual.name not in taken:
             return public_type_name(actual) or str(actual)
+        if whole and self._has_float_kind(value, parameter_types):
+            return "float"
+        return None
 
+    def _has_float_kind(
+        self, value: ASTNode,
+        parameter_types: dict[str, PineType | TypeSpec] | None,
+    ) -> bool:
+        """Whether TradingView takes a number for a float. A quotient of ints
+        is an int there, whatever it holds."""
         def declared(node):
             # Fields and elements of maps and matrices carry declared types.
             if isinstance(node, MemberAccess) or (
@@ -8461,11 +8515,49 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
 
         # A partial analyzer that only reads types has no sources to ask.
         sources = getattr(self, "_loop_type_sources", None)
-        if whole and sources is not None and has_float_kind(
-                value, sources, self._value_bindings.declaration_bindings,
-                parameter_types, declared):
-            return "float"
-        return None
+        return sources is not None and has_float_kind(
+            value, sources, self._value_bindings.declaration_bindings,
+            parameter_types, declared)
+
+    def _refused_kind(
+        self, place: str, declared: TypeSpec | None, value: ASTNode | None,
+        parameter_types: dict[str, PineType | TypeSpec] | None = None,
+    ) -> str | None:
+        """The kind of a value that TradingView refuses where the script
+        declares another one. A kind that is not sure is taken."""
+        refused = _REFUSED_KINDS.get((place, public_type_name(declared)))
+        if refused is None or value is None or not self._is_source_form(value):
+            return None
+        actual = self._operator_operand_type(value, parameter_types)
+        if actual == sigs.NUMBER or actual == TypeSpec.primitive("float"):
+            # Our own type of a number can be wider than TradingView's.
+            if self._has_float_kind(value, parameter_types):
+                actual = TypeSpec.primitive("float")
+            else:
+                return sigs.NUMBER.name if refused >= {"int", "float"} else None
+        kind = public_type_name(actual)
+        return kind if kind in refused else None
+
+    def _check_declared_argument(
+        self, function_name: str, name: str, declared: TypeSpec | None,
+        value: ASTNode | None,
+        parameter_types: dict[str, PineType | TypeSpec] | None = None,
+    ) -> None:
+        """Hold an argument to the type that the script gives its parameter or
+        its field."""
+        kind = self._refused_kind("argument", declared, value, parameter_types)
+        if kind is not None:
+            self._refuse_argument(function_name, name, public_type_name(declared), value, kind)
+
+    def _refuse_argument(
+        self, function_name: str, name: str, parameter_type: str, value: ASTNode,
+        argument_type: str,
+    ) -> None:
+        self._error(
+            f"Cannot call '{function_name}' with an argument of type {argument_type} "
+            f"for {parameter_type} parameter '{name}'.",
+            expr_start(value).loc or value.loc,
+        )
 
     def _check_argument_kinds(
         self, node: FuncCall,
@@ -8511,14 +8603,9 @@ class Analyzer(CallHandlers, DiagnosticsHelper, TypeHelper, SourceForms):
         if wrong is None:
             return
         parameter, value, argument_type = wrong
-        parameter_type = str(parameter.type_spec or parameter.pine_type.value)
-        name = parameter.name
-
-        self._error(
-            f"Cannot call '{function_name}' with an argument of type {argument_type} "
-            f"for {parameter_type} parameter '{name}'.",
-            expr_start(value).loc or value.loc,
-        )
+        self._refuse_argument(
+            function_name, parameter.name,
+            str(parameter.type_spec or parameter.pine_type.value), value, argument_type)
 
     def _scalar_method_receiver(self, receiver: ASTNode) -> TypeSpec | None:
         """Recover a value's Pine type when its numeric storage lost it."""

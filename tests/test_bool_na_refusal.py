@@ -343,11 +343,6 @@ def test_bool_value_refuses_bare_na(body: str, line: int, col: int, end_col: int
             "cond = close > open\nbool b = cond ? na(close) : false\nplot(b ? 1 : 0)\n",
             id="na-call-bool-arm",
         ),
-        # float(na) is a cast expression, outside the bare-na ternary rule.
-        pytest.param(
-            "cond = close > open\nx = cond ? true : float(na)\nplot(nz(x))\n",
-            id="cast-float-arm",
-        ),
         # bool(na) remains an explicit cast rather than a bare initializer.
         pytest.param("bool b = bool(na)\nplot(b ? 1 : 0)\n", id="bool-cast-initializer"),
         # A bool map takes a bool value, and a float map still takes na.
