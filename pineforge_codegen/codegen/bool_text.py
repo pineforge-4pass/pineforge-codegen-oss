@@ -242,15 +242,20 @@ class BoolTextTypes:
                 bool_overloads = [s for s in function.signatures if s.return_type == PineType.BOOL]
                 if len(bool_overloads) == len(function.signatures):
                     return _BOOL
+                in_other_forms = {
+                    (p.name, p.pine_type) for s in function.signatures
+                    if s.return_type != PineType.BOOL for p in s.params}
                 for signature in bool_overloads:
                     args = self._arguments(
                         [p.name for p in signature.params], value,
                         method_receiver,
                     )
-                    # Select source/payload-dependent bool overloads using Pine
-                    # argument types, rather than the legacy arity-only choice.
+                    # The argument in which this form differs from the others
+                    # chooses it: a bool argument that every form takes, written
+                    # or left out, says nothing about the value.
                     if all(spec(arg, env) == _BOOL for p, arg in zip(signature.params, args)
-                           if p.pine_type == PineType.BOOL):
+                           if p.pine_type == PineType.BOOL
+                           and (p.name, p.pine_type) not in in_other_forms):
                         return _BOOL
                 return _PRIMITIVES.get(function.primary.return_type)
             if namespace in self.ctx.udt_defs and member == "new":

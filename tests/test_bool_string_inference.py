@@ -300,6 +300,11 @@ def test_every_registry_bool_has_bool_text_in_each_shape(
      "array.includes(a, 1)", 1),
     ('rb = request.security(syminfo.tickerid, "60", close > open)\n', "rb",
      'request.security(syminfo.tickerid, "60", close > open)', 0),
+    # An argument that every form of the function takes doesn't choose the form.
+    ('on = input.bool(true)\n'
+     'rb = request.security(syminfo.tickerid, "60", close > open, ignore_invalid_symbol = on)\n',
+     "rb", 'request.security(syminfo.tickerid, "60", close > open)', 0),
+    ("", "input(true)", "true", 0),
     ('flags = request.security_lower_tf(syminfo.tickerid, "1", close > open)\n',
      "array.get(flags, 0)", "close > open", 0),
     ("", "ta.change(close > open)", "ta.change(close > open)", 0),
