@@ -2,7 +2,8 @@
 
 TradingView keeps the type of the arguments in these three functions, so it runs
 a script that gives such a result to an int parameter of a script function. The
-result counts as an int only when every argument is known to be one.
+types decide, not the numbers: a quotient of two ints is an int, too. A result
+counts as a float only when an argument is known to be one.
 """
 
 from __future__ import annotations
@@ -85,6 +86,14 @@ _ADD = "add(int value) => value + 1\n"
         pytest.param(
             "picks = array.from(3, -8)\nplot(add(math.max(picks.avg(), 1)))\n",
             id="average-of-an-int-array"),
+        # TradingView is recorded to take these: 7 / 2 is an int that holds
+        # 3.5, na is one beside an int, and so is what wrap(-3) is given.
+        pytest.param("int first = 7\nplot(add(first / 2))\n", id="quotient"),
+        pytest.param("int first = 7\nplot(add(math.abs(first / 2)))\n", id="abs-of-a-quotient"),
+        pytest.param("int first = 7\nplot(add(math.max(first, na)))\n", id="na-argument"),
+        pytest.param(
+            "wrap(v) => add(math.abs(v))\nplot(wrap(-3))\n",
+            id="parameter-without-a-type"),
     ],
 )
 def test_int_parameter_takes_a_math_result_of_whole_numbers(body: str) -> None:
@@ -100,24 +109,11 @@ def test_int_parameter_takes_a_math_result_of_whole_numbers(body: str) -> None:
             "int first = 1\nplot(add(math.min(first, 2, close)))\n",
             id="one-float-of-three"),
         pytest.param(
-            "int first = 1\nplot(add(math.max(first, na)))\n",
-            id="na-argument"),
-        pytest.param(
-            "wrap(v) => add(math.abs(v))\nplot(wrap(-3))\n",
-            id="parameter-without-a-type"),
-        pytest.param(
             "width = input.float(1.5)\nplot(add(math.max(width, 1)))\n",
             id="float-input"),
-        pytest.param(
-            # A price is refused at the write itself, a call's float is not.
-            "drift = 1\ndrift := math.sqrt(close)\nplot(add(math.abs(drift)))\n",
-            id="int-start-then-a-float-write"),
-        pytest.param(
-            "int first = 7\nplot(add(math.abs(first / 2)))\n",
-            id="quotient"),
     ],
 )
-def test_int_parameter_still_refuses_a_float_or_unknown_math_result(body: str) -> None:
+def test_int_parameter_still_refuses_a_float_math_result(body: str) -> None:
     with pytest.raises(CompileError) as caught:
         transpile(_HEADER + _ADD + body)
     diagnostic = caught.value.diagnostics[0]

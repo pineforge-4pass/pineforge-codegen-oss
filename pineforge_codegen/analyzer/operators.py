@@ -145,6 +145,54 @@ def join_value_types(
     return TypeSpec(left.kind, name=left.name or right.name, **arguments)
 
 
+# What TradingView refuses where a script itself declares a type, by the place
+# and that type: values of these types. Each pair is recorded there, and only
+# what is recorded stands here. That a bool is never na has refusals of its own.
+REFUSED_VALUES = {
+    # The first value of a variable, and one that it is given later.
+    ("first value", "int"): frozenset({"float"}),
+    ("first value", "float"): frozenset({"string"}),
+    ("first value", "bool"): frozenset({"int", "float"}),
+    ("later value", "int"): frozenset({"float"}),
+    ("later value", "bool"): frozenset({"float"}),
+    # A field in ``new()``, and one that is written later.
+    ("new", "float"): frozenset({"bool"}),
+    ("new", "bool"): frozenset({"int", "float"}),
+    ("field", "float"): frozenset({"bool"}),
+    ("field", "bool"): frozenset({"float"}),
+    # A parameter of a function or a method.
+    ("parameter", "int"): frozenset({"float"}),
+    ("parameter", "bool"): frozenset({"int", "float"}),
+}
+# What C++ holds a value of a type in. It turns one number into another by
+# itself, and a value of one of these kinds into none of another.
+_HELD_AS = {
+    **dict.fromkeys(("int", "float", "number", "bool", "color"), "number"),
+    **dict.fromkeys(("array", "matrix", "map"), "collection"),
+    **{name: name for name in ("string", "line", "box", "label", "linefill", "polyline")},
+}
+
+
+def is_refused_value(
+    actual: str, declared: str, place: str | None = None, *, assigned: bool = False,
+) -> bool:
+    """Whether a value of the type ``actual`` is refused where ``declared`` is
+    written. Both are named as in a script.
+
+    What TradingView refuses comes first. What is not recorded is taken, except
+    where no C++ can hold the value: a text is no number, a list is neither. A
+    number that is ``assigned`` to a text that is there already compiles.
+    """
+    refused = REFUSED_VALUES.get((place, declared), frozenset())
+    # "number" is an int or a float: which one is open.
+    if actual in refused or actual == "number" and refused >= {"int", "float"}:
+        return True
+    held, wanted = (_HELD_AS.get(name.partition("<")[0]) for name in (actual, declared))
+    if None in (held, wanted) or held == wanted:
+        return False
+    return not (assigned and (held, wanted) == ("number", "string"))
+
+
 # The operators of one script ask for the same few pairs of types.
 @lru_cache(maxsize=1024)
 def resolve_operator(

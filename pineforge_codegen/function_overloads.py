@@ -20,11 +20,11 @@ from __future__ import annotations
 import copy
 import re
 from bisect import bisect_left
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 
 from .analyzer import TA_CLASS_MAP, Analyzer
-from .analyzer.operators import builtin_result
+from .analyzer.operators import builtin_result, is_refused_value
 from .analyzer.qualifiers import _RANKS, _SERIES, _SIMPLE, FixedValues, _declared_qualifiers
 from .analyzer.tables import BUILTIN_VARS
 from .analyzer.value_bindings import ValueBindings
@@ -45,6 +45,7 @@ from .intrinsic_binding import deciding_arguments
 from .library_inline import CALLED_NAME, WRITTEN_PARAMETERS, drop_unmeant_definitions
 from .library_v5 import BY_CALL, Kinds
 from .limits import TimeBudget, syntax_children
+from .matrix_overloads import matrix_right_side
 from .method_binding import (
     MethodBindError, bind_method_call, method_receiver_is_used, signature_from_method_def,
 )
@@ -186,6 +187,13 @@ def _misfit(actual: str | None, declared: str | None) -> bool:
     if actual in _NUMBERS and (declared in _NUMBERS or declared == "bool"):
         return False
     return _known_argument_type(actual) and _known_argument_type(declared)
+
+
+def _is_no_cpp_argument(actual: str | None, declared: str | None) -> bool:
+    """Whether no C++ takes the argument, a text for a number for example."""
+    if actual is None or declared is None:
+        return False
+    return is_refused_value("int" if actual == "quotient" else actual, declared)
 
 
 def _step(actual: str | None, declared: str | None) -> int | None:
@@ -898,9 +906,19 @@ class _Meanings(_CallTypes):
             return "line"
         result = method_result(kind, member)
         if result is None:
-            # What the arithmetic of a matrix gives is a matrix.
-            is_matrix = kind == "matrix" and inner and member in MATRIX_RETURNING_METHODS
-            return owner if is_matrix else None
+            # What the arithmetic of a matrix gives is a matrix, and only a
+            # matrix times an array is an array.
+            if kind != "matrix" or not inner or member not in MATRIX_RETURNING_METHODS:
+                return None
+            if member == "mult":
+                right = self.type_of(matrix_right_side(call, namespace=namespace in _OWNERS))
+                if right is None:
+                    return None
+                if right.startswith("array<"):
+                    elements = {element_type(owner), element_type(right)}
+                    return ("array<?>" if "?" in elements
+                            else "array<int>" if elements == {"int"} else "array<float>")
+            return owner
         if result == TypeSpec.array(KEY):
             return f"array<{_key_type(owner) or '?'}>"
         if result in (NUMBER, MEAN):
@@ -959,7 +977,10 @@ class _Meanings(_CallTypes):
             if distance[0] and dotted and owner in _OWNERS and name in built_in:
                 return None  # The built-in method of that name.
             if distance[0]:
-                self._refuse_misfit(call, item, values)
+                # The analyzer holds the arguments of a single definition against
+                # what TradingView refuses. Only what no C++ takes stops here.
+                self._refuse_misfit(
+                    call, item, values, _misfit if len(group) > 1 else _is_no_cpp_argument)
             elif len(ranked) > 1:
                 self._refuse_untold(call, [
                     (tied, given) for close, tied, given in ranked if close == distance])
@@ -970,8 +991,6 @@ class _Meanings(_CallTypes):
             # It fits, although a check of single definitions can read a float there.
             if written[index] == "int" and self.type_of(value) == "quotient":
                 item.annotations = {**(item.annotations or {}), "scalar_overload_fallback": True}
-            elif written[index] == "int" and self.type_of(value) == "int":
-                value.annotations = {**(value.annotations or {}), "chosen_as_int": True}
         return item
 
     def _is_built_in(self, call: FuncCall) -> bool:
@@ -1000,12 +1019,13 @@ class _Meanings(_CallTypes):
             (3 if step is None else step, _SERIES if limits[index] is None else limits[index])
             for step, index in zip(steps, values))
 
-    def _refuse_misfit(self, call: FuncCall, item: FuncDef | MethodDef,
-                       values: dict[int, ASTNode]) -> None:
+    def _refuse_misfit(
+            self, call: FuncCall, item: FuncDef | MethodDef, values: dict[int, ASTNode],
+            is_wrong: Callable[[str | None, str | None], bool]) -> None:
         """Name the first argument that the nearest definition does not take."""
         written = _signature(item)
         index = next((index for index, value in values.items()
-                      if _misfit(self.type_of(value), written[index])), None)
+                      if is_wrong(self.type_of(value), written[index])), None)
         if index is None:
             return
         actual = self.type_of(values[index])

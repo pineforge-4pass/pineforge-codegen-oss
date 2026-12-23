@@ -1239,36 +1239,31 @@ class OperatorTypeQuery(TypeHelper):
             return
         if isinstance(node, VarDecl):
             self._check_node(node.value)
-            spec = (
-                TypeSpec("enum", name=node.type_hint)
-                if node.type_hint in self._enum_defs else
-                self._type_spec_from_hint(node.type_hint) or reference_value_type(node.type_hint)
-                if node.type_hint else
-                self._analyzer._operator_operand_type(node.value, self._parameter_types)
-            )
             if node.type_hint:
+                spec = self._analyzer._written_type_spec(node.type_hint)
                 self._analyzer._check_nominal_slot(
                     node.value, spec, f"declaration '{node.name}'", self._parameter_types,
+                    place="first value", statement=node,
                 )
+            else:
+                spec = self._analyzer._proven_operand_type(node.value, self._parameter_types)
             self._parameter_types[node.name] = spec
             return
         if isinstance(node, Assignment):
             self._check_node(node.value)
-            self._analyzer._check_nominal_slot(
-                node.value,
-                self._analyzer._operator_operand_type(node.target, self._parameter_types),
-                "assignment", self._parameter_types,
-            )
             if node.op != ":=":
                 self._analyzer._check_operator_operands(
                     node, node.op[:-1], (node.target, node.value), self._parameter_types,
                 )
+            self._analyzer._check_stored_value(node, self._parameter_types)
             if isinstance(node.target, Identifier):
                 name = node.target.name
                 if self._parameter_types.get(name) is None:
-                    self._parameter_types[name] = self._analyzer._operator_operand_type(
-                        node.value, self._parameter_types,
-                    )
+                    spec = self._analyzer._proven_operand_type(node.value, self._parameter_types)
+                    if spec == TypeSpec.primitive("int"):
+                        # A float variable takes an int, too.
+                        spec = TypeSpec.primitive("number")
+                    self._parameter_types[name] = spec
             return
         if isinstance(node, TupleAssign):
             self._check_node(node.value)
@@ -1293,6 +1288,11 @@ class OperatorTypeQuery(TypeHelper):
             for body in bodies:
                 local_types = dict(self._parameter_types)
                 OperatorTypeQuery(self._analyzer, local_types).check_body(body)
+                # A name that the arm declares is not the variable around it.
+                for stmt in body:
+                    for name in (stmt.names if isinstance(stmt, TupleAssign)
+                                 else (stmt.name,) if isinstance(stmt, VarDecl) else ()):
+                        local_types[name] = self._parameter_types.get(name)
                 branches.append(local_types)
             for name in list(self._parameter_types):
                 spec = branches[0].get(name)

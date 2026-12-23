@@ -27,6 +27,13 @@ REFUSED = {
     "a_half_of_a_price": ("int n = 5\nn := close / 2\nplot(n)\n", 4),
     "a_variable_of_a_function": (
         "f(float x) =>\n    var int n = 5\n    n := x\n    n\nplot(f(close))\n", 5),
+    # TradingView names float for what math.sqrt() and float() give, for an int too.
+    "a_root": ("n = 5\nn := math.sqrt(n)\nplot(n)\n", 4),
+    "a_cast": ("int n = 5\nn := float(n)\nplot(n)\n", 4),
+    # A field and a function of the script have the type that they are written with.
+    "a_field": (
+        "type Held\n    float price\nheld = Held.new(1.5)\nn = 5\nn := held.price\nplot(n)\n", 7),
+    "a_function_of_the_script": ("twice(v) => v * 2.0\nn = 5\nn := twice(1)\nplot(n)\n", 5),
 }
 
 # A value that is an int by its type, or whose type the script's own words do

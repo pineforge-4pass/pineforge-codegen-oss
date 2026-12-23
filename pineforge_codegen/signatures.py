@@ -1370,7 +1370,7 @@ SYMINFO_WHOLE_NUMBERS = frozenset(f"syminfo.{name}" for name in (
     "employees", "shareholders", "shares_outstanding_total", "pricescale", "minmove",
     "recommendations_buy", "recommendations_buy_strong", "recommendations_hold",
     "recommendations_sell", "recommendations_sell_strong", "recommendations_total",
-    "recommendations_date", "target_price_date", "target_price_estimates",
+    "recommendations_date", "target_price_date",
 ))
 
 # Timeframe variables

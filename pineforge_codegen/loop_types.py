@@ -7,7 +7,7 @@ from enum import Enum, auto
 
 from .ast_nodes import (
     Assignment, BinOp, ExprStmt, ForStmt, FuncCall, FuncDef, Identifier,
-    IfStmt, MemberAccess, NaLiteral, NumberLiteral, Subscript,
+    IfStmt, MemberAccess, MethodDef, NaLiteral, NumberLiteral, Subscript,
     SwitchStmt, Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl,
 )
 from .limits import iter_ast_nodes
@@ -105,6 +105,11 @@ def _hint_spec(hint):
     return TypeSpec.array(element) if element is not None else None
 
 
+def _checked_spec(spec):
+    """The type TradingView checks: a whole number that we keep wide is an int."""
+    return _INT if spec == TypeSpec.primitive("int64") else spec
+
+
 def _terminal(body):
     node = body[-1] if body else None
     return node.expr if isinstance(node, ExprStmt) else node
@@ -143,6 +148,8 @@ class LoopTypeSources:
 
         self.declarations = {}
         self.functions = {}
+        self.methods = set()  # the names of the script's own methods
+        self.written_parameters = {}  # the types their parameters are written with, by binding
         self.parameter_hints = {}
         # Every write to a variable: its target and the value it leaves there.
         self.writes = []
@@ -160,6 +167,12 @@ class LoopTypeSources:
                     self.written.add(binding[0])
             if isinstance(node, (VarDecl, TupleAssign, ForStmt, FuncDef)):
                 self.declarations[id(node)] = node
+            if isinstance(node, MethodDef):
+                self.methods.add(node.name)
+                hints = (node.annotations or {}).get("param_type_hints", ())
+                self.written_parameters.update(
+                    ((id(node), name), hint) for name, hint in zip(node.params, hints)
+                )
             if isinstance(node, ForStmt):
                 self.loop_headers[id(node.start)] = node
                 self.bound_loops[id(node.start)] = (
@@ -231,14 +244,6 @@ class LoopTypeSources:
                 self.means.update(widened)
         return fractional
 
-    def float_writes(self, bindings):
-        """The targets, by identity, of the writes that give a float to a
-        variable of the type int. The types decide, not the numbers: ``n / 2``
-        is an int, whatever it holds."""
-        check = _WrittenTypeQuery(self, bindings, {})
-        return {id(target) for target, written in self.writes
-                if check.infer(target) == _INT and check.infer(written) == _FLOAT}
-
 
 class _CounterQuery:
     # Fractional reassignment changes values, not the declared check type.
@@ -293,7 +298,9 @@ class _CounterQuery:
         step_spec = self.infer(step)
         # TradingView checks int/int division as int even though its value
         # can be fractional. Keep that check separate from counter storage.
-        if check_spec == _INT and step_spec == _FLOAT and counter_name is not None:
+        # An int that we keep as a float, syminfo.minmove, is no float step.
+        if (check_spec == _INT and step_spec == _FLOAT and counter_name is not None
+                and has_float_type(step, self.sources, self.bindings)):
             step_type, counter_type = "float", "int"
             raise CompileError([Diagnostic(
                 level=Level.ERROR,
@@ -470,22 +477,89 @@ class _CounterQuery:
         return self.mean(number) if sigs.method_result("matrix", name) == sigs.MEAN else number
 
 
-class _WrittenTypeQuery(_CounterQuery):
-    """The type of a value as far as the script's own words tell it.
+class _PineTypeQuery(_CounterQuery):
+    """The type TradingView gives a number, for a refusal that rests on it.
 
-    A refusal rests on the answer, so nothing is guessed. What a call or a
-    member gives stays open: our tables say how such a value is stored, which
-    need not be its type. A loop's counter has the type of its start, also
-    where it holds a fraction.
+    A loop's counter has the type of its start, also where it holds a fraction,
+    and what a method of the script gives stays open, whatever built-in one has
+    its name. ``declared(node, names)`` answers for a field and for what a map
+    holds, whose types a script writes, and ``names`` holds the types that a
+    written call gives the names of the function around the value.
     """
 
+    def __init__(self, sources, bindings, declared=None, names=None):
+        super().__init__(sources, bindings, {})
+        self._declared = declared
+        self._names = names
+
     def declaration(self, node):
-        if isinstance(node, ForStmt) and id(node) not in self.declaration_specs:
-            self.declaration_specs[id(node)] = self.infer(node.start)
-        return super().declaration(node)
+        # The names of a call are not those of another declaration, and in
+        # another function an object of that name can have another type.
+        before = self._declared, self._names
+        self._names = None
+        if isinstance(node, FuncDef):
+            self._declared = None
+        try:
+            if isinstance(node, ForStmt) and id(node) not in self.declaration_specs:
+                self.declaration_specs[id(node)] = self.infer(node.start)
+            return super().declaration(node)
+        finally:
+            self._declared, self._names = before
 
     def infer(self, node):
-        return None if isinstance(node, (FuncCall, MemberAccess)) else super().infer(node)
+        if isinstance(node, Identifier):
+            given = (self._names or {}).get(node.name)
+            if isinstance(given, TypeSpec):
+                return _checked_spec(given)
+        if (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
+                and f"{node.object.name}.{node.member}" in sigs.SYMINFO_WHOLE_NUMBERS):
+            return _INT
+        spec = super().infer(node)
+        if spec is not None:
+            return _checked_spec(spec)
+        if isinstance(node, Identifier):
+            return _hint_spec(self.sources.written_parameters.get(self.bindings.get(id(node))))
+        if self._declared is not None and (
+                isinstance(node, MemberAccess)
+                or isinstance(node, FuncCall) and self._reads_a_map(node)):
+            return _checked_spec(self._declared(node, self._names))
+        return None
+
+    def _reads_a_map(self, node):
+        """Whether a call takes a value out of a map. What is known of another
+        collection can be how we keep it."""
+        callee = node.callee
+        if not isinstance(callee, MemberAccess) or callee.member not in {"get", "remove"}:
+            return False
+        receiver = callee.object
+        if (isinstance(receiver, Identifier) and receiver.name == "map"
+                and self.bindings.get(id(receiver)) is None):
+            receiver = node.args[0] if node.args else node.kwargs.get("id")
+        held = self._declared(receiver, self._names) if receiver is not None else None
+        return held is not None and held.kind == "map"
+
+    def call(self, node):
+        callee = node.callee
+        if (isinstance(callee, MemberAccess) and callee.member in self.sources.methods
+                and (not isinstance(callee.object, Identifier)
+                     or self.bindings.get(id(callee.object)) is not None)):
+            return None
+        return super().call(node)
+
+    def array_result(self, name, spec):
+        # We keep these as floats, TradingView's have the type of the list.
+        if name in {"abs", "standardize", "percentrank"}:
+            if not isinstance(spec, TypeSpec) or spec.kind != "array":
+                return None
+            return spec.element if name == "percentrank" else spec
+        return super().array_result(name, spec)
+
+    def matrix_result(self, name, call, matrix, *, namespace=False):
+        # So with a matrix: the inverse of one of ints is one of ints.
+        spec = super().matrix_result(name, call, matrix, namespace=namespace)
+        if spec is None or _FLOAT not in (spec, spec.element):
+            return spec
+        return matrix.element if spec == _FLOAT else TypeSpec(spec.kind, element=matrix.element)
 
 
 class _NumericValueQuery(_CounterQuery):
@@ -551,10 +625,17 @@ class _NumericValueQuery(_CounterQuery):
         return self.check_query.counter_spec(start, step, **kwargs)
 
 
+def pine_type_query(sources, bindings, declared=None, names=None):
+    """The types TradingView gives the numbers of one script: ``2.0`` is a float,
+    ``61 / 2`` an int that keeps its half. ``None`` where the type is open. It
+    keeps the type of each declaration it has read."""
+    return _PineTypeQuery(sources, bindings, declared, names).infer
+
+
 def has_float_type(node, sources, bindings):
     """Whether TradingView types the expression float: ``2.0`` is one and
     ``6 / 2`` is none, whatever number either of them holds."""
-    return _CounterQuery(sources, bindings, {}).infer(node) == _FLOAT
+    return pine_type_query(sources, bindings)(node) == _FLOAT
 
 
 def has_int_type(node, sources, bindings, passed):
@@ -562,32 +643,8 @@ def has_int_type(node, sources, bindings, passed):
     keeps its half. ``passed`` holds the types that a written call passes to
     the parameters of the function around it."""
     query = _CounterQuery(sources, bindings, {})
-    query.passed = {name: _INT if spec == TypeSpec.primitive("int64") else spec
-                    for name, spec in (passed or {}).items()}
+    query.passed = {name: _checked_spec(spec) for name, spec in (passed or {}).items()}
     return query.infer(node) == _INT
-
-
-class _PineKindQuery(_CounterQuery):
-    """The kind that a number has on TradingView: ``61 / 2`` is an int and keeps
-    its half. ``declared`` gives the type of a field or an element."""
-
-    def __init__(self, sources, bindings, passed, declared):
-        super().__init__(sources, bindings, {})
-        self.passed = passed or {}
-        self.declared = declared
-
-    def infer(self, node):
-        if (isinstance(node, MemberAccess) and isinstance(node.object, Identifier)
-                and f"{node.object.name}.{node.member}" in sigs.SYMINFO_WHOLE_NUMBERS):
-            return _INT
-        spec = super().infer(node)
-        return self.declared(node) if spec is None else spec
-
-
-def has_float_kind(node, sources, bindings, passed, declared):
-    """Whether TradingView's compiler takes the number for a float. Unknown
-    parts leave the kind open unless a known part is a float."""
-    return _PineKindQuery(sources, bindings, passed, declared).infer(node) == _FLOAT
 
 
 def has_fractional_int_value(node, sources, bindings):

@@ -1,4 +1,7 @@
-"""Only a proven change of kind conflicts with a written scalar type."""
+"""Only a proven change of kind conflicts with a written scalar type.
+
+Which value a declared type refuses is in ``test_declared_types.py``.
+"""
 
 import pytest
 
@@ -23,16 +26,6 @@ def _refusal(body, line=3, col=1):
     return diagnostic.message
 
 
-@pytest.mark.parametrize("use", ["", "\nfloat total = x + close"], ids=["alone", "sum"])
-def test_text_cannot_initialize_a_float(use):
-    # TradingView refuses this declaration (CE10173), even without a later read.
-    # Two header lines put the start of the declaration at 3:1.
-    message = _refusal('float x = "1"' + use)
-    assert 'Cannot assign a value of the "literal string" type to the "x" variable.' in message
-    assert 'The variable is declared with the "float" type.' in message
-    assert 'str.tonumber("1")' in message
-
-
 # The same declaration rule applies in local scopes and on later writes.
 # Point to the first token of the statement, including any qualifier.
 @pytest.mark.parametrize("body,line,col", [
@@ -49,82 +42,6 @@ def test_declared_type_follows_the_binding(body, line, col):
     assert '"float"' in _refusal(body, line, col)
 
 
-# Pine v6 manual, Type system / Type casting: only int widens to float.
-# The v6 migration guide removes implicit conversion from numbers to bool.
-@pytest.mark.parametrize("declared,expression,actual,example", [
-    ("string", "1", "int", "str.tostring(x)"),
-    ("string", "true", "bool", "str.tostring(x)"),
-    ("string", "#336699", "color", "str.tostring(x)"),
-    ("string", "color.red", "color", "str.tostring(x)"),
-    ("int", '"1"', "string", 'str.tonumber("1")'),
-    ("bool", '"true"', "string", "=="),
-    ("color", '"red"', "string", "color.red"),
-    ("bool", "close", "float", "x != 0"),
-    ("float", "close > open", "bool", "?"),
-])
-def test_incompatible_scalar_kinds(declared, expression, actual, example):
-    message = _refusal(f"{declared} x = {expression}")
-    assert f'{actual}" type' in message
-    assert f'declared with the "{declared}" type' in message
-    assert example in message
-
-
-# TradingView takes no float for a declared bool, whatever gives the float: not
-# at the declaration (CE10173), and neither a variable nor a field takes one
-# later (CE10083). Recorded on 23 December 2026.
-@pytest.mark.parametrize("body,line", [
-    pytest.param("bool b = ta.sma(close, 2)", 3, id="declaration"),
-    pytest.param("bool b = false\nb := ta.sma(close, 2)", 4, id="variable"),
-    pytest.param("type Row\n    bool up\nrow = Row.new(true)\nrow.up := close", 6, id="field"),
-])
-def test_a_declared_bool_takes_no_float(body, line):
-    message = _refusal(body, line)
-    assert '"float" type' in message
-    assert "Use a value such as x != 0." in message
-
-
-# Nor does a bool parameter take a number, or a bool field in the constructor
-# (CE10123). Recorded on 23 December 2026 with a float and with 1.
-@pytest.mark.parametrize("value,kind", [("price", "float"), ("1", "int")])
-@pytest.mark.parametrize("script,called", [
-    pytest.param("takes(bool up) => up\nx = takes(VALUE)", "takes", id="function"),
-    pytest.param("takes(bool up) => up\nx = takes(up = VALUE)", "takes", id="by-name"),
-    pytest.param("method takes(float self, bool up) => up\nx = price.takes(VALUE)", "takes",
-                 id="method"),
-    pytest.param("type Row\n    bool up\nx = Row.new(VALUE)", "Row.new", id="constructor"),
-    pytest.param("type Row\n    bool up\nx = Row.new(up = VALUE)", "Row.new",
-                 id="constructor-by-name"),
-    # A field of an enum in front of it does not shift its place.
-    pytest.param("enum Side\n    buy\ntype Row\n    Side side\n    bool up\n"
-                 "x = Row.new(Side.buy, VALUE)", "Row.new", id="behind-an-enum"),
-])
-def test_a_number_is_no_bool_argument(script, called, value, kind):
-    lines = (HEADER + "float price = close\n" + script.replace("VALUE", value)).split("\n")
-    with pytest.raises(CompileError) as caught:
-        transpile("\n".join(lines) + "\n")
-    (diagnostic,) = caught.value.diagnostics
-    assert (diagnostic.code, diagnostic.message) == (
-        "PF-E2095",
-        f"Cannot call '{called}' with an argument of type {kind} for bool parameter 'up'.",
-    )
-    # The value stands last on the last line.
-    assert (diagnostic.location.line, diagnostic.location.col) == (
-        len(lines), lines[-1].rindex(value) + 1)
-
-
-# What TradingView says to these is not recorded, so they are taken as before.
-@pytest.mark.parametrize("body", [
-    pytest.param("takes(bool up = 1) => up\nx = takes()", id="default-of-a-parameter"),
-    pytest.param("type Row\n    bool up = 1\nx = Row.new()", id="default-of-a-field"),
-    pytest.param("type Row\n    bool up\nrow = Row.new(true)\nrow.up := 1", id="int-to-a-field"),
-    pytest.param("x = if close > open\n    true\nelse\n    1", id="bool-and-int-in-an-if"),
-    pytest.param("x = false\nx := if close > open\n    true\nelse\n    close",
-                 id="bool-and-float-in-a-later-if"),
-])
-def test_a_number_for_a_bool_that_is_not_recorded_is_taken(body):
-    transpile(HEADER + body + "\n")
-
-
 # Pine v6 manual, Conditional structures: each block returns its final value.
 @pytest.mark.parametrize("body,line", [
     pytest.param('float x = if close > open\n    n = 1\n    "up"\nelse\n    "down"',
@@ -132,7 +49,8 @@ def test_a_number_for_a_bool_that_is_not_recorded_is_taken(body):
     pytest.param('float labelText = 0.0\nfloat x = if close > open\n'
                  '    string labelText = "up"\n    labelText\nelse\n    "down"',
                  4, id="local-result"),
-    pytest.param('color x = na\nx := switch\n    close > open => 1\n    => 2.5',
+    # Recorded for the first value of an int (CE10173): 1 beside 1.5 is a float.
+    pytest.param('int x = na\nx := switch\n    close > open => 1\n    => 2.5',
                  4, id="switch-write"),
 ])
 def test_selection_uses_each_arms_last_value(body, line):

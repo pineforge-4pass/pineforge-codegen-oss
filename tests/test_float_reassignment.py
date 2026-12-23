@@ -413,19 +413,6 @@ def test_widened_loop_start_keeps_double_storage_with_an_integer_step(hint, step
     assert re.search(r"\bfor \(double i = ", cpp), cpp
 
 
-@pytest.mark.parametrize("rhs", ("math.sqrt(n)", "float(n)"))
-def test_positive_float_expression_writes_use_double_storage(rhs):
-    """engine-vs-engine control, not TradingView evidence. ``n * 0.5`` is out:
-    TradingView refuses it for an int (CE10173, recorded as ``n *= 0.5``)."""
-    cpp = transpile(_source(f"int s = n\ns := {rhs}\nplot(s)\n"))
-    assert re.search(r"\bdouble s\b", cpp), cpp
-    writes = [line for line in cpp.splitlines() if re.search(r"\bs = ", line)]
-    # The narrowing helper's own text: an int cast of the written value. The
-    # state checkpoint lines carry a member named _pf_value_N, which is not it.
-    assert all("(int)_pf_v" not in line and "na<int>" not in line
-               for line in writes), writes
-
-
 FROZEN_CONTROLS = {
     "inferred_integer_write": "s = n\ns := s + 1\nplot(s)\n",
     "hinted_integer_write": "int s = n\ns := s + 1\nplot(s)\n",

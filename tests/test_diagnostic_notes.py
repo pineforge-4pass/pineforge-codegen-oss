@@ -224,7 +224,7 @@ CATALOG_ENTRY_ADDITIONS = {
         "area": "analysis",
         "message": "Cannot use {actual} as {expected} for {context}.",
         "hint": None,
-        "explanation": "A built-in enum retains its nominal Pine type independently of its runtime storage. Assignments, arguments and defaults must use the expected semantic type.",
+        "explanation": "A text cannot be the default of a number, nor a number the default of a text; convert the value, for example with str.tostring(). A built-in enum is a type of its own wherever it is used.",
         "args": {
             "actual": {
                 "kind": "identifier",

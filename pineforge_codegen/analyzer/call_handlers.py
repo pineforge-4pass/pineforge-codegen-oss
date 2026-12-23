@@ -503,7 +503,7 @@ class CallHandlers:
         local_types = {
             name: (
                 declared[index] if index < len(declared) and declared[index] is not None
-                else self._operator_operand_type(bound_args[index])
+                else self._proven_operand_type(bound_args[index])
                 if index < len(bound_args) else None
             )
             for index, name in enumerate(func_def.params)
