@@ -6,7 +6,8 @@ import pytest
 
 from pineforge_codegen import transpile, transpile_full, transpile_with_request_inventory
 from pineforge_codegen.errors import CompileError
-from tests.test_security_series_timeframe import member_body, requested_body
+from tests.test_issue_520_requested_string_history import _run_requested
+from tests.test_security_series_timeframe import member_body
 
 
 HEAD = '//@version=6\nstrategy("Request values")\n'
@@ -140,12 +141,14 @@ def test_record_field_in_a_history_offset_survives_a_rename():
         cpp = _request(
             f'syminfo.tickerid, "60", close[{name}.isrealtime ? 1 : 0]',
             "type Flags\n    bool isrealtime\n"
-            "pair() =>\n    [Flags.new(close > open), open]\n"
+            "pair() =>\n    [Flags.new(close > 7), open]\n"
             f"[{name}, _] = pair()\n")
-        evaluator = requested_body(cpp, 0)
-        return "_sec0_hist_close" in evaluator, ".isrealtime" in evaluator
+        return [row.value for row in _run_requested(cpp)["chart15"] if row.complete]
 
-    assert reads("flags") == reads("barstate") == (True, True)
+    # expectation corrected: the names in the evaluator -> the values, because the
+    # request runs the lines above it for itself. The hours close at 3, 6, 9, 12
+    # and 15. The field is true from 9 on: then it is the close of the hour before.
+    assert reads("flags") == reads("barstate") == [3, 6, 6, 9, 12]
 
 
 def test_weekly_request_registers_once_like_its_computed_period():
