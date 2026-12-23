@@ -1556,22 +1556,19 @@ def _matrix_add_col(m: str, args: list) -> str:
 
 
 def _matrix_sum(receiver: str, arguments: list[str]) -> str:
-    """Use the runtime's exposed Eigen arithmetic for matrix/scalar sums."""
+    """The sum of the cells; or a new matrix, a number or a second matrix added.
+    The engine stops the run when the two matrices have different sizes."""
     if not arguments:
         return f"{receiver}.sum()"
     if len(arguments) != 1:
         raise IndexError("matrix.sum")
     return (
         "([](const auto& _pf_sum_left, const auto& _pf_sum_right) { "
-        "auto _pf_sum_result = _pf_sum_left.copy(); "
         "if constexpr (std::is_arithmetic_v<std::decay_t<decltype(_pf_sum_right)>>) { "
+        "auto _pf_sum_result = _pf_sum_left.copy(); "
         "_pf_sum_result.data().array() += _pf_sum_right; "
-        "} else { "
-        "if (_pf_sum_left.rows() != _pf_sum_right.rows() || "
-        "_pf_sum_left.columns() != _pf_sum_right.columns()) "
-        'throw std::runtime_error("Cannot sum matrices with different dimensions."); '
-        "_pf_sum_result.data() += _pf_sum_right.data(); "
-        "} return _pf_sum_result; "
+        "return _pf_sum_result; "
+        "} else { return _pf_sum_left.sum(_pf_sum_right); } "
         f"}}({receiver}, {arguments[0]}))"
     )
 

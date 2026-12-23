@@ -92,7 +92,10 @@ for form, expression in (("namespace", "matrix.mult(m1, values)"), ("method", "m
 OPTIONAL["array_concat_statement_control"] =witness("values = array.from(1.0, 2.0)\nother = array.from(3.0)\narray.concat(values, other)\n", "values.size() == 3 and values.get(2) == 3.0")
 
 ERRORS = {
-    "dimension_mismatch": (HEADER + "m1 = matrix.new<float>(1, 1, 1.0)\nm2 = matrix.new<float>(2, 1, 2.0)\nresult = matrix.sum(m1, m2)\n", "Cannot sum matrices with different dimensions."),
+    # The words after the function's name are recorded on TradingView.
+    "dimension_mismatch": (HEADER + "m1 = matrix.new<float>(1, 1, 1.0)\nm2 = matrix.new<float>(2, 1, 2.0)\nresult = matrix.sum(m1, m2)\n", "matrix.sum: Matrices 'id1' and 'id2' must have an equal number of rows and columns to be added."),
+    "diff_columns_mismatch": (HEADER + "m1 = matrix.new<float>(2, 3, 5.0)\nm2 = matrix.new<float>(2, 2, 1.0)\nresult = matrix.diff(m1, m2)\n", "matrix.diff: Matrices 'id1' and 'id2' must have an equal number of rows and columns to be added."),
+    "whole_numbers_mismatch": (HEADER + "m1 = matrix.new<int>(2, 3, 5)\nm2 = matrix.new<int>(3, 2, 1)\nresult = matrix.sum(m1, m2)\n", "matrix.sum: Matrices 'id1' and 'id2' must have an equal number of rows and columns to be added."),
     "na_left": (HEADER + "matrix<float> m1 = na\nm2 = matrix.new<float>(1, 1, 2.0)\nresult = matrix.sum(m1, m2)\n", "matrix operation on na ID"),
     "na_right": (HEADER + "m1 = matrix.new<float>(1, 1, 1.0)\nmatrix<float> m2 = na\nresult = matrix.sum(m1, m2)\n", "matrix operation on na ID"),
     "missing_history_sum": (HEADER + MATRICES + "result = matrix.sum(m1[1], m2)\n", "Cannot call matrix methods when id of matrix is na."),
@@ -100,12 +103,12 @@ ERRORS = {
 # A product needs as many columns on its left as rows, or elements, on its
 # right. TradingView takes such a script and stops its first bar with these words.
 for name, other in (("mult_matrix_rows", "matrix.new<float>(2, 1, 2.0)"), ("mult_array_elements", "array.from(2.0, 3.0)")):
-    ERRORS[name] = (HEADER + f"m1 = matrix.new<float>(1, 1, 1.0)\nother = {other}\nresult = matrix.mult(m1, other)\n", "Number of columns in the matrix 'id1' must be equal to the number of rows in the matrix (or number of elements in the array) 'id2'.")
+    ERRORS[name] = (HEADER + f"m1 = matrix.new<float>(1, 1, 1.0)\nother = {other}\nresult = matrix.mult(m1, other)\n", "matrix.mult: The number of columns in the matrix 'id1' must be equal to the number of rows in the matrix (or the number of elements in the array) 'id2'.")
 # The engine failure code each case stops with (read off a run against a built
 # library): the run ends with the engine's own code, it does not crash.
-# dimension_mismatch has no engine code of its own yet and reads as unclassified.
 FAILURE_CODES = {
-    "dimension_mismatch": "engine_unclassified_error",
+    **dict.fromkeys(("dimension_mismatch", "diff_columns_mismatch", "whole_numbers_mismatch"),
+                    "pine_matrix_error"),
     "na_left": "pine_na_reference",
     "na_right": "pine_na_reference",
     "missing_history_sum": "pine_na_reference",
