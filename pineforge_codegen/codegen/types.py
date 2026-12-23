@@ -3728,6 +3728,10 @@ class TypeInferer:
             return None
         if isinstance(node, FuncCall):
             func_name, namespace = self._resolve_callee(node.callee)
+            if namespace == "request" and func_name == "security":
+                payload = self._type_spec_from_expr(self._security_payload_node(node))
+                if payload is not None and payload.kind == "array":
+                    return payload
             if (namespace == "request" and func_name == "security_lower_tf"
                     and not (node.annotations or {}).get("lower_tf_tuple_element_types")
                     and getattr(self, "_array_widths", None) is not None):
@@ -4368,7 +4372,9 @@ class TypeInferer:
                 index_cpp = self._element_cpp_type(TypeSpec.primitive("int"))
                 note_list(self, node, f"std::vector<{index_cpp}>", 0)
                 operation = partial(operation, element=index_cpp)
-            elif method == "join" and self._element_is_double(spec.element):
+            elif method == "join" and (
+                    self._element_is_double(spec.element)
+                    or elem_cpp == "double" and self._joins_whole_numbers(node, spec)):
                 operation = partial(operation, whole=True)
             elif method == "join" and elem_cpp == "double":
                 operation = partial(operation, write="::_pf_tv_plain")

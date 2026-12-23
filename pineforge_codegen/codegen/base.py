@@ -6230,8 +6230,13 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
                 self._security_ohlc_hist_fields_by_sec[sec_id] = (
                     self._collect_security_ohlc_hist_fields_for_call(state_item)
                 )
-                held = requested_value(item["result_type"])
-                lines.append(f"    {held.cpp} _req_sec_{sec_id} = {held.missing};")
+                result = self._type_spec_from_expr(expr_node)
+                if result is not None and result.kind == "array":
+                    item["array_result"] = result
+                    lines.append(f"    {self._type_spec_to_cpp(result)} _req_sec_{sec_id}{{}};")
+                else:
+                    held = requested_value(item["result_type"])
+                    lines.append(f"    {held.cpp} _req_sec_{sec_id} = {held.missing};")
             for field in sorted(self._security_ohlc_hist_fields_by_sec.get(sec_id, ())):
                 ctype = self._security_bar_hist_type(field)
                 lines.append(
@@ -6949,6 +6954,11 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for name in sorted(self._map_object_values & DRAWING_TYPE_TO_CPP.keys(), reverse=True):
             lines.insert(support_at, MAP_DRAWING_VALUE_CPP.replace(
                 "@VALUE@", DRAWING_TYPE_TO_CPP[name]))
+        # Only the visitor knows which arguments are collections. The number
+        # formatter that their text needs stands above this place already.
+        if re.search(r"::_pf_tv_(?:array|matrix)<", class_code):
+            from .tv_number_format import TV_COLLECTION_TEXT_CPP
+            lines.insert(support_at, TV_COLLECTION_TEXT_CPP)
         # A float counter may first appear in a requested evaluator.
         if self._uses_tv_float_step_end:
             lines.insert(support_at, TV_FLOAT_STEP_END_CPP)

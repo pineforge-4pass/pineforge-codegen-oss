@@ -525,3 +525,70 @@ static std::string pine_str_format_tv(
     return result + text;
 }
 """
+
+# An array or a matrix written as one text. A plain placeholder writes a float as
+# array.join does (``_pf_tv_plain``). The collection helpers are separate so a
+# scalar call needs no extra C++.
+TV_COLLECTION_TEXT_CPP = r"""
+// Pine's element type is independent of the backing store. In particular,
+// a requested array of integers can hold doubles or 64-bit integers.
+template <class Pine, class Value>
+static std::string _pf_tv_item(const Value& value) {
+    if constexpr (std::is_same_v<Pine, std::string>) {
+        return value;
+    } else if constexpr (std::is_same_v<Pine, bool>) {
+        return value ? "true" : "false";
+    } else if constexpr (std::is_integral_v<Pine>) {
+        if (is_na(value)) return "NaN";
+        if constexpr (std::is_integral_v<Value>) return std::to_string(value);
+        return _pf_tv_pattern(value, "0");
+    } else {
+        return ::_pf_tv_plain(value);
+    }
+}
+
+// str.tostring hands each element what it hands a single number.
+template <class Pine, class Value, class... Format>
+static std::string _pf_tv_item(const Value& value, const std::string& pattern,
+                               const Format&... format) {
+    if constexpr (std::is_same_v<Pine, std::string> || std::is_same_v<Pine, bool>)
+        return _pf_tv_item<Pine>(value);
+    else
+        return pine_str_tostring_tv(value, pattern, format...);
+}
+
+template <class Pine, class Read, class... Format>
+static void _pf_tv_row(::_PFText& result, size_t count, Read read, const Format&... format) {
+    result += '[';
+    for (size_t i = 0; i < count; ++i) {
+        if (i) result += ", ";
+        result += _pf_tv_item<Pine>(read(i), format...);
+    }
+    result += ']';
+}
+
+// str.format passes no pattern. str.tostring passes even its default pattern.
+template <class Pine, class Array, class... Format>
+static std::string _pf_tv_array(const Array& values, const Format&... format) {
+    // In str.format an empty array of floats or bools still shows one element.
+    if constexpr (sizeof...(Format) == 0 && std::is_same_v<Pine, double>)
+        if (values.size() == 0) return "[NaN]";
+    if constexpr (sizeof...(Format) == 0 && std::is_same_v<Pine, bool>)
+        if (values.size() == 0) return "[false]";
+    ::_PFText result;
+    _pf_tv_row<Pine>(result, values.size(),
+        [&](size_t i) -> decltype(auto) { return values[i]; }, format...);
+    return result.done();
+}
+
+template <class Pine, class Matrix, class... Format>
+static std::string _pf_tv_matrix(const Matrix& values, const Format&... format) {
+    ::_PFText result;
+    for (int row = 0; row < values.rows(); ++row) {
+        if (row) result += '\n';
+        _pf_tv_row<Pine>(result, values.columns(),
+            [&](int column) { return values.get(row, column); }, format...);
+    }
+    return result.done();
+}
+"""

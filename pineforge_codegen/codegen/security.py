@@ -13074,6 +13074,10 @@ class SecurityEmitter:
             expr_node = item["expr_node"]
             returns_tuple = item.get("returns_tuple", False)
             tuple_size = item.get("tuple_size", 0)
+            if item.get("array_result"):
+                # Clear the published array just as for an array in a tuple.
+                lines.append(f"            case {sec_id}: _req_sec_{sec_id}.clear(); break;")
+                continue
             if item.get("foreign"):
                 # Foreign results have their own storage types for missing values.
                 self._emit_foreign_security_clear(item, lines)

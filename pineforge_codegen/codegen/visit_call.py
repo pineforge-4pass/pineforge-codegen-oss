@@ -3566,7 +3566,8 @@ class CallVisitor:
                 if message is None:
                     return f'{log_funcs[func_name]}("")'
                 if len(node.args) > 1:
-                    return f'{log_funcs[func_name]}({self._str_format_expr(message, node.args[1:])})'
+                    text = self._str_format_expr(message, node.args[1:], f"log.{func_name}")
+                    return f'{log_funcs[func_name]}({text})'
                 return f'{log_funcs[func_name]}({self._visit_expr(message)})'
             if not own_type:
                 self._refuse_unknown_function(node)
@@ -4810,11 +4811,57 @@ class CallVisitor:
             f"(static_cast<uint64_t>({channels[2]}) & 0xFFULL)), 0)"
         )
 
-    def _str_format_expr(self, fmt_node, arg_nodes) -> str:
+    def _pine_collection_spec(self, value, spec: TypeSpec) -> TypeSpec:
+        """The type of a collection as Pine has it, before integer storage was
+        widened."""
+        widths = getattr(self, "_array_widths", None)
+        if (spec.kind == "array" and widths is not None
+                and widths.element_type(widths.nodes.get(id(value), ())) == "float"):
+            return widths.specs.get(id(value), spec)
+        return spec
+
+    def _joins_whole_numbers(self, node, spec: TypeSpec) -> bool:
+        """Whether ``array.join`` reads whole numbers, also where they are held
+        as doubles."""
+        if not isinstance(node, FuncCall) or not isinstance(node.callee, MemberAccess):
+            return False
+        receiver = node.callee.object
+        if ValueBindings.call_namespace(node) == "array":
+            receiver = node.args[0] if node.args else node.kwargs.get("id")
+        element = self._pine_collection_spec(receiver, spec).element
+        return (element is not None and element.kind == "primitive"
+                and element.name in ("int", "int64"))
+
+    def _collection_text_element(self, value, spec: TypeSpec, function: str) -> str:
+        """Select the Pine element of a collection that is written as text."""
+        spec = self._pine_collection_spec(value, spec)
+        element = spec.element
+        if ((spec.kind == "array" or (spec.kind == "matrix" and function == "str.tostring"))
+                and element is not None and element.kind == "primitive"
+                and element.name in {"int", "int64", "float", "string", "bool"}):
+            return self._type_spec_to_cpp(element)
+        expected = "array of int, float, bool or string"
+        if function == "str.tostring":
+            expected = "array or matrix of int, float, bool or string"
+        self._codegen_error(expr_start(value), *render_diagnostic("PF-E2095", {
+            "function_name": function, "argument_type": public_type_name(spec),
+            "parameter_type": expected, "name": "value",
+        }))
+
+    def _str_format_expr(self, fmt_node, arg_nodes, function="str.format") -> str:
         """Shared TradingView MessageFormat lowering for str.format and log.*."""
         self._check_bool_observer(fmt_node, "str.format()", arg_nodes)
         fmt_arg = self._visit_expr(fmt_node)
-        rest = [f"_PFTvFormatValue({self._visit_expr(orig)})" for orig in arg_nodes]
+        rest = []
+        for arg in arg_nodes:
+            spec = self._type_spec_from_expr(arg)
+            text = self._visit_expr(arg)
+            if spec is not None and spec.kind in ("array", "matrix", "map"):
+                element = self._collection_text_element(arg, spec, function)
+                if self._uses_nullable_array_ids():
+                    text = f"_pf_array_id({text})"
+                text = f"::_pf_tv_array<{element}>({text})"
+            rest.append(f"_PFTvFormatValue({text})")
         vec = "{" + ", ".join(rest) + "}"
         return f'pine_str_format_tv({fmt_arg}, {vec})'
 
@@ -4871,6 +4918,23 @@ class CallVisitor:
             ts = self._coerce_int_slot(ts, ts_node, "int64_t")
         return f'pine_str_format_time({ts}, {fmt}, {tz})'
 
+    def _tostring_format_args(self, pattern) -> list[str]:
+        """What ``str.tostring`` passes behind the pattern node ``pattern``."""
+        # An empty pattern isn't the same as none, and format.mintick needs the price
+        # scale. Only a text written here and a format constant are known now.
+        text = None
+        if isinstance(pattern, StringLiteral):
+            text = pattern.value
+        elif (isinstance(pattern, MemberAccess)
+                and ValueBindings.namespace_name(pattern.object) == "format"):
+            text = pattern.member
+        more = ["syminfo_mintick_"]
+        if text in (None, "", "mintick"):
+            more.append("true")
+        if text in (None, "mintick"):
+            more.append(SYMINFO_MEMBER_MAP["pricescale"])
+        return more
+
     def _visit_str_call(self, func_name: str, node) -> str:
         if func_name == "format_time":
             return self._visit_format_time_call(node)
@@ -4913,8 +4977,23 @@ class CallVisitor:
 
 
         if func_name == "tostring":
+            val_arg = arg_nodes[0] if arg_nodes else None
+            spec = self._type_spec_from_expr(val_arg)
+            if spec is not None and spec.kind in ("array", "matrix", "map"):
+                element = self._collection_text_element(val_arg, spec, "str.tostring")
+                value = args[0]
+                if spec.kind == "array" and self._uses_nullable_array_ids():
+                    value = f"_pf_array_id({value})"
+                pattern = args[1] if len(args) >= 2 else "std::string()"
+                more = (self._tostring_format_args(arg_nodes[1]) if len(args) >= 2
+                        else ["syminfo_mintick_"])
+                return evaluate_args_once(
+                    [value, pattern], (1,),
+                    lambda a: (f"::_pf_tv_{spec.kind}<{element}>("
+                               f"{a[0]}, {a[1]}, {', '.join(more)})"),
+                    "_pf_text_arg",
+                )
             # Pine: str.tostring(enumVar) → field title / IANA string, not the int index
-            val_arg = node.args[0] if node.args else node.kwargs.get("value")
             if isinstance(val_arg, Identifier):
                 sym = self.ctx.symbols.resolve(val_arg.name)
                 if sym is not None and sym.enum_type_name:
@@ -4937,19 +5016,7 @@ class CallVisitor:
                 return (f'({condition} ? std::string("true") : '
                         'std::string("false"))')
             if len(args) >= 2:
-                # An empty pattern isn't the same as none, and format.mintick needs the price
-                # scale. Only a text written here and a format constant are known now.
-                pattern, text = arg_nodes[1], None
-                if isinstance(pattern, StringLiteral):
-                    text = pattern.value
-                elif (isinstance(pattern, MemberAccess)
-                        and ValueBindings.namespace_name(pattern.object) == "format"):
-                    text = pattern.member
-                more = ["syminfo_mintick_"]
-                if text in (None, "", "mintick"):
-                    more.append("true")
-                if text in (None, "mintick"):
-                    more.append(SYMINFO_MEMBER_MAP["pricescale"])
+                more = self._tostring_format_args(arg_nodes[1])
                 return f"pine_str_tostring_tv({args[0]}, {args[1]}, {', '.join(more)})"
             if len(args) >= 1:
                 return f"pine_str_tostring_tv({args[0]}, std::string(), syminfo_mintick_)"

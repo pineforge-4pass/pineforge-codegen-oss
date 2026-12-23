@@ -57,6 +57,7 @@ from ..input_defaults import plain_input_default, plain_input_type
 from ..loop_types import FLOAT_REASSIGNMENT, argument_value_spec, for_in_element_spec
 from ..matrix_overloads import matrix_result_spec
 from ..reference_casts import na_reference_cast_kind
+from ..security_contexts import request_argument
 from ..symbols import (
     SCALAR_TYPE_NAMES,
     PineType,
@@ -696,6 +697,12 @@ class TypeHelper:
                 result = None if function is None else function.primary.result
                 if result is not None and result.kind == "array":
                     return result
+            if ns == "request" and func == "security":
+                # A single array keeps its element type just as it does
+                # when it occupies one position of a requested tuple.
+                payload = self._type_spec_from_expr(request_argument(value, "expression"))
+                if payload is not None and payload.kind == "array":
+                    return payload
             if ns == "request" and func == "security_lower_tf":
                 # ``request.security_lower_tf`` returns array<T> where T
                 # is the Pine type of the expression argument. We use the
