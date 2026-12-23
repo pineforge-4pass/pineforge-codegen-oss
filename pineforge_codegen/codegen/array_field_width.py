@@ -9,6 +9,7 @@ from ..ast_nodes import (
     Ternary, TupleAssign, TupleLiteral, UnaryOp, VarDecl, WhileStmt,
 )
 from ..binding_memo import BindingMemo
+from ..block_locals import decl_key
 from ..collection_history import history_annotation
 from ..signatures import method_result
 from ..symbols import PineType, TypeSpec
@@ -481,7 +482,9 @@ def prepare_array_widths(gen):
             gen._forget_int_widths()
             before = len(wide)
             for storage, value, owner in seeds:
-                if storage and gen._widen_int_slot("int", value, owner) == "int64_t":
+                if storage and (
+                        gen._widen_int_slot("int", value, owner) == "int64_t"
+                        or value is not None and decl_key(value) in gen._wide_stores):
                     wide.update(storage)
             for _call, payload, owner in requested:
                 if gen._requested_in_64_bits(payload, owner):

@@ -163,6 +163,7 @@ from ..ast_nodes import (
 from ..collection_history import history_annotation, literal_offset
 from ..array_binding import array_arguments, bind_array_constructor_arguments
 from ..binding_memo import BindingMemo
+from ..block_locals import decl_key
 from ..builtin_constants import CONSTANT_GROUPS
 from ..diagnostic_codes import render_diagnostic
 from ..drawing_all import drawing_all_kind
@@ -1360,14 +1361,21 @@ class CallVisitor:
         return bound
 
     def _warn_narrow_int_element(self, node, spec, value_node) -> None:
-        """An array store must agree with its planned element width."""
+        """An array store must agree with its planned element width. The plan
+        doesn't know every type that is known here: of a copy that a function
+        makes of a parameter without one, say. So the pipeline runs again with
+        64 bits for this store (``wide_stores``)."""
         if (spec is None or value_node is None
                 or spec != TypeSpec.array(TypeSpec.primitive("int"))
                 or self._element_is_double(spec.element)):
             return
         owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
         if self._widen_int_slot("int", value_node, owner) != "int":
-            self._codegen_error(node, "An array<int> store would truncate a 64-bit integer.")
+            try:
+                self._codegen_error(node, "An array<int> store would truncate a 64-bit integer.")
+            except CompileError as error:
+                error.wide_stores = frozenset({decl_key(value_node)} - {None})
+                raise
 
     def _map_param_method_expr(
         self, map_expr: str, method: str, arg_nodes: list, spec: TypeSpec | None,

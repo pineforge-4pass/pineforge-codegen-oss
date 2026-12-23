@@ -203,7 +203,8 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
     refuse a script whose request takes a timeframe that only a call such as
     ``time("60")`` moves, it starts again with that timeframe worked out once,
     before the first bar. And it runs again without the requests ``opened``
-    gives up.
+    gives up, and with 64 bits for an array of 32 that a number is written to
+    which may not fit.
 
     Returns ``(codegen, ctx, cpp, support_diagnostics, sites)``: ``sites``
     are the requests of another symbol's data the support checker lowered
@@ -213,6 +214,7 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
     renamed: frozenset = frozenset()
     excluded_string_replays: frozenset[int] = frozenset()
     copied_types: frozenset[str] = frozenset()
+    wide_stores: frozenset = frozenset()
     points_have_names = False
     offsets_by_value = False
     timeframes_move = True
@@ -315,6 +317,8 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
                 options["loop_timeout_ms"] = loop_timeout_ms
             if copied_types:
                 options["copied_types"] = copied_types
+            if wide_stores:
+                options["wide_stores"] = wide_stores
             if points_have_names:
                 options["points_have_names"] = True
             if not timeframes_move:
@@ -328,6 +332,10 @@ def _run_pipeline(pine_source: str, check_support: bool, filename: str,
             copied = getattr(error, "copied_types", frozenset()) - copied_types
             if copied:
                 copied_types |= copied
+                continue
+            wide = getattr(error, "wide_stores", frozenset()) - wide_stores
+            if wide:
+                wide_stores |= wide
                 continue
             # Some refusals need more than a statement (e.g. a helper's
             # bindings or a TA constructor). Ask the actual evaluator. If

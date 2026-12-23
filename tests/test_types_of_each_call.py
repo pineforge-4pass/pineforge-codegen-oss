@@ -117,6 +117,26 @@ seen = str.tostring(a) + " " + str.tostring(b) + " " + str.tostring(c)
 """) == [counts, counts, decimals]
 
 
+@pytest.mark.parametrize("store, counts, decimals, large", [
+    pytest.param("y.set(2, y.get(1) * 2)", "16", "5", "4000000000", id="a-product"),
+    pytest.param("y.push(y.get(1) * 2)", "16", "5", "4000000000", id="a-new-element"),
+    pytest.param("y.set(2, y.get(1) + 1)", "9", "3.5", "2000000001", id="a-sum"),
+])
+def test_a_function_writes_what_it_works_out_into_its_copy_of_a_list(
+        store, counts, decimals, large):
+    script = f"""of_a_list(list) =>
+    y = list.copy()
+    {store}
+    y.last()
+a = of_a_list(array.from(7, 8, 9))
+"""
+    assert _run(script + "seen = str.tostring(a)\n") == [counts]
+    assert _run(script + """b = of_a_list(array.from(0.25, 2.5, 1.5))
+c = of_a_list(array.from(7, 2000000000, 9))
+seen = str.tostring(a) + " " + str.tostring(b) + " " + str.tostring(c)
+""") == [counts, decimals, large]
+
+
 def test_a_missing_list_is_one_of_the_kind_that_the_other_calls_hand_over():
     assert _run("""total(list = na) => na(list) ? 0.0 : list.sum()
 a = total(array.from(2.5, 3.5))
