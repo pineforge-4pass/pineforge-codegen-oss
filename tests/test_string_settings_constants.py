@@ -29,18 +29,20 @@ CONSTANT_FAMILIES = {
     "line": ("style_solid", "sol"),
     "box": ("style_dashed", None),
     "label": ("style_label_up", "lup"),
-    "extend": ("right", "right"),
+    # The texts of extend, location, xloc, yloc and of a request's fields are
+    # recorded on TradingView.
+    "extend": ("right", "r"),
     # Pine's reference lists font families, locations and alignments as
     # const strings. The other drawing types cannot be string settings.
     "font": ("family_monospace", "monospace"),
     "hline": ("style_dotted", None),
-    "location": ("abovebar", "abovebar"),
+    "location": ("abovebar", "AboveBar"),
     "plot": ("style_line", None),
     "scale": ("right", None),
     "shape": ("triangleup", "shape_triangle_up"),
     "text": ("align_left", "left"),
-    "xloc": ("bar_index", "bar_index"),
-    "yloc": ("price", "price"),
+    "xloc": ("bar_index", "bi"),
+    "yloc": ("price", "pr"),
     "barmerge": ("gaps_on", None),
     "display": ("all", None),
     "dayofweek": ("monday", None),
@@ -50,9 +52,9 @@ CONSTANT_FAMILIES = {
     # The order group kinds are texts, as docs/codegen-coverage-gaps.md says.
     "strategy": ("oca.none", "none"),
     "color": ("red", None),
-    "earnings": ("actual", "actual"),
-    "dividends": ("gross", "gross"),
-    "splits": ("denominator", "denominator"),
+    "earnings": ("actual", "earnings_actual"),
+    "dividends": ("gross", "dividends_gross"),
+    "splits": ("denominator", "splits_denominator"),
 }
 # The families whose constants have a type of their own.
 OWN_TYPES = {

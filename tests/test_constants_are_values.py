@@ -85,6 +85,19 @@ def test_a_constant_is_held_where_a_value_is(body, expected):
                           label="constant held as a value") == expected
 
 
+@pytest.mark.parametrize("names,text", [
+    ("extend.none extend.left extend.right extend.both", "n/l/r/b"),
+    ("xloc.bar_index xloc.bar_time yloc.price yloc.abovebar yloc.belowbar", "bi/bt/pr/ab/bl"),
+    ("location.abovebar location.belowbar location.top location.bottom location.absolute",
+     "AboveBar/BelowBar/Top/Bottom/Absolute"),
+])
+def test_a_drawing_constant_prints_as_on_tradingview(names, text):
+    # Recorded there: a script joined the constants to one text and printed it.
+    body = "held = " + ' + "/" + '.join(names.split()) + "\n"
+    assert run_emitted_tu(transpile(HEADER + body), STRING_DRIVER, opt="-O0",
+                          label="text of a drawing constant") == f"{len(text)}:{text}\n" * 3
+
+
 def test_an_enum_of_the_script_hides_the_constants_of_its_name():
     body = ("enum size\n    small\n    big\nsize chosen = size.small\n"
             "held = str.tostring(chosen == size.small)\n")

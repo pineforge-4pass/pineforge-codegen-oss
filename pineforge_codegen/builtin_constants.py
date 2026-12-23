@@ -75,9 +75,9 @@ _GROUPS = (
     ("strategy.oca", _TEXT, _named("none", "cancel", "reduce")),
     # Drawing options travel as strings until the arena call, including
     # through aliases, function parameters and conditional expressions.
-    ("xloc", _TEXT, _named("bar_index", "bar_time")),
-    ("yloc", _TEXT, _named("price", "abovebar", "belowbar")),
-    ("extend", _TEXT, _named("none", "left", "right", "both")),
+    ("xloc", _TEXT, {"bar_index": "bi", "bar_time": "bt"}),
+    ("yloc", _TEXT, {"price": "pr", "abovebar": "ab", "belowbar": "bl"}),
+    ("extend", _TEXT, {"none": "n", "left": "l", "right": "r", "both": "b"}),
     ("size", _TEXT, _named("auto", "tiny", "small", "normal", "large", "huge")),
     ("position", _TEXT, _named(*(
         f"{vertical}_{horizontal}"
@@ -114,12 +114,18 @@ _GROUPS = (
     }),
     ("text", _own_type("text_format"), _named(
         "format_none", "format_bold", "format_italic")),
-    # No recording gives the texts of these groups yet: each member has its own
-    # name.
-    ("location", _TEXT, _named("abovebar", "belowbar", "top", "bottom", "absolute")),
-    ("dividends", _TEXT, _named("gross", "net")),
-    ("earnings", _TEXT, _named("actual", "estimate", "standardized")),
-    ("splits", _TEXT, _named("denominator", "numerator")),
+    ("location", _TEXT, {
+        "abovebar": "AboveBar", "belowbar": "BelowBar",
+        "top": "Top", "bottom": "Bottom", "absolute": "Absolute",
+    }),
+    ("dividends", _TEXT, {"gross": "dividends_gross", "net": "dividends_net"}),
+    ("earnings", _TEXT, {
+        "actual": "earnings_actual", "estimate": "earnings_estimate",
+        "standardized": "earnings_standardized",
+    }),
+    ("splits", _TEXT, {
+        "denominator": "splits_denominator", "numerator": "splits_numerator",
+    }),
     ("hline", _own_type("hline_style"), _named(
         "style_solid", "style_dotted", "style_dashed")),
     ("order", TypeSpec("enum", name="sort_order"), _named("ascending", "descending")),

@@ -505,8 +505,9 @@ its type may stand, in a variable, an array, a field, a parameter, a
 comparison, an arm of a selection or an input's options, whether or not
 PineForge draws what it describes. `builtin_constants.py` holds every constant
 once, with its type and its value, and analysis, emission, the proofs of
-constants and the settings read it there. Most constants are texts
-(`size.small` is `"small"`, `strategy.commission.percent` is `"percent"`).
+constants and the settings read it there. Most constants are texts, and a
+script prints the text that TradingView prints (`size.small` is `"small"`,
+`xloc.bar_time` is `"bt"`, `earnings.actual` is `"earnings_actual"`).
 `backadjustment.*`, `barmerge.*`, `dayofweek.*`, `display.*` and
 `settlement_as_close.*` are whole numbers. `order.*`, `plot.style_*`,
 `plot.linestyle_*`, `hline.style_*`, `scale.*` and `text.format_*` have types of

@@ -20,12 +20,13 @@ PRELUDE = '//@version=6\nstrategy("T")\n'
 # ---------------------------------------------------------------------------
 
 # TradingView accepts one constant of each family in a plain variable.
-# Strings use their option words; the distinct style types use member keys.
+# Strings have the text that TradingView prints; the distinct style types use
+# member keys.
 @pytest.mark.parametrize("expr,expected", [
-    ("extend.both", "both"),
+    ("extend.both", "b"),
     ("font.family_monospace", "monospace"),
     ("hline.style_dashed", "style_dashed"),
-    ("location.belowbar", "belowbar"),
+    ("location.belowbar", "BelowBar"),
     ("plot.linestyle_dotted", "linestyle_dotted"),
     ("plot.style_line", "style_line"),
     ("scale.right", "right"),
@@ -33,8 +34,8 @@ PRELUDE = '//@version=6\nstrategy("T")\n'
     ("text.align_left", "left"),
     ("text.wrap_auto", "auto"),
     ("text.format_italic", "format_italic"),
-    ("xloc.bar_index", "bar_index"),
-    ("yloc.price", "price"),
+    ("xloc.bar_index", "bi"),
+    ("yloc.price", "pr"),
 ])
 def test_const_namespace_free_expression_contract(expr, expected):
     cpp = transpile(PRELUDE + f"x = {expr}\n")

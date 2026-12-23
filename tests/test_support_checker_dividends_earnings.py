@@ -14,8 +14,9 @@ from pineforge_codegen.errors import CompileError
 ])
 def test_request_field_names_are_strings(ref):
     # TradingView lets a variable hold the field name without making a request.
+    # Its text is recorded there: earnings.actual is "earnings_actual".
     cpp = transpile(f'//@version=6\nstrategy("Fields")\nstring fieldName = {ref}\n')
-    assert f'fieldName = std::string("{ref.split(".")[1]}");' in cpp
+    assert f'fieldName = std::string("{ref.replace(".", "_")}");' in cpp
 
 
 # The support checker reports unavailable data. The splits namespace has
