@@ -27,12 +27,15 @@ HANDED_ON = {
             part = array.from(x)
             observed += part.get(0)
     """, 2.5),
-    # The end is 1.0 for 0 and 0.25, and 0.6 from 0.5 on: three passes
+    # The end is 1.0 for 0 and 0.25, and 0.6 from 0.5 on: three passes. Like
+    # TradingView, PineForge leaves out a loop that reads its own end anew and
+    # that nobody reads (tests/fixtures/endless_for): the plot reads this one.
     "to_the_function_that_gives_the_end": ("""
         limit(v) => v < 0.4 ? 1.0 : 0.6
         observed = 0
         for x = 0.0 to limit(x) by 0.25
             observed += 1
+        plot(observed)
     """, 3),
 }
 

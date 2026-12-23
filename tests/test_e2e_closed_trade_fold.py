@@ -168,10 +168,11 @@ def _assert_witnesses(name: str, report: dict, coof: bool) -> None:
             "reverseUnequal": 400.0,  # Reversing inequality keeps four nonzeros per six.
             "profitTotal": -0.25,  # Each six-trade cycle sums exactly to zero.
             "literalTotal": 75.5,  # 0.5 + 600 * 0.125.
-            "negativeZero": 0.0,  # The first -0.0 + 0.0 produces positive zero.
+            "negativeZero": 0.0,  # A zero and 600 times 0.0.
         })
-        # Before any trade, the declared negative zero must keep its sign bit.
-        assert _bits(_at(report, "negativeZero", 0)) == 0x8000000000000000
+        # expectation corrected: -0.0 -> 0.0, because TradingView gives the running
+        # script a constant zero without its sign (recorded: str.format writes 0).
+        assert _bits(_at(report, "negativeZero", 0)) == 0
         assert _at(report, "rows", 0) == -7.0  # The empty ledger keeps the literal.
     elif name == "two_folds":
         _assert_last_literals(report, {

@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 import inspect
+from pathlib import Path
 import re
 import textwrap
 
@@ -18,7 +19,7 @@ from pineforge_codegen import transpile
 from pineforge_codegen import library_inline
 from pineforge_codegen.codegen import emit_top, types
 from pineforge_codegen.codegen.helpers import NamingHelper
-from pineforge_codegen.codegen.tables import TIME_FIELD_EXPRS
+from pineforge_codegen.codegen.tables import CHART_POINT_FIELDS, TIME_FIELD_EXPRS
 from pineforge_codegen.codegen.visit_call import CallVisitor
 from pineforge_codegen.codegen.visit_expr import ExprVisitor
 from pineforge_codegen.cpp_allowlist import check_generated_cpp
@@ -452,13 +453,29 @@ def _interpolation_guards(method, field: str, prefix: str, returns_only: bool = 
         # Session predicate interpolation occurs inside its three-member guard.
         (ExprVisitor._visit_member_access, "node.member", "pine_session_", False,
          [[("ismarket", "ispremarket", "ispostmarket")]]),
-        # Identifier and expression receivers each expose the same three point fields.
-        (ExprVisitor._visit_member_access, "node.member", ".", True,
-         [[("time", "index", "price")], [("time", "index", "price")]]),
     ),
-    ids=("calendar", "color", "session", "point"),
+    ids=("calendar", "color", "session"),
 )
 def test_raw_dispatch_interpolations_have_closed_membership(
     method, field, prefix, returns_only, expected,
 ):
     assert _interpolation_guards(method, field, prefix, returns_only) == expected
+
+
+def test_a_point_field_is_written_only_behind_its_closed_set():
+    """``_point_field`` writes the member's name as it stands. Every call of it
+    stands behind ``_is_point_field``, which knows the three fields."""
+    assert tuple(CHART_POINT_FIELDS) == ("time", "index", "price")
+    asked = ast.parse(textwrap.dedent(inspect.getsource(types.TypeInferer._is_point_field)))
+    first = asked.body[0].body[1]
+    assert isinstance(first, ast.If) and ast.unparse(first.body[0]) == "return False"
+    assert ast.unparse(first.test).endswith("or node.member not in CHART_POINT_FIELDS")
+    trees = [ast.parse(path.read_text(encoding="utf-8"))
+             for path in sorted(Path(types.__file__).parent.glob("*.py"))]
+    calls = [node for tree in trees for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and ast.unparse(node.func) == "self._point_field"]
+    guarded = {id(node) for tree in trees for test in ast.walk(tree)
+               if isinstance(test, ast.If)
+               and ast.unparse(test.test) == "self._is_point_field(node)"
+               for statement in test.body for node in ast.walk(statement)}
+    assert calls and all(id(call) in guarded for call in calls)

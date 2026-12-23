@@ -107,14 +107,14 @@ strategy("int argument division")
 f(float a) => a
 v = request.security(syminfo.tickerid, "60", f(5) / 2)
 plot(v)
-""", "((double)(5) / (double)(2))"),
+""", "_req_sec_0 = ((double)(5) / 2);"),
     # A float global the evaluator re-emits from its int initializer.
     ("""//@version=6
 strategy("int initializer division")
 float bias = close > open ? 1 : -1
 v = request.security(syminfo.tickerid, "60", bias / 2)
 plot(v)
-""", "/ (double)(2)"),
+""", " ? (1) : ((-1)))) / 2);"),
     # A tuple element's local is ``auto``: here an int.
     ("""//@version=6
 strategy("tuple element division")
@@ -129,7 +129,8 @@ plot(v)
 def test_int_division_through_helper_bindings_is_a_float(src, division):
     body = transpile(src)
     body = body[body.index("void _eval_security_0("):]
-    assert division in body
+    # One double is enough: C++ divides 5.0 / 2 as 5.0 / 2.0.
+    assert division in body and "(double)(" in body
 
 
 def test_history_index_reads_inputs_through_their_getters():

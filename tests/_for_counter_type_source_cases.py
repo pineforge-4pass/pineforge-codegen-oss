@@ -71,3 +71,7 @@ INT_COUNTER_SOURCES = {
     "ta_int_median",
     "ta_int_mode",
 }
+# These have a whole number that C++ keeps in a double: a sum that can grow past
+# 2 to the 53rd, a median, which can lie between two whole numbers, or one that
+# can be missing.
+DOUBLE_NUMBER_SOURCES = {"int_chain", "ta_int_median", "ta_int_mode"}

@@ -23,15 +23,15 @@ from tests._legacy_cpp import (
     legacy_tickerid_cpp, with_country_derivation, with_order_forms, without_loop_watchdog,
     without_order_forms,
 )
-from tests._numeric_expected import prior_array_index_checks, prior_int_widths
+from tests._numeric_expected import prior_array_index_checks
 from tests._number_format_cpp import with_number_formatter
 from tests._for_counter_header_cases import INT_START_SOURCES
 from tests._for_float_step import (
     DIVISION_STARTS, DIVISION_VALUE_STARTS, assert_float_step_refused, loop_step_source,
 )
 from tests._for_counter_type_source_cases import (
-    ARRAY_TYPES, BASELINE, BASELINE_SOURCES, FLOAT_COUNTER_SOURCES,
-    INT_COUNTER_SOURCES, MAIN_COMMIT,
+    ARRAY_TYPES, BASELINE, BASELINE_SOURCES, DOUBLE_NUMBER_SOURCES,
+    FLOAT_COUNTER_SOURCES, INT_COUNTER_SOURCES, MAIN_COMMIT,
 )
 
 
@@ -57,10 +57,11 @@ def test_counter_storage_uses_only_positive_source_evidence(name):
     # Both 40-level declaration chains must finish transpiling. No wall-time
     # assertion is needed: each shared child is memoised by its declaration.
     cpp = transpile(BASELINE_SOURCES[name])
-    # 32 bits may not hold the sums of int_chain. Recorded on TradingView: a whole
-    # number has 64 bits.
-    family = ("double" if name in FLOAT_COUNTER_SOURCES
-              else "int64_t" if name == "int_chain" else "int")
+    # The sums of int_chain can grow past 2 to the 53rd, where TradingView has a
+    # double. A median can lie between two whole numbers, and a counter keeps the
+    # fraction of its start (recorded: fractional_input).
+    family = ("double" if name in FLOAT_COUNTER_SOURCES | {"int_chain", "ta_int_median"}
+              else "int")
     assert re.search(rf"\bfor \({family} walkIndex = ", cpp), cpp
     other = "int" if family == "double" else "double"
     assert not re.search(rf"\bfor \({other} walkIndex = ", cpp), cpp
@@ -77,7 +78,8 @@ def test_analyzer_records_the_counter_family_selected_for_emission(name):
         node for node, _depth in iter_ast_nodes(ast)
         if isinstance(node, ForStmt) and node.var == "walkIndex"
     )
-    expected = PineType.FLOAT if name in FLOAT_COUNTER_SOURCES else PineType.INT
+    expected = (PineType.FLOAT if name in FLOAT_COUNTER_SOURCES | {"ta_int_median"}
+                else PineType.INT)
     assert ctx.for_counter_types[id(loop.start)] == expected
 
 
@@ -110,10 +112,6 @@ def test_source_inventory_and_unchanged_cpp(name, uses_number_formatter, main_cp
     baseline = main_cpp_hashes[name]
     assert hashlib.sha256(pine.encode("utf-8")).hexdigest() == baseline["source_sha256"]
     cpp = transpile(pine)
-    if name == "int_chain":
-        # Every sum has 64 bits, and the loop that starts at the last one.
-        cpp = prior_int_widths(
-            cpp, "a0", names=(r"a[1-9]\d*", "walkIndex", r"_for_(?:start|end|step)_\d+"))
     # Compare the original typing after removing the two added runtime guards.
     cpp = without_loop_watchdog(cpp)
     cpp = re.sub(
@@ -143,7 +141,7 @@ def test_source_inventory_and_unchanged_cpp(name, uses_number_formatter, main_cp
     # The stored checksums are of text whose receipt listed order forms: none here.
     cpp = with_order_forms(with_country_derivation(prior_array_index_checks(cpp)))
     digest = hashlib.sha256(cpp.encode("utf-8")).hexdigest()
-    if name in FLOAT_COUNTER_SOURCES:
+    if name in FLOAT_COUNTER_SOURCES | DOUBLE_NUMBER_SOURCES:
         assert digest != baseline["cpp_sha256"], name
     else:
         assert digest == baseline["cpp_sha256"], name

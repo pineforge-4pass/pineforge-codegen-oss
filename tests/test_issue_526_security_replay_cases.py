@@ -9,12 +9,10 @@ start + 2 and four-hour closes 7, 42, 316, 2024, 5).
    statement is replayed (#528) and the request reads the requested clock
    ([1, 2, 3]) with no PF-W2010 warning.
    A request in a function counts every line of the script, those below the
-   function too. A name that such a line reads joins the request only if
-   statement replay emits what writes it. Shapes it cannot emit (top-level
-   for...in, for...in nested in a top-level if, or switch/if used as a value)
-   read the chart value ([3, 4, 5]) and emit compile-time warning PF-W2010 (or
-   PF-W2012 for an if expression) once per (name, statement, request), noting
-   that the requested value may differ from TradingView's.
+   function too. Statement replay leaves out a top-level for...in, a for...in
+   nested in a top-level if, and a switch or an if used as a value. A request
+   with such a writer runs the lines above its call on its own bars instead and
+   reads the requested clock ([1, 2, 3]) as well, with no PF-W2010 or PF-W2012.
 2. A tuple-declared name that joins the request of a function through the
    unread-declaration rule is blocked only when the request's replayed code
    reads its history (offset other than literal 0), keeping [5, 5, 5] instead
@@ -64,9 +62,9 @@ def _replay_blocker_warnings(source: str):
 
 
 # Case 1: a joining name written inside a top-level loop, switch or if. Where
-# statement replay can emit it, the store that reads it stands above the
-# request. Where it cannot, the request is in a function, which counts the
-# store below it.
+# statement replay emits it, the store that reads it stands above the request.
+# Where it doesn't, the request is in a function, which counts the store below
+# it.
 _SCRIPT_TOP_LEVEL_LOOP = """\
 //@version=6
 strategy("a joining name written inside a top-level loop")
@@ -229,103 +227,26 @@ def test_pf_w2010_user_message_states_tradingview_divergence():
     entry = diagnostics_catalog()["codes"]["PF-W2010"]
     assert "may differ from TradingView''s" in entry["user_message"]
     assert "replaying" not in entry["user_message"]
-    warnings = _replay_blocker_warnings(_SCRIPT_TOP_LEVEL_FOR_IN)
-    assert len(warnings) == 1, warnings
-    rendered = render(warnings[0].user_message, warnings[0].args)
+    rendered = render(entry["user_message"], {"name": "a", "statement": "for...in"})
     assert rendered is not None and "may differ from TradingView's" in rendered
 
 
-def test_joining_name_written_in_top_level_for_in_loop_warns_and_reads_chart_value():
-    assert _replayed_names(_SCRIPT_TOP_LEVEL_FOR_IN) == [("held",)]
-    warnings = _replay_blocker_warnings(_SCRIPT_TOP_LEVEL_FOR_IN)
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "for...in"}
-    assert "for...in" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert (
-        "differ from TradingView's"
-        in diagnostics_catalog()["codes"]["PF-W2010"]["explanation"]
-    )
-    assert warning.location is not None and warning.location.line == 4
-    values = _four_hour_values_after_warmup(_SCRIPT_TOP_LEVEL_FOR_IN)
-    print(f"Top-level for...in loop read {values}")
-    assert values == [3, 4, 5], (
-        f"read {values}; top-level for...in cannot be replayed so held's store "
-        "reads the previous chart bar's a ([3, 4, 5])"
-    )
-
-
-def test_joining_name_written_in_loop_nested_in_if_warns_and_reads_chart_value():
-    assert _replayed_names(_SCRIPT_LOOP_NESTED_IN_IF) == [("held",)]
-    warnings = _replay_blocker_warnings(_SCRIPT_LOOP_NESTED_IN_IF)
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "for...in"}
-    assert "for...in" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert warning.location is not None and warning.location.line == 5
-    values = _four_hour_values_after_warmup(_SCRIPT_LOOP_NESTED_IN_IF)
-    print(f"Loop nested in top-level if read {values}")
-    assert values == [3, 4, 5], (
-        f"read {values}; a for...in loop nested in a top-level if cannot be "
-        "replayed so held's store reads the previous chart bar's a ([3, 4, 5])"
-    )
-
-
-def test_two_requests_blocked_by_same_loop_each_warn_once_per_request():
-    assert _replayed_names(_SCRIPT_TWO_REQUESTS_LOOP) == [("held1",), ("held2",)]
-    warnings = _replay_blocker_warnings(_SCRIPT_TWO_REQUESTS_LOOP)
-    assert len(warnings) == 2, warnings
-    for warning in warnings:
-        assert warning.level == Level.WARNING
-        assert warning.args == {"name": "a", "statement": "for...in"}
-        assert warning.location is not None and warning.location.line == 4
-    first = _four_hour_values_after_warmup(_SCRIPT_TWO_REQUESTS_LOOP, sec_id=0)
-    second = _four_hour_values_after_warmup(_SCRIPT_TWO_REQUESTS_LOOP, sec_id=1)
-    print(f"Two requests blocked by same loop read {first} and {second}")
-    assert first == [3, 4, 5]
-    assert second == [3, 4, 5]
-
-
-def test_joining_name_written_in_switch_expression_warns_and_reads_chart_value():
-    assert _replayed_names(_SCRIPT_SWITCH_EXPRESSION) == [("held",)]
-    warnings = _replay_blocker_warnings(_SCRIPT_SWITCH_EXPRESSION)
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a", "statement": "switch"}
-    assert "switch" in warning.message
-    assert "differ from TradingView's" in warning.message
-    assert warning.location is not None and warning.location.line == 4
-    values = _four_hour_values_after_warmup(_SCRIPT_SWITCH_EXPRESSION)
-    print(f"Switch expression read {values}")
-    assert values == [3, 4, 5], (
-        f"read {values}; switch used as a value cannot be replayed so held's "
-        "store reads the previous chart bar's a ([3, 4, 5])"
-    )
-
-
-def test_joining_name_written_in_if_expression_warns_and_reads_chart_value():
-    assert _replayed_names(_SCRIPT_IF_EXPRESSION) == [("held",)]
-    warnings = _replay_warnings(_SCRIPT_IF_EXPRESSION, "PF-W2012")
-    assert len(warnings) == 1, warnings
-    warning = warnings[0]
-    assert warning.level == Level.WARNING
-    assert warning.args == {"name": "a"}
-    assert "if expression" in warning.message
-    assert "differ from TradingView's" in warning.message
-    rendered = render(warning.user_message, warning.args)
-    assert rendered is not None and "may differ from TradingView's" in rendered
-    assert warning.location is not None and warning.location.line == 4
-    values = _four_hour_values_after_warmup(_SCRIPT_IF_EXPRESSION)
-    print(f"If expression read {values}")
-    assert values == [3, 4, 5], (
-        f"read {values}; if used as a value cannot be replayed so held's store "
-        "reads the previous chart bar's a ([3, 4, 5])"
-    )
+# expectation corrected: 3, 4, 5 with a warning -> 1, 2, 3 without one, because
+# such a request runs the lines above its call on its own bars.
+@pytest.mark.parametrize("script, stores", [
+    pytest.param(_SCRIPT_TOP_LEVEL_FOR_IN, ["held"], id="a-for-in-loop"),
+    pytest.param(_SCRIPT_LOOP_NESTED_IN_IF, ["held"], id="a-for-in-loop-in-an-if"),
+    pytest.param(_SCRIPT_TWO_REQUESTS_LOOP, ["held1", "held2"], id="two-requests"),
+    pytest.param(_SCRIPT_SWITCH_EXPRESSION, ["held"], id="a-switch-that-gives-a-value"),
+    pytest.param(_SCRIPT_IF_EXPRESSION, ["held"], id="an-if-that-gives-a-value"),
+])
+def test_a_writer_that_statement_replay_leaves_out_runs_on_the_requested_bars(script, stores):
+    assert _replayed_names(script) == [(name,) for name in stores]
+    for code in ("PF-W2010", "PF-W2012"):
+        assert _replay_warnings(script, code) == []
+    for sec_id, name in enumerate(stores):
+        values = _four_hour_values_after_warmup(script, sec_id=sec_id)
+        assert values == [1, 2, 3], f"{name} read {values}"
 
 
 def test_joining_name_written_in_top_level_if_replays_without_warning():

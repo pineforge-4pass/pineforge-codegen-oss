@@ -24,11 +24,12 @@ import re
 import pytest
 
 from pineforge_codegen import transpile
-from pineforge_codegen.errors import CompileError
 from tests import _compile as compile_env
 from tests._e2e import Build, skip_unless_e2e_env
 from tests._security_tapes import mismatches, replay, source, tape_exits
 from tests._series_sma_oracle import per_bar_driver
+from tests.test_request_reads_another_request import QUARTERS
+from tests.test_requests_in_functions import _shown
 
 
 @pytest.mark.parametrize("name", ["sec2_mixed_tuple", "sec2_tuple_string"])
@@ -74,21 +75,18 @@ plot(hi)
     compile_env.compile_cpp(cpp, label="security-helper-local-history-index")
 
 
-@pytest.mark.parametrize("element, family", [
-    ("array.from(src)", "void"),
-])
-def test_non_scalar_helper_tuple_elements_stay_refused(element, family):
-    src = f"""//@version=6
-strategy("non-scalar tuple")
-f(float src) =>
-    x = {element}
+# expectation corrected: refused -> 404, 808, 1212 and 1616, because a request
+# gives lists too, alone and in a tuple.
+def test_a_list_in_a_helper_tuple_is_the_requested_bars_own():
+    # The hours close at 4, 8, 12 and 16. Before the first one there is no list.
+    src = """f(float src) =>
+    x = array.from(src)
     [src, x]
 [a, b] = request.security(syminfo.tickerid, "60", f(close))
-plot(a)
+p = na(a) ? -1.0 : a * 100 + b.get(0)
 """
-    with pytest.raises(CompileError, match=rf"int, float, bool or string elements; "
-                                           rf"inferred 2 element\(s\) \[float, {family}\]"):
-        transpile(src)
+    bars = _shown(src, ["p"], QUARTERS, parts=1, chart="15")
+    assert [p for p, in bars[3::4]] == [404, 808, 1212, 1616]
 
 
 def test_untyped_helper_tuple_element_is_typed_at_the_call():

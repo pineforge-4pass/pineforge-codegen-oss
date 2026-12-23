@@ -41,7 +41,14 @@ REASSIGNMENT_TAPES = (
 CALLABLE_QUANTITY_TAPES = ("callable_var_qty", "callable_local_qty")
 # Each twin is an engine-vs-engine control, not TradingView evidence.
 REASSIGNMENT_TAPE_TWINS = {
-    name: ("s := s / 2", "s := s * 0.5") for name in REASSIGNMENT_TAPES
+    # An int variable takes no float (TradingView refuses `s := s * 0.5` there), so the twin of
+    # one is the same script with the variable declared float: it holds the same 2.5.
+    "reassign_int_hint": ("int s = n\n", "float s = n\n"),
+    "reassign_plain_qty": ("\ns = n\n", "\nfloat s = n\n"),
+    "reassign_literal_qty": ("\ns = 5\n", "\nfloat s = 5\n"),
+    "reassign_series_qty": ("\ns = n\n", "\nfloat s = n\n"),
+    "reassign_untyped": ("\ns = n\n", "\nfloat s = n\n"),
+    "reassign_typed": ("s := s / 2", "s := s * 0.5"),
 }
 # These twins change authored Pine expressions, never emitted C++ or a tape.
 # Each twin is an engine-vs-engine control, not TradingView evidence.

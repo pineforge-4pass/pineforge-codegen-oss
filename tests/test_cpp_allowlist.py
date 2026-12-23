@@ -1,8 +1,7 @@
 """Tests for the generated-C++ allowlist checker.
 
-(1) Every generated ``.cpp`` committed in this repository must pass with no
-findings -- the checker may never refuse real codegen output. A program kept
-from an earlier converter holds lines that this one no longer writes.
+(1) What the converter writes must pass with no findings -- the checker may
+never refuse real codegen output.
 (2) Each rule has one small hand-written translation unit that produces
 exactly that rule's finding.
 (3) The sealed timezone template keeps its environment calls and the same
@@ -32,30 +31,19 @@ from pineforge_codegen.cpp_allowlist import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-# A program that asks whether the engine has failure codes is an earlier converter's:
-# every engine that this one writes for has them.
-COMMITTED_GENERATED_CPP = sorted(
-    path for path in (ROOT / "tests").rglob("*.cpp")
-    if "PINEFORGE_HAS_RUN_FAILURE_CODES_V1" not in path.read_text(encoding="utf-8"))
 
-# The committed golden is normalised by ``tests/_legacy_cpp.legacy_cpp`` and
-# predates the unconditional settings and run-stop blocks, so it cannot show
-# those paths.  These fixtures are transpiled here, against the current
-# emitter, for the positive corpus: settings/inputs (which emit ``<::``),
-# timezone use (the sealed timestamp calendar run), drawing and request.
+# The two programs that are kept in the tests (``golden/matrix_eigen_pca.cpp``,
+# ``fixtures/loop_tail_qualifier.cpp``) have the text of an earlier converter,
+# with questions to the engine that this one no longer writes.  These fixtures
+# are transpiled here, against the current emitter, for the positive corpus:
+# the golden's own script, settings/inputs (which emit ``<::``), timezone use
+# (the sealed timestamp calendar run), drawing and request.
 CURRENT_CODEGEN_FIXTURES = (
     "tests/fixtures/matrix_eigen_pca.pine",
     "tests/fixtures/input_metadata_numeric.pine",
     "tests/fixtures/drawing_lifetime/w9dg-label-collect/strategy.pine",
     "tests/fixtures/request_discovery/case_strategy.pine",
 )
-
-
-def test_committed_generated_cpp_passes_the_allowlist():
-    assert COMMITTED_GENERATED_CPP, "no committed generated .cpp found"
-    for path in COMMITTED_GENERATED_CPP:
-        findings = check_generated_cpp(path.read_text(encoding="utf-8"))
-        assert findings == [], f"{path}: {findings}"
 
 
 @pytest.mark.parametrize("relative", CURRENT_CODEGEN_FIXTURES)
