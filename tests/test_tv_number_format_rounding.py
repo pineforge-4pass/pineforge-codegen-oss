@@ -446,6 +446,11 @@ std::string pine_str_format_time(long long, const std::string&, const std::strin
 [[noreturn]] void pine_runtime_error(const std::string& english) {
     throw std::runtime_error(english);
 }
+namespace pineforge {
+[[noreturn]] void pine_engine_invariant(const char* english) {
+    throw std::logic_error(english);
+}
+}
 """
     lines = ["int main() {"]
     for name, expression, _ in CASES:

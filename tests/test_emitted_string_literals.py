@@ -388,6 +388,8 @@ def test_recorded_key_is_escaped():
 
 @pytest.mark.parametrize("namespace", ["currency", "SampleEnum"])
 def test_member_string_is_escaped_at_the_emitter(namespace, monkeypatch):
+    # expectation corrected: a currency with such a name is escaped -> refused, because only
+    # the currencies that TradingView has are written. A name of the script's enum is escaped.
     from pineforge_codegen.analyzer import Analyzer
     from pineforge_codegen.ast_nodes import Identifier, MemberAccess
     from pineforge_codegen.codegen import CodeGen
@@ -396,8 +398,12 @@ def test_member_string_is_escaped_at_the_emitter(namespace, monkeypatch):
     program = Parser(Lexer(PRELUDE).tokenize(), source=PRELUDE).parse()
     emitter = CodeGen(Analyzer(program).analyze())
     monkeypatch.setattr(emitter, "_visit_expr", lambda node: namespace)
-    value = emitter._visit_member_access(
-        MemberAccess(object=Identifier(name=namespace), member=SAMPLE_VALUE))
+    member = MemberAccess(object=Identifier(name=namespace), member=SAMPLE_VALUE)
+    if namespace == "currency":
+        with pytest.raises(CompileError, match="Undeclared identifier"):
+            emitter._visit_member_access(member)
+        return
+    value = emitter._visit_member_access(member)
     assert_inert(value, MARKER)
     assert_only_in_strings(value, MARKER)
     assert string_values(value) == [SAMPLE_VALUE]

@@ -129,7 +129,7 @@ def test_an_amount_of_another_symbol_is_converted_to_the_charts_currency():
     # The script names no currency for the account, so it has the chart's
     # dollars. A euro is two dollars: 10 to 40 euros are 20 to 80 dollars.
     body = 'price = request.security("PF:OTHER", "1", strategy.convert_to_account(close))'
-    assert _values(body + _ORDER, "price", settings="", install=OTHER + """
+    assert _values(body + _ORDER, "price", currency=None, install=OTHER + """
         const int64_t start = bars[0].timestamp;
         const double rate = 2.0;
         strategy_set_currency_rate_series(&strategy, "EUR", "USD", &start, &rate, 1);
