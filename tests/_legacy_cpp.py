@@ -595,6 +595,36 @@ def with_whole_loop_ends(cpp: str) -> str:
     return cpp
 
 
+def without_open_sample_flags(cpp: str) -> str:
+    """The C++ from before a requested indicator knew whether its last sample stays.
+
+    A flag beside the indicator says so, because an update of an open bar can
+    leave its call out. Until then the call asked whether the requested bar is
+    new. The flags come behind all fields of the script in its checkpoint, so
+    no number of a field changes. Text without a flag is returned as it is.
+    """
+    question = re.compile(
+        r"^ *if \((\w+_sampled) == 2\) \1 = (security_series_slot_is_new\(\d+\)) \? 0 : 1;\n",
+        re.M)
+    asked = question.findall(cpp)
+    cpp = question.sub("", cpp)
+    for flag, is_new in asked:
+        field, = re.findall(
+            rf"^        decltype\(GeneratedStrategy::{flag}\) (_pf_value_\d+);$", cpp, re.M)
+        for line in (f"    int {flag} = 0;\n", f"        this->{flag} = 0;\n",
+                     f"        decltype(GeneratedStrategy::{flag}) {field};\n",
+                     f"            {flag},\n"):
+            assert cpp.count(line) == 1, line
+            cpp = cpp.replace(line, "")
+        # A request that the chart works out itself goes back with the script.
+        cpp = cpp.replace(
+            f"        this->{flag} = _pf_script_state_checkpoint_->{field};\n", "")
+        reads = f"!std::exchange({flag}, 2)"
+        assert reads in cpp, flag
+        cpp = cpp.replace(reads, is_new)
+    return cpp
+
+
 # Exact source-bearing spellings emitted by base.py (host base),
 # emit_top.py (its includes, host/config/override uses), checked_settings.py
 # (config), security.py (host time_close), and ta.py (length adapters and
