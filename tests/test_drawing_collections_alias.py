@@ -32,7 +32,7 @@ def _source(body):
     "saved := {kind}.all",
     "previous = saved[1]",
     "method size(array<{kind}> xs) => array.clear(xs)\nsaved.size()",
-    "method indexof(array<{kind}> xs, {kind} item) => 0\nn = saved.indexof(saved.first())",
+    "method indexof(array<{kind}> xs, {kind} item) => xs.size()\nn = saved.indexof(saved.first())",
     "method count(array<{kind}> xs) => xs.size()\nn = saved.count()",
     "array.insert(saved, 0, saved.first())",
     "array.concat(saved, array.new<{kind}>())",
@@ -69,7 +69,7 @@ def test_a_named_list_is_refused_where_its_type_does_not_fit(
 @pytest.mark.parametrize("check_support", [True, False])
 @pytest.mark.parametrize("body", [
     "grab() =>\n    snap = {kind}.all\narr = grab()\narr.clear()\n",
-    "method grab(int self) =>\n    snap = {kind}.all\n",
+    "method grab(int self) =>\n    after = self + 1\n    snap = {kind}.all\n",
     "grab() =>\n    snap = {kind}.all\n    returned = snap\n",
     "arr = if bar_index == 0\n    snap = {kind}.all\n"
     "else\n    other = {kind}.all\narr.clear()\n",
@@ -121,7 +121,7 @@ def test_a_persistent_name_takes_a_list(kind, check_support, storage, hint, init
 @pytest.mark.parametrize("check_support", [True, False])
 @pytest.mark.parametrize("declaration", [
     "grab(arr = {kind}.all) => 1\n",
-    "method grab(int self, arr = {kind}.all) => 1\n",
+    "method grab(int self, arr = {kind}.all) => self\n",
 ])
 def test_a_parameter_takes_a_list_as_its_default(kind, check_support, declaration):
     transpile(_source(declaration.format(kind=kind)), check_support=check_support)
