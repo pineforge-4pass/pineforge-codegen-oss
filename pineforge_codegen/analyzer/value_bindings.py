@@ -170,6 +170,7 @@ class ValueBindings(DiagnosticsHelper):
         self.position = 0
         self.scopes: list[_Scope] = []
         self.uses: list[tuple[Identifier, _Scope, int, str]] = []
+        self.calls: list[tuple[FuncCall, _Scope]] = []
         self.receivers: list[ASTNode] = []
         # The calls by the qualifier they start with: ``math`` of ``math.abs(x)``.
         self._qualified_calls: dict[int, FuncCall] = {}
@@ -509,6 +510,48 @@ class ValueBindings(DiagnosticsHelper):
                 reading.add((id(node), node.name))
         return reading
 
+    def hiding_a_default(self) -> set[tuple[int, str]]:
+        """The parameters, locals and loop variables that have the name of a
+        variable which a default reads, where a call in their scope leaves
+        that argument out.
+
+        A default reads the names around the function it belongs to. The C++
+        writes it into the call, where the caller's variable would answer."""
+        # By name, each definition's parameters with what their defaults read.
+        callables: dict[str, list[list[tuple[str, set[str]]]]] = {}
+
+        def left_out(call: FuncCall) -> set[str]:
+            dotted = isinstance(call.callee, MemberAccess)
+            name = getattr(call.callee, "member" if dotted else "name", None)
+            return {read for parameters in callables.get(name, ())
+                    for parameter, names in parameters[dotted + len(call.args):]
+                    if parameter not in call.kwargs for read in names}
+
+        for stmt in self.program.body:
+            if not isinstance(stmt, (FuncDef, MethodDef)):
+                continue
+            parameters = []
+            for parameter, default in zip(
+                    stmt.params, (stmt.annotations or {}).get("param_defaults", ())):
+                names = set()
+                for node, _ in iter_ast_nodes(default) if default is not None else ():
+                    if isinstance(node, Identifier) and self.has_value_binding(node):
+                        names.add(node.name)
+                    elif isinstance(node, FuncCall):
+                        names |= left_out(node)
+                parameters.append((parameter, names))
+            callables.setdefault(stmt.name, []).append(parameters)
+        hiding = set()
+        for call, scope in self.calls:
+            if self.budget is not None:
+                self.budget.check(call.loc, Phase.ANALYZER)
+            names = left_out(call)
+            while names and scope.kind != "global":
+                hiding.update((item.declaration, name) for name in names
+                              for item in scope.declarations.get(name, ()))
+                scope = scope.parent
+        return hiding
+
     def check_use(self, node: Identifier) -> None:
         use = (node.annotations or {}).get(_VALUE_USE)
         if (not isinstance(use, _ValueUse) or use.binding is not None
@@ -824,6 +867,7 @@ class ValueBindings(DiagnosticsHelper):
                 self._block(body, scope)
             self._block(node.default_body, scope)
         elif isinstance(node, FuncCall):
+            self.calls.append((node, scope))
             if self._callable_key is not None:
                 self.call_owners[id(node)] = self._callable_key
             # A bare callee is a callable label, not a value-variable read.

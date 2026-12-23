@@ -121,7 +121,10 @@ retains written argument order and source locations.
   `separate_namesakes` does it before the walk: for a variable below a
   parameter, a local or a loop's variable of its name, for one whose own value
   reads the one of its name further out, and where a whole number that a write
-  gives a fraction shares its name.
+  gives a fraction shares its name. A variable that hides what a default reads,
+  where a call leaves that argument out, takes a private name there too, and a
+  parameter that does so in `separate_builtin_callable_locals`: the default
+  reads the names around its own function, and its C++ stands in the call.
   In the walk a branch of an `if`, a `while` or a `switch` that declares a name
   declared around it too has a scope of its own, in a function as in the
   script. A question about a read in it that comes after the branch finds the

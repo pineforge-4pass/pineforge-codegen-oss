@@ -66,7 +66,9 @@ def separate_builtin_callable_locals(program, bindings) -> bool:
     Lexical bindings distinguish parameters, body declarations, globals and
     uses preceding a declaration. Reuse that inventory at every block depth,
     before any type or storage inventory consumes the raw spelling. A value
-    whose method reads as a namespace's (``math.twice()``) takes one too.
+    whose method reads as a namespace's (``math.twice()``) takes one too, and
+    so does a parameter that hides what a default reads (``hiding_a_default``;
+    ``separate_namesakes`` names the other variables that do).
     """
     from .value_bindings import _declared_names
 
@@ -91,11 +93,18 @@ def separate_builtin_callable_locals(program, bindings) -> bool:
                     colliding.add((declaration.declaration, name))
                     if declaration.kind == "parameter":
                         parameter_owners.add(declaration.declaration)
+    hiding = bindings.hiding_a_default()
+    for node in program.body:
+        if isinstance(node, (FuncDef, MethodDef)):
+            own = hiding.intersection((id(node), name) for name in node.params)
+            if own:
+                colliding |= own
+                parameter_owners.add(id(node))
     if not colliding:
         return False
 
     private_clone = re.compile(
-        r"((?:" + "|".join(re.escape(name) for name in sorted(builtin_names))
+        r"((?:" + "|".join(re.escape(name) for name in sorted({name for _, name in colliding}))
         + r")__pfhist[0-9]+)(?:_cs|__ni)"
     )
     taken = set()
@@ -640,22 +649,24 @@ def separate_shared_members(program, bindings, keys) -> None:
 def separate_namesakes(program, bindings, widened) -> None:
     """Keep a variable apart from its namesakes where they can't share a name.
 
-    A declaration takes a private name in three cases:
+    A declaration takes a private name in four cases:
 
     * it stands below a parameter, a local or a loop's variable of its name.
       Some of these are C++ locals and some are class members, and a member
       is written and read past a local, not behind it;
     * its own value reads the variable of its name further out, which in C++
-      would read the new variable; or
+      would read the new variable;
     * a write gives a whole number of its name a fraction (``widened``, by
-      identity). That one has another type than its declaration says.
+      identity). That one has another type than its declaration says; or
+    * it hides what the default of an argument reads (``hiding_a_default``).
 
     The script's own variables keep the written name, which a trace and a
     setting read. A parameter, a loop's variable and an element of a tuple
-    keep it too: each is a C++ local of its own.
+    keep it too in the first three cases: each is a C++ local of its own.
     """
     apart = bindings.below_a_namesake() | bindings.reads_a_namesake()
-    if not widened and not apart:
+    hiding = bindings.hiding_a_default()
+    if not widened and not apart and not hiding:
         return
     declared, taken, value_receivers = _script_declarations(program, bindings)
     count = Counter(name for _, name in declared)
@@ -663,7 +674,7 @@ def separate_namesakes(program, bindings, widened) -> None:
              if node_id in widened and count[name] > 1}
     own = {id(stmt) for stmt in program.body}
     keys = [key for key, (node, _) in declared.items()
-            if isinstance(node, VarDecl) and key[0] not in own
+            if key in hiding or isinstance(node, VarDecl) and key[0] not in own
             and (key in apart or key[1] in names)]
     if keys:
         _name_apart(program, bindings, declared, taken, value_receivers, keys)
