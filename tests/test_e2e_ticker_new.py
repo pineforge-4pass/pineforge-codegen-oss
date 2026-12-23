@@ -75,6 +75,35 @@ if namedValue > 0
     assert rows == ["3", "12"]
 
 
+@pytest.mark.parametrize("source", [
+    "syminfo.tickerid",
+    "syminfo.main_tickerid",
+    "ticker.standard(syminfo.tickerid)",
+    "ticker.new(syminfo.prefix, syminfo.ticker)",
+    "heldId",
+])
+def test_ticker_modify_chart_sources(source):
+    cpp = transpile(f'''//@version=6
+strategy("Chart source")
+heldId = syminfo.tickerid
+c = request.security(ticker.modify(tickerid={source}), "60", close)
+plot(c)
+''')
+    # Each id must select the chart evaluator even when the value is only shown.
+    assert 'register_security_eval(0, "60", input_tf_, false, false);' in cpp
+    assert "_pf_symbol_is_chart(" not in cpp
+
+
+def test_ticker_modify_chart_parameter():
+    cpp = transpile('''//@version=6
+strategy("Chart parameter")
+readChart(string id) => request.security(ticker.modify(id), "60", close)
+c = readChart(syminfo.tickerid)
+plot(c)
+''')
+    assert 'register_security_eval(0, "60", input_tf_, false, false);' in cpp
+
+
 def test_ticker_new_without_a_prefix_is_the_ticker():
     # docs/reference/conventions.md: an ID without a colon has an empty prefix,
     # and an empty prefix writes none.

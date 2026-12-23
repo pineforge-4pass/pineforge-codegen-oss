@@ -363,14 +363,27 @@ def is_ticker_new(node):
             and node.callee.object.name == "ticker" and node.callee.member == "new")
 
 
+def is_ticker_modify(node):
+    """A ``ticker.modify`` call that is not lowered as an id without data."""
+    return (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
+            and isinstance(node.callee.object, Identifier)
+            and node.callee.object.name == "ticker" and node.callee.member == "modify"
+            and _LOWERING_ANNOTATION not in (node.annotations or {}))
+
+
+_TICKER_SETTINGS = ("session", "adjustment", "backadjustment", "settlement_as_close")
+
+
 def bind_ticker_new(node):
-    """Keep unspecified modifiers distinct from every explicit value."""
+    """Bind the required symbol parts and the settings shared by both constructors."""
     from .method_binding import bind_method_call, signature_from_callable
 
-    names = ("prefix", "ticker", "session", "adjustment", "backadjustment",
-             "settlement_as_close")
+    required = ("tickerid",) if is_ticker_modify(node) else ("prefix", "ticker")
+    names = required + _TICKER_SETTINGS
     omitted = NaLiteral()
-    signature = signature_from_callable("ticker.new", names, (None, None) + (omitted,) * 4)
+    signature = signature_from_callable(
+        f"ticker.{node.callee.member}", names,
+        (None,) * len(required) + (omitted,) * len(_TICKER_SETTINGS))
     bound = bind_method_call(signature, node)
     return {key: arg for key, arg in zip(names, bound.args_by_param) if arg is not omitted}
 
@@ -387,6 +400,63 @@ def chart_ticker_new(index, node):
                 and id(value.object) not in index.refs):
             return False
     return True
+
+
+def chart_ticker_modify(index, node):
+    """Return the equivalent ticker.new arguments for a plain chart id.
+
+    Walk outwards from the last change. Each setting takes its nearest
+    explicit value; standard drops everything inside it except the symbol.
+    """
+    settings = {}
+    standard = False
+    seen = set()
+    while isinstance(node, FuncCall) and id(node) not in seen:
+        seen.add(id(node))
+        if not (isinstance(node.callee, MemberAccess)
+                and isinstance(node.callee.object, Identifier)
+                and node.callee.object.name == "ticker"
+                and id(node.callee.object) not in index.refs):
+            return None
+        if node.callee.member == "standard":
+            standard = True
+            node = index.immutable_source(ticker_symbol_arg(node))
+            continue
+        if not (is_ticker_modify(node) or chart_ticker_new(index, node)):
+            return None
+        args = bind_ticker_new(node)
+        if not standard:
+            for name in _TICKER_SETTINGS:
+                # ``na`` asks for no data of its own.
+                if name in args and not isinstance(args[name], NaLiteral):
+                    settings.setdefault(name, args[name])
+        if is_ticker_new(node):
+            break
+        node = index.immutable_source(args["tickerid"])
+    else:
+        if not (isinstance(node, MemberAccess) and is_chart_symbol(node)
+                and node.member != "ticker" and id(node.object) not in index.refs):
+            return None
+
+    def part(name):
+        return MemberAccess(object=Identifier(name="syminfo", loc=node.loc),
+                            member=name, loc=node.loc)
+
+    return {"prefix": part("prefix"), "ticker": part("ticker"), **settings}
+
+
+def keeps_chart_id(index, node) -> bool:
+    """Whether ``ticker.modify`` gives back the chart's own id as it was: it
+    takes that id and asks for no data setting."""
+    from .method_binding import MethodBindError
+
+    if not is_ticker_modify(node):
+        return False
+    try:
+        args = chart_ticker_modify(index, node)
+    except MethodBindError:
+        return False
+    return args is not None and args.keys() == {"prefix", "ticker"}
 
 
 def ticker_symbol_arg(node: FuncCall):
@@ -441,7 +511,7 @@ def resolve_ticker(expr, binding=None) -> ResolvedTicker:
         elif (isinstance(node, FuncCall) and isinstance(node.callee, MemberAccess)
               and ValueBindings.namespace_name(node.callee.object) == "ticker"):
             member = node.callee.member
-            if member == "new":
+            if member == "new" or is_ticker_modify(node):
                 value = ResolvedTicker(node)
             elif member in ("inherit", "standard", "heikinashi"):
                 target = ticker_symbol_arg(node)

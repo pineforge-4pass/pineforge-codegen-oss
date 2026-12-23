@@ -949,6 +949,8 @@ def test_ticker_new_chart_symbol_compiles():
 def test_ticker_modify_not_rejected():
     src = PRELUDE + 't = ticker.modify(syminfo.tickerid)\n'
     assert _errors(src) == []
+    # With no settings, the result is the original chart id.
+    assert "t = syminfo_.tickerid;" in transpile_full(src)["cpp"]
 
 
 def test_ticker_inherit_not_rejected():

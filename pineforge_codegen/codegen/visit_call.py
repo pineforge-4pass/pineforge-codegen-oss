@@ -180,7 +180,9 @@ from ..limits import iter_ast_nodes, syntax_children
 from ..loop_types import has_int_type
 from ..reference_casts import na_reference_cast_kind
 from ..request_objects import NOT_GIVEN_ANNOTATION
-from ..security_contexts import resolve_ticker, ticker_symbol_arg
+from ..security_contexts import (
+    bind_ticker_new, keeps_chart_id, resolve_ticker, ticker_symbol_arg,
+)
 from ..session_reads import exit_alert_texts, ignored_order_arguments
 from ..symbols import (
     SCALAR_TYPE_NAMES,
@@ -3180,6 +3182,9 @@ class CallVisitor:
         if namespace == "ticker":
             if func_name == "new":
                 return self._ticker_new(node)
+            # The chart's own id with no data setting is the id as it was.
+            if func_name == "modify" and keeps_chart_id(self._security_tf_inventory().index, node):
+                return self._visit_expr(bind_ticker_new(node)["tickerid"])
             target = ticker_symbol_arg(node)
             if func_name in self._ticker_id_calls and target is not None:
                 ids = [target]

@@ -70,7 +70,7 @@ from .external_requests import (
 )
 from .external_requests import _nodes as _walk_nodes
 from .security_contexts import (
-    bind_ticker_new, chart_ticker_new, ScriptIndex,
+    bind_ticker_new, chart_ticker_new, keeps_chart_id, ScriptIndex,
     _request_args, _request_currency, _request_name, _request_payload, is_chart_symbol,
     request_argument, request_parameters, resolve_barmerge_value, selection_values,
     ticker_symbol_arg,
@@ -1425,6 +1425,11 @@ class SupportChecker:
             self._visit_children(node)
             return
 
+        # The chart's own id with no data setting is the id as it was.
+        if full == "ticker.modify" and keeps_chart_id(self._request_value_index(), node):
+            self._visit_children(node)
+            return
+
         # A namespace has a fixed set of functions. A call of any other name is
         # refused below.
         if full in NO_DATA_TICKER_FUNC:
@@ -2345,6 +2350,10 @@ class SupportChecker:
         # still falls through.
         if isinstance(node, FuncCall):
             ns, fname = _qualified_name(node.callee)
+            # The chart's own id with no data setting is the id as it was.
+            if (ns == "ticker" and fname == "modify"
+                    and keeps_chart_id(self._request_value_index(), node)):
+                return True
             if ns == "ticker" and fname in ("inherit", "standard", "heikinashi"):
                 symbol = ticker_symbol_arg(node)
                 if symbol is not None:

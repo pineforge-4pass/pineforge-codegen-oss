@@ -118,7 +118,8 @@ float math = close
     ("ticker.linebreak(syminfo.tickerid, 3)", '"chart"', "PF-W1029", Level.WARNING),
     ('ticker.pointfigure(syminfo.tickerid, "hl", "ATR", 14, 3)', '"chart"', "PF-W1032",
      Level.WARNING),
-    ("ticker.modify(syminfo.tickerid)", '"chart"', "PF-W1030", Level.WARNING),
+    # The chart's own id with no data setting is the chart: another symbol.
+    ('ticker.modify("Y:DEF")', '"chart"', "PF-W1030", Level.WARNING),
 ])
 def test_a_function_of_pine_without_data_is_never_refused(place, line, call, other, code, level):
     converted = transpile_full(HEADER + place.format(call=call, other=other))
