@@ -998,6 +998,8 @@ class _Meanings(_CallTypes):
         ranked = [(self._distance(item, values), item, values) for item, values in choices]
         nearest = min(distance[:2] for distance, _, _ in ranked)
         ranked = [choice for choice in ranked if choice[0][:2] == nearest]
+        # The script's own method comes before one of a library that is as close.
+        ranked.sort(key=lambda choice: _library(choice[1]) != _library(home))
         # The one that is closest for every argument is meant, else the first.
         closest = tuple(map(min, zip(*(distance[2] for distance, _, _ in ranked))))
         distance, item, values = next(
