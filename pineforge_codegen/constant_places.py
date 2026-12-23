@@ -36,10 +36,10 @@ from .ast_nodes import (
 from .codegen import constant_fold
 from .codegen.run_stops import TEXT_UNIT_LIMIT
 from .errors import Phase
-from .left_grouping import _at, _has_parentheses, keep_together
+from .left_grouping import _at, _chain_at, _has_parentheses, keep_together
 from .library_inline import definition_dialect, is_source_form
 from .limits import iter_ast_nodes
-from .operator_chains import chain_operands, keep_written
+from .operator_chains import chain_operands, keep_written, turn_into
 from .security_contexts import replace_nodes
 from .symbols import PineType
 
@@ -203,13 +203,6 @@ def _operation(op, left, right):
     if op == "/" or float in kinds:
         return constant_fold._float_arithmetic(op, left, right)
     return constant_fold._FLOAT_ARITHMETIC[op](left, right)
-
-
-def _chain(operators, first, *rest):
-    """Operations one by one from the left, however long the chain."""
-    for op, right in zip(operators, rest):
-        first = _checked(_operation(op, first, right))
-    return first
 
 
 def _choice(condition, first, second):
@@ -510,9 +503,7 @@ class ConstantPlaces:
             case UnaryOp():
                 return self._made_of([node.operand], partial(_work_out, partial(_sign, node.op)))
             case BinOp():
-                operators, operands = zip(*chain_operands(node))
-                return self._made_of(
-                    operands, partial(_work_out, partial(_chain, operators[1:])))
+                return self._operations(node)
             case Ternary():
                 return self._made_of([node.condition, node.true_val, node.false_val],
                                      partial(_work_out, _choice))
@@ -535,6 +526,29 @@ class ConstantPlaces:
             for node, part in zip(nodes, parts):
                 self._end(node, part)
         return constant
+
+    def _operations(self, node):
+        """An operation, or a long chain of them. The constants that a chain begins
+        with end as one, as in the tree of a short chain."""
+        links = chain_operands(node)
+        parts = [self._value(operand) for _op, operand in links]
+        constant, count = parts[0], 1
+        for (op, _operand), part in zip(links[1:], parts[1:]):
+            longer = None if None in (constant, part) else _work_out(
+                partial(_operation, op), constant, part)
+            if longer is None:
+                break
+            constant, count = longer, count + 1
+        if count == len(links):
+            return constant
+        front = _chain_at(node, links[:count])
+        self._end(front, constant)
+        if count > 1 and id(front) in self.ends:
+            keep_written(node)
+            turn_into(node, _chain_at(node, [(None, front), *links[count:]]))
+        for (_op, operand), part in zip(links[count:], parts[count:]):
+            self._end(operand, part)
+        return None
 
     def _member(self, node):
         if not isinstance(node.object, Identifier):

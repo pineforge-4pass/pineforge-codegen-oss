@@ -149,6 +149,31 @@ def test_comparisons_use_the_first_result_then_each_boolean_in_order():
     assert f"{steps} return _pf_chain;" in cpp
 
 
+# The running script gets a constant with 16 places (tests/test_constant_places.py).
+# With one operand less, the chain is a short one once its constants are one number.
+@pytest.mark.parametrize("more", [NESTED, NESTED - 1])
+@pytest.mark.parametrize("constants,number,operand", [
+    # 0.30000000000000004
+    pytest.param("0.1 + 0.2", "0.3", " + px", id="a_sum"),
+    # 0.14285714285714285
+    pytest.param("1.0 / 7.0", "0.1428571428571428", " * px", id="a_quotient"),
+    # 0.42857142857142855. Only this end is rounded: 0.1428571428571428 * 3.0 is
+    # 0.4285714285714284.
+    pytest.param("1.0 / 7.0 * 3.0", "0.4285714285714285", " * px", id="three_constants"),
+])
+def test_the_constants_ahead_of_a_long_chain_are_one_number(constants, number, operand, more):
+    assert transpile(PARTS + f"result = {constants}{operand * more}\n") == transpile(
+        PARTS + f"result = {number}{operand * more}\n")
+
+
+def test_a_function_that_is_given_constants_takes_those_of_a_long_chain_whole():
+    # 1.0 / 7.0 * 7.0 is 1. The body has 0.1428571428571428 for what waits for the bar,
+    # and that times 7.0 is 0.9999999999999996.
+    part = "part(float x, float y) => 1.0 / 7.0 * x" + " * y" * NESTED + "\n"
+    assert transpile(PARTS + part + "result = part(7.0, 1.0)\n") == transpile(
+        PARTS + part + "result = 1.0\n")
+
+
 def _whole_value(node) -> int:
     if not isinstance(node, BinOp):
         return node
