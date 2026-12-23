@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from pineforge_codegen import transpile, transpile_full
+from pineforge_codegen import signatures, transpile, transpile_full
 from pineforge_codegen.analyzer import Analyzer
+from pineforge_codegen.codegen.order_shapes import settings_echo
 from pineforge_codegen.diagnostic_codes import render_diagnostic
 from pineforge_codegen.errors import CompileError, Level, Phase
 from pineforge_codegen.lexer import Lexer
 from pineforge_codegen.parser import Parser
 from tests._compile import run_emitted_tu
-from tests.test_order_shapes import receipt
+from tests._list_memory import without_list_memory
+from tests.test_order_shapes import RECEIPT_PATTERN, receipt
 from tests.test_source_host_config_codegen import _constructor
 from tests.test_strategy_capabilities import emitted_receipt
 
@@ -95,6 +99,67 @@ def _analyze(source: str):
     program = Parser(Lexer(source, filename="settings.pine").tokenize(),
                      source=source).parse()
     return Analyzer(program, filename="settings.pine").analyze()
+
+
+def test_strategy_defaults_cover_the_declaration_once():
+    params = signatures.STRATEGY_DECLARATION.primary.params
+    # Only the title is required. Even an inherited value has an omission rule.
+    assert [p.name for p in params if p.default is None] == ["title"]
+    assert not [p.name for p in params if p.default is signatures.NA]
+    assert list(signatures.STRATEGY_PARAMS_BY_NAME) == [p.name for p in params]
+    for param in params:
+        assert signatures.STRATEGY_PARAMS_BY_NAME[param.name] is param
+
+
+def test_omitted_quantity_type_reaches_constructor_and_order_shapes(monkeypatch):
+    params = signatures.STRATEGY_DECLARATION.primary.params
+    quantity = next(p for p in params if p.name == "default_qty_type")
+    monkeypatch.setattr(quantity, "default", "strategy.cash")
+    source = _source('strategy("x")', body="")
+    # The host calls this enum CASH and the order receipt calls it cash.
+    assert "cfg.default_qty_type = static_cast<int>(QtyType::CASH);" in _constructor(transpile(source))
+    assert receipt("", source)["settings"]["default_qty_type"] == "cash"
+    # With no constructor writes to echo, the receipt still uses the same setting.
+    assert settings_echo(())[0]["default_qty_type"] == "cash"
+
+
+def test_omitted_close_processing_reaches_both_receipts(monkeypatch):
+    params = signatures.STRATEGY_DECLARATION.primary.params
+    close = next(p for p in params if p.name == "process_orders_on_close")
+    monkeypatch.setattr(close, "default", True)
+    source = _source('strategy("x")', body="")
+    assert emitted_receipt(source)["declarations"]["process_orders_on_close"] is True
+    assert receipt("", source)["process_orders_on_close"] is True
+
+
+def test_bare_strategy_receipts():
+    result = transpile_full(_source('strategy("x")', body=""))
+    # Only the title was supplied, even though the constructor needs sizing defaults.
+    assert result["strategyParams"] == {"title": "x"}
+    documents = re.findall(RECEIPT_PATTERN, without_list_memory(result["cpp"]))
+    assert len(documents) == 4, f"NOT COMPARED: expected 4 embedded receipts, got {len(documents)}"
+    # The original capabilities receipt includes the two chart timeframe fields.
+    assert json.loads(documents[0]) == (
+        '{"declarations":{"backtest_fill_limits_assumption":0,"calc_on_every_history_tick":false,'
+        '"calc_on_every_tick":false,"calc_on_order_fills":false,"currency":"currency.NONE",'
+        '"dynamic_requests":true,"fill_orders_on_standard_ohlc":false,"process_orders_on_close":false,'
+        '"timeframe":"","timeframe_gaps":true,"use_bar_magnifier":false},"requests":[],'
+        '"requirements":{"auxiliary_security_feeds":false,"fx_curve":false,'
+        '"historical_probe_overrides":false,"intrabar_persistence":false,"native_security_feeds":false,'
+        '"recorded_series":false},"unresolved":[],"version":1}'
+    )
+    # The standard host reads and settings in test_order_shapes, with no order sites.
+    assert json.loads(documents[2]) == (
+        '{"calls":[],"entry_ids":{"long":0,"multi_site":0,"shared":0,"short":0},'
+        '"host_reads":["commit_script_state","config_","configure_pine_strategy","fill_report",'
+        '"inputs_","last_error","last_error_","on_source_bar","override_","prepare_script_run",'
+        '"restore_script_state","run","set_input","set_magnifier_volume_weighted",'
+        '"set_strategy_override","set_trade_history_streamable","snapshot_script_state"],'
+        '"process_orders_on_close":false,"settings":{"close_entries_rule":"FIFO",'
+        '"commission_type":"percent","commission_value":0.0,"default_qty_type":"percent_of_equity",'
+        '"default_qty_value":100.0,"initial_capital":100000.0,"margin_long":100.0,'
+        '"margin_short":100.0,"pyramiding":1,"slippage":0},"unmodeled":[],"version":1}'
+    )
 
 
 def _run(cpp: str, *, distinct_prices: bool = False):

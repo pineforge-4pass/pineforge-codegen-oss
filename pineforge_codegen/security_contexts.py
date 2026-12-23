@@ -149,6 +149,7 @@ from .parser import short_circuits
 from .pine_spelling import input_binding_names, is_input_call
 from .signatures import (
     BUILTIN_VARIABLES, INPUT_FUNCTIONS, REQUEST_VALUE_FUNCTIONS, SECURITY_LOWER_TF,
+    STRATEGY_PARAMS_BY_NAME,
 )
 from .symbols import PineType
 
@@ -308,8 +309,11 @@ def dynamic_requests_enabled(program: Program, reassigned_names=frozenset()) -> 
     for stmt in program.body:
         if isinstance(stmt, StrategyDecl):
             from .codegen.strategy_declaration import strategy_setting
-            return strategy_setting(program, stmt, "dynamic_requests", reassigned_names) is not False
-    return True
+            value = strategy_setting(program, stmt, "dynamic_requests", reassigned_names)
+            if value is not None:
+                return value is not False
+            break
+    return STRATEGY_PARAMS_BY_NAME["dynamic_requests"].default
 
 
 def _fixed_input(member: str) -> bool:

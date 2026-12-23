@@ -11,13 +11,13 @@ from ..ast_nodes import (
     MemberAccess, MethodDef, NaLiteral, NumberLiteral, StringLiteral, SwitchStmt,
     TupleAssign, UnaryOp, VarDecl, WhileStmt,
 )
+from ..builtin_constants import CONSTANT_GROUPS
 from ..limits import MAX_NESTING_DEPTH, iter_ast_nodes, syntax_children
-from ..signatures import STRATEGY_SIZING_CONSTANTS
+from ..signatures import STRATEGY_PARAMS_BY_NAME, STRATEGY_SIZING_CONSTANTS
 from .capabilities import READ_ONLY_STRATEGY_CALLS, _expression
 from .constant_values import ConstantResolver
 from .helpers import SECURITY_SERIES_MARK
 from .host_members import HOST_MEMBER_NAMES
-from .tables import PINE_V6_STRATEGY_DEFAULTS
 
 
 NUMERIC_PARAMETERS = frozenset((
@@ -29,19 +29,15 @@ ENUM_VALUES = {
     "strategy.oca.none": 0, "strategy.oca.cancel": 1, "strategy.oca.reduce": 2,
     **{name: item.host_value for name, item in STRATEGY_SIZING_CONSTANTS.items()},
 }
-SETTING_DEFAULTS = {
-    "initial_capital": PINE_V6_STRATEGY_DEFAULTS["initial_capital"],
-    "default_qty_type": PINE_V6_STRATEGY_DEFAULTS["default_qty_type"].removeprefix("strategy."),
-    "default_qty_value": PINE_V6_STRATEGY_DEFAULTS["default_qty_value"],
-    "pyramiding": 1, "commission_type": "percent", "commission_value": 0.0,
-    "slippage": 0, "margin_long": 100.0, "margin_short": 100.0,
-    "close_entries_rule": "FIFO",
-}
+_ORDER_SETTINGS = (
+    "initial_capital", "default_qty_type", "default_qty_value", "pyramiding",
+    "commission_type", "commission_value", "slippage", "margin_long", "margin_short",
+    "close_entries_rule",
+)
 SETTING_ENUMS = {
-    "QtyType::FIXED": "fixed", "QtyType::PERCENT_OF_EQUITY": "percent_of_equity",
-    "QtyType::CASH": "cash", "CommissionType::PERCENT": "percent",
-    "CommissionType::CASH_PER_ORDER": "cash_per_order",
-    "CommissionType::CASH_PER_CONTRACT": "cash_per_contract",
+    **{f"QtyType::{item.host_name}": name.rpartition(".")[2]
+       for name, item in STRATEGY_SIZING_CONSTANTS.items()},
+    **{f"CommissionType::{name.upper()}": name for name in CONSTANT_GROUPS["strategy.commission"]},
 }
 CPP_TOKENS = re.compile(
     r'R"(?P<delimiter>[^ ()\\\t\r\n]{0,16})\(.*?\)(?P=delimiter)"'
@@ -410,8 +406,12 @@ def _site_facts(ast, mutable_globals, recorded_nodes):
 
 
 def settings_echo(constructor):
-    settings = dict(SETTING_DEFAULTS)
-    pooc = False
+    settings = {}
+    for name in _ORDER_SETTINGS:
+        default = STRATEGY_PARAMS_BY_NAME[name].default
+        # The receipt uses the last word of a Pine constant, e.g. strategy.cash → cash.
+        settings[name] = default.rpartition(".")[2] if isinstance(default, str) else default
+    pooc = STRATEGY_PARAMS_BY_NAME["process_orders_on_close"].default
     for statement in constructor:
         match = re.fullmatch(r"        cfg\.(\w+) = (.*);", statement)
         if match is None:

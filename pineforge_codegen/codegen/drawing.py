@@ -1214,8 +1214,8 @@ class DrawingVisitor:
 
     def _compute_drawing_caps(self) -> dict:
         """How many drawings of each collected kind a collection leaves: the count
-        in the strategy() header, or 50. Linefills go by the count of lines. A
-        script that makes none of them, or has no polyline, needs no collector."""
+        in the strategy() header, or its default. Linefills go by the count of
+        lines. A script that makes none of them, or has no polyline, needs no collector."""
         from ..ast_nodes import StrategyDecl
         from ..pine_spelling import expr_start
         from .strategy_declaration import strategy_arguments
@@ -1225,7 +1225,8 @@ class DrawingVisitor:
             header_field["linefill"] = "max_lines_count"
         if self._uses_polyline:
             header_field["polyline"] = "max_polylines_count"
-        caps = dict.fromkeys(header_field, 50)
+        caps = {key: sigs.STRATEGY_PARAMS_BY_NAME[field].default
+                for key, field in header_field.items()}
         for node in self._walk_ast(self.ctx.ast):
             if isinstance(node, StrategyDecl):
                 arguments = strategy_arguments(node)

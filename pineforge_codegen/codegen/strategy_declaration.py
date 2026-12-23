@@ -14,7 +14,8 @@ from ..intrinsic_binding import number_range_refusal, signature_problem, signatu
 from ..loop_types import LoopTypeSources, has_float_type
 from ..pine_spelling import expr_start
 from ..signatures import (
-    MATH_CONSTANTS, STRATEGY_DECLARATION, STRATEGY_PARAMETERS, STRATEGY_SIZING_CONSTANTS,
+    MATH_CONSTANTS, STRATEGY_DECLARATION, STRATEGY_PARAMETERS,
+    STRATEGY_PARAMS_BY_NAME, STRATEGY_SIZING_CONSTANTS,
 )
 from ..symbols import PineType
 from .constant_fold import (
@@ -37,7 +38,6 @@ _NAMED_CONSTANTS = {
        if constant.type_spec.kind == "primitive" or name.startswith("scale.")},
     **{f"math.{name}": value for name, value in MATH_CONSTANTS.items()},
 }
-_PARAMETERS = {parameter.name: parameter for parameter in STRATEGY_DECLARATION.primary.params}
 # Settings that take a word, and for each word the constant that holds it as its
 # own text. The text need not be the constant's name: strategy.cash is
 # "cash_per_order". The scale constants have a type of their own, so no text
@@ -205,7 +205,7 @@ def resolve_strategy_declarations(ctx, bindings, reassigned_names, filename, bud
                         filename=filename,
                     )
                 if type(value) in (int, float):
-                    parameter = _PARAMETERS[name]
+                    parameter = STRATEGY_PARAMS_BY_NAME[name]
                     if parameter.pine_type is PineType.INT:
                         value = whole_number(argument, name, value)
                     refusal = number_range_refusal("strategy", parameter, value)

@@ -6,7 +6,7 @@ TradingView changed three Pine v6 ``strategy()`` defaults around
 ``default_qty_value`` is 100 whatever the quantity type. The source host's own
 ``PineStrategyConfig`` defaults are the old values (1000000, ``strategy.fixed``,
 1), so the constructor declares the three for a script that omits them
-(``PINE_V6_STRATEGY_DEFAULTS``). ``fixtures/strategy_defaults`` holds
+(``STRATEGY_HOST_OVERRIDES``). ``fixtures/strategy_defaults`` holds
 TradingView's own tapes of seven synthetic probes on BINANCE:ETHUSDT.P 15 (see
 its README): one per omitted parameter, all three omitted at once, and two
 that declare every one of them.

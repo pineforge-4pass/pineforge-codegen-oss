@@ -85,7 +85,9 @@ from __future__ import annotations
 
 import re
 
-from ..signatures import STRATEGY_SIZING_CONSTANTS
+from ..signatures import (
+    STRATEGY_HOST_OVERRIDES, STRATEGY_PARAMS_BY_NAME, STRATEGY_SIZING_CONSTANTS,
+)
 from .run_stops import RUN_STOP_SHIMS_CPP, TIMEZONE_STOP_SHIM_CPP, constant_history_stop
 
 from ..ast_nodes import (
@@ -103,7 +105,6 @@ from .tables import (
     BAR_SERIES_PUSH,
     DRAWING_TYPE_TO_CPP,
     PINE_TYPE_TO_CPP,
-    PINE_V6_STRATEGY_DEFAULTS,
     ROUND_STEPS_CPP,
     ROUND_STEPS_MARKER,
     RUNTIME_REGISTER_SECURITY_EVAL_FN,
@@ -1558,8 +1559,10 @@ class TopLevelEmitter:
             "        pineforge::source::PineStrategyHost::attach_pine_execution_adapter();",
             "        pineforge::source::PineStrategyConfig cfg{};",
         ]
-        # Strategy params that map to the source host's config surface.
-        sp = self.ctx.strategy_params
+        # Supply only the defaults that differ from the host's. Keep the
+        # script's own argument list intact for callers of transpile_full().
+        sp = {name: STRATEGY_PARAMS_BY_NAME[name].default for name in STRATEGY_HOST_OVERRIDES}
+        sp.update(self.ctx.strategy_params)
 
         if sp.get("process_orders_on_close") is True:
             ctor_body.append("        cfg.process_orders_on_close = true;")
@@ -1579,13 +1582,7 @@ class TopLevelEmitter:
         if type(bfla) is int and bfla > 0:
             ctor_body.append(f"        cfg.backtest_fill_limits_assumption = {bfla};")
 
-        # An omitted initial_capital / default_qty_type / default_qty_value is
-        # TradingView's Pine v6 default, not the host's (see
-        # PINE_V6_STRATEGY_DEFAULTS); a declared argument is emitted as before.
-        def declared_or_v6_default(key: str):
-            return sp[key] if key in sp else PINE_V6_STRATEGY_DEFAULTS[key]
-
-        initial_capital = declared_or_v6_default("initial_capital")
+        initial_capital = sp.get("initial_capital")
         if isinstance(initial_capital, (int, float)):
             ctor_body.append(f"        cfg.initial_capital = {float(initial_capital)};")
 
@@ -1594,13 +1591,13 @@ class TopLevelEmitter:
             name: f"QtyType::{item.host_name}"
             for name, item in STRATEGY_SIZING_CONSTANTS.items()
         }
-        qty_type = declared_or_v6_default("default_qty_type")
+        qty_type = sp.get("default_qty_type")
         if qty_type in qty_type_map:
             ctor_body.append(
                 f"        cfg.default_qty_type = static_cast<int>({qty_type_map[qty_type]});"
             )
 
-        qty_value = declared_or_v6_default("default_qty_value")
+        qty_value = sp.get("default_qty_value")
         if isinstance(qty_value, (int, float)):
             ctor_body.append(f"        cfg.default_qty_value = {float(qty_value)};")
 
@@ -1851,7 +1848,8 @@ class TopLevelEmitter:
             elif info["sec_id"] in numbers:
                 said.append(f'{{false, "", {number}}}')
         declared = self.ctx.strategy_params.get("calc_bars_count")
-        least = declared if type(declared) is int else 0
+        least = (declared if type(declared) is int
+                 else STRATEGY_PARAMS_BY_NAME["calc_bars_count"].default)
         lines.extend([
             "    int last_chart_bars() const override {",
             "        return chart_bars_asked_for({",

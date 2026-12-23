@@ -12,6 +12,7 @@ Each signature specifies:
 
 from __future__ import annotations
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any
 
 from .builtin_constants import CONSTANTS
@@ -395,30 +396,48 @@ _NOT_NEGATIVE = NumberRange(0)
 _PERCENT = NumberRange(0, 100)
 _TO_A_MILLION = NumberRange(0, 1_000_000)
 
-# The declaration's parameters in TradingView's order, shared by binding,
-# the checks of its settings and metadata.
+
+class InheritedDefault(Enum):
+    """A strategy setting whose value comes from the script or the chart."""
+    TITLE = "title"
+    PRECISION = "chart precision"
+
+
+CURRENCY_NONE = "currency.NONE"
+
+# Pine v6 defaults in TradingView's parameter order. The title is required.
+# Keep named constants in Pine spelling, just as for an explicit argument.
 STRATEGY_DECLARATION = _func("strategy", _sig([
-    ("title", S), ("shorttitle", S, NA), ("overlay", B, NA), ("format", S, NA),
-    ("precision", I, NA), ("scale", PineType.UNKNOWN, NA),
-    ("pyramiding", I, NA, _TO_A_MILLION),
-    ("calc_on_order_fills", B, NA), ("calc_on_every_tick", B, NA),
-    ("max_bars_back", I, NA),
-    ("backtest_fill_limits_assumption", I, NA, _TO_A_MILLION),
-    ("default_qty_type", S, NA), ("default_qty_value", F, NA, _NOT_NEGATIVE),
-    ("initial_capital", F, NA, _NOT_NEGATIVE), ("currency", S, NA),
-    ("slippage", I, NA, NumberRange(0, 1_000_000, "PF-E5103")),
-    ("commission_type", S, NA), ("commission_value", F, NA, _NOT_NEGATIVE),
-    ("process_orders_on_close", B, NA), ("close_entries_rule", S, NA),
-    ("margin_long", F, NA, NumberRange(0, code="PF-E5104")),
-    ("margin_short", F, NA, NumberRange(0, code="PF-E5104")),
-    ("explicit_plot_zorder", B, NA), ("max_lines_count", I, NA),
-    ("max_labels_count", I, NA), ("max_boxes_count", I, NA),
-    ("calc_bars_count", I, NA), ("risk_free_rate", F, NA),
-    ("use_bar_magnifier", B, NA), ("fill_orders_on_standard_ohlc", B, NA),
-    ("max_polylines_count", I, NA), ("dynamic_requests", B, NA),
-    ("behind_chart", B, NA), ("calc_on_every_history_tick", B, NA),
+    ("title", S), ("shorttitle", S, InheritedDefault.TITLE),
+    ("overlay", B, False), ("format", S, "format.inherit"),
+    ("precision", I, InheritedDefault.PRECISION), ("scale", PineType.UNKNOWN, "scale.right"),
+    ("pyramiding", I, 1, _TO_A_MILLION),
+    ("calc_on_order_fills", B, False), ("calc_on_every_tick", B, False),
+    ("max_bars_back", I, 0),  # Automatic history size.
+    ("backtest_fill_limits_assumption", I, 0, _TO_A_MILLION),
+    ("default_qty_type", S, "strategy.percent_of_equity"),
+    ("default_qty_value", F, 100.0, _NOT_NEGATIVE),
+    ("initial_capital", F, 100000.0, _NOT_NEGATIVE), ("currency", S, CURRENCY_NONE),
+    ("slippage", I, 0, NumberRange(0, 1_000_000, "PF-E5103")),
+    ("commission_type", S, "strategy.commission.percent"),
+    ("commission_value", F, 0.0, _NOT_NEGATIVE),
+    ("process_orders_on_close", B, False), ("close_entries_rule", S, "FIFO"),
+    ("margin_long", F, 100.0, NumberRange(0, code="PF-E5104")),
+    ("margin_short", F, 100.0, NumberRange(0, code="PF-E5104")),
+    ("explicit_plot_zorder", B, False), ("max_lines_count", I, 50),
+    ("max_labels_count", I, 50), ("max_boxes_count", I, 50),
+    ("calc_bars_count", I, 0), ("risk_free_rate", F, 2.0),
+    ("use_bar_magnifier", B, False), ("fill_orders_on_standard_ohlc", B, False),
+    ("max_polylines_count", I, 50), ("dynamic_requests", B, True),
+    ("behind_chart", B, True), ("calc_on_every_history_tick", B, False),
 ], ret=VOID), keyword_names_verified=True)
-STRATEGY_PARAMETERS = tuple(STRATEGY_DECLARATION.param_names)
+STRATEGY_PARAMS_BY_NAME = {p.name: p for p in STRATEGY_DECLARATION.primary.params}
+STRATEGY_PARAMETERS = tuple(STRATEGY_PARAMS_BY_NAME)
+
+# PineStrategyConfig still starts with the values from before TradingView's
+# September 2026 change. The constructor supplies these even when omitted.
+# The quantity value applies to every sizing type (tests/fixtures/strategy_defaults).
+STRATEGY_HOST_OVERRIDES = frozenset({"initial_capital", "default_qty_type", "default_qty_value"})
 
 STRATEGY_FUNCTIONS: dict[str, IntrinsicFunc] = {}
 

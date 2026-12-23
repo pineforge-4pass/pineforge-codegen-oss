@@ -10,25 +10,17 @@ from ..limits import iter_ast_nodes
 from ..pine_spelling import AUTHORED_SCRIPT_NAMES
 from ..requested_lines import authored_payload
 from ..security_contexts import WRITTEN_PAYLOAD_ANNOTATION
-from ..signatures import STRATEGY_PARAMETERS
+from ..signatures import CURRENCY_NONE, STRATEGY_PARAMETERS, STRATEGY_PARAMS_BY_NAME
 from .strategy_declaration import DECLARATION_VALUES, strategy_arguments
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 
 
-DECLARATION_DEFAULTS = {
-    "calc_on_every_tick": False,
-    "calc_on_order_fills": False,
-    "process_orders_on_close": False,
-    "use_bar_magnifier": False,
-    "fill_orders_on_standard_ohlc": False,
-    "backtest_fill_limits_assumption": 0,
-    "currency": "currency.NONE",
-    "timeframe": "",
-    "timeframe_gaps": True,
-    "dynamic_requests": True,
-    "calc_on_every_history_tick": False,
-}
+_CAPABILITY_PARAMETERS = (
+    "calc_on_every_tick", "calc_on_order_fills", "process_orders_on_close",
+    "use_bar_magnifier", "fill_orders_on_standard_ohlc", "backtest_fill_limits_assumption",
+    "currency", "dynamic_requests", "calc_on_every_history_tick",
+)
 
 READ_ONLY_STRATEGY_CALLS = frozenset(
     f"strategy.{namespace}.{accessor}"
@@ -206,7 +198,9 @@ def _live_flags_behind_requests(emitter, flags: set[str]) -> set[str]:
 
 
 def capabilities_documents(emitter) -> tuple[str, str]:
-    declarations = dict(DECLARATION_DEFAULTS)
+    declarations = {name: STRATEGY_PARAMS_BY_NAME[name].default for name in _CAPABILITY_PARAMETERS}
+    # The receipt includes chart timeframe fields that strategy() does not accept.
+    declarations.update(timeframe="", timeframe_gaps=True)
     unresolved = []
     requests = []
     lower_symbols = {}
@@ -221,16 +215,15 @@ def capabilities_documents(emitter) -> tuple[str, str]:
                 value, valid = _literal(argument)
                 if name in resolved and not isinstance(argument, NaLiteral):
                     value, valid = resolved[name], True
-                default = DECLARATION_DEFAULTS.get(name)
-                if name in DECLARATION_DEFAULTS:
-                    valid &= type(value) is type(default)
+                if name in _CAPABILITY_PARAMETERS:
+                    valid &= type(value) is type(STRATEGY_PARAMS_BY_NAME[name].default)
                     if name == "backtest_fill_limits_assumption":
                         valid = (type(value) is int and value >= 0) or (
                             type(value) is float and math.isfinite(value) and value >= 0 and value == int(value))
                         if valid:
                             value = int(value)
                     declarations[name] = value
-                if not valid or name not in STRATEGY_PARAMETERS and name not in DECLARATION_DEFAULTS:
+                if not valid or name not in STRATEGY_PARAMETERS:
                     unresolved.append(name)
         elif isinstance(node, VarDecl):
             intrabar |= node.is_varip
@@ -334,7 +327,7 @@ def capabilities_documents(emitter) -> tuple[str, str]:
     requirements = {
         "auxiliary_security_feeds": auxiliary,
         "native_security_feeds": False,
-        "fx_curve": rates or declarations["currency"] != "currency.NONE",
+        "fx_curve": rates or declarations["currency"] != CURRENCY_NONE,
         "recorded_series": recorded,
         "historical_probe_overrides": False,
         "intrabar_persistence": intrabar,
