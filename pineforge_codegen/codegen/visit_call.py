@@ -206,7 +206,7 @@ from .drawing import (
 )
 from .helpers import (
     color_alpha_cast, cpp_is_plain_read, evaluate_args_once,
-    int64_array, na_preserving_int_cast, pine_truth_cast,
+    na_preserving_int_cast, pine_truth_cast,
 )
 from .id_sites import BUILTIN_NAMESPACES
 from .memory_sites import _Script, note_list
@@ -3177,13 +3177,8 @@ class CallVisitor:
                 value = (self._security_series_tf_value(chosen, node)
                          if chosen.get("series_tf_sites")
                          else self._request_value_cpp(chosen))
-                value = self._security_by_candles(node, chosen, value)
-                if not chosen["is_lower_tf_array"]:
-                    return self._request_parts_in_doubles(chosen, value)
-                if (id(node) in self._array_widths.converted_requests
-                        and not self._element_is_double(TypeSpec.primitive("int64"))):
-                    return int64_array(value)
-                return value
+                return self._request_as_read(
+                    node, chosen, self._security_by_candles(node, chosen, value))
             # request.earnings / dividends / splits / financial reading the
             # series recorded under their key (external_requests).
             if RECORDED_KEY_ANNOTATION in (node.annotations or {}):

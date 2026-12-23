@@ -100,8 +100,8 @@ from .constant_fold import fold_constant_expression
 from .heikinashi import program_forms_candles
 from .helpers import (
     _CPP_COMMENT_OR_LITERAL as _SECURITY_CPP_LITERALS,
-    NA_PRESERVING_INT_TYPES, checked_int_length, cpp_code_only, na_preserving_int_cast,
-    pine_index_int_cast, requested_string_global, unary_sign_cpp,
+    NA_PRESERVING_INT_TYPES, checked_int_length, cpp_code_only, int64_array,
+    na_preserving_int_cast, pine_index_int_cast, requested_string_global, unary_sign_cpp,
 )
 from .marked_calls import StatementWalk, _led_to
 from .memory_sites import note_list
@@ -109,8 +109,8 @@ from .request_sources import RequestSources
 from .run_stops import list_room
 from ..session_reads import emitted_session_reads, is_builtin_history
 from ..security_contexts import (
-    GLOBAL_ANNOTATION, ScriptIndex, TIMEFRAME_SOURCES_ANNOTATION, UNREACHED_ANNOTATION,
-    _FIXED_INPUT_KINDS, _request_args, _request_name, _request_payload,
+    GLOBAL_ANNOTATION, OBJECT_PARTS_ANNOTATION, ScriptIndex, TIMEFRAME_SOURCES_ANNOTATION,
+    UNREACHED_ANNOTATION, _FIXED_INPUT_KINDS, _request_args, _request_name, _request_payload,
     context_key, is_ticker_new, names_written_below, plan_security_rebind_stmt, request_argument,
     request_key, written_array,
 )
@@ -912,6 +912,196 @@ class SecurityEmitter:
             self._security_tf_mutable_reads = registration_reads
         self._security_calls.extend(extras)
         self._promote_nested_runtime_requests()
+        self._instance_inner_requests()
+
+    def _requests_in(self, roots) -> list[dict]:
+        """The requests a calculation of ``roots`` makes, through the functions
+        it calls and the variables it reads too. What such a request calculates
+        belongs to that request."""
+        index = self._security_tf_inventory().index
+        found: dict[int, dict] = {}
+        seen: set[int] = set()
+        pending = list(roots)
+        while pending:
+            node = pending.pop()
+            if node is None or id(node) in seen:
+                continue
+            seen.add(id(node))
+            if isinstance(node, Identifier):
+                binding = index.refs.get(id(node))
+                declaration = index.decls.get(binding)
+                if declaration is not None:
+                    pending.append(declaration.value)
+                elif binding is not None and binding[0] == "global":
+                    # A name of a tuple stands for the tuple.
+                    pending.append(self.ctx.global_expr_map.get(node.name))
+                pending.extend(write.value for write in index.writes.get(binding, ()))
+            elif isinstance(node, FuncCall):
+                request = self._security_call_for_request(node) if _request_name(node) else None
+                if request is not None and not request.get("dead"):
+                    found[request["sec_id"]] = request
+                called = self._func_info_map.get(index.call_target(node))
+                if called is not None:
+                    pending.append(called.node)
+            pending.extend(self._security_dependency_children(node))
+        return list(found.values())
+
+    def _security_asks_chart_timeframe(self, item: dict) -> bool:
+        """Whether a request is written with the timeframe of its caller."""
+        from ..request_discovery import _is_timeframe_period
+
+        timeframe = self._security_tf_inventory().index.immutable_source(item["tf_node"])
+        return ((isinstance(timeframe, StringLiteral) and not timeframe.value)
+                or _is_timeframe_period(timeframe))
+
+    def _instance_inner_requests(self) -> None:
+        """Calculate a request inside another one on the bars of that one.
+
+        A request set up before the run is calculated beside the chart, bar by
+        bar. Another request's expression runs as on a chart of its own
+        timeframe, and so must every request in it: it gets an evaluator that
+        is set up where the expression runs, like one whose timeframe only the
+        run finds. The chart keeps its own request beside it. A request of the
+        chart's own timeframe runs on the chart's bars. One of another symbol
+        or of Heikin-Ashi bars still reads the chart's requests, and one that
+        asks for another symbol in the outer timeframe is still the chart's: a
+        warning says so. Where the id chooses the candles during the run, a
+        request that asks for others stops when it chooses Heikin-Ashi ones.
+        """
+        calls = self._security_calls
+        if len(calls) < 2:
+            return
+
+        def has_own_feed(item) -> bool:
+            return bool(item.get("foreign") and not item.get("chart_only"))
+
+        roots = [stmt for stmt in self.ctx.ast.body if not isinstance(stmt, (FuncDef, MethodDef))]
+        roots.extend(pragma.expr_node for pragma in self.ctx.pf_trace_pragmas or ())
+        read_by_chart: set[int] = set()
+        kept_on_chart: dict[int, dict] = {}
+        outers: list[dict] = []
+        seen: set[tuple[int, bool]] = set()
+        pending = [(request, True) for request in self._requests_in(roots)]
+        while pending:
+            request, on_chart = pending.pop()
+            if (request["sec_id"], on_chart) in seen:
+                continue
+            seen.add((request["sec_id"], on_chart))
+            # The timeframes and the candles it can have.
+            sites = [item for item in calls if item["expr_node"] is request["expr_node"]
+                     and bool(item.get("is_lower_tf_array")) == bool(request.get("is_lower_tf_array"))]
+            inner_requests = self._requests_in((request["expr_node"],))
+            inner_on_chart = set()
+            for site in sites:
+                other_bars = has_own_feed(site) or bool(site.get("heikinashi"))
+                if on_chart or other_bars:
+                    read_by_chart.add(site["sec_id"])
+                if on_chart and other_bars and not site.get("beside_plain"):
+                    site["reads_chart_requests"] = True
+                    kept_on_chart.update(
+                        (inner["sec_id"], inner) for inner in inner_requests
+                        if not (inner.get("heikinashi") or inner.get("runtime_context"))
+                        and (not has_own_feed(inner) or self._security_asks_chart_timeframe(inner)))
+                chart_bars = other_bars or (on_chart and self._security_asks_chart_timeframe(site))
+                inner_on_chart.add(chart_bars)
+                if on_chart and not chart_bars and not site.get("runtime_context"):
+                    outers.append(site)
+            pending.extend((inner, chart_bars) for chart_bars in sorted(inner_on_chart)
+                           for inner in inner_requests)
+        while outers:
+            outer = outers.pop()
+            if outer.get("own_inner_requests"):
+                continue
+            outer["own_inner_requests"] = True
+            for inner in self._requests_in((outer["expr_node"],)):
+                if has_own_feed(inner) and self._security_asks_chart_timeframe(inner):
+                    kept_on_chart[inner["sec_id"]] = inner
+                if has_own_feed(inner) or inner.get("heikinashi"):
+                    continue
+                if not inner.get("runtime_context") and "inside_request" not in inner:
+                    self._security_request_inside(inner, inner["sec_id"] in read_by_chart)
+                inside = inner.get("inside_request")
+                outers.append(inner if inside is None else calls[inside])
+        self._security_inner_on_chart = set()
+        for inner in kept_on_chart.values():
+            inner["kept_on_chart"] = True
+            self._security_warn_inner_on_chart(inner)
+        # A body that asks for one can now run on the requested bar.
+        self._security_body_expression_cache = {}
+        self._security_global_value_cache = {}
+
+    def _security_warn_inner_on_chart(self, request: dict) -> None:
+        """Warn once of a request inside another one that the chart's stands for."""
+        if request["sec_id"] in self._security_inner_on_chart:
+            return
+        self._security_inner_on_chart.add(request["sec_id"])
+        self._codegen_warning(
+            request["expr_node"],
+            "A request inside another request is calculated as on the chart, because it "
+            "cannot run on the bars of the outer request, where TradingView evaluates it.",
+            "Write it as a request of its own, outside the other one, with its symbol and "
+            "timeframe.")
+
+    def _security_check_chart_variables(self, root, args: tuple, chart: set[int]) -> None:
+        """Where the visitor reads a variable of ``root`` on the chart's bar, a
+        request that gives its value is the chart's too: warn of it. An object
+        that a request gives is refused: nothing else reads one there."""
+        sec_id, mutable_names, bindings = args[0], args[4] or (), args[5] or ()
+        outer = self._security_calls[sec_id]
+        if not (outer.get("own_inner_requests") or outer.get("reads_chart_requests")):
+            return
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            pending.extend(self._security_dependency_children(node))
+            if (not isinstance(node, Identifier) or node.name in mutable_names
+                    or not self._security_identifier_is_global_binding(node)
+                    or id(node) not in chart
+                    and self._security_fallback_owns(node, bindings, sec_id)):
+                continue
+            for request in self._requests_in((node,)):
+                if OBJECT_PARTS_ANNOTATION in (request["expr_node"].annotations or {}):
+                    self._codegen_error(
+                        node, f"the payload reads '{node.name}' on the chart's bar")
+                if not (request.get("heikinashi")
+                        or request.get("foreign") and not request.get("chart_only")):
+                    self._security_warn_inner_on_chart(request)
+
+    def _security_request_inside(self, request: dict, read_by_chart: bool) -> None:
+        """Set ``request`` up inside other requests: as a copy where the chart
+        reads it too, else only there."""
+        inside = request
+        if read_by_chart:
+            inside = {**request, "sec_id": len(self._security_calls), "series_tf_extra": True}
+            inside.pop("own_inner_requests", None)
+            self._security_calls.append(inside)
+            request["inside_request"] = inside["sec_id"]
+        inside["inner_request"] = inside["runtime_context"] = True
+        inside["series_tf_sites"] = [inside["sec_id"]]
+        inside.setdefault("series_tf_state_node", request["tf_node"])
+        inside.pop("series_tf_invalid", None)
+        # The list of the feeds a run needs still names a fixed timeframe that
+        # reaches the request through a function.
+        reads = set(self._security_tf_mutable_reads)
+        self._security_tf_request = dict(request)
+        try:
+            fixed = self._resolve_security_tf(request["tf_node"])
+        except CompileError:
+            fixed = None
+        self._security_tf_mutable_reads = reads
+        if fixed is not None and fixed[0] is not None:
+            inside["tf_node"] = StringLiteral(value=fixed[0], loc=request["tf_node"].loc)
+
+    def _security_inner_request(self, sec_id: int, node) -> dict | None:
+        """The request that ``node`` makes inside request ``sec_id`` with an
+        evaluator of its own there. None where it reads the chart's."""
+        request = self._runtime_security_call_for_request(node)
+        if request is None or request.get("runtime_context"):
+            return request
+        inside = request.get("inside_request")
+        if inside is None or not self._security_calls[sec_id].get("own_inner_requests"):
+            return None
+        return self._security_calls[inside]
 
     def _promote_nested_runtime_requests(self) -> None:
         """A request evaluated inside a runtime instance uses its parent's key.
@@ -1151,6 +1341,16 @@ class SecurityEmitter:
         a finer timeframe has new arrays on every bar."""
         value = self._runtime_security_result(item, "")
         return self._own_arrays(value) if item.get("is_lower_tf_array") else value
+
+    def _request_as_read(self, node: FuncCall, item: dict, value: str) -> str:
+        """``value``, what the request ``node`` gives, with the number types
+        that its readers expect."""
+        if not item["is_lower_tf_array"]:
+            return self._request_parts_in_doubles(item, value)
+        if (id(node) in self._array_widths.converted_requests
+                and not self._element_is_double(TypeSpec.primitive("int64"))):
+            return int64_array(value)
+        return value
 
     def _request_part_given(self, sec_id: int, index: int, value: str) -> str:
         """``value`` as a request gives it to the chart for part ``index`` of a
@@ -6121,6 +6321,10 @@ class SecurityEmitter:
         if not _request_name(request):
             return []
         item = self._security_call_for_request(request)
+        reader = getattr(self, "_security_arg_history_sec", None)
+        if reader is not None:
+            # Another request's expression reads the one that is set up in it.
+            item = self._security_inner_request(reader, request) or item
         items = [item]
         if item.get("heikinashi_stream") is not None:
             items.append(self._security_calls[item["heikinashi_stream"]])
@@ -8371,7 +8575,8 @@ class SecurityEmitter:
                 _func, namespace = self._resolve_callee(n.callee)
                 if namespace == "request":
                     nested = self._runtime_security_call_for_request(n)
-                    if nested is None or not nested.get("runtime_context"):
+                    if nested is None or not (
+                            nested.get("runtime_context") or "inside_request" in nested):
                         return False
                     # The child owns its payload and state. Its call's value
                     # is supplied by the generic runtime context lookup.
@@ -10041,7 +10246,8 @@ class SecurityEmitter:
         expanded: set[int] = set()
         sec_id = self._security_arg_history_sec
         cells = self._security_sparse_cells(sec_id)
-        in_body = self._security_requested_calls
+        in_body = (self._security_requested_calls and (
+            sec_id is None or not self._security_calls[sec_id].get("kept_on_chart")))
 
         def runs_each_pass(node, info, call) -> bool:
             return (isinstance(node.callee, Identifier) and info.node is not None
@@ -11623,6 +11829,9 @@ class SecurityEmitter:
         earlier build gave it (``_security_arm_vars``)."""
         state = (set(item.get("series_tf_local_decls", ()))
                  | set(item.get("series_tf_outside_decls", ())))
+        # A request inside another one has one timeframe there: it falls back
+        # like a fixed one.
+        between_timeframes = item.get("runtime_context") and "inner_request" not in item
         self._security_series_tf_emitted_state.difference_update(
             (item["sec_id"], decl) for decl in state)
         self._security_loop_keeps_state = False
@@ -11655,7 +11864,7 @@ class SecurityEmitter:
                 writing = self._security_writing_requests.get(item["sec_id"])
                 alone = {*(writing or ()), *arm_vars}
                 if (call is not None and id(call) not in refused
-                        and not state and not item.get("runtime_context")
+                        and not state and not between_timeframes
                         and not (alone and any(
                             id(info.node) in alone
                             for info in self._security_called_functions(call)))):
@@ -11672,7 +11881,7 @@ class SecurityEmitter:
                 if self._security_requested_used and self._security_chart_read is not None:
                     reason = self._security_chart_read
             break
-        if (state or item.get("runtime_context")) and (
+        if (state or between_timeframes) and (
                 reason is not None or self._security_chart_read is not None
                 or self._security_call_on_chart):
             # A chart fallback can call the ordinary function member and
@@ -12895,18 +13104,25 @@ class SecurityEmitter:
 
         An array with a second name, one kept in a field and one handed to a
         script's function that does more than read it can be written there, so
-        such a one is absent.
+        such a one is absent. A request that runs inside others makes its
+        array there too.
         """
         cached = getattr(self, "_security_chart_arrays_cache", None)
         if cached is not None:
             return cached
+
+        def is_made(value) -> bool:
+            request = self._runtime_security_call_for_request(value)
+            return self._array_arg_kind(value) == "fresh" or request is not None and bool(
+                request.get("runtime_context") or "inside_request" in request)
+
         expressions = getattr(self.ctx, "global_expr_map", {}) or {}
         arrays = {}
         for decl in self.ctx.ast.body:
             if (not isinstance(decl, VarDecl) or decl.is_var or decl.is_varip
                     or decl.name in self._global_mutable_infos
                     or expressions.get(decl.name) is not decl.value
-                    or self._array_arg_kind(decl.value) != "fresh"
+                    or not is_made(decl.value)
                     or self._security_keeps_array(decl.value, ())):
                 continue
             spec = (self._type_spec_from_hint_name(decl.type_hint) if decl.type_hint
@@ -14327,8 +14543,8 @@ class SecurityEmitter:
             return self._security_source_input_expr(expr_node)
 
         if isinstance(expr_node, FuncCall):
-            nested = self._runtime_security_call_for_request(expr_node)
-            if (nested is not None and nested.get("runtime_context")
+            nested = self._security_inner_request(sec_id, expr_node)
+            if (nested is not None
                     # The visitor stops the run where its id has no data.
                     and UNPINNED_ANNOTATION not in (expr_node.annotations or {})):
                 def argument(value, expected_type=None):
@@ -14339,8 +14555,11 @@ class SecurityEmitter:
                 value = self._runtime_security_call(
                     nested, expr_node, argument,
                     lambda _name, node: argument(node, "std::string"), nested=True)
-                self._security_requested_used = True
-                return self._security_by_candles(expr_node, nested, value, argument)
+                if "inner_request" not in nested:
+                    self._security_requested_used = True
+                return self._request_as_read(
+                    expr_node, nested,
+                    self._security_by_candles(expr_node, nested, value, argument))
             func_name = self._security_user_call_key(expr_node)
             if func_name is not None and isinstance(expr_node.callee, MemberAccess):
                 # Every earlier build called the chart method.
@@ -14730,6 +14949,8 @@ class SecurityEmitter:
                 self._security_note_chart_read(
                     expr_node, f"the payload reads {chart_read} on the chart's bar"
                 )
+        if chart or not (self._security_requested_calls or self._security_fixed_argument):
+            self._security_check_chart_variables(expr_node, args, chart)
         return self._security_render_fallback(expr_node, args, chart, values=argument_values)
 
     def _security_check_tuple_element_history(
@@ -15677,6 +15898,8 @@ class SecurityEmitter:
         clock. This includes a registered global read under a builtin:
         ``nz(g[1])`` must use the requested evaluator's history for ``g``.
         """
+        if self._security_inner_request(sec_id, node) is not None:
+            return True
         receiver = node.object if isinstance(node, Subscript) else node
         if requested_string_global(self.ctx, receiver):
             if receiver.name in (self._security_calls[sec_id].get("mutable_globals") or ()):
@@ -15739,9 +15962,7 @@ class SecurityEmitter:
         if self._get_ta_site(node) is not None:
             return True
         if isinstance(node, FuncCall):
-            nested = self._runtime_security_call_for_request(node)
-            return ((nested is not None and nested.get("runtime_context"))
-                    or self._security_call_inlinable(node)
+            return (self._security_call_inlinable(node)
                     or (self._security_array_operands(node, helper_binding_stack) is not None
                         and self._security_root_chart_read(
                             node, helper_binding_stack, sec_id,
@@ -15842,8 +16063,9 @@ class SecurityEmitter:
             # The parameter was given a collection of the script: that one,
             # as the chart has it.
             held, names = given
-            text = self._security_render_fallback(
-                held, (*args[:5], names, args[6]), self._security_subtree_ids(held))
+            own, chart = (*args[:5], names, args[6]), self._security_subtree_ids(held)
+            self._security_check_chart_variables(held, own, chart)
+            text = self._security_render_fallback(held, own, chart)
             if self._rewrite_security_cpp(text, args[0], args[4], args[5]) != text:
                 # This function has a variable of the same name.
                 self._codegen_error(
@@ -15858,14 +16080,17 @@ class SecurityEmitter:
         # bar's, as a ``close`` beside it is, and not the chart's
         # ``pine_bar_index()``. So does the past of a word of the clock or the
         # session. A parameter that was given a collection of
-        # the evaluator's reads that one.
+        # the evaluator's reads that one. A request inside a fixed one, too,
+        # runs on that one's bars wherever it is written.
+        inner = self._security_inner_request(args[0], node)
         source = (isinstance(node, Identifier)
                   and (given is not None
                        or self._security_source_input_call(node) is not None
                        or (id(node) in frame["chart"]
                            and self._security_is_bar_index(node)
                            and args[0] in self._security_bar_index_secs))
-                  or self._security_keeps_bar_word(node, args[0]))
+                  or self._security_keeps_bar_word(node, args[0])
+                  or inner is not None and "inner_request" in inner)
         call = self._security_user_call_site(node)
         part = id(node) in frame["parts"] and not call
         if (id(node) in frame["chart"] and not source) or not (

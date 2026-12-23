@@ -1,7 +1,5 @@
 """Lower-timeframe tuple elements retain independent array types."""
 
-import re
-
 import pytest
 
 from pineforge_codegen import transpile
@@ -69,7 +67,7 @@ plot(total(closes) + kept.size() + b.size())
 
 
 def test_a_requested_function_reads_the_arrays_of_a_tuple():
-    """The test puts the arrays in place itself, one set for each requested hour.
+    """Each requested hour has the arrays of its own bars of 15 minutes.
 
     The values then follow from the language: the opening time of the first bar
     that closed above the bar before it, and the halves of the closes up to there.
@@ -89,34 +87,34 @@ firstRise() =>
                 break
     [rose, halves]
 [at, total] = request.security(syminfo.tickerid, "60", firstRise())
-plot(at)
-plot(total)
+var string tape = ""
+if bar_index % 4 == 3 or bar_index == 13
+    tape += (na(at) ? "none" : str.tostring(at)) + " " + str.tostring(total) + ";"
+if bar_index == 13
+    strategy.entry("L", strategy.long, comment = tape)
 """, check_support=True)
-    finer, = set(re.findall(r"_req_sec_lower_tf_(\d+)\{\};", cpp))
-    asked, = set(re.findall(r"std::tuple<double, double> _req_sec_(\d+) = ", cpp))
     driver = r'''
 #include <iostream>
+#include <vector>
 int main() {
     GeneratedStrategy strategy;
-    strategy.configure_security_evaluators();
+    const std::vector<std::vector<double>> hours{
+        {5.0, 4.0, 3.0, 6.0}, {7.0, 8.0, 1.0, 2.0}, {4.0, 3.0, 2.0, 1.0}, {9.0}, {9.0}};
+    std::vector<pineforge::Bar> bars;
     int64_t opens = 1704067200000LL;
-    for (const std::vector<double>& hour : std::vector<std::vector<double>>{
-            {5.0, 4.0, 3.0, 6.0}, {7.0, 8.0, 1.0, 2.0}, {4.0, 3.0, 2.0, 1.0}, {9.0}}) {
-        auto& [times, closes] = strategy._req_sec_lower_tf_FINER;
-        times.clear();
-        for (int64_t opened = opens; times.size() < hour.size(); opened += 900000) times.push_back(opened);
-        closes = hour;
-        strategy._eval_security_ASKED(pineforge::Bar{5.0, 9.0, 1.0, 5.0, 1.0, opens}, true);
-        const auto [rose, halves] = strategy._req_sec_ASKED;
-        if (rose > 0.0) std::cout << static_cast<int64_t>(rose); else std::cout << "none";
-        std::cout << ' ' << halves << '\n';
+    for (const auto& hour : hours) {
+        for (std::size_t k = 0; k < hour.size(); ++k)
+            bars.push_back({hour[k], hour[k], hour[k], hour[k], 1.0, opens + static_cast<int64_t>(k) * 900000});
         opens += 3600000;
     }
+    strategy.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    std::cout << strategy.last_error() << strategy.tape;
 }
-'''.replace("FINER", finer).replace("ASKED", asked)
-    assert run_emitted_tu(cpp, driver, opt="-O0", label="requested lower tuple").splitlines() == [
+'''
+    assert run_emitted_tu(cpp, driver, opt="-O0", label="requested lower tuple").split(";") == [
         "1704069900000 6.5",  # the fourth bar: (4 + 3 + 6) / 2
         "1704071700000 4",  # the second bar: 8 / 2
         "none 3",  # (3 + 2 + 1) / 2
         "none 0",  # one bar has none before it
+        "",
     ]

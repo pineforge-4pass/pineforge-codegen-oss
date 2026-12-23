@@ -312,8 +312,8 @@ def test_another_symbols_bars_never_stand_in_for_its_candles(tmp_path):
 
 
 def test_a_request_no_other_symbol_can_serve_reads_the_chart_for_the_chart_only(tmp_path):
-    """The expression holds a request of its own, which PineForge runs on the
-    chart's bars alone. With the chart's symbol the choice reads what the
+    """The expression holds a request of its own, which PineForge runs on bars
+    of the chart's symbol alone. With that symbol the choice reads what the
     chart's own request reads, and with the other one it stops the run: it
     read the chart's bars for both."""
     body = ('useOther = input.bool(false, "Other")\n'

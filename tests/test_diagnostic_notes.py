@@ -359,6 +359,7 @@ CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
                      # the function, a value of one pass of a loop, a name that the script changes.
                      "PF-E3119", "PF-E3120", "PF-E3121", "PF-E3122", "PF-E3123", "PF-E3124",
                      "PF-W3014", "PF-W3015",  # What a request takes from the strategy, and an order in it.
+                     "PF-W3016",  # A request inside another one that cannot run on its bars.
                      "PF-E5093",  # max_bars_back(): num must resolve to a positive compile-time integer.
                      "PF-E5094",  # A capacity option must be an integer of at least its minimum, or None.
                      "PF-E5095",  # A constant history offset cannot fit history_capacity.
