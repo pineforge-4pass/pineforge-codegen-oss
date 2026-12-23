@@ -127,7 +127,12 @@ def test_nested_ternary_and_composition_matches_pine_reach():
     ]
     # The lazy sites must land inside the short-circuiting structure, i.e.
     # after the ternary's `?` / the `&&`, never before the assignment.
-    assert "_sec0__ta_ema_3" not in body.split("_req_sec_")[0]
+    # expectation corrected: no name of a lazy site before the assignment -> no
+    # `compute` or `recompute` of one there, because the line that tells whether
+    # an open bar left the site again names it and works nothing out.
+    ahead = body[:body.index("_req_sec_")]
+    assert set(re.findall(r"(_sec0__ta_ema_\d)\.(?:re)?compute\(", ahead)) == {
+        "_sec0__ta_ema_1", "_sec0__ta_ema_2"}
 
 
 def test_laziness_propagates_through_single_expression_helper():
