@@ -42,7 +42,9 @@ you delete or weaken the special case, the test will tell you.
    renders TradingView's `#,###.###` default for `str.format`, its
    `{0,number,...}` styles and apostrophe quoting, and `str.tostring`'s
    `#.##########` default, custom `#`/`0`/`%` patterns, percent and volume.
-   `format.mintick` delegates to the engine's tick-rounding formatter.
+   `format.mintick` delegates to the engine's tick-rounding formatter. It hands
+   over the run's price scale, which gives the places: 1.5 on a tick of 0.1 is
+   `1.50` at a scale of 100. Without a scale the tick gives them (`1.5`).
    The helper is emitted when any syntax child calls a formatter
    (`iter_ast_nodes`: `_walk_ast` skipped a tuple literal, so a
    `request.security` tuple payload's `str.tostring` left it undeclared;
@@ -71,7 +73,7 @@ you delete or weaken the special case, the test will tell you.
    (`-0`), in `str.tostring` only under a pattern with a `%` or without a place.
    An empty pattern (`str.tostring(x, "")`) isn't the same as none: it groups by
    three, has every place behind the point and no 0 in front of it (`-.5`). The
-   last argument of `pine_str_tostring_tv` says that the call has a pattern.
+   fourth argument of `pine_str_tostring_tv` says that the call has a pattern.
    `format.percent` always writes two places, and `NaN%` for a missing number;
    `format.volume` writes up to three places from a thousand on (`12.345K`).
    `tests/test_tv_number_format_rounding.py` pins the edge cases on

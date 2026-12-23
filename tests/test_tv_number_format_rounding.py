@@ -437,7 +437,7 @@ template <class T> bool is_na(T value) {
     return value == std::numeric_limits<T>::min();
 }
 template <class T> T na() { return std::numeric_limits<T>::quiet_NaN(); }
-std::string pine_str_tostring(double, const std::string&, double) {
+std::string pine_str_tostring(double, const std::string&, double, double) {
     return "unused mintick stub";
 }
 std::string pine_str_format_time(long long, const std::string&, const std::string&) {

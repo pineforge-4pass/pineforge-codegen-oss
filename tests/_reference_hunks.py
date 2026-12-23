@@ -4,6 +4,8 @@ The earlier generators run at test time, so their text can't be pinned again.
 Only the earlier text is edited; the output under test is compared as it is.
 """
 
+import re
+
 # Missing numbers: an array sum adds only present numbers.
 SUM_A = (
     "(a.empty()?na<double>():std::accumulate(a.begin(),a.end(),0.0))",
@@ -53,6 +55,12 @@ COVARIANCE_AA = (
     "__pf_c+=(_pf_value-__pf_ma)*(_pf_peer-__pf_mb); } ",
 )
 
+# "The scale sets the number of decimal places": pineforge/str_utils.hpp, "mintick".
+PRICE_TEXT = (
+    'std::string("mintick"), syminfo_mintick_)',
+    'std::string("mintick"), syminfo_mintick_, true, get_syminfo_metadata("pricescale"))',
+)
+
 
 def with_hunk(reference: str, hunk: tuple[str, str], count: int) -> str:
     """Replace one exact old text, which must occur exactly ``count`` times."""
@@ -61,3 +69,13 @@ def with_hunk(reference: str, hunk: tuple[str, str], count: int) -> str:
     assert found == count, f"NOT COMPARED: expected {count} earlier fragments, found {found}: {old}"
     assert new not in reference, f"NOT COMPARED: the earlier text already has {new}"
     return reference.replace(old, new)
+
+
+def with_host_read(reference: str, name: str) -> str:
+    """Name one more host member in the receipt's sorted list."""
+    lists = re.findall(r'\\"host_reads\\":\[([^\]]*)\]', reference)
+    assert len(lists) == 1, f"NOT COMPARED: expected 1 list of host reads, found {len(lists)}"
+    names = re.findall(r'\\"(\w+)\\"', lists[0])
+    assert name not in names, f"NOT COMPARED: the earlier list already has {name}"
+    more = ",".join(f'\\"{each}\\"' for each in sorted([*names, name]))
+    return with_hunk(reference, (lists[0], more), 1)

@@ -5097,15 +5097,20 @@ class CallVisitor:
                 return (f'({condition} ? std::string("true") : '
                         'std::string("false"))')
             if len(args) >= 2:
-                # An empty pattern isn't the same as none. Only a text written here and a
-                # format constant are known not to be empty.
-                pattern = arg_nodes[1]
-                filled = (pattern.value != "" if isinstance(pattern, StringLiteral)
-                          else isinstance(pattern, MemberAccess)
-                          and ValueBindings.namespace_name(pattern.object) == "format")
-                given = "" if filled else ", true"
-                return (f"pine_str_tostring_tv({args[0]}, {args[1]}, "
-                        f"syminfo_mintick_{given})")
+                # An empty pattern isn't the same as none, and format.mintick needs the price
+                # scale. Only a text written here and a format constant are known now.
+                pattern, text = arg_nodes[1], None
+                if isinstance(pattern, StringLiteral):
+                    text = pattern.value
+                elif (isinstance(pattern, MemberAccess)
+                        and ValueBindings.namespace_name(pattern.object) == "format"):
+                    text = pattern.member
+                more = ["syminfo_mintick_"]
+                if text in (None, "", "mintick"):
+                    more.append("true")
+                if text in (None, "mintick"):
+                    more.append(SYMINFO_MEMBER_MAP["pricescale"])
+                return f"pine_str_tostring_tv({args[0]}, {args[1]}, {', '.join(more)})"
             if len(args) >= 1:
                 return f"pine_str_tostring_tv({args[0]}, std::string(), syminfo_mintick_)"
             return 'std::string("")'

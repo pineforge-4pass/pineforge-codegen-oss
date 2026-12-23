@@ -336,13 +336,15 @@ static std::string _pf_tv_plain(double value) {
 }
 
 // `given`: the script has a pattern there, and an empty one isn't the same as none.
+// `pricescale`: the places of a price. If the run has none, the tick gives them.
 static std::string pine_str_tostring_tv(double value,
                                         const std::string& format_mode = "",
-                                        double mintick = 0.0, bool given = false) {
+                                        double mintick = 0.0, bool given = false,
+                                        double pricescale = 0.0) {
     // The sign stands behind a missing number too, and the unit behind an infinity: NaNT.
     if (format_mode == "percent") return _pf_tv_pattern(value, "0.00") + "%";
     if (format_mode == "mintick")
-        return pine_str_tostring(value, format_mode, mintick);
+        return pine_str_tostring(value, format_mode, mintick, pricescale);
     if (format_mode == "volume") {
         const double magnitude = std::fabs(value);
         double scale = 1.0;
@@ -370,10 +372,11 @@ template <class T, std::enable_if_t<std::is_integral_v<T> &&
                                     !std::is_same_v<T, bool>, int> = 0>
 static std::string pine_str_tostring_tv(T value,
                                         const std::string& format_mode = "",
-                                        double mintick = 0.0, bool given = false) {
+                                        double mintick = 0.0, bool given = false,
+                                        double pricescale = 0.0) {
     return pine_str_tostring_tv(
         is_na(value) ? na<double>() : static_cast<double>(value),
-        format_mode, mintick, given);
+        format_mode, mintick, given, pricescale);
 }
 
 static std::string _pf_tv_number_style(double value, const std::string& style) {

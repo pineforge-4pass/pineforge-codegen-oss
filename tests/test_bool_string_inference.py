@@ -23,7 +23,7 @@ from tests._e2e import (
 from tests._legacy_cpp import legacy_close_sites, legacy_tickerid_cpp
 from tests._number_format_cpp import NumberFormatCase, with_number_formatter
 from tests._pine_libraries import Layout
-from tests._reference_hunks import INCLUDES_A_1, with_hunk
+from tests._reference_hunks import INCLUDES_A_1, PRICE_TEXT, with_host_read, with_hunk
 
 
 HEADER = '//@version=6\nstrategy("Bool text", overlay=true)\n'
@@ -480,6 +480,8 @@ def test_numeric_tostring_keeps_complete_reference_cpp(tmp_path, body, expressio
     assert current["ok"], current.get("diagnostics")
     assert previous["ok"], previous.get("diagnostics")
     expected = with_pine_source_ta(previous["cpp"])
+    if "format.mintick" in expression:
+        expected = with_host_read(with_hunk(expected, PRICE_TEXT, 1), "get_syminfo_metadata")
     actual = legacy_tickerid_cpp(current["cpp"])
     assert without_ordered_na_predicate(actual) == with_number_formatter(expected, reference)
 
