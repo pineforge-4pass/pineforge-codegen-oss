@@ -7416,25 +7416,45 @@ class TypeInferer:
     def _udt_field_may_hold_na(self, node, owner) -> bool:
         """Can an integer field contain na when read into a narrower slot?
 
-        An omitted argument, a default or a later write can supply na.
+        An omitted argument, a default or a later write can supply na, and so
+        can all that isn't known to be a number on every bar: an earlier value,
+        a built-in call, an element of a list, a part of a tuple, the result of
+        a loop, and a field of another object that can be missing.
         Fields that only receive present values keep their plain reads.
         """
         type_name = self._udt_receiver_type_name(node.object, owner)
         if type_name is None:
             return False
         self._wide_udt_int_fields()
+        writes = getattr(self, "_udt_int_field_writes", ())
+        written = {field for field, _value, _owner in writes}
         actuals = self._int_boundary_inputs()[0]
         seen = set()
+
+        def may_hold(field):
+            return any(key == field and missing(value, lexical_owner)
+                       for key, value, lexical_owner in writes)
 
         def missing(value, lexical_owner, crossed_parameter=False):
             key = (id(value), getattr(lexical_owner, "name", ""), crossed_parameter)
             if key in seen:
                 return False
             seen.add(key)
-            if self._is_na_expr(value) or (
+            # None is the arm that an ``if`` or a ``switch`` doesn't have.
+            if value is None or self._is_na_expr(value) or (
                     crossed_parameter and self._selection_contains_na(value)):
                 return True
+            if isinstance(value, (Subscript, ForStmt, ForInStmt, WhileStmt)):
+                return True
+            if isinstance(value, MemberAccess):
+                field = (self._udt_receiver_type_name(value.object, lexical_owner),
+                         value.member)
+                return (may_hold(field) if field in written
+                        else self._int_operand_may_be_na(value, lexical_owner))
             if isinstance(value, Identifier):
+                if isinstance(self.ctx.identifier_binding_nodes.get(id(value)),
+                              (ForInStmt, TupleAssign)):
+                    return True
                 declaration = self.ctx.identifier_decl_bindings.get(id(value))
                 if (lexical_owner is not None and value.name in lexical_owner.node.params
                         and declaration in (None, (id(lexical_owner.node), value.name))):
@@ -7457,7 +7477,8 @@ class TypeInferer:
                 return missing(inner, lexical_owner, crossed_parameter)
             if isinstance(value, UnaryOp):
                 return missing(value.operand, lexical_owner, crossed_parameter)
-            if isinstance(value, BinOp) and value.op not in self._NON_INTEGER_BINOPS:
+            if isinstance(value, BinOp) and (
+                    value.op == "/" or value.op not in self._NON_INTEGER_BINOPS):
                 return any(missing(arg, lexical_owner, crossed_parameter)
                            for arg in (value.left, value.right))
             if isinstance(value, Ternary):
@@ -7472,17 +7493,16 @@ class TypeInferer:
                 name, namespace = self._resolve_callee(value.callee)
                 if namespace is None and name in {"int", "float"}:
                     return any(missing(arg, lexical_owner, crossed_parameter)
-                               for arg in value.args)
+                               for arg in (*value.args, *value.kwargs.values()))
+                called = self._wide_callable_args(value)
+                if not called:
+                    return self._int_operand_may_be_na(value, lexical_owner)
                 return any(info.node.body and missing(
                     info.node.body[-1], info, crossed_parameter)
-                    for info, _bound in self._wide_callable_args(value))
+                    for info, _bound in called)
             return False
 
-        return any(
-            key == (type_name, node.member)
-            and missing(value, lexical_owner)
-            for key, value, lexical_owner in getattr(
-                self, "_udt_int_field_writes", ()))
+        return may_hold((type_name, node.member))
 
     def _selection_reads_na_capable_field(self, node, owner) -> bool:
         """Whether an arm of a (nested) ternary reads a UDT ``int`` field that

@@ -711,14 +711,17 @@ class ExprVisitor:
                 else:
                     elements.append(self._tuple_literal_element(element))
             return f"std::make_tuple({', '.join(elements)})"
+        owner = self._func_info_map.get(getattr(self, "_active_func_name", "") or "")
         if (tuple_types and isinstance(value_node, TupleLiteral)
                 and any((cpp_type == "double"
                          and (self._integer_na_operand(element)
                               or self._index_int_makes_double(element)))
                         # An int the emission holds as a double (an int that can
-                        # be na) must not narrow implicitly into an int slot.
+                        # be na), or in the 64 bits of a field that can be na,
+                        # must not narrow implicitly into an int slot.
                         or (cpp_type == "int"
-                            and self._emitted_value_is_double(element))
+                            and (self._emitted_value_is_double(element)
+                                 or self._selection_reads_na_capable_field(element, owner)))
                         for element, cpp_type in zip(value_node.elements, tuple_types))):
             elements = [
                 self._tuple_number(element, cpp_type) if cpp_type in ("double", "int")

@@ -156,6 +156,26 @@ def test_a_missing_number_that_a_function_hands_back(lines):
     assert _observe(body) == "na na na na na na na 0"
 
 
+@pytest.mark.parametrize("asked, expected", [
+    pytest.param("float actual = " + _hourly("back()"), "na na na na na na na 0",
+                 id="at-the-top"),
+    pytest.param("ask(int it) => " + _hourly("it") + "float actual = ask(back())\n",
+                 "na na na na na na na 0", id="handed-in"),
+    pytest.param("ask() =>\n    it = back()\n    " + _hourly("it") + "float actual = ask()\n",
+                 "na na na na na na na 0", id="a-local-of-the-function-that-asks"),
+    # The value of an hour stands on its first bar alone.
+    pytest.param("float actual = " + _hourly("back()", ", barmerge.gaps_on, barmerge.lookahead_on"),
+                 "na na na na 0 na na na", id="with-gaps-and-lookahead"),
+    # Without a request: the bar before, on each bar of the chart.
+    pytest.param("float actual = back()\n", "na 0 1 2 3 4 5 6", id="on-the-chart"),
+])
+def test_a_missing_number_in_a_field_of_an_object(asked, expected):
+    # A field has 64 bits and the function gives back 32: cut to these, the
+    # missing number of the field would be 0.
+    assert _observe("type Seen\n    int at\nback() =>\n    Seen s = Seen.new(bar_index[1])\n"
+                    "    s.at\n" + asked) == expected
+
+
 @pytest.mark.parametrize("lines, expected", [
     # ``prev`` is missing in the first hour and 0 in the second.
     pytest.param(

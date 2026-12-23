@@ -73,6 +73,28 @@ fillBar = strategy.opentrades > 0 ? strategy.opentrades.entry_bar_index(0) : -1
     pytest.param("", "Level.new(bar = na)", id="explicit"),
     pytest.param(" = na", "Level.new()", id="default"),
     pytest.param("", "Level.new(bar = 2)\nlevel.bar := na", id="assigned"),
+    # There are only three bars, so all of these are missing on each of them.
+    pytest.param("", "Level.new(bar = bar_index[5])", id="an-earlier-value"),
+    pytest.param("", "Level.new(bar = ta.barssince(close < 0))", id="a-built-in-call"),
+    pytest.param("", "Level.new(bar = int(close / open[5]))", id="a-quotient"),
+    pytest.param(
+        "", "Level.new(bar = 2)\nsource = Level.new(bar = 3)\nlevel.bar := int(source.price)",
+        id="a-price-of-an-object"),
+    pytest.param(
+        "", 'Level.new(bar = request.security(syminfo.tickerid, "60", bar_index))',
+        id="a-request"),
+    pytest.param(
+        "", "Level.new(bar = 2)\nholes = array.new<int>(1, na)\nfor hole in holes\n"
+        "    level.bar := hole", id="an-element-of-a-list"),
+    pytest.param(
+        "", "Level.new(bar = 2)\npair() => [bar_index[5], 7]\n[part, seven] = pair()\n"
+        "level.bar := part", id="a-part-of-a-tuple"),
+    pytest.param(
+        "", "Level.new(bar = 2)\ntype Source\n    int at\nsource = Source.new(bar_index[5])\n"
+        "level.bar := source.at", id="a-field-of-another-object"),
+    pytest.param(
+        "", "Level.new(bar = 2)\nlevel.bar := if close < 0\n    5",
+        id="an-arm-that-is-not-there"),
 ])
 def test_missing_integer_survives_reads_and_stores(default, construction):
     # Each script has a single source of missingness. One constructor must
@@ -80,12 +102,19 @@ def test_missing_integer_survives_reads_and_stores(default, construction):
     source = 'strategy("Reading an integer field")\n' + LEVEL.rstrip() + default + f"""
 missing(int n) => na(n)
 barOf(Level item) => item.bar
+barsOf(Level item) => [item.bar, item.bar]
 Level level = {construction}
 direct = na(level.bar)
 int b = level.bar
 copied = na(b)
 argument = missing(level.bar)
 returned = na(barOf(level))
+[one, other] = barsOf(level)
+returnedInATuple = na(one) and na(other)
+levels = array.new<Level>()
+levels.push(level)
+int listed = levels.get(0).bar
+fromAList = na(listed)
 sumMissing = na(level.bar + 1)
 less = level.bar < 5
 equal = level.bar == 0
@@ -101,8 +130,8 @@ incremented = na(level.bar)
     # with it are false, and nz alone supplies the replacement.
     expected = {
         "direct": "1", "copied": "1", "argument": "1", "returned": "1",
-        "sumMissing": "1", "less": "0", "equal": "0", "replacement": "5",
-        "stored": "1", "maximum": "1", "incremented": "1",
+        "returnedInATuple": "1", "fromAList": "1", "sumMissing": "1", "less": "0",
+        "equal": "0", "replacement": "5", "stored": "1", "maximum": "1", "incremented": "1",
     }
     assert _observe(source, *expected) == expected
 
