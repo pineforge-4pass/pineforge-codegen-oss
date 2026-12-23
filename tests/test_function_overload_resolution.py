@@ -648,13 +648,56 @@ show(array<float> v) => v.sum()
             "crate = Crate.new(array.from(3, 7))\n"
             "found = pick(math.max(crate.held.max(), 2))\n",
             ("found",), "107\n", id="largest-of-a-field"),
-        # The cell holds 2, 2+100=102; the inverse holds 1/2 and is a matrix of floats, .5+1=1.5.
+        # TradingView selects int for both symbol values and for the determinant
+        # and rank of ints. Float inputs and even the covariance of ints give floats.
+        pytest.param(
+            "kind(int v) => 1\nkind(float v) => 2\n"
+            "mi = matrix.new<int>(1, 1, 2)\nmf = matrix.new<float>(1, 1, 2.0)\n"
+            "ai = array.from(2, 1, 3)\naf = array.from(2.0, 1.0, 3.0)\n"
+            "moveKind = kind(syminfo.minmove)\nscaleKind = kind(syminfo.pricescale)\n"
+            "detKind = kind(mi.det())\nrankKind = kind(ai.percentrank(0))\n"
+            "floatDet = kind(mf.det())\nfloatRank = kind(af.percentrank(0))\n"
+            "covKind = kind(ai.covariance(ai))\n",
+            ("moveKind", "scaleKind", "detKind", "rankKind", "floatDet", "floatRank", "covKind"),
+            "1 1 1 1 2 2 2\n", id="whole-number-arguments"),
+        # TradingView gives the rank to the int definition with its fraction:
+        # one of the other eight values is below 2, so the rank is 100 / 8.
+        pytest.param(
+            "same(int v) => v\nsame(float v) => v + 100\n"
+            "ai = array.from(2, 1, 3, 4, 5, 6, 7, 8, 9)\n"
+            "rankValue = same(ai.percentrank(0))\n",
+            ("rankValue",), "12.5\n", id="fractional-rank-of-ints"),
+        # TradingView uses the input's element type for these results, including
+        # the array of eigenvalues that comes from a matrix.
+        pytest.param(
+            "shape(array<int> v) => 1\nshape(array<float> v) => 2\n"
+            "shape(matrix<int> v) => 1\nshape(matrix<float> v) => 2\n"
+            "ai = array.from(-1, 2)\nmi = matrix.new<int>(1, 1, 2)\n"
+            "af = array.from(-1.0, 2.0)\nmf = matrix.new<float>(1, 1, 2.0)\n"
+            "intAbs = shape(ai.abs())\nintScores = shape(ai.standardize())\n"
+            "intValues = shape(mi.eigenvalues())\nintVectors = shape(mi.eigenvectors())\n"
+            "intInv = shape(mi.inv())\nintPinv = shape(mi.pinv())\n"
+            "floatAbs = shape(af.abs())\nfloatScores = shape(af.standardize())\n"
+            "floatValues = shape(mf.eigenvalues())\nfloatVectors = shape(mf.eigenvectors())\n"
+            "floatInv = shape(mf.inv())\nfloatPinv = shape(mf.pinv())\n",
+            ("intAbs", "intScores", "intValues", "intVectors", "intInv", "intPinv",
+             "floatAbs", "floatScores", "floatValues", "floatVectors", "floatInv", "floatPinv"),
+            "1 1 1 1 1 1 2 2 2 2 2 2\n", id="collection-result-elements"),
+        # With no matching int collection parameter, the existing float
+        # definitions can still read the two magnitudes and the inverse's half.
+        pytest.param(
+            "read(array<float> v) => v.size()\nread(matrix<float> v) => v.get(0, 0)\n"
+            "ai = array.from(-1, 2)\nmi = matrix.new<int>(1, 1, 2)\n"
+            "magnitudes = ai.abs()\ncounted = read(magnitudes)\ncell = read(mi.inv())\n",
+            ("counted", "cell"), "2 0.5\n", id="float-collection-parameters-only"),
+        # TradingView selects matrix<int> for the inverse too. Its cell still
+        # holds 1/2, so the same definition adds 100 to 2 and to 0.5.
         pytest.param(
             "corner(matrix<int> held) => held.get(0, 0) + 100\n"
             "corner(matrix<float> held) => held.get(0, 0) + 1\n"
             "grid = matrix.new<int>(1, 1, 2)\n"
             "kept = corner(grid)\nturned = corner(matrix.inv(grid))\n",
-            ("kept", "turned"), "102 1.5\n", id="inverse-of-ints"),
+            ("kept", "turned"), "102 100.5\n", id="inverse-of-ints"),
         # What ta.cum adds up is a float, of ints too: 3/4=.75. The mode of ints is an int: 3+100=103.
         pytest.param(
             "pick(float v) => v / 4\npick(int v) => v + 100\n"

@@ -13,7 +13,7 @@ from .ast_nodes import (
 from .limits import iter_ast_nodes
 from .errors import CompileError, Diagnostic, Level, Phase
 from .intrinsic_binding import deciding_arguments
-from .matrix_overloads import matrix_number_spec, matrix_result_spec
+from .matrix_overloads import MATRIX_ARITHMETIC, matrix_number_spec, matrix_result_spec
 from .source_dialect import BoundEvaluation, Continuation, LoopRules, StepRule
 from .symbols import PineType, TypeSpec
 from . import signatures as sigs
@@ -402,10 +402,8 @@ class _CounterQuery:
             if isinstance(receiver, Identifier):
                 namespace = receiver.name
             held = self.infer(receiver)
-            if isinstance(held, TypeSpec) and held.kind == "array":
-                return self.array_result(name, held)
-            if isinstance(held, TypeSpec) and held.kind == "matrix":
-                return self.matrix_result(name, node, held)
+            if isinstance(held, TypeSpec) and held.kind in ("array", "matrix"):
+                return self.collection_result(held.kind, name, node, held)
         else:
             return None
 
@@ -424,13 +422,13 @@ class _CounterQuery:
             if name == "from":
                 element = _join([self.infer(arg) for arg in node.args])
                 return TypeSpec.array(element) if element in (_INT, _FLOAT) else None
-            return self.array_result(name, self.infer(argument(0, "id")))
+            return self.collection_result("array", name, node, self.infer(argument(0, "id")))
         if namespace == "matrix":
             if name == "new":
                 hints = (node.callee.annotations or {}).get("template_args", ())
                 return _hint_spec(f"matrix<{hints[0]}>") if hints else None
             first = argument(0, "id") or argument(0, "id1")
-            return self.matrix_result(name, node, self.infer(first), namespace=True)
+            return self.collection_result("matrix", name, node, self.infer(first), namespace=True)
         function = sigs.get_intrinsic(namespace, name)
         if function is None:
             return None
@@ -443,7 +441,9 @@ class _CounterQuery:
             return None
         return form.value_type
 
-    def array_result(self, name, spec):
+    def collection_result(self, kind, name, call, spec, *, namespace=False):
+        if kind == "matrix":
+            return self.matrix_result(name, call, spec, namespace=namespace)
         result = sigs.method_result("array", name)
         if result in (_INT, _FLOAT):
             return result
@@ -540,20 +540,19 @@ class _PineTypeQuery(_CounterQuery):
             return None
         return super().call(node)
 
-    def array_result(self, name, spec):
-        # We keep these as floats, TradingView's have the type of the list.
-        if name in {"abs", "standardize", "percentrank"}:
-            if not isinstance(spec, TypeSpec) or spec.kind != "array":
-                return None
-            return spec.element if name == "percentrank" else spec
-        return super().array_result(name, spec)
-
-    def matrix_result(self, name, call, matrix, *, namespace=False):
-        # So with a matrix: the inverse of one of ints is one of ints.
-        spec = super().matrix_result(name, call, matrix, namespace=namespace)
-        if spec is None or _FLOAT not in (spec, spec.element):
-            return spec
-        return matrix.element if spec == _FLOAT else TypeSpec(spec.kind, element=matrix.element)
+    def collection_result(self, kind, name, call, spec, *, namespace=False):
+        element = spec.element if isinstance(spec, TypeSpec) and spec.kind == kind else None
+        result = sigs.pine_collection_result(kind, name, element or sigs.ELEMENT)
+        if result is not None:
+            # An unknown element gives no evidence for a refusal.
+            return result if element is not None else None
+        result = super().collection_result(kind, name, call, spec, namespace=namespace)
+        # For matrix arithmetic the second operand tells the shape. Keep the
+        # first matrix's element type for the check even if the result is wider.
+        if (kind == "matrix" and name in MATRIX_ARITHMETIC and result is not None
+                and result.element == _FLOAT):
+            return TypeSpec(result.kind, element=element)
+        return result
 
 
 class _NumericValueQuery(_CounterQuery):

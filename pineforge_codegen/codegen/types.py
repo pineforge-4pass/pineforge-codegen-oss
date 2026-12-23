@@ -6867,6 +6867,20 @@ class TypeInferer:
             return loops.get(key) == self._FLOAT_ELEMENT or isinstance(node, VarDecl) and (
                 FLOAT_REASSIGNMENT in (node.annotations or {}) or pine_type(node) == real)
 
+        def receives_fractional_elements():
+            # A collection can bring fractions into an int parameter without
+            # a single element being written in the script, as with an inverse.
+            # The parameter and its argument must share the same C++ storage.
+            collections = (TypeSpec.array(whole), TypeSpec.matrix(whole))
+            for key, (info, index) in parameters.items():
+                specs = self.ctx.func_declared_param_type_specs.get(info.name, ())
+                if index >= len(specs) or specs[index] not in collections:
+                    continue
+                for argument, _ in written.get(key, ()):
+                    if pine_type(argument) == specs[index] and self._element_spec(argument) == real:
+                        return True
+            return False
+
         def has_fraction(value, unshown=False):
             """Whether the whole number ``value`` has a fraction of its own,
             None when what it is made of tells. ``unshown`` asks only for one
@@ -6915,7 +6929,8 @@ class TypeInferer:
         # The places for whole numbers that a fraction is written to, then
         # those that take the type of a value read from one of them.
         whole_writes.append((self._ELEMENT, self._ELEMENT, None))
-        fractional = asker(has_fraction)
+        kept_elements = [(self._ELEMENT, None)] if receives_fractional_elements() else ()
+        fractional = asker(has_fraction, kept_elements)
         split = {key for key, value, owner in whole_writes
                  if not holds_floats(key) and fractional(value, owner)}
         hidden = asker(partial(has_fraction, unshown=True), [

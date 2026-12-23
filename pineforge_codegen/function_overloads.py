@@ -51,8 +51,9 @@ from .method_binding import (
 )
 from .pine_spelling import expr_start
 from .signatures import (
-    ARRAY_METHOD_PARAMETERS, BUILTIN_FUNCTIONS, KEY, MEAN, NUMBER, TRADE_ACCESSOR_FUNCTIONS,
-    get_intrinsic, get_return_type, get_variable_type_spec, method_result, resolve_overload,
+    ARRAY_METHOD_PARAMETERS, BUILTIN_FUNCTIONS, KEY, MEAN, NUMBER, SYMINFO_WHOLE_NUMBERS,
+    TRADE_ACCESSOR_FUNCTIONS, get_intrinsic, get_return_type, get_variable_type_spec,
+    method_result, pine_collection_result, resolve_overload,
 )
 from .symbols import PineType, TypeSpec
 from .written_types import DRAWN_TYPES, WrittenTypes, _results, compact_type, element_type
@@ -75,6 +76,14 @@ _OPEN_TYPES = {"int": _NUMBERS, "number": _NUMBERS, "quotient": {"int", "float"}
 # How far a value is from another written type that takes it. A whole number
 # divided by another counts as an int here.
 _STEPS = {("int", "float"): 1, ("number", "int"): 1, ("quotient", "float"): 1}
+# Like a quotient, these results select int but can still go to a float
+# parameter. An ordinary collection of ints cannot do that.
+_WHOLE_COLLECTIONS = {}
+for _kind in ("array", "matrix"):
+    _actual, _whole, _stored = f"{_kind}<quotient>", f"{_kind}<int>", f"{_kind}<float>"
+    _WHOLE_COLLECTIONS[_actual] = _whole
+    _OPEN_TYPES[_actual] = {_whole, _stored}
+    _STEPS[_actual, _stored] = 1
 _OWNERS = DRAWN_TYPES | {"array", "map", "matrix"}
 _BUILT_IN_METHODS = (
     ARRAY_METHODS.keys() | MAP_METHODS.keys() | MATRIX_METHODS.keys() | ALL_DRAWING_METHODS
@@ -169,7 +178,7 @@ def _fits(actual: str | None, declared: str | None) -> bool:
 
 def _known_argument_type(kind: str | None) -> bool:
     """A scalar, drawing or collection whose type we can name as written."""
-    if kind in _SCALAR_TYPES or kind in DRAWN_TYPES:
+    if kind in _SCALAR_TYPES or kind in DRAWN_TYPES or kind in _WHOLE_COLLECTIONS:
         return True
     if not element_type(kind) or "?" in kind:
         return False
@@ -705,7 +714,7 @@ class _Meanings(_CallTypes):
             if id(run.definition) in helpers and all(
                     kind not in (None, "na", "number", "plain", "quotient") and "?" not in kind
                     for kind in run.types):
-                run.hints = run.types
+                run.hints = tuple(_WHOLE_COLLECTIONS.get(kind, kind) for kind in run.types)
             meant = tuple((id(found), inner.shape) for _, found, inner in run.calls.values()
                           if inner is not None)
             key = id(run.definition), run.hints, meant, tuple(run.settled), tuple(run.looks)
@@ -841,6 +850,8 @@ class _Meanings(_CallTypes):
             if constant is not None and constant.type_spec.kind == "enum":
                 return "plain"
             namespace = self._namespace(node.object)
+            if namespace and f"{namespace}.{node.member}" in SYMINFO_WHOLE_NUMBERS:
+                return "int"
             spec = get_variable_type_spec(namespace, node.member) if namespace else None
             if spec is not None and spec.name in _SCALAR_TYPES:
                 return spec.name
@@ -904,6 +915,13 @@ class _Meanings(_CallTypes):
                 _DRAWING_GETTER_RET[kind, member], "string")
         if kind == "linefill" and member in ("get_line1", "get_line2"):
             return "line"
+        element = element_type(owner)
+        if element in ("int", "float", "quotient"):
+            result = pine_collection_result(kind, member, TypeSpec.primitive(element))
+            if result is not None:
+                if result.element is not None and element == "int":
+                    return f"{result.kind}<quotient>"
+                return str(result)
         result = method_result(kind, member)
         if result is None:
             # What the arithmetic of a matrix gives is a matrix, and only a
@@ -915,14 +933,13 @@ class _Meanings(_CallTypes):
                 if right is None:
                     return None
                 if right.startswith("array<"):
-                    elements = {element_type(owner), element_type(right)}
+                    elements = {element, element_type(right)}
                     return ("array<?>" if "?" in elements
                             else "array<int>" if elements == {"int"} else "array<float>")
             return owner
         if result == TypeSpec.array(KEY):
             return f"array<{_key_type(owner) or '?'}>"
         if result in (NUMBER, MEAN):
-            element = element_type(owner)
             return _worked_out(result, element) if element in _NUMBERS else None
         # The base class reads an element's type out of the owner's.
         return str(result) if (result.element or result).kind == "primitive" else None
@@ -1029,6 +1046,7 @@ class _Meanings(_CallTypes):
         if index is None:
             return
         actual = self.type_of(values[index])
+        actual = _WHOLE_COLLECTIONS.get(actual, actual)
         self._refuse(call, None, *render_diagnostic("PF-E2095", {
             "function_name": _written_name(item),
             "argument_type": {"quotient": "int", "plain": "unknown"}.get(actual, actual),

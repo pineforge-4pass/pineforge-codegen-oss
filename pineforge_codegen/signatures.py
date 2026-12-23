@@ -1492,6 +1492,27 @@ def method_result(kind: str, method: str) -> TypeSpec | None:
     return COLLECTION_RESULTS[kind].get(method) if record is None else record.primary.value_type
 
 
+def pine_collection_result(kind: str, method: str, element: TypeSpec) -> TypeSpec | None:
+    """Results that Pine types by the element even though we keep floats.
+
+    A rank can have a fraction even when it selects an int parameter. Other
+    methods, including covariance, follow the ordinary result rules.
+    """
+    if kind == "array":
+        if method == "percentrank":
+            return element
+        if method in ("abs", "standardize"):
+            return TypeSpec.array(element)
+    elif kind == "matrix":
+        if method == "det":
+            return element
+        if method == "eigenvalues":
+            return TypeSpec.array(element)
+        if method in ("inv", "pinv", "eigenvectors"):
+            return TypeSpec.matrix(element)
+    return None
+
+
 def collection_result(collection: TypeSpec | None, method: str) -> TypeSpec | None:
     """What a method gives for one collection, None for a number that is
     worked out of its elements."""
