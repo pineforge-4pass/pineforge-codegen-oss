@@ -602,8 +602,10 @@ left_value = left()
 right_value = right()
 """
     cpp = transpile(source)
-    # Recorded on TradingView: a whole number has 64 bits.
-    cpp_type = "PineGenericMatrix<int64_t>"
+    # expectation corrected: int64_t -> double, because the second matrix goes ten further
+    # on every bar and isn't known to stay below 2 to the 53rd. TradingView's whole
+    # numbers are doubles as well (``_leaves_exact_range``).
+    cpp_type = "PineMatrix"
     left = _qualified_member(cpp, cpp_type, "state", "left")
     right = _qualified_member(cpp, cpp_type, "state", "right")
 
@@ -633,14 +635,22 @@ b = beta()
 c = gamma()
 """)
 
-    # A whole number has 64 bits on TradingView; one that counts by one fits 32.
-    for owner, cpp_type in (("alpha", "int"), ("beta", "int64_t"), ("gamma", "int64_t")):
+    # A whole number has 64 bits on TradingView; one that counts by one fits 32. There a
+    # sum could end on the number that means na, so that member is asked whether it is
+    # missing before it is added to (known-codegen-quirks.md, quirk 9).
+    # expectation corrected: the members of 64 bits are asked as well -> they just add,
+    # because they begin with a written number and only written ones are added to them.
+    for owner, cpp_type, step in (
+            ("alpha", "int", 1), ("beta", "int64_t", 2), ("gamma", "int64_t", 3)):
         member = _qualified_member(cpp, cpp_type, "dominantPeriod", owner)
-        # A missing whole number stays missing when it is added to, as under a
-        # name that only one function has (known-codegen-quirks.md, quirk 9).
-        assert re.search(rf"^ +{member} = .*\({member}\).* \+ ", cpp, re.M), cpp
+        update = (rf"{member} = .*\({member}\).* \+ " if cpp_type == "int"
+                  else rf"{member} \+= {step};$")
+        assert re.search(rf"^ +{update}", cpp, re.M), cpp
     assert not re.search(r"^    \w+ dominantPeriod;", cpp, re.M)
     compile_cpp(cpp, label="persistent-owner-three-callables")
+    # After two bars: 1 + 2 * 1, 10 + 2 * 2 and 100 + 2 * 3.
+    observed = _compile_and_run(cpp + _driver(["a", "b", "c"])).split()
+    assert [float(value) for value in observed] == [3.0, 14.0, 106.0]
 
 
 def test_history_persistent_members_and_callsite_clones_keep_series_types() -> None:

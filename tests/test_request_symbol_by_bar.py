@@ -33,16 +33,16 @@ BARS = 24
 NAN = float("nan")
 
 
-def _chart(base: Path, still: bool) -> Path:
-    """24 bars of 15 minutes. Bar i closes at 10 + i, an even one above its
-    open and an odd one below it; ``still``: every price is 12."""
+def _chart(base: Path, still: bool, minutes: int) -> Path:
+    """The chart's six hours in bars of ``minutes``. Bar i closes at 10 + i, an
+    even one above its open and an odd one below it; ``still``: every price is 12."""
     lines = ["timestamp,open,high,low,close,volume"]
-    for i in range(BARS):
+    for i in range(BARS * 15 // minutes):
         close = 12 if still else 10 + i
         rise = 0 if still else 1 if i % 2 == 0 else -1
         reach = 0 if still else 2
-        lines.append(f"{START + i * 900_000},{close - rise},{close + reach},{close - reach},"
-                     f"{close},10")
+        lines.append(f"{START + i * minutes * 60_000},{close - rise},{close + reach},"
+                     f"{close - reach},{close},10")
     path = base / "chart.csv"
     path.write_text("\n".join(lines) + "\n")
     return path
@@ -73,17 +73,18 @@ CHART_HOUR = _seen(13, 4)
 
 
 def _script(base: Path, body: str, feeds=(), *, traced: str = "c", symbols=None,
-            still: bool = False):
-    """Build the strategy ``body`` for the made-up chart, with ``feeds`` handed
-    in. Gives a function that runs it with inputs by title."""
+            still: bool = False, minutes: int = 15):
+    """Build the strategy ``body`` for the made-up chart of 15 minutes. The chart
+    is handed in as bars of ``minutes``, and ``feeds`` beside it. Gives a function
+    that runs it with inputs by title."""
     engine = skip_unless_e2e_env()
     work = base / "by-bar"
     build("".join(f"// @pf-trace pf_{name}={name}\n" for name in traced.split(","))
           + HEAD + body, work)
     root = write_root(base, work.name, CHART, "15", list(feeds), symbols=symbols)
-    chart = _chart(base, still)
+    chart = _chart(base, still, minutes)
     return lambda **inputs: run(engine, work, chart, root, tickerid=CHART,
-                                inputs={"input_tf": "15", "script_tf": "15", **inputs})
+                                inputs={"input_tf": str(minutes), "script_tf": "15", **inputs})
 
 
 def _check(result: Run, **wanted) -> None:
@@ -238,6 +239,21 @@ def test_the_bars_before_the_chart_are_the_past_of_an_array(tmp_path):
         [_feed("PF:A", 100, minutes=5, before=12), _feed("PF:B", 500, minutes=5, before=12)],
         traced="count,c")
     _check(go(), count=lambda i: 3.0, c=lambda i: (499.0 if i % 2 else 99.0) + 3 * i)
+
+
+def test_an_array_request_reads_the_charts_own_finer_bars(tmp_path):
+    """The chart of 15 minutes is handed in as bars of 5, and bar k of those
+    closes at 10 + k. The odd chart bars ask for the chart and hold its bars 3i
+    to 3i + 2, as the even ones hold PF:A's."""
+    go = _script(tmp_path, (
+        'arr = request.security_lower_tf(bar_index % 2 == 0 ? "PF:A" : "", "5", close)\n'
+        'count = array.size(arr)\n'
+        'float first = count > 0 ? array.get(arr, 0) : na\n'
+        'float c = count > 0 ? array.get(arr, count - 1) : na\n' + TRADE),
+        [_feed("PF:A", 100, minutes=5)], traced="count,first,c", minutes=5)
+    _check(go(), count=lambda i: 3.0,
+           first=lambda i: (10.0 if i % 2 else 100.0) + 3 * i,
+           c=lambda i: (12.0 if i % 2 else 102.0) + 3 * i)
 
 
 # ---------------------------------------------------------------------------

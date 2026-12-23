@@ -129,6 +129,12 @@ array.set(a, 0, close)
 """, {
         "bar_index > 0 ? array.get(a[1], 0) : -1.0": (-1, 7, 3, 9, 4),
         "bar_index > 0 ? (a[1]).size() : 0": (0, 1, 1, 1, 1)}),
+    # The matrix that the hour before made.
+    "a_matrix_a_bar_before": ("""
+m = matrix.new<float>(1, 1, close)
+""", {
+        "bar_index > 0 ? matrix.get(m[1], 0, 0) : -1.0": (-1, 7, 3, 9, 4),
+        "bar_index > 0 ? (m[1]).rows() : 0": (0, 1, 1, 1, 1)}),
     # The object that the name held an hour before, not the object as it is now.
     "an_object_a_bar_before": ("""
 type Cell
