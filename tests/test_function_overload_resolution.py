@@ -692,10 +692,11 @@ def test_a_request_evaluates_the_definition_its_types_fit() -> None:
 
 
 def test_a_call_whose_type_is_not_told_names_the_definitions() -> None:
-    # na fits a float as well as an array.
+    # na fits an array as well as a map.
+    definitions = "show(array<float> v) => v.size()\nshow(map<string, float> v) => v.size()\n"
     with pytest.raises(CompileError) as caught:
-        transpile(HEADER + SHOW + "a = show(na)\nb = show(close)\n")
+        transpile(HEADER + definitions + "a = show(na)\nb = show(map.new<string, float>())\n")
     [refusal] = caught.value.diagnostics
     # Two header lines and two definitions stand above the call.
     assert (refusal.code, refusal.location.line) == ("PF-E5112", 5)
-    assert "show(float) or show(array<float>)" in refusal.message
+    assert "show(array<float>) or show(map<string,float>)" in refusal.message

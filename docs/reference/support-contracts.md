@@ -111,15 +111,17 @@ value and collection result types, including direct function returns.
 
 Several functions or methods may have one name. A call means the definition
 above it whose parameters its arguments fit, by number, keyword, type and
-qualifier, and of several the one they fit closest: first by type (an `int`
-goes to a `float` or to a parameter without a type if no definition takes an
-`int`), then by the strictest qualifiers they fit, then the later one. A
-parameter without a type takes every value, and its function is worked out for
+qualifier, and of several the one that is closest for every argument: first by
+type (an `int` goes to an `int`, else to a `float`, else to a parameter without
+a type, and `na` to a number first), then by the strictest qualifier. If each is
+closer for another argument, the first in the script is meant. A parameter
+without a type takes every value, and its function is worked out for
 what each call passes. One rule (`function_overloads`) tells them apart for the
 script's functions, methods, and what an imported library exports, with the
 types of `written_types` and the qualifiers of `analyzer/qualifiers.py`. A call
-that no definition takes raises PF-E2095 at its line; one that passes `na`, or
-a value of unknown type, to definitions of unlike types raises PF-E5112.
+that no definition takes raises PF-E2095 at its line; one that passes a value of
+unknown type to definitions of unlike types, or `na` where none takes a number,
+raises PF-E5112.
 `fixtures/tail_f_tv/overload_qualifiers` records the choice by qualifier: a
 literal, an input and a declaration of an input call the `simple int`
 definition, `bar_index % 5` and `minute(time)` the `series int` one

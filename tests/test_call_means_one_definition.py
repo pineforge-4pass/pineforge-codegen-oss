@@ -51,6 +51,16 @@ def _observe(body: str, fields: tuple[str, ...], libraries=None) -> str:
         "pick(series int n) => n + 900\npick(simple int n) => n + 100\n"
         "fixed = pick(7)\nmoving = pick(bar_index + 5)\n",
         ("fixed", "moving"), "107 905\n", id="simple-below-series"),
+    # Recorded on TradingView: each is closer for one argument, so the first is meant.
+    pytest.param(
+        "g(simple int a, series int b) => 1\ng(series int a, simple int b) => 2\n"
+        "result = g(3, 4)\n",
+        ("result",), "1\n", id="each-closer-for-one-argument"),
+    # Recorded on TradingView: a bare na goes to the definition for a number.
+    pytest.param(
+        "kind(array<float> v) => 2\nkind(float v) => 1\n"
+        "first = kind(na)\nsecond = kind(array.from(close))\n",
+        ("first", "second"), "1 2\n", id="na-is-a-number-first"),
     # grow(account) is account.grow(): 12.5*2=25, and 10*3=30.
     pytest.param(
         ACCOUNT + "grow(float v) => v * 2\nmethod grow(Account this) => this.base * 3\n"

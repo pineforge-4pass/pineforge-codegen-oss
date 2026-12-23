@@ -71,8 +71,9 @@ _NUMBERS = frozenset({"int", "float", "number", "quotient"})
 # number divided by another is an int to the type check, and its value a float.
 _OPEN_TYPES = {"int": _NUMBERS, "number": _NUMBERS, "quotient": {"int", "float"},
                "plain": _SCALAR_TYPES.keys()}
-# How far a value is from a parameter of another type that takes it.
-_STEPS = {("int", "float"): 2, ("number", "int"): 2, ("quotient", "int"): 2}
+# How far a value is from another written type that takes it. A whole number
+# divided by another counts as an int here.
+_STEPS = {("int", "float"): 1, ("number", "int"): 1, ("quotient", "float"): 1}
 _OWNERS = DRAWN_TYPES | {"array", "map", "matrix"}
 _BUILT_IN_METHODS = (
     ARRAY_METHODS.keys() | MAP_METHODS.keys() | MATRIX_METHODS.keys() | ALL_DRAWING_METHODS
@@ -168,8 +169,12 @@ def _fits(actual: str | None, declared: str | None) -> bool:
 def _step(actual: str | None, declared: str | None) -> int | None:
     """How far a value is from a parameter, None if the parameter can't take it."""
     if declared is None:
-        return 1  # It takes a value of any type.
-    return _STEPS.get((actual, declared), 0) if _fits(actual, declared) else None
+        return 2  # It takes a value of any type.
+    if not _fits(actual, declared):
+        return None
+    if actual == "na":
+        return 0 if declared in _NUMBERS else 1  # A bare na is a number first.
+    return _STEPS.get((actual, declared), 0)
 
 
 def _limits(definition: FuncDef | MethodDef) -> tuple[int | None, ...]:
@@ -917,10 +922,13 @@ class _Meanings(_CallTypes):
                 choices = [choice for choice in choices if isinstance(choice[0], FuncDef)]
         if not choices:
             return None
-        # Of two that are equally close the later one is meant.
-        ranked = [(self._distance(item, values), item, values)
-                  for item, values in reversed(choices)]
-        distance, item, values = min(ranked, key=lambda choice: choice[0])
+        ranked = [(self._distance(item, values), item, values) for item, values in choices]
+        nearest = min(distance[:2] for distance, _, _ in ranked)
+        ranked = [choice for choice in ranked if choice[0][:2] == nearest]
+        # The one that is closest for every argument is meant, else the first.
+        closest = tuple(map(min, zip(*(distance[2] for distance, _, _ in ranked))))
+        distance, item, values = next(
+            (choice for choice in ranked if choice[0][2] == closest), ranked[0])
         if len(group) == 1:
             return item
         if _library(home) is None:
@@ -931,7 +939,7 @@ class _Meanings(_CallTypes):
                 self._refuse_misfit(call, item, values)
             else:
                 self._refuse_untold(call, [
-                    (tied, given) for close, tied, given in reversed(ranked) if close == distance])
+                    (tied, given) for close, tied, given in ranked if close == distance])
         written = _signature(item)
         for index, value in values.items():
             # It fits, although a check of single definitions can read a float there.
@@ -954,17 +962,18 @@ class _Meanings(_CallTypes):
         """How far arguments are from parameters; the smallest is the closest.
 
         The arguments that do not fit by type come first, then whether one
-        exceeds the qualifier of its parameter, then how far the types are,
-        and last how weak the qualifiers are.
+        exceeds the qualifier of its parameter. Last comes each argument by
+        itself, in the order of the call: how far its type is, and how weak the
+        qualifier of its parameter is.
         """
         written, limits = _signature(item), _limits(item)
         steps = [_step(self.type_of(value), written[index]) for index, value in values.items()]
         exceeds = self._by_rank and any(
             limits[index] is not None and self._rank(value) > limits[index]
             for index, value in values.items())
-        return (steps.count(None), exceeds, sum(filter(None, steps)),
-                sum(_SERIES if limit is None else limit for limit in limits)
-                - _SERIES * len(limits))
+        return steps.count(None), exceeds, tuple(
+            (3 if step is None else step, _SERIES if limits[index] is None else limits[index])
+            for step, index in zip(steps, values))
 
     def _refuse_misfit(self, call: FuncCall, item: FuncDef | MethodDef,
                        values: dict[int, ASTNode]) -> None:
@@ -992,7 +1001,7 @@ class _Meanings(_CallTypes):
                 listed = " or ".join(
                     f"{name}({', '.join(kind or 'any' for kind in _signature(item))})"
                     for item, _ in tied)
-                self._refuse(call, {id(item) for item, _ in tied[:-1]},
+                self._refuse(call, {id(item) for item, _ in tied[1:]},
                              *render_diagnostic("PF-E5112", {"name": name, "listed": listed}))
 
     def _refuse(self, call: FuncCall, others: set[int] | None, message: str,
