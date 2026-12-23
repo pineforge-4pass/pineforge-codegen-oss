@@ -86,7 +86,11 @@ int main() {
 }
 """
     missing = "1 missing"
-    low = "0 Index -9223372036854775807 is out of bounds. Array size is 2"
+    # expectation corrected: int() of -1e300 is -9223372036854775807 -> -9223372036854774784,
+    # because a whole number past 2 to the 53rd is a double there, and this is the lowest one:
+    # the next one down stands for na.
+    lowest = "9223372036854774784" if operation == "int" else "9223372036854775807"
+    low = f"0 Index -{lowest} is out of bounds. Array size is 2"
     high = "0 Index 9223372036854775807 is out of bounds. Array size is 2"
     rows = run_emitted_tu(cpp, driver, opt="-O2", label=operation).splitlines()
     infinity = missing if operation == "math.round" else "0 " + INDEX_ERROR
