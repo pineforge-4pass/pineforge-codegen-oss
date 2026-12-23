@@ -48,14 +48,11 @@ TEXT_DELTAS = {
             "combinations keep the first argument type."
         ),
     },
-    # A dynamic request now reads the value at the call. Only static
-    # registration needs the warning about the initial value.
+    # Retired: every request reads the value at its own line.
     "PF-W3001": {
         "explanation": (
-            "With dynamic_requests = false, PineForge must register requests before "
-            "the first bar. If it cannot compute a reassigned variable then, it uses "
-            "its initial value. With dynamic requests on, the request reads the "
-            "timeframe when it runs."
+            "PineForge no longer reports this warning. A request reads the timeframe "
+            "that stands at its own line, also with dynamic_requests = false."
         ),
     },
 }

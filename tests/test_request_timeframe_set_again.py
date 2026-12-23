@@ -2,7 +2,7 @@
 
 Registration can replay a function, a ``switch``, a colour test and a write
 after an unrelated request. When it cannot reproduce the value at the call,
-dynamic requests read it there instead.
+the request reads it there instead, also with dynamic requests switched off.
 """
 
 from __future__ import annotations
@@ -179,23 +179,76 @@ got = request.security(syminfo.tickerid, str.tostring(minutes), close)
         assert "twice" in before and "minutes" in registration.splitlines()[0]
 
 
-def test_only_static_requests_keep_the_initial_value_and_warn():
-    # The two reads of wanted must see different values, 30 then 60.
-    script = """string wanted = "30"
-first = request.security(syminfo.tickerid, wanted, close)
-wanted := "60"
-second = request.security(syminfo.tickerid, wanted, close)
-"""
-    result = transpile_full(HEADER + script)
-    assert not [d.message for d in result["diagnostics"] if "reassigns" in d.message]
-    assert result["cpp"].count(" : pineforge::RuntimeContextEvaluator {") == script.count(
-        "request.security(")
+AT_ITS_OWN_LINE = """string between = "30"
+between_first = request.security(syminfo.tickerid, between, close)
+between := "60"
+between_second = request.security(syminfo.tickerid, between, close)
 
-    # With dynamic requests off, both calls still need a value at setup.
-    static = HEADER.replace('")', '", dynamic_requests = false)')
-    result = transpile_full(static + script)
-    assert "runtime_contexts().enable_history();" not in result["cpp"]
-    assert "The first bar's values of the reassigned globals" not in result["cpp"]
-    messages = [d.message for d in result["diagnostics"] if "reassigns" in d.message]
-    reason = "is assigned after the first request that reads it"
-    assert len(messages) == 1 and reason in messages[0], messages
+string below = "30"
+below_only = request.security(syminfo.tickerid, below, close)
+below := "60"
+
+string above = "30"
+above := "60"
+above_only = request.security(syminfo.tickerid, above, close)
+
+longer = input.bool(true)
+string in_a_block = "30"
+block_first = request.security(syminfo.tickerid, in_a_block, close)
+if longer
+    in_a_block := "60"
+block_second = request.security(syminfo.tickerid, in_a_block, close)
+
+asked(string period) => request.security(syminfo.tickerid, period, close)
+string handed = "30"
+handed_first = asked(handed)
+handed := "60"
+handed_second = asked(handed)
+
+string outside = "30"
+read_outside() => request.security(syminfo.tickerid, outside, close)
+outside_first = read_outside()
+outside := "60"
+outside_second = read_outside()
+
+int minutes = 30
+minutes_first = request.security(syminfo.tickerid, str.tostring(minutes), close)
+minutes := 60
+minutes_second = request.security(syminfo.tickerid, str.tostring(minutes), close)
+
+string id = syminfo.tickerid
+id_first = request.security(id, "60", close)
+id := ticker.heikinashi(syminfo.tickerid)
+id_second = request.security(id, "60", close)
+"""
+
+# A Heikin-Ashi candle closes at (open + high + low + close) / 4. The hours open at
+# 9, 40 and 80 and close at 40, 80 and 120, which are their lows and highs, too:
+# (9 + 40) / 2, (40 + 80) / 2 and (80 + 120) / 2.
+CANDLE = (NA, NA, NA, 24.5, 24.5, 24.5, 24.5, 60, 60, 60, 60, 100)
+
+# expectation corrected: with dynamic requests off the first value for every request,
+# and a warning -> each request its own, because TradingView gives the first request the
+# 30 minutes and the second one the 60 there, too (recorded, 4,500 of 4,500 values).
+TWO_VALUES = {
+    "between_first": HALF, "between_second": HOUR,
+    "below_only": HALF, "above_only": HOUR,
+    "block_first": HALF, "block_second": HOUR,
+    "handed_first": HALF, "handed_second": HOUR,
+    "outside_first": HALF, "outside_second": HOUR,
+    "minutes_first": HALF, "minutes_second": HOUR,
+    "id_first": HOUR, "id_second": CANDLE,
+}
+
+
+@pytest.mark.parametrize("setting", ("", ", dynamic_requests = false"), ids=("dynamic", "static"))
+def test_each_request_reads_the_name_at_its_own_line(setting):
+    result = transpile_full(HEADER.replace('")', f'"{setting})') + AT_ITS_OWN_LINE)
+    assert not [d.message for d in result["diagnostics"] if "reassigns" in d.message]
+    names = tuple(TWO_VALUES)
+    rows = oracle.per_bar_rows(
+        run_emitted_tu(result["cpp"], oracle.per_bar_driver(names, (), CLOSES, minutes=15),
+                       opt="-O0", label="a name at its own line"),
+        len(names), len(CLOSES))
+    got = {name: _shown(oracle.column(rows, index)) for index, name in enumerate(names)}
+    assert got == {name: _shown(column) for name, column in TWO_VALUES.items()}

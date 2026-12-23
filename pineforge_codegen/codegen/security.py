@@ -850,27 +850,27 @@ class SecurityEmitter:
                 tf_node = item["tf_node"]
                 leaves, series, setup_error = [], [tf_node] if (
                     self._security_tf_expr_is_per_bar(tf_node)) else [], None
-            elif dynamic_requests:
-                leaves, series, setup_error = self._security_series_tf_choices(item)
+            else:
+                # With dynamic_requests = false a series timeframe is not
+                # expanded here, and the registration check refuses it where
+                # its first unsafe node is.
+                leaves, series, setup_error = (
+                    self._security_series_tf_choices(item) if dynamic_requests
+                    else ([], [], None))
                 # A series can already select between independent streams at
                 # the call. A value that only exists in a local scope cannot
                 # register a stream there. Check the original argument, with
-                # the caller's bindings, before replacing it by any arm.
+                # the caller's bindings, before replacing it by any arm. What a
+                # line writes again is read at the call in every script.
                 if ((not series or any(values.index.depends_on_scope(leaf) for leaf in leaves))
                         and self._security_tf_needs_opening(item["tf_node"])
                         # The variable of a loop, or of a tuple in a block, is
                         # known only there.
                         or any(values.index.refs.get(id(leaf), ("",))[0] == "bound"
                                and values.index.is_text(leaf) for leaf in leaves)
-                        or not series
+                        or dynamic_requests and not series
                         and self._security_tf_waits_for_its_line(item["tf_node"])):
                     item["opened"] = True
-            else:
-                # dynamic_requests = false registers every timeframe before
-                # the first bar: a series timeframe is not expanded here, and
-                # the registration check refuses it where its first unsafe
-                # node is.
-                leaves, series, setup_error = [], [], None
             # A request with lines of its own runs them with a copy of all they
             # read, whatever they declare.
             local_state, outside_state = (
@@ -2782,24 +2782,11 @@ class SecurityEmitter:
         ``format.*`` / ``color.*``, pure ``math`` / ``str`` / ``color`` calls
         and the script's functions whose value is as fixed as their arguments.
         Such a function reads members, so those it reads are written
-        themselves. If replay cannot supply a name, a dynamic request opens
-        at the call instead. Only static requests keep the initial value and
-        warn about it."""
+        themselves. If replay cannot supply a name, the request opens at the
+        call instead (``_security_tf_needs_opening``)."""
         replayed: set[str] = set()
-        for name in sorted(self._security_tf_mutable_reads):
-            closure, blocker = self._security_tf_replay_closure({name})
-            if closure:
-                replayed.update(closure)
-                continue
-            where, reason = blocker
-            info = self._global_mutable_infos.get(name)
-            self._codegen_warning(
-                getattr(info, "decl_node", None),
-                f"request.security timeframe reads '{name}', which the script "
-                "reassigns: PineForge registers every request before the first "
-                "bar, where it holds its initial value, and cannot compute it "
-                f"there ('{where}' {reason})",
-            )
+        for name in self._security_tf_mutable_reads:
+            replayed.update(self._security_tf_replay_closure({name})[0] or ())
         if not replayed:
             return []
         names, stmts = self._security_tf_replay_closure(replayed)
@@ -2819,7 +2806,7 @@ class SecurityEmitter:
 
     def _security_tf_replay_target(self, name: str, body: list):
         """``(declaration, top-level statements)`` that give global ``name``
-        its first-bar value, or ``(None, reason)``: a reassigned global's
+        its first-bar value, or ``(None, None)``: a reassigned global's
         declaration and reassignments, a global built from one's declaration."""
         info = self._global_mutable_infos.get(name)
         decl = getattr(info, "decl_node", None) if info is not None else next(
@@ -2829,20 +2816,18 @@ class SecurityEmitter:
         sym = self.ctx.symbols.resolve(name)
         pine_type = getattr(info, "pine_type", None) if info is not None else getattr(
             sym, "pine_type", None)
-        if not isinstance(decl, VarDecl) or not any(decl is stmt for stmt in body):
-            return None, "is not declared at the top level"
-        if (getattr(info, "is_series", False) or name in self.ctx.series_vars
+        if (not isinstance(decl, VarDecl) or not any(decl is stmt for stmt in body)
+                or getattr(info, "is_series", False) or name in self.ctx.series_vars
                 or pine_type not in (
                     PineType.INT, PineType.FLOAT, PineType.BOOL, PineType.STRING,
                     PineType.COLOR)):
-            return None, "is not a scalar int, float, bool, color or string"
+            return None, None
         return decl, (list(info.source_stmts) if info is not None else [decl])
 
     def _security_tf_replay_closure(self, names: set[str]):
         """``(closure names, top-level statements)``, each in source order,
         that compute ``names`` on the first bar, each before any request
-        registered with it, or ``(None, (name, reason))`` for the first one
-        that cannot be."""
+        registered with it, or ``(None, None)`` where one of them cannot be."""
         body = list(getattr(self.ctx.ast, "body", None) or ())
         position = {id(stmt): i for i, stmt in enumerate(body)}
         closure = set(names)
@@ -2852,23 +2837,19 @@ class SecurityEmitter:
             for name in sorted(closure):
                 decl, source = self._security_tf_replay_target(name, body)
                 if decl is None:
-                    return None, (name, source)
+                    return None, None
                 decls[name] = decl
                 first_request = next(
                     (i for i, read in self._security_registered_reads if name in read),
                     len(body))
                 for stmt in source:
                     if position.get(id(stmt), first_request) >= first_request:
-                        return None, (name, "is assigned after the first request that reads it")
+                        return None, None
                     stmts[id(stmt)] = stmt
             reads: set[str] = set()
             for stmt in stmts.values():
                 if not self._security_tf_replay_stmt_ok(stmt, closure, reads, True):
-                    culprit = next(
-                        (n for n, d in decls.items() if self._security_tf_assigns(stmt, {n})),
-                        sorted(closure)[0],
-                    )
-                    return None, (culprit, "is assigned a value it cannot compute there")
+                    return None, None
             if reads <= closure:
                 names_in_order = sorted(closure, key=lambda n: position[id(decls[n])])
                 return names_in_order, sorted(stmts.values(), key=lambda s: position[id(s)])

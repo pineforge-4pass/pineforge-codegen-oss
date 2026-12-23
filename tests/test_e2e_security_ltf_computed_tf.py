@@ -18,17 +18,13 @@ from pathlib import Path
 
 import pytest
 
-from tests._e2e import (
-    build_strategy_library, reference_codegen, skip_unless_e2e_env, transpile_json,
-)
+from tests._e2e import build_strategy_library, skip_unless_e2e_env, transpile_json
 from tests._security_tapes import (
     END_MS, START_MS, engine_exits, mismatches, source, tape_exits, tape_feed,
 )
-from tests._numeric_expected import integer_arithmetic, require_numeric_hunk
 
 FIXTURES = Path(__file__).parent / "fixtures" / "security_ltf_tv"
 NAME = "w9sec_ltf_computed_tf"
-PRE_CHANGE = "fdcdcbb"  # pre-change baseline (PR #145, including payload helper lowering, originally commit 4e5d482)
 
 
 def _aux_1m_feed(engine: Path, base: Path) -> Path:
@@ -106,62 +102,33 @@ def test_registration_replays_the_first_bar_in_source_order():
     assert not any("reassigns" in d.message for d in result["diagnostics"])
 
 
-def test_only_static_lower_timeframes_keep_the_old_registration_and_warn(tmp_path):
-    from pineforge_codegen import transpile_full
-
-    # Registration missed both loop increments. The request needs the 300
-    # seconds held after the loop, or before the later write in the next case.
-    looped = '''//@version=6
-strategy("replay fallback")
-int sec = 150
+# expectation corrected: with dynamic requests off the value before the first bar, and a
+# warning -> the value at the call, because TradingView gives each request the timeframe at
+# its own line there, too (recorded; tests/test_request_timeframe_set_again.py has values).
+@pytest.mark.parametrize("setting", ("", ", dynamic_requests = false"), ids=("dynamic", "static"))
+@pytest.mark.parametrize("lines", (
+    # Registration would miss both steps of the loop. The request needs the 300
+    # seconds held after it.
+    """int sec = 150
 for i = 0 to 1
     sec := sec + 75
 string ltf = str.tostring(sec / 60)
 a = request.security_lower_tf(syminfo.tickerid, ltf, close)
-plot(array.size(a))
-'''
-    after = '''//@version=6
-strategy("replay after the request")
-int sec = 300
+""",
+    # The request runs before the write, while sec holds 300.
+    """int sec = 300
 a = request.security_lower_tf(syminfo.tickerid, str.tostring(sec / 60), close)
 sec := 60
-plot(array.size(a))
-'''
-    legacy = reference_codegen(PRE_CHANGE)
-    cases = (
-        (looped, (("((double)(sec) / (double)(60))",
-                   integer_arithmetic("sec", "/", "60")),)),
-        # The request runs before the write, while sec holds 300: registration
-        # uses 300 / 60, where earlier builds used the final value 60.
-        (after, (("((double)(60) / (double)(60))", "((double)(300) / (double)(60))"),)),
-    )
-    for i, (pine, replacements) in enumerate(cases):
-        result = transpile_full(pine)
-        configure = _configure(result["cpp"])
-        assert "runtime_contexts().enable_history();" in configure
-        assert "register_security_lower_tf_eval(" not in configure
-        assert not any("reassigns" in d.message for d in result["diagnostics"])
+"""), ids=("in-a-loop", "after-the-request"))
+def test_a_lower_timeframe_that_setup_cannot_compute_is_read_at_the_call(lines, setting):
+    from pineforge_codegen import transpile_full
 
-        # Only a script that disables dynamic requests still needs the old
-        # registration and its warning about the value used before the bars.
-        static = pine.replace('")\n', '", dynamic_requests = false)\n', 1)
-        result = transpile_full(static)
-        configure = _configure(result["cpp"])
-        assert "decltype(this->sec)" not in configure
-        warnings = [d.message for d in result["diagnostics"] if "reassigns" in d.message]
-        assert len(warnings) == 1 and "'sec'" in warnings[0], result["diagnostics"]
-        assert ("is assigned a value it cannot compute there" in warnings[0]
-                or "is assigned after the first request" in warnings[0]), warnings
-        assert legacy is not None, f"NOT COMPARED: codegen {PRE_CHANGE} is not in this checkout's history"
-        path = tmp_path / f"s{i}.pine"
-        path.write_text(static, encoding="utf-8")
-        # Registered as every earlier build registered it.
-        # The loop leaves an integer member read; the request before the
-        # later literal write reads the initializer.
-        pinned = configure
-        for previous, expected in replacements:
-            pinned = require_numeric_hunk(pinned, previous, expected)
-        assert pinned == _configure(transpile_json(path, legacy)["cpp"])
+    result = transpile_full(f'//@version=6\nstrategy("read at the call"{setting})\n{lines}'
+                            "plot(array.size(a))\n")
+    configure = _configure(result["cpp"])
+    assert "runtime_contexts().enable_history();" in configure
+    assert "register_security_lower_tf_eval(" not in configure
+    assert not any("reassigns" in d.message for d in result["diagnostics"])
 
 
 def test_a_global_built_from_a_reassigned_one_is_computed_at_its_declaration():
