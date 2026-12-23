@@ -1222,7 +1222,7 @@ def _array_range(a: str, args: list[str]) -> str:
     return (
         f"[&](){{ typename std::decay_t<decltype({a})>::value_type _pf_low{{}},_pf_high{{}}; "
         f"size_t _pf_n=0; {scan}"
-        "if(!_pf_n) return na<double>(); return (double)(_pf_high-_pf_low); }()"
+        "if(!_pf_n) return na<double>(); return (double)_pf_high-_pf_low; }()"
     )
 
 

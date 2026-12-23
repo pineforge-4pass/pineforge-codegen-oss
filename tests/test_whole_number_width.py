@@ -96,6 +96,61 @@ def test_a_whole_number_past_32_bits_is_exact(row: str, opt: str):
     assert out == f"{expected}\n"
 
 
+# A variable, a parameter and a function's result have 64 bits wherever 32 may not hold what they
+# are given, whoever makes it: an indicator, the sum of an array, the distance of its ends, the
+# trace of a matrix, a quotient, a tuple that is chosen, the past of a parameter. The bars open at
+# 1704067200000 and at 1704068100000, and each closes higher than it opens.
+GIVEN = """\
+n = input.int(50000)
+var int from_indicator = 0
+from_indicator := ta.valuewhen(close > open, n, 0) * 100000
+handed_on(int x) => x
+int from_function = handed_on(ta.valuewhen(close > open, n, 0) * 100000)
+twins = array.from(2000000000, 2000000000)
+var int from_sum = 0
+from_sum := twins.sum()
+apart = array.from(-2000000000, 2000000000)
+var int from_distance = 0
+from_distance := apart.range()
+grid = matrix.new<int>(2, 2, 2000000000)
+var int from_trace = 0
+from_trace := grid.trace()
+given_back(int x) => x
+int from_quotient = given_back(time / 10)
+chosen() =>
+    [a, b] = if close > open
+        [time, 1]
+    else
+        [0, 2]
+    int held = a
+    held
+int from_tuple = chosen()
+earlier(int t) =>
+    int before = t[1]
+    before
+int from_the_past = earlier(time)
+"""
+GIVEN_VALUES = {
+    "from_indicator": 5000000000,  # 50000 * 100000
+    "from_function": 5000000000,
+    "from_sum": 4000000000,  # 2000000000 + 2000000000
+    "from_distance": 4000000000,  # 2000000000 - -2000000000
+    "from_trace": 4000000000,  # 2000000000 + 2000000000
+    "from_quotient": 170406810000,  # 1704068100000 / 10
+    "from_tuple": 1704068100000,
+    "from_the_past": 1704067200000,
+}
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+def test_a_slot_has_the_bits_of_what_it_is_given(opt: str):
+    out = run_emitted_tu(
+        transpile(HEAD + GIVEN), per_bar_driver(GIVEN_VALUES, closes=(2, 3), minutes=15),
+        opt=opt, label="slots of whole numbers")
+    values = per_bar_rows(out, len(GIVEN_VALUES), bars=2)[-1]
+    assert dict(zip(GIVEN_VALUES, values)) == GIVEN_VALUES
+
+
 # Three generators of random numbers. The products of the first and of the third leave 53 bits and
 # are rounded there, and the remainder is that of the rounded number.
 GENERATORS = """\
@@ -478,6 +533,8 @@ def test_an_element_of_a_lower_timeframe_is_exact(opt: str):
     ("var int o0 = 0\no0 += close > open ? 1 : 0\n", "int o0;"),
     # A loop's variable goes from its start to its end.
     ("int o0 = 0\nfor i = 0 to 10\n    o0 := i * 200000000\n", "int o0 = 0;"),
+    # An indicator that picks one of the numbers it is given gives no larger one.
+    ("var int o0 = 0\no0 := ta.valuewhen(close > open, bar_index, 0)\n", "int o0;"),
 ])
 def test_a_whole_number_known_to_fit_has_32_bits(body: str, declaration: str):
     lines = [line.strip() for line in transpile(HEAD + body).splitlines()]

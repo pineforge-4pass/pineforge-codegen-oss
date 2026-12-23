@@ -54,6 +54,7 @@ from ..cpp_names import cpp_identifier_fragment
 from ..diagnostic_codes import render_diagnostic
 from ..errors import CodegenInvariantError, Phase
 from ..external_requests import UNPINNED_ANNOTATION
+from ..intrinsic_binding import deciding_arguments
 from ..limits import iter_ast_nodes
 from ..builtin_constants import (
     BUILTIN_ENUM_STORAGE, CONSTANT_GROUPS, BuiltinConstant, constant_value, is_builtin_enum,
@@ -1397,16 +1398,18 @@ class TypeInferer:
         written = (self.ctx.identifier_binding_nodes.get(id(node))
                    or self._numeric_sources().declarations.get(declaration[0]))
         declared = self._declared_type_spec(node)
+        if (declared == TypeSpec.primitive("color")
+                or isinstance(written, VarDecl) and written.type_hint == "float"):
+            # C++ keeps a color in a whole number, but it is none.
+            return None
         held = self._int_range_of_type(
             self._type_spec_to_cpp(declared) if declared is not None else None)
-        if isinstance(written, VarDecl) and written.type_hint == "float":
-            return None
         if isinstance(written, ForStmt):
             if self.ctx.for_counter_types.get(id(written.start)) == PineType.FLOAT:
                 return None
             return self._int_range_of_counter(written, owner_info)
         if isinstance(written, ForInStmt):
-            if self._expr_returns_wide_int(node, owner_info, set()):
+            if self._loop_gives_64_bits(node, written):
                 return self._int_range_of_elements()
         elif isinstance(written, TupleAssign):
             # The name has the values of each tuple it can come from. Their C++
@@ -1434,6 +1437,16 @@ class TypeInferer:
             values = [(value, caller) for value, caller, _written in
                       self._int_boundary_inputs()[0].get((info.name, index), ())]
         return self._int_range_of_values(("value", declaration), values, held)
+
+    def _loop_gives_64_bits(self, node: Identifier, loop: ForInStmt) -> bool:
+        """Whether ``node``, a name of ``loop``, holds whole numbers of 64
+        bits. A loop hands on the elements of an array, the keys and the
+        values of a map or, as arrays, the rows of a matrix."""
+        declared = self._declared_type_spec(node)
+        return (declared == TypeSpec.primitive("int64")
+                or (node.name == (loop.vars or [loop.var])[-1]
+                    and (declared is None or declared.kind == "primitive")
+                    and self._holds_wide_elements(loop.iterable)))
 
     def _int_range_of_counter(self, loop: ForStmt, owner_info) -> tuple[int, int]:
         """``_int_range`` of a counted loop's variable. It goes from the start
@@ -1504,23 +1517,35 @@ class TypeInferer:
                     self._INT32_RANGE if self._callsite_callable_return_pine_type(
                         info, None) == PineType.INT else None)
                 for info in called)
-        if (namespace, func_name) in self._ARGUMENT_VALUE_CALLS:
-            # ``nz`` gives 0 for a missing value.
+        if (namespace, func_name) == (None, "int"):
             found = self._joined_int_range(
                 [(0, 0), *map(within, (*node.args, *node.kwargs.values()))])
-            if (namespace, func_name) == (None, "int"):
-                return found or self._EXACT_RANGE
-            if found is None or (namespace, func_name) != ("math", "abs"):
-                return found
-            return 0, max(-found[0], found[1])
+            return found or self._EXACT_RANGE
         if self._input_scalar_family(node, func_name, namespace) == "int":
             return self._int_range_of_input(node, func_name, namespace)
-        if (self._expr_is_int64_builtin(node)
-                or getattr(node.callee, "member", None) in DRAWING_X_GETTERS):
-            # The x of a drawing is a time or the number of a bar.
+        if self._expr_is_int64_builtin(node) or self._reads_drawn_time(node):
             return self._TIME_RANGE
+        if getattr(node.callee, "member", None) in DRAWING_X_GETTERS:
+            # The number of a bar: the script places no drawing by time.
+            return -self._MOST_COUNTED, self._MOST_COUNTED
         if self._is_int_valued_math_call(node):
             return self._EXACT_RANGE
+        function = sigs.get_intrinsic(namespace, func_name)
+        form = None if function is None else sigs.resolve_overload(
+            function, len(node.args) + len(node.kwargs))
+        if form is not None and form.type_of:
+            # Its result is one of these arguments, or made of their values.
+            # ``nz`` gives 0 for a missing one.
+            found = self._joined_int_range([(0, 0), *(
+                within(value) for _, value in deciding_arguments(function, form, node))])
+            if found is None:
+                return None
+            if func_name == "abs":
+                return 0, max(-found[0], found[1])
+            if func_name in ("change", "range"):
+                # How far two of the values lie apart.
+                return found[0] - found[1], found[1] - found[0]
+            return found
         return self._int_range_of_reading(node, func_name, namespace, owner_info)
 
     @staticmethod
@@ -1537,6 +1562,9 @@ class TypeInferer:
     def _int_range_of_reading(self, node: FuncCall, func_name, namespace,
                               owner_info) -> tuple[int, int] | None:
         """``_int_range`` of what a collection or the engine hands over."""
+        if self._is_color_value(node) or (namespace, func_name) == ("input", "color"):
+            # C++ keeps a color in a whole number, but it is none.
+            return None
         holder = None
         receiver = self._collection_read_receiver(node)
         if receiver is not None:
@@ -1546,15 +1574,22 @@ class TypeInferer:
                 specs.update(self._func_collection_types.get(owner_info.name, {}))
             holder = self._map_effect_type_spec(receiver, specs)
         if holder is not None and holder.kind in ("array", "map", "matrix"):
-            if is_collection_count(holder.kind, func_name):
-                return 0, self._MOST_COUNTED
+            result = sigs.method_result(holder.kind, func_name)
+            if result == TypeSpec.primitive("int"):
+                # How many there are, or the place of one: -1 where there is none.
+                return -1, self._MOST_COUNTED
+            held = self._held_type_spec(holder)
             if func_name in self._WIDE_ARRAY_ELEMENT_READS:
-                held = self._held_type_spec(holder)
+                if not is_number_type(held):
+                    return None
                 if (held == TypeSpec.primitive("int64")
                         or holder.kind == "array" and self._holds_wide_elements(receiver)):
                     return self._int_range_of_elements()
-                return (self._int_range_of_type(self._type_spec_to_cpp(held))
-                        if held is not None else None)
+                return self._int_range_of_type(self._type_spec_to_cpp(held))
+            if (result in (sigs.NUMBER, sigs.MEAN)
+                    and held in (TypeSpec.primitive("int"), TypeSpec.primitive("int64"))):
+                # A sum of elements, or another number made of them.
+                return self._EXACT_RANGE
         found = self._int_range_of_type(self._infer_type(node))
         if found is None and sigs.get_return_type(
                 namespace, func_name, len(node.args)) == PineType.INT:
@@ -5261,20 +5296,34 @@ class TypeInferer:
         seen: set[tuple],
         call_site_idx: int | None = None,
     ) -> bool:
-        """Trace wide integer provenance with one visited set per query.
+        """Whether a slot for ``expr`` needs 64 bits: 32 don't hold every
+        number it can be (``_int_range``), or its C++ has 64 already. A map
+        gives an ``int64_t``, however small its numbers are.
 
-        Owner and return specialization determine successors. Never reuse
-        this set across queries: the outer provenance fixpoint can grow.
+        There is one visited set per query. Owner and return specialization
+        determine successors. Never reuse this set across queries: the outer
+        provenance fixpoint can grow.
         """
         if expr is None:
             return False
-        # Statement values can synthesize short-lived Identifier objects.
-        # Their declaration keys below are stable even if Python reuses ids.
+        if isinstance(expr, NumberLiteral):
+            # A literal can also reach a store through a cast or an operand.
+            return self._holds_wide_int_constant(expr)
+        # Statement values can synthesize short-lived Identifier objects. The
+        # keys of a name are stable even if Python reuses ids.
+        owner_name = getattr(owner_info, "name", "")
+        binding = None
         if not isinstance(expr, Identifier):
-            key = ("expr", id(expr), getattr(owner_info, "name", ""), call_site_idx)
-            if key in seen:
-                return False
-            seen.add(key)
+            key = ("expr", id(expr), owner_name, call_site_idx)
+        elif (binding := self._int_value_binding(expr, owner_info)) is not None:
+            key = ("binding", binding[0], call_site_idx)
+        else:
+            key = ("name", expr.name, owner_name)
+        if key in seen:
+            return False
+        seen.add(key)
+        if self._may_leave_int32(expr, owner_info):
+            return True
         if isinstance(expr, (Assignment, VarDecl)):
             # A value-producing write leaves its stored value. Follow both
             # sides: field provenance may still be growing while a callable
@@ -5293,22 +5342,12 @@ class TypeInferer:
         if isinstance(expr, Identifier):
             loop = self.ctx.identifier_binding_nodes.get(id(expr))
             if isinstance(loop, ForInStmt):
-                # A loop hands on the elements of an array, the keys and the
-                # values of a map or, as arrays, the rows of a matrix.
-                declared = self._declared_type_spec(expr)
-                return (declared == TypeSpec.primitive("int64")
-                        or (expr.name == (loop.vars or [loop.var])[-1]
-                            and (declared is None or declared.kind == "primitive")
-                            and self._holds_wide_elements(loop.iterable)))
+                return self._loop_gives_64_bits(expr, loop)
             if isinstance(loop, ForStmt):
-                return self._may_leave_int32(expr, owner_info)
-            binding = self._int_value_binding(expr, owner_info)
+                # The type of a counter is chosen from its range alone.
+                return False
             if binding is not None:
                 declaration, values = binding
-                key = ("binding", declaration, call_site_idx)
-                if key in seen:
-                    return False
-                seen.add(key)
                 # A read carries the width of its own initializer and writes,
                 # including a literal that has no built-in source.
                 if declaration in self._wide_constant_bindings:
@@ -5328,22 +5367,12 @@ class TypeInferer:
             if node is not None and expr.name in node.params:
                 return (owner_info.name, node.params.index(expr.name)) in (
                     self._wide_int_provenance()[1])
-            return (self._expr_is_int64_builtin(expr)
-                    or expr.name in self._wide_int_provenance()[0])
-        if self._expr_is_int64_builtin(expr):
-            return True
-        if isinstance(expr, NumberLiteral):
-            # A literal can also reach a store through a cast or an operand.
-            return self._holds_wide_int_constant(expr)
-        if isinstance(expr, (BinOp, UnaryOp)) and self._literal_overflows_int32(expr):
-            # ``90 * 24 * 60 * 60 * 1000``: an int-literal product beyond
-            # int32 is a 64-bit value in Pine (``_pure_int_literal_value``).
-            return True
+            return expr.name in self._wide_int_provenance()[0]
         if isinstance(expr, MemberAccess):
             # A UDT ``int`` field is ``int64_t`` storage; a read of one some
             # write fills with a wide value keeps it (``_wide_udt_int_fields``).
             field = (self._udt_receiver_type_name(expr.object, owner_info), expr.member)
-            return field == ("chart.point", "time") or field in self._wide_udt_int_fields()
+            return field in self._wide_udt_int_fields()
         if isinstance(expr, FuncCall):
             func_name, namespace = self._resolve_callee(expr.callee)
             if namespace == "request" and func_name == "security":
@@ -5356,16 +5385,6 @@ class TypeInferer:
                     and self._holds_wide_elements(self._collection_read_receiver(expr))):
                 # What an array, a map or a matrix holds in 64 bits has them
                 # where it goes, too.
-                return True
-            if self._input_scalar_family(expr, func_name, namespace) == "int":
-                return self._may_leave_int32(expr, owner_info)
-            if self._is_int_valued_math_call(expr):
-                return True
-            if (namespace is None and func_name == "int" and expr.args
-                    and not self._fits_int32(self._int_range(expr.args[0], owner_info))):
-                # The cast of a float is itself a 64-bit source (Pine's int
-                # is 64-bit whatever the magnitude): an int array that stores
-                # one is ``std::vector<int64_t>``, like an array of timestamps.
                 return True
             if namespace is None and func_name in {
                 "int",
@@ -5437,7 +5456,7 @@ class TypeInferer:
                             f"{receiver_name}.{expr.callee.member}"
                         )
             if callee_info is None:
-                return self._reads_drawn_time(expr)
+                return False
             if callee_info.name in self.ctx.func_copies_by_type:
                 # The copy that this call runs where this copy of its caller
                 # writes it.
@@ -5451,12 +5470,9 @@ class TypeInferer:
             )
         if isinstance(expr, BinOp):
             if expr.op in self._NON_INTEGER_BINOPS:
-                # Pine v6 ``/`` is a float and a comparison a bool: no
-                # integer slot holds them, whatever the operands carry.
+                # C++ works out a quotient in a double and a comparison in a
+                # bool, whatever the operands carry.
                 return False
-            if self._may_leave_int32(expr, owner_info):
-                # ``days * 86400000``: computed in 64 bits (``_visit_binop``).
-                return True
             return (
                 self._expr_returns_wide_int(
                     expr.left, owner_info, seen, call_site_idx
@@ -5852,12 +5868,6 @@ class TypeInferer:
     _DOUBLE_EMITTING_INT_CALLS = {
         ("math", "round"), ("math", "floor"), ("math", "ceil"),
     }
-
-    # Calls that give back one of their arguments, but for a sign or an na.
-    _ARGUMENT_VALUE_CALLS = frozenset({
-        (None, "int"), (None, "nz"), (None, "fixnan"),
-        ("math", "abs"), ("math", "max"), ("math", "min"),
-    })
 
     def _is_int_valued_math_call(self, node) -> bool:
         """``math.floor`` / ``ceil`` / ``round`` of one value: Pine types the
