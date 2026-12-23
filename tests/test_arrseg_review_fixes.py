@@ -333,11 +333,18 @@ def test_array_template_missing_argument_is_a_located_refusal(call, method):
     "matrix.sort(m1, 1, column = 0)", "matrix.fill(m1, 1.0, rows = 1)",
     "matrix.add_row(m1, row = 0, row_index = 1)", "m1.add_row(0, row = 1)",
     "matrix.sort(column = 1)", "m1.set(row = 0, value = 1.0)",
-    "m1.get(0, column = 0, row = 1)",
+    "m1.get(0, column = 0, row = 1)", "m1.concat(m1, vertical = false)",
 ])
 def test_unconsumed_matrix_keyword_uses_existing_diagnostic(call):
     with pytest.raises(CompileError, match="wrong number of arguments") as error:
         transpile(HEADER + MATRIX + call + "\n")
+    assert all(diagnostic.code for diagnostic in error.value.diagnostics)
+
+
+def test_concat_takes_two_matrices_and_nothing_more():
+    """Pine's manual: ``matrix.concat(id1, id2)``."""
+    with pytest.raises(CompileError, match="wrong number of arguments") as error:
+        transpile(HEADER + MATRIX + "matrix.concat(m1, m1, false)\n")
     assert all(diagnostic.code for diagnostic in error.value.diagnostics)
 
 

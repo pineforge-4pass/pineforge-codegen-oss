@@ -26,6 +26,7 @@ you delete or weaken the special case, the test will tell you.
 2. **Matrix-returning methods** (`inv` / `pinv` / `transpose` / `copy` /
   `submatrix` / `concat` / `diff` / `mult` / `pow` / `eigenvectors` /
    `kron`) live in `MATRIX_RETURNING_METHODS` (`codegen/tables.py`).
+   `concat` gives back its first matrix, grown; the others give a new one.
    Both `_register_global_aggregate_member_types` (codegen/base.py) and
    `_visit_var_decl` (codegen/visit_stmt.py) consult this set to declare
    the LHS as the matrix the call gives (`matrix_overloads.matrix_result_spec`)

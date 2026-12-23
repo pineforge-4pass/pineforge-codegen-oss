@@ -416,30 +416,6 @@ var m = matrix.new<Pt>(2, 2)
     assert "PineGenericMatrix<::pfudt::pf_safe_Pt>::new_(2, 2, ::pfudt::pf_safe_Pt{})" in cpp
 
 
-def test_matrix_concat_emits_assignment_method_form():
-    src = '''//@version=6
-strategy("t")
-var m = matrix.new<int>(2, 2, 0)
-var other = matrix.new<int>(2, 2, 1)
-m.concat(other, false)
-'''
-    cpp = _emit(src)
-    # Engine concat is [[nodiscard]] + Pine semantics is mutate-receiver:
-    # codegen must capture the result back into the receiver.
-    assert "m = m.concat(other" in cpp
-
-
-def test_matrix_concat_emits_assignment_c_style():
-    src = '''//@version=6
-strategy("t")
-var m = matrix.new<int>(2, 2, 0)
-var other = matrix.new<int>(2, 2, 1)
-matrix.concat(m, other, false)
-'''
-    cpp = _emit(src)
-    assert "m = m.concat(other" in cpp
-
-
 @pytest.mark.parametrize("kind, join", [
     ("float", "matrix.concat(first, second)"),
     ("float", "first.concat(second)"),
@@ -458,6 +434,43 @@ int width = matrix.columns(first)
 float last = matrix.get(first, height - 1, width - 1)
 """
     assert rows(source, "height", "width", "last") == [(2, 2, 3)] * oracle.BARS
+
+
+@pytest.mark.parametrize("kind, join", [
+    ("float", "matrix.concat(first, second)"),
+    ("int", "first.concat(second)"),
+])
+def test_concat_gives_the_first_matrix_back(kind, join):
+    """Recorded on TradingView: the first matrix has the rows of both, and the
+    result is that same matrix: a value written to the result shows in the first."""
+    source = f"""//@version=6
+strategy("The joined matrix is the first one")
+first = matrix.new<{kind}>(1, 2, 1)
+second = matrix.new<{kind}>(1, 2, 3)
+joined = {join}
+matrix.set(joined, 0, 0, 9)
+int height = matrix.rows(first)
+int joinedHeight = matrix.rows(joined)
+float corner = matrix.get(first, 0, 0)
+"""
+    assert rows(source, "height", "joinedHeight", "corner") == [(2, 2, 9)] * oracle.BARS
+
+
+def test_concat_grows_the_matrix_under_each_of_its_names():
+    """Pine's manual: a variable or a parameter that is given a matrix holds that
+    matrix, not a copy. Joined to itself, it has its rows twice."""
+    source = """//@version=6
+strategy("One matrix under three names")
+grow(matrix<float> block) =>
+    block.concat(matrix.new<float>(1, 2, 3.0))
+    block.rows()
+first = matrix.new<float>(1, 2, 1.0)
+held = first
+held.concat(first)
+int inside = grow(first)
+int height = matrix.rows(held)
+"""
+    assert rows(source, "inside", "height") == [(3, 3)] * oracle.BARS
 
 
 @pytest.mark.parametrize("kind, binding, offset, expected", [

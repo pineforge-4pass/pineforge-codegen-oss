@@ -112,7 +112,6 @@ from ..ast_nodes import (
     WhileStmt,
 )
 from ..symbols import PineType, TypeSpec, method_receiver_type_name
-from ..analyzer.value_bindings import ValueBindings
 from ..external_requests import UNPINNED_ANNOTATION
 from ..operator_chains import MAX_LEFT_DEEP_OPERANDS
 from ..security_contexts import request_argument
@@ -474,16 +473,6 @@ class StmtVisitor:
                         return
             if self._is_skip_expr(node.expr):
                 return
-            # matrix.concat / m.concat as a statement: engine concat returns a
-            # new matrix and is marked [[nodiscard]]. Pine semantics is mutate
-            # the first argument. Capture the result back into the receiver so
-            # we get the mutation AND avoid the warning.
-            recv_for_concat = self._concat_receiver_name(node.expr)
-            if recv_for_concat is not None:
-                cpp = self._visit_expr(node.expr)
-                target = self._safe_name(recv_for_concat)
-                lines.append(f"{pad}{target} = {cpp};")
-                return
             cpp = self._visit_expr(node.expr)
             if cpp.startswith("/* "):
                 return
@@ -492,39 +481,6 @@ class StmtVisitor:
             if stripped == "color" or stripped.startswith("(int64_t)pine_color::"):
                 return
             lines.append(f"{pad}{cpp};")
-
-    def _concat_receiver_name(self, expr) -> str | None:
-        """If ``expr`` is a Pine ``matrix.concat`` call (in either method
-        form ``m.concat(other, ...)`` or namespaced form
-        ``matrix.concat(m, other, ...)``) on a known matrix variable,
-        return the receiver variable name. Otherwise return None.
-
-        Engine ``PineGenericMatrix::concat`` is ``[[nodiscard]]`` and Pine
-        semantics is mutate-receiver, so the statement form must be lowered
-        to ``recv = recv.concat(...);``.
-        """
-        if not isinstance(expr, FuncCall) or not isinstance(expr.callee, MemberAccess):
-            return None
-        callee = expr.callee
-        if callee.member != "concat":
-            return None
-        # m.concat(other, ...) — receiver is callee.object
-        if (isinstance(callee.object, Identifier)
-                and not ValueBindings.names_namespace(callee.object)):
-            recv = callee.object.name
-            recv_spec = self._collection_spec_for_name(recv)
-            if recv_spec is not None and recv_spec.kind == "matrix":
-                return recv
-        # matrix.concat(m, other, ...) — receiver is first arg
-        if (isinstance(callee.object, Identifier)
-                and callee.object.name == "matrix"
-                and expr.args
-                and isinstance(expr.args[0], Identifier)):
-            recv = expr.args[0].name
-            recv_spec = self._collection_spec_for_name(recv)
-            if recv_spec is not None and recv_spec.kind == "matrix":
-                return recv
-        return None
 
     def _nullable_collection_target_cpp_type(
         self,

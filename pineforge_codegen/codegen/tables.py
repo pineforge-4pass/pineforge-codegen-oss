@@ -1576,6 +1576,22 @@ def _matrix_sum(receiver: str, arguments: list[str]) -> str:
     )
 
 
+def _matrix_concat(receiver: str, arguments: list[str]) -> str:
+    """Recorded on TradingView: the second matrix's rows go below the first's, in
+    the first matrix itself, and that matrix is the result."""
+    if len(arguments) != 1:
+        raise IndexError("matrix.concat")
+    return (
+        "([](auto _pf_matrix, const auto& _pf_matrix_added) { "
+        # Counted first: the two can be one matrix.
+        "const int _pf_rows = _pf_matrix_added.rows(); "
+        "for (int _pf_row = 0; _pf_row < _pf_rows; ++_pf_row) "
+        "_pf_matrix.add_row(_pf_matrix.rows(), _pf_matrix_added.row(_pf_row)); "
+        "return _pf_matrix; "
+        f"}}({receiver}, {arguments[0]}))"
+    )
+
+
 def _matrix_median(receiver: str, arguments: list[str]) -> str:
     """The median of the matrix's elements, read row by row: ``array.median``'s
     rule (``_array_median``) on a copy of them."""
@@ -1665,7 +1681,7 @@ MATRIX_METHOD_KWARGS: dict[str, list[str]] = {
     "swap_rows": ["row1", "row2"],
     "swap_columns": ["column1", "column2"],
     "reshape": ["rows", "columns"],
-    "concat": ["id2", "vertical"],
+    "concat": ["id2"],
     "pow": ["power"],
     "kron": ["id2"],
 }
@@ -1717,7 +1733,6 @@ MATRIX_OPTIONAL_PARAMS: dict[str, dict[str, int | None]] = {
     "add_col": {"column": None, "array_id": None},
     "fill": {"from_row": None, "to_row": None, "from_column": None, "to_column": None},
     "sum": {"id2": None},
-    "concat": {"vertical": None},
 }
 # Matrix mutators whose established C++ lowering returns ``void``.  A Pine
 # callable may use one as its terminal expression, but its generated numeric
@@ -1801,9 +1816,7 @@ MATRIX_METHODS = {
     "reverse":   lambda m, args: f"{m}.reverse()",
     "transpose": lambda m, args: f"{m}.transpose()",
     "sort":      lambda m, args: f"{m}.sort({_matrix_int_arg(args[0])}, {args[1]} != \"descending\")" if len(args)>1 else f"{m}.sort({_matrix_int_arg(args[0])})" if args else f"{m}.sort(0)",
-    # Recorded on TradingView: the second matrix's rows go below the first's.
-    # With ``true`` the runtime sets the two side by side.
-    "concat":    lambda m, args: f"{m}.concat({args[0]}, {pine_truth_cast(args[1])})" if len(args)>1 else f"{m}.concat({args[0]}, false)",
+    "concat":    _matrix_concat,
     "avg":       lambda m, args: f"{m}.avg()",
     "min":       lambda m, args: f"{m}.min()",
     "max":       lambda m, args: f"{m}.max()",
