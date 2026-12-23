@@ -4,8 +4,8 @@ Keyword arguments of the matrix methods and the checked array methods bind to
 their own parameter slot, the omitted optional parameters taking their
 defaults in place; a keyword the lowering does not consume is refused with the
 diagnostic the namespace already reports for a call that does not bind. An
-array history passed to a function or method preserves its missing ID when
-the parameter is tested with ``na()``. Ordinary reads keep the copy path.
+array history passed to a function or method preserves its missing ID,
+whatever the function reads of it.
 """
 
 from __future__ import annotations
@@ -155,7 +155,7 @@ SUCCESS["receiver_once_keyword"] = witness(
     RECEIVER_ONCE + "result = matrix.submatrix(mk(), to_column = 1)\n",
     "calls.get(0) == bar_index + 1 and result.rows() == 3 and result.columns() == 1")
 
-# --- Array history given to a callable that does not observe na stays a copy ---
+# --- Array history given to a callable that does not ask na() of it ------------
 
 CALLEES = {
     "typed": "f(array<float> x) => bar_index > 0 ? x.size() : 0",
@@ -234,8 +234,11 @@ SUCCESS.update({
 def test_review_shape_transpiles(name):
     cpp = transpile(SUCCESS[name])
     if name in CALLABLE:
-        assert "_pf_collection_hist_a.value(1)" in cpp
-        assert "_pf_collection_hist_a.reference(1)" not in cpp
+        # expectation corrected: value(1), a copy that is empty where there is no earlier array ->
+        # reference(1), because the function gets the earlier array itself, as on TradingView
+        # (fixtures/array_history_tv, ahist_param_push), and on the first bar that is na (issue #832).
+        assert "_pf_collection_hist_a.reference(1)" in cpp
+        assert "_pf_collection_hist_a.value(1)" not in cpp
     if name.startswith("receiver_once"):
         assert cpp.count("}(mk())") == 1
         assert "mk().rows()" not in cpp and "mk().columns()" not in cpp

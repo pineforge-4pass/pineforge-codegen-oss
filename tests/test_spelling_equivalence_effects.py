@@ -35,7 +35,10 @@ samples = array.from(close)
 result = {receiver}.countPast(samples[1])
 plot(result)
 """, check_support=False)
-        return cpp.count("_pf_collection_hist_samples.value(1)")
+        # expectation corrected: value(1), a copy that is empty where there is no earlier array ->
+        # reference(1), because the method gets the earlier array itself, as on TradingView
+        # (fixtures/array_history_tv, ahist_param_push), and on the first bar that is na (issue #832).
+        return cpp.count("_pf_collection_hist_samples.reference(1)")
 
     assert history("math") == history("price") == 1
 
