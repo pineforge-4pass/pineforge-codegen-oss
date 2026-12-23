@@ -24,7 +24,7 @@ from tests._e2e import (
     skip_unless_e2e_env,
 )
 from tests._for_counter_header_cases import STOP_SOURCES
-from tests._for_fractional_carriers import CARRIER_SOURCES, KNOWN_CARRIER_GAPS
+from tests._for_fractional_carriers import CARRIER_SOURCES
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "for_counter_headers"
@@ -60,11 +60,7 @@ DIVISION_TAPE_TWINS = {
 # Shared parameter inference still truncates this float counter. Run it as
 # a documented discrepancy, retaining TradingView's measured 5 in the quantities file.
 HELPER_VALUE_GAP = "float_counter_helper_value"
-HELPER_PARAMETER_GAP = "helper_param"
-MATCHING_MEASURED = tuple(
-    name for name in MEASURED
-    if name not in (HELPER_VALUE_GAP, HELPER_PARAMETER_GAP)
-)
+MATCHING_MEASURED = tuple(name for name in MEASURED if name != HELPER_VALUE_GAP)
 # These measured rows distinguish accumulated rounding near 0.3 from an
 # end shortfall at a larger scale. Both use TradingView's recorded quantities.
 END_DIFFERENCE_PROBES = (
@@ -305,7 +301,7 @@ def test_tradingview_evidence_has_complete_sha256():
 
 @pytest.mark.parametrize("name", (
     *REASSIGNMENT_TAPES, *CALLABLE_QUANTITY_TAPES,
-    HELPER_PARAMETER_GAP, *DIVISION_TAPE_TWINS,
+    "helper_param", *DIVISION_TAPE_TWINS,
 ))
 def test_division_fixture_is_the_measured_source(name):
     evidence = TV["evidence"][name]
@@ -476,23 +472,13 @@ def test_tradingview_counter_tostring_ids(runs, run_environment, suffix):
     assert actual == recorded, (evidence, actual, recorded)
 
 
-@pytest.mark.parametrize("name", sorted(CARRIER_SOURCES.keys() - KNOWN_CARRIER_GAPS))
+@pytest.mark.parametrize("name", sorted(CARRIER_SOURCES))
 def test_fractional_start_carrier_matches_the_measured_loop_shape(runs, name):
     """Derived from fractional_input's tape for the same default-step sum."""
     _assert_quantities(
         ok(runs, f"carrier_{name}"), "default",
         TV["entry_quantities"]["fractional_input"], probe="fractional_input",
     )
-
-
-@pytest.mark.parametrize("name", (
-    "carrier_helper_parameter", HELPER_PARAMETER_GAP, HELPER_PARAMETER_GAP + "_renamed",
-))
-def test_known_gap_helper_parameter_fraction(runs, name):
-    """TradingView gives 10.5 and we give 9; flips when a helper parameter keeps the fraction."""
-    gap = TV["known_gaps"]["helper_parameter_fraction"]
-    assert TV["entry_quantities"][HELPER_PARAMETER_GAP] == gap["tradingview_entry_quantity"]
-    _assert_quantities(ok(runs, name), "default", gap["current_entry_quantity"])
 
 
 STOP_DRIVER = r'''

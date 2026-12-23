@@ -62,8 +62,8 @@ from ..builtin_constants import (
 )
 from ..loop_types import (
     FLOAT_REASSIGNMENT, Continuation, CountedLoop, LoopTypeSources, argument_value_query,
-    argument_value_spec, counted_loop, for_counter_type, for_in_element_spec,
-    has_float_argument_value,
+    argument_value_spec, checked_type_query, counted_loop, for_counter_type, for_in_element_spec,
+    has_float_argument_value, pine_type_query,
 )
 from ..matrix_overloads import MATRIX_ARITHMETIC, is_number_type, matrix_result_spec
 from ..pine_spelling import member_path
@@ -2721,7 +2721,7 @@ class TypeInferer:
         byte for byte what it was. An element that is held as a double takes
         every number as one."""
         if self._ELEMENT in self._index_int_widths:
-            return self._index_int_store(cpp_val)
+            return self._index_int_store(cpp_val, self._ELEMENT)
         cpp_val = self._index_int_in_slot(value_node, cpp_val)
         if (self._holds_wide_int_constant(value_node)
                 or self._expr_returns_wide_int(value_node, None, set(), None)):
@@ -6250,17 +6250,20 @@ class TypeInferer:
         finally:
             self._index_int_widths = widths
 
-    def _index_int_width(self, node):
-        """The whole-number type of the variable, parameter or field ``node``
-        names when it is such a place, else None."""
-        widths = getattr(self, "_index_int_widths", None)
-        if not widths:
-            return None
+    def _index_int_key(self, node):
+        """The place the variable, parameter or field ``node`` names, None for
+        any other."""
         key = self._index_int_reads.get(id(node))
         if key is None and isinstance(node, MemberAccess) and node.member in self._index_int_fields:
             spec = self._type_spec_from_expr(node.object)
             key = (spec.name, node.member) if spec is not None and spec.kind == "udt" else None
-        return widths.get(key)
+        return key
+
+    def _index_int_width(self, node):
+        """The whole-number type of the variable, parameter or field ``node``
+        names when it is such a place, else None."""
+        widths = getattr(self, "_index_int_widths", None)
+        return widths.get(self._index_int_key(node)) if widths else None
 
     def _index_int_read_type(self, node):
         """``double`` for a read of such a number and its whole-number type
@@ -6335,12 +6338,14 @@ class TypeInferer:
         return "({})".format(na_preserving_int_cast(
             self._finite_or_na(cpp), "int" if width == "int" else "int64_t"))
 
-    def _index_int_expr(self, node, render, ordinary, emits_double=None):
-        """Convert a selected write, preserving laziness and the original NA width."""
+    def _index_int_expr(self, node, render, ordinary, emits_double=None, key=None):
+        """Convert a selected write, preserving laziness and the original NA
+        width. ``key`` is the place it is written to."""
+        key = key or self._index_int_stores.get(id(node))
         if isinstance(node, Ternary):
             cond = self._coerce_bool_expr(render(node.condition), node.condition)
-            yes = self._index_int_expr(node.true_val, render, ordinary, emits_double)
-            no = self._index_int_expr(node.false_val, render, ordinary, emits_double)
+            yes = self._index_int_expr(node.true_val, render, ordinary, emits_double, key)
+            no = self._index_int_expr(node.false_val, render, ordinary, emits_double, key)
             return f"(({cond}) ? ({yes}) : ({no}))"
         if (isinstance(node, FuncCall) and len(node.args) == 1 and not node.kwargs
                 and self._resolve_callee(node.callee) == ("int", None)
@@ -6354,7 +6359,7 @@ class TypeInferer:
         if self._int_operation_is_double(node):
             # It is a whole number in a double already.
             return ordinary(node)
-        return self._index_int_store(ordinary(node))
+        return self._index_int_store(ordinary(node), key)
 
     @staticmethod
     def _float_within_int64(cpp):
@@ -6366,25 +6371,28 @@ class TypeInferer:
             f"}})({cpp})"
         )
 
-    @staticmethod
-    def _index_int_store(cpp):
-        """Keep infinities but translate an integer NA before floating promotion."""
+    def _index_int_store(self, cpp, key=None):
+        """Keep infinities but translate an integer NA before floating
+        promotion. ``key`` is the place the number is written to: it loses a
+        fraction unless that place keeps one."""
+        held = "_pf_v" if key in self._index_int_fractions else "std::trunc(_pf_v)"
         return (
             "([](auto _pf_v) -> double { "
             "if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
-            "return _pf_v == -9223372036854775808.0 ? na<double>() : std::trunc(_pf_v); "
+            f"return _pf_v == -9223372036854775808.0 ? na<double>() : {held}; "
             "else return is_na(_pf_v) ? na<double>() : (double)_pf_v; "
             f"}})({cpp})"
         )
 
-    def _index_int_update(self, target, op, value, current, value_cpp):
-        """``x -= y`` on such a number stores the whole number ``x - y``.
-        ``current`` is the text of the stored one."""
+    def _index_int_update(self, target, op, value, current, value_cpp, key=None):
+        """``x -= y`` on such a number stores ``x - y``. ``current`` is the
+        text of the stored one, ``key`` its place when ``target`` is not the
+        name the script writes."""
         updated = self._compound_assign_rhs(
             current, op, value_cpp, target, value, series_type="int64_t")
         if self._int_operation_is_double(BinOp(left=target, op=op[0], right=value)):
             return updated
-        return self._index_int_store(updated)
+        return self._index_int_store(updated, key or self._index_int_key(target))
 
     def _counted_loop(self, node: ForStmt) -> CountedLoop:
         """The analyzed loop. A whole-number counter that can be infinite
@@ -6450,10 +6458,19 @@ class TypeInferer:
         that can be either is such a number where it stands.
         ``_infinite_indexes`` keeps the indexes, rows and columns that can be
         infinite: each stops the script.
+
+        So is a place that a fraction can be written to: ``n / 2`` is an int
+        to the type check and keeps its half wherever it goes, into an element
+        and a field as into a variable. ``_index_int_fractions`` has these,
+        and only a store into another one cuts. What is a float in the C++
+        already, as ``half`` after ``half = n / 2``, is no such place.
         """
         # Until the end of this walk each type is the ordinary one.
-        self._index_int_widths = {}
+        self._index_int_widths, self._index_int_fractions = {}, set()
         written = {}  # a place -> the values written to it and their functions
+        # Each value written to a place for whole numbers, and to one that has
+        # the type of its value: the place, the value and its function.
+        whole_writes, typed_writes = [], []
         # See ``_may_be_infinite``. A whole number can be put among floats.
         writes = {self._ELEMENT: [], self._FLOAT_ELEMENT: [(self._ELEMENT, None)]}
         reads, calls, forms, updates, indexes = {}, {}, [], [], []
@@ -6463,23 +6480,31 @@ class TypeInferer:
         fixed = set()
         loops = {}  # the name a loop gives an element -> the element's place
         counters = set()  # the counters that are whole numbers
+        carried = set()  # the whole numbers that a ``fixnan`` goes back to
+        steps = set()  # of loops: a whole-number counter cuts its step
+        made = []  # each ``array.from`` with its function
         element_reads = set()
         calculated = False  # whether a matrix of whole numbers is
         fields = {(type_name, field.name): field
                   for type_name, members in self._udt_defs.items() for field in members or ()
                   if field.type_name in ("int", "float")}
         field_names = {name for _type, name in fields}
+        sources, bindings = self._numeric_sources(), self.ctx.identifier_decl_bindings
         value_type = argument_value_query(
-            self._numeric_sources(), self.ctx.identifier_decl_bindings,
-            self.ctx.identifier_binding_scopes)
+            sources, bindings, self.ctx.identifier_binding_scopes)
         whole, real, missing = map(TypeSpec.primitive, ("int", "float", "na"))
 
-        def write(key, values, owner):
+        def write(key, values, owner, hint="int"):
+            """``hint`` is the type the place is written with, None for one
+            that has the type of its value."""
+            asked = {"int": whole_writes, None: typed_writes}.get(hint)
             for value in values:
                 if value is not None:
                     written.setdefault(key, []).append((value, owner))
                     if key in fields or key in writes:
                         writes.setdefault(key, []).append((value, owner))
+                    if asked is not None:
+                        asked.append((key, value, owner))
 
         def write_element(value, owner, spec):
             """``value`` goes into an element of this type; one of an unknown
@@ -6514,7 +6539,7 @@ class TypeInferer:
         bodies = [(fi, fi.node.body) for fi in self.ctx.func_infos if fi.node is not None]
         for fi, _body in bodies:
             results[id(fi.node), None] = fi
-            write((id(fi.node), None), _last_values(fi.node), fi)
+            write((id(fi.node), None), _last_values(fi.node), fi, None)
         # The chart comes last: a history buffer goes by the chart's variable.
         bodies.append((None, [
             *(s for s in self.ctx.ast.body if not isinstance(s, (FuncDef, MethodDef))),
@@ -6526,17 +6551,20 @@ class TypeInferer:
                         key = (id(node), node.name)
                         declarations[key] = node
                         typed[key] = [node]
-                        write(key, _last_values(node.value), owner)
+                        write(key, _last_values(node.value), owner, node.type_hint)
                         if (self._decl_binding_is_series(*key)
                                 and id(node) not in self.ctx.var_member_metadata_by_node):
                             histories.setdefault(node.name, set()).add(key)
                 elif isinstance(node, TupleLiteral):
                     for index, element in enumerate(node.elements):
                         typed[id(node), index] = [element]
-                        write((id(node), index), (element,), owner)
+                        write((id(node), index), (element,), owner, None)
                 elif isinstance(node, TupleAssign):
                     # Its value can be one of several tuples.
                     literals, always = self._tuple_literals(node.value, owner)
+                    # The type of a name is known only from a call.
+                    known_parts = (isinstance(node.value, FuncCall)
+                                   and isinstance(value_type(node.value), tuple))
                     for index, name in enumerate(node.names):
                         taken = elements(literals, index)
                         links.append(set(taken))
@@ -6548,6 +6576,8 @@ class TypeInferer:
                             typed[key] = [element for element, _holder in taken.values()]
                         links[-1].add(key)
                         writes.setdefault(key, []).extend(taken.values())
+                        if not known_parts:
+                            whole_writes.extend((key, *part) for part in taken.values())
                         if self._decl_binding_is_series(*key):
                             histories.setdefault(name, set()).add(key)
                 elif isinstance(node, ForInStmt):
@@ -6567,8 +6597,10 @@ class TypeInferer:
                     key = (id(node), node.var)
                     declarations[key] = node
                     writes[key] = []
-                    write(key, (node.start, node.step), owner)
-                    if counted_loop(node).cpp_type == "int":
+                    kind = counted_loop(node).cpp_type
+                    write(key, (node.start, node.step), owner, kind)
+                    steps.add(id(node.step))
+                    if kind == "int":
                         counters.add(key)
                 elif isinstance(node, Assignment):
                     target = node.target
@@ -6583,6 +6615,7 @@ class TypeInferer:
                         # ``x -= y`` writes ``x - y``.
                         update = BinOp(left=target, op=node.op[0], right=node.value, loc=node.loc)
                         updates.append((key, update, owner))
+                        whole_writes.append((key, update, owner))
                         writes.setdefault(key, []).append((update, owner))
                         writes[id(node)] = [(update, owner)]
                 elif isinstance(node, (Identifier, MemberAccess)):
@@ -6609,13 +6642,15 @@ class TypeInferer:
                             fixed.update((id(fi.node), name) for name in (None, *params))
                         history = {*self.ctx.func_series_vars.get(fi.name, ()),
                                    *ValueBindings.copied_history_parameters(fi.node)}
+                        hints = (fi.node.annotations or {}).get("param_type_hints", ())
                         for index, arg in args:
                             if index >= len(params):
                                 continue
                             if params[index] not in history:
                                 key = (id(fi.node), params[index])
                                 parameters[key] = fi, index
-                                write(key, (arg,), owner)
+                                write(key, (arg,), owner,
+                                      hints[index] if index < len(hints) else None)
                             elif fi.is_udt_method and isinstance(arg, Identifier):
                                 # A method takes the buffer itself, with its type.
                                 fixed.add(place(arg, owner))
@@ -6629,6 +6664,13 @@ class TypeInferer:
                     if ((name, namespace) == ("int", None) and len(node.args) == 1
                             and not node.kwargs):
                         forms.append((node, owner))
+                    elif (name, namespace) == ("fixnan", None):
+                        site = self._fixnan_site_map.get(id(node))
+                        if site is not None and site.pine_type == PineType.INT:
+                            key = (id(node), None)
+                            carried.add(key)
+                            calls[id(node.callee)] = key
+                            whole_writes.append((key, node.args[0], owner))
                     elif name == "new" and namespace in self._udt_defs:
                         names = [field.name for field in self._udt_defs[namespace] or ()]
                         for member, value in (*zip(names, node.args), *node.kwargs.items()):
@@ -6660,10 +6702,7 @@ class TypeInferer:
                             else node.kwargs.get("initial_value"),
                             owner, self._element_spec(node))
                     elif (name, namespace) == ("from", "array"):
-                        # One float among them makes all of them floats.
-                        spec = real if real in map(value_type, node.args) else None
-                        for argument in node.args:
-                            write_element(argument, owner, spec)
+                        made.append((node, owner))
                     elif member in ELEMENT_READS | ELEMENT_WRITES | KEY_ARGUMENT and (
                             found := self._collection_call(node)) is not None:
                         collection, arguments = found
@@ -6681,40 +6720,94 @@ class TypeInferer:
                                 value = arguments[0 if member == "fill" else -1]
                             write_element(value, owner, self._element_spec(collection))
 
-        known = {}
+        def written_type(node, _names):
+            """The type a script writes for what ``node`` reads."""
+            field = fields.get(reads.get(id(node)))
+            return (self._written_spec(node) if field is None
+                    else TypeSpec.primitive(field.type_name))
 
-        def infinite(value, owner):
-            key = (id(value), id(owner))
-            if key not in known:
-                known[key] = self._may_be_infinite(value, owner, known, writes)
-            return known[key]
+        pine_type = pine_type_query(sources, bindings, written_type)
+        checked_type = checked_type_query(sources, bindings)
+        for node, owner in made:
+            # One float among them makes all of them floats. ``n / 2`` is none:
+            # a list of whole numbers takes this one, whatever the C++ holds.
+            kinds = [pine_type(argument) for argument in node.args]
+            floats = real in kinds or None in kinds and real in map(value_type, node.args)
+            for argument in node.args:
+                write_element(argument, owner, real if floats else None)
+
+        def holds_floats(key):
+            """Whether a place is a float in the C++ and keeps any fraction."""
+            if key in fields:
+                return fields[key].type_name == "float"
+            node = declarations.get(key)
+            return loops.get(key) == self._FLOAT_ELEMENT or isinstance(node, VarDecl) and (
+                FLOAT_REASSIGNMENT in (node.annotations or {}) or pine_type(node) == real)
+
+        def has_fraction(value, unshown=False):
+            """Whether the whole number ``value`` has a fraction of its own,
+            None when what it is made of tells. ``unshown`` asks only for one
+            that the types of the script's names don't show."""
+            if isinstance(value, tuple):
+                return None
+            kind = pine_type(value)
+            if kind == real or id(value) in steps:
+                return False
+            if value_type(value) != real or unshown and kind is None:
+                return None
+            return not unshown or checked_type(value) != whole
+
+        def asker(told=None, kept=()):
+            """``_may_be_infinite`` for the many values of one question.
+            ``kept`` has values whose answer is yes."""
+            known = {(id(value), id(owner)): True for value, owner in kept}
+
+            def answer(value, owner):
+                key = (id(value), id(owner))
+                if key not in known:
+                    known[key] = self._may_be_infinite(value, owner, known, writes, told)
+                return known[key]
+
+            # Every read of an element asks for one of these: their answers first.
+            for element in (self._ELEMENT, self._FLOAT_ELEMENT):
+                answer(element, None)
+            return answer
 
         # No line of the script writes the elements of a calculated matrix.
         self._element_values = None if calculated else writes[self._ELEMENT]
         self._int_ranges, self._int_range_users = {}, {}
 
+        infinite = asker()
+
         def is_double(value, owner):
             return infinite(value, owner) or self._leaves_exact_range(value, owner)
 
-        # Every read of an element asks for one of these: their answers first.
-        for kept in (self._ELEMENT, self._FLOAT_ELEMENT):
-            infinite(kept, None)
         live = {key for key, values in written.items()
                 if any(is_double(value, owner) for value, owner in values)}
         live.update(key for key, update, owner in updates if is_double(update, owner))
+        # The places for whole numbers that a fraction is written to, then
+        # those that take the type of a value read from one of them.
+        whole_writes.append((self._ELEMENT, self._ELEMENT, None))
+        fractional = asker(has_fraction)
+        split = {key for key, value, owner in whole_writes
+                 if not holds_floats(key) and fractional(value, owner)}
+        hidden = asker(partial(has_fraction, unshown=True), [
+            (value, owner) for key, value, owner in whole_writes if key in split])
+        split.update([key for key, value, owner in typed_writes if hidden(value, owner)])
+        live |= split - {self._ELEMENT}
         whole_loops = {key for key, kept in loops.items() if kept == self._ELEMENT}
         held = (any(is_double(value, owner) for value, owner in writes[self._ELEMENT])
+                or self._ELEMENT in split
                 or not live.isdisjoint(whole_loops))
         # One buffer keeps the history of every variable of a name.
         links.extend(histories.values())
         spread = None
-        while spread != (len(live), len(fixed)):
-            spread = len(live), len(fixed)
+        while spread != (len(live), len(split), len(fixed)):
+            spread = len(live), len(split), len(fixed)
             for keys in links:
-                if not live.isdisjoint(keys):
-                    live |= keys
-                if not fixed.isdisjoint(keys):
-                    fixed |= keys
+                for found in (live, split, fixed):
+                    if not found.isdisjoint(keys):
+                        found |= keys
         places = live - fixed
         if held:
             # The name a loop gives an element is stored like the element.
@@ -6724,13 +6817,23 @@ class TypeInferer:
         if not places and not spots and not held:
             return
 
-        def is_whole(nodes):
-            kinds = [kind for kind in map(value_type, nodes) if kind != missing]
+        def is_whole(nodes, type_of):
+            kinds = [kind for kind in map(type_of, nodes) if kind != missing]
             return bool(kinds) and all(kind == whole for kind in kinds)
 
+        def split_type(node):
+            """The type of a number with a fraction that a whole number gave
+            it. A function that reads a field shows the value's alone."""
+            return pine_type(node) or (whole if value_type(node) == real else None)
+
         # The declarations in their order: each answer is kept for the next.
-        whole_names = {key for key, nodes in typed.items() if is_whole(nodes)}
-        self._index_int_whole = (whole_names | whole_loops | counters) & places
+        whole_names = {key for key, nodes in typed.items()
+                       if is_whole(nodes, value_type)
+                       or key in split and is_whole(nodes, split_type)}
+        self._index_int_whole = (whole_names | whole_loops | counters | carried) & places
+        if split:
+            # A ``?:`` that is read where it stands can hand one of them on.
+            self._index_int_fractions = split - fixed | {self._INDEX_INT_SPOT}
 
         def width(key):
             if key in parameters:
@@ -6748,7 +6851,7 @@ class TypeInferer:
         self._index_int_stores = stores = {
             id(value): key for key in places for value, _owner in written.get(key, ())}
         # The end of such a loop loses its fraction, as in every loop that
-        # counts whole numbers.
+        # counts whole numbers, unless the counter has one itself.
         stores.update((id(declarations[key].end), key) for key in counters & places)
         self._index_int_reads = {read: key for read, key in reads.items() if key in places}
         self._index_int_calls = {callee for callee, key in calls.items() if key in places}
@@ -6784,7 +6887,50 @@ class TypeInferer:
         ("ta", "change"), ("ta", "valuewhen"),
     })
 
-    def _may_be_infinite(self, value, owner, known, writes) -> bool:
+    def _written_spec(self, node) -> TypeSpec | None:
+        """The type a script writes for a field, a variable or a collection,
+        or for what a map holds. None when it isn't known."""
+        if isinstance(node, MemberAccess):
+            # The analyzer knows the object of a function and of a loop, too.
+            owner = self.ctx.field_receiver_types.get(id(node))
+            spec = self._udt_field_type_specs.get(owner, {}).get(node.member)
+            if spec is not None:
+                return spec
+        return self._collection_spec(node)
+
+    def _fraction_sources(self, call, owner):
+        """The values whose fraction ``call`` hands on, each with its
+        function: elements, the result of a script function, what a request
+        asks for and the arguments that give a built-in its type. A call with
+        a type of its own, as ``math.floor``, hands none on. None for a mean
+        of whole numbers, which can have a fraction where they have none."""
+        found = self._collection_call(call)
+        if found is not None:
+            member = call.callee.member
+            spec = self._written_spec(found[0])
+            if spec is None:
+                # An element of an unknown type can be a whole number.
+                return [(self._ELEMENT, None)] if member in ELEMENT_READS else []
+            result = sigs.method_result(spec.kind, member)
+            if result not in (sigs.ELEMENT, sigs.NUMBER, sigs.MEAN):
+                return []
+            place = self._element_place(spec.value if spec.kind == "map" else spec.element)
+            return None if result == sigs.MEAN and place == self._ELEMENT else [(place, None)]
+        callees = self._wide_callable_args(call)
+        if callees:
+            return [(part, info) for info, _bound in callees for part in _last_values(info.node)]
+        name, namespace = self._resolve_callee(call.callee)
+        if (name, namespace) == ("security", "request"):
+            return [(self._security_payload_node(call), owner)]
+        function = sigs.get_intrinsic(namespace, name)
+        form = function and sigs.resolve_overload(function, len(call.args) + len(call.kwargs))
+        if not form or not form.type_of:
+            return []
+        if form.result == sigs.MEAN:
+            return None
+        return [(value, owner) for _parameter, value in deciding_arguments(function, form, call)]
+
+    def _may_be_infinite(self, value, owner, known, writes, told=None) -> bool:
         """Whether an infinity can reach this value.
 
         It starts at a division by anything but a fixed number other than
@@ -6800,11 +6946,15 @@ class TypeInferer:
         stands for a value here, what is written to the name of a loop, what
         is written to a field, by each node that reads it, and ``x / y`` for
         ``x /= y``, by the variable and by the statement.
+
+        ``told`` asks for something else that a value can have, a fraction,
+        and says yes or no for a value, or None when what it is made of tells.
         """
         from .constant_values import constant_number
 
         pending = [(value, owner)]
         seen = set()
+        parts = set()  # of an operation: ``told`` has answered for all of it
         while pending:
             value, owner = pending.pop()
             key = (id(value), id(owner))
@@ -6817,17 +6967,26 @@ class TypeInferer:
             seen.add(key)
             if self._budget is not None:
                 self._budget.check(getattr(value, "loc", None), Phase.CODEGEN)
+            if (told is not None and id(value) not in parts
+                    and (answer := told(value)) is not None):
+                if answer:
+                    return True
+                continue
             if isinstance(value, tuple):
                 pending.extend(writes[value])
             elif isinstance(value, BinOp):
-                if value.op == "/" and not constant_number(self, self.ctx.ast, value.right):
+                if (told is None and value.op == "/"
+                        and not constant_number(self, self.ctx.ast, value.right)):
                     return True
-                if value.op in ("+", "-", "*", "/"):
+                if value.op in ("+", "-", "*", "/") or told is not None and value.op == "%":
                     pending.extend(((value.left, owner), (value.right, owner)))
+                    parts.update((id(value.left), id(value.right)))
             elif isinstance(value, UnaryOp):
                 pending.append((value.operand, owner))
+                parts.add(id(value.operand))
             elif isinstance(value, Ternary):
                 pending.extend(((value.true_val, owner), (value.false_val, owner)))
+                parts.update((id(value.true_val), id(value.false_val)))
             elif isinstance(value, (IfStmt, SwitchStmt, ForStmt, ForInStmt, WhileStmt)):
                 pending.extend((part, owner) for part in _last_values(value))
             elif isinstance(value, (Assignment, VarDecl)):
@@ -6837,6 +6996,7 @@ class TypeInferer:
                 pending.extend(writes.get(id(value), ()))
             elif isinstance(value, Subscript):
                 pending.append((value.object, owner))
+                parts.add(id(value.object))
             elif isinstance(value, Identifier):
                 binding = self._int_value_binding(value, owner)
                 if binding is not None:
@@ -6847,6 +7007,11 @@ class TypeInferer:
                     pending.extend(
                         (argument, caller) for argument, caller, _written
                         in self._int_boundary_inputs()[0].get((owner.name, index), ()))
+            elif isinstance(value, FuncCall) and told is not None:
+                sources = self._fraction_sources(value, owner)
+                if sources is None:
+                    return True
+                pending.extend(sources)
             elif isinstance(value, FuncCall):
                 name, namespace = self._resolve_callee(value.callee)
                 element = self._element_read(value)
@@ -8288,13 +8453,15 @@ class TypeInferer:
                 # in analysis. Do not replace an established wide integer
                 # representation with either int or double at the tuple
                 # boundary. A coarse INT family also cannot narrow a
-                # floating arithmetic result; integer-only arithmetic keeps
+                # floating arithmetic result, nor that of a call which keeps
+                # the fraction of an int; integer-only arithmetic keeps
                 # its analyzed family despite _infer_type's double fallback.
                 # Bool/string/color metadata still refines its respective
                 # family.
                 preserve_float = (
                     cpp_type == "double" and annotated_type == "int"
-                    and self._tuple_element_has_float_arithmetic(expr)
+                    and (self._tuple_element_has_float_arithmetic(expr)
+                         or self._may_hold_fraction(expr))
                 )
                 if (not preserve_float
                         and (cpp_type != "int64_t"

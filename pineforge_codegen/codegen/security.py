@@ -3212,7 +3212,9 @@ class SecurityEmitter:
             lines.append(f"{pad}{safe} = {self._coerce_int_slot(val_cpp, value, int_slot)};")
             return
         if self._security_mutable_is_infinite(name):
-            rhs = self._index_int_update(Identifier(name=name), op, value, safe, val_cpp)
+            rhs = self._index_int_update(
+                Identifier(name=name), op, value, safe, val_cpp,
+                self._security_mutable_place(name))
             lines.append(f"{pad}{safe} = {rhs};")
             return
         rhs = self._compound_assign_rhs(
@@ -3341,11 +3343,15 @@ class SecurityEmitter:
             flag += "_"
         return flag
 
+    def _security_mutable_place(self, name: str) -> tuple:
+        """The key of the changed global ``name`` in ``_plan_index_int_reads``."""
+        return id(getattr(self._global_mutable_infos.get(name), "decl_node", None)), name
+
     def _security_mutable_is_infinite(self, name: str) -> bool:
         """Whether the changed global ``name`` is a whole number that an
         infinity can be written to (``_plan_index_int_reads``)."""
-        decl = getattr(self._global_mutable_infos.get(name), "decl_node", None)
-        return getattr(self, "_index_int_widths", {}).get((id(decl), name)) is not None
+        place = self._security_mutable_place(name)
+        return getattr(self, "_index_int_widths", {}).get(place) is not None
 
     def _security_cpp_type_for_mutable(self, name: str, info) -> str:
         if self._security_mutable_is_infinite(name):
@@ -8282,7 +8288,7 @@ class SecurityEmitter:
                         runtime_stack_local, lines,
                         expected_type="double" if double else self._type_spec_to_cpp(slot))
                     values[id(operand)] = (
-                        self._index_int_store(value) if double
+                        self._index_int_store(value, self._ELEMENT) if double
                         else self._security_stored_value(operand, value, slot, runtime_stack_local))
                 with self._discard_result(stmt.expr):
                     write_cpp = self._build_security_expr(
@@ -11207,7 +11213,8 @@ class SecurityEmitter:
             result = store(value_cpp)
         elif self._security_mutable_is_infinite(target_name):
             result = self._index_int_update(
-                node.target, node.op, node.value, current, value_cpp)
+                node.target, node.op, node.value, current, value_cpp,
+                self._security_mutable_place(target_name))
         elif cpp_type == "int64_t":
             rhs = self._compound_assign_rhs(
                 current, node.op, value_cpp, node.target, node.value, series_type=cpp_type)
@@ -12826,7 +12833,7 @@ class SecurityEmitter:
                         else f"std::get<{index}>({temp})"
                     )
                     if kind == PineType.INT and ctype == "double":
-                        value = self._index_int_store(value)
+                        value = self._index_int_store(value, self._ELEMENT)
                     elif ctype in ("int", "int64_t"):
                         value = na_preserving_int_cast(value, ctype)
                     elif ctype == "double":
@@ -12845,7 +12852,7 @@ class SecurityEmitter:
                     # Written na, one is a double beside a color.
                     expr_cpp = na_preserving_int_cast(expr_cpp, ctype)
                 elif self._lower_tf_storage_cpp_type(expr_node, item["result_type"]) == "double":
-                    expr_cpp = self._index_int_store(expr_cpp)
+                    expr_cpp = self._index_int_store(expr_cpp, self._ELEMENT)
                 elif ctype in ("int", "int64_t"):
                     expr_cpp = self._index_int_in_slot(expr_node, expr_cpp)
                     expr_cpp = (
@@ -13717,7 +13724,7 @@ class SecurityEmitter:
         if self._index_int_read_type(expr_node) is None:
             return value
         # A copied argument or arm can still be a whole number here.
-        return self._index_int_store(value)
+        return self._index_int_store(value, self._INDEX_INT_SPOT)
 
     def _ordinary_security_expr(
         self,

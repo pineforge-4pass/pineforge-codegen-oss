@@ -632,6 +632,13 @@ def pine_type_query(sources, bindings, declared=None, names=None):
     return _PineTypeQuery(sources, bindings, declared, names).infer
 
 
+def checked_type_query(sources, bindings):
+    """The types ``widen_reassignments`` goes by: a variable that they give an
+    int is a float in the C++ once a fraction is written to it. ``None`` for a
+    field, for what a map holds and for what a method of the script gives."""
+    return _CounterQuery(sources, bindings, {}).infer
+
+
 def has_float_type(node, sources, bindings):
     """Whether TradingView types the expression float: ``2.0`` is one and
     ``6 / 2`` is none, whatever number either of them holds."""

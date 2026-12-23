@@ -202,7 +202,10 @@ expression (`PF-E2079`), with the hint "Use an int step or a float counter."
 Without float evidence, counters keep their existing int route, unless the start
 or the step can be infinite: then the counter is held in a double and counts by
 the float route, with its end cut to a whole number. A finite loop makes the
-same passes on both routes, and an infinite one those of a float counter.
+same passes on both routes, and an infinite one those of a float counter. A start
+that holds the fraction of a whole number, as a field, an element or a parameter
+can, takes the float route, too, and keeps its end: `helper_param` is 10.5. What
+a fraction of the step alone does is not recorded; there it is cut.
 v5 library bodies keep their int counters and existing step handling. The counter
 now wins over an outer same-named variable. A chart loop that can move its own
 end is left out, as on TradingView, when nothing shown or traded reads what it
@@ -291,7 +294,12 @@ the hint or initializer's type, so a widened int still refuses a float step with
 PF-E2079, and it still takes a method for an `int`. The check of an argument for
 an `int` parameter retains a written hint. This covers
 global, callable, block and loop-body declarations, whatever else has their
-name; unknown initializer families and untyped helper parameters remain gaps.
+name. Elements of an `array<int>`, a map and a `matrix<int>`, `int` fields and
+parameters, parts of a tuple, the number a `fixnan` goes back to and variables
+that take a value from one of these keep a fraction as well
+(`tests/test_fraction_in_a_whole_number_place.py`). A script method's result
+under a division (`half = plan.count() / 2`) and the size of an array of objects,
+written as a method, remain gaps when a variable hands them on.
 A write that gives a float to an int variable is refused with `PF-E2107`,
 whichever operator writes it, as on TradingView (CE10173): see "Declared types"
 below.

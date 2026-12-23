@@ -481,6 +481,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         self._index_int_widths: dict[tuple, str | None] = {}
         # The variables among them that are whole numbers whatever their type.
         self._index_int_whole: set[tuple] = set()
+        # The places among them whose whole numbers can have a fraction.
+        self._index_int_fractions: set[tuple] = set()
         # Whether a read of one has the type of the double it is stored as.
         self._index_int_doubles = True
         # The values written to a place, the names that read one, and the
@@ -6510,7 +6512,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
         for _fi_idx, site in enumerate(self.ctx.fixnan_sites):
             if _fi_idx in self._dead_fixnan_indices:
                 continue
-            cpp_type = self._fixnan_site_cpp_type(site)
+            cpp_type = self._index_int_type(
+                self._fixnan_site_cpp_type(site), (id(site.node), None))
             lines.append(f"    {cpp_type} {site.member_name} = na<{cpp_type}>();")
 
         # 8. Strategy series (e.g., strategy.closedtrades[1])
@@ -6631,7 +6634,8 @@ class CodeGen(CallVisitor, ExprVisitor, StmtVisitor, TopLevelEmitter, SecurityEm
             if fresh_safe in emitted_clones:
                 continue
             emitted_clones.add(fresh_safe)
-            cpp_type = self._fixnan_site_cpp_type(orig_site)
+            cpp_type = self._index_int_type(
+                self._fixnan_site_cpp_type(orig_site), (id(orig_site.node), None))
             lines.append(f"    {cpp_type} {fresh_safe} = na<{cpp_type}>();")
 
         # 8d. Drawing-objects-as-data arenas (gated on _uses_drawing so

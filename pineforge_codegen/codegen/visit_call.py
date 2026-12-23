@@ -995,7 +995,7 @@ class CallVisitor:
             else self._visit_expr(value_node)
         )
         if store and self._element_is_double(elem_spec):
-            return self._index_int_store(rendered)
+            return self._index_int_store(rendered, self._ELEMENT)
         if store:
             requested = self._security_array_element(value_node, rendered, elem_spec)
             if requested is not None:
@@ -1390,7 +1390,7 @@ class CallVisitor:
         key_type = self._map_key_type(spec)
         if key_type and method in KEY_ARGUMENT:
             if self._element_is_double(spec.key):
-                args[0] = self._index_int_store(args[0])
+                args[0] = self._index_int_store(args[0], self._ELEMENT)
             else:
                 if key_type != "double":
                     args[0] = self._index_int_in_slot(arg_nodes[0], args[0])

@@ -202,12 +202,6 @@
     }
   },
   "known_gaps": {
-    "helper_parameter_fraction": {
-      "probe": "helper_param",
-      "reason": "The source value query has no call-argument environment for an untyped parameter. The default-step helper counter stays int and loses the quotient before summation.",
-      "current_entry_quantity": 9,
-      "tradingview_entry_quantity": 10.5
-    },
     "untyped_parameter_start": "For f(x) containing for v = x to 1.0 by 0.25, TradingView refuses f(0) with CE10106 (helper_int_argument_float_step) and accepts f(0.0). PineForge accepts and runs both with a float counter because this inference cannot distinguish their call-argument types; refusing the unknown start would also refuse the valid float-argument call."
   },
   "runtime_errors": {

@@ -258,6 +258,13 @@ you delete or weaken the special case, the test will tell you.
    [support contracts](support-contracts.md)). A number that can never be
    infinite and is known to stay below 2^53 is an ordinary whole number,
    whoever reads it.
+   A fraction asks for the same places. `n / 2` is an int of TradingView that
+   keeps its half, recorded in an element, a field and a parameter for an
+   `int`: a place for whole numbers that one can be written to is a `double`,
+   too, and so is a place that takes its type from a value read there
+   (`types._fraction_sources`). `int()` cuts, and so does a store into any
+   other place (`types._index_int_store`,
+   `tests/test_fraction_in_a_whole_number_place.py`).
    The other direction: a non-constant integer reaching a user-defined
    record's `float` field (`Cell.new(v = bar_index)`, an epoch) is
    converted where the designated initializer would narrow it, an

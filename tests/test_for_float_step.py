@@ -14,7 +14,7 @@ from tests._for_float_step import (
     DIVISION_STARTS, DIVISION_VALUE_STARTS,
     assert_float_step_refused, loop_step_source,
 )
-from tests._for_fractional_carriers import CARRIER_FAMILIES, CARRIER_SOURCES
+from tests._for_fractional_carriers import CARRIER_SOURCES
 from tests._numeric_expected import prior_int_widths
 
 # TradingView refuses this form.
@@ -450,19 +450,13 @@ int main() {
 
 @pytest.mark.parametrize("name", sorted(CARRIER_SOURCES))
 def test_fractional_carrier_keeps_its_current_counter_family(name):
-    # A double counter alone cannot establish value parity: the separately
-    # named native gaps catch a fraction lost before the loop starts.
-    family = CARRIER_FAMILIES[name]
+    # A double counter alone cannot establish value parity: the native rows of
+    # the same loops catch a fraction lost before the loop starts. A function's
+    # parameter hands one on, too: helper_param is recorded as 10.5.
     cpp = transpile(CARRIER_SOURCES[name])
-    # For an integer counter the range of n / 2 is bounded by that of n.
-    # Adding 2 for the end can take that bound past 32 bits, so the whole
-    # header widens together (TypeInferer._counted_loop_cpp_types).
-    # expectation corrected: int -> int64_t, because a loop's counter has 64 bits where 32
-    # may not hold its start or its end.
-    expected = "int64_t" if family == "int" else family
-    assert re.findall(r"\bfor \((\w+) i = _for_start_\d+;", cpp) == [expected]
+    assert re.findall(r"\bfor \((\w+) i = _for_start_\d+;", cpp) == ["double"]
     for slot in ("start", "end", "step"):
-        assert re.findall(rf"\b(\w+) _for_{slot}_\d+ = ", cpp) == [expected]
+        assert re.findall(rf"\b(\w+) _for_{slot}_\d+ = ", cpp) == ["double"]
 
 
 @pytest.mark.parametrize("argument", ["0", "0.0", "4 / 2"])
