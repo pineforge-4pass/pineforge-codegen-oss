@@ -315,13 +315,27 @@ def test_every_place_keeps_the_infinity(body):
     assert _answers(body, ("seen",)) == [(100111,), (1100000,), (100000,)]
 
 
-def test_no_counter_reaches_an_infinite_end():
-    # The ends are infinity, 50 and 100, then the same below zero: each loop
-    # runs until its break at 3 and at -3.
-    assert _answers(
-        f"up = 0\nfor i = 0 to {SIZE}\n    up := i\n    if i == 3\n        break\n"
-        f"down = 0\nfor i = 0 to -{SIZE}\n    down := i\n    if i == -3\n        break\n",
-        ("up", "down")) == [(3, -3)] * 3
+THREE_PASSES = "    seen += 1\n    if seen == 3\n        break\n"
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param(f"seen = 0\nfor i = 0 to {SIZE}\n{THREE_PASSES}", id="up"),
+    pytest.param(f"seen = 0\nfor i = 0 to -{SIZE}\n{THREE_PASSES}", id="down"),
+    # The end is worked out again before each pass. Such a loop runs only if something shows it.
+    pytest.param(f"seen = 0\nfor i = 0 to {SIZE} - i\n{THREE_PASSES}plot(seen)\n",
+                 id="reads-its-counter"),
+    # From 10, 8 and 9: a start that can be infinite makes the counter a double.
+    pytest.param(f"seen = 0\nfor i = math.floor(100 / close) to {SIZE}\n{THREE_PASSES}",
+                 id="from-a-quotient"),
+    pytest.param(f"passes() =>\n    made = 0\n    for i = 0 to {SIZE}\n        made += 1\n"
+                 "        if made == 3\n            break\n    made\n"
+                 "seen = request.security(syminfo.tickerid, timeframe.period, passes())\n",
+                 id="in-a-request"),
+])
+def test_a_loop_to_an_infinite_end_makes_no_pass(body):
+    # The ends are infinity, 50 and 100. The last two reach the break at the third
+    # pass. Version 1.16.0 makes no pass to infinity; TradingView's answer is not recorded.
+    assert _answers(body, ("seen",)) == [(0,), (3,), (3,)]
 
 
 # Recorded on TradingView: such a number calculates like a float. The infinity

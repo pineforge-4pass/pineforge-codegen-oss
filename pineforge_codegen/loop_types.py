@@ -40,6 +40,9 @@ class CountedLoop:
     bound: BoundEvaluation
     step: StepRule
     header_use: HeaderUse
+    # The script counts in whole numbers. A counter that can be infinite is held
+    # in a double and counts like a float all the same.
+    whole: bool = False
 
     @property
     def counter_type(self) -> PineType:
@@ -777,7 +780,7 @@ def _loop_operation(
         continuation = Continuation.SIGNED_DISTANCE if spec == _FLOAT else Continuation.INCLUSIVE
     operation = CountedLoop(
         continuation, rules.bound, StepRule.UNIT if step is None else rules.explicit_step,
-        _header_use(node, bindings),
+        _header_use(node, bindings), whole=continuation is Continuation.INCLUSIVE,
     )
     sources.bound_loops[id(start)] = operation
     return operation

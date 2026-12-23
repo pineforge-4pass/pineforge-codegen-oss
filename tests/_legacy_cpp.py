@@ -585,7 +585,8 @@ def with_whole_loop_ends(cpp: str) -> str:
         cpp = cpp.replace(f"if ({step} < 0)", f"if (!is_na({step}) && {step} < 0)")
         test = f"({down} ? ("
         cpp = cpp.replace(
-            f"; {test}", f"; !is_na({start}) && !is_na({end}) && !is_na({step}) && {test}")
+            f"; !is_na({end}) && {test}",
+            f"; !is_na({start}) && !is_na({end}) && !is_na({step}) && {test}")
     return cpp
 
 
